@@ -577,6 +577,14 @@ DECLARATIONS = {
         'MAX_FAILURE_EVENT_BYTES': ('4096', 'safety', 'run health / bounded named failure-event record read'),
         'MAX_FAILURE_GENERATION': ('(1 << 62) - 1', 'mechanism', 'run health / bounded monotonic generation counter for failure-event routing'),
     },
+    'scoped_pause.py': {
+        'MAX_PAUSES': ('128', 'safety', 'scoped pause / bounded active pause records retained per project'),
+        'MAX_RECORD_BYTES': ('256 * 1024', 'safety', 'scoped pause / bounded pause-record file read sizing a full store'),
+        'MAX_NAME_CHARS': ('128', 'mechanism', 'scoped pause / bounded opaque pause and fact name characters'),
+        'MAX_CAUSE_BYTES': ('1024', 'safety', 'scoped pause / bounded canonical opaque cause value'),
+        'MAX_ROLE_CHARS': ('63', 'format', 'scoped pause / bounded role name matching the project identifier'),
+        'MAX_GENERATION': ('(1 << 62) - 1', 'mechanism', 'scoped pause / bounded monotonic fact end generation'),
+    },
     'web.py': {
         'SEARCH_RESULT_LIMIT': ('1000', 'mechanism', 'web search / retained-result ceiling shared with the tool page bound'),
         'PROBE_MAX_HEADERS': ('16', 'mechanism', 'probe / caller header-pair count bound'),

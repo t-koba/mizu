@@ -1,0 +1,235 @@
+"""Generic scoped pauses with a recorded cause and a fact/time end-of-life.
+
+This is the mechanism half of the failure-reaction split: a pause is a bounded,
+durable record stating its scope (one role or the whole project), an opaque
+``cause`` the kernel stores but never interprets, and the condition that ends
+it — either a wall-clock time or an observed named fact at a generation. The
+kernel ends a pause by matching the fact, not by reading the cause.
+
+Nothing here changes scheduling, admission or the existing failure brake yet;
+policy wiring is a separate slice. Reads fail closed and never raise.
+"""
+from __future__ import annotations
+
+import datetime as dt
+
+from .fs import canonical, identifier, lock, now, read_json, write_json
+
+#: Maximum number of active scoped-pause records retained per project.
+MAX_PAUSES = 128
+#: Read ceiling for the whole scoped-pause record file; bounds a full store.
+MAX_RECORD_BYTES = 256 * 1024
+#: Bound on the opaque name identifying one pause.
+MAX_NAME_CHARS = 128
+#: Bound on the canonical serialized size of an opaque cause value.
+MAX_CAUSE_BYTES = 1024
+#: Bound on role names in a scope or a fact (matches the project identifier).
+MAX_ROLE_CHARS = 63
+#: Bound on the monotonic generation carried by a fact end condition.
+MAX_GENERATION = (1 << 62) - 1
+
+SCOPE_PROJECT = "project"
+SCOPE_ROLE = "role"
+END_TIME = "time"
+END_FACT = "fact"
+
+
+def _path(project):
+    return project.root / "health" / "pauses" / "records.json"
+
+
+def _valid_name(value) -> bool:
+    return isinstance(value, str) and 0 < len(value) <= MAX_NAME_CHARS
+
+
+def _valid_role(value) -> bool:
+    if not isinstance(value, str) or not 0 < len(value) <= MAX_ROLE_CHARS:
+        return False
+    try:
+        identifier(value)
+    except Exception:
+        return False
+    return True
+
+
+def _valid_cause(value) -> bool:
+    if not isinstance(value, dict) or not value:
+        return False
+    try:
+        return 0 < len(canonical(value)) <= MAX_CAUSE_BYTES
+    except Exception:
+        return False
+
+
+def _valid_scope(value) -> bool:
+    if not isinstance(value, dict):
+        return False
+    kind = value.get("kind")
+    if kind == SCOPE_PROJECT:
+        return True
+    if kind == SCOPE_ROLE:
+        return _valid_role(value.get("role"))
+    return False
+
+
+def _valid_end(value) -> bool:
+    if not isinstance(value, dict):
+        return False
+    kind = value.get("kind")
+    if kind == END_TIME:
+        return isinstance(value.get("at"), str) and bool(value["at"])
+    if kind == END_FACT:
+        return (_valid_name(value.get("name"))
+                and _valid_role(value.get("role"))
+                and type(value.get("generation")) is int
+                and 0 <= value["generation"] <= MAX_GENERATION)
+    return False
+
+
+def _valid_record(record) -> bool:
+    return (isinstance(record, dict)
+            and _valid_name(record.get("name"))
+            and _valid_scope(record.get("scope"))
+            and _valid_cause(record.get("cause"))
+            and _valid_end(record.get("ends"))
+            and isinstance(record.get("created_at"), str)
+            and bool(record["created_at"]))
+
+
+def read_pauses(project) -> list:
+    """Return validated pause records, deduplicated by name, capped and ordered.
+
+    Malformed records and malformed containers fail closed as empty. Never
+    raises: corrupt managed state must not break the reader of a pause.
+    """
+    try:
+        value = read_json(_path(project), None, max_bytes=MAX_RECORD_BYTES)
+    except Exception:
+        return []
+    if not isinstance(value, dict) or value.get("version") != 1:
+        return []
+    records = value.get("pauses")
+    if not isinstance(records, list):
+        return []
+    seen = set()
+    kept = []
+    for record in records:
+        if not _valid_record(record) or record["name"] in seen:
+            continue
+        seen.add(record["name"])
+        kept.append(record)
+        if len(kept) >= MAX_PAUSES:
+            break
+    return sorted(kept, key=lambda item: item["name"])
+
+
+def record_pause(project, *, name, scope, cause, ends):
+    """Persist one pause record, replacing any record with the same name.
+
+    Idempotent for an identical record. Never raises; returns the stored
+    record or None when any field is invalid or the cap is reached.
+    """
+    if not (_valid_name(name) and _valid_scope(scope) and _valid_cause(cause)
+            and _valid_end(ends)):
+        return None
+    try:
+        with lock(project.root / "locks" / "scoped-pause.lock"):
+            records = read_pauses(project)
+            index = next((i for i, r in enumerate(records) if r["name"] == name), None)
+            record = {"name": name, "scope": scope, "cause": cause, "ends": ends,
+                      "created_at": now()}
+            if index is None:
+                if len(records) >= MAX_PAUSES:
+                    return None
+                records.append(record)
+            else:
+                records[index] = record
+            records.sort(key=lambda item: item["name"])
+            write_json(_path(project), {"version": 1, "pauses": records})
+            return record
+    except Exception:
+        return None
+
+
+def end_pause(project, name) -> bool:
+    """Remove one named pause. Idempotent; never raises."""
+    if not _valid_name(name):
+        return False
+    try:
+        with lock(project.root / "locks" / "scoped-pause.lock"):
+            records = read_pauses(project)
+            kept = [r for r in records if r["name"] != name]
+            if len(kept) == len(records):
+                return True
+            write_json(_path(project), {"version": 1, "pauses": kept})
+            return True
+    except Exception:
+        return False
+
+
+def applies_to(pause, *, role_name) -> bool:
+    """Whether ``pause`` scopes over ``role_name``. Pure; never interprets cause."""
+    scope = pause.get("scope") if isinstance(pause, dict) else None
+    if not isinstance(scope, dict):
+        return False
+    if scope.get("kind") == SCOPE_PROJECT:
+        return True
+    return scope.get("kind") == SCOPE_ROLE and scope.get("role") == role_name
+
+
+def _time_ended(value, current_time) -> bool:
+    try:
+        at = dt.datetime.fromisoformat(value)
+        if at.tzinfo is None:
+            at = at.replace(tzinfo=dt.timezone.utc)
+        when = dt.datetime.fromisoformat(current_time)
+        if when.tzinfo is None:
+            when = when.replace(tzinfo=dt.timezone.utc)
+        return at <= when
+    except (TypeError, ValueError):
+        return False
+
+
+def pause_ended(pause, *, current_time, facts):
+    """Whether a pause's end-of-life condition has been met.
+
+    ``facts`` maps ``(name, role)`` to the highest generation observed. A time
+    end is met when ``current_time`` reaches its instant; a fact end is met
+    when a fact of that name and role has been observed at or above its
+    generation. The ``cause`` is never read — the kernel knows no meaning of
+    the cause it ends. Pure, fail-closed, never raises.
+    """
+    ends = pause.get("ends") if isinstance(pause, dict) else None
+    if not isinstance(ends, dict):
+        return False
+    if ends.get("kind") == END_TIME:
+        return _time_ended(ends.get("at"), current_time)
+    if ends.get("kind") == END_FACT:
+        try:
+            observed = facts.get((ends.get("name"), ends.get("role")), -1)
+        except Exception:
+            return False
+        return type(observed) is int and observed >= ends.get("generation", MAX_GENERATION + 1)
+    return False
+
+
+def end_due(project, *, current_time, facts) -> list:
+    """End every pause whose fact/time condition is met; return names ended.
+
+    Reads the current records, removes the due ones and persists the rest in
+    one lock. Matching uses only scope-independent end fields. Never raises.
+    """
+    try:
+        with lock(project.root / "locks" / "scoped-pause.lock"):
+            records = read_pauses(project)
+            keep, ended = [], []
+            for record in records:
+                if pause_ended(record, current_time=current_time, facts=facts):
+                    ended.append(record["name"])
+                else:
+                    keep.append(record)
+            if ended:
+                write_json(_path(project), {"version": 1, "pauses": keep})
+            return ended
+    except Exception:
+        return []
