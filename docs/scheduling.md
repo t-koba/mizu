@@ -63,7 +63,7 @@ Daemon roles reject this setting. See [configuration](configuration.md) for the
 separate `event_poll_seconds` policy and unchanged delivery/acknowledgement rules.
 
 `roles.<name>.event_wakes` narrows which wake kinds (queue message,
-work item, unacknowledged unit failure, wait, CI, operator wake, ready work,
+work item, undelivered unit failure, wait, CI, operator wake, ready work,
 code change) may admit a standalone
 `--event` dispatch of a role; the default is all kinds except the opt-in
 `unit_failure` failure fact. The runtime

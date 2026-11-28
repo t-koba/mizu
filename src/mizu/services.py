@@ -158,7 +158,7 @@ def event_watches(config: Config, project: Project) -> dict[str, list[str]]:
                 paths.append(str(project.root / "work-items"))
         if "unit_failure" in role.event_wakes:
             # Coarse, non-authoritative hint: admission still requires a new
-            # unacknowledged fact for this observer.
+            # undelivered fact for this observer.
             paths.append(str(project.root / "health" / "events"))
         if unscheduled_on_change:
             # Coarse published-code pointer: the persisted level state whose

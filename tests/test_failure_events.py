@@ -238,6 +238,19 @@ class FailureEventRoutingTests(Fixture):
         with self.assertRaises(Denied):
             self.page("reviewer")
 
+    def test_legacy_ack_state_upgrades_on_delivery(self):
+        emit_failure_event(self.project, "worker", "r1", ProtocolError("boom"))
+        self.subscribe("reviewer", ("unit_failure",))
+        path = self.ack_path("reviewer")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        write_json(path, {"schema": 1, "role": "reviewer", "acked": {}})
+        row = self.page("reviewer")["events"][0]
+        routing.record_delivery(self.project, "reviewer", [row])
+        state = read_json(path)
+        self.assertEqual(state, {"schema": 2, "role": "reviewer",
+                                 "acked": {}, "seen": {"worker": 0}})
+        self.assertEqual(self.page("reviewer")["events"], [])
+
     def test_malformed_ack_state_fails_closed(self):
         emit_failure_event(self.project, "worker", "r1", ProtocolError("boom"))
         self.subscribe("reviewer", ("unit_failure",))
@@ -294,9 +307,37 @@ class FailureEventRoutingTests(Fixture):
         self.subscribe("reviewer", ("unit_failure",))
         engine = Engine(self.config, driver=ScriptDriver())
         self.assertEqual(engine.run(self.project, "reviewer")["status"], "completed")
-        self.assertFalse(self.ack_path("reviewer").exists())
+        state = read_json(self.ack_path("reviewer"))
+        self.assertEqual(state["acked"], {})
+        self.assertEqual(state["seen"], {"worker": 0})
+        self.assertEqual(self.page("reviewer")["events"], [])
+        self.assertEqual(engine._dispatch_state(
+            self.project, "reviewer", engine.config.roles["reviewer"],
+            event_trigger=True)["skip"]["skipped"], "no-event")
+        emit_failure_event(self.project, "worker", "r2", ProtocolError("again"))
         self.assertEqual(self.page("reviewer")["events"][0]["event"],
-                         "unit_failure:worker:0")
+                         "unit_failure:worker:1")
+
+    def test_failed_subscriber_does_not_retrigger_on_same_generation(self):
+        emit_failure_event(self.project, "worker", "r1", ProtocolError("boom"))
+        self.subscribe("reviewer", ("unit_failure",))
+
+        def fail(context, prompt, profile):
+            raise ProtocolError("observer failed")
+
+        engine = Engine(self.config, driver=ScriptDriver(fail))
+        with self.assertRaises(ProtocolError):
+            engine.run(self.project, "reviewer")
+        state = read_json(self.ack_path("reviewer"))
+        self.assertEqual(state["acked"], {})
+        self.assertEqual(state["seen"], {"worker": 0})
+        self.assertEqual(engine._dispatch_state(
+            self.project, "reviewer", engine.config.roles["reviewer"],
+            event_trigger=True)["skip"]["skipped"], "no-event")
+        emit_failure_event(self.project, "worker", "r2", ProtocolError("again"))
+        self.assertEqual(engine._dispatch_state(
+            self.project, "reviewer", engine.config.roles["reviewer"],
+            event_trigger=True)["_dispatch"].admission, "unit_failure")
 
     def test_coarse_watch_follows_the_subscription(self):
         from mizu.services import event_watches

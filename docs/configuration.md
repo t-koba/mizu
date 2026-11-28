@@ -1208,7 +1208,8 @@ top of `ci_wake`, `check_result_wake`, queue wake declarations and
 
 A role subscribing to `unit_failure` sees at most one row per other configured
 source role: the latest fact under `health/events/<source>.json` whose
-generation is newer than that observer has acknowledged. A role never routes
+generation is newer than that observer's acknowledged or delivered generation.
+A role never routes
 its own failure to itself, because a failed unit cannot acknowledge it and
 self-routing would re-admit the same fact on every event-triggered run. The row names source `unit_failure`,
 the source role and unit, bounded `error_class`, `error`, `at` and `generation`,
@@ -1218,12 +1219,16 @@ text. An unsubscribed role sees no failure rows. An `--event` run admits on a
 pending fact only when the kind is subscribed; scheduled, daemon and explicit
 runs simply see pending facts in their opening. Acknowledgement is per observer
 and source: only a token listed in `ack_events` of a completed unit advances
-that source generation, replay of a token is idempotent, a stale token never
-acknowledges a newer fact, and a failed or tokenless unit leaves the fact
-pending. Each observer keeps one bounded generation map under
+that source's acknowledged generation, replay of a token is idempotent, and a
+stale token never acknowledges a newer fact. Delivery is separate from
+acknowledgement: when an opening carrying the fact reaches the model, that
+source generation is recorded as delivered, whether the unit succeeds or
+fails, so a coarse watch or a failed attempt cannot re-admit an unchanged
+generation; a genuinely new source generation becomes pending again. Each
+observer keeps one bounded acknowledgement/delivery map under
 `health/events/acks/<observer>.json`; malformed or oversized state fails
 closed. Subscribers get a coarse watch on `health/events` as a non-authoritative
-wake hint; dispatch still checks for a new unacknowledged fact.
+wake hint; dispatch still checks for a new undelivered fact.
 Interval/calendar timers, daemon
 loops, explicit `mizu run`, saved continuations and delegated or consulted
 children do not pass through this gate; a run that starts for such a reason

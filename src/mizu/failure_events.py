@@ -8,10 +8,13 @@ to ``unit_failure`` through ``roles.<name>.event_wakes``. It never interprets
 the recorded error text.
 
 Each observer owns one small acknowledgement file mapping a source role to the
-highest generation it has explicitly acknowledged. Reads touch only configured
-role names and bounded files; malformed or oversized state fails closed.
-Tokens are observer-bound like work-item event tokens and add no authority:
-acknowledgement also requires a delivered token selected in a completed unit.
+highest generation it has explicitly acknowledged, and to the highest generation
+actually delivered into an opening. Delivery bounds automatic retries: the same
+source generation is delivered once per observer, while acknowledgement remains
+an explicit, separate act by a completed unit. Reads touch only configured role
+names and bounded files; malformed or oversized state fails closed. Tokens are
+observer-bound like work-item event tokens and add no authority: acknowledgement
+also requires a delivered token selected in a completed unit.
 """
 from __future__ import annotations
 
@@ -22,7 +25,7 @@ from .run_health import (FAILURE_EVENT_KIND, MAX_ERROR_TEXT, MAX_FAILURE_EVENT_B
 from .smoke_refs import record_lock
 
 SOURCE = FAILURE_EVENT_KIND
-SCHEMA = 1
+SCHEMA = 2
 #: Ceiling for one observer's durable acknowledgement generation map.
 MAX_ACK_BYTES = 8192
 
@@ -64,16 +67,27 @@ def _row(fact):
 
 
 def _validate_acks(value, observer):
-    if (not isinstance(value, dict) or set(value) != {"schema", "role", "acked"}
-            or type(value["schema"]) is not int or value["schema"] != SCHEMA
-            or value["role"] != observer or not isinstance(value["acked"], dict)
-            or len(canonical(value["acked"])) > MAX_ACK_BYTES):
+    # Schema 1 held only `acked`; it is read as an empty delivery map and the
+    # next write upgrades the file. Later schemas require both maps.
+    if (not isinstance(value, dict) or value.get("role") != observer
+            or type(value.get("schema")) is not int or value["schema"] not in (1, SCHEMA)
+            or not isinstance(value.get("acked"), dict)):
         raise Denied("Malformed unit-failure acknowledgement state")
-    for source, generation in value["acked"].items():
-        identifier(source)
-        if (type(generation) is not int
-                or not 0 <= generation <= MAX_FAILURE_GENERATION):
-            raise Denied("Malformed unit-failure acknowledgement generation")
+    if (set(value) != {"schema", "role", "acked"}
+            and set(value) != {"schema", "role", "acked", "seen"}):
+        raise Denied("Malformed unit-failure acknowledgement state")
+    if (value["schema"] == SCHEMA) != ("seen" in value):
+        raise Denied("Malformed unit-failure acknowledgement state")
+    seen = value.get("seen", {})
+    if (not isinstance(seen, dict)
+            or len(canonical({"acked": value["acked"], "seen": seen})) > MAX_ACK_BYTES):
+        raise Denied("Malformed unit-failure acknowledgement state")
+    for mapping in (value["acked"], seen):
+        for source, generation in mapping.items():
+            identifier(source)
+            if (type(generation) is not int
+                    or not 0 <= generation <= MAX_FAILURE_GENERATION):
+                raise Denied("Malformed unit-failure acknowledgement generation")
 
 
 def _read_acks(project, observer, roles=None):
@@ -84,21 +98,27 @@ def _read_acks(project, observer, roles=None):
     except FileNotFoundError:
         value = None
     if value is None:
-        return {"schema": SCHEMA, "role": observer, "acked": {}}
+        return {"schema": SCHEMA, "role": observer, "acked": {}, "seen": {}}
     _validate_acks(value, observer)
+    state = {"schema": SCHEMA, "role": observer, "acked": value["acked"],
+             "seen": value.get("seen", {})}
     if roles is None:
-        return value
+        return state
     # State for a role not configured in this project is retained but never
     # selected as a wake source.
-    return {**value, "acked": {source: generation for source, generation in value["acked"].items()
-                               if source in roles}}
+    return {**state, "acked": {source: generation for source, generation in state["acked"].items()
+                               if source in roles},
+            "seen": {source: generation for source, generation in state["seen"].items()
+                     if source in roles}}
 
 
 def pending(project, observer, *, roles=None, subscribed=True):
     """One latest unacknowledged fact per configured source role.
 
     ``subscribed`` reflects ``roles.<name>.event_wakes``: an unsubscribed
-    observer sees no failure facts. A role never routes its own failure to
+    observer sees no failure facts. A generation already delivered into an
+    opening is not pending again; acknowledgement is a separate act. A role
+    never routes its own failure to
     itself: a failed unit cannot acknowledge it, so self-routing would repeat
     the fact on every event-triggered run. Malformed facts or acknowledgement
     state fail closed instead of guessing a generation.
@@ -110,13 +130,17 @@ def pending(project, observer, *, roles=None, subscribed=True):
     names = tuple(project.roles if roles is None else roles)
     for name in names:
         identifier(name)
-    acked = _read_acks(project, observer, roles=set(names))["acked"]
+    state = _read_acks(project, observer, roles=set(names))
     rows = []
     for name in names:
         if name == observer:
             continue  # A failed role cannot acknowledge its own fact; no loop.
         fact = read_failure_event(project, name)
-        if fact is None or fact["generation"] <= acked.get(name, -1):
+        if fact is None:
+            continue
+        generation = fact["generation"]
+        delivered = max(state["acked"].get(name, -1), state["seen"].get(name, -1))
+        if generation <= delivered:
             continue
         rows.append(_row(fact))
     return {**page, "events": rows}
@@ -164,6 +188,35 @@ def _validated_payload(observer, event):
 def acknowledgement_payload(observer, event):
     """Validate one delivered token and its frozen payload before finish."""
     return _validated_payload(identifier(observer), event)
+
+
+def record_delivery(project, observer, events):
+    """Bind delivered event generations without acknowledging them.
+
+    Host-only, at the prompt handoff boundary. A fact handed to a unit is a
+    delivered fact whether the unit succeeds or fails; recording it here keeps
+    a failed opt-in observer from re-admitting on the same source generation.
+    """
+    identifier(observer)
+    if not isinstance(events, list):
+        raise Denied("Invalid unit-failure delivery batch")
+    selected = [acknowledgement_payload(observer, event) for event in events]
+    with record_lock(project.root):
+        state = _read_acks(project, observer)
+        changed = False
+        for payload in selected:
+            source = payload["role"]
+            generation = payload["generation"]
+            if generation <= state["acked"].get(source, -1):
+                continue
+            if generation > state["seen"].get(source, -1):
+                state["seen"][source] = generation
+                changed = True
+        if changed:
+            _validate_acks(state, observer)
+            path = _ack_path(project, observer)
+            mkdir(path.parent)
+            write_json(path, state)
 
 
 def acknowledge(project, observer, events):

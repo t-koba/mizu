@@ -439,12 +439,17 @@ class EngineRunMixin:
                 # credited. Deferring to the handoff keeps a setup failure
                 # before the driver call from consuming an unseen wake.
                 opening_queues = decoded.get("queues", [])
+                opening_failures = decoded.get("failure_events", [])
 
                 def credit_opening_handoff():
                     try:
                         queue_facts.deliver_opening(project, role_name, opening_queues,
                                                     context.run_dir.name)
                     except (Denied, OSError, ValueError):
+                        pass
+                    try:
+                        failure_events.record_delivery(project, role_name, opening_failures)
+                    except (Denied, OSError, ValueError, TypeError):
                         pass
 
                 context._opening_handoff = credit_opening_handoff
