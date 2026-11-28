@@ -191,6 +191,11 @@ class FailureEventRoutingTests(Fixture):
         self.assertEqual(len(row["ack_token"]), 64)
         self.assertEqual(self.page("reporter")["events"], [])
 
+    def test_a_role_never_routes_its_own_failure_to_itself(self):
+        emit_failure_event(self.project, "worker", "r1", ProtocolError("boom"))
+        self.subscribe("worker", ("unit_failure",))
+        self.assertEqual(self.page("worker")["events"], [])
+
     def test_repeated_observation_is_stable_until_explicit_acknowledgement(self):
         emit_failure_event(self.project, "worker", "run-1", ProtocolError("boom"))
         self.subscribe("reviewer", ("unit_failure",))

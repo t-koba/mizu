@@ -1206,9 +1206,11 @@ unit (and no Windows poll task) for it. The list is an additional gate on
 top of `ci_wake`, `check_result_wake`, queue wake declarations and
 `work_item_events`, which keep their meaning.
 
-A role subscribing to `unit_failure` sees at most one row per configured source
-role: the latest fact under `health/events/<source>.json` whose generation is
-newer than that observer has acknowledged. The row names source `unit_failure`,
+A role subscribing to `unit_failure` sees at most one row per other configured
+source role: the latest fact under `health/events/<source>.json` whose
+generation is newer than that observer has acknowledged. A role never routes
+its own failure to itself, because a failed unit cannot acknowledge it and
+self-routing would re-admit the same fact on every event-triggered run. The row names source `unit_failure`,
 the source role and unit, bounded `error_class`, `error`, `at` and `generation`,
 the relative `evidence` file, a stable event identity and an `ack_token`
 comparable to a work-item event token. The kernel never interprets the error

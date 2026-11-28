@@ -98,8 +98,10 @@ def pending(project, observer, *, roles=None, subscribed=True):
     """One latest unacknowledged fact per configured source role.
 
     ``subscribed`` reflects ``roles.<name>.event_wakes``: an unsubscribed
-    observer sees no failure facts. Malformed facts or acknowledgement state
-    fail closed instead of guessing a generation.
+    observer sees no failure facts. A role never routes its own failure to
+    itself: a failed unit cannot acknowledge it, so self-routing would repeat
+    the fact on every event-triggered run. Malformed facts or acknowledgement
+    state fail closed instead of guessing a generation.
     """
     identifier(observer)
     page = {"role": observer, "subscribed": (SOURCE,) if subscribed else (), "events": []}
@@ -111,6 +113,8 @@ def pending(project, observer, *, roles=None, subscribed=True):
     acked = _read_acks(project, observer, roles=set(names))["acked"]
     rows = []
     for name in names:
+        if name == observer:
+            continue  # A failed role cannot acknowledge its own fact; no loop.
         fact = read_failure_event(project, name)
         if fact is None or fact["generation"] <= acked.get(name, -1):
             continue
