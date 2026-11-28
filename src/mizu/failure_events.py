@@ -200,6 +200,8 @@ def record_delivery(project, observer, events):
     identifier(observer)
     if not isinstance(events, list):
         raise Denied("Invalid unit-failure delivery batch")
+    if not events:
+        return  # No delivery to record: do not read state or take the writer lock.
     selected = [acknowledgement_payload(observer, event) for event in events]
     with record_lock(project.root):
         state = _read_acks(project, observer)

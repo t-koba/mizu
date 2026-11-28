@@ -7,6 +7,7 @@ reaction uses the fact without changing control state.
 """
 import dataclasses
 import json
+from unittest import mock
 
 from support import Fixture, ScriptDriver
 from mizu import failure_events as routing
@@ -237,6 +238,12 @@ class FailureEventRoutingTests(Fixture):
         self.subscribe("reviewer", ("unit_failure",))
         with self.assertRaises(Denied):
             self.page("reviewer")
+
+    def test_empty_delivery_takes_no_record_lock(self):
+        with mock.patch.object(routing, "record_lock") as lock:
+            routing.record_delivery(self.project, "reviewer", [])
+        lock.assert_not_called()
+        self.assertFalse(self.ack_path("reviewer").exists())
 
     def test_legacy_ack_state_upgrades_on_delivery(self):
         emit_failure_event(self.project, "worker", "r1", ProtocolError("boom"))
