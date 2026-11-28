@@ -88,7 +88,7 @@ class AcceptanceTests(Fixture):
             with patch.object(acceptance, 'effective_projection', wraps=acceptance.effective_projection) as projection:
                 header = json.loads(prompt())['published_snapshot']
             projection.assert_called_once_with(self.project, ctx.snapshot)
-            self.assertEqual(set(header), {'id', 'code_digest', 'created_at', 'state', 'summary',
+            self.assertEqual(set(header), {'id', 'code_digest', 'created_at', 'summary',
                                            'verification', 'effective_verification',
                                            'effective_verification_diagnostic'})
             self.assertIsNone(header['verification'])

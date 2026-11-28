@@ -53,7 +53,7 @@ class DelegationGateContractTests(Fixture):
         classified = [operation for category in (
             "parent_control_plane", "parent_snapshot_only", "parent_exact_job_wait",
             "parent_denied") for operation in MATRIX[category]]
-        classified.append("vcs_read")
+        classified.extend(("vcs_read", "snapshot_note_read"))
         self.assertEqual(len(classified), len(set(classified)))
         self.assertEqual(set(classified), set(Context._DISPATCH))
 

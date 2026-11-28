@@ -26,7 +26,7 @@ class FinishOutcomeTests(Fixture):
     def test_default_role_preserves_finish_definition(self):
         role = self.config.roles["consult"]
         self.assertEqual(role.finish_outcomes, ("continue", "wait", "blocked", "done"))
-        [finish] = tool_definitions(("finish",), role=role)
+        [finish] = [t for t in tool_definitions(("finish",), role=role) if t["operation"] == "finish"]
         self.assertEqual((finish["description"], finish["inputSchema"]),
                          finish_definition(role.finish_outcomes, review_verdict=False, role=role))
         self.assertNotIn("review_verdict", finish["inputSchema"]["properties"])
@@ -54,7 +54,7 @@ class FinishOutcomeTests(Fixture):
     def test_check_wait_fact_and_schema_follow_the_capability(self):
         role = self.config.roles["consult"]
         checker = replace(role, capabilities=(*role.capabilities, "check_job"))
-        [finish] = tool_definitions(("finish",), role=checker, config=self.config)
+        [finish] = [t for t in tool_definitions(("finish",), role=checker, config=self.config) if t["operation"] == "finish"]
         self.assertIn("wait_for_check selects a check job owned by this unit.",
                       finish["description"])
         fields = finish["inputSchema"]["properties"]
@@ -62,7 +62,7 @@ class FinishOutcomeTests(Fixture):
 
     def test_writable_done_states_the_verification_fact(self):
         role = self.config.roles["worker"]
-        [finish] = tool_definitions(("finish",), role=role, config=self.config)
+        [finish] = [t for t in tool_definitions(("finish",), role=role, config=self.config) if t["operation"] == "finish"]
         self.assertIn("Writable units accept done only after configured verification passes.",
                       finish["description"])
 
@@ -92,7 +92,7 @@ class FinishOutcomeTests(Fixture):
     def test_subset_removes_unavailable_outcomes_and_wait_fields(self):
         role = self.configure(["blocked", "continue"])
         self.assertEqual(role.finish_outcomes, ("blocked", "continue"))
-        [finish] = tool_definitions(("finish",), role=role)
+        [finish] = [t for t in tool_definitions(("finish",), role=role) if t["operation"] == "finish"]
         fields = finish["inputSchema"]["properties"]
         self.assertEqual(fields["outcome"]["enum"], ["blocked", "continue"])
         self.assertNotIn("wait_for_check", fields)

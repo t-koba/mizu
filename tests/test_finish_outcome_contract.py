@@ -105,7 +105,7 @@ class FinishOutcomeContractTests(Fixture):
         self.assertIn("no wake deadline for a read-only unit", text)
         self.assertNotIn("sets a wake deadline", text)
         self.assertNotIn("wait_for_check selects", text)
-        [finish] = tool_definitions(("finish",), role=role, config=self.config)
+        [finish] = [t for t in tool_definitions(("finish",), role=role, config=self.config) if t["operation"] == "finish"]
         self.assertIn("\n\n" + text + "\n\n", finish["description"])
         ctx = self.context("consult")
         for prompt in (prompt_for(ctx), prompt_delta_for(ctx)):
@@ -159,7 +159,7 @@ class FinishOutcomeContractTests(Fixture):
                 self.assertIn(claim, contract)
                 for phrase in forbidden:
                     self.assertNotIn(phrase, contract)
-                [finish] = tool_definitions(("finish",), role=unit, config=self.config)
+                [finish] = [t for t in tool_definitions(("finish",), role=unit, config=self.config) if t["operation"] == "finish"]
                 field = finish["inputSchema"]["properties"]["wait_seconds"]["description"]
                 self.assertIn(field_claim, field)
 
@@ -187,7 +187,7 @@ class FinishOutcomeContractTests(Fixture):
         writer = replace(role, workspace="write")
 
         def description(unit):
-            [finish] = tool_definitions(("finish",), role=unit, config=self.config)
+            [finish] = [t for t in tool_definitions(("finish",), role=unit, config=self.config) if t["operation"] == "finish"]
             return finish["inputSchema"]["properties"]["next_step"]["description"]
 
         self.assertEqual(description(writer), carries)
@@ -219,7 +219,7 @@ class FinishOutcomeContractTests(Fixture):
     def test_tool_description_and_unit_opening_share_the_derived_text(self):
         role = self.configure(effects='waiting = ["blocked"]\n')
         contract = _writer_continuation_contract(role.finish_outcomes, self.config, role)
-        [finish] = tool_definitions(("finish",), role=role, config=self.config)
+        [finish] = [t for t in tool_definitions(("finish",), role=role, config=self.config) if t["operation"] == "finish"]
         self.assertIn("\n\n" + contract + "\n\n", finish["description"])
         ctx = self.context("consult")
         for prompt in (prompt_for(ctx), prompt_delta_for(ctx)):
