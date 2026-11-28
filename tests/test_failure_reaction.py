@@ -130,6 +130,21 @@ class FailureReactionTests(Fixture):
         self.assertEqual(cause["kind"], "failure_reaction")
         self.assertEqual(read_pauses(self.project)[0]["ends"]["kind"], END_TIME)
 
+    def test_active_pause_is_visible_in_project_status(self):
+        reaction = failure_reaction(self.configured(
+            failure_pause_scope="project", max_failures=1))
+        apply_failure_reaction(self.project, "worker", ProtocolError("boom"),
+                               reaction, failures=1)
+        status = self.project.status()
+        self.assertEqual(status["control"]["paused"], False)
+        self.assertEqual(len(status["scoped_pauses"]), 1)
+        shown = status["scoped_pauses"][0]
+        self.assertEqual(shown["name"], "failure-project")
+        self.assertEqual(shown["cause"]["kind"], "failure_reaction")
+        self.assertTrue(_valid_end(shown["ends"]))
+        self.assertFalse(shown["ended"])
+        self.assertFalse(self.project.control()["paused"])
+
 
 class FailureReactionConfigTests(Fixture):
 
@@ -149,7 +164,7 @@ class FailureReactionConfigTests(Fixture):
                      'failure_pause_seconds = 1',
                      'failure_pause_seconds = 86400',
                      'failure_pause_end_role = ""',
-                     'failure_pause_end_role = "reviewer.one-2"'):
+                     'failure_pause_end_role = "reviewer-two"'):
             with self.subTest(valid=line):
                 raw = self.write_limit(line)
                 try:
@@ -160,6 +175,8 @@ class FailureReactionConfigTests(Fixture):
                      'failure_pause_seconds = 0',
                      'failure_pause_seconds = 86401',
                      'failure_pause_end_role = "../escape"',
+                     'failure_pause_end_role = "reviewer.one-2"',
+                     'failure_pause_end_role = "Reviewer"',
                      'failure_pause_end_role = "bad name"',
                      'failure_pause_end_role = "' + 'a' * 64 + '"'):
             with self.subTest(invalid=line):
@@ -176,4 +193,8 @@ class FailureReactionConfigTests(Fixture):
         limits = types.SimpleNamespace(failure_pause_scope="project",
                                        max_failures=1, failure_pause_seconds=0,
                                        failure_pause_end_role="")
+        self.assertEqual(failure_reaction(types.SimpleNamespace(limits=limits)), inert())
+        limits = types.SimpleNamespace(failure_pause_scope="role",
+                                       max_failures=1, failure_pause_seconds=300,
+                                       failure_pause_end_role="Reviewer")
         self.assertEqual(failure_reaction(types.SimpleNamespace(limits=limits)), inert())

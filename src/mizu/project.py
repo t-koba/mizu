@@ -322,7 +322,8 @@ class Project:
         from .admission import waiting as admission_waiting
         from .check_jobs import deferrals, outstanding
         from .selection import project_status
-        from .run_health import finish_only_rates
+        from .run_health import finish_only_rates, observed_facts
+        from . import scoped_pause as _scoped_pause
         snapshot = self.snapshots.get()
         from .acceptance import retained_projection
         retained = retained_projection(self, snapshot)
@@ -374,6 +375,12 @@ class Project:
                 # A role the check queue holds now, with the bound that ends it.
                 "check_waits": deferrals(self),
                 "check_results": outstanding(self),
+                # Active scoped pauses gate runs without touching control.paused,
+                # so expose them with their opaque cause and end condition.
+                "scoped_pauses": [
+                    {**record, "ended": _scoped_pause.pause_ended(
+                        record, current_time=now(), facts=observed_facts(self))}
+                    for record in _scoped_pause.read_pauses(self)],
                 # The roles waiting for an execution slot now, so a waiter is
                 # distinguishable from a running role and from one that was
                 # never admitted.

@@ -751,8 +751,8 @@ def failure_reaction(config) -> dict:
         if type(seconds) is not int or not low <= seconds <= high:
             return dict(inert)
         end_role = getattr(limits, "failure_pause_end_role")
-        if (not isinstance(end_role, str) or len(end_role) > 63
-                or (end_role and not re.fullmatch(r"[A-Za-z0-9_.-]+", end_role))):
+        if (not isinstance(end_role, str)
+                or (end_role and not ID.fullmatch(end_role))):
             return dict(inert)
         return {"scope": scope, "after": after, "seconds": seconds,
                 "end_role": end_role}
@@ -1730,9 +1730,9 @@ def load(file: Path) -> Config:
             continue
         if k == "failure_pause_end_role":
             name = string(v, "limits.failure_pause_end_role")
-            if len(name) > 63 or (name and not re.fullmatch(r"[A-Za-z0-9_.-]+", name)):
+            if name and not ID.fullmatch(name):
                 raise ConfigError(
-                    "limits.failure_pause_end_role must be empty or an identifier of at most 63 chars")
+                    "limits.failure_pause_end_role must be empty or a role identifier")
             continue
         low, high = _LIMIT_RANGES[k]
         number(v, f"limits.{k}", low, high)
