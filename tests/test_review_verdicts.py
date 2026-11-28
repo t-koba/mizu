@@ -373,13 +373,15 @@ class ReviewVerdictTests(PublishFixture):
 
     def test_finish_tool_scopes_typed_verdict_to_authorized_reviewer(self):
         for name in ("worker", "searcher", "consult"):
-            [finish] = tool_definitions(("finish",), role=self.config.roles[name], config=self.config)
+            [finish] = [t for t in tool_definitions(("finish",), role=self.config.roles[name], config=self.config)
+                       if t["operation"] == "finish"]
             self.assertNotIn("review_verdict", finish["inputSchema"]["properties"])
             self.assertNotIn("review_verdict", finish["description"])
             self.assertNotIn("A summary cannot approve", finish["description"])
         reviewer = self.config.roles["reviewer"]
         self.assertTrue(reviews.authorized(self.config, reviewer))
-        [finish] = tool_definitions(("finish",), role=reviewer, config=self.config)
+        [finish] = [t for t in tool_definitions(("finish",), role=reviewer, config=self.config)
+                     if t["operation"] == "finish"]
         self.assertEqual(finish["inputSchema"]["properties"]["review_verdict"],
                          {"type": "string", "enum": ["approve", "changes_requested"]})
         self.assertIn("seal approve or changes_requested", finish["description"])
@@ -387,14 +389,16 @@ class ReviewVerdictTests(PublishFixture):
         # Revoking the capability removes both even for that role name.
         revoked = dataclasses.replace(reviewer, capabilities=tuple(
             cap for cap in reviewer.capabilities if cap != "review_verdict"))
-        [finish] = tool_definitions(("finish",), role=revoked, config=self.config)
+        [finish] = [t for t in tool_definitions(("finish",), role=revoked, config=self.config)
+                    if t["operation"] == "finish"]
         self.assertNotIn("review_verdict", finish["inputSchema"]["properties"])
         self.assertNotIn("A summary cannot approve", finish["description"])
         # Without a bound role/config the full manual and unscoped schema remain.
         self.assertEqual(tool_definitions(("finish",))[0]["inputSchema"], DEFINITIONS["finish"][1])
         open_config = dataclasses.replace(self.config, publication=dataclasses.replace(
             self.config.publication, reviewer_role=""))
-        [finish] = tool_definitions(("finish",), role=reviewer, config=open_config)
+        [finish] = [t for t in tool_definitions(("finish",), role=reviewer, config=open_config)
+                    if t["operation"] == "finish"]
         self.assertIn("review_verdict", finish["inputSchema"]["properties"])
 
     def test_state_only_republication_keeps_approval_and_skips_reviewer(self):

@@ -35,8 +35,8 @@ class StateReadTests(Fixture):
         # review_verdict only changes the finish tool's schema; it never
         # becomes an operation of its own.
         for ordinary, operations in (
-                (("finish",), ("finish",)),
-                (("finish", "report"), ("finish", "report", "report_read"))):
+                (("finish",), ("finish", "snapshot_note_read")),
+                (("finish", "report"), ("finish", "report", "snapshot_note_read", "report_read"))):
             caps = ordinary + ("review_verdict",)
             with self.subTest(capabilities=caps):
                 expected = [{"name": "mizu_" + name, "operation": name,

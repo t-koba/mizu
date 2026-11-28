@@ -24,11 +24,14 @@ class ToolEffectTests(Fixture):
                          'unknown_tool = "This operation is not advertised."\n')
         config = load(self.file)
         capabilities = ("materialize", "read")
-        effect, other = tool_definitions(capabilities, config=config)
-        base_effect, base_other = tool_definitions(capabilities)
+        defined = {t["operation"]: t for t in tool_definitions(capabilities, config=config)}
+        base = {t["operation"]: t for t in tool_definitions(capabilities)}
+        effect, other = defined["materialize"], defined["read"]
+        base_effect, base_other = base["materialize"], base["read"]
         self.assertEqual(effect, {**base_effect, "description": base_effect["description"] + "\n\n" + statement})
         self.assertEqual(other, base_other)
-        self.assertEqual(tool_definitions(("read",), config=config), [base_other])
+        self.assertEqual([t for t in tool_definitions(("read",), config=config)
+                          if t["operation"] != "snapshot_note_read"], [base_other])
 
     def test_empty_configuration_preserves_every_description(self):
         self.assertEqual(self.config.tool_effects, {})
@@ -47,7 +50,8 @@ class ToolEffectTests(Fixture):
         with self.file.open('a', encoding='utf-8') as stream:
             stream.write(f'\n[tool_effects]\nfinish = {json.dumps(statement)}\n')
         role = replace(self.config.roles["consult"], finish_outcomes=("done",))
-        [finish] = tool_definitions(("finish",), role=role, config=load(self.file))
+        [finish] = [t for t in tool_definitions(("finish",), role=role, config=load(self.file))
+                    if t["operation"] == "finish"]
         description, schema = self.expected_finish(role, load(self.file))
         self.assertEqual(finish["description"], description + "\n\n" + statement)
         self.assertEqual(finish["inputSchema"], schema)

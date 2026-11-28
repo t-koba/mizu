@@ -45,7 +45,8 @@ class RetainedEvidenceTests(Fixture):
         for granted, denied in (OPS, OPS[::-1]):
             self.ctx.role = dataclasses.replace(self.ctx.role, capabilities=(granted, "finish"))
             tools = tool_definitions(self.ctx.role.capabilities)
-            self.assertEqual({tool["operation"] for tool in tools}, {granted, "finish"})
+            self.assertEqual({tool["operation"] for tool in tools},
+                             {granted, "finish", "snapshot_note_read"})
             self.assertEqual(next(tool["inputSchema"] for tool in tools if tool["operation"] == granted),
                              DEFINITIONS[granted][1])
             with self.assertRaisesRegex(Denied, "no capability"):
