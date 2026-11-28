@@ -113,7 +113,7 @@ class EngineRunMixin:
         role = self.config.roles[role_name]
         control = project.control()
         if (not control.get("armed") or
-                _scoped_pause.is_paused(project, role_name, control=control,
+                _scoped_pause.gate_paused(project, role_name, control=control,
                                         facts=lambda: observed_facts(project))):
             raise Denied("Project is unarmed or paused")  # Before any maintenance or probe.
         DelegationJobs.guard(project.root)

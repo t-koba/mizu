@@ -7,12 +7,13 @@ it — either a wall-clock time, an observed named fact at a generation, or
 any-of several such conditions. The kernel ends a pause by matching its end
 condition, not by reading the cause.
 
-The gates in ``role_admission`` and ``engine_run`` consult ``is_paused``, so a
-recorded pause blocks daemon scheduling and run entry. Gates end pauses by time
-or by a named fact whose observed generation comes from durable success events;
-the kernel matches the name and generation, never the opaque cause. The
-failure reaction that decides when to record a pause is configuration policy,
-kept outside this mechanism. Reads fail closed and never raise.
+The gates in ``role_admission`` and ``engine_run`` consult ``gate_paused``, so
+a recorded pause blocks daemon scheduling and run entry until its time or named
+fact end is met; due records are then retired at the next gate. The observed
+fact generation comes from durable success events; the kernel matches the name
+and generation, never the opaque cause. The failure reaction that decides when
+to record a pause is configuration policy, kept outside this mechanism. Reads
+fail closed and never raise.
 """
 from __future__ import annotations
 
@@ -243,6 +244,41 @@ def pause_ended(pause, *, current_time, facts):
     return False
 
 
+def _resolve_facts(facts):
+    """Return a facts dict from a dict or lazy callable; fail closed as empty."""
+    if callable(facts):
+        try:
+            supplied = facts()
+        except Exception:
+            supplied = None
+        return supplied if isinstance(supplied, dict) else {}
+    return facts if isinstance(facts, dict) else {}
+
+
+def _retire_due(records, *, current_time, facts):
+    """Split records into survivors and names whose end has been met."""
+    keep, ended = [], []
+    for record in records:
+        if pause_ended(record, current_time=current_time, facts=facts):
+            ended.append(record["name"])
+        else:
+            keep.append(record)
+    return keep, ended
+
+
+def _records_gate(records, role_name, *, current_time, facts):
+    """Pure record-to-gate evaluation; resolves facts only for applicable records."""
+    observed = None
+    for pause in records:
+        if not applies_to(pause, role_name=role_name):
+            continue
+        if observed is None:
+            observed = _resolve_facts(facts)
+        if not pause_ended(pause, current_time=current_time, facts=observed):
+            return True
+    return False
+
+
 def is_paused(project, role_name, *, current_time=None, facts=None, control=None):
     """Whether the global control flag or any active scoped pause gates a role.
 
@@ -253,8 +289,8 @@ def is_paused(project, role_name, *, current_time=None, facts=None, control=None
     returning it; a callable is resolved lazily only when an applicable pause
     exists, and a failed resolution leaves fact ends unmet (fail closed). Time
     ends also accept epoch seconds (the daemon's clock). Pure with respect to
-    pause state — ending due pauses durably is ``end_due``'s job. Never raises
-    and fails closed to paused when control state cannot be read.
+    pause state — production gates use ``gate_paused`` to retire due records.
+    Never raises and fails closed to paused when control state cannot be read.
     """
     if control is None:
         try:
@@ -264,25 +300,51 @@ def is_paused(project, role_name, *, current_time=None, facts=None, control=None
     if bool(control.get("paused")):
         return True
     when = now() if current_time is None else current_time
-    observed = None
     try:
-        for pause in read_pauses(project):
-            if not applies_to(pause, role_name=role_name):
-                continue
-            if observed is None:
-                if callable(facts):
-                    try:
-                        supplied = facts()
-                    except Exception:
-                        supplied = None
-                    observed = supplied if isinstance(supplied, dict) else {}
-                else:
-                    observed = facts if isinstance(facts, dict) else {}
-            if not pause_ended(pause, current_time=when, facts=observed):
-                return True
+        return _records_gate(read_pauses(project), role_name,
+                             current_time=when, facts=facts)
     except Exception:
         return False
-    return False
+
+
+def gate_paused(project, role_name, *, current_time=None, facts=None, control=None):
+    """Whether a role is gated, retiring due pause records in one locked read.
+
+    Takes one lock and one read of the pause store, retires every record whose
+    fact/time end is met, persists the survivors only when something ended, and
+    gates on those survivors. Ends are matched solely through ``pause_ended``;
+    causes are never read. Facts are resolved lazily only when records exist.
+    If the retirement pass fails, the pure ``is_paused`` gate decides from the
+    same records, so a failed write cannot change admission; retirement is
+    retried at the next gate. Never raises; control errors fail closed.
+    """
+    if control is None:
+        try:
+            control = project.control()
+        except Exception:
+            control = {"paused": True}
+    try:
+        if bool(control.get("paused")):
+            return True
+    except Exception:
+        return True
+    try:
+        when = now() if current_time is None else current_time
+    except Exception:
+        return True
+    try:
+        with lock(project.root / "locks" / "scoped-pause.lock"):
+            records = read_pauses(project)
+            if not records:
+                return False
+            observed = _resolve_facts(facts)
+            keep, _ended = _retire_due(records, current_time=when, facts=observed)
+            if _ended:
+                write_json(_path(project), {"version": 1, "pauses": keep})
+            return _records_gate(keep, role_name, current_time=when, facts=observed)
+    except Exception:
+        return is_paused(project, role_name, current_time=when,
+                         facts=facts, control=control)
 
 
 def end_due(project, *, current_time, facts) -> list:
@@ -294,12 +356,7 @@ def end_due(project, *, current_time, facts) -> list:
     try:
         with lock(project.root / "locks" / "scoped-pause.lock"):
             records = read_pauses(project)
-            keep, ended = [], []
-            for record in records:
-                if pause_ended(record, current_time=current_time, facts=facts):
-                    ended.append(record["name"])
-                else:
-                    keep.append(record)
+            keep, ended = _retire_due(records, current_time=current_time, facts=facts)
             if ended:
                 write_json(_path(project), {"version": 1, "pauses": keep})
             return ended

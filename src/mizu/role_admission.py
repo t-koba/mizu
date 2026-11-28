@@ -169,7 +169,7 @@ def should_run(project: Project, snapshot: dict, current_time: float | None = No
         return False
     facts = _scheduling.DaemonFacts(
         armed=bool(control.get("armed")),
-        paused=_scoped_pause.is_paused(project, role_name, current_time=current_time,
+        paused=_scoped_pause.gate_paused(project, role_name, current_time=current_time,
                                        control=control,
                                        facts=lambda: observed_facts(project)),
         draining=bool(control.get("draining")),

@@ -13,7 +13,8 @@ from mizu.errors import Denied
 from mizu.fs import read_json, write_json
 from mizu.scoped_pause import (
     END_ANY, END_FACT, END_TIME, MAX_ANY_ENDS, MAX_PAUSES, SCOPE_PROJECT, SCOPE_ROLE,
-    _valid_end, applies_to, end_due, end_pause, is_paused as _is_paused, pause_ended,
+    _valid_end, applies_to, end_due, end_pause, gate_paused,
+    is_paused as _is_paused, pause_ended,
     read_pauses, record_pause,
 )
 
@@ -321,6 +322,70 @@ class ScopedPauseGatingTests(Fixture):
         self.assertEqual(ended, ["p"])
         self.assertFalse(_is_paused(self.project, "worker"))
 
+    def test_gate_retires_time_ended_pause_without_resume(self):
+        record_pause(self.project, name="p", scope=role_scope("worker"),
+                     cause=cause(), ends=time_end("2030-01-01T00:00:00+00:00"))
+        self.assertTrue(gate_paused(self.project, "worker",
+                                    current_time="2029-01-01T00:00:00+00:00"))
+        self.assertEqual(len(read_pauses(self.project)), 1)
+        self.assertFalse(gate_paused(self.project, "worker",
+                                     current_time="2031-01-01T00:00:00+00:00"))
+        self.assertEqual(read_pauses(self.project), [])
+
+    def test_gate_keeps_fact_ended_pause_until_the_fact_arrives(self):
+        record_pause(self.project, name="p", scope=role_scope("worker"),
+                     cause=cause(), ends=fact_end("unit_success", "worker", 3))
+        self.assertTrue(gate_paused(self.project, "worker"))
+        self.assertTrue(gate_paused(self.project, "worker",
+                                    facts={("unit_success", "worker"): 2}))
+        self.assertEqual(len(read_pauses(self.project)), 1)
+        self.assertFalse(gate_paused(self.project, "worker",
+                                     facts={("unit_success", "worker"): 3}))
+        self.assertEqual(read_pauses(self.project), [])
+
+    def test_gate_reuses_capacity_after_many_expired_pauses(self):
+        for round_no in range(2):
+            for i in range(MAX_PAUSES):
+                self.assertIsNotNone(record_pause(
+                    self.project, name="p%d-%04d" % (round_no, i),
+                    scope=project_scope(), cause=cause(),
+                    ends=time_end("2030-01-01T00:00:00+00:00")))
+            self.assertIsNone(record_pause(
+                self.project, name="overflow", scope=project_scope(),
+                cause=cause(), ends=time_end("2040-01-01T00:00:00+00:00")))
+            self.assertFalse(gate_paused(
+                self.project, "worker", current_time="2031-01-01T00:00:00+00:00"))
+            self.assertEqual(read_pauses(self.project), [])
+        self.assertIsNotNone(record_pause(
+            self.project, name="new", scope=project_scope(), cause=cause(),
+            ends=time_end("2040-01-01T00:00:00+00:00")))
+        self.assertEqual([r["name"] for r in read_pauses(self.project)], ["new"])
+
+    def test_control_pause_still_gates_through_gate_paused(self):
+        record_pause(self.project, name="p", scope=role_scope("worker"),
+                     cause=cause(), ends=time_end("2030-01-01T00:00:00+00:00"))
+        control = self.project.set_control(paused=True, reason="manual")
+        self.assertTrue(gate_paused(self.project, "worker", control=control,
+                                    current_time="2031-01-01T00:00:00+00:00"))
+        self.assertEqual([r["name"] for r in read_pauses(self.project)], ["p"])
+
+    def test_gate_resolves_facts_lazily_and_falls_back_on_write_failure(self):
+        def boom():
+            raise AssertionError("facts resolved without a pause")
+
+        self.assertFalse(gate_paused(self.project, "worker", facts=boom))
+        record_pause(self.project, name="p", scope=role_scope("worker"),
+                     cause=cause(), ends=time_end("2030-01-01T00:00:00+00:00"))
+        with patch("mizu.scoped_pause.write_json", side_effect=OSError("read-only")):
+            self.assertFalse(gate_paused(self.project, "worker",
+                                         current_time="2031-01-01T00:00:00+00:00"))
+        # The failed retirement cannot change the decision, and the record is
+        # retried at the next gate rather than lost or left gating forever.
+        self.assertEqual(len(read_pauses(self.project)), 1)
+        self.assertFalse(gate_paused(self.project, "worker",
+                                     current_time="2031-01-01T00:00:00+00:00"))
+        self.assertEqual(read_pauses(self.project), [])
+
     def test_should_run_honours_a_scoped_pause(self):
         from mizu.role_admission import should_run
         snap = self.project.snapshots.get()
@@ -366,6 +431,7 @@ class ScopedPauseGatingTests(Fixture):
         result = Engine(self.config, driver=ScriptDriver()).run(self.project, "reviewer")
         self.assertEqual(result["status"], "completed")
         self.assertTrue(should_run(self.project, snap, role_name="worker"))
+        self.assertEqual(read_pauses(self.project), [])
 
     def test_fact_end_releases_run_entry_on_a_real_success_run(self):
         from mizu import engine_run
@@ -385,6 +451,7 @@ class ScopedPauseGatingTests(Fixture):
         with patch.object(engine_run.DelegationJobs, "guard", side_effect=_ReachedGuard):
             with self.assertRaises(_ReachedGuard):
                 mixin._run(self.project, "worker")
+        self.assertEqual(read_pauses(self.project), [])
 
     def test_same_role_fact_end_cannot_release_itself(self):
         """Documents the reachability constraint the pause-recording policy must respect."""
