@@ -8,6 +8,7 @@ from mizu.engine_config import effective, session_generation, session_record, sa
 from mizu.errors import ConfigError, MissingFinish, ProtocolError
 from mizu.fs import read_json, write_json
 from mizu.runtime import Engine
+from mizu.scoped_pause import is_paused, read_pauses
 
 
 FINISH = {"outcome": "wait", "summary": "Exact saved work", "state": "Next step is explicit.", "wait_seconds": 13}
@@ -166,20 +167,30 @@ class MissingFinishRecoveryTests(Fixture):
         self.assertEqual(session_generation(path.parent), 0)
 
     def test_rotated_session_failure_still_hits_brake(self):
+        limits = dataclasses.replace(self.config.limits, failure_pause_scope="project",
+                                     max_failures=3)
+        config = dataclasses.replace(self.config, limits=limits)
+        self.config = config
+        self.project.config = config
         seed_open_work(self.project)
         save_worker_session(self)
         for _ in range(2):
             with self.assertRaises(MissingFinish):
-                Engine(self.config, driver=NoFinishDriver()).run(self.project, "worker")
+                Engine(config, driver=NoFinishDriver()).run(self.project, "worker")
         self.assertFalse(self.project.control()["paused"])
-        # The rotated session also fails missing: third identical failure
-        # reaches max_failures=3 and pauses the project.
+        self.assertEqual(read_pauses(self.project), [])
+        # The rotated session also fails missing: the third identical failure
+        # reaches the configured threshold and records a durable scoped pause.
         with self.assertRaises(MissingFinish):
-            Engine(self.config, driver=NoFinishDriver()).run(self.project, "worker")
+            Engine(config, driver=NoFinishDriver()).run(self.project, "worker")
         final = health(self.project)
         self.assertEqual(final["consecutive_failures"], 3)
         self.assertEqual(final.get("consecutive_missing_finish"), 3)
-        self.assertTrue(self.project.control()["paused"])
+        self.assertTrue(is_paused(self.project, "worker"))
+        pauses = read_pauses(self.project)
+        self.assertEqual([r["name"] for r in pauses], ["failure-project"])
+        self.assertFalse(self.project.control()["paused"])
+        self.assertNotIn("pause_cause", self.project.control())
 
     def test_threshold_validation_rejects_out_of_range(self):
         raw = self.file.read_text()

@@ -578,6 +578,7 @@ DECLARATIONS = {
         'MAX_SUCCESS_EVENT_BYTES': ('4096', 'safety', 'run health / bounded named success-event record read'),
         'MAX_FAILURE_GENERATION': ('(1 << 62) - 1', 'mechanism', 'run health / bounded monotonic generation counter for failure-event routing'),
         'MAX_SUCCESS_GENERATION': ('(1 << 62) - 1', 'mechanism', 'run health / bounded monotonic generation counter for success-event routing'),
+        'MAX_REACTION_PAUSE_SECONDS': ('86400', 'safety', 'run health / bounded wall-clock end of a configured failure reaction pause'),
     },
     'scoped_pause.py': {
         'MAX_PAUSES': ('128', 'safety', 'scoped pause / bounded active pause records retained per project'),
@@ -586,6 +587,7 @@ DECLARATIONS = {
         'MAX_CAUSE_BYTES': ('1024', 'safety', 'scoped pause / bounded canonical opaque cause value'),
         'MAX_ROLE_CHARS': ('63', 'format', 'scoped pause / bounded role name matching the project identifier'),
         'MAX_GENERATION': ('(1 << 62) - 1', 'mechanism', 'scoped pause / bounded monotonic fact end generation'),
+        'MAX_ANY_ENDS': ('8', 'mechanism', 'scoped pause / bounded number of any-of end sub-conditions'),
     },
     'web.py': {
         'SEARCH_RESULT_LIMIT': ('1000', 'mechanism', 'web search / retained-result ceiling shared with the tool page bound'),

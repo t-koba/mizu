@@ -11,7 +11,12 @@ from mizu import snapshot as snapshot_module
 from mizu.errors import CaptureLimitExceeded, Denied, LimitExceeded
 from mizu.fs import read_json, write_json
 from mizu.project import Project
+from mizu.scoped_pause import read_pauses
 from mizu.runtime import Engine, _record_health_failure, prompt_for
+
+
+def reaction(after=3, scope="project"):
+    return {"scope": scope, "after": after, "seconds": 300, "end_role": ""}
 
 
 class CaptureLimitTests(Fixture):
@@ -72,7 +77,7 @@ class CaptureLimitTests(Fixture):
                 # Exercise the runtime's terminal-failure helper directly: a
                 # valid non-object JSON record must not escape as AttributeError.
                 _record_health_failure(self.project, "worker", "run-malformed",
-                                       failure, 3)
+                                       failure, reaction())
                 health = read_json(self.project.root / "health" / "worker.json")
                 self.assertEqual(health["consecutive_failures"], 1)
                 self.assertEqual(health["consecutive_missing_finish"], 0)
@@ -80,17 +85,22 @@ class CaptureLimitTests(Fixture):
                 self.assertEqual(health["error"], str(failure))
                 self.assertFalse(self.project.control()["paused"])
 
-    def test_cause_reaches_health_the_pause_reason_and_the_next_unit(self):
+    def test_cause_reaches_health_the_reaction_record_and_the_next_unit(self):
         ctx = self.context()
         (ctx.workspace / "big.profraw").write_bytes(b"x" * 200)
         with self.assertRaises(Denied):
             ctx._op_finish({"summary": "work", "next_step": 'Inspect the test result', "state": 'cleaning\nNext: Inspect the test result', "outcome": "continue"})
         cause = ctx.capture_limit
         self.assertIn("big.profraw", cause)
-        _record_health_failure(self.project, "worker", "run-1", Denied("boom"), 1, cause=cause)
+        _record_health_failure(self.project, "worker", "run-1", Denied("boom"), reaction(1), cause=cause)
         health = read_json(self.project.root / "health" / "worker.json")
         self.assertEqual(health["capture_limit"], cause)
-        self.assertIn("big.profraw", self.project.control()["reason"])
+        # The configured reaction carries the bounded cause in its durable
+        # record; control state stays untouched and holds no error text.
+        pauses = read_pauses(self.project)
+        self.assertEqual(len(pauses), 1)
+        self.assertEqual(pauses[0]["cause"]["capture_limit"], cause)
+        self.assertNotIn("big.profraw", self.project.control().get("reason", ""))
         # A later unit reads the cause from its context instead of repeating it.
         later = self.context()
         prompt = json.loads(prompt_for(later))
@@ -121,13 +131,13 @@ class CaptureLimitTests(Fixture):
         with self.assertRaises(Denied):
             ctx._op_finish({"summary": "work", "next_step": 'Inspect the test result', "state": 'cleaning\nNext: Inspect the test result', "outcome": "continue"})
         cause = ctx.capture_limit
-        _record_health_failure(self.project, "worker", "run-1", Denied("boom"), 3, cause=cause)
+        _record_health_failure(self.project, "worker", "run-1", Denied("boom"), reaction(), cause=cause)
         # The writer removes the file: the workspace is representable again.
         (ctx.workspace / "big.profraw").unlink()
         ctx._op_finish({"summary": "work", "next_step": 'Inspect the test result', "state": 'clean\nNext: Inspect the test result', "outcome": "continue"})
         self.assertIsNone(ctx.capture_limit)
         self.assertTrue(ctx.capture_resolved)
-        _record_health_failure(self.project, "worker", "run-2", Denied("boom"), 3,
+        _record_health_failure(self.project, "worker", "run-2", Denied("boom"), reaction(),
                                resolved=ctx.capture_resolved)
         health = read_json(self.project.root / "health" / "worker.json")
         self.assertNotIn("capture_limit", health)
@@ -173,8 +183,8 @@ class CaptureLimitTests(Fixture):
         with self.assertRaises(Denied):
             ctx._op_finish({"summary": "work", "next_step": 'Inspect the test result', "state": 'cleaning\nNext: Inspect the test result', "outcome": "continue"})
         cause = ctx.capture_limit
-        _record_health_failure(self.project, "worker", "run-1", Denied("boom"), 3, cause=cause)
+        _record_health_failure(self.project, "worker", "run-1", Denied("boom"), reaction(), cause=cause)
         # A later unrelated failure keeps the cause that still applies.
-        _record_health_failure(self.project, "worker", "run-2", Denied("provider down"), 3)
+        _record_health_failure(self.project, "worker", "run-2", Denied("provider down"), reaction())
         health = read_json(self.project.root / "health" / "worker.json")
         self.assertEqual(health["capture_limit"], cause)

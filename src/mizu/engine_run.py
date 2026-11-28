@@ -25,7 +25,8 @@ from . import platform as _platform
 from . import scoped_pause as _scoped_pause
 from .ci_observation import effective_ci_wake_branches
 from .ci_wake import wake_facts_cover_due, write_ci_wake
-from .config import role_cooldown_seconds, role_policy_bytes, role_progress_signals
+from .config import (failure_reaction, role_cooldown_seconds,
+                     role_policy_bytes, role_progress_signals)
 from .context_lifecycle import WRAP_UP_OPS
 from .delegation_jobs import DelegationJobs, _WorkspaceLease
 from .errors import (AuthorityGrantMismatch, Busy, Cancelled, ConfigError, Denied,
@@ -976,7 +977,7 @@ class EngineRunMixin:
                         raise ConfigError("Invalid selector counts_as_failure policy")
                     if counts_as_failure:
                         _record_health_failure(project, role_name, run_id, exc,
-                                               self.config.limits.max_failures, cause=cause,
+                                               failure_reaction(self.config), cause=cause,
                                                resolved=resolved)
                     else:
                         _clear_missing_finish_streak(project, role_name)
@@ -996,7 +997,7 @@ class EngineRunMixin:
                                                 resolved=resolved)
                 else:
                     _record_health_failure(project, role_name, run_id, exc,
-                                           self.config.limits.max_failures, cause=cause,
+                                           failure_reaction(self.config), cause=cause,
                                            resolved=resolved)
                 raise exc
             finally:

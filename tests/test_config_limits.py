@@ -179,7 +179,8 @@ class LimitsCoverageTests(unittest.TestCase):
         special = {"lock_diagnostics", "drain_yield", "missing_finish_counts_as_failure",
                    "progress_signals", "progress_outcomes", "outcome_effects",
                    "session_max_cost_usd",
-                   "session_delta_details"}
+                   "session_delta_details",
+                   "failure_pause_scope", "failure_pause_end_role"}
         fields = {field.name for field in dataclasses.fields(Limits)}
         self.assertFalse(set(_LIMIT_RANGES) & special)
         self.assertEqual(fields, set(_LIMIT_RANGES) | special)

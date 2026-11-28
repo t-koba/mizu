@@ -23,6 +23,7 @@ from mizu.pi_durable import PiDurableDriver, interpret_result
 from mizu.process import environment, run, send_bounded
 from mizu.protocol import tool_definitions
 from mizu.runtime import Engine, WRAP_UP_REQUESTS, WRAP_UP_TOOLS
+from mizu.scoped_pause import end_pause, is_paused, read_pauses
 
 FINISH = {"outcome": "wait", "summary": "Saved result", "state": "Next: review."}
 
@@ -381,7 +382,8 @@ class DeadlineTests(Fixture):
     def test_unsealed_deadline_wrap_up_return_and_allowance_exhaustion_are_bounded(self):
         self.configure_wall(100)
         self.config = dataclasses.replace(self.config,
-            limits=dataclasses.replace(self.config.limits, max_failures=1))
+            limits=dataclasses.replace(self.config.limits, max_failures=1,
+                failure_pause_scope="project"))
         worker = self.config.roles["worker"]
         self.config = dataclasses.replace(self.config, roles={**self.config.roles,
             "worker": dataclasses.replace(worker, capabilities=(*worker.capabilities, "research"))})
@@ -435,6 +437,7 @@ class DeadlineTests(Fixture):
                 self.assertEqual(read_json(self.project.root / "health/worker.json"), health)
                 self.assertEqual(self.project.snapshots.get()["id"], before["id"])
                 self.assertFalse(self.project.control()["paused"])
+                self.assertEqual(read_pauses(self.project), [])
 
     def test_deadline_native_request_allowance_exhaustion_is_explicit(self):
         self.configure_wall(100)
@@ -456,7 +459,8 @@ class DeadlineTests(Fixture):
     def test_unrelated_pre_seal_faults_after_wall_remain_failures(self):
         self.configure_wall(100)
         self.config = dataclasses.replace(self.config,
-            limits=dataclasses.replace(self.config.limits, max_failures=1))
+            limits=dataclasses.replace(self.config.limits, max_failures=1,
+                failure_pause_scope="project"))
         for wrap_up in (False, True):
             for fault in (ProtocolError("synthetic transport defect"),
                           OSError(errno.EIO, "synthetic storage defect"),
@@ -466,6 +470,7 @@ class DeadlineTests(Fixture):
                           Cancelled("synthetic non-deadline cancellation")):
                 with self.subTest(wrap_up=wrap_up, fault=type(fault).__name__):
                     self.project.set_control(armed=True, paused=False)
+                    end_pause(self.project, "failure-project")
                     write_json(self.project.root / "health/worker.json", {"consecutive_failures": 0})
                     before = self.project.snapshots.get()["id"]
                     def work(ctx, *_):
@@ -485,7 +490,11 @@ class DeadlineTests(Fixture):
                     self.assertFalse((ctx.run_dir / "result.json").exists())
                     self.assertFalse((ctx.run_dir / "finish-intent.json").exists())
                     self.assertEqual(read_json(self.project.root / "health/worker.json")["consecutive_failures"], 1)
-                    self.assertEqual(self.project.control()["paused"], not isinstance(fault, Cancelled))
+                    reacted = not isinstance(fault, Cancelled)
+                    self.assertEqual(is_paused(self.project, "worker"), reacted)
+                    self.assertEqual(bool(read_pauses(self.project)), reacted)
+                    self.assertFalse(self.project.control()["paused"])
+                    self.assertNotIn("pause_cause", self.project.control())
                     self.assertEqual(self.project.snapshots.get()["id"], before)
 
     def test_durable_error_results_after_wall_are_not_deadline_successes(self):
@@ -577,6 +586,7 @@ class DeadlineTests(Fixture):
         self.assertEqual(result["finish"]["outcome"], "bounded")
         self.assertEqual(result["status"], "completed")
         self.assertFalse(self.project.control()["paused"])
+        self.assertEqual(read_pauses(self.project), [])
 
     def test_wall_exhaustion_without_finish_never_publishes_or_counts_failure(self):
         before = self.project.snapshots.get()
@@ -603,7 +613,8 @@ class DeadlineTests(Fixture):
             **self.config.profiles, "primary": {**self.config.profiles["primary"],
                 "engine": "pi-durable", "session": "ephemeral",
                 "options": {"durable_resume": "compatible"}}},
-            limits=dataclasses.replace(self.config.limits, max_failures=1))
+            limits=dataclasses.replace(self.config.limits, max_failures=1,
+                failure_pause_scope="project"))
         self.project.set_control(armed=True, paused=False)
         before = self.project.snapshots.get()
         health = {"consecutive_failures": 2, "last_run": "prior"}
@@ -648,6 +659,7 @@ class DeadlineTests(Fixture):
         self.assertEqual(read_json(self.project.root / "health/worker.json"), health)
         self.assertEqual(self.project.snapshots.get()["id"], before["id"])
         self.assertFalse(self.project.control()["paused"])
+        self.assertEqual(read_pauses(self.project), [])
 
     def test_bounded_result_storage_fault_remains_a_failure(self):
         self.configure_wall(100)

@@ -12,8 +12,8 @@ from support import Fixture
 from mizu.errors import Denied
 from mizu.fs import read_json, write_json
 from mizu.scoped_pause import (
-    END_FACT, END_TIME, MAX_PAUSES, SCOPE_PROJECT, SCOPE_ROLE,
-    applies_to, end_due, end_pause, is_paused as _is_paused, pause_ended,
+    END_ANY, END_FACT, END_TIME, MAX_ANY_ENDS, MAX_PAUSES, SCOPE_PROJECT, SCOPE_ROLE,
+    _valid_end, applies_to, end_due, end_pause, is_paused as _is_paused, pause_ended,
     read_pauses, record_pause,
 )
 
@@ -32,6 +32,10 @@ def time_end(at="2030-01-01T00:00:00+00:00"):
 
 def fact_end(name="unit_failure", role="worker", generation=1):
     return {"kind": END_FACT, "name": name, "role": role, "generation": generation}
+
+
+def any_end(*subs):
+    return {"kind": END_ANY, "of": list(subs)}
 
 
 def cause(**fields):
@@ -95,6 +99,57 @@ class ScopedPauseTests(Fixture):
                                      facts={("unit_success", "reviewer"): 9}))
         self.assertFalse(pause_ended(pause, current_time="2020-01-01T00:00:00+00:00",
                                      facts={("other", "worker"): 9}))
+
+    def test_any_end_ends_when_any_sub_condition_is_met(self):
+        pause = {"scope": role_scope(), "cause": {"opaque": "ignored"},
+                 "ends": any_end(time_end("2030-01-01T00:00:00+00:00"),
+                                 fact_end("unit_success", "worker", 2))}
+        self.assertTrue(_valid_end(pause["ends"]))
+        self.assertFalse(pause_ended(pause, current_time="2029-01-01T00:00:00+00:00",
+                                     facts={("unit_success", "worker"): 1}))
+        self.assertTrue(pause_ended(pause, current_time="2029-01-01T00:00:00+00:00",
+                                    facts={("unit_success", "worker"): 2}))
+        self.assertTrue(pause_ended(pause, current_time="2030-01-01T00:00:00+00:00",
+                                    facts={}))
+        self.assertFalse(pause_ended(pause, current_time="2029-01-01T00:00:00+00:00",
+                                     facts={("unit_success", "reviewer"): 9}))
+
+    def test_any_end_rejects_empty_nested_and_invalid_sub_conditions(self):
+        invalid = [
+            any_end(),
+            any_end({"kind": "other"}),
+            any_end(None),
+            any_end(time_end(), {"kind": "not-an-end"}),
+            any_end(any_end(time_end())),
+            any_end(time_end(), {"kind": END_ANY, "of": [fact_end()]}),
+            any_end(*[time_end()] * (MAX_ANY_ENDS + 1)),
+            {"kind": END_ANY, "of": "not a list"},
+        ]
+        for ends in invalid:
+            with self.subTest(ends=ends):
+                self.assertFalse(_valid_end(ends))
+                self.assertIsNone(record_pause(self.project, name="p",
+                                               scope=project_scope(), cause=cause(),
+                                               ends=ends))
+
+    def test_any_end_is_stored_opaquely_and_releases_the_gate(self):
+        opaque = {"kind": "policy-owned", "note": "any bounded data"}
+        record = record_pause(self.project, name="p", scope=role_scope(),
+                              cause=opaque,
+                              ends=any_end(time_end("2030-01-01T00:00:00+00:00"),
+                                           fact_end("unit_success", "worker", 2)))
+        self.assertEqual(record["cause"], opaque)
+        self.assertEqual(read_pauses(self.project), [record])
+        facts = {("unit_success", "worker"): 1}
+        self.assertTrue(_is_paused(self.project, "worker", facts=facts))
+        facts = {("unit_success", "worker"): 2}
+        self.assertFalse(_is_paused(self.project, "worker", facts=facts))
+        self.assertFalse(_is_paused(self.project, "worker", facts=facts,
+                                    current_time="2031-01-01T00:00:00+00:00"))
+        self.assertEqual(end_due(self.project,
+                                 current_time="2029-01-01T00:00:00+00:00",
+                                 facts=facts), ["p"])
+        self.assertEqual(read_pauses(self.project), [])
 
     def test_end_due_removes_only_matching_records(self):
         record_pause(self.project, name="by-time", scope=project_scope(),

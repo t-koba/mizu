@@ -224,7 +224,13 @@ no_progress_backoff_seconds = 0 # Read-only on-change timer default; per-role ov
 writer_no_progress_backoff_seconds = 300 # Writable-role inheritance default for no_progress_backoff_seconds (0-86400). No writer timer re-admission; recovery rotation uses no_progress_recovery_after.
 default_wait_seconds = 1800
 maximum_wait_seconds = 86400
+# Consecutive failures before the configured reaction; 0 disables it.
 max_failures = 3
+# Reaction scope: none (default, counters only), role (failing role) or project.
+failure_pause_scope = "none"
+failure_pause_seconds = 300 # Bounded wall-clock end of a reaction pause (1-86400).
+# Optional observer role whose next success fact ends a role-scoped pause early.
+# failure_pause_end_role = "reviewer"
 parallel_runs = 4              # Active execution slot cap, independent of pending tickets.
 admission_queue_capacity = 16 # Pending FIFO ticket cap (1-1073741824), independent of parallel_runs.
 parallel_consults = 2

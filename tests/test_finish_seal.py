@@ -11,6 +11,7 @@ from mizu.budget import Budget
 from mizu.errors import Cancelled, Denied, InfraExceeded, LimitExceeded, MissingFinish, ModelFailure, ProtocolError
 from mizu.fs import read_json, write_json
 from mizu.runtime import Engine
+from mizu.scoped_pause import is_paused, read_pauses
 from mizu.selection import State
 
 
@@ -513,7 +514,8 @@ class FinishSealTests(Fixture):
                 self.assertFalse(error["model"]["settled"])
 
     def test_unsealed_driver_error_still_fails_and_brakes(self):
-        config = dataclasses.replace(self.config, limits=dataclasses.replace(self.config.limits, max_failures=1))
+        config = dataclasses.replace(self.config, limits=dataclasses.replace(
+            self.config.limits, max_failures=1, failure_pause_scope="project"))
         def work(ctx, *_):
             raise ProtocolError("unsealed transport fault")
         driver = ScriptDriver(work)
@@ -523,7 +525,11 @@ class FinishSealTests(Fixture):
         self.assertIsNone(ctx.finished)
         self.assertFalse((ctx.run_dir / "adapter-settlement.json").exists())
         self.assertEqual(read_json(self.project.root / "health/worker.json")["consecutive_failures"], 1)
-        self.assertTrue(self.project.control()["paused"])
+        self.assertTrue(is_paused(self.project, "worker"))
+        self.assertEqual([r["name"] for r in read_pauses(self.project)],
+                         ["failure-project"])
+        self.assertFalse(self.project.control()["paused"])
+        self.assertNotIn("pause_cause", self.project.control())
 
     def test_child_seals_keep_answers_without_claiming_adapter_settlement(self):
         roles = dict(self.config.roles)

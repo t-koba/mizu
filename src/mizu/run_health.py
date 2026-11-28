@@ -2,14 +2,18 @@
 from __future__ import annotations
 
 import contextlib
+import datetime as dt
 import os
 
+from . import scoped_pause
 from .errors import Cancelled, CaptureLimitExceeded, MissingFinish
-from .fs import now, read_json, write_json
+from .fs import ID, now, read_json, write_json
 from .snapshot import MAX_MISSING_FINISH_STREAK, missing_finish_streak
 
 #: Bounded human-readable failure text retained in a role health record.
 MAX_ERROR_TEXT = 512
+#: Upper bound on the wall-clock end of a configured failure-reaction pause.
+MAX_REACTION_PAUSE_SECONDS = 86400
 
 # Named facts: durable, bounded, per-role events configuration can route. A
 # failure fact records a terminal failure; a success fact records a sealed unit
@@ -73,7 +77,7 @@ def emit_failure_event(project, role_name, run_id, exc, *, at=None):
 
     The record is one bounded file per role, replaced on each failure; a
     generation counter distinguishes a new event from one already routed.
-    This is additive: the existing failure brake, control state, config and
+    This is additive: the configured reaction, control state and
     dispatch are untouched. Never raises, so failure bookkeeping cannot break
     the run it observes.
     """
@@ -160,7 +164,7 @@ def emit_success_event(project, role_name, run_id, *, at=None):
 
     The record is one bounded file per role, replaced on each success; a
     generation counter distinguishes a new success from one already routed.
-    This is additive: the existing failure brake, control state, config and
+    This is additive: the configured reaction, control state and
     dispatch are untouched. Never raises, so success bookkeeping cannot break
     the run it observes.
     """
@@ -227,6 +231,84 @@ def observed_facts(project, roles=None):
     return facts
 
 
+
+def _reaction_end(at, seconds):
+    """Bounded ISO-UTC instant ``seconds`` after ``at`` (None when unusable)."""
+    try:
+        if at is None:
+            start = dt.datetime.now(dt.timezone.utc)
+        elif isinstance(at, dt.datetime):
+            start = at
+        elif isinstance(at, str) and at:
+            start = dt.datetime.fromisoformat(at.replace("Z", "+00:00"))
+        else:
+            return None
+        if start.tzinfo is None:
+            start = start.replace(tzinfo=dt.timezone.utc)
+        end = start.astimezone(dt.timezone.utc) + dt.timedelta(seconds=seconds)
+        return end.isoformat(timespec="seconds")
+    except (TypeError, ValueError, OverflowError):
+        return None
+
+
+def apply_failure_reaction(project, role_name, exc, reaction, *, failures,
+                           recorded_cause=None, at=None):
+    """Record the operator-declared reaction to a consecutive failure.
+
+    ``reaction`` is ``config.failure_reaction(config)``: ``scope`` selects a
+    role or the whole project, ``after`` is the failure threshold and
+    ``seconds`` bounds the time end. A configured observer role may release a
+    role-scoped pause early through its next success fact; a self-observer is
+    ignored because a gated role cannot emit its own success. The cause is
+    opaque bounded policy data; no error text enters the pause record. Never
+    touches control state and never raises.
+    """
+    if not isinstance(reaction, dict) or isinstance(exc, Cancelled):
+        return None
+    try:
+        scope = reaction.get("scope")
+        if scope not in (scoped_pause.SCOPE_ROLE, scoped_pause.SCOPE_PROJECT):
+            return None
+        after = reaction.get("after")
+        if type(after) is not int or after <= 0:
+            return None
+        if type(failures) is not int or failures < after:
+            return None
+        seconds = reaction.get("seconds")
+        if type(seconds) is not int or not 1 <= seconds <= MAX_REACTION_PAUSE_SECONDS:
+            return None
+        time_end = {"kind": scoped_pause.END_TIME, "at": _reaction_end(at, seconds)}
+        if not time_end["at"]:
+            return None
+        pause_name = (f"failure-{role_name}" if scope == scoped_pause.SCOPE_ROLE
+                      else "failure-project")
+        pause_scope = ({"kind": scoped_pause.SCOPE_ROLE, "role": role_name}
+                       if scope == scoped_pause.SCOPE_ROLE
+                       else {"kind": scoped_pause.SCOPE_PROJECT})
+        cause = {"kind": "failure_reaction",
+                 "error_class": type(exc).__name__[:MAX_UNIT_CHARS], "after": after}
+        if (isinstance(recorded_cause, str) and recorded_cause
+                and len(recorded_cause) <= MAX_ERROR_TEXT):
+            cause["capture_limit"] = recorded_cause
+        ends = time_end
+        end_role = reaction.get("end_role")
+        if (scope == scoped_pause.SCOPE_ROLE and isinstance(end_role, str)
+                and end_role and end_role != role_name
+                and len(end_role) <= scoped_pause.MAX_ROLE_CHARS
+                and ID.fullmatch(end_role)):
+            event = read_success_event(project, end_role)
+            generation = (event["generation"] + 1
+                          if isinstance(event, dict)
+                          and type(event.get("generation")) is int else 0)
+            fact_end = {"kind": scoped_pause.END_FACT, "name": SUCCESS_EVENT_KIND,
+                        "role": end_role, "generation": generation}
+            if 0 <= generation <= scoped_pause.MAX_GENERATION:
+                ends = {"kind": scoped_pause.END_ANY, "of": [time_end, fact_end]}
+        return scoped_pause.record_pause(project, name=pause_name, scope=pause_scope,
+                                         cause=cause, ends=ends)
+    except Exception:
+        return None
+
 def _capture_cause(exc, cause=None) -> str | None:
     """The capture-limit cause this unit observed, if any.
 
@@ -252,11 +334,12 @@ def _failure_fact(exc) -> dict:
     return {"error_class": type(exc).__name__, "error": str(exc)[:MAX_ERROR_TEXT]}
 
 
-def _record_health_failure(project, role_name, run_id, exc, maximum, cause=None,
+def _record_health_failure(project, role_name, run_id, exc, reaction, cause=None,
                            resolved=False):
-    """Advance the existing role failure brake once for a terminal failure.
+    """Advance the consecutive-failure counter once for a terminal failure.
 
-    The consecutive-failure brake semantics are unchanged. A terminal
+    A configured reaction records a bounded scoped pause at the threshold;
+    the counter, capture-cause and missing-finish semantics are unchanged. A terminal
     missing-finish increments the dedicated consecutive-missing-finish
     streak; any other counted failure resets it to zero. The streak lives
     in the same health record (``consecutive_missing_finish``) and is
@@ -290,13 +373,8 @@ def _record_health_failure(project, role_name, run_id, exc, maximum, cause=None,
                     "last_run": run_id, "updated_at": now(), **_failure_fact(exc),
                     **({"capture_limit": recorded} if recorded else {})})
         emit_failure_event(project, role_name, run_id, exc)
-        if maximum > 0 and failures >= maximum and not isinstance(exc, Cancelled):
-            reason = "Repeated failures; inspect health and run records"
-            if recorded:
-                reason = f"{reason}: {recorded}"
-            pause_cause = {"kind": "failure_brake", "error_class": type(exc).__name__,
-                           "roles": [role_name]}
-            project.set_control(paused=True, reason=reason, pause_cause=pause_cause)
+        apply_failure_reaction(project, role_name, exc, reaction,
+                               failures=failures, recorded_cause=recorded)
 
 
 def _record_missing_finish_only(project, role_name, run_id, exc, cause=None,

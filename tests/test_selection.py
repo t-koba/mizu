@@ -17,6 +17,7 @@ from mizu.errors import (Busy, Cancelled, ConfigError, Denied, InfraExceeded, Mo
                          ProtocolError, RunDeadlineExceeded)
 from mizu.fs import canonical, digest, read_json, write_json
 from mizu.runtime import Engine
+from mizu.scoped_pause import is_paused, read_pauses
 from mizu.selection import (MAX_BYTES, State, UNKNOWN, attributes, base_facts, evaluate,
                             rule_attributes, select, validate_condition, validate_selectors)
 from mizu.usage import summarize
@@ -682,7 +683,8 @@ class SelectionTests(SelectionFixture):
         spec['rules'][0]['candidates'] = spec['rules'][0]['candidates'][:1]
         role, _ = self.setup_selection(spec)
         self.config = dataclasses.replace(self.config, limits=dataclasses.replace(
-            self.config.limits, max_failures=1))
+            self.config.limits, max_failures=1,
+            failure_pause_scope="project"))
         self.project.config = self.config
 
         def fail(*_):
@@ -695,6 +697,7 @@ class SelectionTests(SelectionFixture):
         self.assertEqual(read_json(self.project.root / 'health' / 'worker.json', {})
                          .get('consecutive_failures', 0), 0)
         self.assertFalse(self.project.control().get('paused', False))
+        self.assertEqual(read_pauses(self.project), [])
 
     def test_unmatched_selector_error_still_advances_brake(self):
         spec = specification()
@@ -702,7 +705,8 @@ class SelectionTests(SelectionFixture):
         spec['on_error'][0]['when'] = cond('error.code', 'eq', 'not-this-error')
         role, _ = self.setup_selection(spec)
         self.config = dataclasses.replace(self.config, limits=dataclasses.replace(
-            self.config.limits, max_failures=1))
+            self.config.limits, max_failures=1,
+            failure_pause_scope="project"))
         self.project.config = self.config
 
         def fail(*_):
@@ -712,7 +716,11 @@ class SelectionTests(SelectionFixture):
             Engine(self.config, driver=ScriptDriver(fail)).run(self.project, role.name)
         self.assertEqual(read_json(self.project.root / 'health' / 'worker.json')
                          ['consecutive_failures'], 1)
-        self.assertTrue(self.project.control().get('paused'))
+        self.assertTrue(is_paused(self.project, 'worker'))
+        pauses = read_pauses(self.project)
+        self.assertEqual([r['name'] for r in pauses], ['failure-project'])
+        self.assertFalse(self.project.control().get('paused'))
+        self.assertNotIn('pause_cause', self.project.control())
 
     def test_matched_terminal_error_can_explicitly_advance_brake(self):
         spec = specification()
@@ -720,7 +728,8 @@ class SelectionTests(SelectionFixture):
         spec['on_error'][0]['counts_as_failure'] = True
         role, _ = self.setup_selection(spec)
         self.config = dataclasses.replace(self.config, limits=dataclasses.replace(
-            self.config.limits, max_failures=1))
+            self.config.limits, max_failures=1,
+            failure_pause_scope="project"))
         self.project.config = self.config
 
         def fail(*_):
@@ -732,7 +741,11 @@ class SelectionTests(SelectionFixture):
         error = read_json(self.project.root / 'runs' / result['run'] / 'error.json')
         self.assertTrue(error['selection_action']['counts_as_failure'])
         self.assertEqual(read_json(self.project.root / 'health' / 'worker.json')['consecutive_failures'], 1)
-        self.assertTrue(self.project.control().get('paused'))
+        self.assertTrue(is_paused(self.project, 'worker'))
+        pauses = read_pauses(self.project)
+        self.assertEqual([r['name'] for r in pauses], ['failure-project'])
+        self.assertFalse(self.project.control().get('paused'))
+        self.assertNotIn('pause_cause', self.project.control())
 
     def test_exhaustion_alternate_recovery_and_restart(self):
         role, _ = self.setup_selection()
@@ -857,7 +870,8 @@ class SelectionTests(SelectionFixture):
 
     def test_runtime_falls_back_within_dispatch_and_no_failure_pause(self):
         role, _ = self.setup_selection()
-        self.config = dataclasses.replace(self.config, limits=dataclasses.replace(self.config.limits, max_failures=1))
+        self.config = dataclasses.replace(self.config, limits=dataclasses.replace(
+            self.config.limits, max_failures=1, failure_pause_scope="project"))
         attempted = []
         def callback(ctx, prompt, profile):
             attempted.append(ctx.role.profile)
@@ -873,6 +887,7 @@ class SelectionTests(SelectionFixture):
         self.assertEqual(len(driver.calls), 2)
         self.assertEqual(attempted, ['primary', 'alternate'])
         self.assertFalse(self.project.control()['paused'])
+        self.assertEqual(read_pauses(self.project), [])
         self.assertEqual(State(self.config).read()['blocks']['group:shared']['run'], first['run'])
         with patch('mizu.selection.time.time', return_value=1001):
             second = Engine(self.config, driver=driver).run(self.project, role.name)

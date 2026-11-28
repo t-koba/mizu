@@ -1,8 +1,8 @@
 """Named, durable failure events for config-controlled reaction.
 
-A terminal failure produces a bounded, named fact that a later slice can route
-like any other event. This slice covers emission and bounded reads only: the
-existing failure brake, control state and dispatch are unchanged.
+A terminal failure produces a bounded, named fact that routes like any other
+event. This file covers emission and bounded reads; the configured reaction
+uses the fact without changing control state or dispatch.
 """
 from support import Fixture
 from mizu.errors import ProtocolError
@@ -12,6 +12,10 @@ from mizu.run_health import (
     emit_failure_event, observed_facts, read_failure_event,
 )
 from mizu.runtime import _record_health_failure, _record_missing_finish_only
+
+
+def reaction(after=3, scope="project"):
+    return {"scope": scope, "after": after, "seconds": 300, "end_role": ""}
 
 
 class FailureEventTests(Fixture):
@@ -32,12 +36,12 @@ class FailureEventTests(Fixture):
 
     def test_emission_from_failure_paths(self):
         _record_health_failure(self.project, "worker", "run-1",
-                               ProtocolError("terminal"), 3)
+                               ProtocolError("terminal"), reaction())
         event = read_failure_event(self.project, "worker")
         self.assertEqual(event["kind"], FAILURE_EVENT_KIND)
         self.assertEqual(event["unit"], "run-1")
         self.assertEqual(event["error_class"], "ProtocolError")
-        # Brake behaviour unchanged: below threshold, no pause.
+        # Below the configured threshold, no reaction pause.
         self.assertFalse(self.project.control()["paused"])
 
     def test_suppressed_missing_finish_also_emits(self):

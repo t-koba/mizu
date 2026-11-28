@@ -227,13 +227,13 @@ class Project:
     def set_control(self, **updates) -> dict:
         """Merge control updates, owning the ``pause_cause`` lifecycle.
 
-        ``pause_cause`` is present only for the current automatic
-        failure-brake pause written by the health brake (``kind``
-        ``failure_brake`` with bounded ``error_class`` and ``roles``; no
-        error message). Any explicit ``paused`` update without a new
-        ``pause_cause`` clears a prior field, so a manual pause and a
-        resume never retain a stale cause; unrelated control updates
-        preserve it. A true-to-false ``draining`` transition also advances the
+        ``pause_cause`` holds bounded operator-supplied policy data for a
+        control pause. The automatic failure reaction records a separate
+        scoped pause instead and never writes this field. Any explicit
+        ``paused`` update without a new ``pause_cause`` clears a prior field,
+        so a manual pause and a resume never retain a stale cause; unrelated
+        control updates preserve it. A true-to-false ``draining`` transition
+        also advances the
         wake generation unless the same update explicitly supplies one.
         """
         with lock(self.root / "locks" / "control.lock"):

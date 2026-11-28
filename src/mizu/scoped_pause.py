@@ -3,15 +3,16 @@
 This is the mechanism half of the failure-reaction split: a pause is a bounded,
 durable record stating its scope (one role or the whole project), an opaque
 ``cause`` the kernel stores but never interprets, and the condition that ends
-it — either a wall-clock time or an observed named fact at a generation. The
-kernel ends a pause by matching the fact, not by reading the cause.
+it — either a wall-clock time, an observed named fact at a generation, or
+any-of several such conditions. The kernel ends a pause by matching its end
+condition, not by reading the cause.
 
 The gates in ``role_admission`` and ``engine_run`` consult ``is_paused``, so a
 recorded pause blocks daemon scheduling and run entry. Gates end pauses by time
 or by a named fact whose observed generation comes from durable success events;
-the kernel matches the name and generation, never the opaque cause. The failure
-reaction that decides when to record a pause stays policy and is wired in a
-separate slice. Reads fail closed and never raise.
+the kernel matches the name and generation, never the opaque cause. The
+failure reaction that decides when to record a pause is configuration policy,
+kept outside this mechanism. Reads fail closed and never raise.
 """
 from __future__ import annotations
 
@@ -36,6 +37,9 @@ SCOPE_PROJECT = "project"
 SCOPE_ROLE = "role"
 END_TIME = "time"
 END_FACT = "fact"
+END_ANY = "any"
+#: Maximum sub-conditions of one any-of end; nested any-of is refused.
+MAX_ANY_ENDS = 8
 
 
 def _path(project):
@@ -87,6 +91,12 @@ def _valid_end(value) -> bool:
                 and _valid_role(value.get("role"))
                 and type(value.get("generation")) is int
                 and 0 <= value["generation"] <= MAX_GENERATION)
+    if kind == END_ANY:
+        of = value.get("of")
+        return (isinstance(of, list) and 1 <= len(of) <= MAX_ANY_ENDS
+                and all(isinstance(sub, dict)
+                        and sub.get("kind") in (END_TIME, END_FACT)
+                        and _valid_end(sub) for sub in of))
     return False
 
 
@@ -208,8 +218,9 @@ def pause_ended(pause, *, current_time, facts):
     ``facts`` maps ``(name, role)`` to the highest generation observed. A time
     end is met when ``current_time`` reaches its instant; a fact end is met
     when a fact of that name and role has been observed at or above its
-    generation. The ``cause`` is never read — the kernel knows no meaning of
-    the cause it ends. Pure, fail-closed, never raises.
+    generation; an any-of end is met as soon as any sub-condition is. The
+    ``cause`` is never read — the kernel knows no meaning of the cause it
+    ends. Pure, fail-closed, never raises.
     """
     ends = pause.get("ends") if isinstance(pause, dict) else None
     if not isinstance(ends, dict):
@@ -222,6 +233,13 @@ def pause_ended(pause, *, current_time, facts):
         except Exception:
             return False
         return type(observed) is int and observed >= ends.get("generation", MAX_GENERATION + 1)
+    if ends.get("kind") == END_ANY:
+        of = ends.get("of")
+        if not isinstance(of, list):
+            return False
+        return any(isinstance(sub, dict)
+                   and pause_ended({"ends": sub}, current_time=current_time, facts=facts)
+                   for sub in of)
     return False
 
 

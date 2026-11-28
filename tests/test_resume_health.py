@@ -17,11 +17,19 @@ from mizu.errors import Busy, InfraExceeded, LimitExceeded, ProtocolError
 from mizu.fs import read_json, write_json
 from mizu.project import Project
 from mizu.runtime import Engine, is_deferred, is_infra_wait
+from mizu.scoped_pause import is_paused, read_pauses
 
 
 class ResumeHealthTests(Fixture):
     def _failures(self, role="worker"):
         return read_json(self.project.root / "health" / f"{role}.json", {}).get("consecutive_failures", 0)
+
+    def configure_reaction(self):
+        config = dataclasses.replace(
+            self.config, limits=dataclasses.replace(
+                self.config.limits, max_failures=3, failure_pause_scope="project"))
+        self.config = config
+        self.project.config = config
 
     def test_infra_waits_defer_without_counting(self):
         self.assertTrue(is_infra_wait(Busy("slots busy")))
@@ -50,12 +58,16 @@ class ResumeHealthTests(Fixture):
         self.assertTrue(list((self.project.root / "runs").glob("*/error.json")))
 
     def test_non_budget_limit_still_counts_and_pauses(self):
+        self.configure_reaction()
         def fails(ctx, *args):
             raise LimitExceeded("Engine deadline exceeded")
         for _ in range(3):
             with self.assertRaises(LimitExceeded):
                 Engine(self.config, driver=ScriptDriver(fails)).run(self.project, "worker")
-        self.assertTrue(self.project.control()["paused"])
+        self.assertTrue(is_paused(self.project, "worker"))
+        self.assertEqual([r["name"] for r in read_pauses(self.project)],
+                         ["failure-project"])
+        self.assertFalse(self.project.control()["paused"])
         self.assertEqual(self._failures(), 3)
 
     def test_busy_lock_defers_without_counting(self):
@@ -69,12 +81,16 @@ class ResumeHealthTests(Fixture):
         self.assertFalse(self.project.control()["paused"])
 
     def test_real_faults_still_count_and_pause(self):
+        self.configure_reaction()
         def fails(*_):
             raise ProtocolError("failure")
         for _ in range(3):
             with self.assertRaises(ProtocolError):
                 Engine(self.config, driver=ScriptDriver(fails)).run(self.project, "worker")
-        self.assertTrue(self.project.control()["paused"])
+        self.assertTrue(is_paused(self.project, "worker"))
+        self.assertEqual([r["name"] for r in read_pauses(self.project)],
+                         ["failure-project"])
+        self.assertFalse(self.project.control()["paused"])
         self.assertEqual(self._failures(), 3)
 
     def test_pi_channel_budget_exhaustion_defers(self):
@@ -124,19 +140,27 @@ class ResumeHealthTests(Fixture):
         self.assertTrue(list((self.project.root / "runs").glob("*/error.json")))
 
     def test_resume_resets_then_next_single_failure_does_not_repause(self):
+        self.configure_reaction()
         def fails(*_):
             raise ProtocolError("failure")
         for _ in range(3):
             with self.assertRaises(ProtocolError):
                 Engine(self.config, driver=ScriptDriver(fails)).run(self.project, "worker")
-        self.assertTrue(self.project.control()["paused"])
+        self.assertTrue(is_paused(self.project, "worker"))
+        self.assertEqual(len(read_pauses(self.project)), 1)
         self.project.set_control(wake_generation="pending-before-resume")
         _cmd_resume(self.config, self.project, SimpleNamespace())
         self.assertEqual(self.project.control()["wake_generation"], "pending-before-resume")
         self.assertFalse(self.project.control()["paused"])
         self.assertEqual(self._failures(), 0)
+        # Resume is the generic operator control: it rebases counters and ends
+        # active scoped pauses without interpreting their opaque cause.
+        self.assertEqual(read_pauses(self.project), [])
+        self.assertFalse(is_paused(self.project, "worker"))
         with self.assertRaises(ProtocolError):
             Engine(self.config, driver=ScriptDriver(fails)).run(self.project, "worker")
+        self.assertFalse(is_paused(self.project, "worker"))
+        self.assertEqual(read_pauses(self.project), [])
         self.assertFalse(self.project.control()["paused"])
         self.assertEqual(self._failures(), 1)
 

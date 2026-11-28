@@ -514,7 +514,14 @@ class Limits:
     writer_no_progress_backoff_seconds: int = 300
     default_wait_seconds: int = 1800
     maximum_wait_seconds: int = 86400
+    #: Consecutive failures before the configured failure reaction (0 disables).
     max_failures: int = 3
+    #: Scope of the automatic failure-reaction pause: none, role or project.
+    failure_pause_scope: str = "none"
+    #: Bounded wall-clock seconds for a recorded failure-reaction pause (1-86400).
+    failure_pause_seconds: int = 300
+    #: Optional observer role whose success fact can end a role-scoped pause early.
+    failure_pause_end_role: str = ""
     parallel_checks: int = 2
     check_pending: int = 32
     #: Retained records including subscriptions; only safe acknowledged jobs evict.
@@ -544,7 +551,7 @@ class Limits:
     #: Bounded continuations after a normal engine return without a seal; full
     #: work grant only until the first tool call, then finish-only.
     missing_finish_followups: int = 1
-    #: Whether exhausting those turns increments the existing failure brake.
+    #: Whether exhausting those turns increments the consecutive-failure counter.
     missing_finish_counts_as_failure: bool = True
     #: Consecutive missing-finish failures before a persistent session is
     #: rotated to a fresh conversation on its next already-admitted dispatch
@@ -654,7 +661,7 @@ class Limits:
 # memory/files/prompts. Every numeric Limits field has an explicit range
 # here except session_max_cost_usd, which uses the finite-cost validator.
 # daily_requests 0 disables (fail-closed); max_failures 0 disables the
-# auto-pause brake only (budgets/deadlines still bound spend and time).
+# configured failure reaction only (budgets/deadlines still bound spend).
 _LIMIT_RANGES = {"selection_max_interval_seconds": (1, TOML_INTEGER_MAX),
                  "lock_timeout_seconds": (0, MAX_WAIT_SECONDS),
                  "lock_retry_interval_ms": (1, MAX_WAIT_SECONDS * 1000),
@@ -690,6 +697,7 @@ _LIMIT_RANGES = {"selection_max_interval_seconds": (1, TOML_INTEGER_MAX),
                  "default_wait_seconds": (1, MAX_WAIT_SECONDS),
                  "maximum_wait_seconds": (1, MAX_WAIT_SECONDS),
                  "daily_requests": (0, 100000), "shared_daily_requests": (0, 100000), "max_failures": (0, 1073741824),
+                 "failure_pause_seconds": (1, 86400),
                  "budget_day_file_bytes": (1, MAX_USAGE_POLICY_COUNT),
                  "busy_retry_seconds": (0, 86400),
                  "admission_wait_seconds": (0, 86400),
@@ -718,6 +726,38 @@ _LIMIT_RANGES = {"selection_max_interval_seconds": (1, TOML_INTEGER_MAX),
                  "file_bytes": (1, 1073741824),
                  "snapshot_bytes": (1, 1073741824),
                  "snapshot_files": (1, 1073741824)}
+
+
+def failure_reaction(config) -> dict:
+    """Resolve the operator-declared automatic failure reaction.
+
+    ``[limits] max_failures`` supplies ``after``; the pause scope, wall-clock
+    bound and optional observer role come from the sibling failure-pause
+    settings. Trust: configuration validated at load. Failure: never raises;
+    missing or malformed values fail closed to no reaction.
+    """
+    inert = {"scope": "none", "after": 0, "seconds": 0, "end_role": ""}
+    try:
+        limits = getattr(config, "limits")
+        scope = getattr(limits, "failure_pause_scope")
+        if scope not in ("none", "role", "project"):
+            return dict(inert)
+        after = getattr(limits, "max_failures")
+        low, high = _LIMIT_RANGES["max_failures"]
+        if type(after) is not int or not low <= after <= high:
+            return dict(inert)
+        seconds = getattr(limits, "failure_pause_seconds")
+        low, high = _LIMIT_RANGES["failure_pause_seconds"]
+        if type(seconds) is not int or not low <= seconds <= high:
+            return dict(inert)
+        end_role = getattr(limits, "failure_pause_end_role")
+        if (not isinstance(end_role, str) or len(end_role) > 63
+                or (end_role and not re.fullmatch(r"[A-Za-z0-9_.-]+", end_role))):
+            return dict(inert)
+        return {"scope": scope, "after": after, "seconds": seconds,
+                "end_role": end_role}
+    except Exception:
+        return dict(inert)
 
 
 @dataclasses.dataclass(frozen=True)
@@ -1683,6 +1723,16 @@ def load(file: Path) -> Config:
             if type(v) not in (int, float) or isinstance(v, bool) or not math.isfinite(float(v)) \
                     or not 0 <= float(v) <= 1000000:
                 raise ConfigError("limits.session_max_cost_usd must be a number in [0, 1000000]")
+            continue
+        if k == "failure_pause_scope":
+            if not isinstance(v, str) or v not in ("none", "role", "project"):
+                raise ConfigError("limits.failure_pause_scope must be none, role or project")
+            continue
+        if k == "failure_pause_end_role":
+            name = string(v, "limits.failure_pause_end_role")
+            if len(name) > 63 or (name and not re.fullmatch(r"[A-Za-z0-9_.-]+", name)):
+                raise ConfigError(
+                    "limits.failure_pause_end_role must be empty or an identifier of at most 63 chars")
             continue
         low, high = _LIMIT_RANGES[k]
         number(v, f"limits.{k}", low, high)

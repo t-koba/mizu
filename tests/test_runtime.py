@@ -11,6 +11,7 @@ from mizu.errors import Busy, Cancelled, ConfigError, Denied, LimitExceeded, Pro
 from mizu.fs import canonical, digest, lock, mkdir, read_json
 from support import history_write_json as write_json
 from mizu.project import Project, initialize
+from mizu.scoped_pause import is_paused, read_pauses
 from mizu.protocol import tool_definitions
 from mizu.smoke_refs import shared_lock
 from mizu.runtime import (CONSULT_FORBIDDEN, DELEGATE_FORBIDDEN, Engine, should_run,
@@ -544,22 +545,38 @@ class EngineTests(Fixture):
         self.assertEqual(len(driver.calls), 1)
 
     def test_repeated_failure_pauses_project(self):
+        limits = dataclasses.replace(self.config.limits, max_failures=3,
+                                     failure_pause_scope="project")
+        config = dataclasses.replace(self.config, limits=limits)
+        self.config = config
+        self.project.config = config
         def fails(*_):
             raise ProtocolError("failure")
         for _ in range(3):
             with self.assertRaises(ProtocolError):
-                Engine(self.config, driver=ScriptDriver(fails)).run(self.project, "worker")
-        self.assertTrue(self.project.control()["paused"])
+                Engine(config, driver=ScriptDriver(fails)).run(self.project, "worker")
+        self.assertTrue(is_paused(self.project, "worker"))
+        self.assertTrue(is_paused(self.project, "reviewer"))
+        pauses = read_pauses(self.project)
+        self.assertEqual(len(pauses), 1)
+        self.assertEqual(pauses[0]["name"], "failure-project")
+        self.assertEqual(pauses[0]["cause"]["after"], 3)
+        self.assertFalse(self.project.control()["paused"])
+        self.assertNotIn("pause_cause", self.project.control())
 
     def test_zero_max_failures_never_auto_pauses(self):
         self.file.write_text(self.file.read_text().replace("max_failures = 3", "max_failures = 0"))
         config = load(self.file)
+        config = dataclasses.replace(config, limits=dataclasses.replace(
+            config.limits, failure_pause_scope="project"))
         project = Project(config, "sample")
         def fails(*_):
             raise ProtocolError("failure")
         for _ in range(4):
             with self.assertRaises(ProtocolError):
                 Engine(config, driver=ScriptDriver(fails)).run(project, "worker")
+        self.assertEqual(read_pauses(project), [])
+        self.assertFalse(is_paused(project, "worker"))
         self.assertFalse(project.control()["paused"])
         self.assertEqual(read_json(project.root / "health" / "worker.json")["consecutive_failures"], 4)
 
@@ -1157,7 +1174,8 @@ class WrapUpTests(Fixture):
         roles["worker"] = dataclasses.replace(roles["worker"], requests_per_run=1)
         config = dataclasses.replace(
             self.config, roles=roles,
-            limits=dataclasses.replace(self.config.limits, max_failures=1))
+            limits=dataclasses.replace(self.config.limits, max_failures=1,
+                                       failure_pause_scope="none"))
         def callback(ctx, prompt, profile):
             # The first admitted sequence is spent by the driver; the next
             # request hits the bound mid-turn with the model still alive.
