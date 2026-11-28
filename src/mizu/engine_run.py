@@ -22,6 +22,7 @@ from . import (check_jobs, ci_waits, delegation_gates, delivery_settlement,
                dispatch_evidence, editor, lock_diagnostics, proposal_waits,
                queue_facts, reviews, safe_point, work_item_events)
 from . import platform as _platform
+from . import scoped_pause as _scoped_pause
 from .ci_observation import effective_ci_wake_branches
 from .ci_wake import wake_facts_cover_due, write_ci_wake
 from .config import role_cooldown_seconds, role_policy_bytes, role_progress_signals
@@ -109,7 +110,8 @@ class EngineRunMixin:
             raise Denied("Role is not enabled for this project")
         role = self.config.roles[role_name]
         control = project.control()
-        if not control.get("armed") or control.get("paused"):
+        if (not control.get("armed") or
+                _scoped_pause.is_paused(project, role_name, control=control)):
             raise Denied("Project is unarmed or paused")  # Before any maintenance or probe.
         DelegationJobs.guard(project.root)
         from .workspace_cache import maintain

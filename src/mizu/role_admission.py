@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING
 
 from . import check_jobs, ci_waits, proposal_waits, queue_facts, reviews, work_item_events
 from . import scheduling as _scheduling
+from . import scoped_pause as _scoped_pause
 from .config import ALLOWED_PROGRESS_OUTCOMES, outcome_effects
 from .ci_observation import wake_ci_failures
 from .ci_wake import _ci_due_for, _ci_wake_enabled
@@ -167,7 +168,8 @@ def should_run(project: Project, snapshot: dict, current_time: float | None = No
         return False
     facts = _scheduling.DaemonFacts(
         armed=bool(control.get("armed")),
-        paused=bool(control.get("paused")),
+        paused=_scoped_pause.is_paused(project, role_name, current_time=current_time,
+                                       control=control),
         draining=bool(control.get("draining")),
         messages_due=None,
         progress_outcomes=outcome_effects(effective, role).progress,

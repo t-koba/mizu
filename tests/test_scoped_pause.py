@@ -1,15 +1,19 @@
 """Generic scoped pauses: durable records with cause and fact/time end-of-life.
 
 The kernel stores the cause opaquely and ends a pause by matching a named fact
-or a time, never by interpreting the cause. This slice covers the mechanism in
-isolation; scheduling, admission, config reaction and the failure brake are
-unchanged.
+or a time, never by interpreting the cause. These tests cover the mechanism and
+the two run gates that consult it; configuration-driven reaction and removal of
+the failure brake belong to later slices.
 """
+from unittest.mock import patch
+
 from support import Fixture
+from mizu.errors import Denied
 from mizu.fs import read_json, write_json
 from mizu.scoped_pause import (
     END_FACT, END_TIME, MAX_PAUSES, SCOPE_PROJECT, SCOPE_ROLE,
-    applies_to, end_due, end_pause, pause_ended, read_pauses, record_pause,
+    applies_to, end_due, end_pause, is_paused as _is_paused, pause_ended,
+    read_pauses, record_pause,
 )
 
 
@@ -165,6 +169,28 @@ class ScopedPauseTests(Fixture):
                                        ends=time_end()))
         self.assertEqual(len(read_pauses(self.project)), MAX_PAUSES)
 
+    def test_store_never_grows_past_the_read_ceiling(self):
+        # Individually valid records whose canonical store exceeds MAX_RECORD_BYTES
+        # must be refused on write, so readers never silently see zero pauses.
+        big_name = "\U0001F600" * 120  # 480 bytes, still <= MAX_NAME_CHARS.
+        big_cause = {"blob": "\U0001F600" * 250}
+        accepted = []
+        for i in range(MAX_PAUSES):
+            record = record_pause(
+                self.project, name="%s%03d" % (big_name, i), scope=project_scope(),
+                cause=big_cause, ends=fact_end(big_name, "worker", 1))
+            if record is None:
+                break
+            accepted.append(record["name"])
+        # The byte ceiling, not the count cap, is what stops further records.
+        self.assertGreater(len(accepted), 0)
+        self.assertLess(len(accepted), MAX_PAUSES)
+        path = self.project.root / "health" / "pauses" / "records.json"
+        self.assertLessEqual(path.stat().st_size, 256 * 1024)
+        # Every accepted record is still readable: no clobber, no silent loss.
+        self.assertEqual([r["name"] for r in read_pauses(self.project)],
+                         sorted(accepted))
+
     def test_additive_no_control_or_brake_change(self):
         record_pause(self.project, name="p", scope=project_scope(),
                      cause=cause(), ends=time_end())
@@ -173,3 +199,93 @@ class ScopedPauseTests(Fixture):
         self.assertNotIn("pause_cause", control)
         health = self.project.root / "health" / "worker.json"
         self.assertFalse(health.exists())
+
+
+class _ReachedGuard(Exception):
+    pass
+
+
+class ScopedPauseGatingTests(Fixture):
+
+    def test_no_pauses_behaves_like_the_control_flag(self):
+        # Armed, unpaused project with no scoped pauses: gate is open.
+        self.assertFalse(_is_paused(self.project, "worker"))
+        control = self.project.set_control(paused=True, reason="manual")
+        self.assertTrue(_is_paused(self.project, "worker", control=control))
+        self.project.set_control(paused=False)
+        self.assertFalse(_is_paused(self.project, "worker"))
+
+    def test_role_scoped_pause_gates_only_that_role(self):
+        record_pause(self.project, name="p", scope=role_scope("worker"),
+                     cause=cause(), ends=time_end("2040-01-01T00:00:00+00:00"))
+        self.assertTrue(_is_paused(self.project, "worker"))
+        self.assertFalse(_is_paused(self.project, "reviewer"))
+
+    def test_project_scoped_pause_gates_every_role(self):
+        record_pause(self.project, name="p", scope=project_scope(),
+                     cause=cause(), ends=time_end("2040-01-01T00:00:00+00:00"))
+        self.assertTrue(_is_paused(self.project, "worker"))
+        self.assertTrue(_is_paused(self.project, "reviewer"))
+        self.assertTrue(_is_paused(self.project, None))
+
+    def test_time_end_releases_the_gate(self):
+        record_pause(self.project, name="p", scope=role_scope("worker"),
+                     cause=cause(), ends=time_end("2030-01-01T00:00:00+00:00"))
+        self.assertTrue(_is_paused(self.project, "worker",
+                                   current_time="2029-06-01T00:00:00+00:00"))
+        self.assertFalse(_is_paused(self.project, "worker",
+                                    current_time="2030-06-01T00:00:00+00:00"))
+        # Epoch seconds, the daemon clock, work too.
+        self.assertFalse(_is_paused(self.project, "worker", current_time=1900000000))
+
+    def test_fact_end_releases_the_gate_when_fact_supplied(self):
+        record_pause(self.project, name="p", scope=role_scope("worker"),
+                     cause=cause(), ends=fact_end("unit_success", "worker", 3))
+        self.assertTrue(_is_paused(self.project, "worker", facts={}))
+        self.assertTrue(_is_paused(self.project, "worker",
+                                   facts={("unit_success", "worker"): 2}))
+        self.assertFalse(_is_paused(self.project, "worker",
+                                    facts={("unit_success", "worker"): 3}))
+        self.assertFalse(_is_paused(self.project, "worker",
+                                    facts={("unit_success", "worker"): 9}))
+        self.assertTrue(_is_paused(self.project, "worker",
+                                   facts={("unit_success", "reviewer"): 9}))
+
+    def test_global_pause_still_gates_despite_fact_end(self):
+        record_pause(self.project, name="p", scope=role_scope("worker"),
+                     cause=cause(), ends=fact_end("unit_success", "worker", 3))
+        control = self.project.set_control(paused=True, reason="manual")
+        self.assertTrue(_is_paused(self.project, "worker", control=control,
+                                   facts={("unit_success", "worker"): 99}))
+
+    def test_end_due_then_gate_is_open(self):
+        record_pause(self.project, name="p", scope=role_scope("worker"),
+                     cause=cause(), ends=time_end("2030-01-01T00:00:00+00:00"))
+        ended = end_due(self.project, current_time="2031-01-01T00:00:00+00:00", facts={})
+        self.assertEqual(ended, ["p"])
+        self.assertFalse(_is_paused(self.project, "worker"))
+
+    def test_should_run_honours_a_scoped_pause(self):
+        from mizu.role_admission import should_run
+        snap = self.project.snapshots.get()
+        self.assertTrue(should_run(self.project, snap, role_name="worker"))
+        record_pause(self.project, name="p", scope=role_scope("worker"),
+                     cause=cause(), ends=time_end("2040-01-01T00:00:00+00:00"))
+        self.assertFalse(should_run(self.project, snap, role_name="worker"))
+        self.assertTrue(should_run(self.project, snap, role_name="reviewer"))
+
+    def test_run_entry_gates_only_the_paused_role(self):
+        from mizu import engine_run
+        from mizu.engine_run import EngineRunMixin
+
+        record_pause(self.project, name="p", scope=role_scope("worker"),
+                     cause=cause(), ends=time_end("2040-01-01T00:00:00+00:00"))
+        mixin = EngineRunMixin.__new__(EngineRunMixin)
+        mixin.config = self.config
+        # Reaching DelegationJobs.guard means the entry gate was passed.
+        with patch.object(engine_run.DelegationJobs, "guard", side_effect=_ReachedGuard):
+            with self.assertRaisesRegex(Denied, "unarmed or paused"):
+                mixin._run(self.project, "worker")
+            with self.assertRaises(_ReachedGuard):
+                mixin._run(self.project, "reviewer")
+

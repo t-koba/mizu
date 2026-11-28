@@ -6,8 +6,11 @@ durable record stating its scope (one role or the whole project), an opaque
 it — either a wall-clock time or an observed named fact at a generation. The
 kernel ends a pause by matching the fact, not by reading the cause.
 
-Nothing here changes scheduling, admission or the existing failure brake yet;
-policy wiring is a separate slice. Reads fail closed and never raise.
+The gates in ``role_admission`` and ``engine_run`` consult ``is_paused``, so a
+recorded pause blocks daemon scheduling and run entry. Those gates end pauses by
+time; a fact end releases once the fact-source slice supplies observed facts.
+The failure reaction that decides when to record a pause stays policy and is
+wired in a separate slice. Reads fail closed and never raise.
 """
 from __future__ import annotations
 
@@ -145,6 +148,11 @@ def record_pause(project, *, name, scope, cause, ends):
             else:
                 records[index] = record
             records.sort(key=lambda item: item["name"])
+            # Never write a store the reader would reject: a store over the
+            # read ceiling fails closed as empty and the next write would
+            # clobber every accepted record. Bound the write side instead.
+            if len(canonical({"version": 1, "pauses": records})) > MAX_RECORD_BYTES:
+                return None
             write_json(_path(project), {"version": 1, "pauses": records})
             return record
     except Exception:
@@ -177,16 +185,19 @@ def applies_to(pause, *, role_name) -> bool:
     return scope.get("kind") == SCOPE_ROLE and scope.get("role") == role_name
 
 
+def _as_datetime(value):
+    if isinstance(value, (int, float)):
+        return dt.datetime.fromtimestamp(value, dt.timezone.utc)
+    parsed = dt.datetime.fromisoformat(value)
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=dt.timezone.utc)
+    return parsed
+
+
 def _time_ended(value, current_time) -> bool:
     try:
-        at = dt.datetime.fromisoformat(value)
-        if at.tzinfo is None:
-            at = at.replace(tzinfo=dt.timezone.utc)
-        when = dt.datetime.fromisoformat(current_time)
-        if when.tzinfo is None:
-            when = when.replace(tzinfo=dt.timezone.utc)
-        return at <= when
-    except (TypeError, ValueError):
+        return _as_datetime(value) <= _as_datetime(current_time)
+    except (TypeError, ValueError, OverflowError, OSError):
         return False
 
 
@@ -210,6 +221,36 @@ def pause_ended(pause, *, current_time, facts):
         except Exception:
             return False
         return type(observed) is int and observed >= ends.get("generation", MAX_GENERATION + 1)
+    return False
+
+
+def is_paused(project, role_name, *, current_time=None, facts=None, control=None):
+    """Whether the global control flag or any active scoped pause gates a role.
+
+    The global ``control["paused"]`` flag is checked first, so a project with
+    no scoped pauses behaves exactly as before. Otherwise a pause applies when
+    its scope covers ``role_name`` and its fact/time end-of-life has not been
+    met. ``facts`` maps ``(name, role)`` to the highest generation observed;
+    time ends also accept epoch seconds (the daemon's clock). Pure with respect
+    to pause state — ending due pauses durably is ``end_due``'s job. Never
+    raises and fails closed to paused when control state cannot be read.
+    """
+    if control is None:
+        try:
+            control = project.control()
+        except Exception:
+            control = {"paused": True}
+    if bool(control.get("paused")):
+        return True
+    when = now() if current_time is None else current_time
+    observed = facts if isinstance(facts, dict) else {}
+    try:
+        for pause in read_pauses(project):
+            if (applies_to(pause, role_name=role_name)
+                    and not pause_ended(pause, current_time=when, facts=observed)):
+                return True
+    except Exception:
+        return False
     return False
 
 
