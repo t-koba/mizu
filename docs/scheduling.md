@@ -65,7 +65,8 @@ separate `event_poll_seconds` policy and unchanged delivery/acknowledgement rule
 `roles.<name>.event_wakes` narrows which wake kinds (queue message,
 work item, unacknowledged unit failure, wait, CI, operator wake, ready work,
 code change) may admit a standalone
-`--event` dispatch of a role; the default is all kinds. The runtime
+`--event` dispatch of a role; the default is all kinds except the opt-in
+`unit_failure` failure fact. The runtime
 masks unlisted kinds in the facts passed to `evaluate_dispatch`, so a masked
 wake exits as `no-event` and consumes nothing, and a role with an empty list
 gets no event units. Continuations, schedules and daemon loops are unaffected.

@@ -833,9 +833,12 @@ class ServiceSettings:
 
 
 #: Wake kinds that may admit a standalone ``mizu run --event`` dispatch of a
-#: role; ``roles.<name>.event_wakes`` selects a subset (default: all).
+#: role; ``roles.<name>.event_wakes`` selects a subset.
 EVENT_WAKE_KINDS = ("queue", "work_item", "wait", "ci",
                     "operator", "ready_work", "code", "unit_failure")
+#: The failure-fact wake is opt-in: a deployment must name it to receive routed
+#: failure events. Existing defaults and wake sets are unchanged.
+DEFAULT_EVENT_WAKE_KINDS = tuple(k for k in EVENT_WAKE_KINDS if k != "unit_failure")
 
 FINISH_OUTCOMES = ("continue", "wait", "blocked", "done")
 
@@ -922,9 +925,10 @@ class Role:
     #: values replace immediate file triggers, not ordinary schedules.
     event_batch_seconds: int | None = None
     #: Wake kinds that may admit a standalone ``--event`` dispatch of this
-    #: role (subset of EVENT_WAKE_KINDS). Default is every kind; an empty
-    #: tuple means only schedules, daemons and continuations start the role.
-    event_wakes: tuple[str, ...] = EVENT_WAKE_KINDS
+    #: role (subset of EVENT_WAKE_KINDS). Default is every kind except the
+    #: opt-in unit_failure; an empty tuple means only schedules, daemons and
+    #: continuations start the role.
+    event_wakes: tuple[str, ...] = DEFAULT_EVENT_WAKE_KINDS
     #: Explicit daemon scheduling policy: ``signals`` consults the
     #: role-aware ``should_run`` readiness gate, ``periodic`` runs at the
     #: ordinary cadence while the project is armed and neither paused nor
@@ -2084,7 +2088,7 @@ def load(file: Path) -> Config:
                 raise ConfigError(f"roles.{name}.event_batch_seconds cannot be used with daemon")
         raw_event_wakes = role.get("event_wakes")
         if raw_event_wakes is None:
-            event_wakes = EVENT_WAKE_KINDS
+            event_wakes = DEFAULT_EVENT_WAKE_KINDS
         else:
             event_wakes = tuple(strings(raw_event_wakes, f"roles.{name}.event_wakes"))
             if len(set(event_wakes)) != len(event_wakes) or any(w not in EVENT_WAKE_KINDS for w in event_wakes):

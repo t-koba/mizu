@@ -1193,8 +1193,9 @@ mechanism; periodic triggers simply re-evaluate existing pending state.
 `work_item`, `wait` (due waits and owned check-result waits), `ci`, `operator`
 (a role-cursored operator wake), `ready_work`, `code` (an unobserved
 published code change for an unscheduled `on_change` role) and `unit_failure`
-(a new unacknowledged durable failure fact). Unset admits every
-kind, which is the behavior without the key. Names must be unique known kinds;
+(a new unacknowledged durable failure fact). Unset admits every kind except
+`unit_failure`, which is opt-in and must be named explicitly; all wake sets
+without it behave exactly as before. Names must be unique known kinds;
 anything else, or a non-array, is refused at load. A kind that is not listed is
 masked before the dispatch gate: an `--event` run for that wake exits with
 `no-event` before any run directory, slot or model use, and acknowledges

@@ -270,6 +270,7 @@ class FailureEventRoutingTests(Fixture):
 
     def test_selected_fact_reaches_opening_and_finish_acknowledges_it(self):
         emit_failure_event(self.project, "worker", "r1", ProtocolError("boom"))
+        self.subscribe("reviewer", ("unit_failure",))
         seen = []
 
         def dispose(context, prompt, profile):
@@ -285,6 +286,7 @@ class FailureEventRoutingTests(Fixture):
 
     def test_run_without_a_token_does_not_acknowledge(self):
         emit_failure_event(self.project, "worker", "r1", ProtocolError("boom"))
+        self.subscribe("reviewer", ("unit_failure",))
         engine = Engine(self.config, driver=ScriptDriver())
         self.assertEqual(engine.run(self.project, "reviewer")["status"], "completed")
         self.assertFalse(self.ack_path("reviewer").exists())
@@ -294,6 +296,7 @@ class FailureEventRoutingTests(Fixture):
     def test_coarse_watch_follows_the_subscription(self):
         from mizu.services import event_watches
         watch = str(self.project.root / "health" / "events")
+        self.subscribe("reviewer", ("unit_failure",))
         self.assertIn(watch, event_watches(self.config, self.project)["reviewer"])
         self.subscribe("reviewer", ())
         self.assertNotIn(watch, event_watches(self.config, self.project).get("reviewer", []))

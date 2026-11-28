@@ -6,7 +6,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from support import Fixture, ScriptDriver
-from mizu.config import EVENT_WAKE_KINDS, load
+from mizu.config import DEFAULT_EVENT_WAKE_KINDS, EVENT_WAKE_KINDS, load
 from mizu.errors import ConfigError
 from mizu.project import Project
 from mizu.queue_facts import next_delivery_at
@@ -15,8 +15,9 @@ from mizu.services import event_watches, render
 
 
 class EventWakesConfigTests(Fixture):
-    def test_default_is_every_kind(self):
-        self.assertEqual(self.config.roles["worker"].event_wakes, EVENT_WAKE_KINDS)
+    def test_default_keeps_existing_kinds_and_failure_wake_is_opt_in(self):
+        self.assertEqual(self.config.roles["worker"].event_wakes, DEFAULT_EVENT_WAKE_KINDS)
+        self.assertNotIn("unit_failure", self.config.roles["worker"].event_wakes)
 
     def test_validation(self):
         original = self.file.read_text()
