@@ -7,6 +7,8 @@ key that delivers something pending to the role: work-item events, CI waits,
 and the fixed ci_branch configuration, external_check_wake facts,
 capability-gated details route and capability-gated ci_head_state facts.
 The ci section carries only aggregate summaries and is strictly opt-in via include.
+The previous_state section carries the last finish note of the current
+conversation and is present by default for every role.
 Default membership is one uniform rule: a section is offered when the role holds a
 capability that reads or acts on it. Sections whose projection is already
 empty without that capability keep their (empty) keys, so a role's prompt only
@@ -46,6 +48,7 @@ SECTIONS: dict[str, Section] = {
     "ci": Section(("ci_summary",), frozenset(), False),
     "acceptance": Section(("acceptance_commands",), frozenset({"verify"}), True),
     "report": Section(("previous_report",), frozenset({"report"}), True),
+    "previous_state": Section(("previous_state",), frozenset(), True),
 }
 
 #: Keys of the opening that are never optional.

@@ -1186,7 +1186,8 @@ class McpProxyTests(unittest.TestCase):
             b'{"jsonrpc":"2.0","id":3,"method":"tools/call",'
             b'"params":{"name":"mizu_finish","arguments":{"outcome":"wait","summary":"s"}}}\n',
         ])
-        self.assertEqual([t["name"] for t in replies[1]["result"]["tools"]], ["mizu_finish"])
+        self.assertEqual([t["name"] for t in replies[1]["result"]["tools"]],
+                         ["mizu_finish", "mizu_snapshot_note_read"])
         body = json.loads(replies[2]["result"]["content"][0]["text"])
         self.assertEqual(body, {"sealed": True})
         self.assertFalse(replies[2]["result"]["isError"])
@@ -1243,7 +1244,8 @@ class McpProxyTests(unittest.TestCase):
                                  maximum=65536, env=env, input_data=stdin)
         self.assertEqual(result.exit_code, 0, result.stderr[-1000:])
         lines = [json.loads(line) for line in result.stdout.splitlines() if line.strip()]
-        self.assertEqual([t["name"] for t in lines[1]["result"]["tools"]], ["mizu_finish"])
+        self.assertEqual([t["name"] for t in lines[1]["result"]["tools"]],
+                         ["mizu_finish", "mizu_snapshot_note_read"])
 
     def test_tcp_port_bounds_match_the_shared_bridge_format(self):
         from mizu.bridge import TCP_PORT_MAX, TCP_PORT_MIN, connect

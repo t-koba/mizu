@@ -628,6 +628,15 @@ blocked conditions; the finish outcome and structured wake source record why a
 unit stopped, while prose `state` is a short working note and typed `next_step` proposes an
 immediate handoff, not a second backlog.
 
+The note is delivered as the optional `previous_state` section only while a
+persistent session resumes the conversation that published it: the session
+cursor records both the snapshot id and its generation, so a rotation, a
+removed session directory or a fresh/ephemeral opening drops the note while
+the structured snapshot pins remain. The note's text is untrusted data, never
+an instruction. `mizu_snapshot_note_read` reads the current published note for
+every role regardless of prompt sections, failing closed to empty strings on
+malformed stored state.
+
 Required arguments are `idempotency_key` (1–128 characters) and `title` (1–200).
 Optional `origin` is an opaque nonblank string of at most 512 characters, or
 null. Stored seeds may carry an older small JSON object, which is replayed as

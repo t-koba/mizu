@@ -798,12 +798,14 @@ class EngineRunMixin:
                     result["artifact"] = publish(project, snapshot, context.commentary, run_id=run_id)
                 # A retained host seal does not confirm session settlement.
                 if session_dir is not None and model_result.get("settled") is not False:
-                    with contextlib.suppress(OSError, ValueError, TypeError):
+                    with contextlib.suppress(OSError, ValueError, TypeError, ConfigError):
                         from . import prompt_sections
-                        from .engine_config import write_prompt_state
+                        from .engine_config import session_generation, write_prompt_state
                         from .unit_prompts import session_grant_evidence, session_row_evidence
                         grant = session_grant_evidence(context, session_dir)
+                        generation = session_generation(session_dir)
                         write_prompt_state(session_dir, snapshot=snapshot["id"],
+                                           generation=generation,
                                            broker_grant=grant,
                                            sections=sorted(prompt_sections.included(context.role)),
                                            row_details=session_row_evidence(context, session_dir, grant))

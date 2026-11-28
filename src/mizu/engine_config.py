@@ -649,20 +649,24 @@ def read_prompt_state(directory):
     return record
 
 
-def write_prompt_state(directory, *, snapshot, broker_grant=None, row_details=None,
+def write_prompt_state(directory, *, snapshot, generation, broker_grant=None, row_details=None,
                        sections=None):
     """Atomically replace the published cursor, grant and bounded row hashes.
 
-    ``broker_grant`` is replaced with this cursor only when a settled driver
-    selection proved the session and bounded broker tool surface; legacy
-    cursors without it remain valid. ``row_details`` is captured before dispatch
-    and supplied only for an observed settled session. Neither record grants
-    authority. ``sections`` records delivered optional sections when supplied.
-    Failure: the atomic JSON write propagates to the caller.
+    ``generation`` records the conversation that dispatched this snapshot so a
+    later rotation can no longer claim its finish note. ``broker_grant`` is
+    replaced with this cursor only when a settled driver selection proved the
+    session and bounded broker tool surface; cursors without it remain valid.
+    ``row_details`` is captured before dispatch and supplied only for an
+    observed settled session. Neither record grants authority. ``sections``
+    records delivered optional sections when supplied. Failure: an invalid
+    generation or the atomic JSON write propagates to the caller.
     """
     from .fs import now, write_json
+    if type(generation) is not int:
+        raise ConfigError('Invalid session generation')
     write_json(directory / "prompt_state.json",
-               {"snapshot": snapshot, "created_at": now(),
+               {"snapshot": snapshot, "generation": generation, "created_at": now(),
                 **({"broker_grant": broker_grant} if broker_grant is not None else {}),
                 **({"row_details": row_details} if row_details is not None else {}),
                 **({"sections": sorted(set(sections))} if sections is not None else {})})

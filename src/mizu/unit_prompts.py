@@ -31,9 +31,9 @@ from . import acceptance, check_jobs, prompt_sections, reviews
 from .head_state_observation import ci_head_state_facts
 from .ci_observation import MAX_CI_WAKE_ROWS, _valid_ci_summary_fact
 from .summary_observation import ci_summary_facts
-from .errors import ConfigError, Denied
+from .errors import ConfigError, Denied, LimitExceeded
 from .fs import DIGEST, canonical, digest, read_json
-from .protocol import _writer_continuation_contract, tool_definitions
+from .protocol import DEFINITIONS, _writer_continuation_contract, tool_definitions
 from .report import previous as _previous_report
 from .snapshot import (missing_finish_recovery_due, missing_finish_streak,
                        no_progress_recovery_due)
@@ -355,10 +355,13 @@ def session_row_details(context: Context, last, saved, directory) -> dict | None
     adapter compaction signal. Invalid/legacy cursors resend full details.
     """
     try:
+        from .engine_config import session_generation
         required = {"snapshot", "created_at"}
-        allowed = required | {"broker_grant", "row_details", "sections"}
+        allowed = required | {"broker_grant", "row_details", "sections", "generation"}
         if (not isinstance(last, dict) or not required <= set(last) or not set(last) <= allowed
                 or not isinstance(last["snapshot"], str) or not DIGEST.fullmatch(last["snapshot"])
+                or ("generation" in last and (type(last["generation"]) is not int
+                                              or last["generation"] != session_generation(directory)))
                 or ("sections" in last and not (isinstance(last["sections"], list)
                                                 and all(isinstance(s, str) for s in last["sections"])))):
             return None
@@ -491,9 +494,37 @@ def _prompt_capture_limit(context: Context) -> str | None:
 def _published_snapshot(context: Context) -> dict:
     proof, diagnostic = acceptance.effective_projection(context.project, context.snapshot)
     return {**{k: context.snapshot[k] for k in (
-        "id", "code_digest", "created_at", "state", "summary", "verification")},
+        "id", "code_digest", "created_at", "summary", "verification")},
         **({"next_step": context.snapshot["next_step"]} if "next_step" in context.snapshot else {}),
         "effective_verification": proof, "effective_verification_diagnostic": diagnostic}
+
+
+def _previous_state(context: Context) -> str | None:
+    """The finish note only while this dispatch resumes the noting conversation.
+
+    Schema: a bounded note string, or None. Trust: local session cursor and
+    generation records, checked against the opening's pinned snapshot id; the
+    note is untrusted data and is never interpreted as an instruction. Bounds:
+    the finish-note character ceiling already validated at seal time. Rotation
+    (a generation bump), a reset (missing session directory), a stale cursor,
+    malformed records, and ephemeral or non-persistent dispatches deliver None.
+    Failure: unreadable or malformed state fails closed to None.
+    """
+    directory = getattr(context, "previous_state_session_dir", None)
+    if directory is None or getattr(context, "ephemeral", False):
+        return None
+    try:
+        from .engine_config import read_prompt_state, session_generation
+        cursor = read_prompt_state(Path(directory))
+        if (not isinstance(cursor, dict) or cursor.get("snapshot") != context.snapshot.get("id")
+                or type(cursor.get("generation")) is not int
+                or cursor["generation"] != session_generation(directory)):
+            return None
+    except (ConfigError, Denied, LimitExceeded, OSError, TypeError, ValueError):
+        return None
+    note = context.snapshot.get("state")
+    maximum = DEFINITIONS["finish"][1]["properties"]["state"]["maxLength"]
+    return note[:maximum] if isinstance(note, str) else None
 
 
 def _external_check_wake(context: Context) -> dict:
@@ -563,6 +594,7 @@ def prompt_for(context: Context) -> str:
                        "admission": context.admission,
                        "external_check_wake": _external_check_wake(context),
                        "published_snapshot": _published_snapshot(context),
+                       "previous_state": _previous_state(context),
                        "recent_snapshots": [{k: s[k] for k in ("id", "created_at", "outcome", "summary", "code_digest")}
                                             for s in context.project.snapshots.history(
                                                 context.snapshot["id"], context.config.limits.prompt_snapshots)],
@@ -659,6 +691,7 @@ def prompt_delta_for(context: Context, *, grant_transition: dict | None = None,
                        "admission": context.admission,
                        "external_check_wake": _external_check_wake(context),
                        "published_snapshot": _published_snapshot(context),
+                       "previous_state": _previous_state(context),
                        "snapshot_delta": {"id": context.snapshot["id"],
                                           "code_digest": context.snapshot["code_digest"]},
                        "queues": list(getattr(context, "queues", [])),
@@ -773,6 +806,7 @@ def session_prompt(context: Context, role, run_dir: Path) -> tuple:
     if missing_recovery_due:
         record = rotate_session(path, run_dir, missing_reason)
         return prompt_for(context), "full", key, record, session_dir
+    context.previous_state_session_dir = session_dir
     try:
         from . import work_order as _plan
         _plan._capture_opening(context)

@@ -23,7 +23,8 @@ def stall():
 
 def finish(bridge, *, resumed=False):
     if scenario.startswith('recover-'):
-        assert set(tool['operation'] for tool in bridge['tools']) <= {'files', 'read', 'diff', 'finish'}
+        assert set(tool['operation'] for tool in bridge['tools']) <= {
+            'files', 'read', 'diff', 'finish', 'snapshot_note_read'}
         for operation, args in (('exec', {'script': 'false'}), ('research', {'state': {}}),
                                 ('_engine_tool', {'name': 'x', 'invocation_id': 'x'})):
             try:
@@ -43,10 +44,11 @@ def finish(bridge, *, resumed=False):
                                  **({'next_step': 'Resume the synthetic task'} if scenario == 'recover-continue' else {})})
         return
     if scenario.startswith('seal-'):
-        if len(bridge['tools']) != 1:
+        if len(bridge['tools']) != 2:
             return  # Initial ordinary unit establishes the checkpoint/session.
         assert resumed, 'Finish-only phase forked the saved conversation'
-        assert [tool['operation'] for tool in bridge['tools']] == ['finish']
+        assert [tool['operation'] for tool in bridge['tools']] == [
+            'finish', 'snapshot_note_read']
         for operation, args in (('files', {}), ('_budget', {'sequence': 1}),
                                 ('_engine_tool', {'name': 'x', 'invocation_id': 'x'}), ('_hello', {})):
             try:

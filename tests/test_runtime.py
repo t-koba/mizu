@@ -26,7 +26,7 @@ class SnapshotTests(Fixture):
         role = dataclasses.replace(self.config.roles["consult"],
                                   capabilities=("finish", "review_verdict"))
         self.assertEqual([tool["name"] for tool in tool_definitions(role.capabilities)],
-                         ["mizu_finish"])
+                         ["mizu_finish", "mizu_snapshot_note_read"])
         self.assertFalse(operation_allowed("review_verdict", role.capabilities))
         with self.assertRaises(ConfigError):
             check_consult_role(role.name, role)
@@ -794,7 +794,8 @@ class PromptProjectionTests(Fixture):
                 # Bounds and authority can change within this unit; even if a
                 # prompt is explicitly rebuilt it reports only the reduced role.
                 ctx.role = dataclasses.replace(ctx.role, capabilities=("finish",), engine_tools=())
-                self.assertEqual(json.loads(prompt_for(ctx))["unit_tool_surface"]["tools"], ["mizu_finish"])
+                self.assertEqual(json.loads(prompt_for(ctx))["unit_tool_surface"]["tools"],
+                                 ["mizu_finish", "mizu_snapshot_note_read"])
                 with self.assertRaisesRegex(Denied, "no capability"):
                     ctx.handle("files", {})
 
@@ -922,7 +923,8 @@ class PromptProjectionTests(Fixture):
         snap = self.project.snapshots.get()
         self.assertEqual(prompt["published_snapshot"]["id"], snap["id"])
         self.assertEqual(prompt["published_snapshot"]["code_digest"], snap["code_digest"])
-        self.assertEqual(prompt["published_snapshot"]["state"], snap["state"])
+        self.assertNotIn("state", prompt["published_snapshot"])
+        self.assertIsNone(prompt["previous_state"])
         for entry in prompt["recent_snapshots"]:
             self.assertIn("id", entry)
             self.assertIn("code_digest", entry)

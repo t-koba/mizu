@@ -24,6 +24,7 @@ PURPOSE_PREFIXES = {
         "Search configured feeds or an operator-provided adapter and receive results with stated "
         "scope and coverage."),
     "feed_updates": "Read configured RSS/Atom updates without a query.",
+    "snapshot_note_read": "Read the current published snapshot's free-text finish note.",
     "ready_work_read": (
         "Inspect what your role can act on without claiming, transitioning or acknowledging any "
         "work."),
@@ -83,7 +84,7 @@ HISTORY_WORDING = re.compile(
 
 class ToolDescriptionTests(unittest.TestCase):
     def test_definition_inventory(self):
-        self.assertEqual(len(DEFINITIONS), 40)
+        self.assertEqual(len(DEFINITIONS), 41)
         for retired in ("work_items_legacy_read", "work_items_reconcile"):
             self.assertNotIn(retired, DEFINITIONS)
         for tool, (description, _) in DEFINITIONS.items():

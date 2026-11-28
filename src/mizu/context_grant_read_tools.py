@@ -1,6 +1,7 @@
-"""Context grant-checked read dispatch: ready work, work order and report.
+"""Context read dispatch: the published snapshot note, ready work, work order and report.
 
-These three methods own the Context side of the grant-gated read tools. Each
+The note read is an ungated fixed kernel read; the other three methods own
+the Context side of the grant-gated read tools. Each
 checks its operation grant before reaching its owning module with the trusted
 Context. They are mixed back into ``Context`` and referenced by its dispatch
 table, so every ``Context.method`` reference and ``patch.object(Context, ...)``
@@ -9,12 +10,25 @@ call site keeps resolving unchanged. No behaviour, grant or default changes.
 from __future__ import annotations
 
 from .errors import Denied
-from .protocol import operation_allowed
+from .protocol import DEFINITIONS, operation_allowed
 from .report import previous as _previous_report
 from .unit_prompts import _ready_work_projection
 
 
 class ContextGrantReadToolsMixin:
+    def _op_snapshot_note_read(self, args: dict) -> dict:
+        try:
+            record = self.project.snapshots.get()
+        except Exception:
+            record = None
+        if not isinstance(record, dict):
+            return {"snapshot": "", "state": ""}
+        snapshot = record.get("id")
+        note = record.get("state")
+        maximum = DEFINITIONS["finish"][1]["properties"]["state"]["maxLength"]
+        return {"snapshot": snapshot if isinstance(snapshot, str) else "",
+                "state": note[:maximum] if isinstance(note, str) else ""}
+
     def _op_ready_work_read(self, args: dict) -> dict:
         if not operation_allowed("ready_work_read", self.role.capabilities):
             raise Denied("Ready-work read requires a work capability")

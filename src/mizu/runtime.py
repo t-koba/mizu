@@ -162,6 +162,7 @@ OBSERVATIONAL_OPS = frozenset({
     "command_evidence_read", "experiment_evidence_read", "work_items_read",
     "queue_read", "message_read", "message_refs",
     "result_read", "ready_work_read", "work_order_read", "report_read",
+    "snapshot_note_read",
 })
 REPLAYABLE_READ_ARGUMENTS = {"fetch": "receipt_id", "probe": "receipt_id", "search": "result_id"}
 
@@ -592,6 +593,7 @@ class Context(ContextFinishMixin, ContextDriverMixin, ContextLifecycleMixin,
         "exec": ContextReadToolsMixin._op_exec, "experiment": ContextReadToolsMixin._op_experiment,
         "verify": ContextCheckToolsMixin._op_verify, "check_job": ContextCheckToolsMixin._op_check_job,
         "fetch": ContextWebToolsMixin._op_fetch, "probe": ContextWebToolsMixin._op_probe, "search": ContextWebToolsMixin._op_search, "feed_updates": ContextWebToolsMixin._op_feed_updates,
+        "snapshot_note_read": ContextGrantReadToolsMixin._op_snapshot_note_read,
         "ready_work_read": ContextGrantReadToolsMixin._op_ready_work_read,
         "work_order_read": ContextGrantReadToolsMixin._op_work_order_read,
         "report_read": ContextGrantReadToolsMixin._op_report_read,

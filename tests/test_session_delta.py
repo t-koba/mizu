@@ -123,7 +123,8 @@ class SessionDeltaTests(Fixture):
                     self.assertEqual(decoded['published_snapshot']['id'], snapshot['id'])
                     self.assertEqual(decoded['published_snapshot']['next_step'], step)
                     self.assertEqual(decoded['published_snapshot']['summary'], 'Parser implemented')
-                    self.assertEqual(decoded['published_snapshot']['state'], state)
+                    self.assertNotIn('state', decoded['published_snapshot'])
+                    self.assertEqual(decoded['previous_state'], state if resumed else None)
                     self.assertLess(keys.index('ready_work'), keys.index('check_jobs'))
                     # Even real work cannot redeclare the identical typed step to loop.
                     (ctx.workspace / 'app.py').write_text('VALUE = completed\n')
@@ -194,7 +195,7 @@ class SessionDeltaTests(Fixture):
                     self.assertIn("(mizu_finish)", notice)
                     self.assertNotIn("mizu_research", notice)
                     self.assertEqual(json.loads(original)["unit_tool_surface"]["tools"],
-                                     ["mizu_files", "mizu_read", "mizu_finish"])
+                                     ["mizu_files", "mizu_read", "mizu_finish", "mizu_snapshot_note_read"])
                     with self.assertRaisesRegex(Denied, "no capability"):
                         ctx.handle("files", {})
                     ctx.handle("finish", {"outcome": "wait", "summary": "bounded", "state": "resume"})
@@ -209,7 +210,7 @@ class SessionDeltaTests(Fixture):
                     self.assertIsNone(ctx.bound_hit)
                     self.assertFalse(ctx.wrap_up_attempted)
                     self.assertEqual(decoded["unit_tool_surface"]["tools"],
-                                     ["mizu_files", "mizu_read", "mizu_finish"])
+                                     ["mizu_files", "mizu_read", "mizu_finish", "mizu_snapshot_note_read"])
                     self.assertIn("earlier work units, not later", decoded["unit_tool_surface"]["scope"])
                     ctx.handle("files", {})  # Restored grant works, not just text.
                     ctx.handle("finish", {"outcome": "wait", "summary": "new unit", "state": "ready"})
@@ -249,7 +250,7 @@ class SessionDeltaTests(Fixture):
                 self.assertEqual(result["status"], "completed")
                 cursor = read_json(path.parent / "prompt_state.json")
                 self.assertEqual(cursor["broker_grant"]["bound"], bound)
-                self.assertEqual(cursor["broker_grant"]["tools"], ["mizu_finish"])
+                self.assertEqual(cursor["broker_grant"]["tools"], ["mizu_finish", "mizu_snapshot_note_read"])
                 self.assertIs(cursor["broker_grant"]["wrap_up"], True)
                 self.assertNotIn("test-session", json.dumps(cursor))
 
@@ -259,12 +260,12 @@ class SessionDeltaTests(Fixture):
                 self.assertEqual(mode, "delta")
                 transition = decoded["grant_transition"]
                 self.assertEqual(transition["previous_bound"], bound)
-                self.assertEqual(transition["previous_tools"], ["mizu_finish"])
+                self.assertEqual(transition["previous_tools"], ["mizu_finish", "mizu_snapshot_note_read"])
                 self.assertIn("ended with it", transition["message"])
                 self.assertIn("only to the prior unit", transition["message"])
                 self.assertIn("current grants", transition["message"])
                 self.assertEqual(decoded["unit_tool_surface"]["tools"],
-                                 ["mizu_files", "mizu_read", "mizu_finish"])
+                                 ["mizu_files", "mizu_read", "mizu_finish", "mizu_snapshot_note_read"])
                 ctx.handle("files", {})  # The notice does not create the restored grant.
                 self.assertEqual(read_json(path.parent / "prompt_state.json"), cursor)
 

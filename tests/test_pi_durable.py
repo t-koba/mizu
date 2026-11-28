@@ -268,8 +268,10 @@ class PolicyTests(Fixture):
                 if did_tool_work:
                     self.assertIn("For the rest of this work unit only:", cfg["prompt"])
                     self.assertIn("call mizu_finish now", cfg["prompt"])
-                    self.assertEqual([t["operation"] for t in cfg["tools"]], ["finish"])
-                    self.assertEqual([t["operation"] for t in bridge["tools"]], ["finish"])
+                    self.assertEqual([t["operation"] for t in cfg["tools"]],
+                                     ["finish", "snapshot_note_read"])
+                    self.assertEqual([t["operation"] for t in bridge["tools"]],
+                                     ["finish", "snapshot_note_read"])
                     self.assertFalse(call("files", {})["ok"])
                     with self.assertRaisesRegex(Denied, "no capability"):
                         context.handle("files", {})

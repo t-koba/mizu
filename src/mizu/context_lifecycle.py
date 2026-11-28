@@ -228,6 +228,6 @@ class ContextLifecycleMixin:
         how = f"{max(0, requests_left)} requests and {max(0, tools_left)} wrap-up tools"
         tools = ", ".join(tool["name"] for tool in tool_definitions(
             tuple(c for c in self.role.capabilities if c in WRAP_UP_OPS), role=self.role,
-            config=self.config)) or "none"
+            config=self.config) if tool["operation"] in WRAP_UP_OPS) or "none"
         return (f"For the rest of this work unit only: per-run {self.bound_hit} "
                 f"bound reached; wrap-up only ({tools}) with {how} left")
