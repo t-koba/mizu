@@ -605,6 +605,8 @@ def prompt_for(context: Context) -> str:
                        "open_work_items": open_work_items,
                        **({"work_item_events": opening["work_item_events"]}
                           if opening["work_item_events"] else {}),
+                       **({"failure_events": list(getattr(context, "failure_events", []))}
+                          if getattr(context, "failure_events", []) else {}),
                        "wait_events": opening["wait_events"],
                        **_ci_wait_contract(context),
                        **_proposal_wait_contract(context),
@@ -698,6 +700,8 @@ def prompt_delta_for(context: Context, *, grant_transition: dict | None = None,
                        "open_work_items": open_work_items,
                        **({"work_item_events": opening["work_item_events"]}
                           if opening["work_item_events"] else {}),
+                       **({"failure_events": list(getattr(context, "failure_events", []))}
+                          if getattr(context, "failure_events", []) else {}),
                        "wait_events": opening["wait_events"],
                        **_ci_wait_contract(context),
                        **_proposal_wait_contract(context),

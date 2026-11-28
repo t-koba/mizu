@@ -1,12 +1,19 @@
 """Named, durable failure events for config-controlled reaction.
 
 A terminal failure produces a bounded, named fact that routes like any other
-event. This file covers emission and bounded reads; the configured reaction
-uses the fact without changing control state or dispatch.
+event. This file covers emission, bounded reads, observer delivery, the
+acknowledgement contract and event-trigger admission. The configured
+reaction uses the fact without changing control state.
 """
-from support import Fixture
-from mizu.errors import ProtocolError
+import dataclasses
+import json
+
+from support import Fixture, ScriptDriver
+from mizu import failure_events as routing
+from mizu.config import EVENT_WAKE_KINDS, load
+from mizu.errors import ConfigError, Denied, LimitExceeded, ProtocolError
 from mizu.fs import read_json, write_json
+from mizu.runtime import Engine
 from mizu.run_health import (
     FAILURE_EVENT_KIND, MAX_ERROR_TEXT, MAX_FAILURE_EVENT_BYTES, MAX_UNIT_CHARS,
     emit_failure_event, observed_facts, read_failure_event,
@@ -122,3 +129,171 @@ class FailureEventTests(Fixture):
         self.assertIsNone(emit_failure_event(
             self.project, "worker", "r", ProtocolError("boom")))
         self.assertNotIn((FAILURE_EVENT_KIND, "worker"), observed_facts(self.project))
+
+
+EXISTING_KINDS = ("queue", "work_item", "wait", "ci",
+                  "operator", "ready_work", "code")
+
+
+class FailureEventRoutingTests(Fixture):
+    """One durable fact per source, delivered only to subscribing observers."""
+
+    def subscribe(self, observer, wakes):
+        roles = dict(self.config.roles)
+        roles[observer] = dataclasses.replace(roles[observer], event_wakes=wakes)
+        self.config = dataclasses.replace(self.config, roles=roles)
+        return self.config.roles[observer]
+
+    def page(self, observer, *, roles=None):
+        role = self.config.roles[observer]
+        return routing.delivery(observer, routing.pending(
+            self.project, observer, roles=tuple(self.config.roles if roles is None else roles),
+            subscribed="unit_failure" in role.event_wakes))
+
+    def ack_path(self, observer):
+        return self.project.root / "health" / "events" / "acks" / f"{observer}.json"
+
+    def test_config_accepts_only_known_unique_kinds(self):
+        self.assertEqual(set(EVENT_WAKE_KINDS), set(EXISTING_KINDS) | {"unit_failure"})
+        original = self.file.read_text()
+        for value, ok in (('["unit_failure"]', True),
+                          ('["unit_failure", "code"]', True),
+                          ('["unit_failure", "unit_failure"]', False),
+                          ('["unit_failure", "bogus"]', False)):
+            with self.subTest(value=value):
+                self.file.write_text(original.replace(
+                    "[roles.worker]", '[roles.worker]\nevent_wakes = ' + value))
+                if ok:
+                    self.assertEqual(load(self.file).roles["worker"].event_wakes,
+                                     tuple(json.loads(value)))
+                else:
+                    with self.assertRaises(ConfigError):
+                        load(self.file)
+
+    def test_selected_observer_sees_one_bounded_fact_and_unselected_sees_none(self):
+        emit_failure_event(self.project, "worker", "run-1", ProtocolError("boom" * 500),
+                           at="2026-01-01T00:00:00Z")
+        self.subscribe("reviewer", ("unit_failure",))
+        self.subscribe("reporter", ())
+        page = self.page("reviewer")
+        self.assertEqual(len(page["events"]), 1)
+        row = page["events"][0]
+        self.assertEqual(row["source"], "unit_failure")
+        self.assertEqual(row["event"], "unit_failure:worker:0")
+        self.assertEqual(row["role"], "worker")
+        self.assertEqual(row["unit"], "run-1")
+        self.assertEqual(row["error_class"], "ProtocolError")
+        self.assertEqual(row["error"], ("boom" * 500)[:MAX_ERROR_TEXT])
+        self.assertEqual(len(row["error"]), MAX_ERROR_TEXT)
+        self.assertEqual(row["at"], "2026-01-01T00:00:00Z")
+        self.assertEqual(row["generation"], 0)
+        self.assertEqual(row["evidence"], "health/events/worker.json")
+        self.assertEqual(len(row["ack_token"]), 64)
+        self.assertEqual(self.page("reporter")["events"], [])
+
+    def test_repeated_observation_is_stable_until_explicit_acknowledgement(self):
+        emit_failure_event(self.project, "worker", "run-1", ProtocolError("boom"))
+        self.subscribe("reviewer", ("unit_failure",))
+        first = self.page("reviewer")["events"]
+        self.assertEqual(first, self.page("reviewer")["events"])
+        self.assertEqual(first, self.page("reviewer")["events"])
+        routing.acknowledge(self.project, "reviewer", first)
+        self.assertEqual(self.page("reviewer")["events"], [])
+        self.assertEqual(read_json(self.ack_path("reviewer"))["acked"], {"worker": 0})
+        # Replaying the same token after a new fact must not ack that new fact.
+        emit_failure_event(self.project, "worker", "run-2", ProtocolError("again"))
+        routing.acknowledge(self.project, "reviewer", first)
+        self.assertEqual(self.page("reviewer")["events"][0]["generation"], 1)
+        self.assertEqual(read_json(self.ack_path("reviewer"))["acked"], {"worker": 0})
+
+    def test_ack_advances_only_the_selected_observer_and_source(self):
+        emit_failure_event(self.project, "worker", "r1", ProtocolError("one"))
+        emit_failure_event(self.project, "searcher", "r2", ProtocolError("two"))
+        for name in ("reviewer", "reporter"):
+            self.subscribe(name, ("unit_failure",))
+        page = self.page("reviewer")
+        self.assertEqual({row["role"] for row in page["events"]}, {"worker", "searcher"})
+        worker = next(row for row in page["events"] if row["role"] == "worker")
+        routing.acknowledge(self.project, "reviewer", [worker])
+        self.assertEqual(read_json(self.ack_path("reviewer"))["acked"], {"worker": 0})
+        self.assertFalse(self.ack_path("reporter").exists())
+        self.assertEqual({row["role"] for row in self.page("reviewer")["events"]}, {"searcher"})
+        self.assertEqual({row["role"] for row in self.page("reporter")["events"]},
+                         {"worker", "searcher"})
+        with self.assertRaises(Denied):
+            routing.acknowledge(self.project, "reviewer", [{**worker, "role": "searcher"}])
+
+    def test_unbounded_event_time_fails_closed(self):
+        path = self.project.root / "health" / "events" / "worker.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        write_json(path, {"kind": FAILURE_EVENT_KIND, "role": "worker", "unit": "r1",
+                          "error_class": "ProtocolError", "error": "boom",
+                          "at": "t" * (MAX_UNIT_CHARS + 1), "generation": 0})
+        self.subscribe("reviewer", ("unit_failure",))
+        with self.assertRaises(Denied):
+            self.page("reviewer")
+
+    def test_malformed_ack_state_fails_closed(self):
+        emit_failure_event(self.project, "worker", "r1", ProtocolError("boom"))
+        self.subscribe("reviewer", ("unit_failure",))
+        path = self.ack_path("reviewer")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        write_json(path, {"schema": 1, "role": "reviewer", "acked": {"worker": "0"}})
+        with self.assertRaises(Denied):
+            self.page("reviewer")
+        path.write_bytes(b"x" * (routing.MAX_ACK_BYTES + 1))
+        with self.assertRaises((Denied, LimitExceeded)):
+            self.page("reviewer")
+
+    def test_event_trigger_admits_only_a_subscriber_with_a_new_fact(self):
+        self.project.set_control(wake_generation="")
+        roles = {name: dataclasses.replace(
+            role, daemon=False, interval_seconds=0, calendar="", on_change=False,
+            work_item_events=(), event_wakes=()) for name, role in self.config.roles.items()}
+        self.config = dataclasses.replace(self.config, roles=roles)
+        emit_failure_event(self.project, "worker", "r1", ProtocolError("boom"))
+        engine = Engine(self.config, driver=ScriptDriver())
+        state = engine._dispatch_state(self.project, "reviewer", self.config.roles["reviewer"],
+                                       event_trigger=True)
+        self.assertEqual(state["skip"]["skipped"], "no-event")
+        roles["reviewer"] = dataclasses.replace(roles["reviewer"],
+                                                event_wakes=("unit_failure",))
+        engine.config = dataclasses.replace(self.config, roles=roles)
+        state = engine._dispatch_state(self.project, "reviewer", engine.config.roles["reviewer"],
+                                       event_trigger=True)
+        self.assertNotIn("skip", state)
+        self.assertEqual(state["_dispatch"].admission, "unit_failure")
+        routing.acknowledge(self.project, "reviewer", state["failure_events"])
+        self.assertEqual(engine._dispatch_state(
+            self.project, "reviewer", engine.config.roles["reviewer"],
+            event_trigger=True)["skip"]["skipped"], "no-event")
+
+    def test_selected_fact_reaches_opening_and_finish_acknowledges_it(self):
+        emit_failure_event(self.project, "worker", "r1", ProtocolError("boom"))
+        seen = []
+
+        def dispose(context, prompt, profile):
+            seen.append(json.loads(prompt)["failure_events"])
+            context.handle("finish", {"outcome": "wait", "summary": "Observed a failure",
+                                      "state": "Next: watch for another failure",
+                                      "ack_events": [seen[0][0]["ack_token"]]})
+
+        engine = Engine(self.config, driver=ScriptDriver(dispose))
+        self.assertEqual(engine.run(self.project, "reviewer")["status"], "completed")
+        self.assertEqual(seen[0][0]["event"], "unit_failure:worker:0")
+        self.assertEqual(read_json(self.ack_path("reviewer"))["acked"], {"worker": 0})
+
+    def test_run_without_a_token_does_not_acknowledge(self):
+        emit_failure_event(self.project, "worker", "r1", ProtocolError("boom"))
+        engine = Engine(self.config, driver=ScriptDriver())
+        self.assertEqual(engine.run(self.project, "reviewer")["status"], "completed")
+        self.assertFalse(self.ack_path("reviewer").exists())
+        self.assertEqual(self.page("reviewer")["events"][0]["event"],
+                         "unit_failure:worker:0")
+
+    def test_coarse_watch_follows_the_subscription(self):
+        from mizu.services import event_watches
+        watch = str(self.project.root / "health" / "events")
+        self.assertIn(watch, event_watches(self.config, self.project)["reviewer"])
+        self.subscribe("reviewer", ())
+        self.assertNotIn(watch, event_watches(self.config, self.project).get("reviewer", []))

@@ -1,0 +1,194 @@
+"""Bounded routing of durable unit-failure facts to subscribing roles.
+
+The failure fact written by :mod:`mizu.run_health` is authoritative: one
+bounded file per source role, with a generation that distinguishes a new
+failure from one already seen. This module only projects the latest fact of
+each configured source role into the opening of an observer that subscribes
+to ``unit_failure`` through ``roles.<name>.event_wakes``. It never interprets
+the recorded error text.
+
+Each observer owns one small acknowledgement file mapping a source role to the
+highest generation it has explicitly acknowledged. Reads touch only configured
+role names and bounded files; malformed or oversized state fails closed.
+Tokens are observer-bound like work-item event tokens and add no authority:
+acknowledgement also requires a delivered token selected in a completed unit.
+"""
+from __future__ import annotations
+
+from .errors import Denied
+from .fs import canonical, digest, identifier, mkdir, read_json, write_json
+from .run_health import (FAILURE_EVENT_KIND, MAX_ERROR_TEXT, MAX_FAILURE_EVENT_BYTES,
+                         MAX_FAILURE_GENERATION, MAX_UNIT_CHARS, read_failure_event)
+from .smoke_refs import record_lock
+
+SOURCE = FAILURE_EVENT_KIND
+SCHEMA = 1
+#: Ceiling for one observer's durable acknowledgement generation map.
+MAX_ACK_BYTES = 8192
+
+_ROW_KEYS = frozenset({"event", "source", "role", "unit", "error_class", "error",
+                       "at", "generation", "evidence"})
+_TOKEN_KEYS = frozenset({*_ROW_KEYS, "ack_token"})
+
+
+def _ack_path(project, observer):
+    return project.root / "health" / "events" / "acks" / f"{identifier(observer)}.json"
+
+
+def _identity(source, generation):
+    return f"{SOURCE}:{source}:{generation}"
+
+
+def _evidence(source):
+    return f"health/events/{source}.json"
+
+
+def _token(observer, payload):
+    """Observer-bound token over the exact delivered payload."""
+    return digest(canonical({"role": identifier(observer), "payload": payload}))
+
+
+def _row(fact):
+    """Project one validated durable fact without interpreting its text."""
+    source = fact["role"]
+    generation = fact["generation"]
+    if (not isinstance(fact["error_class"], str)
+            or len(fact["error_class"]) > MAX_UNIT_CHARS
+            or len(fact["error"]) > MAX_ERROR_TEXT
+            or len(fact["unit"]) > MAX_UNIT_CHARS
+            or len(fact["at"]) > MAX_UNIT_CHARS):
+        raise Denied("Invalid unit-failure fact for routing")
+    return {"event": _identity(source, generation), "source": SOURCE, "role": source,
+            "unit": fact["unit"], "error_class": fact["error_class"], "error": fact["error"],
+            "at": fact["at"], "generation": generation, "evidence": _evidence(source)}
+
+
+def _validate_acks(value, observer):
+    if (not isinstance(value, dict) or set(value) != {"schema", "role", "acked"}
+            or type(value["schema"]) is not int or value["schema"] != SCHEMA
+            or value["role"] != observer or not isinstance(value["acked"], dict)
+            or len(canonical(value["acked"])) > MAX_ACK_BYTES):
+        raise Denied("Malformed unit-failure acknowledgement state")
+    for source, generation in value["acked"].items():
+        identifier(source)
+        if (type(generation) is not int
+                or not 0 <= generation <= MAX_FAILURE_GENERATION):
+            raise Denied("Malformed unit-failure acknowledgement generation")
+
+
+def _read_acks(project, observer, roles=None):
+    """One validated generation of an observer's map, or an empty new map."""
+    identifier(observer)
+    try:
+        value = read_json(_ack_path(project, observer), None, max_bytes=MAX_ACK_BYTES)
+    except FileNotFoundError:
+        value = None
+    if value is None:
+        return {"schema": SCHEMA, "role": observer, "acked": {}}
+    _validate_acks(value, observer)
+    if roles is None:
+        return value
+    # State for a role not configured in this project is retained but never
+    # selected as a wake source.
+    return {**value, "acked": {source: generation for source, generation in value["acked"].items()
+                               if source in roles}}
+
+
+def pending(project, observer, *, roles=None, subscribed=True):
+    """One latest unacknowledged fact per configured source role.
+
+    ``subscribed`` reflects ``roles.<name>.event_wakes``: an unsubscribed
+    observer sees no failure facts. Malformed facts or acknowledgement state
+    fail closed instead of guessing a generation.
+    """
+    identifier(observer)
+    page = {"role": observer, "subscribed": (SOURCE,) if subscribed else (), "events": []}
+    if not subscribed:
+        return page
+    names = tuple(project.roles if roles is None else roles)
+    for name in names:
+        identifier(name)
+    acked = _read_acks(project, observer, roles=set(names))["acked"]
+    rows = []
+    for name in names:
+        fact = read_failure_event(project, name)
+        if fact is None or fact["generation"] <= acked.get(name, -1):
+            continue
+        rows.append(_row(fact))
+    return {**page, "events": rows}
+
+
+def delivery(observer, page):
+    """Add observer-bound acknowledgment tokens to a pending page (pure)."""
+    identifier(observer)
+    if (not isinstance(page, dict) or set(page) != {"role", "subscribed", "events"}
+            or page["role"] != observer or not isinstance(page["events"], list)
+            or not isinstance(page["subscribed"], tuple)):
+        raise Denied("Invalid unit-failure event page")
+    rows = []
+    for row in page["events"]:
+        if not isinstance(row, dict) or set(row) != _ROW_KEYS:
+            raise Denied("Invalid unit-failure event row")
+        rows.append({**row, "ack_token": _token(observer, row)})
+    return {**page, "events": rows}
+
+
+def _validated_payload(observer, event):
+    if not isinstance(event, dict) or set(event) != _TOKEN_KEYS:
+        raise Denied("Invalid unit-failure acknowledgement event")
+    payload = {key: value for key, value in event.items() if key != "ack_token"}
+    if event["ack_token"] != _token(observer, payload):
+        raise Denied("Unit-failure acknowledgement binding changed")
+    source = payload.get("role")
+    identifier(source)
+    if (payload.get("source") != SOURCE
+            or payload.get("event") != _identity(source, payload.get("generation"))
+            or payload.get("evidence") != _evidence(source)
+            or not isinstance(payload.get("unit"), str) or len(payload["unit"]) > MAX_UNIT_CHARS
+            or not isinstance(payload.get("error_class"), str)
+            or len(payload["error_class"]) > MAX_UNIT_CHARS
+            or not isinstance(payload.get("error"), str) or len(payload["error"]) > MAX_ERROR_TEXT
+            or not isinstance(payload.get("at"), str)
+            or len(payload["at"]) > MAX_UNIT_CHARS
+            or type(payload.get("generation")) is not int
+            or not 0 <= payload["generation"] <= MAX_FAILURE_GENERATION
+            or len(canonical(payload)) > MAX_FAILURE_EVENT_BYTES):
+        raise Denied("Invalid unit-failure acknowledgement event")
+    return payload
+
+
+def acknowledgement_payload(observer, event):
+    """Validate one delivered token and its frozen payload before finish."""
+    return _validated_payload(identifier(observer), event)
+
+
+def acknowledge(project, observer, events):
+    """Advance one observer/source generation for explicitly selected tokens.
+
+    Host-only, after a durable successful result. Replayed tokens and stale
+    generations are no-ops; a different role's acknowledgement is never read
+    or written. A fact that is no longer current is not acknowledged.
+    """
+    identifier(observer)
+    if not isinstance(events, list):
+        raise Denied("Invalid unit-failure acknowledgement batch")
+    selected = [acknowledgement_payload(observer, event) for event in events]
+    with record_lock(project.root):
+        state = _read_acks(project, observer)
+        changed = False
+        for payload in selected:
+            source = payload["role"]
+            fact = read_failure_event(project, source)
+            if fact is None or fact["generation"] != payload["generation"]:
+                continue
+            previous = state["acked"].get(source)
+            if previous is not None and previous >= payload["generation"]:
+                continue
+            state["acked"][source] = payload["generation"]
+            changed = True
+        if changed:
+            _validate_acks(state, observer)
+            path = _ack_path(project, observer)
+            mkdir(path.parent)
+            write_json(path, state)
+

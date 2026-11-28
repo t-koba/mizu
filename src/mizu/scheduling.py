@@ -74,6 +74,7 @@ class DispatchFacts:
     has_code_event: bool = False
     has_message: bool = False
     has_work_item: bool = False
+    has_unit_failure: bool = False
     ready_work_changed: bool = False
     has_wait: bool = False
     has_ci: bool = False
@@ -95,8 +96,9 @@ class DispatchDecision:
 
 
 def _has_event(facts: DispatchFacts) -> bool:
-    return bool(facts.has_message or facts.has_work_item or facts.has_wait or facts.has_ci
-                or facts.ready_work_changed or (facts.event_trigger and facts.operator_woke))
+    return bool(facts.has_message or facts.has_work_item or facts.has_unit_failure
+                or facts.has_wait or facts.has_ci or facts.ready_work_changed
+                or (facts.event_trigger and facts.operator_woke))
 
 
 def _event_label(facts: DispatchFacts) -> str:
@@ -104,6 +106,8 @@ def _event_label(facts: DispatchFacts) -> str:
         return "queue"
     if facts.has_work_item:
         return "work_item"
+    if facts.has_unit_failure:
+        return "unit_failure"
     if facts.has_wait:
         return "wait"
     if facts.has_ci:

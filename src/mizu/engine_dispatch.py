@@ -9,8 +9,8 @@ from __future__ import annotations
 import time
 from typing import TYPE_CHECKING
 
-from . import (check_jobs, ci_waits, lock_diagnostics, proposal_waits,
-               queue_facts, work_item_events)
+from . import (check_jobs, ci_waits, failure_events, lock_diagnostics,
+               proposal_waits, queue_facts, work_item_events)
 from . import scheduling as _scheduling
 from .ci_wake import _ci_due_for, _ci_due_for_with_facts
 from .config import role_work_item_events_limit
@@ -64,6 +64,12 @@ class EngineDispatchMixin:
             limit=role_work_item_events_limit(project.config, role))
         terminal_page = work_item_events.delivery(role_name, terminal_page)
         terminal_events = terminal_page["events"]
+        subscribed_failures = "unit_failure" in role.event_wakes
+        failure_page = failure_events.delivery(
+            role_name, failure_events.pending(
+                project, role_name, roles=tuple(self.config.roles),
+                subscribed=subscribed_failures))
+        failure_events_rows = failure_page["events"]
         wait_limit = project.config.limits.wait_events_limit
         ci_events, ci_manifest = ci_waits.delivery(work_items, role_name, limit=wait_limit)
         proposal_events, proposal_manifest = proposal_waits.delivery(
@@ -72,8 +78,9 @@ class EngineDispatchMixin:
         has_wait = bool(wait_events or check_jobs.wake_ready(project, role_name))
         # Event-triggered dispatch (platform file triggers) admits only on a
         # due message in a queue that wakes the role, a terminal work-item
-        # event, a due wait, CI, or an undelivered role-owned exact
-        # wait-resolution proof. Otherwise it exits before allocating a run
+        # event, an unacknowledged routed unit failure, a due wait, CI, or an
+        # undelivered role-owned exact wait-resolution proof. Otherwise it
+        # exits before allocating a run
         # directory or model use, like unchanged-code admission. Periodic
         # timers invoke without the flag, so scheduled discovery still runs
         # at its interval.
@@ -129,6 +136,7 @@ class EngineDispatchMixin:
         ci_failures_wake = bool(ci_failures) and wakes("ci")
         message_wake = message_due and wakes("queue")
         work_item_wake = bool(terminal_events) and wakes("work_item")
+        unit_failure_wake = bool(failure_events_rows) and wakes("unit_failure")
         if event_trigger:
             event_gate = _scheduling.evaluate(_scheduling.DispatchFacts(
                 event_trigger=True,
@@ -141,6 +149,7 @@ class EngineDispatchMixin:
                 ready_work_changed=ready_work_changed,
                 has_message=message_wake,
                 has_work_item=work_item_wake,
+                has_unit_failure=unit_failure_wake,
                 has_wait=has_wait,
                 has_ci=ci_failures_wake,
             ))
@@ -175,6 +184,7 @@ class EngineDispatchMixin:
             ready_work_changed=ready_work_changed,
             has_message=message_wake,
             has_work_item=work_item_wake,
+            has_unit_failure=unit_failure_wake,
             has_wait=has_wait,
             has_ci=ci_failures_wake,
             operator_woke=bool(operator_woke and role.workspace != "write"),
@@ -185,7 +195,9 @@ class EngineDispatchMixin:
             return {"skip": {"skipped": "unchanged", "snapshot": snapshot["id"],
                     "code_digest": snapshot["code_digest"]}}
         return {'next_task': next_task, 'ci_manifest': ci_manifest,
-                'proposal_manifest': proposal_manifest, 'queues': queues, 'snapshot': snapshot, 'terminal_events': terminal_events, 'terminal_page': terminal_page, 'wait_events': wait_events, 'ci_present': ci_present, 'ci_failures': ci_failures, 'prior_wait_expired': prior_wait_expired, '_resolved_wait': resolved_wait,
+                'proposal_manifest': proposal_manifest, 'queues': queues, 'snapshot': snapshot, 'terminal_events': terminal_events, 'terminal_page': terminal_page,
+                'failure_events': failure_events_rows, 'failure_page': failure_page,
+                'wait_events': wait_events, 'ci_present': ci_present, 'ci_failures': ci_failures, 'prior_wait_expired': prior_wait_expired, '_resolved_wait': resolved_wait,
                 'external_check_wake_facts': external_check_wake_facts,
                 '_pending_wait_resolution': pending_resolution,
                 '_waits_reconciled': waits_reconciled, '_dispatch': _dispatch}

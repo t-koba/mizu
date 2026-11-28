@@ -569,6 +569,11 @@ DECLARATIONS = {
         'MAX_LISTING_CURSOR_CHARS': (
             '128', 'mechanism', 'publication / opaque listing cursor format bound'),
     },
+    'failure_events.py': {
+        'MAX_ACK_BYTES': (
+            '8192', 'safety',
+            'failure routing / bounded per-observer acknowledgement map read and write'),
+    },
     'run_health.py': {
         'MAX_ERROR_TEXT': ('512', 'safety', 'run health / bounded failure-text retained in the health fact'),
         'MAX_RATE_FILE_BYTES': ('64 * 1024', 'safety', 'run health / bounded untrusted result-record read'),

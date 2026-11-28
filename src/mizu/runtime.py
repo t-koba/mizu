@@ -369,6 +369,7 @@ class Context(ContextFinishMixin, ContextDriverMixin, ContextLifecycleMixin,
         #: Queue facts stated in this unit's opening (queue_facts.opening).
         self.queues: list = []
         self.work_item_events: list = []
+        self.failure_events: list = []
         self._work_order_generation = False
         self._work_order_inputs = None
         self.wait_events: list = []

@@ -1191,8 +1191,9 @@ mechanism; periodic triggers simply re-evaluate existing pending state.
 `roles.<name>.event_wakes` lists the wake kinds that may admit a standalone
 `mizu run --event` dispatch of that role: `queue` (a role-readable message),
 `work_item`, `wait` (due waits and owned check-result waits), `ci`, `operator`
-(a role-cursored operator wake), `ready_work` and `code` (an unobserved
-published code change for an unscheduled `on_change` role). Unset admits every
+(a role-cursored operator wake), `ready_work`, `code` (an unobserved
+published code change for an unscheduled `on_change` role) and `unit_failure`
+(a new unacknowledged durable failure fact). Unset admits every
 kind, which is the behavior without the key. Names must be unique known kinds;
 anything else, or a non-array, is refused at load. A kind that is not listed is
 masked before the dispatch gate: an `--event` run for that wake exits with
@@ -1202,7 +1203,25 @@ whichever role or run may consume it. An empty list means no wake starts the
 role standalone, and `mizu service` renders no event service, path or timer
 unit (and no Windows poll task) for it. The list is an additional gate on
 top of `ci_wake`, `check_result_wake`, queue wake declarations and
-`work_item_events`, which keep their meaning. Interval/calendar timers, daemon
+`work_item_events`, which keep their meaning.
+
+A role subscribing to `unit_failure` sees at most one row per configured source
+role: the latest fact under `health/events/<source>.json` whose generation is
+newer than that observer has acknowledged. The row names source `unit_failure`,
+the source role and unit, bounded `error_class`, `error`, `at` and `generation`,
+the relative `evidence` file, a stable event identity and an `ack_token`
+comparable to a work-item event token. The kernel never interprets the error
+text. An unsubscribed role sees no failure rows. An `--event` run admits on a
+pending fact only when the kind is subscribed; scheduled, daemon and explicit
+runs simply see pending facts in their opening. Acknowledgement is per observer
+and source: only a token listed in `ack_events` of a completed unit advances
+that source generation, replay of a token is idempotent, a stale token never
+acknowledges a newer fact, and a failed or tokenless unit leaves the fact
+pending. Each observer keeps one bounded generation map under
+`health/events/acks/<observer>.json`; malformed or oversized state fails
+closed. Subscribers get a coarse watch on `health/events` as a non-authoritative
+wake hint; dispatch still checks for a new unacknowledged fact.
+Interval/calendar timers, daemon
 loops, explicit `mizu run`, saved continuations and delegated or consulted
 children do not pass through this gate; a run that starts for such a reason
 still delivers the pending inputs it would deliver today.

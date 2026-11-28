@@ -19,8 +19,8 @@ import uuid
 from typing import TYPE_CHECKING
 
 from . import (check_jobs, ci_waits, delegation_gates, delivery_settlement,
-               dispatch_evidence, editor, lock_diagnostics, proposal_waits,
-               queue_facts, reviews, safe_point, work_item_events)
+               dispatch_evidence, editor, failure_events, lock_diagnostics,
+               proposal_waits, queue_facts, reviews, safe_point, work_item_events)
 from . import platform as _platform
 from . import scoped_pause as _scoped_pause
 from .ci_observation import effective_ci_wake_branches
@@ -408,6 +408,7 @@ class EngineRunMixin:
                     context.spend_role = recovery_authority
                 context.queues = queues
                 context.work_item_events = terminal_events
+                context.failure_events = dispatch_state["failure_events"]
                 context.wait_events = wait_events
                 context.ci_wait_manifest = dispatch_state["ci_manifest"]
                 context.proposal_wait_manifest = dispatch_state["proposal_manifest"]
@@ -415,7 +416,8 @@ class EngineRunMixin:
                 context.progress_input = (
                     _operator_woke({"wake_generation": context.wake_generation}, role_cursor,
                                    observer=role.workspace != "write")
-                    or bool(queues or terminal_events or wait_events or ci_failures)
+                    or bool(queues or terminal_events or context.failure_events
+                            or wait_events or ci_failures)
                     or (role.workspace == "write" and prior_wait_expired))
                 # Capture the completion index with the opening prompt: its
                 # terminal IDs are seeded as seen and filtered as `already`,
@@ -854,6 +856,11 @@ class EngineRunMixin:
                 delivery_settlement.begin(context, finished)
                 selected_tokens = set(finished.get("ack_events", []))
                 selected_terminal = [e for e in context.work_item_events if e["ack_token"] in selected_tokens]
+                selected_failures = [e for e in context.failure_events
+                                     if e["ack_token"] in selected_tokens]
+                if selected_failures:
+                    with contextlib.suppress(OSError, ValueError, TypeError, AttributeError, Denied):
+                        failure_events.acknowledge(project, role_name, selected_failures)
                 if selected_terminal:
                     with contextlib.suppress(OSError, ValueError, TypeError, AttributeError, Denied):
                         work_item_events.acknowledge(

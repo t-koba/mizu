@@ -835,7 +835,7 @@ class ServiceSettings:
 #: Wake kinds that may admit a standalone ``mizu run --event`` dispatch of a
 #: role; ``roles.<name>.event_wakes`` selects a subset (default: all).
 EVENT_WAKE_KINDS = ("queue", "work_item", "wait", "ci",
-                    "operator", "ready_work", "code")
+                    "operator", "ready_work", "code", "unit_failure")
 
 FINISH_OUTCOMES = ("continue", "wait", "blocked", "done")
 
