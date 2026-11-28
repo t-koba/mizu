@@ -2,8 +2,9 @@
 
 The kernel stores the cause opaquely and ends a pause by matching a named fact
 or a time, never by interpreting the cause. These tests cover the mechanism and
-the two run gates that consult it; configuration-driven reaction and removal of
-the failure brake belong to later slices.
+the two run gates that consult it, including fact ends released by durable
+success facts; configuration-driven reaction and removal of the failure brake
+belong to later slices.
 """
 from unittest.mock import patch
 
@@ -288,4 +289,76 @@ class ScopedPauseGatingTests(Fixture):
                 mixin._run(self.project, "worker")
             with self.assertRaises(_ReachedGuard):
                 mixin._run(self.project, "reviewer")
+
+    def test_fact_end_releases_scheduling_gate_on_a_real_success_run(self):
+        """End to end: another role's sealed success releases this role's pause.
+
+        A role cannot emit its own success fact while its run-entry gate is
+        closed, so a self-releasing same-role fact end would wedge. The release
+        fact must come from a role the pause does not gate; the policy that
+        records pauses owns that constraint. Here reviewer's real Engine.run
+        writes the fact, not a test-injected event.
+        """
+        from mizu.role_admission import should_run
+        from mizu.runtime import Engine
+        from support import ScriptDriver
+
+        record_pause(self.project, name="brake", scope=role_scope("worker"),
+                     cause=cause(), ends=fact_end("unit_success", "reviewer", 0))
+        snap = self.project.snapshots.get()
+        self.assertFalse(should_run(self.project, snap, role_name="worker"))
+        self.assertTrue(should_run(self.project, snap, role_name="reviewer"))
+        result = Engine(self.config, driver=ScriptDriver()).run(self.project, "reviewer")
+        self.assertEqual(result["status"], "completed")
+        self.assertTrue(should_run(self.project, snap, role_name="worker"))
+
+    def test_fact_end_releases_run_entry_on_a_real_success_run(self):
+        from mizu import engine_run
+        from mizu.engine_run import EngineRunMixin
+        from mizu.runtime import Engine
+        from support import ScriptDriver
+
+        record_pause(self.project, name="brake", scope=role_scope("worker"),
+                     cause=cause(), ends=fact_end("unit_success", "reviewer", 0))
+        mixin = EngineRunMixin.__new__(EngineRunMixin)
+        mixin.config = self.config
+        with patch.object(engine_run.DelegationJobs, "guard", side_effect=_ReachedGuard):
+            with self.assertRaisesRegex(Denied, "unarmed or paused"):
+                mixin._run(self.project, "worker")
+        result = Engine(self.config, driver=ScriptDriver()).run(self.project, "reviewer")
+        self.assertEqual(result["status"], "completed")
+        with patch.object(engine_run.DelegationJobs, "guard", side_effect=_ReachedGuard):
+            with self.assertRaises(_ReachedGuard):
+                mixin._run(self.project, "worker")
+
+    def test_same_role_fact_end_cannot_release_itself(self):
+        """Documents the reachability constraint the pause-recording policy must respect."""
+        from mizu import engine_run
+        from mizu.engine_run import EngineRunMixin
+        from mizu.run_health import observed_facts
+
+        record_pause(self.project, name="brake", scope=role_scope("worker"),
+                     cause=cause(), ends=fact_end("unit_success", "worker", 0))
+        mixin = EngineRunMixin.__new__(EngineRunMixin)
+        mixin.config = self.config
+        with patch.object(engine_run.DelegationJobs, "guard", side_effect=_ReachedGuard):
+            with self.assertRaisesRegex(Denied, "unarmed or paused"):
+                mixin._run(self.project, "worker")
+        self.assertEqual(observed_facts(self.project), {})
+
+    def test_fact_callable_error_or_non_dict_fails_closed(self):
+        from mizu.scoped_pause import is_paused
+
+        record_pause(self.project, name="brake", scope=role_scope("worker"),
+                     cause=cause(), ends=fact_end("unit_success", "worker", 0))
+
+        def boom():
+            raise RuntimeError("facts unavailable")
+
+        self.assertTrue(is_paused(self.project, "worker", facts=boom))
+        self.assertTrue(is_paused(self.project, "worker", facts=lambda: None))
+        self.assertTrue(is_paused(self.project, "worker", facts=lambda: "not a dict"))
+        # A different role is never blocked by a fact end it does not satisfy,
+        # even when the provider fails.
+        self.assertFalse(is_paused(self.project, "reviewer", facts=boom))
 

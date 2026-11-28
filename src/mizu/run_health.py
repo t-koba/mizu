@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import contextlib
+import os
 
 from .errors import Cancelled, CaptureLimitExceeded, MissingFinish
 from .fs import now, read_json, write_json
@@ -10,13 +11,17 @@ from .snapshot import MAX_MISSING_FINISH_STREAK, missing_finish_streak
 #: Bounded human-readable failure text retained in a role health record.
 MAX_ERROR_TEXT = 512
 
-# Named failure events: a durable, bounded, per-role fact that configuration
-# can route like any other event in a later slice. This slice only emits and
-# reads the fact; it changes no brake, control, config or dispatch behaviour.
+# Named facts: durable, bounded, per-role events configuration can route. A
+# failure fact records a terminal failure; a success fact records a sealed unit
+# and is the observed fact that releases a fact-ended scoped pause. The kernel
+# never interprets either; it matches names and generations only.
 FAILURE_EVENT_KIND = "unit_failure"
+SUCCESS_EVENT_KIND = "unit_success"
 MAX_UNIT_CHARS = 128
 MAX_FAILURE_EVENT_BYTES = 4096
+MAX_SUCCESS_EVENT_BYTES = 4096
 MAX_FAILURE_GENERATION = (1 << 62) - 1
+MAX_SUCCESS_GENERATION = (1 << 62) - 1
 
 
 def _failure_event_path(project, role_name):
@@ -78,6 +83,16 @@ def emit_failure_event(project, role_name, run_id, exc, *, at=None):
         if path is None:
             return None
         previous = read_failure_event(project, name)
+        if previous is None:
+            # A record already at this path that cannot be read is not a fresh
+            # start: writing generation 0 would regress a load-bearing counter.
+            try:
+                # lexists sees a dangling symlink as present; exists() would
+                # follow it and report absent, regressing the counter.
+                if os.path.lexists(path):
+                    return None
+            except Exception:
+                return None
         generation = (previous["generation"] + 1) if previous else 0
         generation = min(generation, MAX_FAILURE_GENERATION)
         record = {
@@ -93,6 +108,123 @@ def emit_failure_event(project, role_name, run_id, exc, *, at=None):
         return record
     except Exception:
         return None
+
+
+def _success_event_path(project, role_name):
+    """Bounded per-role success-event path (None when unusable, never raises).
+
+    Success events live under ``health/events/success/`` so they never collide
+    with the per-role failure events directly under ``health/events/`` and are
+    not read by the ``health/*.json`` health-record globs.
+    """
+    try:
+        name = str(role_name)
+        if (not name or "/" in name or "\\" in name or "\x00" in name
+                or ".." in name):
+            return None
+        return project.root / "health" / "events" / "success" / f"{name}.json"
+    except Exception:
+        return None
+
+
+def read_success_event(project, role_name):
+    """Return one bounded named success event for a role (never raises).
+
+    Schema: ``kind`` names the event, ``role`` and ``unit`` identify its source,
+    ``at`` is its time and ``generation`` lets a routing gate detect a new
+    success without interpreting the fact. Unknown kinds, wrong roles,
+    unbounded fields and malformed records fail closed as absent.
+    """
+    try:
+        name = str(role_name)
+        path = _success_event_path(project, name)
+        if path is None:
+            return None
+        value = read_json(path, None, max_bytes=MAX_SUCCESS_EVENT_BYTES)
+        if not isinstance(value, dict) or value.get("kind") != SUCCESS_EVENT_KIND:
+            return None
+        if (value.get("role") != name
+                or not isinstance(value.get("unit"), str)
+                or len(value["unit"]) > MAX_UNIT_CHARS
+                or not isinstance(value.get("at"), str)
+                or type(value.get("generation")) is not int
+                or not 0 <= value["generation"] <= MAX_SUCCESS_GENERATION):
+            return None
+        return value
+    except Exception:
+        return None
+
+
+def emit_success_event(project, role_name, run_id, *, at=None):
+    """Persist one bounded named success event, or return None on any failure.
+
+    The record is one bounded file per role, replaced on each success; a
+    generation counter distinguishes a new success from one already routed.
+    This is additive: the existing failure brake, control state, config and
+    dispatch are untouched. Never raises, so success bookkeeping cannot break
+    the run it observes.
+    """
+    try:
+        name = str(role_name)
+        path = _success_event_path(project, name)
+        if path is None:
+            return None
+        previous = read_success_event(project, name)
+        if previous is None:
+            # A record already at this path that cannot be read is not a fresh
+            # start: writing generation 0 would regress a load-bearing counter
+            # and let a released fact-ended pause re-engage or a new one release
+            # spuriously. Fail closed rather than reset.
+            try:
+                # lexists sees a dangling symlink as present; exists() would
+                # follow it and report absent, regressing the counter.
+                if os.path.lexists(path):
+                    return None
+            except Exception:
+                return None
+        generation = (previous["generation"] + 1) if previous else 0
+        generation = min(generation, MAX_SUCCESS_GENERATION)
+        record = {
+            "kind": SUCCESS_EVENT_KIND,
+            "role": name,
+            "unit": (str(run_id) if isinstance(run_id, str) else "")[:MAX_UNIT_CHARS],
+            "at": at if isinstance(at, str) and at else now(),
+            "generation": generation,
+        }
+        write_json(path, record)
+        return record
+    except Exception:
+        return None
+
+
+def observed_facts(project, roles=None):
+    """Return observed named facts as ``{(kind, role): generation}``.
+
+    Only durable, bounded named events are facts; both failure and success
+    events contribute, keyed by their kind and role at the highest valid
+    generation observed. ``roles`` defaults to the project's enabled roles.
+    Malformed or unreadable events fail closed as absent. Never raises.
+    """
+    facts = {}
+    try:
+        names = list(project.roles) if roles is None else list(roles)
+    except Exception:
+        return facts
+    for role in names:
+        for kind, reader in ((FAILURE_EVENT_KIND, read_failure_event),
+                             (SUCCESS_EVENT_KIND, read_success_event)):
+            try:
+                event = reader(project, role)
+            except Exception:
+                continue
+            if not isinstance(event, dict) or event.get("role") != role:
+                continue
+            generation = event.get("generation")
+            if type(generation) is int and generation >= 0:
+                key = (kind, role)
+                if generation > facts.get(key, -1):
+                    facts[key] = generation
+    return facts
 
 
 def _capture_cause(exc, cause=None) -> str | None:

@@ -7,10 +7,11 @@ it — either a wall-clock time or an observed named fact at a generation. The
 kernel ends a pause by matching the fact, not by reading the cause.
 
 The gates in ``role_admission`` and ``engine_run`` consult ``is_paused``, so a
-recorded pause blocks daemon scheduling and run entry. Those gates end pauses by
-time; a fact end releases once the fact-source slice supplies observed facts.
-The failure reaction that decides when to record a pause stays policy and is
-wired in a separate slice. Reads fail closed and never raise.
+recorded pause blocks daemon scheduling and run entry. Gates end pauses by time
+or by a named fact whose observed generation comes from durable success events;
+the kernel matches the name and generation, never the opaque cause. The failure
+reaction that decides when to record a pause stays policy and is wired in a
+separate slice. Reads fail closed and never raise.
 """
 from __future__ import annotations
 
@@ -230,10 +231,12 @@ def is_paused(project, role_name, *, current_time=None, facts=None, control=None
     The global ``control["paused"]`` flag is checked first, so a project with
     no scoped pauses behaves exactly as before. Otherwise a pause applies when
     its scope covers ``role_name`` and its fact/time end-of-life has not been
-    met. ``facts`` maps ``(name, role)`` to the highest generation observed;
-    time ends also accept epoch seconds (the daemon's clock). Pure with respect
-    to pause state — ending due pauses durably is ``end_due``'s job. Never
-    raises and fails closed to paused when control state cannot be read.
+    met. ``facts`` is ``{(name, role): generation}`` or a zero-argument callable
+    returning it; a callable is resolved lazily only when an applicable pause
+    exists, and a failed resolution leaves fact ends unmet (fail closed). Time
+    ends also accept epoch seconds (the daemon's clock). Pure with respect to
+    pause state — ending due pauses durably is ``end_due``'s job. Never raises
+    and fails closed to paused when control state cannot be read.
     """
     if control is None:
         try:
@@ -243,11 +246,21 @@ def is_paused(project, role_name, *, current_time=None, facts=None, control=None
     if bool(control.get("paused")):
         return True
     when = now() if current_time is None else current_time
-    observed = facts if isinstance(facts, dict) else {}
+    observed = None
     try:
         for pause in read_pauses(project):
-            if (applies_to(pause, role_name=role_name)
-                    and not pause_ended(pause, current_time=when, facts=observed)):
+            if not applies_to(pause, role_name=role_name):
+                continue
+            if observed is None:
+                if callable(facts):
+                    try:
+                        supplied = facts()
+                    except Exception:
+                        supplied = None
+                    observed = supplied if isinstance(supplied, dict) else {}
+                else:
+                    observed = facts if isinstance(facts, dict) else {}
+            if not pause_ended(pause, current_time=when, facts=observed):
                 return True
     except Exception:
         return False

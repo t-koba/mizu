@@ -35,7 +35,8 @@ from .errors import (AuthorityGrantMismatch, Busy, Cancelled, ConfigError, Denie
 from .evidence_records import MAX_STARTED_EVIDENCE_BYTES
 from .fs import canonical, digest, mkdir
 from .run_health import (_capture_cause, _clear_missing_finish_streak,
-                         _record_health_failure, _record_missing_finish_only)
+                         _record_health_failure, _record_missing_finish_only,
+                         emit_success_event, observed_facts)
 from .unit_finish import _READY_WORK_UNSET, _progress_record
 from .wake_evidence import _operator_woke, _role_cursor, _wake_generation_digest
 
@@ -111,7 +112,8 @@ class EngineRunMixin:
         role = self.config.roles[role_name]
         control = project.control()
         if (not control.get("armed") or
-                _scoped_pause.is_paused(project, role_name, control=control)):
+                _scoped_pause.is_paused(project, role_name, control=control,
+                                        facts=lambda: observed_facts(project))):
             raise Denied("Project is unarmed or paused")  # Before any maintenance or probe.
         DelegationJobs.guard(project.root)
         from .workspace_cache import maintain
@@ -871,6 +873,10 @@ class EngineRunMixin:
                 write_json(project.root / "health" / f"{role_name}.json",
                            {"consecutive_failures": 0, "consecutive_missing_finish": 0,
                             "last_run": run_id, "updated_at": now()})
+                # A sealed unit is the durable success fact that a fact-ended
+                # scoped pause waits for. Best-effort: bookkeeping never fails
+                # the run it observes.
+                emit_success_event(project, role_name, run_id)
                 delivery_settlement.finalized(context)
                 # Do not consume a read-only observation until finalization
                 # succeeds: an interrupted finish must remain runnable.

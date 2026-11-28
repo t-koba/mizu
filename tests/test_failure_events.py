@@ -9,7 +9,7 @@ from mizu.errors import ProtocolError
 from mizu.fs import read_json, write_json
 from mizu.run_health import (
     FAILURE_EVENT_KIND, MAX_ERROR_TEXT, MAX_FAILURE_EVENT_BYTES, MAX_UNIT_CHARS,
-    emit_failure_event, read_failure_event,
+    emit_failure_event, observed_facts, read_failure_event,
 )
 from mizu.runtime import _record_health_failure, _record_missing_finish_only
 
@@ -102,3 +102,19 @@ class FailureEventTests(Fixture):
         events_dir = self.project.root / "health" / "events"
         self.assertFalse(events_dir.exists() or
                          (self.project.root / "health" / "escape.json").exists())
+
+    def test_unreadable_existing_record_never_resets_generation(self):
+        for _ in range(3):
+            self.assertIsNotNone(emit_failure_event(
+                self.project, "worker", "r", ProtocolError("boom")))
+        self.assertEqual(read_failure_event(self.project, "worker")["generation"], 2)
+        path = self.project.root / "health" / "events" / "worker.json"
+        path.write_text("not json")
+        self.assertIsNone(emit_failure_event(
+            self.project, "worker", "r", ProtocolError("boom")))
+        self.assertNotIn((FAILURE_EVENT_KIND, "worker"), observed_facts(self.project))
+        path.unlink()
+        path.symlink_to(path.parent / "missing-target.json")
+        self.assertIsNone(emit_failure_event(
+            self.project, "worker", "r", ProtocolError("boom")))
+        self.assertNotIn((FAILURE_EVENT_KIND, "worker"), observed_facts(self.project))

@@ -575,7 +575,9 @@ DECLARATIONS = {
         'MAX_RATE_BYTES': ('8 * 1024 * 1024', 'safety', 'run health / total status-rate content-read ceiling'),
         'MAX_UNIT_CHARS': ('128', 'mechanism', 'run health / bounded unit and error-class identity in a named failure event'),
         'MAX_FAILURE_EVENT_BYTES': ('4096', 'safety', 'run health / bounded named failure-event record read'),
+        'MAX_SUCCESS_EVENT_BYTES': ('4096', 'safety', 'run health / bounded named success-event record read'),
         'MAX_FAILURE_GENERATION': ('(1 << 62) - 1', 'mechanism', 'run health / bounded monotonic generation counter for failure-event routing'),
+        'MAX_SUCCESS_GENERATION': ('(1 << 62) - 1', 'mechanism', 'run health / bounded monotonic generation counter for success-event routing'),
     },
     'scoped_pause.py': {
         'MAX_PAUSES': ('128', 'safety', 'scoped pause / bounded active pause records retained per project'),
