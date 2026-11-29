@@ -357,9 +357,13 @@ def session_row_details(context: Context, last, saved, directory) -> dict | None
     try:
         from .engine_config import session_generation
         required = {"snapshot", "created_at"}
-        allowed = required | {"broker_grant", "row_details", "sections", "generation"}
+        allowed = required | {"broker_grant", "row_details", "sections", "generation",
+                              "note_snapshot"}
         if (not isinstance(last, dict) or not required <= set(last) or not set(last) <= allowed
                 or not isinstance(last["snapshot"], str) or not DIGEST.fullmatch(last["snapshot"])
+                or ("note_snapshot" in last and last["note_snapshot"] is not None
+                    and (not isinstance(last["note_snapshot"], str)
+                         or not DIGEST.fullmatch(last["note_snapshot"])))
                 or ("generation" in last and (type(last["generation"]) is not int
                                               or last["generation"] != session_generation(directory)))
                 or ("sections" in last and not (isinstance(last["sections"], list)

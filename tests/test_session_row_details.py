@@ -188,6 +188,11 @@ class SessionRowDetailsTests(Fixture):
             detail = ctx.handle(ref['tool'].removeprefix('mizu_'), ref['arguments'])
             self.assertEqual(detail['command_preview'], ['echo queued details'])
         self.assertEqual(read_prompt_state(self.path.parent), cursor)  # peeking never writes.
+        corrupt = dict(cursor, note_snapshot="not-a-digest")
+        write_json(self.path, corrupt)
+        _, untrusted, _ = self.peek()
+        self.assertNotIn('details_unchanged', untrusted['open_work_items']['items'][0])
+        write_json(self.path, cursor)
         self.project.work_items.transition(self.item['id'], expected_rev=1, status='doing', actor='worker')
         self.project.work_items.create(idempotency_key='new', title='New', actor='worker', description='New scope')
         _, changed, _ = self.peek()
