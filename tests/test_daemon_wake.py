@@ -40,6 +40,9 @@ class DaemonWakeTests(unittest.TestCase):
             (self.root / "health" / name).mkdir(parents=True)
         baseline = daemon_wake.fingerprint(self.root)
         (self.root / "health" / "pauses" / "records.json").write_text("{}")
+        # NTFS does not reliably move a directory mtime on child creation, so
+        # the writer publishes the same portable hint the product uses.
+        fs.touch_directory(self.root / "health" / "pauses")
         self._eventually_changed(baseline)
         project = types.SimpleNamespace(root=self.root)
         self.assertIsNotNone(run_health.emit_success_event(
