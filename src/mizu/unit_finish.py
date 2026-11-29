@@ -7,7 +7,7 @@ from . import check_jobs, ci_waits, failure_events, proposal_waits, reviews, wor
 from .config import FINISH_OUTCOMES, outcome_effects, role_progress_signals
 from .errors import Busy, Denied, LimitExceeded
 from .fs import DIGEST, canonical, digest, now, write_json
-from .protocol import _FINISH_EFFECTS, _writer_continuation_contract
+from .protocol import _writer_continuation_contract
 from .snapshot import (PROGRESS_SIGNALS, WRITER_HANDOFF_PROGRESS_SIGNALS,
                        progress_disposition, validate_next_step, validate_progress)
 from .work_items import MAX_OPEN_PAGE_ROWS
@@ -202,19 +202,18 @@ def _resolved_wait_row(row) -> bool:
 
 class ContextFinishMixin:
     def _parking_refusal(self, page, ids, reason):
-        """Name the failed handoff condition and the finishes still available."""
-        outcomes = tuple(name for name in FINISH_OUTCOMES if name in self.role.finish_outcomes)
-        if self.bound_hit is not None:
-            outcomes += ("bounded",)
-        effects = outcome_effects(self.config, self.role)
-        choices = "; ".join(
-            f"{name}=[{','.join(effect for effect, _ in _FINISH_EFFECTS
-                               if name in getattr(effects, effect))}]"
-            for name in outcomes)
+        """Name the failed handoff and one config-derived finish contract."""
+        # Resolve the contract from the same project policy the handoff check
+        # used; a second rendering from a different config could contradict it.
+        config = self.project.config
+        roles = getattr(config, "roles", None)
+        role = roles.get(self.role.name) if isinstance(roles, dict) else None
+        role = role or self.role
+        outcomes = tuple(name for name in FINISH_OUTCOMES
+                         if name in role.finish_outcomes)
         return (f"{page['total']} ready item(s), including {ids}. "
                 f"Next-step handoff unavailable: {reason}. "
-                f"Finishes available: {choices}. "
-                + _writer_continuation_contract(outcomes, self.config, self.role))
+                + _writer_continuation_contract(outcomes, config, role))
 
     def _finish_progress(self, captured, finished, *, ready_work=None):
         if ready_work is None:

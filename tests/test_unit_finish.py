@@ -98,32 +98,40 @@ class UnitFinishTests(Fixture):
         self.project.config = dataclasses.replace(
             self.config, roles={**self.config.roles, "worker": changed})
         ctx.progress_tool = True
+        message = self.refusal(ctx=ctx)
         self.assertIn("outcome 'continue' is not in the configured continuation outcomes",
-                      self.refusal(ctx=ctx))
+                      message)
+        self.assertIn("Finish effects: continue=[progress, no_progress, idle, waiting, "
+                      "ready_check]", message)
+        self.assertNotIn("next_step carries the continuation handoff.", message)
 
     def test_refusal_lists_configured_finishes_and_contract(self):
         self.ready()
         message = self.refusal()
-        for choice in ("continue=[progress,no_progress,continuation,idle,ready_check]",
-                       "wait=[progress,no_progress,idle,waiting,ready_check]",
-                       "blocked=[no_progress,waiting,ready_check]", "done=[]"):
-            self.assertIn(choice, message)
-        self.assertIn(_writer_continuation_contract(
-            ("continue", "wait", "blocked", "done"), self.config, self.config.roles["worker"]),
-            message)
+        contract = _writer_continuation_contract(
+            ("continue", "wait", "blocked", "done"), self.config, self.config.roles["worker"])
+        self.assertEqual(message.count(contract), 1)
+        self.assertEqual(message.count("Finish effects:"), 1)
+        self.assertNotIn("Finishes available:", message)
+        self.assertIn("Finish effects: continue=[progress, no_progress, continuation, "
+                      "idle, ready_check]", message)
+        self.assertIn("; wait=[progress, no_progress, idle, waiting, ready_check]", message)
         self.assertIn("1 ready item(s), including", message)
 
     def test_refusal_uses_role_outcomes_and_bound(self):
         self.ready("other ready")
         ctx = self.context()
-        ctx.role = dataclasses.replace(ctx.role, finish_outcomes=("continue", "blocked"))
+        narrowed = dataclasses.replace(ctx.role, finish_outcomes=("continue", "blocked"))
+        self.project.config = dataclasses.replace(
+            self.config, roles={**self.config.roles, "worker": narrowed})
         ctx.bound_hit = "drain"
         with self.assertRaises(Denied) as caught:
             ctx._check_writer_parking({"outcome": "continue"})
         message = str(caught.exception)
-        self.assertIn("Finishes available: continue=[", message)
-        self.assertIn("blocked=[no_progress,waiting,ready_check]", message)
-        self.assertIn("bounded=[progress,no_progress,continuation,ready_check]", message)
+        self.assertEqual(message.count("Finish effects:"), 1)
+        self.assertIn("Finish effects: continue=[", message)
+        self.assertIn("blocked=[no_progress, waiting, ready_check]", message)
+        self.assertNotIn("bounded=[", message)
         self.assertNotIn("wait=[", message)
         self.assertNotIn("done=[", message)
         self.assertIn("1 ready item(s), including", message)

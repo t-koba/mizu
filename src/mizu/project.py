@@ -67,8 +67,10 @@ def idle_with_open_work(snapshot: dict, config=None, role_name: str | None = Non
 
     The published snapshot carries the outcome and progress record. Schema-2
     progress also carries the ready-work existence observation bound at writer
-    completion: True/False from one bounded ``page_ready(limit=1)`` probe, or
-    None if that probe was unreadable. No live ledger read happens here, so
+    completion: True from one bounded ``page_ready(limit=1)`` probe, or from a
+    validated complete inventory on a parking wait/blocked finish even when
+    that probe was unreadable; False from a readable empty probe, and None only
+    when no such observation was available. No live ledger read happens here, so
     later work creation, drops, or due transitions cannot retroactively mark
     the old run idle. No work-item ids, titles or descriptions are included.
 

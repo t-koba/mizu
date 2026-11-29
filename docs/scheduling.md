@@ -138,7 +138,10 @@ even when every ready row is this holder's own future deadline. Such retries
 advance no-progress handling to the configured fresh-session recovery threshold
 and park until the set changes or an independent wake arrives. No new set is
 anchored by either finish. Finish-time `ready_work` remains the
-separate True/False/null idle diagnostic, not an admission cursor.
+separate idle diagnostic, not an admission cursor: True from the bounded probe
+or from the validated complete inventory of a parking wait/blocked finish,
+False from a readable empty probe, null only when neither observation was
+available.
 
 A writable role with both `work_order` and `work_items_transition` also records
 progress schema 5's resolution-delivery receipts. `wait_resolution_tokens` holds
@@ -624,7 +627,8 @@ with a no-progress record (`has_progress` false) while the ready-work
 observation recorded at writer run completion is true. That observation is
 one bounded existence probe (`page_ready(limit=1)`) taken before the run's
 snapshot is created and stored immutably in the progress record (schema 2 or 3)
-(`ready_work` True/False, or null when the probe was unreadable at finish);
+(`ready_work` True from the probe or a validated parking inventory, False
+from a readable empty probe, null only when neither was available);
 Open work counts as ready only with a free doing slot; doing items with a
 pending wait are held. Held doing and blocked items whose releaser is due,
 absent, or confidently impossible count as ready. `done` and `bounded` never
