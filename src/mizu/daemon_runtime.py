@@ -189,16 +189,6 @@ def _wake_deadline(config, project, name, role_name, ordinary_after,
                 candidates.append(now_mono + max(0.1, pause_at - now_wall))
         except (MizuError, OSError, ValueError, TypeError, AttributeError):
             pass
-    if project is not None and control.get("armed") and not control.get("paused"):
-        # A scoped pause can end by wall clock with no writer, so the gate's
-        # end is also a wake deadline. Fact ends arrive through watched files.
-        try:
-            pause_at = scoped_pause.next_time_end(
-                project, role_name, current_time=now_wall)
-            if pause_at is not None:
-                candidates.append(now_mono + max(0.1, pause_at - now_wall))
-        except (MizuError, OSError, ValueError, TypeError, AttributeError):
-            pass
     if delivery_cache is not None:
         cached = delivery_cache.get("baseline") == baseline
         delivery_at = delivery_cache.get("at") if cached else None
@@ -215,7 +205,7 @@ def _wake_deadline(config, project, name, role_name, ordinary_after,
                            if project is not None else None)
         except (MizuError, OSError, ValueError):
             delivery_at = None
-    if delivery_cache is not None:
+        if delivery_cache is not None:
             delivery_cache["baseline"] = baseline
             delivery_cache["at"] = delivery_at
     if delivery_at is not None:

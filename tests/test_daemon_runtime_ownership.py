@@ -503,6 +503,20 @@ class DaemonRuntimeOwnershipTests(Fixture):
                 self.config, self.project, "sample", "worker", 0.0))
         self.project.set_control(paused=False)
 
+    def test_scoped_pause_end_is_read_once(self):
+        with (patch.object(daemon_runtime.time, "monotonic", return_value=1000.0),
+              patch.object(daemon_runtime.time, "time", return_value=2000.0),
+              patch("mizu.probes.next_deadline", return_value=None),
+              patch.object(daemon_runtime.check_jobs, "deferral", return_value=None),
+              patch.object(daemon_runtime.queue_facts, "next_delivery_at",
+                           return_value=None),
+              patch.object(daemon_runtime, "vcs_poll_enabled", return_value=False),
+              patch.object(daemon_runtime.scoped_pause, "next_time_end",
+                           return_value=None) as read):
+            self.assertIsNone(daemon_runtime._wake_deadline(
+                self.config, self.project, "sample", "worker", 0.0))
+        self.assertEqual(read.call_count, 1)
+
     def test_next_vcs_poll_is_a_wake_deadline(self):
         import json
         import tempfile
