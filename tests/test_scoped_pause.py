@@ -378,6 +378,14 @@ class ScopedPauseGatingTests(Fixture):
             ends=time_end("2040-01-01T00:00:00+00:00")))
         self.assertEqual([r["name"] for r in read_pauses(self.project)], ["new"])
 
+    def test_gate_without_pauses_never_takes_the_lock(self):
+        lock_path = self.project.root / "locks" / "scoped-pause.lock"
+        with patch("mizu.scoped_pause.lock") as acquired:
+            for _ in range(3):
+                self.assertFalse(gate_paused(self.project, "worker"))
+        acquired.assert_not_called()
+        self.assertFalse(lock_path.exists())
+
     def test_control_pause_still_gates_through_gate_paused(self):
         record_pause(self.project, name="p", scope=role_scope("worker"),
                      cause=cause(), ends=time_end("2030-01-01T00:00:00+00:00"))

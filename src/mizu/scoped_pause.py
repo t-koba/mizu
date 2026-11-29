@@ -341,15 +341,16 @@ def is_paused(project, role_name, *, current_time=None, facts=None, control=None
 
 
 def gate_paused(project, role_name, *, current_time=None, facts=None, control=None):
-    """Whether a role is gated, retiring due pause records in one locked read.
+    """Whether a role is gated, retiring due pause records under the writer lock.
 
-    Takes one lock and one read of the pause store, retires every record whose
-    fact/time end is met, persists the survivors only when something ended, and
-    gates on those survivors. Ends are matched solely through ``pause_ended``;
-    causes are never read. Facts are resolved lazily only when records exist.
-    If the retirement pass fails, the pure ``is_paused`` gate decides from the
-    same records, so a failed write cannot change admission; retirement is
-    retried at the next gate. Never raises; control errors fail closed.
+    Reads the pause store without a lock first; an empty store needs no writer
+    lock. When records exist, the blocking lock is taken, the store is read
+    again, and every due record is retired, persisting survivors only when
+    something ended. Ends are matched solely through ``pause_ended``; causes
+    are never read. Facts are resolved lazily only when records exist. If the
+    retirement pass fails, the pure ``is_paused`` gate decides from the same
+    records, so a failed write cannot change admission; retirement is retried
+    at the next gate. Never raises; control errors fail closed.
     """
     if control is None:
         try:
@@ -366,7 +367,15 @@ def gate_paused(project, role_name, *, current_time=None, facts=None, control=No
     except Exception:
         return True
     try:
+        if not read_pauses(project):
+            return False
+    except Exception:
+        return is_paused(project, role_name, current_time=when,
+                         facts=facts, control=control)
+    try:
         with lock(project.root / "locks" / "scoped-pause.lock"):
+            # Revalidate under the lock: a writer may have retired the last
+            # record while this caller waited for it.
             records = read_pauses(project)
             if not records:
                 return False
