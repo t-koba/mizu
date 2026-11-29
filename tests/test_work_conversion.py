@@ -62,7 +62,7 @@ class WorkConversion(Fixture):
         marker = 'proof = {type = "digest"}\n'
         self.assertIn(marker, text)
         self.file.write_text(text.replace(
-            marker, marker + 'proof_bundle = {type = "string", max = 65536}\n', 1))
+            marker, marker + 'proof_bundle = {type = "string", max = 131593}\n', 1))
 
 
     def env(self):
@@ -309,7 +309,7 @@ class WorkConversion(Fixture):
         module = load_script()
         record = {"title": "Large evidence", "status": "done",
                   "completion_policy": "holder_attestation_v1",
-                  "completion_evidence": {"statement": "x" * 70000}}
+                  "completion_evidence": {"statement": "\u00e9" * 70000}}
         with self.assertRaisesRegex(module.ConversionError, "byte bound"):
             module.chain_body(record, "wi_" + "a" * 32, 1,
                               "completion", SCHEMA)

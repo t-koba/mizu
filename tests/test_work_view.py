@@ -19,11 +19,12 @@ from unittest.mock import call, patch
 
 import support  # noqa: F401  (puts src on the path)
 from support import Fixture, bind_delivery, write_fixture_json
-from mizu.completion_evidence import HOLDER_ATTESTATION
+from mizu.completion_evidence import HOLDER_ATTESTATION, MAX_EVIDENCE_BYTES
 from mizu.config import load
 from mizu.fs import canonical
 from mizu.project import Project
 from mizu.work_item_retirement import project as store_terminal_project
+from mizu.work_items import MAX_EVENT_BYTES
 
 ROOT = Path(__file__).resolve().parents[1]
 VIEW_SCRIPT = ROOT / "examples" / "development" / "work_view.py"
@@ -78,7 +79,7 @@ class WorkView(Fixture):
         marker = 'proof = {type = "digest"}\n'
         self.assertIn(marker, text)
         self.file.write_text(text.replace(
-            marker, marker + 'proof_bundle = {type = "string", max = 65536}\n', 1))
+            marker, marker + 'proof_bundle = {type = "string", max = 131593}\n', 1))
 
 
     def env(self):
@@ -291,6 +292,41 @@ class WorkView(Fixture):
         self.assertEqual(bundle["completion_evidence"]["attachment"], evidence["attachment"])
         self.assertNotIn("verification", bundle)
 
+    def test_maximum_size_holder_attestation_converts_and_replays(self):
+        # A valid evidence object at the durable 65536-byte ceiling makes the
+        # emitted bundle larger than that ceiling: it also carries the policy
+        # and field names. Conversion and replay must both still accept it.
+        text = self.file.read_text()
+        marker = "maximum_evidence_bytes = 8192"
+        self.assertIn(marker, text)
+        self.file.write_text(text.replace(marker, "maximum_evidence_bytes = 65536", 1))
+        self.configure_holder_attestation()
+
+        overhead = len(canonical({"statement": ""}))
+        evidence = {"statement": "a" * (MAX_EVIDENCE_BYTES - overhead)}
+        self.assertEqual(len(canonical(evidence)), MAX_EVIDENCE_BYTES)
+
+        item = self.make_item("view-max-attestation", "Maximum attestation",
+                              "Maximum attestation description")
+        self.store.transition(item, expected_rev=1, status="doing", actor="worker")
+        done = self.store.transition(item, expected_rev=2, status="done", actor="worker",
+                                     evidence=evidence)
+        self.assertEqual(done["completion_policy"], HOLDER_ATTESTATION)
+        result = self.convert_chain(item)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+        views = VIEW.project(self.messages(), SCHEMA)
+        self.assertEqual(len(views), 1)
+        view = views[0]
+        bundle_bytes = view["proof_bundle"].encode("utf-8")
+        self.assertGreater(len(bundle_bytes), MAX_EVIDENCE_BYTES)
+        self.assertLessEqual(len(bundle_bytes), MAX_EVENT_BYTES)
+        self.assertEqual(view["proof"], hashlib.sha256(bundle_bytes).hexdigest())
+        bundle = json.loads(view["proof_bundle"])
+        self.assertEqual(view["proof_bundle"], canonical(bundle).decode("utf-8"))
+        self.assertEqual(bundle["completion_policy"], HOLDER_ATTESTATION)
+        self.assertEqual(bundle["completion_evidence"], evidence)
+
     def test_projection_is_deterministic_and_reads_delivery_history(self):
         item = self.make_item("view-again", "Again", "Again description")
         self.store.transition(item, expected_rev=1, status="doing", actor="worker")
@@ -359,7 +395,7 @@ class ReplayRules(unittest.TestCase):
             ({**valid, "proof_bundle": '{"statement": "Attested", "attachment": {"name": "log"}}'},
              "not canonical JSON"),
             ({"proof_bundle": valid["proof_bundle"]}, "orphan completion proof bundle"),
-            ({**valid, "proof_bundle": '{"s":"' + "\u00e9" * 40000 + '"}\n'},
+            ({**valid, "proof_bundle": '{"s":"' + "\u00e9" * 70000 + '"}\n'},
              "exceeds its byte bound"),
         )
         for fields, expected in cases:
@@ -369,6 +405,18 @@ class ReplayRules(unittest.TestCase):
                                             **fields)], SCHEMA)
                 self.assertIn(expected, str(caught.exception))
                 self.assertLessEqual(len(str(caught.exception)), 1024)
+
+    def test_replay_refuses_a_lone_surrogate_proof_bundle(self):
+        seed = row("item", ITEM_A, 1, 1)
+        payload = '{"statement":"\ud800"}\n'  # lone surrogate, not UTF-8 encodable
+        digest = hashlib.sha256(payload.encode("utf-8", "surrogatepass")).hexdigest()
+        completion = row("completion", ITEM_A, 1, 2, status="done", proof=digest,
+                         proof_bundle=payload)
+        with self.assertRaises(VIEW.ConversionError) as caught:
+            VIEW.project([seed, completion], SCHEMA)
+        self.assertNotIsInstance(caught.exception, UnicodeEncodeError)
+        self.assertIn("completion proof bundle", str(caught.exception))
+        self.assertLessEqual(len(str(caught.exception)), 1024)
 
     def test_refuses_malformed_and_out_of_order_messages(self):
         seed = row("item", ITEM_A, 1, 1)

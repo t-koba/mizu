@@ -24,7 +24,10 @@ nothing here specially.
   carrying full text with no previews or skipped declared fields, including the
   item's provenance as a canonical-JSON `origin`. A completion carries the
   canonical-JSON `proof_bundle` string beside its `proof` digest, so the
-  attested evidence stays inspectable after the store is retired. Both modes
+  attested evidence stays inspectable after the store is retired. The bundle
+  is bounded by the durable work-item event ceiling (131593 bytes), not by
+  the 65536-byte completion-evidence object ceiling it contains, so a
+  maximum-size valid attestation still converts and replays. Both modes
   use caller ids chosen for idempotent retries, change no runtime authority
   and are not product commands. `--dry-run` prints planned messages without
   appending; mixing the two modes' options fails closed.

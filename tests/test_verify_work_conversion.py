@@ -81,7 +81,7 @@ class CutoverGate(Fixture):
         marker = 'proof = {type = "digest"}\n'
         self.assertIn(marker, text)
         self.file.write_text(text.replace(
-            marker, marker + 'proof_bundle = {type = "string", max = 65536}\n', 1))
+            marker, marker + 'proof_bundle = {type = "string", max = 131593}\n', 1))
 
 
     def env(self):

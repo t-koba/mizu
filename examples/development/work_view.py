@@ -24,11 +24,12 @@ current terminal revision. Immutable seed ``origin`` is carried forward, and
 declared ``holder`` principals are kept verbatim. A completion's ``proof``
 must come with a canonical ``proof_bundle`` string; replay parses and rehashes
 that bundle to bind the digest before accepting the completion, so the attested
-evidence stays inspectable after the dedicated store is retired. Duplicate
-message ids,
-unknown kinds, duplicate seeds, gaps, conflicts and malformed or unbounded
-values fail closed. The result is one current view per item, sorted by id,
-with the fields of its latest declared body plus ``wait`` when present.
+evidence stays inspectable after the dedicated store is retired. Its byte bound
+is the durable work-item event ceiling, not the evidence-object ceiling.
+Duplicate message ids, unknown kinds, duplicate seeds, gaps, conflicts and
+malformed or unbounded values fail closed. The result is one current view
+per item, sorted by id, with the fields of its latest declared body plus
+``wait`` when present.
 """
 from __future__ import annotations
 
@@ -39,8 +40,8 @@ import re
 import sys
 
 from convert_work import (
-    ConversionError, IDENTIFIER, ITEM_ID, MAX_PROOF_BUNDLE_BYTES, bounded,
-    canonical, cli, declaration, declared, integer, reject_constant, validate,
+    ConversionError, IDENTIFIER, ITEM_ID, MAX_EVENT_BYTES, bounded, canonical,
+    cli, declaration, declared, integer, reject_constant, validate,
 )
 
 QUEUE = "work"
@@ -160,13 +161,14 @@ def checked_completion_proof(body: dict) -> None:
     payload = body["proof_bundle"]
     if not isinstance(payload, str):
         raise ConversionError("completion proof bundle is not a string")
-    if len(payload.encode("utf-8")) > MAX_PROOF_BUNDLE_BYTES:
-        raise ConversionError("completion proof bundle exceeds its byte bound")
     try:
+        size = len(payload.encode("utf-8"))
         bundle = json.loads(payload, parse_constant=reject_constant)
         encoded = canonical(bundle)
     except (ValueError, TypeError, RecursionError, UnicodeError) as exc:
         raise ConversionError("malformed completion proof bundle: " + bounded(exc)) from exc
+    if size > MAX_EVENT_BYTES:
+        raise ConversionError("completion proof bundle exceeds its byte bound")
     if not isinstance(bundle, dict) or encoded.decode("utf-8") != payload:
         raise ConversionError("completion proof bundle is not canonical JSON")
     if hashlib.sha256(encoded).hexdigest() != body["proof"]:
