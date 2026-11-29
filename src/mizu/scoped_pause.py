@@ -279,6 +279,39 @@ def _records_gate(records, role_name, *, current_time, facts):
     return False
 
 
+def next_time_end(project, role_name, *, current_time=None):
+    """Earliest future wall-clock time end of a pause gating ``role_name``.
+
+    Pure and lock-free: this is a wake-deadline fact, not an admission gate.
+    Fact ends are deliberately ignored here because their state change is a
+    watched file write; only a time end can pass with no writer. Malformed
+    timestamps fail closed by contributing no deadline. Never raises.
+    """
+    when = now() if current_time is None else current_time
+    best = None
+    try:
+        records = read_pauses(project)
+        reference = _as_datetime(when)
+    except Exception:
+        return None
+    for pause in records:
+        try:
+            if not applies_to(pause, role_name=role_name):
+                continue
+            ends = pause["ends"]
+            conditions = ([ends] if ends.get("kind") == END_TIME
+                          else ends.get("of", []) if ends.get("kind") == END_ANY else [])
+            for condition in conditions:
+                if condition.get("kind") != END_TIME:
+                    continue
+                at = _as_datetime(condition.get("at"))
+                if at > reference and (best is None or at < best):
+                    best = at
+        except (AttributeError, KeyError, TypeError, ValueError, OverflowError, OSError):
+            continue
+    return best.timestamp() if best is not None else None
+
+
 def is_paused(project, role_name, *, current_time=None, facts=None, control=None):
     """Whether the global control flag or any active scoped pause gates a role.
 

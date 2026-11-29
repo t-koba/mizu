@@ -32,6 +32,18 @@ class DaemonWakeTests(unittest.TestCase):
             time.sleep(0.02)
         self.assertNotEqual(daemon_wake.fingerprint(self.root), baseline)
 
+    def test_nested_pause_and_event_changes_are_watched(self):
+        self.assertIn("health/pauses", daemon_wake.WATCHED_DIRS)
+        self.assertIn("health/events", daemon_wake.WATCHED_DIRS)
+        for name in ("pauses", "events"):
+            (self.root / "health" / name).mkdir(parents=True)
+        baseline = daemon_wake.fingerprint(self.root)
+        (self.root / "health" / "pauses" / "records.json").write_text("{}")
+        self._eventually_changed(baseline)
+        baseline = daemon_wake.fingerprint(self.root)
+        (self.root / "health" / "events" / "worker.json").write_text("{}")
+        self._eventually_changed(baseline)
+
     def test_fingerprint_stable_and_identity_aware(self):
         self.assertEqual(daemon_wake.fingerprint(None), ())
         base = daemon_wake.fingerprint(self.root)

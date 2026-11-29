@@ -476,6 +476,33 @@ class DaemonRuntimeOwnershipTests(Fixture):
             self.assertIsNone(daemon_runtime._wake_deadline(
                 self.config, project, "sample", "worker", 0.0))
 
+    def test_scoped_pause_end_is_a_wake_deadline(self):
+        import datetime
+        from mizu.scoped_pause import record_pause
+        mono, wall = 1000.0, 2000.0
+        at = (datetime.datetime.fromtimestamp(wall, datetime.timezone.utc)
+              + datetime.timedelta(seconds=60)).isoformat()
+        record_pause(self.project, name="p", scope={"kind": "role", "role": "worker"},
+                     cause={"source": "test"}, ends={"kind": "time", "at": at})
+        with (patch.object(daemon_runtime.time, "monotonic", return_value=mono),
+              patch.object(daemon_runtime.time, "time", return_value=wall),
+              patch("mizu.probes.next_deadline", return_value=None),
+              patch.object(daemon_runtime.check_jobs, "deferral", return_value=None),
+              patch.object(daemon_runtime.queue_facts, "next_delivery_at",
+                           return_value=None),
+              patch.object(daemon_runtime, "vcs_poll_enabled", return_value=False),
+              patch.object(self.project.snapshots, "get",
+                           return_value={"state": "run"})):
+            self.assertEqual(daemon_runtime._wake_deadline(
+                self.config, self.project, "sample", "worker", 0.0), 1060.0)
+            # A pause for another role supplies no deadline here.
+            self.assertIsNone(daemon_runtime._wake_deadline(
+                self.config, self.project, "sample", "reviewer", 0.0))
+            self.project.set_control(paused=True)
+            self.assertIsNone(daemon_runtime._wake_deadline(
+                self.config, self.project, "sample", "worker", 0.0))
+        self.project.set_control(paused=False)
+
     def test_next_vcs_poll_is_a_wake_deadline(self):
         import json
         import tempfile

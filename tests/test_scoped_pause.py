@@ -13,7 +13,7 @@ from mizu.errors import Denied
 from mizu.fs import read_json, write_json
 from mizu.scoped_pause import (
     END_ANY, END_FACT, END_TIME, MAX_ANY_ENDS, MAX_PAUSES, SCOPE_PROJECT, SCOPE_ROLE,
-    _valid_end, applies_to, end_due, end_pause, gate_paused,
+    _valid_end, applies_to, end_due, end_pause, gate_paused, next_time_end,
     is_paused as _is_paused, pause_ended,
     read_pauses, record_pause,
 )
@@ -284,6 +284,23 @@ class ScopedPauseGatingTests(Fixture):
         self.assertTrue(_is_paused(self.project, "worker"))
         self.assertTrue(_is_paused(self.project, "reviewer"))
         self.assertTrue(_is_paused(self.project, None))
+
+    def test_next_time_end_is_the_earliest_future_end_for_the_role(self):
+        record_pause(self.project, name="late", scope=role_scope("worker"),
+                     cause=cause(), ends=time_end("2030-06-01T00:00:00+00:00"))
+        record_pause(self.project, name="early", scope=role_scope("worker"),
+                     cause=cause(), ends=any_end(
+                         fact_end("unit_success", "worker", 1),
+                         time_end("2030-01-01T00:00:00+00:00")))
+        record_pause(self.project, name="other", scope=role_scope("reviewer"),
+                     cause=cause(), ends=time_end("2029-01-01T00:00:00+00:00"))
+        self.assertEqual(next_time_end(self.project, "worker",
+                                       current_time="2029-06-01T00:00:00+00:00"),
+                         1893456000.0)
+        self.assertIsNone(next_time_end(self.project, "reviewer",
+                                        current_time="2029-06-01T00:00:00+00:00"))
+        self.assertIsNone(next_time_end(self.project, "worker",
+                                        current_time="2031-01-01T00:00:00+00:00"))
 
     def test_time_end_releases_the_gate(self):
         record_pause(self.project, name="p", scope=role_scope("worker"),
