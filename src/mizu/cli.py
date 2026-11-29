@@ -511,7 +511,8 @@ def _cmd_publication_record(config, project, args):
         source_commit=args.source_commit, run=args.run,
         projection={"schema": args.projection_schema, "algorithm": args.projection_algorithm,
                     "digest": args.projection_digest},
-        lineage=lineage_value, lineage_target=project.lineage_target)
+        lineage=lineage_value, lineage_target=project.lineage_target,
+        policy=config.publication_evidence)
 
 
 def _cmd_publication_list(config, project, args):

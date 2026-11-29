@@ -929,6 +929,15 @@ incomplete or mismatched index or a strict reader
 uses the bounded scan, where `scan_stopped` still means the count is a lower
 bound.
 
+Receipt writes enforce `[publication_evidence]` bounds on their writer-owned
+index. At a bound the writer collects only receipts that no retained snapshot,
+pending CI request, pending work-item wait, bound promotion lineage or newer
+same-branch receipt references; uncertain discovery pins candidates and refuses
+with the bound that was actually exceeded. Collection runs under the writer
+lock, validates each victim's bounded bytes and saved digest before unlink,
+and refreshes the index from its directory if an unlink is interrupted. There
+is no age-based pruning.
+
 A role discovers the same receipts with the `vcs_read` op `publications`
 (`{"op":"publications"}`, optionally with `code_digest`, `branch`,
 `published_sha` or `cursor`); it reads local durable evidence and contacts no

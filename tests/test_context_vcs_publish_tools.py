@@ -97,7 +97,9 @@ class ContextVcsPublishMixinTests(unittest.TestCase):
         publish_via.call_args.kwargs["before_invoke"]()
         before_local.assert_called_once_with()
         publication.mark_dispatch.assert_called_once_with()
-        publication.complete.assert_called_once_with("intent", SHA, {"pushed": True})
+        publication.complete.assert_called_once_with(
+            "intent", SHA, {"pushed": True},
+            policy=context.config.publication_evidence)
         expected = {**receipt, "published": True, "review": [{"role": "reviewer"}],
                     "receipt": RECEIPT_PATH, "trust": "external-untrusted", "result": data}
         observe.assert_called_once_with(expected)

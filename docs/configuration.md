@@ -2533,8 +2533,19 @@ with `total`, `truncated` and `scan_stopped`; `total` is a lower bound when a
 budget stops the search. Ordinary listings skip corrupt records; strict CI-wait
 resolution refuses corrupt or duplicate receipt evidence and never treats an
 incomplete scan as proof of exact uniqueness. Standalone readers and work-item
-stores use the same defaults when no policy is supplied. These settings do not
-affect receipt writes, CI-request evidence budgets, dispatch or provider reads.
+stores use the same defaults when no policy is supplied. The same policy also
+bounds the write path: external receipts, their idempotent replays and product
+receipts are written under it, and a rebuild or writer index validation that
+exceeds `record_limit` names that bound (a full index is not an incomplete
+scan). When the writer index reaches its record or byte bound it collects only
+receipts that nothing references: no retained snapshot with the same exact
+code digest on any branch, no pending CI request naming the publication, no
+pending work-item CI or publication CI wait, no lineage observation bound to
+the configured promotion target, and never the newest receipt of a branch or
+the incoming receipt. Reference discovery is bounded by this policy; any
+uncertain or corrupt evidence pins candidates instead of deleting them. There
+is no age or count lifetime rule. These settings do not change CI-request
+evidence budgets, dispatch or provider reads.
 
 A requested page is capped by both budgets and reads the writer-owned key index in
 `evidence/publication-keys` as a complete receipt inventory. Its schema-3

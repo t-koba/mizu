@@ -33,7 +33,10 @@ against their metadata. A requested page is capped by both configured bounds:
 a wider request receives a shorter page and a real continuation cursor. An
 absent, stale, incomplete, legacy or mismatched index is never served: the
 listing falls back to the bounded directory scan and keeps reporting its scan
-bound, as do strict readers.
+bound, as do strict readers. At a record or byte bound the writer collects
+only receipts that no retained snapshot, pending wait/request, promotion
+candidate or newer same-branch receipt references (see
+``mizu.publication_retention``); a full index is not an incomplete scan.
 """
 from __future__ import annotations
 
@@ -64,7 +67,6 @@ _PUBLICATION_CURSOR_TIME = re.compile(r"-?(?:0|[1-9][0-9]{0,17})\Z")
 RECEIPT_VALIDATION_CACHE_LIMIT = 128
 _VALIDATED_RECEIPTS = OrderedDict()
 _VALIDATED_RECEIPTS_LOCK = threading.Lock()
-
 #: Operation label of a receipt recorded by an operator-run publisher.
 EXTERNAL_OP = "external"
 #: Schema version of an external receipt record.
@@ -210,9 +212,14 @@ def _receipt_names_differ(store, policy, index):
         return True
     current = set()
     for name in names:
+        # Names that only resemble a receipt are handled by the rebuild's
+        # malformed-name check; screening here keeps ordinary writer files
+        # from being mistaken for evidence changes.
+        if not (name.endswith(".external.json") or name.endswith(".receipt.json")):
+            continue
         if RECEIPT_FILE.fullmatch(name):
             current.add(name)
-        elif MALFORMED_RECEIPT_NAME.search(name):
+        else:
             return True
     expected = {_receipt_file_name(entry["publication_id"], entry["kind"])
                 for entry in index["entries"]}
@@ -641,7 +648,8 @@ class Publication:
     def record_external(cls, project_root: Path, *, branch: str, published_sha: str,
                         code_digest: str, approval: str, source_commit: str | None = None,
                         run: str | None = None, projection: dict | None = None,
-                        lineage=None, lineage_target=None) -> dict:
+                        lineage=None, lineage_target=None,
+                        policy: PublicationEvidence | None = None) -> dict:
         """Record one operator-run publication as a durable receipt.
 
         The publisher pushes outside the product, then records what it
@@ -672,6 +680,7 @@ class Publication:
         one (including a differing lineage) is refused. Failure: ``Denied``
         for invalid input or a conflicting receipt.
         """
+        policy = policy if policy is not None else PublicationEvidence()
         from .vcs import check_branch
         check_branch(branch)
         if not isinstance(published_sha, str) or not SHA.fullmatch(published_sha):
@@ -752,11 +761,9 @@ class Publication:
                 stored = _external_record(existing, publication_id)
                 if any(stored.get(key) != record.get(key) for key in compared):
                     raise Denied(f"Conflicting external publication receipt: {publication_id}")
-                cls._update_key_index(store, stored, "external", PublicationEvidence(),
-                                      before_stamp)
+                cls._update_key_index(store, stored, "external", policy, before_stamp)
                 return stored
-            cls._write_with_key_index(store, record, "external",
-                                      PublicationEvidence(), before_stamp)
+            cls._write_with_key_index(store, record, "external", policy, before_stamp)
         return record
 
     @classmethod
@@ -816,10 +823,11 @@ class Publication:
             raise Denied("Invalid publication key index")
         legacy = value["schema"] == KEY_INDEX_LEGACY_SCHEMA
         entries, keys, stamp = value["entries"], value["keys"], value["stamp"]
-        if (not isinstance(entries, list) or not isinstance(keys, list)
-                or (not for_listing and (len(entries) > policy.record_limit
-                                         or len(keys) > policy.record_limit))):
+        if not isinstance(entries, list) or not isinstance(keys, list):
             raise Denied("Invalid publication key index")
+        if not for_listing and (len(entries) > policy.record_limit
+                                or len(keys) > policy.record_limit):
+            raise Denied("publication_evidence.record_limit exceeded")
         if stamp is not None and (not isinstance(stamp, list) or len(stamp) != 2
                                   or any(type(part) is not int for part in stamp)):
             raise Denied("Invalid publication key index")
@@ -857,9 +865,10 @@ class Publication:
             if (set(key) != {"branch", "code_digest", "publication_ids"}
                     or not isinstance(key["code_digest"], str)
                     or not DIGEST.fullmatch(key["code_digest"])
-                    or not isinstance(ids, list) or not ids
-                    or (not for_listing and len(ids) > policy.record_limit)):
+                    or not isinstance(ids, list) or not ids):
                 raise Denied("Invalid publication key index")
+            if not for_listing and len(ids) > policy.record_limit:
+                raise Denied("publication_evidence.record_limit exceeded")
             check_branch(key["branch"])
             for publication_id in ids:
                 if (not isinstance(publication_id, str)
@@ -891,7 +900,7 @@ class Publication:
         except OSError as exc:
             raise Denied("Publication evidence is unavailable") from exc
         if len(names) > policy.name_processing_limit:
-            raise Denied("Publication evidence scan incomplete")
+            raise Denied("publication_evidence.name_processing_limit exceeded")
         entries, keys, seen = [], {}, set()
         incomplete = False
         for name in names:
@@ -905,7 +914,7 @@ class Publication:
                 raise Denied("Multiple publication receipt files for one identity")
             seen.add(publication_id)
             if len(seen) > policy.record_limit:
-                raise Denied("Publication evidence scan incomplete")
+                raise Denied("publication_evidence.record_limit exceeded")
             try:
                 receipt = cls.read_receipt(Path(store.root).parent.parent, publication_id)
                 raw = safe_read(store.root, name, RECORD_BYTES)
@@ -974,18 +983,48 @@ class Publication:
                  "entries": entries, "keys": keys,
                  "incomplete": index["incomplete"]}
         # The stamp is refreshed after a receipt commit; reserve the widest
-        # native stamp representation for this pre-commit capacity check.
+        # native stamp representation for this pre-commit capacity check. A
+        # full index is not an incomplete scan: when a bound is reached, the
+        # writer first tries to collect receipts nothing references.
+        sized = canonical({**value, "stamp": [sys.maxsize, sys.maxsize]})
         reason = None
-        if len(entries) > policy.record_limit:
-            reason = "Publication evidence scan incomplete"
-        elif len(canonical({**value, "stamp": [sys.maxsize, sys.maxsize]})) > KEY_INDEX_BYTES:
-            reason = "Publication key index exceeds capacity"
+        # A refusal writes the index as it stands on disk, never the uncommitted
+        # incoming receipt. A successful collection has already unlinked its
+        # victims, so those names must not survive in a refusal either.
+        refusal = index
+        if len(entries) > policy.record_limit or len(sized) > KEY_INDEX_BYTES:
+            from .publication_retention import collect
+            collected = collect(store, policy, index, entries, keys,
+                                {"record": record, "kind": kind, "raw": raw})
+            if collected is not None:
+                entries, keys = collected
+                value = {**value, "entries": entries, "keys": keys}
+                sized = canonical({**value, "stamp": [sys.maxsize, sys.maxsize]})
+                kept = [item for item in entries
+                        if not (item["publication_id"] == publication_id
+                                and item["kind"] == kind)]
+                kept_keys = []
+                for key in keys:
+                    ids = [value for value in key["publication_ids"]
+                           if value != publication_id]
+                    if ids:
+                        kept_keys.append({**key, "publication_ids": ids})
+                refusal = {**value, "entries": kept, "keys": kept_keys}
+            else:
+                # An interrupted collection may have repaired its own index.
+                try:
+                    refreshed = cls._read_key_index(store, policy)
+                except (Denied, LimitExceeded, OSError):
+                    refreshed = None
+                if refreshed is not None:
+                    refusal = refreshed
+            if len(entries) > policy.record_limit:
+                reason = "publication_evidence.record_limit exceeded"
+            elif len(sized) > KEY_INDEX_BYTES:
+                reason = "Publication key index exceeds capacity"
         if reason is not None:
-            # No receipt was committed, so refresh only the writer's stamp;
-            # the current entries still describe the unchanged directory and
-            # previously resolved keys stay valid.
-            cls._write_key_index(store, {**value, "entries": index["entries"],
-                                         "keys": index["keys"]})
+            cls._write_key_index(store, {**value, "entries": refusal["entries"],
+                                         "keys": refusal["keys"]})
             raise Denied(reason)
         return value
 
@@ -1267,7 +1306,8 @@ class Publication:
             raise Denied("Invalid publication key observation")
         return observation.resolve(branch, code_digest)
 
-    def complete(self, intent: dict, published_sha: str, observation=None) -> dict:
+    def complete(self, intent: dict, published_sha: str, observation=None, *,
+                 policy: PublicationEvidence | None = None) -> dict:
         if not isinstance(published_sha, str) or not SHA.fullmatch(published_sha):
             raise Denied(f"Invalid published SHA: {self.id}")
         receipt = {**intent, "published_sha": published_sha}
@@ -1276,7 +1316,8 @@ class Publication:
         before_stamp = _directory_stamp(self.root)
         cls = type(self)
         cls._write_with_key_index(self, receipt, "receipt",
-                                  PublicationEvidence(), before_stamp)
+                                  policy if policy is not None else PublicationEvidence(),
+                                  before_stamp)
         return receipt
 
 

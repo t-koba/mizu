@@ -65,7 +65,9 @@ class ContextVcsPublishMixin:
                             cancel=self.tools_cancelled, before_invoke=before_invoke)
                     except (Denied, OSError) as exc:
                         raise Denied(f"VCS publication {publication.id}: {exc}") from exc
-                    receipt = publication.complete(intent, data["published_sha"], data.get("lineage"))
+                    receipt = publication.complete(
+                        intent, data["published_sha"], data.get("lineage"),
+                        policy=self.config.publication_evidence)
                 else:
                     # Retain a run-local observation even on a durable replay.
                     before_local()

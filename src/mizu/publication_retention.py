@@ -1,0 +1,344 @@
+"""Writer-owned, reference-based end of life for publication receipts.
+
+A receipt is removed only when the receipt writer can prove, from bounded
+local APIs, that nothing references it. References come from retained
+snapshots (exact code digest, any branch), pending CI requests (exact
+publication ID), pending work-item waits (exact CI publication ID or every
+receipt of a publication CI wait's branch/digest), a lineage observation bound
+to the configured promotion target, and the newest receipt of each branch.
+The incoming receipt is always in that reference set.
+
+Schema: the writer index keeps schema 3 (``entries``/``keys``/``stamp``/
+``incomplete``); collection removes indexed entries and key IDs and refreshes
+the stamp after an fsync'd unlink, so no format or generation changes.
+Bounds: every discovery API is bounded by the configured
+``publication_evidence`` policy; each victim is re-read with the 8 KiB
+no-follow bound and its saved SHA-256 and listing metadata are checked before
+unlink. Trust: only local durable evidence is read; branch heads are never
+inferred or polled. Retry/cancellation: collection runs under the writer's key
+index lock; an incomplete discovery, missing/corrupt/busy evidence, a changed
+index or a failed unlink pins all candidates and commits no removals. A crash
+between unlink and index commit leaves a stale stamp; the next writer rebuilds
+the index from the directory, never deletes on that basis alone.
+"""
+from __future__ import annotations
+
+import datetime as dt
+import tomllib
+from pathlib import Path
+
+from . import lineage
+from .config import CiRequestEvidence, Limits
+from .errors import Denied, LimitExceeded
+from .fs import DIGEST, canonical, digest, safe_read, sync_dir
+
+#: Any of these means a reference could not be established: pin, never delete.
+UNCERTAIN = (Denied, LimitExceeded, OSError, ValueError, TypeError,
+             AttributeError, KeyError)
+
+
+class Uncertain(Exception):
+    """Reference discovery is incomplete; collection must be skipped."""
+
+
+def _project_lineage_target(project_root: Path):
+    """Read the trusted configured promotion target, or None when absent."""
+    try:
+        raw = safe_read(project_root, "project.toml", 65536)
+    except FileNotFoundError:
+        return None
+    except UNCERTAIN as exc:
+        raise Uncertain from exc
+    try:
+        settings = tomllib.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:
+        raise Uncertain from exc
+    if not isinstance(settings, dict):
+        raise Uncertain
+    vcs = settings.get("vcs")
+    if vcs is None:
+        return None
+    if not isinstance(vcs, dict):
+        raise Uncertain
+    return lineage.check_target(vcs.get("lineage_target"))
+
+
+def _snapshot_digests(project_root: Path, policy):
+    """Exact code digests of every retained published snapshot."""
+    from .snapshot import Snapshots
+    limits = Limits()
+    snapshots = Snapshots(project_root, excludes=(), max_file=limits.file_bytes,
+                          max_bytes=limits.snapshot_bytes,
+                          max_files=limits.snapshot_files,
+                          history_index=limits.history_index, create_dirs=False)
+    try:
+        history_ids = snapshots._history_ids()
+        if len(history_ids) > policy.record_limit:
+            raise Uncertain
+        return {snapshots.binding(snapshot_id)["code_digest"]
+                for snapshot_id in history_ids}
+    except UNCERTAIN as exc:
+        raise Uncertain from exc
+
+
+def _ci_requests(project_root: Path, policy, publication_ids):
+    """Publication IDs named by a recorded CI request, or an uncertain set."""
+    from .ci_requests import CiRequests
+    ci = CiRequests(project_root, policy=CiRequestEvidence(
+        name_processing_limit=policy.name_processing_limit,
+        record_limit=policy.record_limit))
+    try:
+        if not publication_ids:
+            return set()
+        pages = ci.matching_many(
+            {publication_id: ([publication_id], dt.date.min)
+             for publication_id in publication_ids})
+        referenced = set()
+        for publication_id in publication_ids:
+            page = pages.get(publication_id)
+            if not isinstance(page, dict) or page.get("incomplete"):
+                raise Uncertain
+            if page.get("items"):
+                referenced.add(publication_id)
+        return referenced
+    except UNCERTAIN as exc:
+        raise Uncertain from exc
+
+
+def _waits(project_root: Path, policy, snapshots):
+    """Pending work-item wait references as (kind, value) pairs."""
+    from .ledger import Ledger
+    from .work_items import WorkItems
+    items = WorkItems(project_root, snapshots, Ledger(project_root),
+                      publication_evidence=policy)
+    limit = min(100, policy.record_limit)
+    cursor, seen, refs = None, 0, set()
+    try:
+        while True:
+            page = items.page_open_readonly(cursor=cursor, limit=limit)
+            for row in page["items"]:
+                wait = row.get("wait")
+                if not isinstance(wait, dict):
+                    continue
+                kind = wait.get("kind")
+                if kind == "ci":
+                    publication_id = wait.get("publication_id")
+                    if isinstance(publication_id, str) and DIGEST.fullmatch(publication_id):
+                        refs.add(("id", publication_id))
+                elif kind == "publication_ci":
+                    branch, code_digest = wait.get("branch"), wait.get("code_digest")
+                    if (isinstance(branch, str) and isinstance(code_digest, str)
+                            and DIGEST.fullmatch(code_digest)):
+                        refs.add(("key", (branch, code_digest)))
+            seen += len(page["items"])
+            if not page["truncated"]:
+                return refs
+            if seen >= policy.record_limit or not page["next_cursor"]:
+                raise Uncertain
+            cursor = page["next_cursor"]
+    except UNCERTAIN as exc:
+        raise Uncertain from exc
+
+
+def _candidates(store, policy, entries, incoming):
+    """Validate each prospective entry against one bounded byte read.
+
+    An unreadable, oversized, changed or invalid receipt is pinned: it may
+    hold a reference this collector cannot see, so it is never a victim.
+    """
+    from . import publication as module
+    Publication = module.Publication
+    project_root = Path(store.root).parent.parent
+    incoming_key = ((incoming["record"]["publication_id"], incoming["kind"])
+                    if incoming is not None else None)
+    candidates = []
+    for entry in entries:
+        publication_id = entry["publication_id"]
+        kind = entry["kind"]
+        name = module._receipt_file_name(publication_id, kind)
+        candidate = {"entry": entry, "id": publication_id, "kind": kind,
+                     "name": name, "valid": False, "record": None,
+                     "raw": None, "sha": None,
+                     "incoming": (incoming_key == (publication_id, kind))}
+        if candidate["incoming"]:
+            raw, record = incoming["raw"], incoming["record"]
+            sha = digest(raw)
+        else:
+            try:
+                raw = safe_read(store.root, name, module.RECORD_BYTES)
+            except UNCERTAIN:
+                candidates.append(candidate)
+                continue
+            sha = digest(raw)
+            try:
+                record = Publication._validated_receipt(
+                    Publication._receipt_store_for_id(project_root, publication_id),
+                    publication_id, observed={kind: (raw, sha)})
+            except UNCERTAIN:
+                candidates.append(candidate)
+                continue
+        if sha != entry["sha256"]:
+            candidates.append(candidate)
+            continue
+        try:
+            metadata = module._index_metadata(record)
+        except UNCERTAIN:
+            candidates.append(candidate)
+            continue
+        if any(entry[field] != metadata[field]
+               for field in ("order", "branch", "code_digest", "published_sha")):
+            candidates.append(candidate)
+            continue
+        candidate.update(valid=True, record=record, raw=raw, sha=sha)
+        candidates.append(candidate)
+    return candidates
+
+
+def _references(store, policy, candidates):
+    """Return IDs that must be retained, or raise ``Uncertain``."""
+    from .snapshot import Snapshots
+    project_root = Path(store.root).parent.parent
+    pinned = {candidate["id"] for candidate in candidates if candidate["incoming"]}
+    pinned.update(candidate["id"] for candidate in candidates if not candidate["valid"])
+    # Newest per branch uses the recorded instant when present, otherwise
+    # order zero, with the publication ID breaking equal instants.
+    newest = {}
+    for candidate in candidates:
+        entry = candidate["entry"]
+        key = (entry["order"], candidate["id"])
+        current = newest.get(entry["branch"])
+        if current is None or key > current:
+            newest[entry["branch"]] = key
+    pinned.update(value[1] for value in newest.values())
+
+    digests = _snapshot_digests(project_root, policy)
+    pinned.update(candidate["id"] for candidate in candidates
+                  if candidate["entry"]["code_digest"] in digests)
+    pinned.update(_ci_requests(project_root, policy,
+                               [candidate["id"] for candidate in candidates]))
+
+    limits = Limits()
+    snapshots = Snapshots(project_root, excludes=(), max_file=limits.file_bytes,
+                          max_bytes=limits.snapshot_bytes,
+                          max_files=limits.snapshot_files,
+                          history_index=limits.history_index, create_dirs=False)
+    for kind, value in _waits(project_root, policy, snapshots):
+        if kind == "id":
+            pinned.add(value)
+        else:
+            pinned.update(candidate["id"] for candidate in candidates
+                          if (candidate["entry"]["branch"],
+                              candidate["entry"]["code_digest"]) == value)
+
+    target = _project_lineage_target(project_root)
+    if target is not None:
+        for candidate in candidates:
+            record = candidate["record"]
+            if record is None or "lineage" not in record:
+                continue
+            try:
+                fact = lineage.validate(record["lineage"], record["published_sha"])
+            except UNCERTAIN as exc:
+                raise Uncertain from exc
+            if (fact is not None and fact["schema"] == lineage.BOUND_SCHEMA
+                    and fact["expected_repository"] == target["repository"]
+                    and fact["expected_remote"] == target["remote"]
+                    and fact["expected_target_ref"] == target["target_ref"]
+                    and fact["expected_version"] == target["version"]):
+                pinned.add(candidate["id"])
+    return pinned
+
+
+def _remove(entries, keys, removed):
+    """Project entry/key removals, preserving the existing index key order."""
+    remaining = [entry for entry in entries if entry["publication_id"] not in removed]
+    projected = []
+    for key in keys:
+        ids = [value for value in key["publication_ids"] if value not in removed]
+        if ids:
+            projected.append({**key, "publication_ids": ids})
+    return remaining, projected
+
+
+def collect(store, policy, index, entries, keys, incoming):
+    """Remove proven-unreferenced receipts, or return None without changes.
+
+    ``store`` is the writer store holding the key index lock; ``index`` is the
+    coherent current index view, ``entries``/``keys`` the prospective append
+    and ``incoming`` the receipt being written (``record``, ``kind``, ``raw``).
+    The caller removes the returned entries/keys from its append. Nothing is
+    deleted unless the remaining inventory fits both the record and byte
+    bounds and every victim still matches its indexed witness.
+    """
+    from . import publication as module
+    # The per-publication lock file may already have changed the directory
+    # stamp after the writer captured ``before_stamp``; pin the current one.
+    observed_stamp = module._directory_stamp(store.root)
+    candidates = _candidates(store, policy, entries, incoming)
+    try:
+        pinned = _references(store, policy, candidates)
+    except Uncertain:
+        return None
+    victims = sorted(
+        (candidate for candidate in candidates
+         if candidate["valid"] and not candidate["incoming"]
+         and candidate["id"] not in pinned),
+        key=lambda candidate: (candidate["entry"]["order"], candidate["id"]))
+    if not victims:
+        return None
+    # Every proven-free receipt is a victim: a collection is driven by
+    # references, not by an age or count rule, and removing the whole proven
+    # set keeps a later write from repeating the same bounded discovery.
+    removed = {candidate["id"] for candidate in victims}
+    remaining_entries, remaining_keys = _remove(entries, keys, removed)
+    value = {"schema": module.KEY_INDEX_SCHEMA, "stamp": index["stamp"],
+             "entries": remaining_entries, "keys": remaining_keys,
+             "incomplete": index["incomplete"]}
+    if (not removed or len(remaining_entries) > policy.record_limit
+            or len(canonical({**value, "stamp": [2 ** 63 - 1, 2 ** 63 - 1]}))
+            > module.KEY_INDEX_BYTES):
+        return None
+    # The index and directory must still describe exactly the witnesses used
+    # above; another writer or an out-of-band name change invalidates them.
+    try:
+        current = module.Publication._read_key_index(store, policy)
+    except UNCERTAIN:
+        return None
+    if current is None or canonical(current) != canonical(index):
+        return None
+    if module._directory_stamp(store.root) != observed_stamp:
+        return None
+    for candidate in candidates:
+        if candidate["id"] not in removed:
+            continue
+        try:
+            raw = safe_read(store.root, candidate["name"], module.RECORD_BYTES)
+        except UNCERTAIN:
+            return None
+        if digest(raw) != candidate["sha"]:
+            return None
+        try:
+            record = module._parse_record(raw, candidate["kind"], candidate["id"])
+            if candidate["kind"] == "external":
+                record = module._external_record(record, candidate["id"])
+        except UNCERTAIN:
+            return None
+        if any(candidate["entry"][field] != module._index_metadata(record)[field]
+               for field in ("order", "branch", "code_digest", "published_sha")):
+            return None
+    for candidate in candidates:
+        if candidate["id"] not in removed:
+            continue
+        try:
+            (Path(store.root) / candidate["name"]).unlink()
+        except OSError:
+            # An interrupted collection leaves the old index pointing at names
+            # that no longer exist; the next writer's stamp check rebuilds it.
+            try:
+                rebuilt = module.Publication._build_key_index(store, policy)
+                module.Publication._write_key_index(store, rebuilt)
+            except UNCERTAIN:
+                pass
+            return None
+    sync_dir(store.root)
+    return _remove(entries, keys, removed)
