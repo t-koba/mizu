@@ -323,7 +323,12 @@ def _records_gate(records, role_name, *, current_time, facts):
 
 
 def next_time_end(project, role_name, *, current_time=None):
-    """Earliest future wall-clock time end of a pause gating ``role_name``.
+    """Earliest wall-clock time end of a pause gating ``role_name``, due or future.
+
+    An end already due at ``current_time`` is reported as an elapsed deadline.
+    The daemon clips it to its minimum delay, so one pass retires the pause and
+    closes the window where it crossed after admission but before the wake was
+    calculated; no repeating timer remains once that record is gone.
 
     Pure and lock-free: this is a wake-deadline fact, not an admission gate.
     Fact ends are deliberately ignored here because their state change is a
@@ -332,7 +337,8 @@ def next_time_end(project, role_name, *, current_time=None):
     Never raises.
     """
     when = now() if current_time is None else current_time
-    best = None
+    best_due = None
+    best_future = None
     try:
         records = read_pauses(project)
         reference = _as_datetime(when)
@@ -349,10 +355,14 @@ def next_time_end(project, role_name, *, current_time=None):
                 if condition.get("kind") != END_TIME:
                     continue
                 at = _as_datetime(condition.get("at"))
-                if at > reference and (best is None or at < best):
-                    best = at
+                if at <= reference:
+                    if best_due is None or at < best_due:
+                        best_due = at
+                elif best_future is None or at < best_future:
+                    best_future = at
         except (AttributeError, KeyError, TypeError, ValueError, OverflowError, OSError):
             continue
+    best = best_due if best_due is not None else best_future
     return best.timestamp() if best is not None else None
 
 

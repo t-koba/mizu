@@ -480,7 +480,7 @@ class ScopedPauseGatingTests(Fixture):
         self.assertTrue(_is_paused(self.project, "reviewer"))
         self.assertTrue(_is_paused(self.project, None))
 
-    def test_next_time_end_is_the_earliest_future_end_for_the_role(self):
+    def test_next_time_end_is_earliest_due_or_future_end_for_the_role(self):
         record_pause(self.project, name="late", scope=role_scope("worker"),
                      cause=cause(), ends=time_end("2030-06-01T00:00:00+00:00"))
         record_pause(self.project, name="early", scope=role_scope("worker"),
@@ -492,9 +492,14 @@ class ScopedPauseGatingTests(Fixture):
         self.assertEqual(next_time_end(self.project, "worker",
                                        current_time="2029-06-01T00:00:00+00:00"),
                          1893456000.0)
-        self.assertIsNone(next_time_end(self.project, "reviewer",
-                                        current_time="2029-06-01T00:00:00+00:00"))
-        self.assertIsNone(next_time_end(self.project, "worker",
+        # An elapsed end is due, not absent; another role's due end stays out.
+        self.assertEqual(next_time_end(self.project, "reviewer",
+                                       current_time="2029-06-01T00:00:00+00:00"),
+                         1861920000.0)
+        self.assertEqual(next_time_end(self.project, "worker",
+                                       current_time="2031-01-01T00:00:00+00:00"),
+                         1893456000.0)
+        self.assertIsNone(next_time_end(self.project, "observer",
                                         current_time="2031-01-01T00:00:00+00:00"))
 
     def test_time_end_releases_the_gate(self):

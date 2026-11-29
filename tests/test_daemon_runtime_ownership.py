@@ -503,6 +503,46 @@ class DaemonRuntimeOwnershipTests(Fixture):
                 self.config, self.project, "sample", "worker", 0.0))
         self.project.set_control(paused=False)
 
+    def test_pause_crossing_between_admission_and_wake_gets_one_clipped_wake(self):
+        import datetime
+        from mizu.scoped_pause import gate_paused, next_time_end, read_pauses, record_pause
+
+        mono, wall = 1000.0, 2000.0
+        end = (datetime.datetime.fromtimestamp(wall, datetime.timezone.utc)
+               + datetime.timedelta(seconds=60))
+        at, after = end.isoformat(), wall + 60.2
+        record_pause(self.project, name="boundary", scope={"kind": "role", "role": "worker"},
+                     cause={"source": "test"}, ends={"kind": "time", "at": at})
+        # Admission just before the end still sees an active pause and no write.
+        self.assertTrue(gate_paused(self.project, "worker",
+                                    current_time=end.timestamp() - 0.1, facts={}))
+        self.assertEqual(len(read_pauses(self.project)), 1)
+        with (patch.object(daemon_runtime.time, "monotonic", return_value=mono),
+              patch.object(daemon_runtime.time, "time", return_value=after),
+              patch("mizu.probes.next_deadline", return_value=None),
+              patch.object(daemon_runtime.check_jobs, "deferral", return_value=None),
+              patch.object(daemon_runtime.queue_facts, "next_delivery_at",
+                           return_value=None),
+              patch.object(daemon_runtime, "vcs_poll_enabled", return_value=False),
+              patch.object(self.project.snapshots, "get",
+                           return_value={"state": "run"})):
+            # The pause crossed between admission and deadline calculation: the
+            # crossed end is a due wake candidate, not a missing one.
+            self.assertEqual(next_time_end(self.project, "worker",
+                                           current_time=after), end.timestamp())
+            deadline = daemon_runtime._wake_deadline(
+                self.config, self.project, "sample", "worker", 0.0)
+            self.assertIsNotNone(deadline)
+            self.assertAlmostEqual(deadline, mono + 0.1)
+            # That wake drives a gate pass, which retires the pause once. The
+            # next calculation then has no pause candidate to re-arm.
+            self.assertFalse(gate_paused(self.project, "worker",
+                                         current_time=after, facts={}))
+            self.assertEqual(read_pauses(self.project), [])
+            self.assertIsNone(next_time_end(self.project, "worker", current_time=after))
+            self.assertIsNone(daemon_runtime._wake_deadline(
+                self.config, self.project, "sample", "worker", 0.0))
+
     def test_scoped_pause_end_is_read_once(self):
         with (patch.object(daemon_runtime.time, "monotonic", return_value=1000.0),
               patch.object(daemon_runtime.time, "time", return_value=2000.0),
