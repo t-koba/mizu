@@ -481,6 +481,8 @@ class EngineRunMixin:
                 # Mark only terminal results actually present in this bounded prompt.
                 check_jobs.mark_wake_delivered(project, role_name,
                     list(context.check_steer_seen), run_id)
+                check_jobs.mark_opening_delivered(project, role_name,
+                    list(context.check_steer_seen), run_id)
                 # Settle only the frozen CI observation actually offered, once
                 # before dispatch; prompt construction may have raced a cache update.
                 if ci_failures:
@@ -832,6 +834,8 @@ class EngineRunMixin:
                     with contextlib.suppress(OSError, ValueError, Denied):
                         check_jobs.acknowledge(project, role_name,
                                                set(getattr(context, "check_results_read", set())) | released)
+                    with contextlib.suppress(Exception):
+                        check_jobs.apply_result_lifecycle(project, role_name, snapshot)
                 if not finished.get("wait_for_check"):
                     source = context.snapshot if review_snapshot is not None else snapshot
                     observed = {"snapshot": source["id"], "code_digest": source["code_digest"]}

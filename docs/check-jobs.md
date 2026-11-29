@@ -226,9 +226,19 @@ output from spinning scheduling; it never acknowledges output or imports proof.
 With this policy disabled, only the exact job named by the role's valid explicit
 wait supplies a check wake. Explicit waits still work after an automatic attempt.
 See [result wake semantics](scheduling.md#asynchronous-check-result-wakes) for
-prompt bounds, idempotence and the crash window. Result delivery is acknowledged
-only after a consuming work unit has durably completed, not on a possibly lost
-tool response. Read-only service triggers watch the persisted queue.
+prompt bounds, idempotence and the crash window. A terminal result shown in a
+delivered opening counts as delivered: it is never replayed in a later opening,
+even when that unit finishes without reading it. An automatic wake marker alone
+is not delivery, and explicit waits and wakes keep their own rules.
+`action=result` stays readable until the result ends. A result ends when a
+later terminal result for the same purpose owned by that role supersedes it, or
+when a newer published code digest replaces the source it measured; equal
+creation times end nothing. The owning role's durable finish acknowledges and
+releases the superseded results that no typed reference pins. There is no cap
+or age limit and no setting for delivery or end of life; old results are never
+dropped merely for being old. Result output is acknowledged only after a
+consuming work unit has durably completed, not on a possibly lost tool response.
+Read-only service triggers watch the persisted queue.
 
 The hold is named, never silent. The waiting unit's record carries
 `waiting_for_check` with the job and the second the hold ends, and
@@ -300,6 +310,11 @@ Release belongs to the source that owns each lifetime:
   a reusable original stays source-owned unless independently selected as a
   stale-source candidate. Reusable executions remain owned by the source/input
   lifecycle, not delivery.
+- An unbounded durable finish applies the same supersession as the opening
+  projection: a later terminal result for the same owned purpose, or a newer
+  published code digest, ends the older result. Its data is released only once
+  acknowledged and unreferenced; delivery alone never releases data, and no age
+  or count limit ends a result.
 
 Every surviving `shared_job` subscription (including detached or acknowledged
 subscriptions) and every retained `<role>.wait.json` ID is a reference. Expired
@@ -604,8 +619,10 @@ budget and does not enlarge the overall check-job prompt envelope; a continuatio
 that exceeds that envelope is still omitted. A changed source is explicit and
 never inherits acceptance. A normal finish clears this
 continuation; bounded or failed units do not acknowledge unfinished delivery.
-Acknowledged historical results remain available through `check_job list` but
-are omitted from the default prompt's outstanding-check projection.
+An unbounded finish also ends superseded owned results, releasing their data
+when no reference pins it. Delivered and acknowledged historical results remain
+available through `check_job list` and, until released, `action=result`, but are
+omitted from the default prompt's outstanding-check projection.
 
 `finish.release_checks` accepts at most 32 owned check IDs. All ownership and
 wait conflicts are validated before sealing. A successful, unbounded finish

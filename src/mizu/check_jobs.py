@@ -13,6 +13,7 @@ import stat
 import os
 import re
 import dataclasses
+import datetime as dt
 import shutil
 import time
 import math
@@ -1146,7 +1147,77 @@ def pending(project, role, *, discovery=None):
     ][:MAX_CHECK_JOB_PROJECTION_ROWS]
 
 
-def list_jobs(project, role, *, include_acknowledged=True, discovery=None, wake_first=False):
+def _opening_delivered(project, job_id):
+    """Whether a result's sidecar records its delivery in an opening prompt.
+
+    Existence is sufficient, as for automatic wake markers: malformed marker
+    state fails closed for scheduling, never for explicit result reads.
+    """
+    try:
+        (root(project) / job_id / 'delivered.json').lstat()
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return True
+    return True
+
+
+def _ordered_time(value):
+    """An aware UTC creation time for strict comparisons; None when unknown."""
+    if not isinstance(value, str):
+        return None
+    try:
+        parsed = dt.datetime.fromisoformat(value)
+        if parsed.tzinfo is None or parsed.utcoffset() is None:
+            return None
+        return parsed.astimezone(dt.timezone.utc)
+    except (ValueError, OverflowError, OSError):
+        return None
+
+
+def _superseded_results(jobs, role, snapshot):
+    """Owned terminal results replaced by a newer result or published source.
+
+    A later terminal result with the same non-None purpose ends the earlier
+    result; equal creation times are ties and end nothing. A published snapshot
+    with a later creation time and a different code digest ends the result it
+    measured. Unknown or malformed times never make a result stale. The opening
+    projection and the owner's durable end-of-life share this one decision.
+    """
+    terminal = [job for job in jobs if job.get('role') == role
+                and job.get('status') in TERMINAL_WAKE_STATUSES]
+    newest_by_purpose = {}
+    for job in terminal:
+        purpose = job.get('purpose')
+        created = _ordered_time(job.get('created_at'))
+        if purpose is None or created is None:
+            continue
+        current = newest_by_purpose.get(purpose)
+        if current is None or created > current[0]:
+            newest_by_purpose[purpose] = (created, job['id'])
+    snapshot_time = _ordered_time(snapshot.get('created_at')) if isinstance(snapshot, dict) else None
+    snapshot_digest = snapshot.get('code_digest') if isinstance(snapshot, dict) else None
+    stale = set()
+    for job in terminal:
+        created = _ordered_time(job.get('created_at'))
+        if created is None:
+            continue
+        purpose = job.get('purpose')
+        if purpose is not None:
+            newest = newest_by_purpose.get(purpose)
+            if newest is not None and newest[1] != job['id'] and created < newest[0]:
+                stale.add(job['id'])
+                continue
+        if (snapshot_time is not None and isinstance(snapshot_digest, str)
+                and isinstance(job.get('code_digest'), str)
+                and job['code_digest'] != snapshot_digest and created < snapshot_time):
+            stale.add(job['id'])
+    return stale
+
+
+def list_jobs(project, role, *, include_acknowledged=True, discovery=None, wake_first=False,
+              opening_snapshot=None):
+    """Project this role's jobs; an opening filters superseded/delivered results."""
     if role not in project.config.roles or 'check_job' not in project.config.roles[role].capabilities:
         return []
     if discovery is None:
@@ -1154,6 +1225,12 @@ def list_jobs(project, role, *, include_acknowledged=True, discovery=None, wake_
         discovery = discover(project)
     jobs = [j for j in discovery[0].values() if j.get('role') == role
             and (include_acknowledged or not j.get('acknowledged'))]
+    if not include_acknowledged and opening_snapshot is not None:
+        # Filter before sorting and capping: retained history cannot hide a
+        # current result, and a shown result is never replayed in a later unit.
+        stale = _superseded_results(jobs, role, opening_snapshot)
+        jobs = [job for job in jobs
+                if job['id'] not in stale and not _opening_delivered(project, job['id'])]
     ordered = sorted(
         jobs,
         key=lambda job: (wake_first and _automatic_wake_pending(project, job),
@@ -1185,7 +1262,8 @@ def prompt_projection(context):
             .decode('utf-8', 'ignore'))
     views = (
         ('check_jobs', list_jobs(context.project, context.role.name,
-                                 include_acknowledged=False, discovery=discovery, wake_first=True)),
+                                 include_acknowledged=False, discovery=discovery, wake_first=True,
+                                 opening_snapshot=context.snapshot)),
         ('shared_checks', shared))
     result['check_discovery']['summaries_omitted'] = sum(len(values) for _, values in views)
     if len(json.dumps(result, ensure_ascii=False).encode('utf-8')) > 65536:
@@ -1411,6 +1489,40 @@ def cancel(context, job_id):
     project = context.project
     with lock(project.root / 'locks/check-jobs.lock'):
         return _withdraw_locked(project, job_id, role=context.role.name)
+
+
+def apply_result_lifecycle(project, role, snapshot, discovery=None):
+    """End the life of superseded owned results after a durable finish.
+
+    A result whose purpose has a later terminal successor, or whose measured
+    code digest was replaced by a newer published snapshot, is acknowledged and
+    released when nothing references it. Only unreferenced data is removed:
+    waits, reverse edges, live owners, invalid trees and acceptance-bound
+    records stay pinned. Delivery failures never change the finish result.
+    """
+    try:
+        if discovery is None:
+            from .acceptance import discover
+            discovery = discover(project)
+        jobs = [job for job in discovery[0].values() if job.get('role') == role]
+        stale = _superseded_results(jobs, role, snapshot)
+        if not stale:
+            return
+        with lock(project.root / 'locks/check-jobs.lock'):
+            for job_id in sorted(stale):
+                try:
+                    job = read(project, job_id)
+                    if job.get('role') != role or job.get('status') not in TERMINAL_WAKE_STATUSES:
+                        continue
+                    raw = raw_read(project, job_id)
+                    if raw.get('acknowledged') is not True:
+                        raw['acknowledged'] = True
+                        write_job(project, job_id, raw)
+                    _release_locked(project, (job_id,))
+                except (Denied, Busy, LimitExceeded, OSError, ValueError, RecursionError):
+                    continue
+    except Exception:
+        return
 
 
 def acknowledge(project, role, ids):
@@ -2212,6 +2324,34 @@ def mark_wake_delivered(project, role, ids, run):
                 with project.ledger.write('check_jobs', [job_id]):
                     write_json(root(project) / job_id / 'wake.json',
                                {'id': job_id, 'role': role, 'run': run})
+
+
+def mark_opening_delivered(project, role, ids, run):
+    """Record terminal results actually shown in a delivered opening prompt.
+
+    One sidecar per owned job makes repeated openings idempotent. This records
+    presentation, not output acknowledgement: the result stays readable through
+    ``action=result``, explicit waits and wakes keep their own rules, and
+    queued/running jobs are never marked. The caller supplies only terminal IDs
+    from the bounded decoded prompt; ownership mismatches are refused like the
+    wake marker path.
+    """
+    if not ids:
+        return
+    with lock(project.root / 'locks/check-jobs.lock'):
+        for job_id in ids:
+            job = read(project, job_id)
+            if job.get('role') != role:
+                raise Denied('Check result belongs to another role')
+            if job.get('status') not in TERMINAL_WAKE_STATUSES:
+                continue
+            path = root(project) / job_id / 'delivered.json'
+            try:
+                path.lstat()
+            except FileNotFoundError:
+                write_json(path, {'id': job_id, 'role': role, 'run': run, 'at': now()})
+            except OSError:
+                continue
 
 
 def outstanding(project):

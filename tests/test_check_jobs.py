@@ -3691,6 +3691,146 @@ class TerminalResultWakeTests(Fixture):
                 self.assertFalse(check_jobs.wake_ready(self.project, 'worker'))
 
 
+class ResultDeliveryLifecycleTests(Fixture):
+    """Opening delivery and supersession end of life, without sustained load."""
+
+    def setUp(self):
+        super().setUp()
+        self.config = dataclasses.replace(self.config, roles={
+            name: dataclasses.replace(role, capabilities=(*role.capabilities, 'check_job'))
+            for name, role in self.config.roles.items()})
+        self.project.config = self.config
+
+    def submit(self, script='printf first'):
+        return check_jobs.submit(self.context(), script, kind='experiment')
+
+    def run_job(self):
+        return check_jobs.run_one(self.project, threading.Event(), sandbox_factory=FakeSandbox)
+
+    def test_opening_delivery_hides_replay_but_result_read_still_works(self):
+        job = self.submit()
+        self.run_job()
+        check_jobs.mark_opening_delivered(self.project, 'worker', [job['id']], 'opening-run')
+        check_jobs.mark_opening_delivered(self.project, 'worker', [job['id']], 'opening-run')
+        sidecar = check_jobs.root(self.project) / job['id'] / 'delivered.json'
+        self.assertEqual(read_json(sidecar)['run'], 'opening-run')
+        def shown():
+            return [j['id'] for j in check_jobs.prompt_projection(self.context())['check_jobs']]
+        self.assertNotIn(job['id'], shown())
+        self.assertNotIn(job['id'], [j['id'] for j in check_jobs.list_jobs(
+            self.project, 'worker', include_acknowledged=False,
+            opening_snapshot=self.project.snapshots.get())])
+        self.assertIn(job['id'], [j['id'] for j in check_jobs.list_jobs(
+            self.project, 'worker', include_acknowledged=True)])
+        ctx = self.context()
+        self.assertEqual(check_jobs.result(ctx, job['id'])['status'], 'completed')
+        self.assertFalse(check_jobs.read(self.project, job['id'])['acknowledged'])
+        with self.assertRaises(Denied):
+            check_jobs.mark_opening_delivered(self.project, 'reviewer', [job['id']], 'other')
+        # A wake marker alone is not result delivery: the unread output stays shown.
+        other = self.submit('printf other')
+        self.run_job()
+        check_jobs.mark_wake_delivered(self.project, 'worker', [other['id']], 'wake-only')
+        self.assertIn(other['id'], shown())
+        # Queued/running jobs never receive a delivery sidecar.
+        queued = self.submit('printf queued')
+        check_jobs.mark_opening_delivered(self.project, 'worker', [queued['id']], 'opening-run')
+        self.assertFalse((check_jobs.root(self.project) / queued['id'] / 'delivered.json').exists())
+
+    def test_finish_without_reading_shown_result_does_not_replay_it(self):
+        from mizu.runtime import Engine
+        def finish(ctx, *_):
+            ctx.handle('finish', {'outcome': 'continue', 'summary': 'Saw the result, did not read it',
+                                  'next_step': 'Inspect the result later',
+                                  'state': 'Now: observed.\nNext: inspect the result later'})
+        engine = Engine(self.config, driver=ScriptDriver(finish))
+        engine.run(self.project, 'worker')  # Consume the opening inputs.
+        engine.run(self.project, 'worker')
+        job = self.submit()
+        self.run_job()
+        self.assertEqual(engine.run(self.project, 'worker', event_trigger=True)['status'], 'completed')
+        shown = [j['id'] for j in check_jobs.prompt_projection(self.context())['check_jobs']]
+        self.assertNotIn(job['id'], shown)
+        self.assertIn(job['id'], [j['id'] for j in check_jobs.pending(self.project, 'worker')])
+        self.assertFalse(check_jobs.read(self.project, job['id'])['acknowledged'])
+        # Delivery is not acknowledgement: explicit waits and fresh wakes still work.
+        check_jobs.set_wait(self.project, 'worker', job['id'])
+        self.assertTrue(check_jobs.wake_ready(self.project, 'worker'))
+        fresh = self.submit('printf fresh')
+        self.run_job()
+        self.assertTrue(check_jobs.wake_ready(self.project, 'worker'))
+        self.assertIn(fresh['id'], [j['id'] for j in
+                                    check_jobs.prompt_projection(self.context())['check_jobs']])
+
+    def test_lifecycle_releases_superseded_results_and_keeps_current_ones(self):
+        jobs = [self.submit() for _ in range(5)]
+        for job in jobs:
+            self.run_job()
+        snapshot = self.project.snapshots.get()
+        def synthetic(job, created, purpose, code_digest):
+            current = check_jobs.read(self.project, job['id'])
+            return {**current, 'id': job['id'], 'created_at': created,
+                    'purpose': purpose, 'code_digest': code_digest}
+        earlier, later, future = ('2026-01-01T00:00:00+00:00',
+                                  '2026-01-02T00:00:00+00:00',
+                                  '2099-01-01T00:00:00+00:00')
+        records = {
+            jobs[0]['id']: synthetic(jobs[0], earlier, 'suite', snapshot['code_digest']),
+            jobs[1]['id']: synthetic(jobs[1], later, 'suite', snapshot['code_digest']),
+            jobs[2]['id']: synthetic(jobs[2], earlier, None, 'b' * 64),
+            jobs[3]['id']: synthetic(jobs[3], future, None, 'c' * 64),
+            jobs[4]['id']: synthetic(jobs[4], earlier, None, snapshot['code_digest']),
+        }
+        discovery = (records, [])
+        check_jobs.apply_result_lifecycle(self.project, 'worker', snapshot, discovery=discovery)
+        for index in (0, 2):
+            self.assertFalse((check_jobs.root(self.project) / jobs[index]['id']).exists())
+        for index in (1, 3, 4):
+            self.assertTrue((check_jobs.root(self.project) / jobs[index]['id']).exists())
+            self.assertFalse(check_jobs.read(self.project, jobs[index]['id'])['acknowledged'])
+
+    def test_one_lifecycle_application_bounds_many_stale_results(self):
+        job = self.submit()
+        self.run_job()
+        raw = check_jobs.read(self.project, job['id'])
+        identifiers = ['f' * 60 + f'{index:04x}' for index in range(40)]
+        with lock(self.project.root / 'locks/check-jobs.lock'):
+            for index, identifier in enumerate(identifiers):
+                check_jobs.write_job(self.project, identifier,
+                                     {**raw, 'id': identifier, 'purpose': 'suite',
+                                      'created_at': f'2026-01-01T00:00:{index:02d}+00:00'})
+        queued = check_jobs.submit(self.context(), 'printf in-flight', purpose='suite')
+        from mizu.acceptance import discover
+        before = discover(self.project)
+        self.assertEqual(len(before[0]), 42)
+        check_jobs.apply_result_lifecycle(self.project, 'worker',
+                                          self.project.snapshots.get(), discovery=before)
+        after = discover(self.project)
+        self.assertEqual(len(after[0]), 3)  # One newest, one in-flight and the unrelated job.
+        self.assertIn(identifiers[-1], after[0])
+        self.assertIn(queued['id'], after[0])
+        self.assertEqual(check_jobs.read(self.project, queued['id'])['status'], 'queued')
+
+    def test_newer_published_digest_hides_older_measured_result(self):
+        job = self.submit()
+        self.run_job()
+        original = check_jobs.read(self.project, job['id'])
+        snapshot = self.project.snapshots.get()
+        stale = {**original, 'code_digest': 'b' * 64,
+                 'created_at': '2026-01-01T00:00:00+00:00'}
+        def shown(record):
+            discovery = ({job['id']: record}, [])
+            with patch('mizu.acceptance.discover', return_value=discovery):
+                return [j['id'] for j in check_jobs.prompt_projection(self.context())['check_jobs']]
+        self.assertNotIn(job['id'], shown(stale))
+        # Same digest, tied publication time and malformed times are not stale.
+        self.assertIn(job['id'], shown({**original, 'code_digest': 'b' * 64,
+                                        'created_at': snapshot['created_at']}))
+        self.assertIn(job['id'], shown({**original, 'created_at': '2026-01-01T00:00:00+00:00'}))
+        self.assertIn(job['id'], shown({**stale, 'created_at': 'not-a-time'}))
+        self.assertIn(job['id'], shown({**stale, 'created_at': '2026-01-01T00:00:00'}))
+
+
 class CheckResultWakeConfigTests(Fixture):
     def test_default_opt_out_and_boolean_validation(self):
         from mizu.config import load
