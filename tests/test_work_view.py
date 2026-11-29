@@ -80,11 +80,14 @@ class WorkView(Fixture):
         return variables
 
     def cli_json(self, *args):
-        # Queue pages carry non-ASCII attestation text; pin the reader child's
-        # stdio so an ambient non-UTF-8 locale cannot break this fixture read.
+        # Queue pages carry non-ASCII attestation text; pin both pipes to
+        # UTF-8 so neither an ambient locale nor PYTHONIOENCODING can break
+        # this fixture read. The child writes raw UTF-8 (ensure_ascii=False);
+        # decoding those bytes as a locale encoding (for example cp1252 on
+        # Windows) stays canonical JSON yet breaks the proof digest.
         result = subprocess.run(
             [sys.executable, "-m", "mizu", "--config", str(self.file), *args],
-            capture_output=True, text=True,
+            capture_output=True, text=True, encoding="utf-8",
             env={**self.env(), "PYTHONIOENCODING": "utf-8"}, check=True)
         return json.loads(result.stdout)
 
@@ -104,8 +107,10 @@ class WorkView(Fixture):
         self.store = self.project.work_items
 
     def run_script(self, script, *args):
+        # Scripts print ASCII-only JSON; decode as UTF-8 explicitly so a
+        # non-UTF-8 locale cannot reinterpret the pipes.
         return subprocess.run([sys.executable, str(script), *args], capture_output=True,
-                              text=True, env=self.env(), check=False)
+                              text=True, encoding="utf-8", env=self.env(), check=False)
 
     def convert_chain(self, item):
         return self.run_script(CONVERT_SCRIPT, "--project-root", str(self.project.root),
