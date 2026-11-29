@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import datetime as dt
 
+from .errors import Busy
 from .fs import canonical, identifier, lock, now, read_json, touch_directory, write_json
 
 #: Maximum number of active scoped-pause records retained per project.
@@ -355,16 +356,30 @@ def is_paused(project, role_name, *, current_time=None, facts=None, control=None
         return False
 
 
-def gate_paused(project, role_name, *, current_time=None, facts=None, control=None):
-    """Whether a role is gated, retiring due pause records under the writer lock.
+def _gate_snapshot(project, role_name, *, when, facts):
+    """Evaluate one store snapshot into (survivors, ended names, gate)."""
+    records = read_pauses(project)
+    if not records:
+        return [], [], False
+    observed = _resolve_facts(facts)
+    keep, ended = _retire_due(records, current_time=when, facts=observed)
+    return keep, ended, _records_gate(keep, role_name, current_time=when,
+                                      facts=observed)
 
-    Reads the pause store without a lock only when no writer has announced
-    itself: the lock file is created on writer entry and never unlinked, so its
-    absence before and after the read means no commit can be in flight. When a
-    writer is active or records exist, the blocking lock is taken, the store is
-    read again, and every due record is retired, persisting survivors only when
-    something ended. Ends are matched solely through ``pause_ended``; causes
-    are never read. Facts are resolved lazily only when records exist. If the
+
+def gate_paused(project, role_name, *, current_time=None, facts=None, control=None):
+    """Whether a role is gated, retiring due pause records when needed.
+
+    The lock file is never unlinked, so its existence is not evidence of a
+    writer. Admission instead holds the same lock nonblocking while reading
+    the store: a successful hold excludes writers for the read, and ``Busy``
+    means a writer is genuinely in flight. When nothing is due, that snapshot
+    decides the gate without taking the blocking writer lock — an empty store
+    behind a stale lock inode and an active, not-due pause both need no write.
+    A busy probe or any due record takes the blocking writer lock, re-reads
+    and revalidates the store under it, and retires only records still due,
+    persisting survivors once. Ends are matched solely through ``pause_ended``;
+    causes are never read. Facts resolve lazily only when records exist. If a
     retirement pass fails, the pure ``is_paused`` gate decides from the same
     records, so a failed write cannot change admission; retirement is retried
     at the next gate. Never raises; control errors fail closed.
@@ -385,24 +400,27 @@ def gate_paused(project, role_name, *, current_time=None, facts=None, control=No
         return True
     lock_path = _lock_path(project)
     try:
-        if (not lock_path.exists() and not read_pauses(project)
-                and not lock_path.exists()):
-            return False
+        with lock(lock_path, blocking=False):
+            _keep, ended, gated = _gate_snapshot(
+                project, role_name, when=when, facts=facts)
+            if not ended:
+                return gated
+    except Busy:
+        # A writer owns the lock: wait for it below instead of deciding from
+        # a store it may still be changing.
+        pass
     except Exception:
         return is_paused(project, role_name, current_time=when,
                          facts=facts, control=control)
     try:
-        with lock(_lock_path(project)):
-            # Revalidate under the lock: a writer may have retired the last
-            # record while this caller waited for it.
-            records = read_pauses(project)
-            if not records:
-                return False
-            observed = _resolve_facts(facts)
-            keep, _ended = _retire_due(records, current_time=when, facts=observed)
-            if _ended:
+        with lock(lock_path):
+            # Revalidate under the real writer lock: a writer may have
+            # committed or retired records while this caller waited.
+            keep, ended, gated = _gate_snapshot(
+                project, role_name, when=when, facts=facts)
+            if ended:
                 _write_records(project, keep)
-            return _records_gate(keep, role_name, current_time=when, facts=observed)
+            return gated
     except Exception:
         return is_paused(project, role_name, current_time=when,
                          facts=facts, control=control)

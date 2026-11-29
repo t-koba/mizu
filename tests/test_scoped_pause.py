@@ -6,6 +6,7 @@ the two run gates that consult it, including fact ends released by durable
 success facts; configuration-driven reaction and removal of the failure brake
 belong to later slices.
 """
+import contextlib
 import threading
 import time
 from unittest.mock import patch
@@ -314,6 +315,20 @@ class _ReachedGuard(Exception):
 
 class ScopedPauseGatingTests(Fixture):
 
+    @staticmethod
+    def _counted_lock(calls):
+        """Simulated lock: counts blocking flags, exercises no real lock.
+
+        This is a call-level simulation of lock acquisition; the record store
+        remains the fixture's real on-disk store, but no filesystem lock
+        contention is exercised here.
+        """
+        @contextlib.contextmanager
+        def counted(path, **kwargs):
+            calls.append(kwargs.get("blocking", True))
+            yield
+        return counted
+
     def test_no_pauses_behaves_like_the_control_flag(self):
         # Armed, unpaused project with no scoped pauses: gate is open.
         self.assertFalse(_is_paused(self.project, "worker"))
@@ -428,13 +443,45 @@ class ScopedPauseGatingTests(Fixture):
             ends=time_end("2040-01-01T00:00:00+00:00")))
         self.assertEqual([r["name"] for r in read_pauses(self.project)], ["new"])
 
-    def test_gate_without_pauses_never_takes_the_lock(self):
-        lock_path = self.project.root / "locks" / "scoped-pause.lock"
-        with patch("mizu.scoped_pause.lock") as acquired:
+    def test_gate_without_pauses_takes_no_blocking_lock(self):
+        # Simulated lock calls, not a real-lock or real-contention test.
+        calls = []
+        with patch("mizu.scoped_pause.lock",
+                   side_effect=self._counted_lock(calls)):
             for _ in range(3):
                 self.assertFalse(gate_paused(self.project, "worker"))
-        acquired.assert_not_called()
-        self.assertFalse(lock_path.exists())
+        self.assertTrue(calls)
+        self.assertFalse(any(calls), "an empty store took the blocking lock")
+
+    def test_stale_lock_inode_takes_no_blocking_lock_when_store_is_empty(self):
+        # A previously used project: the lock inode survives, the store is empty.
+        record_pause(self.project, name="old", scope=role_scope(),
+                     cause=cause(), ends=time_end())
+        self.assertTrue(end_pause(self.project, "old"))
+        lock_path = self.project.root / "locks" / "scoped-pause.lock"
+        self.assertTrue(lock_path.exists())
+        self.assertEqual(read_pauses(self.project), [])
+        # Simulated lock calls, not a real-lock or real-contention test.
+        calls = []
+        with patch("mizu.scoped_pause.lock",
+                   side_effect=self._counted_lock(calls)):
+            self.assertFalse(gate_paused(self.project, "worker"))
+        self.assertTrue(calls)
+        self.assertFalse(any(calls), "a stale lock inode took the blocking lock")
+        self.assertTrue(lock_path.exists())
+
+    def test_active_not_due_pause_gates_without_the_blocking_lock(self):
+        record_pause(self.project, name="active", scope=role_scope("worker"),
+                     cause=cause(), ends=time_end("2040-01-01T00:00:00+00:00"))
+        # Simulated lock calls, not a real-lock or real-contention test.
+        calls = []
+        with patch("mizu.scoped_pause.lock",
+                   side_effect=self._counted_lock(calls)):
+            self.assertTrue(gate_paused(self.project, "worker"))
+            self.assertFalse(gate_paused(self.project, "reviewer"))
+        self.assertTrue(calls)
+        self.assertFalse(any(calls), "an active, not-due pause took the blocking lock")
+        self.assertEqual([r["name"] for r in read_pauses(self.project)], ["active"])
 
     def test_gate_waits_for_a_brake_being_recorded(self):
         entered = threading.Event()
