@@ -549,12 +549,15 @@ class RecoveryProbeTests(SelectionFixture):
             self.assertEqual(config.limits.run_seconds, 60)
             self.assertEqual(config.timezone, 'Asia/Tokyo')
         # The fresh zone reaches the ledger through Budget's derived reads,
-        # not through a legacy day-file projection.
-        usage = Budget(fresh.data / 'budget', 7, timezone='Asia/Tokyo').usage('sample')
-        self.assertEqual(usage['used'], 1)
-        self.assertEqual(usage['zone'], 'Asia/Tokyo')
-        self.assertEqual(Budget(fresh.data / 'budget', 7,
-                                timezone='Asia/Tokyo').peek('sample')['zone'], 'Asia/Tokyo')
+        # not through a legacy day-file projection. Constructing Budget
+        # resolves the zone, so keep this probe inside the patch on hosts
+        # without an IANA timezone database.
+        with patch('mizu.config.ZoneInfo', return_value=test_zone):
+            usage = Budget(fresh.data / 'budget', 7, timezone='Asia/Tokyo').usage('sample')
+            self.assertEqual(usage['used'], 1)
+            self.assertEqual(usage['zone'], 'Asia/Tokyo')
+            self.assertEqual(Budget(fresh.data / 'budget', 7,
+                                    timezone='Asia/Tokyo').peek('sample')['zone'], 'Asia/Tokyo')
 
     def test_revocation_at_context_and_invocation_admission(self):
         action = self.setup_probe()
