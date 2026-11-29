@@ -44,6 +44,7 @@ WATCHED_DIRS = (
     "ci-wait-observations", "ci-wait-absence", "active", "health",
     "health/pauses", "health/events", "health/events/success",
     "role-state", "routing", "selection", "observed", "shared-records",
+    "evidence/publications",
 )
 
 

@@ -956,8 +956,9 @@ class PublicationCiWaitTests(CiWaitFixture):
             self.project.root, branch="published", published_sha=SHA,
             code_digest=self.snapshot["code_digest"], approval="approval", run="external-run",
             projection=public_source_identity(self.snapshot["files"]))
-        # Receipt alone is not a wake; no branch-head fallback or auto dispatch.
-        self.assertFalse(should_run(self.project, snap, role_name="worker"))
+        # The exact publication notice wakes the holder; it is not a CI result,
+        # a branch-head fallback or automatic dispatch.
+        self.assertTrue(should_run(self.project, snap, role_name="worker"))
         with patch("mizu.daemon_runtime.poll_upstream", return_value=None), \
                 patch("mizu.daemon_runtime.poll_ci", return_value=None), \
                 patch("mizu.daemon_runtime.poll_proposals", return_value=None), \
@@ -968,7 +969,13 @@ class PublicationCiWaitTests(CiWaitFixture):
         self.assertTrue(should_run(self.project, snap, role_name="worker"))
         self.assertEqual(ci_waits.pending(self.store, "searcher"), [])
         context = self.delivery_context()
-        event = context.wait_events[0]
+        notice = next(event for event in context.wait_events
+                      if event["kind"] == "publication_recorded")
+        self.assertEqual({key: notice[key] for key in ("snapshot_id", "code_digest", "publication_id", "sha")},
+                         {"snapshot_id": self.snapshot["id"], "code_digest": self.snapshot["code_digest"],
+                          "publication_id": receipt["publication_id"], "sha": SHA})
+        self.assertNotIn("conclusion", notice)
+        event = next(event for event in context.wait_events if event["kind"] == "ci")
         self.assertEqual({key: event[key] for key in ("snapshot_id", "code_digest", "publication_id", "sha")},
                          {"snapshot_id": self.snapshot["id"], "code_digest": self.snapshot["code_digest"],
                           "publication_id": receipt["publication_id"], "sha": SHA})
@@ -1073,11 +1080,14 @@ class PublicationCiWaitTests(CiWaitFixture):
                 self.assertEqual(result["observed"], 0)
         result, _ = self.poll(reader=Mock(return_value=None))
         self.assertEqual(result["observed"], 0)
-        self.assertEqual(ci_waits.pending(self.store, "worker"), [])
+        self.assertFalse([event for event in ci_waits.pending(self.store, "worker")
+                          if event['kind'] == 'ci'])
         self.assertEqual(self.store.get(item["id"]), item)
         result, _ = self.poll()
         self.assertEqual(result["observed"], 1)
-        self.assertEqual(ci_waits.pending(self.store, "worker")[0]["conclusion"], "success")
+        terminal = next(event for event in ci_waits.pending(self.store, "worker")
+                        if event["kind"] == "ci")
+        self.assertEqual(terminal["conclusion"], "success")
 
     def test_evidence_revalidates_unique_receipt_and_stale_waiter_tokens(self):
         item = self.block()
@@ -1195,7 +1205,9 @@ class PublicationCiWaitTests(CiWaitFixture):
                            manifest=manifest)
 
         events, _ = ci_waits.delivery(self.store, "worker")
-        self.assertEqual(events, [])
+        # The legacy terminal identity stays acked; only the distinct publication
+        # notice is a new event.
+        self.assertEqual([event["kind"] for event in events], ["publication_recorded"])
 
         current = self.store.get(item["id"])
         self.assertIsNone(ci_waits.evidence(self.store, current, sync=False))
@@ -1225,10 +1237,12 @@ class PublicationCiWaitTests(CiWaitFixture):
         shared.put(legacy, writer="host.ci")
 
         events, _ = ci_waits.delivery(self.store, "worker")
-        self.assertEqual(len(events), 1)
-        self.assertEqual(events[0]["snapshot_relation"], "exact")
-        self.assertNotEqual(events[0]["record_id"], legacy["id"])
-        self.assertTrue(events[0]["record_id"].endswith(":snapshot-relation-v1"))
+        terminal = [event for event in events if event["kind"] == "ci"]
+        self.assertEqual(len(terminal), 1)
+        self.assertEqual(terminal[0]["snapshot_relation"], "exact")
+        self.assertNotEqual(terminal[0]["record_id"], legacy["id"])
+        self.assertTrue(terminal[0]["record_id"].endswith(":snapshot-relation-v1"))
+        self.assertIn("publication_recorded", [event["kind"] for event in events])
 
     def test_disabled_descendants_preserve_exact_resolution_and_evidence_shape(self):
         item = self.block()
@@ -1240,7 +1254,8 @@ class PublicationCiWaitTests(CiWaitFixture):
         adapter.assert_not_called()
         self.receipt_for()
         self.poll_until_observed()
-        event = self.delivery_context().wait_events[0]
+        event = next(event for event in self.delivery_context().wait_events
+                     if event["kind"] == "ci")
         self.assertNotIn('observed_snapshot', event)
         self.assertEqual(event['snapshot_relation'], 'exact')
         self.assertEqual(event['snapshot_id'], item['wait']['snapshot_id'])
@@ -1517,7 +1532,9 @@ class PublicationCiWaitTests(CiWaitFixture):
                 self.assertNotIn('arbitrary adapter note', rendered)
         self.assertEqual(set(seen[:4]), {('published', sha) for sha in set(shas)} | {('other', SHA)})
         self.assertEqual(set(self.state), {'last_ci_wait_poll', 'ci_wait_cursor'})
-        self.assertEqual(ci_waits.pending(self.store, 'worker'), [])
+        # Only non-terminal publication notices remain; no terminal CI result.
+        self.assertFalse([event for event in ci_waits.pending(self.store, 'worker')
+                          if event['kind'] == 'ci'])
 
     def test_duplicate_candidates_share_read_but_keep_exact_per_item_receipt_evidence(self):
         first = self.descendant('first')
@@ -1533,7 +1550,8 @@ class PublicationCiWaitTests(CiWaitFixture):
         reader.assert_called_once_with(self.config.vcs, 'status', {'branch': 'published', 'sha': SHA})
         self.assertEqual(result['polled'], 1)
         self.assertEqual(result['observed'], len(items))
-        events = ci_waits.pending(self.store, 'worker')
+        events = [event for event in ci_waits.pending(self.store, 'worker')
+                  if event['kind'] == 'ci']
         self.assertEqual({event['work_item'] for event in events}, {item['id'] for item in items})
         self.assertEqual(len({event['evidence_digest'] for event in events}), len(items))
         event = ci_waits._evidence(self.store, descendant_waiter)
@@ -1765,7 +1783,8 @@ class HolderOnlyCiWaitTests(CiWaitFixture):
             self.assertCountEqual(writes, witnesses)
             self.assertEqual([path.read_bytes() for path in witnesses], original)
             self.assertNotEqual(read_json(generation_path)["generation"], generation)
-            self.assertEqual(ci_waits.pending(self.store, "worker"), [])
+            self.assertEqual([event["kind"] for event in ci_waits.pending(self.store, "worker")],
+                             ["publication_recorded"])  # no terminal CI delivery
             self.assert_readiness(items, False)
             self.observe().assert_called_once()
             self.assert_readiness(items, True)
@@ -1802,7 +1821,8 @@ class HolderOnlyCiWaitTests(CiWaitFixture):
             self.assertEqual(result["observed"], 0)
             self.assertEqual([path.read_bytes() for path in witnesses], original)
             self.assertEqual(read_json(generation_path)["generation"], generation)
-            self.assertEqual(ci_waits.pending(self.store, "worker"), [])
+            self.assertEqual([event["kind"] for event in ci_waits.pending(self.store, "worker")],
+                             ["publication_recorded"])  # no terminal CI delivery
             self.assert_readiness(items, False)
             self.assertNotEqual(requests.activity(), activity)
             self.observe().assert_called_once()
@@ -1938,17 +1958,20 @@ class HolderOnlyCiWaitTests(CiWaitFixture):
         engine = Engine(self.config, driver=ScriptDriver())
         self.assertEqual(engine.run(self.project, "worker")["status"], "completed")
         parked = self.project.snapshots.get()
-        self.assertFalse(should_run(self.project, parked, role_name="worker"))
+        # The exact publication notice is a legitimate wake even without CI.
+        self.assertTrue(should_run(self.project, parked, role_name="worker"))
         self.observe()
         self.assertTrue(should_run(self.project, parked, role_name="worker"))
         self.assertFalse(_ready_work_observation(self.project, parked, self.config.roles["reviewer"])[0])
         signature = self.store.page_ready(role_name="worker")["signature"]
         self.observe()
         self.assertEqual(self.store.page_ready(role_name="worker")["signature"], signature)
-        self.assertEqual(ci_waits.pending(self.store, "worker"), [])
+        self.assertEqual([event["kind"] for event in ci_waits.pending(self.store, "worker")],
+                         ["publication_recorded"])
 
         def handle(ctx, *_):
-            self.assertEqual(ctx.wait_events, [])
+            self.assertEqual([event["kind"] for event in ctx.wait_events],
+                             ["publication_recorded"])
             for item in items:
                 self.store.transition(item["id"], expected_rev=item["rev"], status="dropped",
                                       actor="worker", reason="No runs; change approach")

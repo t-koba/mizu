@@ -115,6 +115,15 @@ class DaemonWakeTests(unittest.TestCase):
         self.assertEqual(daemon_wake.wait(stop, self.root, baseline, None,
                                           poll=0.01, config_file=cfg), "change")
 
+    def test_publication_receipt_changes_the_watched_fingerprint(self):
+        self.assertIn("evidence/publications", daemon_wake.WATCHED_DIRS)
+        directory = self.root / "evidence" / "publications"
+        directory.mkdir(parents=True)
+        baseline = daemon_wake.fingerprint(self.root)
+        (directory / "publication.receipt.json").write_text("{}")
+        fs.touch_directory(directory)
+        self._eventually_changed(baseline)
+
     def test_fingerprint_stat_count_is_independent_of_retained_inventory(self):
         original_stat = Path.stat
         calls = []

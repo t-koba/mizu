@@ -17,7 +17,7 @@ from time import time
 
 from . import lineage, vcs
 from .ci_requests import CiRequests
-from .errors import Busy, Denied, LimitExceeded
+from .errors import Busy, ConfigError, Denied, LimitExceeded
 from .fs import (MAX_FRAME, PREVIEW_BYTES, canonical, digest, identifier, loads_finite, lock,
                  mkdir, safe_read, sync_dir, touch_directory, write_json)
 from .fs import now as observed_now
@@ -518,6 +518,48 @@ def _conclusion(rows):
     return "success" if all(r["state"] == "success" for r in rows) else "failure"
 
 
+def _receipt_keys(store):
+    """One lazy, call-local key observation for one coherent scan."""
+    return Publication.key_observation(store.root, policy=store.publication_evidence)
+
+
+def publication_notice(store, item, *, receipt_keys=None):
+    """Non-terminal notice that an exact pinned snapshot was published.
+
+    Only a ``publication_ci`` waiter can receive this event. It reports the
+    immutable publication receipt, never a CI conclusion, a wait closure or a
+    wake authority. The same exact key resolution as terminal delivery is used;
+    a missing, ambiguous or corrupt receipt yields no event. A declared host
+    outcome (refused/superseded) is authoritative and suppresses the notice.
+    """
+    if not isinstance(item, dict) or (item.get("wait") or {}).get("kind") != "publication_ci":
+        return None
+    try:
+        from .host_records import publication_result
+        if publication_result(store, item, sync=False) is not None:
+            return None
+        wait = _resolved(store, item["wait"], receipt_keys=receipt_keys)
+        if wait is None or wait["kind"] != "publication_ci":
+            return None
+        receipt = Publication.read_receipt(store.root, wait["publication_id"])
+        stamp = receipt.get("recorded_at")
+        observed_at = stamp if _timestamp(stamp) else item["updated_at"]
+        event = {"kind": "publication_recorded", "trust": "publication-record",
+                 "work_item": item["id"], "rev": item["rev"], "holder": item["holder"],
+                 "snapshot_id": wait["snapshot_id"], "code_digest": wait["code_digest"],
+                 "publication_id": receipt["publication_id"], "branch": receipt["branch"],
+                 "sha": receipt["published_sha"],
+                 "wait_digest": digest(canonical(item["wait"])), "observed_at": observed_at}
+        if (type(event["rev"]) is not int or not _timestamp(event["observed_at"])
+                or any(not isinstance(event[key], str) or not event[key]
+                       for key in ("work_item", "holder", "publication_id", "branch", "sha"))):
+            return None
+        return event
+    except (Busy, ConfigError, Denied, LimitExceeded, OSError, ValueError, TypeError,
+            KeyError, AttributeError, OverflowError, RecursionError):
+        return None  # one broken waiter cannot hide another holder's notice
+
+
 def pending(store, role, *, limit=10):
     """Read current holder deliveries from exact SharedRecords receipts."""
     with lock(store.root / "locks" / "records.lock"):
@@ -536,7 +578,7 @@ def readiness_init(store, role, *, limit=10):
     if type(limit) is not int or not 1 <= limit <= 100:
         raise Denied("Invalid CI wait delivery limit")
     return {"role": role, "limit": limit, "shared": shared_store(store),
-            "selected": []}
+            "receipt_keys": _receipt_keys(store), "selected": []}
 
 
 def readiness_feed(state, store, item):
@@ -556,17 +598,15 @@ def readiness_feed(state, store, item):
     if item["holder"] != state["role"]:
         return
     try:
-        observed = evidence(store, item, sync=False)
-        if observed is None:
-            return
-        envelope, computed = observed
-        if (computed is not None
-                and state["shared"].received(state["role"], envelope["id"], computed)):
-            return
+        for envelope, computed in _delivery_candidates(
+                store, item, sync=False, receipt_keys=state["receipt_keys"]):
+            if (computed is not None
+                    and state["shared"].received(state["role"], envelope["id"], computed)):
+                continue
+            state["selected"].append((item["updated_at"], item["id"], envelope))
     except (Denied, LimitExceeded, OSError, ValueError):
         return  # one broken waiter cannot hide another holder's evidence
-    state["selected"].append((item["updated_at"], item["id"], envelope))
-    state["selected"].sort(key=lambda row: row[:2])
+    state["selected"].sort(key=_delivery_order)
     del state["selected"][state["limit"]:]
 
 
@@ -600,12 +640,61 @@ def readiness_events(state):
 # manifests and explicit per-role receipts; legacy auto-acks are never imported.
 
 
+_NOTICE_FIELDS = frozenset({"kind", "trust", "work_item", "rev", "holder",
+                            "snapshot_id", "code_digest", "publication_id", "branch", "sha",
+                            "wait_digest", "observed_at"})
+
+
 def _validate_record(subject, payload):
     if (set(subject) != {"work_item", "rev", "holder"}
-            or any(subject[key] != payload.get(key) for key in subject)
-            or (payload.get("kind"), payload.get("trust")) not in
-                (("ci", "external-untrusted"), ("publication_outcome", "host-record"))):
+            or any(subject[key] != payload.get(key) for key in subject)):
         raise Denied("Invalid shared CI wait binding")
+    pair = (payload.get("kind"), payload.get("trust"))
+    if pair in (("ci", "external-untrusted"), ("publication_outcome", "host-record")):
+        return
+    if pair != ("publication_recorded", "publication-record"):
+        raise Denied("Invalid shared CI wait binding")
+    if (set(payload) != _NOTICE_FIELDS or type(payload["rev"]) is not int
+            or not _timestamp(payload["observed_at"])
+            or any(not isinstance(payload[key], str) or not payload[key]
+                   for key in ("work_item", "holder", "publication_id", "branch", "sha"))
+            or any(not isinstance(payload[key], str) or len(payload[key]) != 64
+                   or any(char not in "0123456789abcdef" for char in payload[key])
+                   for key in ("snapshot_id", "code_digest", "publication_id", "wait_digest"))
+            or (len(payload["sha"]) not in (40, 64)
+                or any(char not in "0123456789abcdef" for char in payload["sha"]))):
+        raise Denied("Invalid shared publication notice")
+
+
+def _delivery_order(row):
+    """Oldest waiter first; a notice precedes terminal evidence of that waiter."""
+    updated, item_id, envelope = row
+    variant = 0 if envelope["payload"].get("kind") == "publication_recorded" else 1
+    return (updated, item_id, variant, envelope["id"])
+
+
+def _notice_observation(store, item, *, receipt_keys=None):
+    event = publication_notice(store, item, receipt_keys=receipt_keys)
+    if event is None:
+        return None
+    shared = shared_store(store)
+    envelope = _envelope(item, event)
+    shared._validate(envelope)
+    return envelope, _existing(shared, envelope)
+
+
+def _delivery_candidates(store, item, *, sync=False, receipt_keys=None):
+    """Yield current notice then terminal envelopes, independently validated."""
+    builders = (lambda: _notice_observation(store, item, receipt_keys=receipt_keys),
+                lambda: evidence(store, item, sync=sync))
+    for build in builders:
+        try:
+            observed = build()
+        except (Denied, LimitExceeded, OSError, ValueError):
+            continue  # one broken route cannot hide the other, nor another waiter
+        if observed is None or observed[1] is _LEGACY_ACKNOWLEDGED:
+            continue
+        yield observed
 
 
 def shared_store(store):
@@ -617,7 +706,9 @@ def shared_store(store):
 
 def _envelope(item, event):
     identity = f"ci-wait:{item['id']}:{item['rev']}"
-    if "snapshot_relation" in event:
+    if event.get("kind") == "publication_recorded":
+        identity += ":publication-delivered-v1"
+    elif "snapshot_relation" in event:
         identity += ":snapshot-relation-v1"
     return {"schema": 1, "id": identity,
             "kind": "ci.wait", "created_at": item["updated_at"], "writer": "host.ci",
@@ -746,22 +837,21 @@ def _shared_page(store, role, *, limit=10, persist):
     if type(limit) is not int or not 1 <= limit <= 100:
         raise Denied("Invalid CI wait delivery limit")
     shared = shared_store(store)
+    receipt_keys = _receipt_keys(store)
     selected = []
     for item in _items(store):  # full history replay and publication validation
         if item["holder"] != role:
             continue
         try:
-            observed = evidence(store, item, sync=persist)
-            if observed is None:
-                continue
-            envelope, computed = observed
-            if computed is not None and shared.received(role, envelope["id"], computed):
-                continue
+            for envelope, computed in _delivery_candidates(
+                    store, item, sync=persist, receipt_keys=receipt_keys):
+                if computed is not None and shared.received(role, envelope["id"], computed):
+                    continue
+                selected.append((item["updated_at"], item["id"], envelope))
         except (Denied, LimitExceeded, OSError, ValueError):
             continue  # one broken waiter cannot hide another holder's evidence
-        selected.append((item["updated_at"], item["id"], envelope))
-        selected.sort(key=lambda row: row[:2])
-        del selected[limit:]
+    selected.sort(key=_delivery_order)
+    del selected[limit:]
     # No smaller aggregate cap: per-source evidence stays bounded at 128 KiB at
     # poll/write, each shared envelope at the generic record bound, and the
     # page at the existing generic 1 MiB frame measured as serialized above.
@@ -807,7 +897,12 @@ def _selected(context, tokens):
                 or item["rev"] != envelope["subject"]["rev"]
                 or (item.get("wait") or {}).get("kind") not in ("ci", "publication_ci")):
             raise Denied("CI waiter revision or holder changed")
-        event = _evidence(store, item)
+        if envelope["payload"].get("kind") == "publication_recorded":
+            # A later terminal CI result must not invalidate a frozen notice ack;
+            # only the notice's own bindings and exact receipt are rederived.
+            event = publication_notice(store, item)
+        else:
+            event = _evidence(store, item)
         if event is None or digest(canonical(_envelope(item, event))) != entry.record_digest:
             raise Denied("CI evidence changed")
         shared.received(context.role.name, entry.record_id, entry.record_digest)

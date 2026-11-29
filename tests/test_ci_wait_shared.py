@@ -1,16 +1,18 @@
 """CI source cutover; fake status adapter, no network/deployment changes."""
+import dataclasses
 import json
 from pathlib import Path as _Path
 from unittest.mock import patch
 
 from test_ci_waits import CiWaitFixture, SHA
+from test_host_records import DECLARATION, KIND
 from support import ScriptDriver, forget_ledger
-from mizu import ci_waits, protocol, shared_records
+from mizu import ci_waits, host_records, protocol, shared_records
 from mizu.config import load
 from mizu.errors import ConfigError, Denied, LimitExceeded
-from mizu.fs import MAX_FRAME, PREVIEW_BYTES, canonical
+from mizu.fs import MAX_FRAME, PREVIEW_BYTES, canonical, digest
 from mizu.project import Project
-from mizu.runtime import Engine, _role_events_due
+from mizu.runtime import Engine, _role_events_due, should_run
 from mizu.shared_records import RECORD_BYTES
 from mizu.storage import backup, restore
 from mizu.unit_prompts import prompt_delta_for, prompt_for
@@ -484,3 +486,250 @@ class SharedCiWaitTests(CiWaitFixture):
         with self.assertRaises(Denied):
             self.complete(context, [entry.ack_token])
         self.assertEqual(self.receipts(), [])
+
+
+class PublicationNoticeTests(CiWaitFixture):
+    """Replay-level delivery of an exact, non-terminal publication record."""
+
+    def setUp(self):
+        super().setUp()
+        self.configure()
+
+    def configure(self, **changes):
+        self.config = dataclasses.replace(self.config, vcs={**self.config.vcs,
+            "ci_branch": "published", **changes})
+        self.project = Project(self.config, "sample")
+        self.store = self.project.work_items
+        self.snapshot = self.project.snapshots.get()
+        self.wait = {"kind": "publication_ci", "snapshot_id": self.snapshot["id"],
+                     "checks": ["unit", "lint"]}
+
+    def block(self, key="item", actor="worker", wait=None):
+        return super().block(key=key, actor=actor, wait=self.wait if wait is None else wait)
+
+    def publish(self, **kwargs):
+        return self.receipt_for(**kwargs)
+
+    def readiness(self):
+        state = ci_waits.readiness_init(self.store, "worker", limit=10)
+        for item in self.store.current_items(statuses=("blocked", "doing")):
+            ci_waits.readiness_feed(state, self.store, item)
+        return ci_waits.readiness_events(state)
+
+    def notices(self, events):
+        return [event for event in events if event["kind"] == "publication_recorded"]
+
+    def context(self):
+        context = self.reader(capabilities=("finish", "vcs_read", "work_items_read"))
+        context.role = self.config.roles["worker"]
+        context.wait_events, context.ci_wait_manifest = ci_waits.delivery(self.store, "worker")
+        return context
+
+    def complete(self, context, tokens=None):
+        args = {"outcome": "wait", "summary": "Handled publication notice", "state": "Next step."}
+        if tokens is not None:
+            args["ack_events"] = tokens
+        ci_waits.complete(context, args)
+
+    def receipts(self):
+        return list((self.project.root / "shared-record-receipts").rglob("*.json"))
+
+    def pending(self):
+        return ci_waits.pending(self.store, "worker")
+
+    def liveness(self):
+        return self.store.blocked_liveness_readonly()["items"][0]
+
+    def test_request_only_publication_wakes_once_and_does_not_close_the_wait(self):
+        self.configure(request_grant=True)
+        item = self.block()
+        snapshot = self.project.snapshots.get()
+        self.assertFalse(_role_events_due(self.project, snapshot, "worker"))
+        receipt = self.publish()
+        self.assertTrue(_role_events_due(self.project, snapshot, "worker"))
+        with (patch("mizu.ci_waits.poll", side_effect=AssertionError("read-only probe")),
+              patch("mizu.ci_waits.sync_dir", side_effect=AssertionError("read-only probe")),
+              patch.object(shared_records.SharedRecords, "put",
+                           side_effect=AssertionError("read-only probe"))):
+            events = self.readiness()
+        notice, = self.notices(events)
+        self.assertEqual({key: notice[key] for key in
+                          ("kind", "trust", "work_item", "rev", "holder", "snapshot_id",
+                           "code_digest", "publication_id", "branch", "sha")},
+                         {"kind": "publication_recorded", "trust": "publication-record",
+                          "work_item": item["id"], "rev": item["rev"], "holder": "worker",
+                          "snapshot_id": item["wait"]["snapshot_id"],
+                          "code_digest": item["wait"]["code_digest"],
+                          "publication_id": receipt["publication_id"], "branch": "published",
+                          "sha": SHA})
+        self.assertEqual(notice["wait_digest"], digest(canonical(item["wait"])))
+        self.assertNotIn("conclusion", notice)  # no pass/fail verdict
+        self.assertFalse(ci_waits._path(self.store, item).exists())
+        self.assertFalse((self.project.root / "shared-records").exists())
+        self.assertEqual(self.liveness()["state"], "pending")
+        self.assertEqual(self.store.get(item["id"]), item)
+        self.assertEqual(self.store.page_ready(role_name="worker")["total"], 0)
+
+        context = self.context()
+        token = context.wait_events[0]["ack_token"]
+        self.assertEqual(context.wait_events[0]["record_id"].split(":")[-1],
+                         "publication-delivered-v1")
+        self.complete(context, [token])
+        self.assertEqual(self.pending(), [])
+        self.assertFalse(_role_events_due(self.project, snapshot, "worker"))
+        self.assertEqual(len(self.receipts()), 1)
+        self.assertEqual(self.store.get(item["id"]), item)
+        self.assertEqual(self.liveness()["state"], "pending")
+
+        # Only a terminal CI result closes the wait, under a distinct identity.
+        self.poll()
+        self.assertEqual(self.liveness()["state"], "terminal")
+        terminal, = [event for event in self.pending() if event["kind"] == "ci"]
+        self.assertNotEqual(terminal["record_id"], context.wait_events[0]["record_id"])
+
+    def test_push_triggered_publication_needs_no_ci_request(self):
+        item = self.block()
+        receipt = self.publish()
+        events = self.notices(self.readiness())
+        self.assertEqual(len(events), 1)
+        self.assertEqual(events[0]["publication_id"], receipt["publication_id"])
+        self.assertEqual(events[0]["sha"], SHA)
+        self.assertFalse(ci_waits._path(self.store, item).exists())
+        self.assertFalse((self.project.root / "waits").exists())
+        self.assertEqual(self.liveness()["state"], "pending")
+        self.assertEqual([event["kind"] for event in self.pending()], ["publication_recorded"])
+        self.assertTrue(should_run(self.project, self.project.snapshots.get(), "worker"))
+
+    def test_holder_with_ready_work_still_receives_the_notice(self):
+        self.publish()
+        item = self.block()
+        self.store.create(actor="worker", idempotency_key="ready", title="Other work")
+
+        def handler(context, prompt, profile):
+            self.assertEqual([event["kind"] for event in context.wait_events],
+                             ["publication_recorded"])
+            self.assertEqual(context.wait_events[0]["publication_id"],
+                             self.publish()["publication_id"])
+            self.assertTrue(json.loads(prompt)["ready_work"]["items"])
+            context.handle("finish", {"outcome": "blocked", "summary": "Publication noted",
+                                      "state": "Next: reassess ready work"})
+
+        engine = Engine(self.config, driver=ScriptDriver(handler))
+        self.assertEqual(engine.run(self.project, "worker", event_trigger=True)["status"],
+                         "completed")
+        self.assertEqual(self.store.get(item["id"]), item)
+
+    def test_wrong_branch_digest_ambiguity_or_missing_receipt_produce_no_notice(self):
+        item = self.block()
+        self.assertIsNone(ci_waits.publication_notice(self.store, item))
+        self.assertEqual(self.readiness(), [])
+        self.publish(branch="other", source="e" * 40)
+        self.assertIsNone(ci_waits.publication_notice(self.store, item))
+        child = self.descendant("other digest")
+        self.publish(code_digest=child["code_digest"], source="f" * 40, sha="1" * 40)
+        self.assertIsNone(ci_waits.publication_notice(self.store, item))
+        self.assertEqual(self.readiness(), [])
+        # Two distinct receipts for the pinned exact key are ambiguous.
+        self.publish(source="a" * 40)
+        self.publish(source="b" * 40)
+        self.assertIsNone(ci_waits.publication_notice(self.store, item))
+        self.assertEqual(self.readiness(), [])
+        for path in (self.project.root / "evidence" / "publications").iterdir():
+            if path.is_file():
+                path.unlink()
+        self.assertIsNone(ci_waits.publication_notice(self.store, item))
+        self.assertEqual(self.readiness(), [])
+
+    def _declare_outcomes(self):
+        self.file.write_text(self.file.read_text() + DECLARATION)
+        loaded = load(self.file)
+        self.config = dataclasses.replace(self.config, record_kinds=loaded.record_kinds,
+                                          vcs={**self.config.vcs, "ci_branch": "published"})
+        self.project = Project(self.config, "sample")
+        self.store = self.project.work_items
+        self.snapshot = self.project.snapshots.get()
+        self.wait = {"kind": "publication_ci", "snapshot_id": self.snapshot["id"],
+                     "checks": ["unit", "lint"]}
+
+    def _frozen_notice_then_outcome(self, payload):
+        self._declare_outcomes()
+        receipt = self.publish()
+        item = self.block()
+        context = self.context()
+        token, = [event["ack_token"] for event in context.wait_events
+                  if event["kind"] == "publication_recorded"]
+        subject = {key: item["wait"][key] for key in ("snapshot_id", "code_digest")}
+        host_records.write_publisher(self.project, kind=KIND, subject=subject, payload=payload)
+        self.assertIsNone(ci_waits.publication_notice(self.store, item))
+        with self.assertRaises(Denied):
+            self.complete(context, [token])
+        self.assertEqual([event["kind"] for event in self.pending()], ["publication_outcome"])
+        self.assertEqual(self.receipts(), [])
+
+    def test_refused_publisher_outcome_suppresses_and_invalidates_notice(self):
+        self._frozen_notice_then_outcome(
+            {"outcome": "refused", "reason": "Approval was refused"})
+
+    def test_superseded_publisher_outcome_suppresses_and_invalidates_notice(self):
+        child = self.descendant("newer candidate", publish=False)
+
+        def payload():
+            return {"outcome": "superseded", "replacement": {
+                "snapshot_id": child["id"], "code_digest": child["code_digest"]}}
+
+        self._frozen_notice_then_outcome(payload())
+
+    def test_notice_ack_replay_is_exact_and_stale_or_tampered_tokens_refuse(self):
+        self.publish()
+        item = self.block()
+        context = self.context()
+        token = context.wait_events[0]["ack_token"]
+        args = {"outcome": "wait", "summary": "Noted", "state": "Next step"}
+        for tokens in (["f" * 64], [token, token], [token[:-1] + ("0" if token[-1] != "0" else "1")]):
+            with self.subTest(tokens=tokens), self.assertRaises(Denied):
+                context._op_finish({**args, "ack_events": tokens})
+            self.assertIsNone(context.finished)
+        role = context.role
+        context.role = self.config.roles["reviewer"]
+        with self.assertRaises(Denied):
+            context._op_finish({**args, "ack_events": [token]})
+        context.role = role
+        self.complete(context, [token])
+        self.complete(context, [token])  # exact replay, no duplicate receipt
+        self.assertEqual(len(self.receipts()), 1)
+        self.assertEqual(self.pending(), [])
+
+        opened = self.store.transition(item["id"], expected_rev=item["rev"], status="open",
+                                       actor="reviewer", reason="Changed holder and revision")
+        self.store.transition(opened["id"], expected_rev=opened["rev"], status="blocked",
+                              actor="reviewer", wait=self.wait)
+        with self.assertRaises(Denied):
+            ci_waits.validate_selection(context, [token])
+
+    def test_changed_receipt_invalidates_a_frozen_notice_ack(self):
+        self.publish()
+        item = self.block()
+        context = self.context()
+        token = context.wait_events[0]["ack_token"]
+        self.publish(source="e" * 40)  # a second exact receipt makes the key ambiguous
+        self.assertIsNone(ci_waits.publication_notice(self.store, item))
+        with self.assertRaises(Denied):
+            ci_waits.validate_selection(context, [token])
+        self.assertEqual(self.receipts(), [])
+
+    def test_later_terminal_ci_result_does_not_invalidate_the_notice_ack(self):
+        self.publish()
+        item = self.block()
+        context = self.context()
+        notice_token = context.wait_events[0]["ack_token"]
+        self.poll()  # terminal CI evidence arrives after the notice was frozen
+        self.assertEqual([event["kind"] for event in self.pending()],
+                         ["publication_recorded", "ci"])  # notice first, distinct identities
+        self.complete(context, [notice_token])
+        self.assertEqual(len(self.receipts()), 1)
+        self.assertEqual(self.store.get(item["id"]), item)
+        self.assertEqual(self.liveness()["state"], "terminal")
+        terminal, = [event for event in self.pending() if event["kind"] == "ci"]
+        self.complete(self.context(), [terminal["ack_token"]])
+        self.assertEqual(self.pending(), [])
+        self.assertEqual(len(self.receipts()), 2)
