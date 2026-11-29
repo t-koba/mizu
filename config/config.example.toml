@@ -127,6 +127,10 @@ holder = {type = "principal"}
 snapshot = {type = "digest"}
 checks = {type = "list", item = {type = "string", max = 256}, max_items = 64}
 proof = {type = "digest"}
+# Byte ceiling of a canonical cutover proof bundle is the durable work-item
+# event bound (131593), not the 65536-byte completion_evidence object ceiling;
+# the emitter and replay enforce the stricter byte bound.
+proof_bundle = {type = "string", max = 131593}
 
 [queues.notices]         # operator and host facts for the roles
 write = ["operator", "host"]
