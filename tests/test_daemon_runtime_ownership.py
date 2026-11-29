@@ -530,18 +530,74 @@ class DaemonRuntimeOwnershipTests(Fixture):
             # crossed end is a due wake candidate, not a missing one.
             self.assertEqual(next_time_end(self.project, "worker",
                                            current_time=after), end.timestamp())
+            pause_cache: dict = {}
             deadline = daemon_runtime._wake_deadline(
-                self.config, self.project, "sample", "worker", 0.0)
+                self.config, self.project, "sample", "worker", 0.0,
+                pause_wake_cache=pause_cache)
             self.assertIsNotNone(deadline)
             self.assertAlmostEqual(deadline, mono + 0.1)
+            self.assertEqual(pause_cache, {"at": end.timestamp()})
+            # The same due record must not re-arm while it persists: a second
+            # pass with the still-stored record produces no pause candidate.
+            self.assertEqual(len(read_pauses(self.project)), 1)
+            self.assertIsNone(daemon_runtime._wake_deadline(
+                self.config, self.project, "sample", "worker", 0.0,
+                pause_wake_cache=pause_cache))
+            self.assertEqual(pause_cache, {"at": end.timestamp()})
             # That wake drives a gate pass, which retires the pause once. The
-            # next calculation then has no pause candidate to re-arm.
+            # next calculation then has no pause candidate and releases the guard.
             self.assertFalse(gate_paused(self.project, "worker",
                                          current_time=after, facts={}))
             self.assertEqual(read_pauses(self.project), [])
             self.assertIsNone(next_time_end(self.project, "worker", current_time=after))
             self.assertIsNone(daemon_runtime._wake_deadline(
-                self.config, self.project, "sample", "worker", 0.0))
+                self.config, self.project, "sample", "worker", 0.0,
+                pause_wake_cache=pause_cache))
+            self.assertEqual(pause_cache, {})
+
+    def test_due_pause_wakes_once_without_retirement_for_periodic_role(self):
+        # A periodic role never retires a due pause at the gate, so the record
+        # persists across passes. The crossed end is a one-shot edge: one
+        # clipped wake, then no pause candidate while the same end stays due.
+        import datetime
+        from mizu.scoped_pause import next_time_end, read_pauses, record_pause
+
+        mono, wall = 1000.0, 2000.0
+        at = (datetime.datetime.fromtimestamp(wall, datetime.timezone.utc)
+              - datetime.timedelta(seconds=5)).isoformat()
+        record_pause(self.project, name="periodic-due",
+                     scope={"kind": "role", "role": "worker"},
+                     cause={"source": "test"}, ends={"kind": "time", "at": at})
+        due = next_time_end(self.project, "worker", current_time=wall)
+        self.assertIsNotNone(due)
+        self.assertLessEqual(due, wall)
+        pause_cache: dict = {}
+        with (patch.object(daemon_runtime.time, "monotonic", return_value=mono),
+              patch.object(daemon_runtime.time, "time", return_value=wall),
+              patch("mizu.probes.next_deadline", return_value=None),
+              patch.object(daemon_runtime.check_jobs, "deferral", return_value=None),
+              patch.object(daemon_runtime.queue_facts, "next_delivery_at",
+                           return_value=None),
+              patch.object(daemon_runtime, "vcs_poll_enabled", return_value=False),
+              patch.object(self.project.snapshots, "get",
+                           return_value={"state": "run"})):
+            first = daemon_runtime._wake_deadline(
+                self.config, self.project, "sample", "worker", 0.0,
+                pause_wake_cache=pause_cache)
+            self.assertIsNotNone(first)
+            self.assertAlmostEqual(first, mono + 0.1)
+            self.assertEqual(len(pause_cache), 1)
+            # No retirement: the record persists but must not re-arm.
+            self.assertEqual(len(read_pauses(self.project)), 1)
+            self.assertIsNone(daemon_runtime._wake_deadline(
+                self.config, self.project, "sample", "worker", 0.0,
+                pause_wake_cache=pause_cache))
+            self.assertIsNone(daemon_runtime._wake_deadline(
+                self.config, self.project, "sample", "worker", 0.0,
+                pause_wake_cache=pause_cache))
+            self.assertEqual(len(read_pauses(self.project)), 1)
+            self.assertEqual(len(pause_cache), 1)
+            self.assertEqual(pause_cache, {"at": due})
 
     def test_scoped_pause_end_is_read_once(self):
         with (patch.object(daemon_runtime.time, "monotonic", return_value=1000.0),

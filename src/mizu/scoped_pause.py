@@ -326,9 +326,8 @@ def next_time_end(project, role_name, *, current_time=None):
     """Earliest wall-clock time end of a pause gating ``role_name``, due or future.
 
     An end already due at ``current_time`` is reported as an elapsed deadline.
-    The daemon clips it to its minimum delay, so one pass retires the pause and
-    closes the window where it crossed after admission but before the wake was
-    calculated; no repeating timer remains once that record is gone.
+    This function performs no retirement; the caller decides how to wake on a
+    crossed end exactly once.
 
     Pure and lock-free: this is a wake-deadline fact, not an admission gate.
     Fact ends are deliberately ignored here because their state change is a

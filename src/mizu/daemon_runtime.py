@@ -148,7 +148,8 @@ def _wait_already_met(project, role_name):
 
 
 def _wake_deadline(config, project, name, role_name, ordinary_after,
-                   baseline=(), delivery_cache=None) -> float | None:
+                   baseline=(), delivery_cache=None,
+                   pause_wake_cache=None) -> float | None:
     """Earliest monotonic instant at which a quiet daemon re-checks state.
 
     Every deadline comes from a real fact with no watched-file write: cooldown,
@@ -156,6 +157,11 @@ def _wake_deadline(config, project, name, role_name, ordinary_after,
     Writers publish a fingerprint change for every other state change, so there
     is no fixed idle re-evaluation. Wall-clock facts are converted to the
     monotonic clock exactly once, at computation time.
+
+    ``pause_wake_cache`` is a process-local one-shot guard for an already-due
+    scoped-pause end: the same crossed end yields at most one clipped wake.
+    It holds at most one wall-clock value and is released when no pause
+    candidate exists. ``None`` disables the guard.
     """
     now_mono = time.monotonic()
     now_wall = time.time()
@@ -182,10 +188,25 @@ def _wake_deadline(config, project, name, role_name, ordinary_after,
     if project is not None and control.get("armed") and not control.get("paused"):
         # A scoped pause can end by wall clock with no writer, so the gate's
         # end is also a wake deadline. Fact ends arrive through watched files.
+        # An already-due end is a one-shot edge, not a repeating timer: the
+        # same crossed end must not re-arm on every pass while its record
+        # persists (periodic roles never retire it at the gate). The
+        # process-local cache holds at most one crossed end.
         try:
             pause_at = scoped_pause.next_time_end(
                 project, role_name, current_time=now_wall)
-            if pause_at is not None:
+            if pause_at is None:
+                if pause_wake_cache is not None:
+                    pause_wake_cache.clear()
+            elif pause_wake_cache is None:
+                candidates.append(now_mono + max(0.1, pause_at - now_wall))
+            elif pause_at <= now_wall:
+                if pause_wake_cache.get("at") != pause_at:
+                    pause_wake_cache.clear()
+                    pause_wake_cache["at"] = pause_at
+                    candidates.append(now_mono + max(0.1, pause_at - now_wall))
+            else:
+                pause_wake_cache.clear()
                 candidates.append(now_mono + max(0.1, pause_at - now_wall))
         except (MizuError, OSError, ValueError, TypeError, AttributeError):
             pass
@@ -288,6 +309,7 @@ def daemon(config: Config, name: str, role_name: str) -> None:
             project = None
             policy = None
             delivery_cache: dict = {}
+            pause_wake_cache: dict = {}
             readiness_memo: dict = {}
             # A unit that ended waiting or deferred names when it can next make
             # progress. That bound holds dispatch only while nothing changes:
@@ -404,7 +426,8 @@ def daemon(config: Config, name: str, role_name: str) -> None:
                 # change, an explicit deadline, or a stop request ends it.
                 root = project.root if project is not None else None
                 deadline = _wake_deadline(config, project, name, role_name,
-                                          ordinary_after, baseline, delivery_cache)
+                                          ordinary_after, baseline, delivery_cache,
+                                          pause_wake_cache)
                 reason = daemon_wake.wait(stop, root, baseline, deadline,
                                           config_file=config_path,
                                           config_files=input_files)
