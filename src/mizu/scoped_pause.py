@@ -19,7 +19,7 @@ from __future__ import annotations
 
 import datetime as dt
 
-from .fs import canonical, identifier, lock, now, read_json, write_json
+from .fs import canonical, identifier, lock, now, read_json, touch_directory, write_json
 
 #: Maximum number of active scoped-pause records retained per project.
 MAX_PAUSES = 128
@@ -49,6 +49,17 @@ def _path(project):
 
 def _lock_path(project):
     return project.root / "locks" / "scoped-pause.lock"
+
+
+def _write_records(project, records):
+    """Commit records and publish a portable wake hint for settled daemons.
+
+    The hint is best-effort metadata, never admission evidence; readers still
+    consult the committed store. Callers hold the writer lock so one commit
+    publishes exactly one hint.
+    """
+    write_json(_path(project), {"version": 1, "pauses": records})
+    touch_directory(_path(project).parent)
 
 
 def _valid_name(value) -> bool:
@@ -169,7 +180,7 @@ def record_pause(project, *, name, scope, cause, ends):
             # clobber every accepted record. Bound the write side instead.
             if len(canonical({"version": 1, "pauses": records})) > MAX_RECORD_BYTES:
                 return None
-            write_json(_path(project), {"version": 1, "pauses": records})
+            _write_records(project, records)
             return record
     except Exception:
         return None
@@ -185,7 +196,7 @@ def end_pause(project, name) -> bool:
             kept = [r for r in records if r["name"] != name]
             if len(kept) == len(records):
                 return True
-            write_json(_path(project), {"version": 1, "pauses": kept})
+            _write_records(project, kept)
             return True
     except Exception:
         return False
@@ -390,7 +401,7 @@ def gate_paused(project, role_name, *, current_time=None, facts=None, control=No
             observed = _resolve_facts(facts)
             keep, _ended = _retire_due(records, current_time=when, facts=observed)
             if _ended:
-                write_json(_path(project), {"version": 1, "pauses": keep})
+                _write_records(project, keep)
             return _records_gate(keep, role_name, current_time=when, facts=observed)
     except Exception:
         return is_paused(project, role_name, current_time=when,
@@ -408,7 +419,7 @@ def end_due(project, *, current_time, facts) -> list:
             records = read_pauses(project)
             keep, ended = _retire_due(records, current_time=current_time, facts=facts)
             if ended:
-                write_json(_path(project), {"version": 1, "pauses": keep})
+                _write_records(project, keep)
             return ended
     except Exception:
         return []

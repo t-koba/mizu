@@ -7,9 +7,11 @@ success facts; configuration-driven reaction and removal of the failure brake
 belong to later slices.
 """
 import threading
+import time
 from unittest.mock import patch
 
 import mizu.scoped_pause as scoped_pause
+from mizu import daemon_wake, fs
 
 from support import Fixture
 from mizu.errors import Denied
@@ -47,6 +49,51 @@ def cause(**fields):
 
 
 class ScopedPauseTests(Fixture):
+
+    def _eventually_woken(self, baseline):
+        deadline = time.monotonic() + 3.0
+        root = self.project.root
+        while daemon_wake.fingerprint(root) == baseline and time.monotonic() < deadline:
+            time.sleep(0.02)
+        self.assertNotEqual(daemon_wake.fingerprint(root), baseline)
+
+    def test_pause_record_and_end_publish_wake_hint(self):
+        directory = self.project.root / "health" / "pauses"
+        directory.mkdir(parents=True, exist_ok=True)
+        baseline = daemon_wake.fingerprint(self.project.root)
+        with patch("mizu.scoped_pause.touch_directory",
+                   wraps=fs.touch_directory) as touch:
+            self.assertIsNotNone(record_pause(
+                self.project, name="wake", scope=role_scope(),
+                cause=cause(), ends=time_end()))
+            touch.assert_called_once_with(directory)
+        self._eventually_woken(baseline)
+        baseline = daemon_wake.fingerprint(self.project.root)
+        with patch("mizu.scoped_pause.touch_directory",
+                   wraps=fs.touch_directory) as touch:
+            self.assertTrue(end_pause(self.project, "wake"))
+            touch.assert_called_once_with(directory)
+        self._eventually_woken(baseline)
+
+    def test_pause_retirement_writes_publish_wake_hint(self):
+        directory = self.project.root / "health" / "pauses"
+        self.assertIsNotNone(record_pause(
+            self.project, name="due", scope=project_scope(),
+            cause=cause(), ends=time_end("2030-01-01T00:00:00+00:00")))
+        with patch("mizu.scoped_pause.touch_directory",
+                   wraps=fs.touch_directory) as touch:
+            self.assertFalse(gate_paused(
+                self.project, "worker", current_time="2031-01-01T00:00:00+00:00"))
+            touch.assert_called_once_with(directory)
+        self.assertIsNotNone(record_pause(
+            self.project, name="due", scope=project_scope(),
+            cause=cause(), ends=time_end("2030-01-01T00:00:00+00:00")))
+        with patch("mizu.scoped_pause.touch_directory",
+                   wraps=fs.touch_directory) as touch:
+            self.assertEqual(end_due(
+                self.project, current_time="2031-01-01T00:00:00+00:00", facts={}),
+                ["due"])
+            touch.assert_called_once_with(directory)
 
     def test_record_and_read_pause(self):
         record = record_pause(self.project, name="p1", scope=role_scope(),
