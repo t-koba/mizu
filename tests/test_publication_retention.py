@@ -287,7 +287,8 @@ class FailureTests(RetentionFixture):
 class ConfiguredPolicyTests(RetentionFixture):
     def test_configured_policy_reaches_cli_replay_and_product_write_paths(self):
         self.file.write_text(self.file.read_text(encoding="utf-8")
-                             + "\n[publication_evidence]\nrecord_limit = 2\n")
+                             + "\n[publication_evidence]\nrecord_limit = 2\n",
+                             encoding="utf-8")
         config = load(self.file)
         self.assertEqual(config.publication_evidence, PublicationEvidence(record_limit=2))
         argv = ["--config", str(self.file), "publication", "record", "sample",
