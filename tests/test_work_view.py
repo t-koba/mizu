@@ -80,9 +80,12 @@ class WorkView(Fixture):
         return variables
 
     def cli_json(self, *args):
+        # Queue pages carry non-ASCII attestation text; pin the reader child's
+        # stdio so an ambient non-UTF-8 locale cannot break this fixture read.
         result = subprocess.run(
             [sys.executable, "-m", "mizu", "--config", str(self.file), *args],
-            capture_output=True, text=True, env=self.env(), check=True)
+            capture_output=True, text=True,
+            env={**self.env(), "PYTHONIOENCODING": "utf-8"}, check=True)
         return json.loads(result.stdout)
 
     def messages(self):
@@ -255,7 +258,8 @@ class WorkView(Fixture):
         self.assertEqual(done["completion_policy"], HOLDER_ATTESTATION)
         self.assertEqual(done["completion_evidence"], evidence)
         self.assertIsNone(done["snapshot_id"])
-        result = self.convert_chain(item)
+        with patch.dict(os.environ, {"PYTHONIOENCODING": "ascii"}):
+            result = self.convert_chain(item)
         self.assertEqual(result.returncode, 0, result.stderr)
         rows = self.messages()
 

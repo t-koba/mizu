@@ -255,7 +255,7 @@ def main(argv: list[str] | None = None) -> int:
         schema = declaration()
         items = project(read_messages(args.project, pages), schema)
         print(json.dumps({"project": args.project, "items": items},
-                         ensure_ascii=False, sort_keys=True, allow_nan=False))
+                         ensure_ascii=True, sort_keys=True, allow_nan=False))
         return 0
     except ConversionError as exc:
         print("work_view: " + bounded(str(exc)), file=sys.stderr)

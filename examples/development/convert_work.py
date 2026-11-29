@@ -140,7 +140,7 @@ def reject_constant(value: str):
 
 
 def cli(argv: list[str], *, stdin: str | None = None) -> str:
-    """Invoke the public CLI, returning stdout or refusing with bounded detail."""
+    """Invoke the public CLI over UTF-8 pipes, with bounded, fail-closed detail."""
     command = [sys.executable, "-m", "mizu"]
     config = os.environ.get("MIZU_CONFIG")
     if config:
@@ -149,15 +149,24 @@ def cli(argv: list[str], *, stdin: str | None = None) -> str:
     env = dict(os.environ)
     env["PYTHONPATH"] = os.pathsep.join(
         part for part in (str(SOURCE), env.get("PYTHONPATH", "")) if part)
+    # This helper owns the byte framing on both pipes: pin the child's text
+    # encoding so an inherited locale or PYTHONIOENCODING cannot reinterpret it.
+    env["PYTHONIOENCODING"] = "utf-8"
+    payload = stdin.encode("utf-8") if stdin is not None else None
     try:
-        result = subprocess.run(command, input=stdin, capture_output=True,
-                                text=True, env=env, timeout=120, check=False)
+        result = subprocess.run(command, input=payload, capture_output=True,
+                                text=False, env=env, timeout=120, check=False)
     except (OSError, subprocess.SubprocessError) as exc:
         raise ConversionError("CLI invocation failed: " + bounded(exc)) from exc
+    try:
+        stdout = result.stdout.decode("utf-8")
+        stderr = result.stderr.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise ConversionError("CLI output is not UTF-8: " + bounded(exc)) from exc
     if result.returncode != 0:
-        detail = result.stderr.strip() or result.stdout.strip() or "no diagnostic"
+        detail = stderr.strip() or stdout.strip() or "no diagnostic"
         raise ConversionError("CLI failed: " + bounded(detail))
-    return result.stdout
+    return stdout
 
 
 def declaration() -> dict:
@@ -781,14 +790,14 @@ def main(argv: list[str] | None = None) -> int:
             project, messages = args.project, planned(inventory, schema)
         if args.dry_run:
             for current in messages:
-                print(json.dumps(current, ensure_ascii=False, sort_keys=True))
+                print(json.dumps(current, ensure_ascii=True, sort_keys=True))
             return 0
         for current in messages:
             cli(["queue", project, "write", QUEUE, "--body", "-",
                  "--id", current["id"], "--host"],
                 stdin=json.dumps(current["body"], ensure_ascii=False, sort_keys=True))
         print(json.dumps({"project": project, "appended": len(messages)},
-                         ensure_ascii=False, sort_keys=True))
+                         ensure_ascii=True, sort_keys=True))
         return 0
     except ConversionError as exc:
         print("convert_work: " + str(exc), file=sys.stderr)
