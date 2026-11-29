@@ -45,3 +45,4 @@ holder = {type = "principal"}
 snapshot = {type = "digest"}
 checks = {type = "list", item = {type = "string", max = 256}, max_items = 64}
 proof = {type = "digest"}
+proof_bundle = {type = "string", max = 65536}

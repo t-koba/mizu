@@ -22,9 +22,11 @@ nothing here specially.
   stored item's creation record, numbered revisions and optional retirement
   sidecar into declared `item`, `transition`, `wait` and `completion` messages,
   carrying full text with no previews or skipped declared fields, including the
-  item's provenance as a canonical-JSON `origin`. Both modes use caller ids
-  chosen for idempotent retries, change no runtime authority and
-  are not product commands. `--dry-run` prints planned messages without
+  item's provenance as a canonical-JSON `origin`. A completion carries the
+  canonical-JSON `proof_bundle` string beside its `proof` digest, so the
+  attested evidence stays inspectable after the store is retired. Both modes
+  use caller ids chosen for idempotent retries, change no runtime authority
+  and are not product commands. `--dry-run` prints planned messages without
   appending; mixing the two modes' options fails closed.
 - `work_view.py` is the operator-run proof reader for those messages:
   `python3 examples/development/work_view.py PROJECT [--pages N]` (N is 1-64,
@@ -43,10 +45,11 @@ nothing here specially.
   mismatch is a bounded refusal; success prints only
   `{"project": name, "checked": N, "matched": true}`. It writes no work items
   and switches no authority. Non-retirement chain completions carry a canonical
-  `proof` digest of the verified completion evidence, which the gate compares, so
-  `matched: true` also confirms that the queue completion proof equals the
-  store's; the dedicated store stays authoritative until the cutover slice and
-  the gate does not itself perform a cutover.
+  `proof` digest of the verified completion evidence and the matching canonical
+  `proof_bundle`, which the gate compares, so `matched: true` also confirms
+  that the queue completion proof and bundle equal the store's; replay rehashes
+  the bundle to bind it to the digest. The dedicated store stays authoritative
+  until the cutover slice and the gate does not itself perform a cutover.
 - `outcomes.toml` declares which finish outcomes have each positive progress
   effect (daemon self-admission, no-progress policy, writer continuation,
   idle diagnostic and wait-style ready-work acceptance). It is stage-4

@@ -21,7 +21,11 @@ Every row is checked for kernel shape (integer ``seq``, 32-hex ``id``, object
 replaces the declared field set; a ``wait`` must name the current revision and
 adds the parsed wait object under ``wait``; a ``completion`` must name the
 current terminal revision. Immutable seed ``origin`` is carried forward, and
-declared ``holder`` principals are kept verbatim. Duplicate message ids,
+declared ``holder`` principals are kept verbatim. A completion's ``proof``
+must come with a canonical ``proof_bundle`` string; replay parses and rehashes
+that bundle to bind the digest before accepting the completion, so the attested
+evidence stays inspectable after the dedicated store is retired. Duplicate
+message ids,
 unknown kinds, duplicate seeds, gaps, conflicts and malformed or unbounded
 values fail closed. The result is one current view per item, sorted by id,
 with the fields of its latest declared body plus ``wait`` when present.
@@ -29,13 +33,14 @@ with the fields of its latest declared body plus ``wait`` when present.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import re
 import sys
 
 from convert_work import (
-    ConversionError, IDENTIFIER, ITEM_ID, bounded, canonical, cli, declaration,
-    declared, integer, reject_constant, validate,
+    ConversionError, IDENTIFIER, ITEM_ID, MAX_PROOF_BUNDLE_BYTES, bounded,
+    canonical, cli, declaration, declared, integer, reject_constant, validate,
 )
 
 QUEUE = "work"
@@ -143,6 +148,31 @@ def parsed_wait(payload: object, schema: dict) -> dict:
     return wait
 
 
+def checked_completion_proof(body: dict) -> None:
+    """Bind a completion's digest to the exact canonical bundle it carries."""
+    has_proof, has_bundle = "proof" in body, "proof_bundle" in body
+    if has_proof and not has_bundle:
+        raise ConversionError("completion proof bundle is missing")
+    if has_bundle and not has_proof:
+        raise ConversionError("orphan completion proof bundle without a proof digest")
+    if not has_proof:
+        return
+    payload = body["proof_bundle"]
+    if not isinstance(payload, str):
+        raise ConversionError("completion proof bundle is not a string")
+    if len(payload.encode("utf-8")) > MAX_PROOF_BUNDLE_BYTES:
+        raise ConversionError("completion proof bundle exceeds its byte bound")
+    try:
+        bundle = json.loads(payload, parse_constant=reject_constant)
+        encoded = canonical(bundle)
+    except (ValueError, TypeError, RecursionError, UnicodeError) as exc:
+        raise ConversionError("malformed completion proof bundle: " + bounded(exc)) from exc
+    if not isinstance(bundle, dict) or encoded.decode("utf-8") != payload:
+        raise ConversionError("completion proof bundle is not canonical JSON")
+    if hashlib.sha256(encoded).hexdigest() != body["proof"]:
+        raise ConversionError("completion proof bundle does not match its digest")
+
+
 def project(messages, schema=None) -> list[dict]:
     """Replay rows into current item views without reading or writing state.
 
@@ -196,13 +226,14 @@ def project(messages, schema=None) -> list[dict]:
                 raise ConversionError("work completion status is not terminal")
             if current.get("kind") == "completion":
                 raise ConversionError("duplicate work completion")
+            checked_completion_proof(body)
             updated = dict(current)
             updated["kind"] = kind
             updated["status"] = body["status"]
             for name in ("title", "body", "scope", "reason"):
                 if name in body:
                     updated[name] = body[name]
-            for name in ("holder", "snapshot", "checks", "proof"):
+            for name in ("holder", "snapshot", "checks", "proof", "proof_bundle"):
                 if name in body:
                     updated[name] = body[name]
                 else:

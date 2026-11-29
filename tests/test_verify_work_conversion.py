@@ -55,6 +55,13 @@ def row(kind, item, rev, seq, **fields):
     return {"seq": seq, "id": f"{seq:032x}", "body": body, "queue": "work"}
 
 
+def proof_fields(bundle):
+    """Fabricate a proof digest together with its matching canonical bundle."""
+    encoded = canonical(bundle).decode("utf-8")
+    return {"proof": hashlib.sha256(encoded.encode("utf-8")).hexdigest(),
+            "proof_bundle": encoded}
+
+
 def complete_page(items, *, total=None, section="open"):
     page = {"items": items, "total": len(items) if total is None else total,
             "cursor": None, "next_cursor": None, "overflow_count": 0,
@@ -65,7 +72,17 @@ def complete_page(items, *, total=None, section="open"):
 class CutoverGate(Fixture):
     def setUp(self):
         super().setUp()
+        self.declare_proof_bundle()
         self.store = self.project.work_items
+
+    def declare_proof_bundle(self):
+        """Declare the example field in this test's copy of the product config."""
+        text = self.file.read_text()
+        marker = 'proof = {type = "digest"}\n'
+        self.assertIn(marker, text)
+        self.file.write_text(text.replace(
+            marker, marker + 'proof_bundle = {type = "string", max = 65536}\n', 1))
+
 
     def env(self):
         variables = dict(os.environ)
@@ -191,12 +208,12 @@ class GateRules(unittest.TestCase):
     def test_missing_or_changed_completion_proof_is_refused(self):
         seed = row("item", ITEM_A, 1, 1, body="Body", status="open")
         completion = row("completion", ITEM_A, 1, 2, body="Body", status="done",
-                         proof="a" * 64)
+                         **proof_fields({"statement": "Stored"}))
         store_view = GATE.project([seed, completion], SCHEMA)
         changed = (
             row("completion", ITEM_A, 1, 2, body="Body", status="done"),
             row("completion", ITEM_A, 1, 2, body="Body", status="done",
-                proof="b" * 64),
+                **proof_fields({"statement": "Changed"})),
         )
         for other in changed:
             with self.subTest(body=other["body"]):
@@ -207,7 +224,7 @@ class GateRules(unittest.TestCase):
     def test_matching_completion_proof_compares_equal(self):
         seed = row("item", ITEM_A, 1, 1, body="Body", status="open")
         completion = row("completion", ITEM_A, 1, 2, body="Body", status="done",
-                         proof="a" * 64)
+                         **proof_fields({"statement": "Stored"}))
         store_view = GATE.project([seed, completion], SCHEMA)
         queue_view = GATE.project([seed, completion], SCHEMA)
         GATE.compare_views(store_view, queue_view, [ITEM_A])

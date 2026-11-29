@@ -51,9 +51,11 @@ are SHA-256 over compact JSON ``[chain tag, item id, revision, kind]`` (first
 32 hex characters), distinct from inventory ids, so retries are idempotent.
 Store bookkeeping with no declared counterpart (timestamps, origin, actor,
 delivery and verification proofs) is not renamed or invented here; this is a
-message conversion, not an authority migration. A completion carries only a
-canonical digest of its completion-proof bundle as `proof`, never the proof
-objects themselves.
+message conversion, not an authority migration. A completion carries both the
+canonical SHA-256 digest of its seven-field completion-proof bundle as `proof`
+and that bundle's canonical JSON bytes as the declared `proof_bundle` string,
+bounded to the durable evidence ceiling, so a reader can inspect what was
+attested after the dedicated store is retired.
 
 Both modes only read the dedicated work-item store and change no runtime
 authority: it stays authoritative until cutover. There is no runtime
@@ -88,6 +90,8 @@ MAX_WAIT_BYTES = 4096
 MAX_DIRECTORY_ENTRIES = MAX_REVISIONS + 3
 MAX_TEXT = 4000
 MAX_TITLE = 200
+# Durable completion-evidence ceiling, restated so this example needs no imports.
+MAX_PROOF_BUNDLE_BYTES = 65536
 
 ITEM_ID = re.compile(r"wi_[0-9a-f]{32}\Z")
 ROLE = re.compile(r"[a-z][a-z0-9_-]{0,62}\Z")
@@ -653,7 +657,15 @@ def chain_body(record: dict, item: str, rev: int, kind: str, schema: dict,
                 "verification", "delivered_tree", "delivery", "delivery_schema",
                 "verification_scope", "completion_policy", "completion_evidence",
             ) if record.get(name) is not None}
-            body["proof"] = hashlib.sha256(canonical(bundle)).hexdigest()
+            try:
+                encoded = canonical(bundle)
+            except (ValueError, TypeError, RecursionError, UnicodeError) as exc:
+                raise ConversionError("completion proof bundle cannot be encoded: "
+                                      + bounded(exc)) from exc
+            if len(encoded) > MAX_PROOF_BUNDLE_BYTES:
+                raise ConversionError("completion proof bundle exceeds its byte bound")
+            body["proof"] = hashlib.sha256(encoded).hexdigest()
+            body["proof_bundle"] = encoded.decode("utf-8")
 
     unknown = set(body) - set(schema)
     if unknown:

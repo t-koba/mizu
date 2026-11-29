@@ -53,7 +53,17 @@ def expected_id(item, rev, status):
 class WorkConversion(Fixture):
     def setUp(self):
         super().setUp()
+        self.declare_proof_bundle()
         self.store = self.project.work_items
+
+    def declare_proof_bundle(self):
+        """Declare the example field in this test's copy of the product config."""
+        text = self.file.read_text()
+        marker = 'proof = {type = "digest"}\n'
+        self.assertIn(marker, text)
+        self.file.write_text(text.replace(
+            marker, marker + 'proof_bundle = {type = "string", max = 65536}\n', 1))
+
 
     def env(self):
         variables = dict(os.environ)
@@ -248,10 +258,12 @@ class WorkConversion(Fixture):
         fields = ("verification", "delivered_tree", "delivery", "delivery_schema",
                   "verification_scope", "completion_policy", "completion_evidence")
 
+        def expected_bundle(record):
+            return {name: record[name] for name in fields
+                    if record.get(name) is not None}
+
         def expected_proof(record):
-            bundle = {name: record[name] for name in fields
-                      if record.get(name) is not None}
-            return hashlib.sha256(canonical(bundle)).hexdigest()
+            return hashlib.sha256(canonical(expected_bundle(record))).hexdigest()
 
         item = self.make_item("proof", "Proof item", "Proof description")
         snapshot = self.make_snapshot("proof-run")
@@ -266,7 +278,15 @@ class WorkConversion(Fixture):
         completion = [row for row in self.messages()
                       if row["body"]["kind"] == "completion"]
         self.assertEqual(len(completion), 1)
-        self.assertEqual(completion[0]["body"]["proof"], expected_proof(record))
+        body = completion[0]["body"]
+        bundle_bytes = canonical(expected_bundle(record))
+        self.assertEqual(body["proof"], expected_proof(record))
+        self.assertEqual(body["proof_bundle"], bundle_bytes.decode("utf-8"))
+        self.assertEqual(hashlib.sha256(body["proof_bundle"].encode("utf-8")).hexdigest(),
+                         body["proof"])
+        self.assertEqual(json.loads(body["proof_bundle"]), expected_bundle(record))
+        self.assertEqual(body["proof_bundle"],
+                         canonical(json.loads(body["proof_bundle"])).decode("utf-8"))
 
         # One evidence change must move the emitted digest, and the emitter
         # must still agree with an independent computation of the new bundle.
@@ -277,8 +297,22 @@ class WorkConversion(Fixture):
                                            "evidence": {"note": "value pin"}}}
         emitted = load_script().chain_body(changed, item, record["rev"],
                                            "completion", SCHEMA)
-        self.assertNotEqual(emitted["proof"], completion[0]["body"]["proof"])
+        self.assertNotEqual(emitted["proof"], body["proof"])
         self.assertEqual(emitted["proof"], expected_proof(changed))
+        self.assertEqual(emitted["proof_bundle"],
+                         canonical(expected_bundle(changed)).decode("utf-8"))
+        self.assertNotEqual(emitted["proof_bundle"], body["proof_bundle"])
+        self.assertEqual(hashlib.sha256(emitted["proof_bundle"].encode("utf-8")).hexdigest(),
+                         emitted["proof"])
+
+    def test_chain_conversion_refuses_an_oversized_completion_proof_bundle(self):
+        module = load_script()
+        record = {"title": "Large evidence", "status": "done",
+                  "completion_policy": "holder_attestation_v1",
+                  "completion_evidence": {"statement": "x" * 70000}}
+        with self.assertRaisesRegex(module.ConversionError, "byte bound"):
+            module.chain_body(record, "wi_" + "a" * 32, 1,
+                              "completion", SCHEMA)
 
     def test_chain_conversion_carries_full_events_with_stable_ids(self):
         description = "Full stored description, never a preview. " * 60

@@ -19,7 +19,10 @@ from unittest.mock import call, patch
 
 import support  # noqa: F401  (puts src on the path)
 from support import Fixture, bind_delivery, write_fixture_json
+from mizu.completion_evidence import HOLDER_ATTESTATION
+from mizu.config import load
 from mizu.fs import canonical
+from mizu.project import Project
 from mizu.work_item_retirement import project as store_terminal_project
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -56,16 +59,54 @@ def row(kind, item, rev, seq, **fields):
     return {"seq": seq, "id": f"{seq:032x}", "body": body, "queue": "work"}
 
 
+def proof_fields(bundle):
+    """Fabricate a proof digest together with its matching canonical bundle."""
+    encoded = canonical(bundle).decode("utf-8")
+    return {"proof": hashlib.sha256(encoded.encode("utf-8")).hexdigest(),
+            "proof_bundle": encoded}
+
+
 class WorkView(Fixture):
     def setUp(self):
         super().setUp()
+        self.declare_proof_bundle()
         self.store = self.project.work_items
+
+    def declare_proof_bundle(self):
+        """Declare the example field in this test's copy of the product config."""
+        text = self.file.read_text()
+        marker = 'proof = {type = "digest"}\n'
+        self.assertIn(marker, text)
+        self.file.write_text(text.replace(
+            marker, marker + 'proof_bundle = {type = "string", max = 65536}\n', 1))
+
 
     def env(self):
         variables = dict(os.environ)
         variables["MIZU_CONFIG"] = str(self.file)
         variables["PYTHONPATH"] = str(ROOT / "src") + os.pathsep + variables.get("PYTHONPATH", "")
         return variables
+
+    def cli_json(self, *args):
+        result = subprocess.run(
+            [sys.executable, "-m", "mizu", "--config", str(self.file), *args],
+            capture_output=True, text=True, env=self.env(), check=True)
+        return json.loads(result.stdout)
+
+    def messages(self):
+        page = self.cli_json("queue", "sample", "read", "work", "--host",
+                             "--cursor", "0", "--limit", "512")
+        return page["messages"]
+
+    def configure_holder_attestation(self):
+        text = self.file.read_text()
+        marker = "[completion_evidence.by_role]\n"
+        self.assertIn(marker, text)
+        self.file.write_text(text.replace(
+            marker, marker + 'worker = "holder_attestation_v1"\n', 1))
+        self.config = load(self.file)
+        self.project = Project(self.config, self.project.name)
+        self.store = self.project.work_items
 
     def run_script(self, script, *args):
         return subprocess.run([sys.executable, str(script), *args], capture_output=True,
@@ -210,6 +251,46 @@ class WorkView(Fixture):
         self.assertEqual(self.seed_fingerprint(), before_files)
         self.assertEqual(self.store.current_items(), before_records)
 
+    def test_attested_completion_survives_store_retirement_in_replay(self):
+        self.configure_holder_attestation()
+        evidence = {"statement": "Reviewed the attached record",
+                    "attachment": {"name": "notes.json", "bytes": 42,
+                                   "nested": [1, True, None], "note": "日本語 preserved"}}
+        item = self.make_item("view-attestation", "Attested view", "Attested description")
+        self.store.transition(item, expected_rev=1, status="doing", actor="worker")
+        done = self.store.transition(item, expected_rev=2, status="done", actor="worker",
+                                     evidence=evidence)
+        self.assertEqual(done["completion_policy"], HOLDER_ATTESTATION)
+        self.assertEqual(done["completion_evidence"], evidence)
+        self.assertIsNone(done["snapshot_id"])
+        result = self.convert_chain(item)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        rows = self.messages()
+
+        store_directory = self.project.root / "work-items"
+        retired_directory = self.project.root / "work-items-retired"
+        store_directory.rename(retired_directory)
+        try:
+            views = VIEW.project(rows, SCHEMA)
+        finally:
+            retired_directory.rename(store_directory)
+
+        self.assertEqual(len(views), 1)
+        view = views[0]
+        self.assertEqual((view["kind"], view["status"], view["rev"]),
+                         ("completion", "done", 3))
+        self.assertNotIn("snapshot", view)
+        self.assertIn("proof_bundle", view)
+        self.assertEqual(hashlib.sha256(view["proof_bundle"].encode("utf-8")).hexdigest(),
+                         view["proof"])
+        bundle = json.loads(view["proof_bundle"])
+        self.assertEqual(view["proof_bundle"], canonical(bundle).decode("utf-8"))
+        self.assertEqual(bundle["completion_policy"], HOLDER_ATTESTATION)
+        self.assertEqual(bundle["completion_evidence"], evidence)
+        self.assertEqual(bundle["completion_evidence"]["statement"], evidence["statement"])
+        self.assertEqual(bundle["completion_evidence"]["attachment"], evidence["attachment"])
+        self.assertNotIn("verification", bundle)
+
     def test_projection_is_deterministic_and_reads_delivery_history(self):
         item = self.make_item("view-again", "Again", "Again description")
         self.store.transition(item, expected_rev=1, status="doing", actor="worker")
@@ -236,7 +317,7 @@ class ReplayRules(unittest.TestCase):
         wait_a = row("wait", ITEM_A, 2, 4, title="A", status="blocked", body="{\"kind\": \"ci\"}")
         completion_a = row("completion", ITEM_A, 2, 5, title="A", status="done",
                            body="A body", reason="Finished", snapshot="c" * 64,
-                           proof="d" * 64)
+                           **proof_fields({"statement": "Attested"}))
         pending = VIEW.project([seed_b, seed_a, transition_a, wait_a], SCHEMA)
         self.assertEqual(pending[0]["wait"], {"kind": "ci"})
         self.assertEqual(pending[0]["holder"], "role:auditor")
@@ -248,12 +329,14 @@ class ReplayRules(unittest.TestCase):
         self.assertNotIn("holder", items[0])
         self.assertEqual(items[0]["reason"], "Finished")
         self.assertEqual(items[0]["snapshot"], "c" * 64)
-        self.assertEqual(items[0]["proof"], "d" * 64)
+        self.assertEqual(items[0]["proof"], proof_fields({"statement": "Attested"})["proof"])
+        self.assertEqual(items[0]["proof_bundle"],
+                         canonical({"statement": "Attested"}).decode("utf-8"))
         self.assertEqual(items[0]["status"], "done")
 
     def test_transition_replaces_state_clearing_wait_and_proof_fields(self):
         seed = row("item", ITEM_A, 1, 1, body="Body", holder="role:worker",
-                   snapshot="a" * 64, checks=["a"], proof="a" * 64,
+                   snapshot="a" * 64, checks=["a"], **proof_fields({"statement": "Seed"}),
                    origin=canonical("origin").decode().rstrip("\n"))
         wait = row("wait", ITEM_A, 1, 2, status="open", body="{\"kind\": \"ci\"}")
         transition = row("transition", ITEM_A, 2, 3, status="doing", body="Body")
@@ -263,7 +346,29 @@ class ReplayRules(unittest.TestCase):
         self.assertNotIn("snapshot", items[0])
         self.assertNotIn("checks", items[0])
         self.assertNotIn("proof", items[0])
+        self.assertNotIn("proof_bundle", items[0])
         self.assertEqual(json.loads(items[0]["origin"]), "origin")
+
+    def test_replay_refuses_missing_malformed_mismatched_and_orphan_bundles(self):
+        seed = row("item", ITEM_A, 1, 1)
+        valid = proof_fields({"statement": "Attested", "attachment": {"name": "log"}})
+        cases = (
+            ({"proof": valid["proof"]}, "bundle is missing"),
+            ({**valid, "proof_bundle": "{"}, "malformed completion proof bundle"),
+            ({**valid, "proof_bundle": '{"statement":"Changed"}\n'}, "does not match"),
+            ({**valid, "proof_bundle": '{"statement": "Attested", "attachment": {"name": "log"}}'},
+             "not canonical JSON"),
+            ({"proof_bundle": valid["proof_bundle"]}, "orphan completion proof bundle"),
+            ({**valid, "proof_bundle": '{"s":"' + "\u00e9" * 40000 + '"}\n'},
+             "exceeds its byte bound"),
+        )
+        for fields, expected in cases:
+            with self.subTest(expected=expected):
+                with self.assertRaises(VIEW.ConversionError) as caught:
+                    VIEW.project([seed, row("completion", ITEM_A, 1, 2, status="done",
+                                            **fields)], SCHEMA)
+                self.assertIn(expected, str(caught.exception))
+                self.assertLessEqual(len(str(caught.exception)), 1024)
 
     def test_refuses_malformed_and_out_of_order_messages(self):
         seed = row("item", ITEM_A, 1, 1)
