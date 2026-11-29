@@ -6,7 +6,10 @@ the two run gates that consult it, including fact ends released by durable
 success facts; configuration-driven reaction and removal of the failure brake
 belong to later slices.
 """
+import threading
 from unittest.mock import patch
+
+import mizu.scoped_pause as scoped_pause
 
 from support import Fixture
 from mizu.errors import Denied
@@ -385,6 +388,40 @@ class ScopedPauseGatingTests(Fixture):
                 self.assertFalse(gate_paused(self.project, "worker"))
         acquired.assert_not_called()
         self.assertFalse(lock_path.exists())
+
+    def test_gate_waits_for_a_brake_being_recorded(self):
+        entered = threading.Event()
+        release = threading.Event()
+        real_write = scoped_pause.write_json
+
+        def held_write(path, value, **kwargs):
+            entered.set()
+            self.assertTrue(release.wait(10))
+            return real_write(path, value, **kwargs)
+
+        def record():
+            record_pause(self.project, name="brake", scope=role_scope("worker"),
+                         cause=cause(), ends=time_end())
+
+        with patch("mizu.scoped_pause.write_json", side_effect=held_write):
+            writer = threading.Thread(target=record)
+            writer.start()
+            self.assertTrue(entered.wait(10))
+            outcome = {}
+            gate_thread = threading.Thread(
+                target=lambda: outcome.update(
+                    gated=gate_paused(self.project, "worker")))
+            gate_thread.start()
+            try:
+                gate_thread.join(0.5)
+                self.assertTrue(gate_thread.is_alive(),
+                                "gate admitted before the brake committed")
+            finally:
+                release.set()
+                writer.join(10)
+                gate_thread.join(10)
+        self.assertTrue(outcome["gated"])
+        self.assertEqual([r["name"] for r in read_pauses(self.project)], ["brake"])
 
     def test_control_pause_still_gates_through_gate_paused(self):
         record_pause(self.project, name="p", scope=role_scope("worker"),

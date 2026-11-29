@@ -47,6 +47,10 @@ def _path(project):
     return project.root / "health" / "pauses" / "records.json"
 
 
+def _lock_path(project):
+    return project.root / "locks" / "scoped-pause.lock"
+
+
 def _valid_name(value) -> bool:
     return isinstance(value, str) and 0 < len(value) <= MAX_NAME_CHARS
 
@@ -148,7 +152,7 @@ def record_pause(project, *, name, scope, cause, ends):
             and _valid_end(ends)):
         return None
     try:
-        with lock(project.root / "locks" / "scoped-pause.lock"):
+        with lock(_lock_path(project)):
             records = read_pauses(project)
             index = next((i for i, r in enumerate(records) if r["name"] == name), None)
             record = {"name": name, "scope": scope, "cause": cause, "ends": ends,
@@ -176,7 +180,7 @@ def end_pause(project, name) -> bool:
     if not _valid_name(name):
         return False
     try:
-        with lock(project.root / "locks" / "scoped-pause.lock"):
+        with lock(_lock_path(project)):
             records = read_pauses(project)
             kept = [r for r in records if r["name"] != name]
             if len(kept) == len(records):
@@ -343,9 +347,11 @@ def is_paused(project, role_name, *, current_time=None, facts=None, control=None
 def gate_paused(project, role_name, *, current_time=None, facts=None, control=None):
     """Whether a role is gated, retiring due pause records under the writer lock.
 
-    Reads the pause store without a lock first; an empty store needs no writer
-    lock. When records exist, the blocking lock is taken, the store is read
-    again, and every due record is retired, persisting survivors only when
+    Reads the pause store without a lock only when no writer has announced
+    itself: the lock file is created on writer entry and never unlinked, so its
+    absence before and after the read means no commit can be in flight. When a
+    writer is active or records exist, the blocking lock is taken, the store is
+    read again, and every due record is retired, persisting survivors only when
     something ended. Ends are matched solely through ``pause_ended``; causes
     are never read. Facts are resolved lazily only when records exist. If the
     retirement pass fails, the pure ``is_paused`` gate decides from the same
@@ -366,14 +372,16 @@ def gate_paused(project, role_name, *, current_time=None, facts=None, control=No
         when = now() if current_time is None else current_time
     except Exception:
         return True
+    lock_path = _lock_path(project)
     try:
-        if not read_pauses(project):
+        if (not lock_path.exists() and not read_pauses(project)
+                and not lock_path.exists()):
             return False
     except Exception:
         return is_paused(project, role_name, current_time=when,
                          facts=facts, control=control)
     try:
-        with lock(project.root / "locks" / "scoped-pause.lock"):
+        with lock(_lock_path(project)):
             # Revalidate under the lock: a writer may have retired the last
             # record while this caller waited for it.
             records = read_pauses(project)
@@ -396,7 +404,7 @@ def end_due(project, *, current_time, facts) -> list:
     one lock. Matching uses only scope-independent end fields. Never raises.
     """
     try:
-        with lock(project.root / "locks" / "scoped-pause.lock"):
+        with lock(_lock_path(project)):
             records = read_pauses(project)
             keep, ended = _retire_due(records, current_time=current_time, facts=facts)
             if ended:
