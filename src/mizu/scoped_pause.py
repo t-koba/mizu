@@ -386,9 +386,8 @@ def is_paused(project, role_name, *, current_time=None, facts=None, control=None
         return False
 
 
-def _gate_snapshot(project, role_name, *, when, facts):
-    """Evaluate one store snapshot into (survivors, ended names, gate)."""
-    records = read_pauses(project)
+def _evaluate_snapshot(records, role_name, *, when, facts):
+    """Evaluate one in-memory snapshot into (survivors, ended names, gate)."""
     if not records:
         return [], [], False
     observed = _resolve_facts(facts)
@@ -397,15 +396,24 @@ def _gate_snapshot(project, role_name, *, when, facts):
                                       facts=observed)
 
 
+def _gate_snapshot(project, role_name, *, when, facts):
+    """Read and evaluate a store snapshot for the blocking writer path."""
+    return _evaluate_snapshot(read_pauses(project), role_name, when=when,
+                              facts=facts)
+
+
 def gate_paused(project, role_name, *, current_time=None, facts=None, control=None):
     """Whether a role is gated, retiring due pause records when needed.
 
     The lock file is never unlinked, so its existence is not evidence of a
     writer. Admission instead holds the same lock nonblocking while reading
     the store: a successful hold excludes writers for the read, and ``Busy``
-    means a writer is genuinely in flight. When nothing is due, that snapshot
-    decides the gate without taking the blocking writer lock — an empty store
-    behind a stale lock inode and an active, not-due pause both need no write.
+    means a writer is genuinely in flight. The nonblocking lock pins only the
+    snapshot read; facts resolve and the snapshot is evaluated after that lock
+    is released, so one reader's slow fact I/O never blocks another admission.
+    When nothing is due, that snapshot decides the gate without taking the
+    blocking writer lock — an empty store behind a stale lock inode and an
+    active, not-due pause both need no write.
     A busy probe or any due record takes the blocking writer lock, re-reads
     and revalidates the store under it, and retires only records still due,
     persisting survivors once. An unreadable store gates every role in both
@@ -433,10 +441,11 @@ def gate_paused(project, role_name, *, current_time=None, facts=None, control=No
     lock_path = _lock_path(project)
     try:
         with lock(lock_path, blocking=False):
-            _keep, ended, gated = _gate_snapshot(
-                project, role_name, when=when, facts=facts)
-            if not ended:
-                return gated
+            records = read_pauses(project)
+        _keep, ended, gated = _evaluate_snapshot(
+            records, role_name, when=when, facts=facts)
+        if not ended:
+            return gated
     except Busy:
         # A writer owns the lock: wait for it below instead of deciding from
         # a store it may still be changing.

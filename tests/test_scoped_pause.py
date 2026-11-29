@@ -647,6 +647,48 @@ class ScopedPauseGatingTests(Fixture):
         self.assertTrue(outcome["gated"])
         self.assertEqual([r["name"] for r in read_pauses(self.project)], ["brake"])
 
+    def test_slow_reader_facts_do_not_block_unrelated_admission(self):
+        # Real locks and real overlapping threads: the worker reader's slow
+        # fact I/O must not hold the store lock against a reviewer admission.
+        record_pause(self.project, name="worker", scope=role_scope("worker"),
+                     cause=cause(), ends=time_end("2040-01-01T00:00:00+00:00"))
+        entered = threading.Event()
+        release = threading.Event()
+
+        def slow_facts():
+            entered.set()
+            release.wait(10)
+            return {}
+
+        worker_result = {}
+        reviewer_result = {}
+
+        def worker_gate():
+            worker_result["gated"] = gate_paused(
+                self.project, "worker", facts=slow_facts)
+
+        def reviewer_gate():
+            reviewer_result["gated"] = gate_paused(self.project, "reviewer")
+
+        reviewer = None
+        worker = threading.Thread(target=worker_gate)
+        worker.start()
+        try:
+            self.assertTrue(entered.wait(10), "worker facts never started")
+            reviewer = threading.Thread(target=reviewer_gate)
+            reviewer.start()
+            reviewer.join(2)
+            self.assertFalse(reviewer.is_alive(),
+                             "reviewer admission waited on the worker's facts")
+            self.assertFalse(reviewer_result["gated"])
+        finally:
+            release.set()
+            worker.join(10)
+            if reviewer is not None:
+                reviewer.join(10)
+        self.assertFalse(worker.is_alive())
+        self.assertTrue(worker_result["gated"])
+
     def test_control_pause_still_gates_through_gate_paused(self):
         record_pause(self.project, name="p", scope=role_scope("worker"),
                      cause=cause(), ends=time_end("2030-01-01T00:00:00+00:00"))
