@@ -498,6 +498,33 @@ class WriterParkingTests(Fixture):
         for row in (item, extra):
             self.assertEqual(self.project.work_items.get(row["id"])["status"], "open")
 
+    def test_parked_ready_work_is_recorded_when_finish_probe_is_unreadable(self):
+        original = self.project.work_items.page_ready
+        for outcome in ("wait", "blocked"):
+            with self.subTest(outcome=outcome):
+                item = self.ready(f"probe-unreadable-{outcome}")
+                self.quiet_baseline()
+                signature = self.project.work_items.page_ready(role_name="worker")["signature"]
+                unreadable = []
+                def probe(*args, **kwargs):
+                    if unreadable and kwargs.get("limit") == 1:
+                        raise Denied("diagnostic ready probe unavailable")
+                    return original(*args, **kwargs)
+                def finish(ctx, *_):
+                    unreadable.append(True)
+                    self.finish(ctx, outcome)
+                with patch.object(self.project.work_items, "page_ready", side_effect=probe):
+                    engine = Engine(self.config, driver=ScriptDriver(finish))
+                    result = engine.run(self.project, "worker")
+                self.assertEqual(result["status"], "completed")
+                snapshot = self.project.snapshots.get()
+                self.assertIs(snapshot["progress"]["ready_work"], True)
+                self.assertEqual(snapshot["progress"]["ready_work_signature"], signature)
+                self.assertFalse(should_run(self.project, snapshot, role_name="worker"))
+                self.assertEqual(engine.run(self.project, "worker", event_trigger=True)["skipped"],
+                                 "no-event")
+                self.assertEqual(self.project.work_items.get(item["id"])["status"], "open")
+
     def test_repeated_wait_with_ready_work_counts_recovers_and_parks(self):
         from mizu.project import idle_with_open_work
         from mizu.snapshot import no_progress_recovery_due

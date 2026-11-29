@@ -4,9 +4,10 @@ from __future__ import annotations
 import datetime as dt
 
 from . import check_jobs, ci_waits, failure_events, proposal_waits, reviews, work_item_events
-from .config import outcome_effects, role_progress_signals
+from .config import FINISH_OUTCOMES, outcome_effects, role_progress_signals
 from .errors import Busy, Denied, LimitExceeded
 from .fs import DIGEST, canonical, digest, now, write_json
+from .protocol import _FINISH_EFFECTS, _writer_continuation_contract
 from .snapshot import (PROGRESS_SIGNALS, WRITER_HANDOFF_PROGRESS_SIGNALS,
                        progress_disposition, validate_next_step, validate_progress)
 from .work_items import MAX_OPEN_PAGE_ROWS
@@ -132,38 +133,62 @@ def _progress_record(snapshot: dict, role_name: str, selected: tuple[str, ...],
     return validate_progress(record)
 
 
-def _writer_next_task(project, snapshot, role_name) -> str | None:
-    """Resolve one durable writer handoff from the exact published parent pair.
+def _writer_handoff(project, snapshot, role_name):
+    """Resolve one durable writer handoff and name the failed condition.
 
-    Only continue/bounded work with progress selected by the current role policy
-    may declare readiness. Changed policy and malformed evidence fail closed.
-    Repeating the previous typed step is not a new declaration; publishing the
-    successor consumes this handoff. Reads at most one parent and never changes
-    WorkItems or wait authority.
+    Returns ``(step, None)`` for a valid handoff, or ``(None, reason)``. Only
+    configured continuation work with qualifying progress selected by the
+    current role policy may declare readiness; changed policy and malformed
+    evidence fail closed. Repeating the previous typed step is not a new
+    declaration. Reads at most one parent and never changes WorkItems or wait
+    authority. The reason is diagnostic; acceptance stays unchanged.
     """
     roles = getattr(project.config, "roles", None)
     role_config = roles.get(role_name) if isinstance(roles, dict) else None
-    if snapshot.get("outcome") not in outcome_effects(project.config, role_config).continuation:
-        return None
-    progress = snapshot.get("progress")
+    effects = outcome_effects(project.config, role_config)
+    if snapshot.get("outcome") not in effects.continuation:
+        return None, (f"outcome {snapshot.get('outcome')!r} is not in the configured "
+                      f"continuation outcomes {effects.continuation}")
+    step_value = snapshot.get("next_step")
+    if step_value is None:
+        return None, "no next_step was given"
     try:
-        step = validate_next_step(snapshot.get("next_step"))
-        if not isinstance(progress, dict):
-            return None
-        selected, signals = progress.get("selected"), progress.get("signals")
-        if (not isinstance(selected, list) or not isinstance(signals, dict)
-                or not any(name in selected and signals.get(name) is True
-                           for name in WRITER_HANDOFF_PROGRESS_SIGNALS)
-                or progress_disposition(
-                    progress, snapshot["outcome"], project.config, role_name) != "progress_requires_next"):
-            return None
-        parent_id = snapshot.get("parent")
-        if not parent_id:
-            return None
-        parent = project.snapshots.get(parent_id)
-        return step if step != parent.get("next_step") else None
+        step = validate_next_step(step_value)
     except (Denied, OSError, ValueError):
-        return None
+        return None, "next_step is malformed"
+    progress = snapshot.get("progress")
+    if not isinstance(progress, dict):
+        return None, "captured progress evidence is malformed or incomplete"
+    selected, signals = progress.get("selected"), progress.get("signals")
+    if not isinstance(selected, list) or not isinstance(signals, dict):
+        return None, "captured progress evidence is malformed or incomplete"
+    if not any(name in selected and signals.get(name) is True
+               for name in WRITER_HANDOFF_PROGRESS_SIGNALS):
+        return None, ("no selected progress signal in the captured progress record ("
+                      + ", ".join(WRITER_HANDOFF_PROGRESS_SIGNALS) + ")")
+    try:
+        disposition = progress_disposition(
+            progress, snapshot["outcome"], project.config, role_name)
+    except (Denied, OSError, ValueError):
+        return None, "captured progress evidence is malformed or incomplete"
+    if disposition != "progress_requires_next":
+        return None, ("captured progress evidence is malformed or incomplete: "
+                      f"disposition {disposition}")
+    parent_id = snapshot.get("parent")
+    if not parent_id:
+        return None, "published parent snapshot is missing"
+    try:
+        parent = project.snapshots.get(parent_id)
+    except (Denied, OSError, ValueError):
+        return None, "published parent snapshot is missing"
+    if step == parent.get("next_step"):
+        return None, "next_step repeats the published parent's step"
+    return step, None
+
+
+def _writer_next_task(project, snapshot, role_name) -> str | None:
+    """Resolve one durable writer handoff from the exact published parent pair."""
+    return _writer_handoff(project, snapshot, role_name)[0]
 
 
 def _resolved_wait_row(row) -> bool:
@@ -176,7 +201,26 @@ def _resolved_wait_row(row) -> bool:
 
 
 class ContextFinishMixin:
+    def _parking_refusal(self, page, ids, reason):
+        """Name the failed handoff condition and the finishes still available."""
+        outcomes = tuple(name for name in FINISH_OUTCOMES if name in self.role.finish_outcomes)
+        if self.bound_hit is not None:
+            outcomes += ("bounded",)
+        effects = outcome_effects(self.config, self.role)
+        choices = "; ".join(
+            f"{name}=[{','.join(effect for effect, _ in _FINISH_EFFECTS
+                               if name in getattr(effects, effect))}]"
+            for name in outcomes)
+        return (f"{page['total']} ready item(s), including {ids}. "
+                f"Next-step handoff unavailable: {reason}. "
+                f"Finishes available: {choices}. "
+                + _writer_continuation_contract(outcomes, self.config, self.role))
+
     def _finish_progress(self, captured, finished, *, ready_work=None):
+        if ready_work is None:
+            # A validated finish-time inventory is stronger evidence than a
+            # failed diagnostic probe: parking with ready work stays visible.
+            ready_work = getattr(self, "finish_ready_work", None)
         return _progress_record(
             self.snapshot, self.role.name, tuple(role_progress_signals(self.config, self.role)),
             {"tool": self.progress_tool,
@@ -203,17 +247,27 @@ class ContextFinishMixin:
         empty role-scoped inventory under the page API maximum. Unknown waits
         and overflow are evidence gaps, never dispositions.
         """
+        # One context can be retried after a refusal; evidence from an earlier
+        # attempt must not leak into this finish's progress record.
+        self.finish_ready_work = None
         effects = outcome_effects(self.config, self.role)
         if finished["outcome"] == "bounded" and self.bound_hit is not None:
             return
         if finished["outcome"] not in effects.ready_check:
             return
-        if finished["outcome"] in effects.continuation and finished.get("next_step") is not None:
-            captured = self.project.snapshots.capture_files(self.workspace, persist=False)
-            candidate = {**finished, "parent": self.snapshot["id"],
-                         "progress": self._finish_progress(captured, finished)}
-            if _writer_next_task(self.project, candidate, self.role.name):
-                return
+        reason = (f"outcome {finished['outcome']!r} is not in the configured "
+                  f"continuation outcomes {effects.continuation}")
+        if finished["outcome"] in effects.continuation:
+            if finished.get("next_step") is None:
+                reason = "no next_step was given"
+            else:
+                captured = self.project.snapshots.capture_files(self.workspace, persist=False)
+                candidate = {**finished, "parent": self.snapshot["id"],
+                             "progress": self._finish_progress(captured, finished)}
+                step, failure = _writer_handoff(self.project, candidate, self.role.name)
+                if step:
+                    return
+                reason = failure
         try:
             page = self.project.work_items.page_ready(
                 role_name=self.role.name, limit=MAX_OPEN_PAGE_ROWS)
@@ -229,6 +283,9 @@ class ContextFinishMixin:
             raise Denied("Ready evidence unavailable or incomplete at finish.") from exc
         if page["total"]:
             if finished["outcome"] in effects.waiting:
+                # The validated complete page proves ready work even when the
+                # later diagnostic probe is unreadable.
+                self.finish_ready_work = True
                 # Keep the signature captured with this unit's ready input.
                 # An unchanged row remains visible but is not fresh progress:
                 # both admission gates and the no-progress record compare the
@@ -240,7 +297,7 @@ class ContextFinishMixin:
                     self.ready_work_signature = None
                 return
             ids = ", ".join(str(row.get("id", "unknown"))[:64] for row in page["items"][:3])
-            raise Denied(f"{page['total']} ready item(s), including {ids}.")
+            raise Denied(self._parking_refusal(page, ids, reason))
         # Anchor the next event probe to the validated finish-time empty set,
         # not the opening set whose removals were already handled by this run.
         self.ready_work_signature = page["signature"]
