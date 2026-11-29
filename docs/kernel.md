@@ -71,7 +71,7 @@ body = {type = "string", max = 65536}
 ```json
 {"queue": "<name>", "seq": 41, "id": "<32 hex>", "author": "<principal>",
  "at": "<instant>", "deliver_at": "<instant or null>", "refs": ["<id>", ...],
- "body": {...}}
+ "replaces": "<id, only when set>", "body": {...}}
 ```
 
 - A message is immutable and stored create-only. `seq` is gap-free per queue.
@@ -84,7 +84,7 @@ body = {type = "string", max = 65536}
   Writers needing a stable key across retention must supply their own id.
 - `refs` lists ids of earlier messages in any queue the author may read. The
   kernel records them and offers lookup in both directions; it attaches no
-  meaning to a reference. An answer, a decision, a revision or a withdrawal is
+  meaning to a reference. An answer or a decision is
   simply a later message that refers to an earlier one, in whatever queue the
   deployment declares for it. References make threads: a message that refers
   to another wakes that message's author (when the author is a role that may
@@ -96,9 +96,17 @@ body = {type = "string", max = 65536}
   timers: a deferral, a revisit or a deadline is a message to oneself or to
   another role with a delivery time. A delayed revisit is a hint, not
   authority: deployment consumers recheck the current decision chain with
-  `message_refs` and may read a stale revisit without acting. The kernel
-  has no withdraw or cancel, so a pending revisit still wakes its readers when
-  due and blocks a contiguous read until then.
+  `message_refs` and may read a stale revisit without acting. A revisit that
+  is no longer wanted is replaced (below), which ends its wake and its gate.
+- `replaces` names an earlier message by the same author in the same queue.
+  The new message is the current version; it is delivered and wakes like any
+  message. The replaced one is no longer delivered to a reader that has not
+  received it, no longer wakes, and no longer gates a contiguous read; every
+  read of it (by id, by history page, through refs) carries `replaced_by`.
+  Readers that did receive it get the new message. A rewrite and a withdrawal
+  are both replacements; what the new body says is the deployment's business.
+  Only the latest version can be replaced, so versions form one chain, and a
+  queue with `retain_last` accepts no replacement.
 
 ### Delivery
 
@@ -201,7 +209,7 @@ wait = {readmit = false}
 
 | Tool | Effect |
 |---|---|
-| `queue_write(queue, body, refs?, deliver_at?, id?)` | Append a message if the role may write to the queue |
+| `queue_write(queue, body, refs?, deliver_at?, id?, replaces?)` | Append a message if the role may write to the queue; `replaces` rewrites or withdraws the role's own latest message there |
 | `queue_read(queue, cursor?, limit?)` | Read the oldest due messages undelivered to the role, bounded, recording delivery; `cursor` only sets the page start (returned rows are still delivered); returns `next`, `head`, `more`, `delayed` |
 | `message_read(id)` | Read one due message the role may read, recording delivery |
 | `message_refs(id, direction)` | List readable references bounded and paged; pending bodies are withheld, due bodies are recorded as delivered |

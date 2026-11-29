@@ -230,6 +230,69 @@ class QueueStoreTests(unittest.TestCase):
         after = (self.root / "wake").stat().st_mtime_ns
         self.assertNotEqual(after, before)
 
+    def test_replacement_before_delivery_hands_over_only_the_new_version(self):
+        old = self.store.append("tasks", {"title": "draft"}, "operator")
+        new = self.store.append("tasks", {"title": "final"}, "operator", replaces=old["id"])
+        self.assertEqual(new["replaces"], old["id"])
+        self.assertEqual(self.store.pending("tasks", "role:alpha")["count"], 1)
+        self.assertTrue(self.store.due("tasks", "role:alpha"))
+        page = self.store.read("tasks", "role:alpha", unit="test")
+        self.assertEqual([m["id"] for m in page["messages"]], [new["id"]])
+        self.assertFalse(self.store.delivered("tasks", old["seq"], "role:alpha"))
+        self.assertEqual(self.store.message(old["id"], "role:beta")["replaced_by"], new["id"])
+        history = self.store.read("tasks", "role:beta", cursor=0)["messages"]
+        self.assertEqual([m.get("replaced_by") for m in history], [new["id"], None])
+        self.assertFalse(self.store.due("tasks", "role:alpha"))
+
+    def test_replacement_after_delivery_reaches_the_reader_as_a_new_message(self):
+        old = self.store.append("tasks", {"title": "draft"}, "operator")
+        self.assertEqual(len(self.store.read("tasks", "role:alpha", unit="t")["messages"]), 1)
+        new = self.store.append("tasks", {"title": "withdrawn"}, "operator", replaces=old["id"])
+        self.assertTrue(self.store.due("tasks", "role:alpha"))
+        page = self.store.read("tasks", "role:alpha", unit="t")
+        self.assertEqual([m["id"] for m in page["messages"]], [new["id"]])
+
+    def test_replaced_delayed_message_neither_wakes_nor_gates(self):
+        old = self.store.append("tasks", BODY, "operator", deliver_at=instant(1))
+        self.assertIsNotNone(self.store.next_delivery("tasks", "role:alpha"))
+        new = self.store.append("tasks", BODY, "operator", replaces=old["id"])
+        self.assertIsNone(self.store.next_delivery("tasks", "role:alpha"))
+        page = self.store.read("tasks", "role:alpha")
+        self.assertFalse(page["delayed"])
+        self.assertEqual([m["id"] for m in page["messages"]], [new["id"]])
+
+    def test_replacement_is_limited_to_the_authors_latest_version(self):
+        old = self.store.append("tasks", BODY, "operator")
+        note = self.store.append("notes", {}, "host")
+        for actor, target, queue in (("role:beta", old["id"], "tasks"),
+                                     ("operator", note["id"], "tasks"),
+                                     ("operator", "cd" * 16, "tasks")):
+            with self.subTest(actor=actor, target=target), self.assertRaises(Denied):
+                self.store.append(queue, BODY, actor, replaces=target)
+        with self.assertRaises(Denied):
+            self.store.append("tasks", BODY, "operator", replaces="nope")
+        second = self.store.append("tasks", BODY, "operator", replaces=old["id"])
+        with self.assertRaises(Denied):
+            self.store.append("tasks", BODY, "operator", replaces=old["id"])
+        third = self.store.append("tasks", BODY, "operator", replaces=second["id"])
+        self.assertEqual(self.store.message(second["id"], "role:alpha")["replaced_by"],
+                         third["id"])
+        message_id = "ef" * 16
+        once = self.store.append("tasks", BODY, "operator", id=message_id, replaces=third["id"])
+        self.assertEqual(self.store.append("tasks", BODY, "operator", id=message_id,
+                                           replaces=third["id"]), once)
+        with self.assertRaises(Denied):
+            self.store.append("tasks", BODY, "operator", id=message_id)
+
+    def test_removing_a_replaced_message_removes_its_replacement_fact(self):
+        old = self.store.append("tasks", BODY, "operator")
+        self.store.append("tasks", BODY, "operator", replaces=old["id"])
+        fact = self.root / "queues" / "tasks" / "replaced" / f"{old['seq']:020d}.json"
+        self.assertTrue(fact.exists())
+        with self.store._locked():
+            self.store._remove_message("tasks", old["seq"], self.store._message("tasks", old["seq"]))
+        self.assertFalse(fact.exists())
+
     def test_delayed_delivery_and_wake_files(self):
         self.store.append("tasks", BODY, "role:alpha", deliver_at=instant(1))
         self.assertFalse((self.root / "wake" / "alpha").exists())

@@ -7,6 +7,7 @@ Layout under the project root:
   queues/<queue>/skip/<principal>.json     derived delivered runs and deadline gates
   queues/delivery-migration.json           one-time cursor/woken conversion marker
   queues/<queue>/retain.json               first sequence not yet considered for removal
+  queues/<queue>/replaced/<seq:020d>.json  derived: the id of the message that replaced <seq>
   queues/ids/<id>.json                     global id -> (queue, seq); a generated id retires
                                          with its message, a caller id stays a tombstone
   queues/refs/<id>/to.json                 bounded pointers to messages referring to <id>
@@ -433,6 +434,28 @@ class QueueStore:
             return None
         return self._message(pointer["queue"], pointer["seq"])
 
+    def _replaced_path(self, queue: str, seq: int) -> Path:
+        return self.root / self._relative(queue, "replaced", f"{seq:020d}.json")
+
+    def _replaced_by(self, queue: str, seq: int) -> str | None:
+        """The id of the message that replaced ``seq``, or None; corrupt facts fail closed."""
+        stored = self._optional_json(self._relative(queue, "replaced", f"{seq:020d}.json"))
+        if stored is None:
+            return None
+        if not isinstance(stored, Mapping) or set(stored) != {"by"}:
+            raise Denied("Corrupt replacement record")
+        return _id(stored["by"], "replacement id")
+
+    def _view(self, message: dict) -> dict:
+        """A returned message, carrying ``replaced_by`` once a later message replaced it."""
+        by = self._replaced_by(message["queue"], message["seq"])
+        return message if by is None else {**message, "replaced_by": by}
+
+    def _awaits(self, queue: str, seq: int, actor: str) -> bool:
+        """Whether ``seq`` still awaits delivery to ``actor``: not delivered, not replaced."""
+        return (not self.delivered(queue, seq, actor)
+                and self._replaced_by(queue, seq) is None)
+
     def _replies_to(self, message: Mapping, actor: str) -> bool:
         """Whether ``message`` refers to a message ``actor`` wrote (a reply in its thread)."""
         for ref in message.get("refs", ()):
@@ -492,6 +515,14 @@ class QueueStore:
         atomic_write(path, canonical(message), exclusive=True)
         for ref in message["refs"]:
             self._add_ref(ref, message)
+        replaced = message.get("replaces")
+        if replaced is not None:
+            # The replaced message is no longer delivered to anyone who has
+            # not received it; readers who did receive it get this message.
+            target = self._id_pointer(replaced)
+            if target is not None and target["queue"] == queue:
+                atomic_write(self._replaced_path(queue, target["seq"]),
+                             canonical({"by": message_id}))
         # A caller-supplied id is an idempotency key: its pointer must survive
         # removal so a retry cannot reuse an id whose message is gone. A
         # generated id has no such contract and its pointer would otherwise
@@ -559,8 +590,17 @@ class QueueStore:
         path.unlink()
 
     def append(self, queue: str, body: Mapping, actor: str, *, refs=None, deliver_at=None,
-               id=None, now=None) -> dict:
+               id=None, replaces=None, now=None) -> dict:
+        """Append one message; ``replaces`` names an earlier message of the same
+        author in the same queue that this one replaces (a rewrite or a withdrawal).
+
+        A replaced message is no longer delivered to a reader that has not
+        received it; every read of it carries ``replaced_by``. Only the latest
+        version can be replaced, so versions form one chain.
+        """
         declaration = self._grant(queue, actor, write=True)
+        if replaces is not None:
+            _id(replaces, "replaces")
         values = self._body(declaration, body)
         ref_ids = self._refs(refs)
         deliver = None if deliver_at is None else _instant(deliver_at, "deliver_at")
@@ -572,6 +612,15 @@ class QueueStore:
                 raise Denied(f"Queue {declaration.name} with retain_last does not accept "
                              "refs or delayed messages")
             self._check_refs(ref_ids, actor)
+            if replaces is not None:
+                if declaration.retain_last is not None:
+                    raise Denied(f"Queue {declaration.name} with retain_last does not accept "
+                                 "replacements")
+                target = self._message_by_id(replaces)
+                if (target is None or target["queue"] != declaration.name
+                        or target.get("author") != actor):
+                    raise Denied(f"Message {replaces} is not this author's message in "
+                                 f"{declaration.name}")
             if id is not None:
                 pointer = self._id_pointer(id)
                 existing = self._message_by_id(id) if pointer is not None else None
@@ -581,10 +630,16 @@ class QueueStore:
                     same = (existing["queue"] == declaration.name
                             and existing["author"] == actor and existing["body"] == values
                             and existing["refs"] == list(ref_ids)
-                            and existing["deliver_at"] == (None if deliver is None else deliver_at))
+                            and existing["deliver_at"] == (None if deliver is None else deliver_at)
+                            and existing.get("replaces") == replaces)
                     if not same:
                         raise Denied(f"Message id {id} already carries different content")
                     return existing
+            if replaces is not None:
+                by = self._replaced_by(declaration.name, target["seq"])
+                if by is not None:
+                    raise Denied(f"Message {replaces} was already replaced by {by}; "
+                                 "replace the latest version")
             id_generated = id is None
             message_id = id or secrets.token_hex(16)
             while self._id_pointer(message_id) is not None:
@@ -596,6 +651,8 @@ class QueueStore:
                        "author": actor, "at": stamp.isoformat(timespec="seconds"),
                        "deliver_at": None if deliver is None else deliver_at,
                        "refs": list(ref_ids), "body": values}
+            if replaces is not None:
+                message["replaces"] = replaces
             self._prepare_publish(message)
             atomic_write(self.root / self._relative("intent.json"),
                          canonical({"message": message, "id_generated": id_generated}))
@@ -838,17 +895,21 @@ class QueueStore:
                     break
                 candidate = seq + 1
                 message = self._message(declaration.name, candidate)
+                if (message is not None and cursor is None
+                        and self._replaced_by(declaration.name, candidate) is not None):
+                    seq = candidate  # replaced: never delivered, never a head-of-line gate
+                    continue
                 if message is not None and not self._due(message, stamp):
                     delayed = True  # head-of-line: no page may cross it
                     break
                 seq = candidate
                 if message is None or (cursor is None
-                                       and self.delivered(declaration.name, candidate, actor)):
+                                       and not self._awaits(declaration.name, candidate, actor)):
                     continue
                 if unit is not None:
                     self._write_delivery(declaration.name, candidate, actor, unit,
                                          stamp.isoformat(timespec="seconds"))
-                rows.append(message)
+                rows.append(self._view(message))
             if declaration.retain_last is not None:
                 self._retain_last(declaration.name, declaration)
             else:
@@ -883,10 +944,13 @@ class QueueStore:
                 break
             candidate = seq + 1
             message = self._message(declaration.name, candidate)
+            if message is not None and self._replaced_by(declaration.name, candidate) is not None:
+                seq = candidate  # replaced: as a read, skip it without gating
+                continue
             if message is not None and not self._due(message, stamp):
                 break  # head-of-line: a read stops here too, so do not cross it
             seq = candidate
-            if message is None or self.delivered(declaration.name, candidate, actor):
+            if message is None or not self._awaits(declaration.name, candidate, actor):
                 continue
             count += 1
             if newest and len(rows) < newest:
@@ -917,12 +981,12 @@ class QueueStore:
             if seq > head:
                 break
             message = self._message(declaration.name, seq)
-            if message is None:
+            if message is None or self._replaced_by(declaration.name, seq) is not None:
                 continue
             if not self._due(message, stamp):
                 return False  # head-of-line: a read stops here too
             if (self._wakes(declaration, message, actor)
-                    and not self.delivered(declaration.name, seq, actor)):
+                    and self._awaits(declaration.name, seq, actor)):
                 return True
         return False
 
@@ -1047,11 +1111,11 @@ class QueueStore:
             if seq > head:
                 break
             message = self._message(declaration.name, seq)
-            if message is None:
+            if message is None or self._replaced_by(declaration.name, seq) is not None:
                 continue
             if not self._due(message, stamp):
                 if (self._wakes(declaration, message, actor)
-                        and not self.delivered(declaration.name, seq, actor)):
+                        and self._awaits(declaration.name, seq, actor)):
                     return _instant(message["deliver_at"], "deliver_at")
                 return None  # head-of-line: no later deadline can be reached
         return None
@@ -1090,7 +1154,7 @@ class QueueStore:
             with self._locked():
                 self._write_delivery(message["queue"], message["seq"], actor, unit,
                                      stamp.isoformat(timespec="seconds"))
-        return message
+        return self._view(message)
 
     def refs(self, id: str, direction: str, actor: str, *, cursor=None, limit=PAGE_DEFAULT,
              unit=None, now=None) -> dict:
@@ -1132,13 +1196,14 @@ class QueueStore:
             if not self._due(referred, stamp):
                 # Discovery without handoff: identify the pending reference,
                 # never expose the body or credit delivery before release.
-                rows.append({key: value for key, value in referred.items() if key != "body"})
+                rows.append({key: value for key, value in self._view(referred).items()
+                             if key != "body"})
                 continue
             if unit is not None:
                 with self._locked():
                     self._write_delivery(referred["queue"], referred["seq"], actor, unit,
                                          stamp.isoformat(timespec="seconds"))
-            rows.append(referred)
+            rows.append(self._view(referred))
         more = head is not None and last is not None and last < head
         return {"messages": rows, "next": last, "head": head, "more": more}
 
@@ -1316,6 +1381,7 @@ class QueueStore:
                             continue  # an unexpected generated pointer licenses nothing
                 self._remove_delivery(intent["queue"], intent["seq"])
                 self._remove_skip(intent["queue"], intent["seq"])
+                self._replaced_path(intent["queue"], intent["seq"]).unlink(missing_ok=True)
                 for ref in intent["refs"]:
                     self._remove_ref(ref, intent["id"])
                 (self.root / self._relative("refs", intent["id"], "to.json")).unlink(missing_ok=True)
@@ -1354,6 +1420,7 @@ class QueueStore:
         (self.root / self._relative(queue, "messages", f"{seq:020d}.json")).unlink(missing_ok=True)
         self._remove_delivery(queue, seq)
         self._remove_skip(queue, seq)
+        self._replaced_path(queue, seq).unlink(missing_ok=True)
         for ref in refs:
             self._remove_ref(ref, message_id)
         (self.root / self._relative("refs", message_id, "to.json")).unlink(missing_ok=True)

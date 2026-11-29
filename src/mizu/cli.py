@@ -185,7 +185,7 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--subject", required=True, help="Exact snapshot subject as JSON")
     p.add_argument("--payload", required=True, help="Declared bounded payload as JSON")
     p = sub.add_parser("queue", help="Write, read or inspect declared queue messages as operator or host",
-                       usage="mizu queue PROJECT write QUEUE --body JSON|- [--id ID] [--ref ID ...] [--deliver-at ISO] [--host]\n"
+                       usage="mizu queue PROJECT write QUEUE --body JSON|- [--id ID] [--ref ID ...] [--deliver-at ISO] [--replaces ID] [--host]\n"
                              "       mizu queue PROJECT read QUEUE [--cursor SEQ] [--limit N] [--host]\n"
                              "       mizu queue PROJECT message ID [--host]\n"
                              "       mizu queue PROJECT refs ID --direction in|out [--cursor ID] [--limit N] [--host]")
@@ -197,6 +197,7 @@ def parser() -> argparse.ArgumentParser:
     q.add_argument("--id", default=None, help="Message id (32 hex) for idempotent retries")
     q.add_argument("--ref", action="append", default=None, help="Id of an earlier message this one refers to")
     q.add_argument("--deliver-at", default=None, help="Aware ISO time before which the message is not delivered")
+    q.add_argument("--replaces", default=None, help="Id of your own earlier message in this queue that this one rewrites or withdraws")
     q = qsub.add_parser("read", help="Read due messages undelivered to the principal, or page from --cursor")
     q.add_argument("queue")
     q.add_argument("--cursor", type=int, default=None, help="Page after this sequence; returned rows are recorded delivered")
@@ -585,7 +586,7 @@ def _cmd_queue(project, args):
         except (ValueError, UnicodeError, RecursionError) as exc:
             raise ConfigError("--body must be a JSON object") from exc
         return store.append(args.queue, body, actor, refs=args.ref,
-                            deliver_at=args.deliver_at, id=args.id)
+                            deliver_at=args.deliver_at, id=args.id, replaces=args.replaces)
     if command == "read":
         options = {"cursor": args.cursor}
         if args.limit is not None:

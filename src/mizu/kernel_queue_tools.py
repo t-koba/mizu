@@ -26,8 +26,9 @@ def _actor(context) -> str:
 def queue_write(context, args: dict) -> dict:
     _gate(context, "queue_write", args)
     options = {"refs": args.get("refs"), "deliver_at": args.get("deliver_at")}
-    if "id" in args:
-        options["id"] = args["id"]
+    for key in ("id", "replaces"):
+        if key in args:
+            options[key] = args[key]
     return context.project.kernel_queues.append(
         args["queue"], args["body"], _actor(context), **options)
 
