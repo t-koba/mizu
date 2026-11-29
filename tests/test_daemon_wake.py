@@ -14,7 +14,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-from mizu import daemon_wake, fs
+from mizu import daemon_wake, fs, run_health
 
 
 class DaemonWakeTests(unittest.TestCase):
@@ -32,16 +32,23 @@ class DaemonWakeTests(unittest.TestCase):
             time.sleep(0.02)
         self.assertNotEqual(daemon_wake.fingerprint(self.root), baseline)
 
-    def test_nested_pause_and_event_changes_are_watched(self):
+    def test_nested_pause_and_success_event_changes_are_watched(self):
         self.assertIn("health/pauses", daemon_wake.WATCHED_DIRS)
         self.assertIn("health/events", daemon_wake.WATCHED_DIRS)
+        self.assertIn("health/events/success", daemon_wake.WATCHED_DIRS)
         for name in ("pauses", "events"):
             (self.root / "health" / name).mkdir(parents=True)
         baseline = daemon_wake.fingerprint(self.root)
         (self.root / "health" / "pauses" / "records.json").write_text("{}")
         self._eventually_changed(baseline)
+        project = types.SimpleNamespace(root=self.root)
+        self.assertIsNotNone(run_health.emit_success_event(
+            project, "observer", "first", at="2026-01-01T00:00:00Z"))
         baseline = daemon_wake.fingerprint(self.root)
-        (self.root / "health" / "events" / "worker.json").write_text("{}")
+        # Steady state: the success directory already exists, so only its
+        # direct child changes when the observer emits a new success fact.
+        self.assertIsNotNone(run_health.emit_success_event(
+            project, "observer", "second", at="2026-01-01T00:00:01Z"))
         self._eventually_changed(baseline)
 
     def test_fingerprint_stable_and_identity_aware(self):
