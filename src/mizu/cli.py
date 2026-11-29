@@ -384,12 +384,11 @@ def _cmd_resume(config, project, args):
     if not project.control().get("armed"):
         raise Denied("Project is unarmed; use arm after reviewing its configuration")
     project.reset_health()
-    # Resume is the generic operator control: end every active scoped pause
-    # without reading its opaque cause, so a reaction pause cannot linger
-    # after the operator has explicitly resumed the project.
-    from .scoped_pause import end_pause, read_pauses
-    for pause in read_pauses(project):
-        end_pause(project, pause["name"])
+    # Resume is the generic operator control: clear every scoped pause without
+    # reading its opaque cause, including an unreadable store that automatic
+    # retirement and failed writers must leave alone.
+    from .scoped_pause import clear_pauses
+    clear_pauses(project)
     return project.set_control(paused=False, draining=False, reason="Operator resumed")
 
 

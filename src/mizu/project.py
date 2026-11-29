@@ -351,6 +351,15 @@ class Project:
         open_state = self.work_items.open_state_readonly(
             writer_roles=wait_writer_roles(self.config, self.roles))
         blocked_work = open_state["blocked_work"]
+        try:
+            scoped_pauses = [
+                {**record, "ended": _scoped_pause.pause_ended(
+                    record, current_time=now(), facts=observed_facts(self))}
+                for record in _scoped_pause.read_pauses(self)]
+            scoped_pause_unreadable = False
+        except _scoped_pause.UnreadablePauseState:
+            scoped_pauses = []
+            scoped_pause_unreadable = True
         return {"project": self.name, "control": self.control(), "snapshot": snapshot["id"],
                 "code_digest": snapshot["code_digest"], "created_at": snapshot["created_at"],
                 "outcome": snapshot["outcome"], "summary": snapshot["summary"],
@@ -377,10 +386,8 @@ class Project:
                 "check_results": outstanding(self),
                 # Active scoped pauses gate runs without touching control.paused,
                 # so expose them with their opaque cause and end condition.
-                "scoped_pauses": [
-                    {**record, "ended": _scoped_pause.pause_ended(
-                        record, current_time=now(), facts=observed_facts(self))}
-                    for record in _scoped_pause.read_pauses(self)],
+                "scoped_pause_unreadable": scoped_pause_unreadable,
+                "scoped_pauses": scoped_pauses,
                 # The roles waiting for an execution slot now, so a waiter is
                 # distinguishable from a running role and from one that was
                 # never admitted.

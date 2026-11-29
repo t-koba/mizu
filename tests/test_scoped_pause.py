@@ -15,12 +15,12 @@ import mizu.scoped_pause as scoped_pause
 from mizu import daemon_wake, fs
 
 from support import Fixture
-from mizu.errors import Denied
+from mizu.errors import Busy, Denied
 from mizu.fs import read_json, write_json
 from mizu.scoped_pause import (
     END_ANY, END_FACT, END_TIME, MAX_ANY_ENDS, MAX_PAUSES, SCOPE_PROJECT, SCOPE_ROLE,
-    _valid_end, applies_to, end_due, end_pause, gate_paused, next_time_end,
-    is_paused as _is_paused, pause_ended,
+    UnreadablePauseState, _valid_end, applies_to, clear_pauses, end_due, end_pause,
+    gate_paused, next_time_end, is_paused as _is_paused, pause_ended,
     read_pauses, record_pause,
 )
 
@@ -47,6 +47,14 @@ def any_end(*subs):
 
 def cause(**fields):
     return fields or {"kind": "failure_brake", "error_class": "ProtocolError"}
+
+
+def corrupt_store(project):
+    """Leave managed pause state unreadable without exercising a product writer."""
+    path = project.root / "health" / "pauses" / "records.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("not json")
+    return path
 
 
 class ScopedPauseTests(Fixture):
@@ -238,21 +246,41 @@ class ScopedPauseTests(Fixture):
         path = self.project.root / "health" / "pauses" / "records.json"
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text("not json")
-        self.assertEqual(read_pauses(self.project), [])
+        with self.assertRaises(UnreadablePauseState):
+            read_pauses(self.project)
         write_json(path, {"version": 2, "pauses": []})
-        self.assertEqual(read_pauses(self.project), [])
+        with self.assertRaises(UnreadablePauseState):
+            read_pauses(self.project)
         write_json(path, {"version": 1, "pauses": "wrong"})
-        self.assertEqual(read_pauses(self.project), [])
+        with self.assertRaises(UnreadablePauseState):
+            read_pauses(self.project)
+        write_json(path, [])
+        with self.assertRaises(UnreadablePauseState):
+            read_pauses(self.project)
 
-    def test_reader_drops_malformed_and_duplicate_records(self):
+    def test_reader_rejects_malformed_and_duplicate_records(self):
         path = self.project.root / "health" / "pauses" / "records.json"
         path.parent.mkdir(parents=True, exist_ok=True)
         good = {"name": "ok", "scope": project_scope(), "cause": cause(),
                 "ends": time_end(), "created_at": "2026-01-01T00:00:00+00:00"}
-        write_json(path, {"version": 1, "pauses": [good, good, {"name": "bad"},
-                                                   "junk", None]})
-        stored = read_pauses(self.project)
-        self.assertEqual([r["name"] for r in stored], ["ok"])
+        for bad in ({"name": "bad"}, "junk", None):
+            with self.subTest(record=bad):
+                write_json(path, {"version": 1, "pauses": [good, bad]})
+                with self.assertRaises(UnreadablePauseState):
+                    read_pauses(self.project)
+        write_json(path, {"version": 1, "pauses": [good, good]})
+        with self.assertRaises(UnreadablePauseState):
+            read_pauses(self.project)
+
+    def test_reader_rejects_an_over_cap_store(self):
+        path = self.project.root / "health" / "pauses" / "records.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        good = {"scope": project_scope(), "cause": cause(), "ends": time_end(),
+                "created_at": "2026-01-01T00:00:00+00:00"}
+        write_json(path, {"version": 1, "pauses": [
+            {**good, "name": "p%04d" % i} for i in range(MAX_PAUSES + 1)]})
+        with self.assertRaises(UnreadablePauseState):
+            read_pauses(self.project)
 
     def test_cause_is_stored_opaquely(self):
         opaque = {"kind": "failure_brake", "error_class": "OSError",
@@ -307,6 +335,108 @@ class ScopedPauseTests(Fixture):
         self.assertNotIn("pause_cause", control)
         health = self.project.root / "health" / "worker.json"
         self.assertFalse(health.exists())
+
+
+class UnreadablePauseTests(Fixture):
+
+    def test_valid_empty_store_still_reads_as_empty(self):
+        self.assertEqual(read_pauses(self.project), [])  # no store written yet
+        path = self.project.root / "health" / "pauses" / "records.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        write_json(path, {"version": 1, "pauses": []})
+        self.assertEqual(read_pauses(self.project), [])
+        self.assertFalse(_is_paused(self.project, "worker"))
+        self.assertFalse(gate_paused(self.project, "worker"))
+
+    def test_transient_read_error_clears_on_the_next_successful_read(self):
+        path = corrupt_store(self.project)
+        with self.assertRaises(UnreadablePauseState):
+            read_pauses(self.project)
+        self.assertTrue(_is_paused(self.project, "worker"))
+        write_json(path, {"version": 1, "pauses": []})
+        self.assertEqual(read_pauses(self.project), [])
+        self.assertFalse(_is_paused(self.project, "worker"))
+        self.assertFalse(gate_paused(self.project, "worker"))
+
+    def test_unreadable_state_gates_role_and_project_scopes(self):
+        corrupt_store(self.project)
+        for role in ("worker", "reviewer", None):
+            with self.subTest(role=role):
+                self.assertTrue(_is_paused(self.project, role))
+                self.assertTrue(gate_paused(self.project, role))
+        # Neither a satisfied fact nor a distant time end can release state
+        # whose records cannot be read.
+        facts = {("unit_success", "worker"): 99}
+        when = "2040-01-01T00:00:00+00:00"
+        self.assertTrue(_is_paused(self.project, "worker", facts=facts,
+                                   current_time=when))
+        self.assertTrue(gate_paused(self.project, "worker", facts=facts,
+                                    current_time=when))
+
+    def test_gate_never_writes_over_unreadable_state(self):
+        path = corrupt_store(self.project)
+        before = path.read_bytes()
+        with patch("mizu.scoped_pause.write_json",
+                   side_effect=AssertionError("wrote over unreadable state")):
+            self.assertTrue(gate_paused(self.project, "worker"))
+            self.assertTrue(gate_paused(self.project, "worker",
+                                        current_time="2040-01-01T00:00:00+00:00"))
+        self.assertEqual(path.read_bytes(), before)
+
+    def test_gate_never_writes_over_unreadable_state_after_busy_probe(self):
+        path = corrupt_store(self.project)
+        before = path.read_bytes()
+
+        @contextlib.contextmanager
+        def busy_probe(_path, *, blocking=True, **_kwargs):
+            if not blocking:
+                raise Busy("writer in flight")
+            yield
+
+        with patch("mizu.scoped_pause.lock", side_effect=busy_probe):
+            with patch("mizu.scoped_pause.write_json",
+                       side_effect=AssertionError("wrote over unreadable state")):
+                self.assertTrue(gate_paused(self.project, "worker"))
+        self.assertEqual(path.read_bytes(), before)
+
+    def test_writers_refuse_unreadable_state_without_writing(self):
+        path = corrupt_store(self.project)
+        before = path.read_bytes()
+        with patch("mizu.scoped_pause.write_json",
+                   side_effect=AssertionError("wrote over unreadable state")):
+            self.assertIsNone(record_pause(
+                self.project, name="p", scope=role_scope(), cause=cause(),
+                ends=time_end()))
+            self.assertFalse(end_pause(self.project, "p"))
+            self.assertEqual(end_due(self.project,
+                                     current_time="2040-01-01T00:00:00+00:00",
+                                     facts={}), [])
+        self.assertEqual(path.read_bytes(), before)
+
+    def test_next_time_end_is_none_when_unreadable(self):
+        corrupt_store(self.project)
+        self.assertIsNone(next_time_end(self.project, "worker",
+                                        current_time="2029-06-01T00:00:00+00:00"))
+        self.assertIsNone(next_time_end(self.project, "worker"))
+
+    def test_clear_pauses_recovers_an_unreadable_store(self):
+        path = corrupt_store(self.project)
+        self.assertTrue(clear_pauses(self.project))
+        self.assertEqual(read_pauses(self.project), [])
+        self.assertEqual(read_json(path), {"version": 1, "pauses": []})
+        for role in ("worker", "reviewer", None):
+            with self.subTest(role=role):
+                self.assertFalse(_is_paused(self.project, role))
+                self.assertFalse(gate_paused(self.project, role))
+        self.assertTrue(clear_pauses(self.project))
+        self.assertEqual(read_pauses(self.project), [])
+
+    def test_clear_pauses_returns_false_when_the_write_fails(self):
+        corrupt_store(self.project)
+        with patch("mizu.scoped_pause.write_json", side_effect=OSError("read-only")):
+            self.assertFalse(clear_pauses(self.project))
+        with self.assertRaises(UnreadablePauseState):
+            read_pauses(self.project)
 
 
 class _ReachedGuard(Exception):

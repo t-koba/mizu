@@ -13,7 +13,8 @@ fact end is met; due records are then retired at the next gate. The observed
 fact generation comes from durable success events; the kernel matches the name
 and generation, never the opaque cause. The failure reaction that decides when
 to record a pause is configuration policy, kept outside this mechanism. Reads
-fail closed and never raise.
+fail closed by raising ``UnreadablePauseState``: unreadable state is never an
+empty store, and only an explicit operator clear may remove it.
 """
 from __future__ import annotations
 
@@ -42,6 +43,10 @@ END_FACT = "fact"
 END_ANY = "any"
 #: Maximum sub-conditions of one any-of end; nested any-of is refused.
 MAX_ANY_ENDS = 8
+
+
+class UnreadablePauseState(Exception):
+    """The scoped-pause store cannot be read as a valid record set."""
 
 
 def _path(project):
@@ -130,27 +135,34 @@ def _valid_record(record) -> bool:
 def read_pauses(project) -> list:
     """Return validated pause records, deduplicated by name, capped and ordered.
 
-    Malformed records and malformed containers fail closed as empty. Never
-    raises: corrupt managed state must not break the reader of a pause.
+    A valid empty store returns ``[]``. An unreadable or malformed store — a
+    read failure, invalid container or version, invalid or duplicate records,
+    or more than the cap — raises ``UnreadablePauseState`` instead of posing
+    as an empty store.
     """
+    # A missing store is a valid empty store; a store that exists but cannot
+    # be parsed as a valid record set is not.
     try:
-        value = read_json(_path(project), None, max_bytes=MAX_RECORD_BYTES)
-    except Exception:
-        return []
+        value = read_json(_path(project), {"version": 1, "pauses": []},
+                          max_bytes=MAX_RECORD_BYTES)
+    except Exception as exc:
+        raise UnreadablePauseState("scoped-pause store cannot be read") from exc
     if not isinstance(value, dict) or value.get("version") != 1:
-        return []
+        raise UnreadablePauseState("invalid scoped-pause store container")
     records = value.get("pauses")
     if not isinstance(records, list):
-        return []
+        raise UnreadablePauseState("scoped-pause records are not a list")
+    if len(records) > MAX_PAUSES:
+        raise UnreadablePauseState("scoped-pause store exceeds the record cap")
     seen = set()
     kept = []
     for record in records:
-        if not _valid_record(record) or record["name"] in seen:
-            continue
+        if not _valid_record(record):
+            raise UnreadablePauseState("invalid scoped-pause record")
+        if record["name"] in seen:
+            raise UnreadablePauseState("duplicate scoped-pause name")
         seen.add(record["name"])
         kept.append(record)
-        if len(kept) >= MAX_PAUSES:
-            break
     return sorted(kept, key=lambda item: item["name"])
 
 
@@ -158,7 +170,8 @@ def record_pause(project, *, name, scope, cause, ends):
     """Persist one pause record, replacing any record with the same name.
 
     Idempotent for an identical record. Never raises; returns the stored
-    record or None when any field is invalid or the cap is reached.
+    record or None when any field is invalid, the cap is reached, or the
+    store is unreadable.
     """
     if not (_valid_name(name) and _valid_scope(scope) and _valid_cause(cause)
             and _valid_end(ends)):
@@ -188,7 +201,7 @@ def record_pause(project, *, name, scope, cause, ends):
 
 
 def end_pause(project, name) -> bool:
-    """Remove one named pause. Idempotent; never raises."""
+    """Remove one named pause; unreadable state is left untouched. Never raises."""
     if not _valid_name(name):
         return False
     try:
@@ -199,6 +212,20 @@ def end_pause(project, name) -> bool:
                 return True
             _write_records(project, kept)
             return True
+    except Exception:
+        return False
+
+
+def clear_pauses(project) -> bool:
+    """Unconditionally clear the scoped-pause store; operator remediation only.
+
+    Idempotent and never raises: returns False when the writer lock or the
+    write fails. This is the only path allowed to clear unreadable state.
+    """
+    try:
+        with lock(_lock_path(project)):
+            _write_records(project, [])
+        return True
     except Exception:
         return False
 
@@ -301,7 +328,8 @@ def next_time_end(project, role_name, *, current_time=None):
     Pure and lock-free: this is a wake-deadline fact, not an admission gate.
     Fact ends are deliberately ignored here because their state change is a
     watched file write; only a time end can pass with no writer. Malformed
-    timestamps fail closed by contributing no deadline. Never raises.
+    timestamps and unreadable stores fail closed by contributing no deadline.
+    Never raises.
     """
     when = now() if current_time is None else current_time
     best = None
@@ -352,6 +380,8 @@ def is_paused(project, role_name, *, current_time=None, facts=None, control=None
     try:
         return _records_gate(read_pauses(project), role_name,
                              current_time=when, facts=facts)
+    except UnreadablePauseState:
+        return True
     except Exception:
         return False
 
@@ -378,7 +408,9 @@ def gate_paused(project, role_name, *, current_time=None, facts=None, control=No
     behind a stale lock inode and an active, not-due pause both need no write.
     A busy probe or any due record takes the blocking writer lock, re-reads
     and revalidates the store under it, and retires only records still due,
-    persisting survivors once. Ends are matched solely through ``pause_ended``;
+    persisting survivors once. An unreadable store gates every role in both
+    probe and writer paths without any write. Ends are matched solely through
+    ``pause_ended``;
     causes are never read. Facts resolve lazily only when records exist. If a
     retirement pass fails, the pure ``is_paused`` gate decides from the same
     records, so a failed write cannot change admission; retirement is retried
@@ -409,6 +441,8 @@ def gate_paused(project, role_name, *, current_time=None, facts=None, control=No
         # A writer owns the lock: wait for it below instead of deciding from
         # a store it may still be changing.
         pass
+    except UnreadablePauseState:
+        return True
     except Exception:
         return is_paused(project, role_name, current_time=when,
                          facts=facts, control=control)
@@ -421,6 +455,8 @@ def gate_paused(project, role_name, *, current_time=None, facts=None, control=No
             if ended:
                 _write_records(project, keep)
             return gated
+    except UnreadablePauseState:
+        return True
     except Exception:
         return is_paused(project, role_name, current_time=when,
                          facts=facts, control=control)
@@ -430,7 +466,8 @@ def end_due(project, *, current_time, facts) -> list:
     """End every pause whose fact/time condition is met; return names ended.
 
     Reads the current records, removes the due ones and persists the rest in
-    one lock. Matching uses only scope-independent end fields. Never raises.
+    one lock. Matching uses only scope-independent end fields; an unreadable
+    store yields no endings and no write. Never raises.
     """
     try:
         with lock(_lock_path(project)):

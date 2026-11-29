@@ -164,6 +164,15 @@ class ResumeHealthTests(Fixture):
         self.assertFalse(self.project.control()["paused"])
         self.assertEqual(self._failures(), 1)
 
+    def test_resume_clears_a_corrupt_pause_store(self):
+        path = self.project.root / "health" / "pauses" / "records.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("not json")
+        self.project.set_control(paused=True, reason="manual")
+        _cmd_resume(self.config, self.project, SimpleNamespace())
+        self.assertEqual(read_pauses(self.project), [])
+        self.assertFalse(self.project.control()["paused"])
+
     def test_explicit_wake_advances_operator_generation(self):
         self.project.set_control(wake_generation="before-explicit-wake")
         result = _cmd_wake(self.config, self.project, SimpleNamespace())

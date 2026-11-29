@@ -137,6 +137,7 @@ class FailureReactionTests(Fixture):
                                reaction, failures=1)
         status = self.project.status()
         self.assertEqual(status["control"]["paused"], False)
+        self.assertFalse(status["scoped_pause_unreadable"])
         self.assertEqual(len(status["scoped_pauses"]), 1)
         shown = status["scoped_pauses"][0]
         self.assertEqual(shown["name"], "failure-project")
@@ -144,6 +145,14 @@ class FailureReactionTests(Fixture):
         self.assertTrue(_valid_end(shown["ends"]))
         self.assertFalse(shown["ended"])
         self.assertFalse(self.project.control()["paused"])
+
+    def test_corrupt_pause_store_is_reported_unreadable_in_status(self):
+        path = self.project.root / "health" / "pauses" / "records.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("not json")
+        status = self.project.status()
+        self.assertTrue(status["scoped_pause_unreadable"])
+        self.assertEqual(status["scoped_pauses"], [])
 
 
 class FailureReactionConfigTests(Fixture):
