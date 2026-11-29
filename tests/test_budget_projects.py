@@ -422,6 +422,27 @@ class PerProjectBudgetTests(unittest.TestCase):
         self.assertEqual(budget.peek("alpha", day=day)["used"], 9)
         self.assertEqual(budget.audit(day=day)["zone"], "UTC")
 
+    def test_peek_is_current_for_an_unconverted_legacy_day(self):
+        budget = Budget(self.root, 5)
+        day = budget._today()
+        legacy = self.root / f"{day}.json"
+        body = canonical({"requests": ["old-1", "old-2"],
+                          "projects": {"alpha": ["old-1"]}})
+        legacy.write_bytes(body)
+        ledger = DayLedger(self.root, day)
+        with patch.object(budget, "gc", side_effect=AssertionError("gc called")):
+            project_report = budget.peek("alpha", day=day)
+            shared_report = budget.peek(day=day)
+        self.assertEqual(project_report["status"], "current")
+        self.assertEqual(project_report["used"], 1)
+        self.assertEqual(shared_report["status"], "current")
+        self.assertEqual(shared_report["used"], 2)
+        self.assertEqual(shared_report["bytes"], len(body))
+        self.assertEqual(legacy.read_bytes(), body)
+        self.assertFalse(ledger.log_path.exists())
+        self.assertFalse(ledger.counts_path.exists())
+        self.assertFalse(ledger.meta_path.exists())
+
     def test_legacy_conversion_runs_once_and_replay_is_idempotent(self):
         budget = Budget(self.root, 5)
         day = budget._today()

@@ -333,7 +333,7 @@ class Budget:
         legacy = self._legacy_view(ledger.day, bounded=bounded)
         if not legacy["present"]:
             return view
-        view.update({key: legacy[key] for key in ("shared", "projects", "bytes", "malformed")})
+        view.update({key: legacy[key] for key in ("present", "shared", "projects", "bytes", "malformed")})
         return view
 
     @staticmethod
