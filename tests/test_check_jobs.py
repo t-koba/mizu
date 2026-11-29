@@ -3762,6 +3762,53 @@ class ResultDeliveryLifecycleTests(Fixture):
         self.assertIn(fresh['id'], [j['id'] for j in
                                     check_jobs.prompt_projection(self.context())['check_jobs']])
 
+    def test_setup_failure_before_handoff_keeps_terminal_result_eligible(self):
+        from mizu.runtime import Engine
+
+        def finish(ctx, *_):
+            ctx.handle('finish', {'outcome': 'continue', 'summary': 'Observed the check result',
+                                  'next_step': 'Inspect the result later',
+                                  'state': 'Now: observed.\nNext: inspect the result later'})
+
+        job = self.submit()
+        self.run_job()
+        job_id = job['id']
+        def shown():
+            # Terminal rows only: a queued or running job is never a result.
+            return [j['id'] for j in check_jobs.prompt_projection(self.context())['check_jobs']
+                    if j.get('status') in check_jobs.TERMINAL_WAKE_STATUSES]
+        self.assertIn(job_id, shown())
+        self.assertTrue(check_jobs.wake_ready(self.project, 'worker'))
+        sidecars = check_jobs.root(self.project) / job_id
+
+        # The prompt is built but never reaches the driver: a failure inside
+        # dispatch_evidence.execute, before its handoff callback, must not
+        # consume the wake or hide the result from a later opening.
+        with patch('mizu.engine_run.dispatch_evidence.execute',
+                   side_effect=OSError('setup failed before handoff')), \
+                self.assertRaisesRegex(OSError, 'setup failed before handoff'):
+            Engine(self.config, driver=ScriptDriver(finish)).run(
+                self.project, 'worker', event_trigger=True)
+        self.assertFalse((sidecars / 'wake.json').exists())
+        self.assertFalse((sidecars / 'delivered.json').exists())
+        self.assertTrue(check_jobs.wake_ready(self.project, 'worker'))
+        self.assertIn(job_id, shown())
+        self.assertEqual(check_jobs.result(self.context(), job_id)['status'], 'completed')
+
+        # A successful handoff then delivers the same result exactly once.
+        engine = Engine(self.config, driver=ScriptDriver(finish))
+        self.assertEqual(engine.run(self.project, 'worker', event_trigger=True)['status'],
+                         'completed')
+        self.assertFalse(check_jobs.wake_ready(self.project, 'worker'))
+        self.assertNotIn(job_id, shown())
+        self.assertIn(job_id, [j['id'] for j in check_jobs.list_jobs(
+            self.project, 'worker', include_acknowledged=True)])
+        self.assertEqual(check_jobs.result(self.context(), job_id)['status'], 'completed')
+        # A further opening cannot replay it, while explicit reads stay available.
+        engine.run(self.project, 'worker', event_trigger=True)
+        self.assertNotIn(job_id, shown())
+        self.assertEqual(check_jobs.result(self.context(), job_id)['status'], 'completed')
+
     def test_lifecycle_releases_superseded_results_and_keeps_current_ones(self):
         jobs = [self.submit() for _ in range(5)]
         for job in jobs:

@@ -432,14 +432,20 @@ class EngineRunMixin:
                 # changes, so a setup failure cannot consume an unseen wake.
                 delivery_settlement.register(context)
                 decoded = json.loads(prompt)
-                # Credit only the queue content actually serialized into this
-                # unit's opening, and only at the real prompt handoff boundary
-                # in dispatch_evidence.execute. A role whose prompt omits the
-                # `queues` section was handed no queue content, so nothing is
-                # credited. Deferring to the handoff keeps a setup failure
+                # Credit only the content actually serialized into this unit's
+                # opening (queues, failures and terminal check results), and
+                # only at the real prompt handoff boundary in
+                # dispatch_evidence.execute. A role whose prompt omits one of
+                # these sections was handed none of that content, so nothing
+                # is credited. Deferring to the handoff keeps a setup failure
                 # before the driver call from consuming an unseen wake.
                 opening_queues = decoded.get("queues", [])
                 opening_failures = decoded.get("failure_events", [])
+                # Only terminal results actually present in this bounded prompt
+                # are eligible for delivery credit at the real handoff boundary.
+                opening_results = [
+                    j['id'] for j in decoded.get('check_jobs', [])
+                    if j.get('status') in check_jobs.TERMINAL_WAKE_STATUSES]
 
                 def credit_opening_handoff():
                     try:
@@ -449,6 +455,16 @@ class EngineRunMixin:
                         pass
                     try:
                         failure_events.record_delivery(project, role_name, opening_failures)
+                    except (Denied, OSError, ValueError, TypeError):
+                        pass
+                    try:
+                        check_jobs.mark_wake_delivered(project, role_name,
+                                                       opening_results, run_id)
+                    except (Denied, OSError, ValueError, TypeError):
+                        pass
+                    try:
+                        check_jobs.mark_opening_delivered(project, role_name,
+                                                          opening_results, run_id)
                     except (Denied, OSError, ValueError, TypeError):
                         pass
 
@@ -475,14 +491,7 @@ class EngineRunMixin:
                 # A scheduling delivery is not acknowledgement of unread output.
                 # The same opening-prompt facts seed this unit's in-run steer
                 # presentation, so a result shown here is never steered again.
-                context.check_steer_seen = frozenset(
-                    j['id'] for j in decoded.get('check_jobs', [])
-                    if j.get('status') in check_jobs.TERMINAL_WAKE_STATUSES)
-                # Mark only terminal results actually present in this bounded prompt.
-                check_jobs.mark_wake_delivered(project, role_name,
-                    list(context.check_steer_seen), run_id)
-                check_jobs.mark_opening_delivered(project, role_name,
-                    list(context.check_steer_seen), run_id)
+                context.check_steer_seen = frozenset(opening_results)
                 # Settle only the frozen CI observation actually offered, once
                 # before dispatch; prompt construction may have raced a cache update.
                 if ci_failures:

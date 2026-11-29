@@ -1119,18 +1119,21 @@ sets the wake deadline
 (see [results and waiting](check-jobs.md#results-and-waiting)).
 
 Readiness/status polling has no side effects. After locked admission and prompt
-construction, just before execution, Engine writes a `check-jobs/<id>/wake.json`
-sidecar under `check-jobs.lock` for each eligible terminal summary in that prompt.
-The record contains the job `id`, owning `role` and dispatch `run`; there is at
-most one per owned job. Existence suppresses only the automatic wake, including
-when malformed (fail closed for scheduling). It is not a second result store,
-output acknowledgement, or acceptance evidence. Repeated dispatch bookkeeping
-is idempotent. A crash after marking but before the model receives the prompt
-can lose this automatic attempt; unread results remain retrievable and an exact
-explicit wait can still wake. No model-receipt/exactly-once execution guarantee
-is made. Marking failures fail the dispatch instead of acknowledging unread
-output. The sidecar lives with the existing job directory; retention and result
-authority do not change.
+construction, at the actual prompt handoff immediately before execution, Engine
+writes a `check-jobs/<id>/wake.json` sidecar under `check-jobs.lock` and records
+opening delivery for each eligible terminal summary in that prompt.
+Each sidecar contains the job `id`, owning `role` and dispatch `run`; there is
+at most one per owned job. A wake marker's existence suppresses only the
+automatic wake, including when malformed (fail closed for scheduling). It is
+not a second result store, output acknowledgement, or acceptance evidence.
+Repeated dispatch bookkeeping is idempotent. A failure before that handoff
+leaves the markers unwritten, so the result stays eligible for a later opening;
+a driver failure after the handoff still counts as presented. Unread results
+remain retrievable, and an exact explicit wait can still wake. No
+model-receipt/exactly-once execution guarantee is made. Marking failures are
+contained with the other handoff measurement credits: one failed credit cannot
+block another or fail dispatch. The sidecar lives with the existing job
+directory; retention and result authority do not change.
 
 Automatic wake candidates take priority in the existing bounded prompt job page
 (32 summaries, within the aggregate 65,536-byte check projection). Only
