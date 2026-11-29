@@ -9,6 +9,7 @@ from unittest.mock import patch
 from support import Fixture, forget_ledger
 from test_check_jobs import FakeSandbox
 from mizu import acceptance, check_job_index, check_jobs, ledger
+from mizu.errors import Denied
 from mizu.fs import lock, write_json
 
 
@@ -200,6 +201,59 @@ class CheckJobIndexTests(Fixture):
             self.assertTrue([statement for statement in recording.sql
                              if statement.startswith('DELETE FROM check_completion_changes')])
         self.assertEqual((before, after), (1, 0))
+
+    def test_read_only_intent_replay_omits_unstable_job_while_durable_replay_fails(self):
+        job, stable = self.queue(), self.queue('two', 'reviewer')
+        self.build()
+        with contextlib.closing(sqlite3.connect(self.project.root / ledger.NAME)) as db, db:
+            db.execute("INSERT OR REPLACE INTO intents(domain, key, hint) "
+                       "VALUES ('check_jobs', ?, NULL)", (job['id'],))
+        original = acceptance.read_job
+
+        def unstable(project, job_id):
+            if job_id == job['id']:
+                raise Denied('File changed while reading; retry at a stable boundary')
+            return original(project, job_id)
+
+        with patch('mizu.acceptance.read_job', side_effect=unstable):
+            with self.project.ledger.read('check_jobs', locked=False) as db:
+                ids = {row[0] for row in db.execute('SELECT id FROM check_jobs')}
+            self.assertEqual(ids, {stable['id']})
+            with self.assertRaises(Denied):
+                with self.project.ledger.read('check_jobs', locked=True):
+                    pass
+        self.assertIn((job['id'],), rows(self.project.root)[1])  # Intent still pending.
+
+    def test_read_only_rebuild_omits_unstable_job_while_audit_fails_closed(self):
+        job = self.queue()
+        self.build()
+        forget_ledger(self.project.root)
+        with patch('mizu.acceptance.read_job',
+                   side_effect=Denied('File changed while reading; retry at a stable boundary')):
+            with self.project.ledger.read('check_jobs', locked=False) as db:
+                self.assertEqual(db.execute('SELECT id FROM check_jobs WHERE id=?',
+                                            (job['id'],)).fetchall(), [])
+            with self.assertRaises(Denied):
+                with self.project.ledger.read('check_jobs', locked=True):
+                    pass
+            with self.assertRaises(Denied):
+                self.project.work_items.audit()
+
+    def test_read_only_replay_keeps_unsafe_denial_fatal(self):
+        job = self.queue()
+        self.build()
+        forget_ledger(self.project.root)
+        original = acceptance.read_job
+
+        def unsafe(project, job_id):
+            if job_id == job['id']:
+                raise Denied('unsafe shared path')
+            return original(project, job_id)
+
+        with patch('mizu.acceptance.read_job', side_effect=unsafe):
+            with self.assertRaisesRegex(Denied, 'unsafe shared path'):
+                with self.project.ledger.read('check_jobs', locked=False) as db:
+                    db.execute('SELECT id FROM check_jobs').fetchall()
 
     def test_wake_readiness_reads_columns_not_files(self):
         job = self.queue()

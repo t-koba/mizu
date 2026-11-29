@@ -10,6 +10,8 @@ never on a read. Subscription overlays (a job sharing another's execution)
 are applied by readers from the original's row, because they change
 whenever the original does. Wait files have their own rows in the same domain;
 a null wait job ID means unknown reference state, never an absent reference.
+An advisory read-only projection omits an entry whose producer cannot be read
+at a stable boundary; durable replay and audits still fail closed.
 """
 from __future__ import annotations
 
@@ -225,7 +227,26 @@ class CheckJobSource:
         except (Denied, LimitExceeded, ValueError, UnicodeError, RecursionError):
             return name, None  # Unknown reference state protects all candidates.
 
-    def ledger_entries(self, *, recover: bool, skip=frozenset()):
+    def _advisory_row(self, name: str, *, recover: bool, advisory: bool):
+        """Replay one entry; an advisory read omits a producer changed mid-read.
+
+        ``safe_read`` reports a file replaced during a read as ``Denied`` with a
+        ``File changed ...`` message. That is the only instability an advisory
+        projection may omit: the writer is mid-replacement and a later stable
+        replay sees the settled row. Every other ``Denied`` is a security or
+        integrity failure (unsafe links, hardlinks, special leaves, shared
+        paths, corrupt proof) and stays fatal even for advisory readers. Durable
+        replay and audits always fail closed, so an intent stays pending until
+        a stable replay succeeds.
+        """
+        try:
+            return self._wait_row(name) if name.endswith(".wait.json") else self._row(name)
+        except Denied as exc:
+            if recover or not advisory or not str(exc).startswith("File changed"):
+                raise
+            return None
+
+    def ledger_entries(self, *, recover: bool, skip=frozenset(), advisory: bool = True):
         base = self.project.root / "check-jobs"
         from . import acceptance
         if not acceptance._present(self.project.root, "check-jobs"):
@@ -237,21 +258,22 @@ class CheckJobSource:
             if stat.S_ISLNK(info.st_mode):
                 raise Denied("Unsafe acceptance producer directory")
             if child.name.endswith(".wait.json"):
-                yield self._wait_row(child.name)
+                yield self._advisory_row(child.name, recover=recover, advisory=advisory)
             elif stat.S_ISDIR(info.st_mode):
-                row = self._row(child.name)
+                row = self._advisory_row(child.name, recover=recover, advisory=advisory)
                 if row is not None:
                     yield row
 
     def ledger_item(self, key: str, hint, *, recover: bool) -> list:
-        row = self._wait_row(key) if key.endswith(".wait.json") else self._row(key)
+        row = self._advisory_row(key, recover=recover, advisory=True)
         return [] if row is None else [row]
 
 
 def audit(ledger, *, repair: bool) -> dict:
     """Validate every job record and compare the files' replay with the index."""
     from .work_items import MAX_OPEN_PAGE_ROWS
-    files = {row[0]: row for row in ledger.domains["check_jobs"][1].ledger_entries(recover=False)}
+    files = {row[0]: row for row in ledger.domains["check_jobs"][1].ledger_entries(
+        recover=False, advisory=False)}
     snapshot = ledger.snapshot("check_jobs")
     state, indexed = ("missing", {}) if snapshot is None else snapshot
     corrupt = sorted(key for key, row in files.items() if not row[1])
