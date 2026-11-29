@@ -53,16 +53,7 @@ def expected_id(item, rev, status):
 class WorkConversion(Fixture):
     def setUp(self):
         super().setUp()
-        self.declare_proof_bundle()
         self.store = self.project.work_items
-
-    def declare_proof_bundle(self):
-        """Declare the example field in this test's copy of the product config."""
-        text = self.file.read_text()
-        marker = 'proof = {type = "digest"}\n'
-        self.assertIn(marker, text)
-        self.file.write_text(text.replace(
-            marker, marker + 'proof_bundle = {type = "string", max = 131593}\n', 1))
 
 
     def env(self):
