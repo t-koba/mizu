@@ -649,12 +649,15 @@ def read_prompt_state(directory):
     return record
 
 
-def write_prompt_state(directory, *, snapshot, generation, broker_grant=None, row_details=None,
-                       sections=None):
+def write_prompt_state(directory, *, snapshot, generation, note_snapshot=None,
+                       broker_grant=None, row_details=None, sections=None):
     """Atomically replace the published cursor, grant and bounded row hashes.
 
     ``generation`` records the conversation that dispatched this snapshot so a
-    later rotation can no longer claim its finish note. ``broker_grant`` is
+    later rotation can no longer claim its finish note. ``note_snapshot`` binds
+    the finish note to the snapshot this dispatch produced; a reader that only
+    observed another conversation's snapshot passes None and clears the binding.
+    ``broker_grant`` is
     replaced with this cursor only when a settled driver selection proved the
     session and bounded broker tool surface; cursors without it remain valid.
     ``row_details`` is captured before dispatch and supplied only for an
@@ -667,6 +670,7 @@ def write_prompt_state(directory, *, snapshot, generation, broker_grant=None, ro
         raise ConfigError('Invalid session generation')
     write_json(directory / "prompt_state.json",
                {"snapshot": snapshot, "generation": generation, "created_at": now(),
+                "note_snapshot": note_snapshot,
                 **({"broker_grant": broker_grant} if broker_grant is not None else {}),
                 **({"row_details": row_details} if row_details is not None else {}),
                 **({"sections": sorted(set(sections))} if sections is not None else {})})

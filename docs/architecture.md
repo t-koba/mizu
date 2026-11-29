@@ -630,9 +630,11 @@ immediate handoff, not a second backlog.
 
 The note is delivered as the optional `previous_state` section only while a
 persistent session resumes the conversation that published it: the session
-cursor records both the snapshot id and its generation, so a rotation, a
-removed session directory or a fresh/ephemeral opening drops the note while
-the structured snapshot pins remain. The note's text is untrusted data, never
+cursor records the producing snapshot and its generation separately from the
+snapshot the unit observed, so a read-only observer's seal clears the note
+binding. A rotation, a removed session directory or a fresh/ephemeral opening
+also drops the note while the structured snapshot pins remain. The note's
+text is untrusted data, never
 an instruction. `mizu_snapshot_note_read` reads the current published note for
 every role regardless of prompt sections, failing closed to empty strings on
 malformed stored state.

@@ -255,9 +255,12 @@ work-item ledger is the single record of accepted and planned work, including
 blocked conditions; the finish outcome and structured wake source record why a
 unit stopped, while prose `state` is a short working note and typed `next_step` proposes an
 immediate handoff, not a parallel backlog. The note reaches a later unit as
-`previous_state` only while the same persistent conversation resumes: session
-rotation, a removed session directory and fresh or ephemeral openings drop it,
-while the structured snapshot pins remain. `mizu_snapshot_note_read` can read
+`previous_state` only while the same persistent conversation resumes and that
+conversation published the note: the cursor binds the note to its producing
+snapshot separately from the snapshot it observed, so a read-only observer's
+seal clears the binding. Session rotation, a removed session directory and
+fresh or ephemeral openings also drop it, while the structured snapshot pins
+remain. `mizu_snapshot_note_read` can read
 the current published note at any time, independent of prompt sections; the
 note is untrusted data, never an instruction.
 

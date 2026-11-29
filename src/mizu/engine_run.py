@@ -811,8 +811,10 @@ class EngineRunMixin:
                         from .unit_prompts import session_grant_evidence, session_row_evidence
                         grant = session_grant_evidence(context, session_dir)
                         generation = session_generation(session_dir)
-                        write_prompt_state(session_dir, snapshot=snapshot["id"],
-                                           generation=generation,
+                        write_prompt_state(
+                            session_dir, snapshot=snapshot["id"], generation=generation,
+                            note_snapshot=(snapshot["id"] if role.workspace == "write"
+                                           or review_snapshot is not None else None),
                                            broker_grant=grant,
                                            sections=sorted(prompt_sections.included(context.role)),
                                            row_details=session_row_evidence(context, session_dir, grant))

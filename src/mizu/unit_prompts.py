@@ -502,9 +502,10 @@ def _published_snapshot(context: Context) -> dict:
 def _previous_state(context: Context) -> str | None:
     """The finish note only while this dispatch resumes the noting conversation.
 
-    Schema: a bounded note string, or None. Trust: local session cursor and
-    generation records, checked against the opening's pinned snapshot id; the
-    note is untrusted data and is never interpreted as an instruction. Bounds:
+    Schema: a bounded note string, or None. Trust: the cursor's explicit note
+    binding and generation, checked against the opening's pinned snapshot id;
+    observing a snapshot does not make its note yours. The note is untrusted
+    data and is never interpreted as an instruction. Bounds:
     the finish-note character ceiling already validated at seal time. Rotation
     (a generation bump), a reset (missing session directory), a stale cursor,
     malformed records, and ephemeral or non-persistent dispatches deliver None.
@@ -516,7 +517,8 @@ def _previous_state(context: Context) -> str | None:
     try:
         from .engine_config import read_prompt_state, session_generation
         cursor = read_prompt_state(Path(directory))
-        if (not isinstance(cursor, dict) or cursor.get("snapshot") != context.snapshot.get("id")
+        if (not isinstance(cursor, dict)
+                or cursor.get("note_snapshot") != context.snapshot.get("id")
                 or type(cursor.get("generation")) is not int
                 or cursor["generation"] != session_generation(directory)):
             return None
