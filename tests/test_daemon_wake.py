@@ -45,10 +45,14 @@ class DaemonWakeTests(unittest.TestCase):
         self.assertIsNotNone(run_health.emit_success_event(
             project, "observer", "first", at="2026-01-01T00:00:00Z"))
         baseline = daemon_wake.fingerprint(self.root)
-        # Steady state: the success directory already exists, so only its
-        # direct child changes when the observer emits a new success fact.
-        self.assertIsNotNone(run_health.emit_success_event(
-            project, "observer", "second", at="2026-01-01T00:00:01Z"))
+        # Steady state: the success directory already exists, so the writer's
+        # explicit hint is the portable wake signal, not child-creation mtime.
+        success_dir = self.root / "health" / "events" / "success"
+        with patch("mizu.run_health.touch_directory",
+                   wraps=fs.touch_directory) as touch:
+            self.assertIsNotNone(run_health.emit_success_event(
+                project, "observer", "second", at="2026-01-01T00:00:01Z"))
+            touch.assert_called_once_with(success_dir)
         self._eventually_changed(baseline)
 
     def test_fingerprint_stable_and_identity_aware(self):

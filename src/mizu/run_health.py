@@ -7,7 +7,7 @@ import os
 
 from . import scoped_pause
 from .errors import Cancelled, CaptureLimitExceeded, MissingFinish
-from .fs import ID, now, read_json, write_json
+from .fs import ID, now, read_json, touch_directory, write_json
 from .snapshot import MAX_MISSING_FINISH_STREAK, missing_finish_streak
 
 #: Bounded human-readable failure text retained in a role health record.
@@ -196,6 +196,10 @@ def emit_success_event(project, role_name, run_id, *, at=None):
             "generation": generation,
         }
         write_json(path, record)
+        # Success facts can end a scoped pause. Publish a portable mtime hint
+        # on the nested directory so an idle daemon observes the new fact even
+        # where replacing a child does not advance the directory timestamp.
+        touch_directory(path.parent)
         return record
     except Exception:
         return None
