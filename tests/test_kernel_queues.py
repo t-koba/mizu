@@ -284,6 +284,35 @@ class QueueStoreTests(unittest.TestCase):
         with self.assertRaises(Denied):
             self.store.append("tasks", BODY, "operator", id=message_id)
 
+    def test_replacement_before_delivery_does_not_block_age_retention(self):
+        old = self.store.append("tasks", {"title": "draft"}, "operator", now=OLD)
+        new = self.store.append("tasks", {"title": "final"}, "operator",
+                                replaces=old["id"], now=OLD)
+        for reader in ("role:alpha", "role:beta"):
+            page = self.store.read("tasks", reader, now=NOW)
+            self.assertEqual([m["id"] for m in page["messages"]], [new["id"]])
+            self.assertFalse(self.store.delivered("tasks", old["seq"], reader))
+        with self.store._locked():
+            self.store._retain("tasks", parse_queues(DECLARATIONS)["tasks"],
+                               _instant(NOW, "now"))
+        bodies = sorted(p.name for p in (self.root / "queues" / "tasks" / "messages").glob("*.json"))
+        self.assertEqual(bodies, [f"{new['seq']:020d}.json"])
+
+    def test_replace_retry_after_target_removal_is_idempotent(self):
+        old = self.store.append("notes", {}, "role:alpha", now=OLD)
+        for reader in ("role:alpha", "operator"):
+            self.store.record_delivery("notes", old["seq"], reader, "test", now=NOW)
+        message_id = "da" * 16
+        new = self.store.append("notes", {}, "role:alpha", id=message_id,
+                                replaces=old["id"], now=OLD)
+        with self.store._locked():
+            self.store._retain("notes", parse_queues(DECLARATIONS)["notes"],
+                               _instant(NOW, "now"))
+        self.assertFalse((self.root / "queues" / "notes" / "messages"
+                          / f"{old['seq']:020d}.json").exists())
+        self.assertEqual(self.store.append("notes", {}, "role:alpha", id=message_id,
+                                           replaces=old["id"], now=OLD), new)
+
     def test_removing_a_replaced_message_removes_its_replacement_fact(self):
         old = self.store.append("tasks", BODY, "operator")
         self.store.append("tasks", BODY, "operator", replaces=old["id"])

@@ -612,15 +612,10 @@ class QueueStore:
                 raise Denied(f"Queue {declaration.name} with retain_last does not accept "
                              "refs or delayed messages")
             self._check_refs(ref_ids, actor)
-            if replaces is not None:
-                if declaration.retain_last is not None:
-                    raise Denied(f"Queue {declaration.name} with retain_last does not accept "
-                                 "replacements")
-                target = self._message_by_id(replaces)
-                if (target is None or target["queue"] != declaration.name
-                        or target.get("author") != actor):
-                    raise Denied(f"Message {replaces} is not this author's message in "
-                                 f"{declaration.name}")
+            # An identical retry is a read of the committed message, not a new
+            # write. Resolve it before validating a replacement target: the
+            # target can be aged out, and the stored message already records
+            # both its author and what it replaced.
             if id is not None:
                 pointer = self._id_pointer(id)
                 existing = self._message_by_id(id) if pointer is not None else None
@@ -635,6 +630,15 @@ class QueueStore:
                     if not same:
                         raise Denied(f"Message id {id} already carries different content")
                     return existing
+            if replaces is not None:
+                if declaration.retain_last is not None:
+                    raise Denied(f"Queue {declaration.name} with retain_last does not accept "
+                                 "replacements")
+                target = self._message_by_id(replaces)
+                if (target is None or target["queue"] != declaration.name
+                        or target.get("author") != actor):
+                    raise Denied(f"Message {replaces} is not this author's message in "
+                                 f"{declaration.name}")
             if replaces is not None:
                 by = self._replaced_by(declaration.name, target["seq"])
                 if by is not None:
@@ -1514,9 +1518,14 @@ class QueueStore:
                 break
             # A role:* reader has no concrete delivery fact, so coverage
             # cannot be proven: fail closed rather than drop a message another
-            # role may read.
-            if any(reader == "role:*" or not self.delivered(queue, seq, reader)
-                   for reader in declaration.read):
+            # role may read. A replaced message can never gain a delivery fact
+            # because readers skip it; its replacement fact is the notice that
+            # superseded it, so it does not hold the retained prefix.
+            if any(reader == "role:*" for reader in declaration.read):
+                break
+            if (self._replaced_by(queue, seq) is None
+                    and any(not self.delivered(queue, seq, reader)
+                            for reader in declaration.read)):
                 break
             if self._refs_to(message["id"]):
                 if blocked is None:
