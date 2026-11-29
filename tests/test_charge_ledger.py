@@ -96,7 +96,7 @@ class ChargeLedgerTests(unittest.TestCase):
                     parse_charge_line(line)
 
     def test_appends_add_constant_bytes_and_pages_through_all_records(self):
-        total = 2000
+        total = READ_PAGE + 1  # crosses into a second page without 2000 real appends
         deltas = self._append(self.ledger, total)
         expected = len(charge_line(self._even(0)))
         self.assertEqual(min(deltas), expected)
@@ -542,7 +542,7 @@ class ChargeLedgerTests(unittest.TestCase):
         self.assertEqual(len(self.ledger.read_from(0)), 2)
 
     def test_admit_writes_one_bounded_line_per_charge(self):
-        total = 2000
+        total = 11  # crosses the ordinal digit-width boundary without 2000 admits
 
         def identity(i):
             # Compensate for the ordinal's digit count as _even() does.
