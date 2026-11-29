@@ -2540,7 +2540,7 @@ exceeds `record_limit` names that bound (a full index is not an incomplete
 scan). When the writer index reaches its record or byte bound it collects only
 receipts that nothing references: no retained snapshot with the same exact
 code digest on any branch, no pending CI request naming the publication, no
-pending work-item CI or publication CI wait, no lineage observation bound to
+pending work-item CI, publication CI or proposal merge wait, no lineage observation bound to
 the configured promotion target, and never the newest receipt of a branch or
 the incoming receipt. Reference discovery is bounded by this policy; any
 uncertain or corrupt evidence pins candidates instead of deleting them. There

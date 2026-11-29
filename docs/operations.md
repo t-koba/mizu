@@ -931,8 +931,8 @@ bound.
 
 Receipt writes enforce `[publication_evidence]` bounds on their writer-owned
 index. At a bound the writer collects only receipts that no retained snapshot,
-pending CI request, pending work-item wait, bound promotion lineage or newer
-same-branch receipt references; uncertain discovery pins candidates and refuses
+pending CI request, pending work-item CI, publication CI or proposal merge
+wait, bound promotion lineage or newer same-branch receipt references; uncertain discovery pins candidates and refuses
 with the bound that was actually exceeded. Collection runs under the writer
 lock, validates each victim's bounded bytes and saved digest before unlink,
 and refreshes the index from its directory if an unlink is interrupted. There

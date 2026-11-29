@@ -3,8 +3,9 @@
 A receipt is removed only when the receipt writer can prove, from bounded
 local APIs, that nothing references it. References come from retained
 snapshots (exact code digest, any branch), pending CI requests (exact
-publication ID), pending work-item waits (exact CI publication ID or every
-receipt of a publication CI wait's branch/digest), a lineage observation bound
+publication ID), pending work-item waits (exact CI or proposal-merge publication
+ID, or every receipt of a publication CI wait's branch/digest), a lineage
+observation bound
 to the configured promotion target, and the newest receipt of each branch.
 The incoming receipt is always in that reference set.
 
@@ -130,6 +131,12 @@ def _waits(project_root: Path, policy, snapshots):
                     if (isinstance(branch, str) and isinstance(code_digest, str)
                             and DIGEST.fullmatch(code_digest)):
                         refs.add(("key", (branch, code_digest)))
+                elif kind == "proposal_merged":
+                    # Stored proposal waits revalidate their exact receipt on
+                    # every transition replay, like ci waits do.
+                    publication_id = wait.get("publication_id")
+                    if isinstance(publication_id, str) and DIGEST.fullmatch(publication_id):
+                        refs.add(("id", publication_id))
             seen += len(page["items"])
             if not page["truncated"]:
                 return refs

@@ -42,6 +42,8 @@ class RetentionFixture(Fixture):
         super().setUp()
         self.config = dataclasses.replace(
             self.config, vcs={**self.config.vcs, "poll_enabled": True,
+                              "poll_proposals_enabled": True,
+                              "observation_queue": "proposals",
                               "ci_branch": BRANCH, "command": ["configured-adapter"]})
         self.project = Project(self.config, "sample")
         self.root = self.project.root
@@ -145,6 +147,30 @@ class CollectionTests(RetentionFixture):
         newest = self.record(4)
         self.assertEqual(self.ids(), {pinned["publication_id"], newest["publication_id"]})
         self.assertNotIn(other["publication_id"], self.ids())
+
+    def test_proposal_merged_wait_pins_its_exact_receipt(self):
+        self.policy = PublicationEvidence(record_limit=5)
+        pinned = self.record(1)
+        other = self.record(2)
+
+        def normalize(store, value, *, stored=False):
+            return {**value,
+                    "head": {"repo": "owner/repo", "ref": "refs/heads/" + BRANCH,
+                             "sha": pinned["published_sha"]},
+                    "base": {"repo": "owner/repo", "ref": "main", "sha": "d" * 40}}
+
+        with patch("mizu.proposal_waits.normalize", side_effect=normalize):
+            self.block("proposal-wait", {"kind": "proposal_merged",
+                                         "proposal_id": "forge:owner/repo#1",
+                                         "publication_id": pinned["publication_id"]})
+        for number in (3, 4, 5):
+            self.record(number)
+        newest = self.record(6)
+        self.assertEqual(self.ids(), {pinned["publication_id"], newest["publication_id"]})
+        # The stored wait still replays: its exact receipt was never collected.
+        self.assertIsNotNone(
+            self.project.work_items._stored_wait(
+                self.project.work_items.page_open_readonly(limit=1)["items"][0]["wait"]))
 
     def test_promotion_candidate_pins_a_bound_lineage_receipt(self):
         target = _target()
