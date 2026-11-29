@@ -106,7 +106,12 @@ body = {type = "string", max = 65536}
   Readers that did receive it get the new message. A rewrite and a withdrawal
   are both replacements; what the new body says is the deployment's business.
   Only the latest version can be replaced, so versions form one chain, and a
-  queue with `retain_last` accepts no replacement.
+  queue with `retain_last` accepts no replacement. A writer using a supplied
+  id with `replaces` keys the replacement by that id: an identical retry while
+  the replacement body is retained returns it even after the target has aged
+  out, and the same id with a different target is refused. After the
+  replacement body is removed, its id stays refused rather than starting a new
+  message.
 
 ### Delivery
 
