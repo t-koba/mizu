@@ -634,6 +634,12 @@ DECLARATIONS = {
         'MAX_OFFSET_BYTES': (
             '256', 'safety',
             'charge ledger / bounded byte-checkpoint sidecar read and write ceiling'),
+        'MAX_META_BYTES': (
+            '512', 'safety',
+            'charge ledger / bounded metadata sidecar read and write ceiling'),
+        'MAX_ZONE_CHARS': (
+            '128', 'format',
+            'charge ledger / bounded timezone name characters in ledger metadata'),
         'INTEGER_LIMIT': (
             '(1 << 63) - 1', 'format',
             'charge ledger / signed-64-bit integer representation ceiling for sequence and offset fields'),

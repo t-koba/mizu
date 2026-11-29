@@ -13,8 +13,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import support  # noqa: F401 -- puts src on sys.path for the standalone unittest run
 
 from mizu.charge_ledger import (
-    INTEGER_LIMIT, MAX_COUNTS_BYTES, MAX_LINE_BYTES, MAX_OFFSET_BYTES,
-    MAX_PROJECTS, MAX_PROJECT_CHARS, MAX_REQUEST_ID_CHARS, READ_PAGE,
+    INTEGER_LIMIT, MAX_COUNTS_BYTES, MAX_LINE_BYTES, MAX_META_BYTES,
+    MAX_OFFSET_BYTES, MAX_PROJECTS, MAX_PROJECT_CHARS, MAX_REQUEST_ID_CHARS,
+    MAX_ZONE_CHARS, READ_PAGE,
     Charge, DayLedger, charge_line, parse_charge_line,
 )
 from mizu.errors import Denied, InfraExceeded
@@ -715,6 +716,32 @@ class ChargeLedgerTests(unittest.TestCase):
                 self.assertEqual(self.ledger.log_path.read_bytes(), body)
                 self.assertEqual(self.ledger.counts(), counts)
 
+
+    def test_metadata_sidecar_persists_zone_and_conversion_marker(self):
+        self.assertEqual(self.ledger.meta(), {})
+        self.ledger.write_meta("Asia/Tokyo")
+        self.assertEqual(self.ledger.meta(), {"zone": "Asia/Tokyo", "legacy": ""})
+        marker = "a" * 64
+        self.ledger.write_meta("Asia/Tokyo", legacy=marker)
+        fresh = DayLedger(self.root, self.DAY)
+        self.assertEqual(fresh.meta(), {"zone": "Asia/Tokyo", "legacy": marker})
+
+        for body in (b"{damaged\n", canonical({"zone": "UTC"}),
+                     canonical({"zone": "UTC", "legacy": "bad"}),
+                     canonical({"zone": "UTC\n", "legacy": ""}),
+                     canonical({"zone": "x" * (MAX_ZONE_CHARS + 1), "legacy": ""})):
+            with self.subTest(body=body[:30]):
+                self.ledger.meta_path.write_bytes(body)
+                with self.assertRaises(Denied):
+                    self.ledger.meta()
+        self.ledger.meta_path.write_bytes(b"x" * (MAX_META_BYTES + 1))
+        with self.assertRaises(Denied):
+            self.ledger.meta()
+        for zone, legacy in (("", ""), ("UTC\n", ""), ("UTC", "bad"),
+                             ("UTC", "a" * 65)):
+            with self.subTest(zone=zone, legacy=legacy):
+                with self.assertRaises(Denied):
+                    self.ledger.write_meta(zone, legacy=legacy)
 
 if __name__ == "__main__":
     unittest.main()

@@ -10,6 +10,7 @@ from pathlib import Path
 from unittest import mock
 
 from mizu.budget import Budget
+from mizu.charge_ledger import DayLedger
 from mizu.config import ConfigError
 
 
@@ -69,11 +70,19 @@ class BudgetTimezoneTests(unittest.TestCase):
         self.assertEqual(tokyo._today(), "2026-10-04")
         utc.take("u1", project="alpha")
         tokyo.take("t1", project="alpha")
-        self.assertTrue((self.root / "2026-10-03.json").is_file())
-        self.assertTrue((self.root / "2026-10-04.json").is_file())
-        record = json.loads((self.root / "2026-10-04.json").read_text())
-        self.assertEqual((record["day"], record["zone"]), ("2026-10-04", "Asia/Tokyo"))
+        utc_ledger = DayLedger(self.root, "2026-10-03")
+        tokyo_ledger = DayLedger(self.root, "2026-10-04")
+        self.assertTrue(utc_ledger.log_path.is_file())
+        self.assertTrue(tokyo_ledger.log_path.is_file())
+        self.assertEqual(utc_ledger.meta()["zone"], "UTC")
+        self.assertEqual(tokyo_ledger.meta()["zone"], "Asia/Tokyo")
         self.assertEqual(tokyo.usage("alpha")["day"], "2026-10-04")
+        self.assertEqual(tokyo.usage("alpha")["zone"], "Asia/Tokyo")
+        self.assertEqual(tokyo.peek("alpha")["zone"], "Asia/Tokyo")
+        self.assertEqual(utc.peek("alpha", day="2026-10-03")["zone"], "UTC")
+        # The two days stay independent even with one shared root.
+        self.assertEqual(tokyo.usage("alpha", day="2026-10-03")["shared_used"], 1)
+        self.assertEqual(tokyo.usage("alpha")["shared_used"], 1)
 
     def test_dst_zone_computes_local_day(self):
         # Spring forward in New York: 07:30Z is 03:30 EDT on Mar 8.
@@ -86,8 +95,10 @@ class BudgetTimezoneTests(unittest.TestCase):
         budget = Budget(self.root, 10, timezone="America/New_York")
         self.assertEqual(budget._today(), "2026-03-08")
         budget.take("d1", project="alpha")
-        record = json.loads((self.root / "2026-03-08.json").read_text())
-        self.assertEqual(record["zone"], "America/New_York")
+        self.assertEqual(DayLedger(self.root, "2026-03-08").meta()["zone"],
+                         "America/New_York")
+        self.assertEqual(budget.audit()["zone"], "America/New_York")
+        self.assertEqual(budget.peek("alpha")["zone"], "America/New_York")
 
     def test_unknown_zone_fails_closed(self):
         with self.assertRaises(ConfigError):

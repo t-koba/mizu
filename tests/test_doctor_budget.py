@@ -10,6 +10,8 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
 from mizu.budget import Budget
+from mizu.charge_ledger import DayLedger
+from mizu.fs import canonical
 from mizu.config import Limits
 from mizu.doctor import budget_file
 from mizu.errors import ConfigError
@@ -82,6 +84,15 @@ class DoctorBudgetScopeTests(unittest.TestCase):
         self.assertEqual(report2["malformed"], [])
         self.assertTrue(report2["shared_exhausted"])
 
+    def test_corrupt_ledger_sidecar_is_reported_as_corrupt(self):
+        config = make_config(self.root, 10)
+        day = Budget(budget_dir(self.root), 10, 31, 0, "UTC").usage()["day"]
+        ledger = DayLedger(budget_dir(self.root), day)
+        ledger.write_meta("UTC")
+        ledger.counts_path.write_bytes(canonical({"shared": "damaged", "projects": {}}))
+        with self.assertRaises(ConfigError) as caught:
+            budget_file(config)
+        self.assertIn("corrupt", str(caught.exception))
 
 if __name__ == "__main__":
     unittest.main()

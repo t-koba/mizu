@@ -8,6 +8,9 @@ from pathlib import Path
 from support import Fixture
 from mizu import fs as fs_module
 from mizu.budget import Budget
+from mizu.charge_ledger import (
+    Charge, DayLedger, MAX_COUNTS_BYTES, charge_line,
+)
 from mizu.config import MAX_USAGE_POLICY_COUNT, Limits, load
 from mizu.errors import ConfigError, Denied, InfraExceeded
 from mizu.fs import canonical, safe_read
@@ -63,39 +66,42 @@ class PerProjectBudgetTests(unittest.TestCase):
     def test_malformed_ledgers_refuse_admission_without_rewriting(self):
         budget = Budget(self.root, 1, shared_daily=1)
         budget.take("first", project="alpha")
-        path = self.root / f"{budget._today()}.json"
-        untrusted_name = "untrusted\nproject"
-        cases = [
-            ({"requests": "damaged", "projects": {"alpha": ["first"]}},
-             ["requests-must-be-list"], 0, {"alpha": 1}),
-            ({"requests": ["first", 7], "projects": {"alpha": ["first"]}},
-             ["requests-entries-must-be-strings"], 2, {"alpha": 1}),
-            ({"requests": ["first"], "projects": "damaged"},
-             ["projects-must-be-object"], 1, {}),
-            ({"requests": ["first"], "projects": {"alpha": ["first"], untrusted_name: 7}},
-             [f"project-{untrusted_name}-must-be-list"], 1, {"alpha": 1}),
-            ({"requests": ["first"], "projects": {"alpha": ["first"], untrusted_name: [7]}},
-             [f"project-{untrusted_name}-entries-must-be-strings"],
-             1, {"alpha": 1, untrusted_name: 1}),
-            ([], ["record-must-be-object"], 0, {}),
-            ("damaged", ["record-must-be-object"], 0, {}),
-        ]
-        for record, malformed, shared, projects in cases:
-            with self.subTest(record=record):
-                # Noncanonical whitespace makes byte preservation explicit.
-                body = (json.dumps(record, indent=2) + "\n").encode()
+        ledger = DayLedger(self.root, budget._today())
+        counts_body = ledger.counts_path.read_bytes()
+        meta_body = ledger.meta_path.read_bytes()
+        log_body = ledger.log_path.read_bytes()
+        cases = (
+            (ledger.counts_path, canonical({"shared": "damaged", "projects": {}})),
+            (ledger.counts_path, canonical({"shared": 1, "projects": {"alpha": 2}})),
+            (ledger.counts_path, canonical({"shared": 1, "projects": "damaged"})),
+            (ledger.counts_path, canonical({"shared": 1, "projects": {"alpha": 1, "bad": -1}})),
+            (ledger.counts_path, b"{damaged\n"),
+            (ledger.counts_path, b"x" * (MAX_COUNTS_BYTES + 1)),
+            (ledger.meta_path, canonical({"zone": "UTC", "legacy": "not-a-digest"})),
+            (ledger.meta_path, b"{damaged\n"),
+        )
+        for path, body in cases:
+            original = counts_body if path == ledger.counts_path else meta_body
+            with self.subTest(path=path.name, body=body[:24]):
                 path.write_bytes(body)
                 report = budget.audit()
-                self.assertEqual(report["malformed"], malformed)
-                self.assertEqual(report["shared_used"], shared)
-                self.assertEqual(report["projects"], projects)
-                # Corruption must be checked even before an idempotent retry.
+                self.assertEqual(report["malformed"], ["record-unreadable"])
+                self.assertEqual(budget.peek("alpha")["status"], "unavailable")
+                # Corruption is checked even before an idempotent retry.
                 for request, project in (("second", "beta"), ("first", "alpha")):
                     with self.assertRaises(InfraExceeded) as caught:
                         budget.take(request, project=project)
                     self.assertEqual(str(caught.exception),
                                      "UTC budget ledger is malformed; inspect data/budget")
                     self.assertEqual(path.read_bytes(), body)
+                path.write_bytes(original)
+        # A damaged durable log line fails closed without a rewrite either.
+        ledger.log_path.write_bytes(log_body + b"damaged line\n")
+        with self.assertRaises(InfraExceeded) as caught:
+            budget.take("second", project="beta")
+        self.assertEqual(str(caught.exception),
+                         "UTC budget ledger is malformed; inspect data/budget")
+        self.assertEqual(ledger.log_path.read_bytes(), log_body + b"damaged line\n")
 
     def test_inconsistent_shared_totals_refuse_without_rewriting(self):
         budget = Budget(self.root, 1, shared_daily=1)
@@ -119,30 +125,40 @@ class PerProjectBudgetTests(unittest.TestCase):
 
     def test_unnamed_admission_uses_shared_count_and_identity(self):
         budget = Budget(self.root, 1, shared_daily=0)
-        path = self.root / f"{budget._today()}.json"
-        body = b'{"requests":["old"]}'
-        path.write_bytes(body)
+        day = budget._today()
+        legacy = self.root / f"{day}.json"
+        legacy_body = b'{"requests":["old"]}'
+        legacy.write_bytes(legacy_body)
+        ledger = DayLedger(self.root, day)
         with self.assertRaisesRegex(InfraExceeded, "daily model-request budget exhausted"):
             budget.take("new", project="")
-        self.assertEqual(path.read_bytes(), body)
+        # The legacy file is converted once, never rewritten as a projection.
+        self.assertEqual(legacy.read_bytes(), legacy_body)
+        self.assertEqual(budget.audit()["shared_used"], 1)
+        self.assertEqual(budget.audit()["projects"], {})
         self.assertEqual(budget.take("old", project=""), 1)
-        self.assertEqual(path.read_bytes(), body)
-        path.unlink()
-        budget = Budget(self.root, 2)
-        self.assertEqual(budget.take("a"), 1)
-        self.assertEqual(budget.take("b"), 2)
-        record = json.loads(path.read_bytes())
-        self.assertEqual(record["requests"], ["a", "b"])
-        self.assertEqual(record["projects"], {})
-        body = path.read_bytes()
+        converted_log = ledger.log_path.read_bytes()
+        self.assertEqual(legacy.read_bytes(), legacy_body)
+        legacy.unlink()
+        budget = Budget(self.root, 3)
         self.assertEqual(budget.take("a"), 2)
+        self.assertEqual(budget.take("b"), 3)
+        self.assertEqual([charge.id for charge, _ in ledger.read_from(0)],
+                         ["old", "a", "b"])
+        self.assertEqual(budget.audit()["projects"], {})
+        body = ledger.log_path.read_bytes()
+        self.assertEqual(budget.take("a"), 3)
         with self.assertRaisesRegex(InfraExceeded, "daily model-request budget exhausted"):
             budget.take("c")
-        self.assertEqual(path.read_bytes(), body)
+        self.assertEqual(ledger.log_path.read_bytes(), body)
+        self.assertFalse(legacy.exists())
+        self.assertEqual(len(converted_log), len(charge_line(Charge("old", "", 0))))
 
     def test_invalid_json_and_encoding_refuse_without_rewriting(self):
         budget = Budget(self.root, 1)
-        path = self.root / f"{budget._today()}.json"
+        day = budget._today()
+        path = self.root / f"{day}.json"
+        ledger = DayLedger(self.root, day)
         for body in (b'{', b'{"requests":[],"extra":1e9999}',
                      b'{"requests":["\\ud800"],"projects":{}}'):
             with self.subTest(body=body):
@@ -152,6 +168,7 @@ class PerProjectBudgetTests(unittest.TestCase):
                 self.assertEqual(str(caught.exception),
                                  "UTC budget ledger is malformed; inspect data/budget")
                 self.assertEqual(path.read_bytes(), body)
+                self.assertFalse(ledger.log_path.exists())
 
     def test_null_record_is_not_a_missing_file(self):
         budget = Budget(self.root, 1)
@@ -164,19 +181,25 @@ class PerProjectBudgetTests(unittest.TestCase):
 
     def test_legacy_record_preserves_aggregate_and_retry_is_idempotent(self):
         budget = Budget(self.root, 1, shared_daily=2)
-        path = self.root / f"{budget._today()}.json"
-        path.write_bytes(canonical({"requests": ["legacy"]}))
+        day = budget._today()
+        legacy = self.root / f"{day}.json"
+        legacy.write_bytes(canonical({"requests": ["legacy"]}))
+        body = legacy.read_bytes()
+        ledger = DayLedger(self.root, day)
         self.assertEqual(budget.take("first", project="alpha"), 1)
-        record = json.loads(path.read_bytes())
-        self.assertEqual(record["requests"], ["legacy", "first"])
-        self.assertEqual(record["projects"], {"alpha": ["first"]})
-        body = path.read_bytes()
+        self.assertEqual(budget.audit()["shared_used"], 2)
+        self.assertEqual(budget.audit()["projects"], {"alpha": 1})
+        self.assertEqual([charge.id for charge, _ in ledger.read_from(0)],
+                         ["legacy", "first"])
+        self.assertEqual(legacy.read_bytes(), body)
+        log_body = ledger.log_path.read_bytes()
         self.assertEqual(budget.take("first", project="alpha"), 1)
         with self.assertRaisesRegex(InfraExceeded, "budget exhausted for project 'alpha'"):
             budget.take("second", project="alpha")
         with self.assertRaisesRegex(InfraExceeded, "shared budget exhausted"):
             budget.take("second", project="beta")
-        self.assertEqual(path.read_bytes(), body)
+        self.assertEqual(legacy.read_bytes(), body)
+        self.assertEqual(ledger.log_path.read_bytes(), log_body)
 
     def test_smallest_per_config_limit_does_not_stop_other_project(self):
         # Two configs sharing one data_dir with different daily_requests.
@@ -194,15 +217,16 @@ class PerProjectBudgetTests(unittest.TestCase):
         self.assertEqual(budget.usage()["shared_used"], 2)
         self.assertEqual(budget.usage("alpha")["used"], 1)
         self.assertEqual(budget.usage("beta")["used"], 1)
-        path = self.root / f"{budget._today()}.json"
-        body = path.read_bytes()
+        ledger = DayLedger(self.root, budget._today())
+        body = ledger.log_path.read_bytes()
+        self.assertEqual(ledger.counts(), {"shared": 2, "projects": {"alpha": 1, "beta": 1}})
         self.assertEqual(budget.take("request-1", project="alpha"), 1)
-        self.assertEqual(path.read_bytes(), body)
+        self.assertEqual(ledger.log_path.read_bytes(), body)
         self.assertEqual(budget.take("request-1", project="beta"), 1)
-        self.assertEqual(path.read_bytes(), body)
+        self.assertEqual(ledger.log_path.read_bytes(), body)
         with self.assertRaisesRegex(InfraExceeded, "shared budget exhausted"):
             budget.take("request-2", project="gamma")
-        self.assertEqual(path.read_bytes(), body)
+        self.assertEqual(ledger.log_path.read_bytes(), body)
 
     def test_optional_shared_total_binds_both(self):
         budget = Budget(self.root, 10, shared_daily=2)
@@ -223,50 +247,62 @@ class PerProjectBudgetTests(unittest.TestCase):
         self.assertEqual(report["status"], "current")
         self.assertEqual((report["used"], report["shared_used"]), (1, 1))
         self.assertEqual(budget.peek("beta")["used"], 0)
-        path = self.root / f"{budget._today()}.json"
-        path.write_text("not json")
+        ledger = DayLedger(self.root, budget._today())
+        ledger.counts_path.write_bytes(canonical({"shared": "bad", "projects": {}}))
+        counts_body = ledger.counts_path.read_bytes()
+        log_body = ledger.log_path.read_bytes()
         self.assertEqual(budget.peek("alpha")["status"], "unavailable")
         self.assertNotIn("used", budget.peek("alpha"))
+        self.assertEqual(ledger.counts_path.read_bytes(), counts_body)
+        self.assertEqual(ledger.log_path.read_bytes(), log_body)
 
-    def test_peek_refuses_hardlinked_day_file_before_reading(self):
+    def test_peek_refuses_hardlinked_state_sidecar_before_reading(self):
         budget = Budget(self.root, 5)
         budget.take("one", project="alpha")
-        path = self.root / f"{budget._today()}.json"
-        alias = self.root / "day-alias.json"
+        ledger = DayLedger(self.root, budget._today())
+        alias = self.root / "sidecar-alias.json"
         try:
-            os.link(path, alias)
+            os.link(ledger.counts_path, alias)
         except OSError as exc:
             self.skipTest(f"hard links are unavailable: {exc}")
-        self.assertEqual(path.stat().st_nlink, 2)
+        self.assertEqual(ledger.counts_path.stat().st_nlink, 2)
         with patch("mizu.budget.safe_read", side_effect=AssertionError("hard link read")):
             self.assertEqual(budget.peek("alpha"),
                              {"status": "unavailable", "project": "alpha"})
 
-    def test_custom_day_file_bound_controls_write_and_peek_only(self):
+    def test_day_state_bound_controls_write_and_peek_only(self):
         default = Budget(self.root, 5)
         self.assertEqual(default.day_file_bytes, 4 * 1024 * 1024)
         day = default._today()
-        body = canonical({"day": day, "zone": "UTC", "requests": ["one"],
-                          "projects": {"alpha": ["one"]}})
-        budget = Budget(self.root, 5, day_file_bytes=len(body))
-        # Exact-size files fit both the writer and bounded reader.
+        ledger = DayLedger(self.root, day)
+        budget = Budget(self.root, 5, day_file_bytes=1024)
+        # One charge and its bounded derived state fit the operator budget.
         self.assertEqual(budget.take("one", day=day, project="alpha"), 1)
-        path = self.root / f"{day}.json"
-        self.assertEqual(path.read_bytes(), body)
+        self.assertFalse((self.root / f"{day}.json").exists())
         with patch("mizu.budget.safe_read", wraps=safe_read) as read:
-            self.assertEqual(budget.peek("alpha")["used"], 1)
-        read.assert_called_once_with(self.root, f"{day}.json", len(body))
+            self.assertEqual(budget.peek("alpha", day=day)["used"], 1)
+        read.assert_called_once_with(self.root, f"{day}.counts.json", 1024)
+        # A bound smaller than the next append refuses before any write.
+        body = ledger.log_path.read_bytes()
+        tight = Budget(self.root, 5, day_file_bytes=len(body))
         with self.assertRaisesRegex(InfraExceeded, "Budget day-file exceeds byte bound"):
-            budget.take("two", day=day, project="alpha")
-        self.assertEqual(path.read_bytes(), body)
-        self.assertEqual(budget.take("one", day=day, project="alpha"), 1)
-        # A larger budget admits the next request without changing count caps.
-        self.assertEqual(default.take("two", day=day, project="alpha"), 2)
+            tight.take("two", day=day, project="alpha")
+        self.assertEqual(ledger.log_path.read_bytes(), body)
+        # An idempotent repeat still answers under the tight bound.
+        self.assertEqual(tight.take("one", day=day, project="alpha"), 1)
+        # Exhaustion keeps its own message even when the byte bound is tight.
+        with self.assertRaisesRegex(InfraExceeded,
+                                    "^UTC daily model-request budget exhausted for project 'alpha'$"):
+            Budget(self.root, 1, day_file_bytes=len(body)).take(
+                "three", day=day, project="alpha")
+        # A one-byte peek bound cannot read the sidecar; usage still reports.
         with patch("mizu.budget.safe_read", side_effect=AssertionError("oversize read")):
-            self.assertEqual(budget.peek("alpha"),
+            self.assertEqual(Budget(self.root, 5, day_file_bytes=1).peek("alpha"),
                              {"status": "unavailable", "project": "alpha"})
-        # Legacy usage still reads a file larger than the selected byte budget.
-        self.assertEqual(budget.usage("alpha")["used"], 2)
+        self.assertEqual(Budget(self.root, 5, day_file_bytes=1).usage("alpha")["used"], 1)
+        # The default bound admits the next request without changing count caps.
+        self.assertEqual(default.take("two", day=day, project="alpha"), 2)
+        self.assertEqual(budget.usage("alpha", day=day)["used"], 2)
 
     def test_peek_at_large_bounds_reads_from_file_size_not_limit(self):
         class StreamSpy:
@@ -299,7 +335,7 @@ class PerProjectBudgetTests(unittest.TestCase):
                 budget = Budget(self.root, 5, day_file_bytes=maximum)
                 day = budget._today()
                 budget.take("one", day=day, project="alpha")
-                path = self.root / f"{day}.json"
+                path = self.root / f"{day}.counts.json"
                 expected_read_size = path.stat().st_size + 1
                 self.assertLess(expected_read_size, maximum)
                 for branch, use_openat in branches:
@@ -316,10 +352,11 @@ class PerProjectBudgetTests(unittest.TestCase):
                                 patch.object(fs_module._platform, "HAS_DIR_FD", use_openat), \
                                 patch.object(fs_module.os, "fdopen", side_effect=tracked_fdopen), \
                                 patch.object(Path, "open", tracked_path_open):
-                            report = budget.peek("alpha")
+                            report = budget.peek("alpha", day=day)
                         self.assertEqual(report["status"], "current")
                         self.assertEqual(report["used"], 1)
-                        self.assertEqual(sizes, [expected_read_size, 1])
+                        self.assertEqual(sizes[:3], [expected_read_size, 1,
+                                                     path.stat().st_size])
 
     def test_usage_reports_both_and_rejects_bad_names(self):
         budget = Budget(self.root, 5)
@@ -371,6 +408,51 @@ class PerProjectBudgetTests(unittest.TestCase):
         self.assertTrue((self.root / "2000-01-02.charges").exists())
         self.assertTrue((self.root / "2000-01-02.json").exists())
 
+
+    def test_admission_appends_to_the_ledger_without_a_legacy_projection(self):
+        budget = Budget(self.root, 25)
+        day = budget._today()
+        ledger = DayLedger(self.root, day)
+        for i in range(9):
+            self.assertEqual(budget.take(f"r{i}", day=day, project="alpha"), i + 1)
+        self.assertFalse((self.root / f"{day}.json").exists())
+        self.assertEqual(ledger.counts(), {"shared": 9, "projects": {"alpha": 9}})
+        line = charge_line(Charge("r0", "alpha", 0))
+        self.assertEqual(ledger.log_path.stat().st_size, 9 * len(line))
+        self.assertEqual(budget.peek("alpha", day=day)["used"], 9)
+        self.assertEqual(budget.audit(day=day)["zone"], "UTC")
+
+    def test_legacy_conversion_runs_once_and_replay_is_idempotent(self):
+        budget = Budget(self.root, 5)
+        day = budget._today()
+        legacy = self.root / f"{day}.json"
+        legacy.write_bytes(canonical({"requests": ["old-1", "old-2"],
+                                      "projects": {"alpha": ["old-1"]}}))
+        ledger = DayLedger(self.root, day)
+        self.assertEqual(budget.take("new", day=day, project="alpha"), 2)
+        marker = ledger.meta()["legacy"]
+        self.assertEqual(len(marker), 64)
+        self.assertEqual(ledger.meta()["zone"], "UTC")
+        self.assertEqual([charge.id for charge, _ in ledger.read_from(0)],
+                         ["old-1", "old-2", "new"])
+        self.assertEqual(budget.peek("alpha", day=day)["used"], 2)
+        body, legacy_body = legacy.read_bytes(), ledger.log_path.read_bytes()
+        for request, project in (("new", "alpha"), ("old-1", "alpha"), ("old-2", "")):
+            self.assertGreater(budget.take(request, day=day, project=project), 0)
+        self.assertEqual(legacy.read_bytes(), body)
+        self.assertEqual(ledger.log_path.read_bytes(), legacy_body)
+        self.assertEqual(ledger.meta()["legacy"], marker)
+
+    def test_recovery_of_an_unindexed_charge_prevents_a_double_charge(self):
+        budget = Budget(self.root, 5)
+        day = budget._today()
+        budget.take("one", day=day, project="alpha")
+        ledger = DayLedger(self.root, day)
+        with ledger.log_path.open("ab") as stream:
+            stream.write(charge_line(Charge("two", "alpha", 1)))
+        self.assertEqual(budget.take("two", day=day, project="alpha"), 2)
+        self.assertEqual(budget.usage("alpha", day=day)["shared_used"], 2)
+        self.assertEqual(len(ledger.read_from(0)), 2)
 
 class BudgetConfigTests(Fixture):
     def test_day_file_default_override_and_ranges(self):

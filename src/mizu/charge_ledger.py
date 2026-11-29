@@ -39,12 +39,16 @@ READ_PAGE = 256
 MAX_PROJECTS = 4096
 MAX_COUNTS_BYTES = 512 * 1024
 MAX_OFFSET_BYTES = 256
+MAX_META_BYTES = 512
+MAX_ZONE_CHARS = 128
 INTEGER_LIMIT = (1 << 63) - 1
 
 _DAY = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}\Z")
 _COUNT_KEYS = frozenset({"shared", "projects"})
 _OFFSET_KEYS = frozenset({"shared", "offset"})
 _RECORD_KEYS = frozenset({"id", "project", "seq"})
+_META_KEYS = frozenset({"zone", "legacy"})
+_LEGACY_MARKER = re.compile(r"[0-9a-f]{64}\Z")
 
 
 def _text(value: object, where: str, maximum: int) -> str:
@@ -118,7 +122,8 @@ class DayLedger:
 
     Layout under ``root``: ``<day>.charges`` (append-only log),
     ``<day>.counts.json`` (running counts), ``<day>.offset.json`` (byte
-    position of the counts checkpoint) and ``<day>.ids/<digest>`` (one
+    position of the counts checkpoint), ``<day>.meta.json`` (zone and the
+    one-time legacy conversion marker) and ``<day>.ids/<digest>`` (one
     membership key per scope and request id).
 
     The log is committed first and durably; the sidecars are derived from it.
@@ -140,10 +145,46 @@ class DayLedger:
         self.log_path = self.root / f"{day}.charges"
         self.counts_path = self.root / f"{day}.counts.json"
         self.offset_path = self.root / f"{day}.offset.json"
+        self.meta_path = self.root / f"{day}.meta.json"
         self.index_dir = self.root / f"{day}.ids"
         self.lock_path = self.root / f"{day}.charges.lock"
         # Validated log prefix (counts checkpoint, log bytes) for this instance.
         self._recovered: tuple[int, int] | None = None
+
+    def meta(self) -> dict:
+        """Return the day's zone and legacy marker; an absent sidecar is empty.
+
+        The metadata is derived state: it names the zone for bounded derived
+        reads and records that a legacy day file was folded into the log. An
+        unreadable, oversized or malformed sidecar fails closed.
+        """
+        try:
+            value = read_json(self.meta_path, None, max_bytes=MAX_META_BYTES)
+        except (Denied, LimitExceeded, OSError, ValueError, UnicodeError, RecursionError) as exc:
+            raise Denied("Charge metadata sidecar is unreadable") from exc
+        if value is None:
+            return {}
+        if (not isinstance(value, dict) or set(value) != _META_KEYS
+                or not isinstance(value["zone"], str) or not value["zone"]
+                or len(value["zone"]) > MAX_ZONE_CHARS
+                or any(unicodedata.category(char) == "Cc" for char in value["zone"])
+                or not isinstance(value["legacy"], str)
+                or (value["legacy"] and not _LEGACY_MARKER.fullmatch(value["legacy"]))):
+            raise Denied("Charge metadata sidecar is malformed")
+        return {"zone": value["zone"], "legacy": value["legacy"]}
+
+    def write_meta(self, zone: str, *, legacy: str = "") -> None:
+        """Publish the zone and, once conversion is durable, its legacy marker."""
+        if (not isinstance(zone, str) or not zone or len(zone) > MAX_ZONE_CHARS
+                or any(unicodedata.category(char) == "Cc" for char in zone)):
+            raise Denied("Invalid charge ledger zone")
+        if not isinstance(legacy, str) or (legacy and not _LEGACY_MARKER.fullmatch(legacy)):
+            raise Denied("Invalid legacy conversion marker")
+        body = canonical({"zone": zone, "legacy": legacy})
+        if len(body) > MAX_META_BYTES:
+            raise Denied("Charge metadata sidecar exceeds its byte bound")
+        mkdir(self.root)
+        atomic_write(self.meta_path, body)
 
     @contextlib.contextmanager
     def lock(self):

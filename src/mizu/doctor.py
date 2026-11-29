@@ -477,7 +477,7 @@ def budget_file(config: Config) -> dict:
                    config.limits.shared_daily_requests, config.timezone,
                    day_file_bytes=config.limits.budget_day_file_bytes).audit()
     if audit["malformed"]:
-        raise ConfigError("Budget file is corrupt; inspect data/budget/<day>.json: "
+        raise ConfigError("Budget ledger is corrupt; inspect data/budget/<day> state: "
                           + ", ".join(audit["malformed"]))
     return audit
 

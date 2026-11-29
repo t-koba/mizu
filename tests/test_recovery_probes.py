@@ -548,9 +548,13 @@ class RecoveryProbeTests(SelectionFixture):
             self.assertEqual(config.limits.shared_daily_requests, 8)
             self.assertEqual(config.limits.run_seconds, 60)
             self.assertEqual(config.timezone, 'Asia/Tokyo')
-        budget_files = list((self.config.data / 'budget').glob('????-??-??.json'))
-        self.assertEqual(len(budget_files), 1)
-        self.assertEqual(read_json(budget_files[0])['zone'], 'Asia/Tokyo')
+        # The fresh zone reaches the ledger through Budget's derived reads,
+        # not through a legacy day-file projection.
+        usage = Budget(fresh.data / 'budget', 7, timezone='Asia/Tokyo').usage('sample')
+        self.assertEqual(usage['used'], 1)
+        self.assertEqual(usage['zone'], 'Asia/Tokyo')
+        self.assertEqual(Budget(fresh.data / 'budget', 7,
+                                timezone='Asia/Tokyo').peek('sample')['zone'], 'Asia/Tokyo')
 
     def test_revocation_at_context_and_invocation_admission(self):
         action = self.setup_probe()
