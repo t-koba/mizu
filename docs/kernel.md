@@ -144,13 +144,17 @@ body = {type = "string", max = 65536}
 
 ### Retention
 
-A message is removed once every concrete reader in `read` has a delivery fact
-for it, `retain_days` have passed, and no retained message refers to it. A
+A message is removed once `retain_days` have passed, no retained message
+refers to it, and either every concrete reader in `read` has a delivery fact
+for it or a replacement fact says a newer version superseded it. A replaced
+message is never delivered, so it can never gain a delivery fact; the
+replacement fact is its end of life, not an undelivered reader's veto. A
 `role:*` grant names no concrete reader and fails closed: it never makes a
-message removable on its own. Delivery facts go with their messages, so
-removal deletes them too. Removal is done by the kernel when it next appends
-to or reads that queue; it never runs on a timer of its own. Retention is
-per-queue configuration with the default above; there is no total cap.
+message removable on its own. Delivery facts and replacement facts go with
+their messages, so removal deletes them too. Removal is done by the kernel
+when it next appends to or reads that queue; it never runs on a timer of its
+own. Retention is per-queue configuration with the default above; there is no
+total cap.
 
 A queue may instead declare `retain_last = N` (1..64) for writer-owned count
 retention: only the newest N messages are kept, regardless of delivery facts.
