@@ -72,6 +72,7 @@ PURPOSE_PREFIXES = {
     "queue_read": "Read undelivered due messages from a declared queue, recording what you read",
     "message_read": "Read one message by its 32-hex id if your role may read its queue.",
     "message_refs": "List messages referring to id, or that id refers to, in either direction",
+    "queue_remove": "Remove one message by its 32-hex id.",
     "finish": "End this work unit and release its model slot and workspace lock.",
 }
 
@@ -84,7 +85,7 @@ HISTORY_WORDING = re.compile(
 
 class ToolDescriptionTests(unittest.TestCase):
     def test_definition_inventory(self):
-        self.assertEqual(len(DEFINITIONS), 41)
+        self.assertEqual(len(DEFINITIONS), 42)
         for retired in ("work_items_legacy_read", "work_items_reconcile"):
             self.assertNotIn(retired, DEFINITIONS)
         for tool, (description, _) in DEFINITIONS.items():
@@ -104,8 +105,8 @@ class ToolDescriptionTests(unittest.TestCase):
                 self.assertNotRegex(description, HISTORY_WORDING)
 
     def test_description_byte_budget(self):
-        # The rewritten manual plus the four declared queue tools is 27,582
-        # bytes; it must stay at or below that measured size.
+        # The rewritten manual plus the declared queue tools must stay at or
+        # below this measured size.
         self.assertLessEqual(sum(len(d.encode("utf-8")) for d, _ in DEFINITIONS.values()), 27_582)
 
 

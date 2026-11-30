@@ -1,6 +1,7 @@
 """Model-facing queue tools: grants, actor binding, validation and dispatch."""
 import dataclasses
 import unittest
+from unittest.mock import patch
 
 import support  # noqa: F401
 from support import Fixture
@@ -8,13 +9,14 @@ from mizu.errors import Denied
 from mizu.fs import read_json
 from mizu.kernel import parse_queues
 from mizu.project import Project
-from mizu.protocol import DEFINITIONS, operation_allowed, tool_definitions
+from mizu.protocol import DEFINITIONS, operation_allowed, tool_definitions, validate
 from mizu.runtime import OBSERVATIONAL_OPS
 
 QUEUES = {
     "notes": {
         "write": ["role:worker", "operator"],
         "read": ["role:worker", "role:searcher"],
+        "remove": ["role:worker"],
         "wake": ["role:worker"],
         "schema": {"title": {"type": "string", "max": 80, "required": True}},
     },
@@ -135,6 +137,65 @@ class QueueTools(Fixture):
             ctx.handle("queue_read", {"queue": "notes", "limit": 0})
         with self.assertRaisesRegex(Denied, "Unsupported value"):
             ctx.handle("message_refs", {"id": "0" * 32, "direction": "sideways"})
+
+    def test_remove_delete_and_minimal_removed_view(self):
+        ctx = self.granted()
+        message = ctx.handle("queue_write", {"queue": "notes", "body": {"title": "gone"}})
+        store = self.project.kernel_queues
+        store._remove_delivery("notes", message["seq"])
+        self.assertFalse(store.delivered("notes", message["seq"], "role:worker"))
+        removed = ctx.handle("queue_remove", {"id": message["id"]})
+        self.assertEqual(removed["id"], message["id"])
+        self.assertEqual(removed["seq"], message["seq"])
+        self.assertEqual(removed["queue"], "notes")
+        self.assertEqual(removed["removed"]["by"], "role:worker")
+        self.assertTrue(removed["removed"]["at"])
+        self.assertNotIn("body", removed)
+        view = ctx.handle("message_read", {"id": message["id"]})
+        self.assertEqual(view, removed)
+        self.assertNotIn("body", view)
+        refs = ctx.handle("message_refs", {"id": message["id"], "direction": "from"})
+        self.assertNotIn(refs["messages"], [message])
+
+        # A second removal through the model-facing tool yields the same shape
+        # (only who/when and the id differ), with no separate I/O path.
+        second = store.append("notes", {"title": "second"}, "operator")
+        removal = ctx.handle("queue_remove", {"id": second["id"]})
+        self.assertEqual(set(removal), set(removed))
+        self.assertEqual(removal["removed"]["by"], "role:worker")
+        self.assertEqual(ctx.handle("message_read", {"id": second["id"]}), removal)
+        self.assertEqual(ctx.handle("queue_read", {"queue": "notes"})["messages"], [])
+        with self.assertRaisesRegex(Denied, "removed and cannot be reused"):
+            ctx.handle("queue_write", {"queue": "notes", "body": {"title": "again"},
+                                       "id": message["id"]})
+
+    def test_remove_requires_capability_before_kernel_io(self):
+        message = self.project.kernel_queues.append("notes", {"title": "kept"}, "operator")
+        denied = self.context("consult")
+        with patch.object(self.project.kernel_queues, "remove") as remove:
+            with self.assertRaisesRegex(Denied, "no capability"):
+                denied.handle("queue_remove", {"id": message["id"]})
+            remove.assert_not_called()
+
+    def test_remove_requires_declared_authority(self):
+        message = self.project.kernel_queues.append("sealed", {}, "operator")
+        with self.assertRaisesRegex(Denied, "may not remove sealed"):
+            self.granted().handle("queue_remove", {"id": message["id"]})
+
+    def test_remove_definition_and_mutation_classification(self):
+        self.assertIn("queue_remove", DEFINITIONS)
+        self.assertTrue(operation_allowed("queue_remove", {"queues"}))
+        self.assertFalse(operation_allowed("queue_remove", set()))
+        self.assertIn("mizu_queue_remove",
+                      {tool["name"] for tool in tool_definitions(("queues",))})
+        self.assertNotIn("queue_remove", OBSERVATIONAL_OPS)
+        schema = DEFINITIONS["queue_remove"][1]
+        validate({"id": "a" * 32}, schema)
+        with self.assertRaisesRegex(Denied, "missing"):
+            validate({}, schema)
+        for bad in ("a" * 31, "z" * 32, "A" * 32, {"id": 1}):
+            with self.subTest(id=bad), self.assertRaises(Denied):
+                validate(bad, schema)
 
     def test_definitions_grants_and_observational_classification(self):
         for name in ("queue_write", "queue_read", "message_read", "message_refs"):

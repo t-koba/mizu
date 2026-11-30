@@ -762,6 +762,12 @@ DEFINITIONS = {
                           "cursor": KERNEL_ID_SCHEMA,
                           "limit": {"type": "integer", "minimum": 1, "maximum": QUEUE_PAGE_MAX}},
                          ("id", "direction"))),
+    "queue_remove": ("Remove one message by its 32-hex id. The host binds your role as actor; "
+                     "no actor argument is accepted. Removal is allowed only under the queue's "
+                     "declared remove authority, and deletes the body with no delivery. By-id, "
+                     "history and ref reads then report a minimal removed row naming who removed "
+                     "it and when, with no body. Caller-supplied ids cannot be reused.",
+                     obj({"id": KERNEL_ID_SCHEMA}, ("id",))),
     "finish": finish_definition(FINISH_OUTCOMES),
 }
 
@@ -784,6 +790,7 @@ KERNEL_CAPABILITIES = {
     "queue_read": frozenset({"queues"}),
     "message_read": frozenset({"queues"}),
     "message_refs": frozenset({"queues"}),
+    "queue_remove": frozenset({"queues"}),
 }
 
 

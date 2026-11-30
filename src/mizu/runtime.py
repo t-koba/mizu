@@ -549,7 +549,7 @@ class Context(ContextFinishMixin, ContextDriverMixin, ContextLifecycleMixin,
                 if (operation != "finish" and not _is_observational_operation(operation, arguments, result)
                         and not idempotent_replay):
                     self.progress_tool = True
-                if operation == "queue_write":
+                if operation in ("queue_write", "queue_remove"):
                     self.progress_message = True
                 self.tool_admission_exception = None
                 return tool_results.bounded(self, operation, arguments, result)
@@ -605,6 +605,7 @@ class Context(ContextFinishMixin, ContextDriverMixin, ContextLifecycleMixin,
         "queue_read": ContextKernelToolsMixin._op_queue_read,
         "message_read": ContextKernelToolsMixin._op_message_read,
         "message_refs": ContextKernelToolsMixin._op_message_refs,
+        "queue_remove": ContextKernelToolsMixin._op_queue_remove,
         "sync": ContextHostToolsMixin._op_sync, "vcs_read": ContextVcsReadToolsMixin._op_vcs_read,
         "vcs_publish": ContextVcsPublishMixin._op_vcs_publish,
         "vcs_request": ContextVcsRequestToolsMixin._op_vcs_request,

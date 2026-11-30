@@ -116,12 +116,13 @@ body = {type = "string", max = 65536}
   replacement body is removed, its id stays refused rather than starting a new
   message.
 - `remove` deletes a message body under a queue's declared `remove` authority,
-  whose default is the empty list (nobody). The kernel records who removed the
-  message and when before unlinking the body, keeps the id resolvable as a
-  tombstone, and finishes delivery, ref and id-index cleanup through the
-  existing bounded retirement intent. A removed message carries no body and
-  is never delivered; by-id reads and ref lookups report its minimal removal
-  fact, and caller-supplied ids cannot be reused. The fact names the removed
+  whose default is the empty list (nobody). The `mizu_queue_remove` tool exposes
+  this removal using the `queues` capability and that declared remove authority.
+  The kernel records who removed the message and when before unlinking the body,
+  keeps the id resolvable as a tombstone, and finishes delivery, ref and id-index
+  cleanup through the existing bounded retirement intent. A removed message
+  carries no body and is never delivered; by-id reads and ref lookups report
+  its minimal removal fact, and caller-supplied ids cannot be reused. The fact names the removed
   id inline, so a history page need not enumerate the id index; facts written
   before that field existed fall back to a pointer lookup. History pages also
   report a minimal removed row while that fact survives, with no body, no

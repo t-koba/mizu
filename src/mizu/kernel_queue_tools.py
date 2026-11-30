@@ -54,3 +54,8 @@ def message_refs(context, args: dict) -> dict:
         options["limit"] = args["limit"]
     return context.project.kernel_queues.refs(
         args["id"], args["direction"], _actor(context), **options)
+
+
+def queue_remove(context, args: dict) -> dict:
+    _gate(context, "queue_remove", args)
+    return context.project.kernel_queues.remove(args["id"], _actor(context))

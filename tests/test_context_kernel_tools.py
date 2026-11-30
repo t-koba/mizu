@@ -1,6 +1,6 @@
 """Context queue/message tool dispatch is owned by an extracted mixin.
 
-The four live queue/message wrappers keep their dispatch keys and reach the
+The five live queue/message wrappers keep their dispatch keys and reach the
 kernel queue tool module with the trusted Context as first argument. The
 object/event kernel and its dispatch keys were deleted; no test subject remains
 for them here.
@@ -18,6 +18,7 @@ _OPS = (
     ("queue_read", "queue_read"),
     ("message_read", "message_read"),
     ("message_refs", "message_refs"),
+    ("queue_remove", "queue_remove"),
 )
 
 _RETIRED = ("objects_create", "objects_transition", "objects_read", "objects_list",
