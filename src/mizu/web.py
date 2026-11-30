@@ -47,6 +47,11 @@ BUILTIN_TEXT_MEDIA = frozenset({"application/xml", "application/json",
 FETCH_CACHE_SCHEMA_VERSION = 3
 #: Representation of the decoded text persisted beside a raw fetch body.
 DECODED_REPRESENTATION = "decoded-fetch-text"
+#: Worst-case UTF-8 expansion of replacement decoding: an invalid input byte
+#: becomes U+FFFD, which re-encodes to three bytes. Decoder stdout is bounded
+#: by ``max_bytes`` raw bytes, so its persisted text needs at most this
+#: multiple of that bound; CRLF folding can only shrink it.
+DECODED_REPLACEMENT_EXPANSION = 3
 #: Credential/framing headers never sent from role input (fixed mechanism).
 PROBE_REFUSED_HEADERS = frozenset({
     "authorization", "proxy-authorization", "cookie", "cookie2",
@@ -318,7 +323,8 @@ class Web:
                 if not isinstance(text, str):
                     raise Denied("Invalid retained decoded text")
                 decoded = text.encode("utf-8", "surrogatepass")
-                if len(decoded) > self.settings["max_bytes"]:
+                decoded_ceiling = DECODED_REPLACEMENT_EXPANSION * self.settings["max_bytes"]
+                if len(decoded) > decoded_ceiling:
                     raise Denied("Invalid retained decoded text")
                 record["decoded"] = {"representation": DECODED_REPRESENTATION,
                                      "byte_length": len(decoded), "sha256": digest(decoded)}
@@ -331,8 +337,8 @@ class Web:
             payload_dir = target.parent / "payload"
             atomic_write(payload_dir / "body", raw, exclusive=True, mode=0o444)
             if decoded is not None:
-                # Kept private: experiments need only the raw body mount.
-                atomic_write(payload_dir / "decoded", decoded, exclusive=True)
+                # Beside receipt.json, outside the body-only experiment mount.
+                atomic_write(target.parent / "decoded", decoded, exclusive=True)
             # The enclosing run directory remains private; expose only this
             # body-only mount root to the non-root experiment user.
             payload_dir.chmod(0o755)
@@ -388,7 +394,8 @@ class Web:
                 or metadata.get("representation") != DECODED_REPRESENTATION
                 or type(metadata.get("byte_length")) is not int):
             raise Denied("Invalid retained decoded text metadata")
-        raw = safe_read(self.receipts, f"{identity}/payload/decoded", self.settings["max_bytes"])
+        raw = safe_read(self.receipts, f"{identity}/decoded",
+                        DECODED_REPLACEMENT_EXPANSION * self.settings["max_bytes"])
         if len(raw) != metadata["byte_length"] or digest(raw) != metadata.get("sha256"):
             raise Denied("Retained decoded text length or SHA-256 mismatch")
         try:
@@ -505,8 +512,12 @@ class Web:
                     receipt["decoder"] = decoder
                 if not decider:
                     receipt["fetch_policy_digest"] = policy_digest
+                result = self.retain("fetch", receipt, raw)
+                if not decider:
+                    # Commit only after retention succeeds: a denied receipt
+                    # must not turn the next identical fetch into a cache hit.
                     write_json(cache_file, receipt)
-                return self.retain("fetch", receipt, raw)
+                return result
             finally:
                 connection.close()
         raise Denied("Too many redirects")

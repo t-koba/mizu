@@ -375,7 +375,7 @@ class FetchDecoderTests(Fixture):
         identity = first["receipt_id"]
         record = read_json(self.web.receipts / identity / "receipt.json")
         self.assertNotIn("text", record["result"])
-        artifact = self.web.receipts / identity / "payload" / "decoded"
+        artifact = self.web.receipts / identity / "decoded"
         self.assertEqual(artifact.read_bytes(), expected.encode("utf-8"))
         self.assertEqual(record["decoded"], {
             "representation": "decoded-fetch-text",
@@ -411,7 +411,7 @@ class FetchDecoderTests(Fixture):
         log = self.root / "decoder-calls"
         self.declare(self.labelled_decoder(log))
         first = self.fetch()
-        artifact = self.web.receipts / first["receipt_id"] / "payload" / "decoded"
+        artifact = self.web.receipts / first["receipt_id"] / "decoded"
         artifact.unlink()
         artifact.write_bytes(b"tampered text")
         with patch("mizu.web.decode_fetch", side_effect=AssertionError("decoder rerun on replay")):
@@ -427,9 +427,83 @@ class FetchDecoderTests(Fixture):
         record = read_json(source / "receipt.json")
         record.pop("decoded")
         legacy_id = digest(canonical(record))
-        (source / "payload" / "decoded").unlink()
+        (source / "decoded").unlink()
         legacy = source.rename(self.web.receipts / legacy_id)
         write_json(legacy / "receipt.json", record)
         self.declare(UPPER)  # Current settings differ from the recorded declaration.
         self.assertEqual(self.web.replay(legacy_id, "fetch")["text"], first["text"])
         self.assertEqual(log.read_text(), "call\ncall\n")
+
+    def invalid_decoder(self):
+        """A real decoder whose stdout is exactly 32 invalid UTF-8 bytes."""
+        return [sys.executable, "-c", "import sys; sys.stdout.buffer.write(b'\\xff' * 32)"]
+
+    def test_invalid_utf8_decoded_text_boundary_and_body_only_mount(self):
+        expected = "\ufffd" * 32
+        encoded = expected.encode("utf-8")
+        self.web.settings = {**self.settings, "max_bytes": 64,
+                             "decoders": {MEDIA: self.invalid_decoder()}}
+        first = self.fetch()
+        self.assertEqual(first["text"], expected)
+        self.assertTrue(first["raw_available"])
+        identity = first["receipt_id"]
+        record = read_json(self.web.receipts / identity / "receipt.json")
+        artifact = self.web.receipts / identity / "decoded"
+        self.assertEqual(len(encoded), 96)
+        self.assertEqual(artifact.read_bytes(), encoded)
+        self.assertEqual(record["decoded"], {
+            "representation": "decoded-fetch-text",
+            "byte_length": len(encoded), "sha256": digest(encoded)})
+        with patch("mizu.web.decode_fetch", side_effect=AssertionError("decoder rerun on replay")):
+            self.assertEqual(self.web.replay(identity, "fetch")["text"], expected)
+        mount, metadata = self.web.raw_source(identity)
+        self.assertEqual({path.name for path in mount.iterdir()}, {"body"})
+        self.assertEqual(metadata["sha256"], digest(RAW))
+
+        # A second live fetch (cache removed) keeps the same decoded text.
+        (self.web.cache / f"{digest(URL.encode())}.json").unlink()
+        live = self.fetch()
+        self.assertNotIn("cached", live)
+        self.assertTrue(live["raw_available"])
+        self.assertEqual(live["text"], expected)
+        self.assertEqual((self.web.receipts / live["receipt_id"] / "decoded").read_bytes(), encoded)
+
+        # A cache-seeded retry stays text-only but returns identical text.
+        write_json(self.web.cache / f"{digest(URL.encode())}.json", {**first, "cached": True})
+        cached = self.fetch()
+        self.assertTrue(cached["cached"])
+        self.assertFalse(cached["raw_available"])
+        self.assertEqual(cached["text"], expected)
+
+    def test_retain_failure_does_not_commit_cache_entry(self):
+        self.web.settings = {**self.settings, "max_bytes": 64,
+                             "decoders": {MEDIA: self.invalid_decoder()}}
+        cache_file = self.web.cache / f"{digest(URL.encode())}.json"
+        original = Web.retain
+        calls = 0
+
+        def fail_once(web, kind, result, raw=None):
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                raise Denied("forced retention failure")
+            return original(web, kind, result, raw)
+
+        with patch.object(Web, "retain", fail_once):
+            with self.assertRaisesRegex(Denied, "forced retention failure"):
+                self.fetch()
+        self.assertEqual(calls, 1)
+        self.assertFalse(cache_file.exists())
+        recovered = self.fetch()
+        self.assertNotIn("cached", recovered)
+        self.assertTrue(recovered["raw_available"])
+        self.assertEqual(recovered["text"], "\ufffd" * 32)
+        self.assertTrue(cache_file.exists())
+
+    def test_decoder_receipt_exposes_only_the_raw_body_to_experiments(self):
+        self.declare(DECODE)
+        first = self.fetch()
+        mount, metadata = self.web.raw_source(first["receipt_id"])
+        self.assertEqual({path.name for path in mount.iterdir()}, {"body"})
+        self.assertEqual((mount / "body").read_bytes(), RAW)
+        self.assertEqual(metadata["sha256"], digest(RAW))

@@ -1891,7 +1891,7 @@ byte and rejects overflow before JSON parsing. This is separate from
 
 A normally exited nonzero `search_command`, `destination_command` or media decoder may include up to the final `diagnostic_bytes` bytes of stderr in its error, labelled `external-untrusted`; setting the value to `0` disables the excerpt. Timeout, output-limit, spawn, and malformed-protocol failures keep their generic handling. A valid destination response with `allow = false` remains a normal fail-closed denial and does not expose stderr. These diagnostics are model-visible, so inspect the operator adapter's output and use `0` if it can emit private data.
 
-URL fragments are stripped client-side and never sent. Redirects re-validate hostname, port, and IP. Text/HTML/XML/JSON formats are supported; other media types need a configured decoder. A body whose media type has neither built-in text decoding nor a declaration is refused naming that media type. Decoded text stays under `max_bytes` and pages through the same bounded source preview as raw text.
+URL fragments are stripped client-side and never sent. Redirects re-validate hostname, port, and IP. Text/HTML/XML/JSON formats are supported; other media types need a configured decoder. A body whose media type has neither built-in text decoding nor a declaration is refused naming that media type. Decoder stdout (raw bytes) is bounded by `max_bytes`; persisted decoded text is bounded by `3 * max_bytes` in the UTF-8 replacement worst case, where one invalid byte becomes U+FFFD (three UTF-8 bytes), and pages through the same bounded source preview as raw text.
 
 Transport floor (fixed mechanism, not policy): every `fetch`/`probe`/feed retrieval is HTTPS-only on port 443 with no URL credentials and DNS pinning, even when `destination_command` decides the destination or `hosts` widens to `*`. Which hosts, feeds, adapters, deciders, intranet reach, timeouts, cache windows and byte caps apply is operator policy above; how bytes move (encrypted TLS, standard port, no creds in URLs, pinned DNS, bounded receipts) stays in mechanism so cleartext or non-standard-port retrieval cannot be enabled by configuration. Credentials in URLs stay refused.
 
@@ -2043,8 +2043,9 @@ directory as `body` with representation `raw-response-body`, under
 `[web] max_bytes`, binding byte length and SHA-256. It does not store text in the
 run receipt. Built-in text/HTML continuation decodes the retained bytes with UTF-8
 replacement and the same HTML extraction as the initial response. When a declared
-decoder ran, its bounded output is also persisted as a private `payload/decoded`
-artifact with representation `decoded-fetch-text`, byte length and SHA-256; replay
+decoder ran, its bounded output is also persisted as a private `decoded` artifact
+beside receipt.json (outside the raw-only payload mount) with representation
+`decoded-fetch-text`, byte length and SHA-256; replay
 verifies that artifact and returns its text without rerunning the decoder, even if
 current declarations changed. Legacy decoder receipts without the artifact fall
 back to the recorded declaration. The existing shared cache
