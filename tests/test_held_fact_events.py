@@ -123,6 +123,35 @@ class HeldFactRoutingTests(Fixture):
         self.assertEqual(self.page("worker", roles=())["events"], [])
         self.assertEqual(self.page("worker", subscribed=False)["events"], [])
 
+    def test_acknowledgement_state_expires_with_retained_facts(self):
+        for generation in range(220):
+            row = self.emit()
+            events = self.page("worker")["events"]
+            self.assertEqual([event["event"] for event in events], [row["event"]])
+            if generation % 3 == 0:
+                routing.record_attempt(self.project, "worker", events)
+            else:
+                routing.record_delivery(self.project, "worker", events)
+                routing.acknowledge(self.project, "worker", events)
+            state = read_json(self.ack_path())
+            retained = {fact["event"] for fact in read_json(
+                self.project.root / "held-facts" / "events" / "worker.json")["facts"]}
+            for key in ("acked", "seen", "attempted"):
+                self.assertLessEqual(len(state[key]), routing.MAX_FACTS)
+                self.assertTrue(set(state[key]) <= retained)
+            self.assertLessEqual(len(canonical(state)), routing.MAX_ACK_BYTES)
+        self.assertEqual(self.page("worker")["events"], [])
+
+    def test_stale_delivered_identity_is_not_retained_after_fact_eviction(self):
+        first = self.emit()
+        stale = self.page("worker")["events"]
+        self.assertEqual(stale[0]["event"], first["event"])
+        for _ in range(routing.MAX_FACTS):
+            self.emit()
+        routing.record_delivery(self.project, "worker", stale)
+        state = read_json(self.ack_path(), {"seen": []})
+        self.assertNotIn(first["event"], state["seen"])
+
     def test_pending_count_is_bounded_role_scoped_and_reports_unknown(self):
         roles = tuple(self.config.roles)
 

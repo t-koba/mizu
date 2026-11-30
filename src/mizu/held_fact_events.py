@@ -254,6 +254,30 @@ def emit_snapshot_fact(project, snapshot, kind, detail, evidence_id):
         return None
 
 
+
+def _retained_event_ids(project, observer):
+    """Return current exact event identities; None means retention is unknown."""
+    path = _event_path(project, observer)
+    try:
+        facts = read_json(path, None, max_bytes=MAX_FACT_BYTES)
+    except FileNotFoundError:
+        return set()
+    except (Denied, LimitExceeded, OSError, ValueError, TypeError, RecursionError):
+        return None
+    if facts is None:
+        return None if os.path.lexists(path) else set()
+    try:
+        _validate_facts(facts, observer)
+    except (Denied, LimitExceeded):
+        return None
+    return {row["event"] for row in facts["facts"]}
+
+
+def _prune_state(state, retained):
+    """Keep acknowledgement references only while their fact is retained."""
+    for key in ("acked", "seen", "attempted"):
+        state[key] = [event for event in state[key] if event in retained]
+
 def _new_state(observer):
     return {"schema": SCHEMA, "role": observer, "acked": [], "seen": [], "attempted": []}
 
@@ -421,11 +445,17 @@ def _merge(project, observer, key, events):
     if not selected:
         return
     with record_lock(project.root):
+        retained = _retained_event_ids(project, observer)
+        if retained is None:
+            raise Denied("Held-fact retention is unreadable")
+        selected = [payload for payload in selected if payload["event"] in retained]
+        if not selected:
+            return
         state = _read_state(project, observer)
-        merged = sorted(set(state[key]) | {payload["event"] for payload in selected})
-        if len(canonical(merged)) > MAX_ACK_BYTES:
+        _prune_state(state, retained)
+        state[key] = sorted(set(state[key]) | {payload["event"] for payload in selected})
+        if len(canonical(state)) > MAX_ACK_BYTES:
             raise Denied("Held-fact acknowledgement state exceeds bound")
-        state[key] = merged
         _write_state(project, state)
 
 
@@ -448,13 +478,14 @@ def acknowledge(project, observer, events):
     selected = _selected(observer, events)
     if not selected:
         return
-    facts = _read_facts(project, observer) or {"facts": []}
-    current = {row["event"] for row in facts["facts"]}
     with record_lock(project.root):
+        current = _retained_event_ids(project, observer)
+        if current is None:
+            raise Denied("Held-fact retention is unreadable")
         state = _read_state(project, observer)
-        merged = sorted(set(state["acked"]) | {
+        _prune_state(state, current)
+        state["acked"] = sorted(set(state["acked"]) | {
             payload["event"] for payload in selected if payload["event"] in current})
-        if len(canonical(merged)) > MAX_ACK_BYTES:
+        if len(canonical(state)) > MAX_ACK_BYTES:
             raise Denied("Held-fact acknowledgement state exceeds bound")
-        state["acked"] = merged
         _write_state(project, state)
