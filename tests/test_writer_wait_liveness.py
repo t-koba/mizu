@@ -187,9 +187,11 @@ class WriterWaitTests(Fixture):
         stamp = dt.datetime.fromisoformat(snapshot['progress']['recorded_at']).timestamp()
         due = stamp + 600
         # A wait outcome never self-admits, with any backoff override or role shape.
-        for role in (dataclasses.replace(self.role(), no_progress_backoff_seconds=0),
-                     dataclasses.replace(self.role(), workspace='read')):
-            self.assertFalse(_progress_self_admits(snapshot, self.config, 'worker', due))
+        for workspace in ('write', 'read'):
+            role = dataclasses.replace(self.role(), workspace=workspace)
+            config = dataclasses.replace(
+                self.config, roles={**self.config.roles, 'worker': role})
+            self.assertFalse(_progress_self_admits(snapshot, config, 'worker', due))
         self.assertFalse(_progress_self_admits(
             {**snapshot, 'progress': {}}, self.config, 'worker', due))
         self.assertFalse(_progress_self_admits(
@@ -777,7 +779,7 @@ class WriterParkingTests(Fixture):
         self.assertTrue(self.finish(ctx)["sealed"])
         self.assertEqual(ctx.finish_ready_inventory, {"status": "unknown"})
 
-    def test_progress_backed_new_next_permits_ready_work_and_is_immediate(self):
+    def test_next_step_handoff_permits_ready_work_without_progress_gate(self):
         from mizu.runtime import _writer_next_task
         self.ready("handoff")
         def run(ctx, *_):
@@ -788,12 +790,10 @@ class WriterParkingTests(Fixture):
         snapshot = self.project.snapshots.get()
         self.assertEqual(_writer_next_task(self.project, snapshot, "worker"), "Inspect the remaining work")
         self.assertTrue(should_run(self.project, snapshot, role_name="worker"))
-        # Repeating a handoff is an integrity failure, even with fresh code progress.
+        # Repeating the exact step remains a valid handoff even after more code changes.
         ctx = self.context()
         (ctx.workspace / "new.py").write_text("VALUE = 2\n")
-        with self.assertRaisesRegex(Denied, "next_step repeats the published parent's step"):
-            self.finish(ctx, "continue")
-        self.assert_unsealed(ctx)
+        self.assertTrue(self.finish(ctx, "continue")["sealed"])
 
     def test_historical_conversions_validate_but_never_authorize_ready_only_timers(self):
         from mizu.runtime import _progress_record

@@ -172,9 +172,9 @@ There is no separate store, generic ready-set cursor, acknowledgement, or
 additional event type; existing `ready_work` subscriptions use this signature.
 
 An unchanged set remains scheduling evidence after finish: the configured
-no-progress policy and fresh-session recovery observe the same inputs, while
-`continue`/`bounded` immediate admission still requires a valid progress-backed
-writer handoff. Neither fact refuses a finish. Every writer finish records the
+read-only no-progress policy and fresh-session recovery observe the same
+inputs; writer handoffs are explicit next-step wake conditions, not progress
+verdicts. Neither fact refuses a finish. Every writer finish records the
 complete bounded role-scoped ready rows, total, signature and coverage when
 readable; an incomplete or unreadable page is recorded as unknown. It also
 records the count of pending held facts for its author, or unknown when that
@@ -197,12 +197,12 @@ messages are checked before this gate; a changed goal or operator wake also
 admits it.
 For other outcomes, it checks inbox generation; role-routed decision/terminal
 events and due structured waits (`_role_events_due`); due CI reds for opted-in
-roles (`_ci_due_for`); expired `wait` `wake_at`; and finally the
-writer handoff for `continue`/`bounded` units. Writers no longer self-admit on a
-no-progress timer: holder-only waits surface as open role-eligible ready work,
-and a progress-backed continuation needs a new actionable `next_step` with a
-selected work signal for immediate writer handoff. Mere progress alone does not
-qualify.
+roles (`_ci_due_for`); expired `wait` `wake_at`; and finally a structurally valid writer handoff for configured
+`continue`/`bounded` outcomes. Writers no longer self-admit on a no-progress
+timer: holder-only waits surface as open role-eligible ready work, and a
+`next_step` requests an immediate self-continuation without a progress test.
+Repeated steps are valid. Automatic self-continuations observe the effective
+role daemon-spacing bound; progress alone does not schedule a run.
 
 ### Writer next-step handoff
 
@@ -212,23 +212,23 @@ printable characters with no surrounding whitespace; empty values and
 `none`/`nothing`/`n/a` placeholders (case-insensitive, ignoring trailing periods)
 are invalid. This is an explicit writer declaration, not natural-language
 classification: use `wait` with the exact check or a deadline when the next
-step is not actionable yet. A writer `finish` with `outcome=continue` and no
-valid `next_step` is refused before sealing or acknowledgement side effects.
-Correct `next_step` and retry `finish` in the same unit. Other outcomes and
-read-only roles need not supply it; any supplied field must be valid. The field
-alone does not grant admission. It is retained in immutable finish/run and
-snapshot records; legacy snapshots without it remain readable, but their prose
-is never parsed for a step.
+step is not actionable yet. A configured writer `continue`/`bounded` handoff
+with no valid `next_step` is refused before sealing or acknowledgement side
+effects. Correct `next_step` and retry `finish` in the same unit. Other outcomes
+and read-only roles need not supply it; any supplied field must be valid. The
+field requests a handoff only under a configured continuation outcome and the
+normal admission gates; it cannot override pause, authority or daemon-spacing
+policy. It is retained in immutable finish/run and snapshot records; legacy
+snapshots without it remain readable, but their prose is never parsed for a
+step.
 
-Readiness requires `continue` or `bounded`, a validated role-matching progress
-record, and at least one selected work signal (`tool`, `code`, `state`, `message`, or
-`input`). State rewording and delivered input alone are not work. Pure reads
-(including check-job `list`, `logs`, and queued/running `result`) do not
-count as tool work. Terminal result retrieval still qualifies as work; exact
-check-result wake/acknowledgement and verification import are unchanged. The
-declaration must differ from the exact published parent's typed `next_step`. Missing
-or corrupt progress evidence, or an unavailable parent, fails closed. This reads at most
-one parent, adds no store or task lifecycle, and
+Readiness requires a configured `continue`/`bounded` outcome, a valid typed
+`next_step`, and its exact published parent. Progress signals do not gate this
+handoff; the same step may be repeated. Automatic self-continuations are spaced
+by the declared daemon policy (`daemon_spacing_seconds` when set, otherwise
+`cooldown_seconds` for `signals` or `idle_seconds` for `periodic`), including the
+first handoff after a long wait. A malformed step or unavailable parent fails
+closed. This reads at most one parent, adds no store or task lifecycle, and
 never changes WorkItems eligibility or any wait/event routing.
 
 At finish, a writer reads the role-scoped `page_ready` inventory under its
@@ -236,9 +236,9 @@ At finish, a writer reads the role-scoped `page_ready` inventory under its
 progress facts when coverage is complete; overflow, truncation or unavailable
 evidence is recorded as unknown. Ready work and unchanged progress never block
 sealing. A `continue`/`bounded` finish still needs a structurally valid typed
-`next_step` when continuation is configured; progress and the configured
-no-progress policy determine whether that handoff admits immediately, not
-whether finish is accepted. A host-imposed bounded yield may retain ready work.
+`next_step` when continuation is configured. The declared daemon-spacing bound
+controls automatic self-admission; progress remains recorded evidence, not a
+handoff gate. A host-imposed bounded yield may retain ready work.
 
 Ready-work presence alone never authorizes a timed re-admission, for either
 `wait` or no-progress `continue`/`bounded` records. Ready-set changes still wake
@@ -345,9 +345,12 @@ prompt fields. The daemon's configured ordinary spacing still applies
 (`roles.<name>.daemon_spacing_seconds` when set,
 else the policy default: `signals` uses the role-effective `cooldown_seconds`
 (`roles.<name>.cooldown_seconds` when set, else the project `[limits]` value),
-`periodic` uses `idle_seconds`); it affects ordinary daemon spacing only, never
-deferred `next_evaluation_at` re-entry or the `cooldown_seconds` retry policy.
-Ready work does not accelerate it.
+`periodic` uses `idle_seconds`); it also spaces repeated immediate writer
+continuations, because the daemon applies it after each run before admitting the
+next handoff. It is separate from progress judgement and never changes deferred
+`next_evaluation_at` re-entry or the `cooldown_seconds` retry policy. Ready work
+does not accelerate it. Explicit one-shot `mizu run` calls are operator-driven,
+not daemon self-continuations, and do not use this spacing.
 
 ### Outcome effects
 

@@ -80,6 +80,48 @@ class DaemonRuntimeOwnershipTests(Fixture):
         self.assertEqual(len(deadlines), 2, deadlines)
         self.assertTrue(all(started < d <= started + 2.5 for d in deadlines), deadlines)
 
+    def test_immediate_writer_continuations_obey_declared_spacing(self):
+        role = dataclasses.replace(self.config.roles["worker"], daemon_policy="signals",
+                                   daemon_spacing_seconds=3)
+        config = dataclasses.replace(self.config,
+                                     roles={**self.config.roles, "worker": role})
+        project = type(self.project)(config, self.project.name)
+        clock = [100.0]
+        stop = Mock()
+        stop.is_set.side_effect = [False, False, False, True]
+        run_times = []
+
+        def wait_until(_stop, _root, _baseline, deadline, *_args, **_kwargs):
+            self.assertIsNotNone(deadline)
+            clock[0] = deadline
+            return "deadline"
+
+        with (patch.object(daemon_runtime.threading, "Event", return_value=stop),
+              patch.object(daemon_runtime.signal, "signal"),
+              patch.object(daemon_runtime, "lock", return_value=nullcontext()),
+              patch.object(daemon_runtime, "load", return_value=config),
+              patch.object(daemon_runtime, "Project", return_value=project),
+              patch.object(daemon_runtime, "should_run", return_value=True),
+              patch.object(daemon_runtime, "vcs_poll_enabled", return_value=False),
+              patch("mizu.probes.service_due", return_value=None),
+              patch("mizu.probes.next_deadline", return_value=None),
+              patch.object(daemon_runtime.queue_facts, "next_delivery_at", return_value=None),
+              patch.object(daemon_runtime, "time") as clock_time,
+              patch.object(daemon_runtime.daemon_wake, "fingerprint", return_value=("stable",)),
+              patch.object(daemon_runtime.daemon_wake, "wait",
+                           side_effect=wait_until) as wake_wait,
+              patch("mizu.runtime.Engine") as engine,
+              patch("builtins.print")):
+            clock_time.monotonic.side_effect = lambda: clock[0]
+            engine.return_value.run.side_effect = lambda *_a, **_kw: (
+                run_times.append(clock[0]) or {
+                    "status": "completed",
+                    "finish": {"outcome": "continue", "next_step": "Repeat the step"}})
+            daemon_runtime.daemon(config, "sample", "worker")
+        self.assertEqual(run_times, [100.0, 103.0, 106.0])
+        self.assertEqual([call.args[3] for call in wake_wait.call_args_list],
+                         [103.0, 106.0, 109.0])
+
     def test_daemon_wake_boundary_covers_loaded_config_inputs(self):
         # A settled daemon must arm and wait on the loaded config's bounded
         # input set (root + transitive include), not on the root path alone.

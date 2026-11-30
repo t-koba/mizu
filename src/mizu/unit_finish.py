@@ -10,7 +10,6 @@ from .errors import Busy, Denied, LimitExceeded
 from .fs import DIGEST, canonical, digest, now, write_json
 from .protocol import _writer_continuation_contract
 from .snapshot import (MAX_READY_INVENTORY_BYTES, PROGRESS_SIGNALS,
-                       WRITER_HANDOFF_PROGRESS_SIGNALS, progress_disposition,
                        validate_next_step, validate_progress)
 from .work_items import MAX_OPEN_PAGE_ROWS
 
@@ -149,17 +148,17 @@ def _progress_record(snapshot: dict, role_name: str, selected: tuple[str, ...],
 
 
 def _writer_handoff(project, snapshot, role_name):
-    """Resolve one durable writer handoff and name the failed condition.
+    """Resolve a typed writer handoff without judging its progress.
 
-    Returns ``(step, None)`` for a valid handoff, or ``(None, reason)``. Only
-    configured continuation work with qualifying progress selected by the
-    current role policy may declare readiness; changed policy and malformed
-    evidence fail closed. Repeating the previous typed step is not a new
-    declaration. Reads at most one parent and never changes WorkItems or wait
-    authority. The reason is diagnostic; acceptance stays unchanged.
+    Returns ``(step, None)`` for a configured outcome and valid next step, or
+    ``(None, reason)`` for malformed/unbound structure. Repeated steps and
+    progress signals do not gate readiness; the daemon enforces its declared
+    spacing between runs. Reads at most one parent and changes no authority.
     """
     roles = getattr(project.config, "roles", None)
     role_config = roles.get(role_name) if isinstance(roles, dict) else None
+    if role_config is None or getattr(role_config, "workspace", None) != "write":
+        return None, "role is not writable"
     effects = outcome_effects(project.config, role_config)
     if snapshot.get("outcome") not in effects.continuation:
         return None, (f"outcome {snapshot.get('outcome')!r} is not in the configured "
@@ -171,33 +170,13 @@ def _writer_handoff(project, snapshot, role_name):
         step = validate_next_step(step_value)
     except (Denied, OSError, ValueError):
         return None, "next_step is malformed"
-    progress = snapshot.get("progress")
-    if not isinstance(progress, dict):
-        return None, "captured progress evidence is malformed or incomplete"
-    selected, signals = progress.get("selected"), progress.get("signals")
-    if not isinstance(selected, list) or not isinstance(signals, dict):
-        return None, "captured progress evidence is malformed or incomplete"
-    if not any(name in selected and signals.get(name) is True
-               for name in WRITER_HANDOFF_PROGRESS_SIGNALS):
-        return None, ("no selected progress signal in the captured progress record ("
-                      + ", ".join(WRITER_HANDOFF_PROGRESS_SIGNALS) + ")")
-    try:
-        disposition = progress_disposition(
-            progress, snapshot["outcome"], project.config, role_name)
-    except (Denied, OSError, ValueError):
-        return None, "captured progress evidence is malformed or incomplete"
-    if disposition != "progress_requires_next":
-        return None, ("captured progress evidence is malformed or incomplete: "
-                      f"disposition {disposition}")
     parent_id = snapshot.get("parent")
-    if not parent_id:
+    if not parent_id or parent_id == snapshot.get("id"):
         return None, "published parent snapshot is missing"
     try:
-        parent = project.snapshots.get(parent_id)
+        project.snapshots.get(parent_id)
     except (Denied, OSError, ValueError):
         return None, "published parent snapshot is missing"
-    if step == parent.get("next_step"):
-        return None, "next_step repeats the published parent's step"
     return step, None
 
 
@@ -256,7 +235,8 @@ class ContextFinishMixin:
         records an unknown inventory instead of refusing the finish. New held
         facts pending for this author are counted from that author's bounded
         fact and acknowledgement files. A configured continuation still needs
-        a structurally valid handoff; progress only affects immediate admission.
+        a structurally valid handoff; progress is recorded separately and does
+        not gate it. The daemon applies its declared spacing between runs.
         """
         self.finish_ready_work = None
         self.finish_ready_inventory = {"status": "unknown"}
@@ -274,23 +254,19 @@ class ContextFinishMixin:
         if (finished["outcome"] in effects.continuation
                 and not (finished["outcome"] == "bounded" and self.bound_hit is not None)):
             reason = None
+            try:
+                self.project.snapshots.get(self.snapshot["id"])
+            except (Busy, Denied, LimitExceeded, OSError, ValueError, TypeError,
+                    KeyError, AttributeError, RecursionError):
+                reason = "published parent snapshot is missing or malformed"
             step = finished.get("next_step")
-            if step is None:
+            if reason is None and step is None:
                 reason = "no next_step was given"
-            else:
+            elif reason is None:
                 try:
-                    step = validate_next_step(step)
+                    validate_next_step(step)
                 except (Denied, OSError, ValueError, TypeError):
                     reason = "next_step is malformed"
-                if reason is None:
-                    try:
-                        parent = self.project.snapshots.get(self.snapshot["id"])
-                    except (Busy, Denied, LimitExceeded, OSError, ValueError, TypeError,
-                            KeyError, AttributeError, RecursionError):
-                        reason = "published parent snapshot is missing or malformed"
-                    else:
-                        if step == parent.get("next_step"):
-                            reason = "next_step repeats the published parent's step"
             if reason is not None:
                 raise Denied(self._handoff_refusal(reason))
 

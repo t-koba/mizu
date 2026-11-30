@@ -106,7 +106,7 @@ class SessionRowDetailsTests(Fixture):
         super().setUp()
         roles = dict(self.config.roles)
         self.assertEqual(roles['worker'].workspace, 'write')
-        # The fake writer records a report and makes a progress-backed
+        # The fake writer records a report and makes a next-step-backed
         # continuation so this suite exercises, rather than bypasses, parking.
         roles['worker'] = dataclasses.replace(
             roles['worker'], capabilities=tuple(dict.fromkeys(

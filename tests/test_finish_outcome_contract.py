@@ -258,23 +258,18 @@ class FinishOutcomeContractTests(Fixture):
                 self.assertEqual(description(replace(writer, finish_outcomes=outcomes)), recorded)
         self.assertEqual(description(role), recorded)
 
-    def test_next_step_readiness_fact_tracks_configured_signals(self):
+    def test_next_step_handoff_is_independent_of_progress_policy_and_spaced(self):
         role = self.configure(limits='progress_signals = ["code"]\n')
         writer = replace(role, workspace="write")
-        prefix = "Immediate next-step handoff after continue requires "
         contract = _writer_continuation_contract(
             writer.finish_outcomes, self.config, writer)
-        self.assertIn(prefix + "a step differing from the published parent's step, "
-                      "continue in the configured no-progress outcomes, and a selected "
-                      "work signal among code; when any requirement is unmet, no handoff "
-                      "occurs and ready facts are recorded without a verdict.", contract)
-        self.assertNotIn("default wait", contract.split(prefix, 1)[1])
+        for fact in ("structurally valid next_step", "progress signals and repeating the same step do not gate it",
+                     "paced by the declared daemon-spacing bound"):
+            self.assertIn(fact, contract)
         narrowed = replace(writer, progress_signals=("state",))
-        self.assertIn(prefix + "a step differing from the published parent's step, a "
-                      "configured no-progress outcome and qualifying work signal, but "
-                      "none applies;", _writer_continuation_contract(
-                          narrowed.finish_outcomes, self.config, narrowed))
-        self.assertNotIn("Immediate next-step handoff", _writer_continuation_contract(
+        self.assertEqual(contract, _writer_continuation_contract(
+            narrowed.finish_outcomes, self.config, narrowed))
+        self.assertNotIn("immediate writer handoff", _writer_continuation_contract(
             role.finish_outcomes, self.config, role))
 
     def test_tool_description_and_unit_opening_share_the_derived_text(self):

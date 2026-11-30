@@ -217,17 +217,15 @@ model_request_seconds = 1200     # Positive logical-request/query/turn deadline.
 command_seconds = 300
 idle_seconds = 15
 cooldown_seconds = 5
-progress_signals = ["tool", "code", "message", "input"] # Signals qualify immediate progress; writer handoff also needs a new next_step. Empty disables qualification.
-# progress_outcomes = ["continue", "bounded", "wait"] # Outcomes whose daemon may self-admit on progress evidence; unset keeps the default.
+progress_signals = ["tool", "code", "message", "input"] # Signals record progress; writer handoffs use next_step and declared spacing. Empty disables progress qualification.
+# progress_outcomes = ["continue", "bounded", "wait"] # Read-only on_change outcomes eligible for self-admission on progress evidence; writer handoff is separate.
 # Positive outcome names for the other progress effects (inline table; unset keeps
 # the built-in no_progress/continuation/idle/waiting/accepts_ready values). `done` is never positive.
 # accepts_ready is obsolete: ready facts are recorded at every finish and gate nothing.
 # outcome_effects = {no_progress = ["continue", "bounded", "wait", "blocked"], continuation = ["continue", "bounded"], idle = ["wait", "continue"], waiting = ["wait", "blocked"], accepts_ready = ["wait", "blocked"]}
-no_progress_continuations = 0 # Read-only no-progress self-admissions (0-100); writer handoffs need a
-# distinct next_step and qualifying progress.
+no_progress_continuations = 0 # Read-only no-progress self-admissions (0-100).
 no_progress_recovery_after = 2 # Consecutive unchanged-input no-progress wait, blocked, continue or bounded writer snapshots before next persistent-session dispatch starts fresh (1-100).
-no_progress_backoff_seconds = 0 # Read-only on-change timer default; per-role override also applies to writers.
-writer_no_progress_backoff_seconds = 300 # Writable-role inheritance default for no_progress_backoff_seconds (0-86400). No writer timer re-admission; recovery rotation uses no_progress_recovery_after.
+no_progress_backoff_seconds = 0 # Read-only on-change timer default; writers use daemon spacing for handoffs.
 default_wait_seconds = 1800
 maximum_wait_seconds = 86400
 # Consecutive failures before the configured reaction; 0 disables it.
@@ -542,8 +540,6 @@ daemon = true
 # wrap_up_tools = 5
 # Per-role terminal work-item batch override (optional, 1-100; unset keeps the project default).
 # work_item_events_limit = 10
-# Per-role no-progress timer-wake override (optional, 0-86400; unset keeps the project value).
-# no_progress_backoff_seconds = 0 # Override this role's no-progress timer; unset writer roles use the project writer default.
 # Per-role writer-daemon cooldown override (optional, 1-1073741824; unset keeps
 # [limits].cooldown_seconds; applies to writable daemon spacing and deferred
 # re-evaluation, read-only cadence stays on idle_seconds).
@@ -582,6 +578,8 @@ policy = ["policies/shared.md", "policies/searcher.md"]
 workspace = "read"
 capabilities = ["files", "read", "search", "fetch", "experiment", "queues", "work_items_read", "finish"]
 interval_seconds = 1800
+# Per-role no-progress timer override, used by read-only on_change dispatches.
+# no_progress_backoff_seconds = 0
 
 [roles.reviewer]
 profile = "alternate"

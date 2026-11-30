@@ -8,6 +8,7 @@ acknowledging the token shown in its opening.
 import copy
 import dataclasses
 import json
+import time
 
 from support import Fixture, ScriptDriver
 from mizu import held_fact_events as routing
@@ -343,6 +344,57 @@ class HeldSnapshotFactTests(Fixture):
 
     def ack_path(self, observer="worker"):
         return self.project.root / "held-facts" / "acks" / f"{observer}.json"
+
+    def test_future_wait_wakes_on_review_publication_and_ci_without_registered_wait(self):
+        current = self.project.snapshots.get()
+        snapshot = self.project.snapshots.create(
+            self.project.snapshots.capture_files(self.project.workspace),
+            goal=self.project.goal, state="Awaiting external facts", run=None,
+            outcome="wait", summary="Park for one day without a registered wait",
+            wake_at=time.time() + 86400,
+            wake_generation=self.project.control().get("wake_generation", ""),
+            author="worker", parent=current["id"])
+        self.project.snapshots.publish(snapshot)
+        self.assertEqual(self.project.work_items.page_open()["total"], 0)
+        seen = []
+
+        def acknowledge_and_park(ctx, *_):
+            events = list(ctx.held_fact_events)
+            seen.extend(row["event"] for row in events)
+            ctx.handle("finish", {
+                "outcome": "wait", "wait_seconds": 86400,
+                "summary": "Handle the fact and park again",
+                "state": "Awaiting the next external fact",
+                "ack_events": [row["ack_token"] for row in events]})
+
+        engine = Engine(self.config, driver=ScriptDriver(acknowledge_and_park))
+        facts = (("review", "b" * 64), ("published", "c" * 64),
+                 ("ci_passed", "d" * 64))
+        for kind, evidence_id in facts:
+            with self.subTest(kind=kind):
+                parked_at = time.time()
+                self.assertFalse(should_run(self.project, snapshot, current_time=parked_at,
+                                            role_name="worker"))
+                if kind == "review":
+                    row = routing.emit(
+                        self.project, snapshot,
+                        receipt(snapshot, receipt_id=evidence_id))
+                else:
+                    row = self.emit_fact(snapshot, kind, evidence_id)
+                self.assertIsNotNone(row)
+                self.assertTrue(should_run(self.project, snapshot, current_time=parked_at,
+                                           role_name="worker"))
+                self.assertEqual(engine._dispatch_state(
+                    self.project, "worker", self.config.roles["worker"],
+                    event_trigger=True)["_dispatch"].admission, "held_fact")
+                result = engine.run(self.project, "worker")
+                self.assertEqual(result["status"], "completed")
+                self.assertEqual(seen[-1], row["event"])
+                snapshot = self.project.snapshots.get()
+                self.assertEqual(snapshot["outcome"], "wait")
+                self.assertGreater(snapshot["wake_at"] - time.time(), 86000)
+                self.assertFalse(should_run(self.project, snapshot, role_name="worker"))
+                self.assertEqual(self.page("worker")["events"], [])
 
     def test_publication_and_ci_facts_name_the_snapshot_and_its_evidence(self):
         snapshot = self.authored()

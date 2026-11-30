@@ -215,7 +215,7 @@ class CiWaitTests(CiWaitFixture):
         self.assertGreaterEqual(projected_live["blocked_age_seconds"], 0)
         self.assertFalse(projected["wait_satisfied"])  # Terminal input is not completion.
         self.assertTrue(should_run(self.project, self.project.snapshots.get(), role_name="worker"))
-        # The typed next step is an immediate progress-backed continuation, not
+        # The typed next step is an immediate next-step handoff, not
         # a repeated CI event. Acked terminal evidence must not re-enter.
         def continued(ctx, *_):
             self.assertEqual(ctx.wait_events, [])

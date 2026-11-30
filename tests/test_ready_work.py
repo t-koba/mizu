@@ -489,7 +489,7 @@ class ReadySetChangeTests(Fixture):
         write_json(self.project.root / 'observed' / 'worker.json',
                    {'code_digest': snapshot['code_digest']})
         stamp = dt.datetime.fromisoformat(snapshot['progress']['recorded_at']).timestamp()
-        due = stamp + self.config.limits.writer_no_progress_backoff_seconds + 1
+        due = stamp + 1
         self.assertFalse(should_run(self.project, snapshot, current_time=due, role_name='worker'))
         with patch('mizu.runtime.time.time', return_value=due):
             self.assertEqual(engine.run(self.project, 'worker')['skipped'], 'unchanged')
@@ -660,8 +660,9 @@ class ReadySetChangeTests(Fixture):
                                            status='doing', actor='reviewer')
         self.delivered_ready_base()
         def finish(ctx, *_):
-            ctx.handle('finish', {'outcome': 'continue', 'summary': 'No selected progress',
-                                  "next_step": 'Reassess eligible work', 'state': 'Observed only\nNext: Reassess eligible work'})
+            ctx.handle('finish', {'outcome': 'wait', 'wait_seconds': 3600,
+                                  'summary': 'No eligible work for this role',
+                                  'state': 'Observed only\nNext: Reassess eligible work'})
         engine = self.engine(finish)
         engine.run(self.project, 'worker')
         snapshot = self.project.snapshots.get()
@@ -675,24 +676,20 @@ class ReadySetChangeTests(Fixture):
             self.assertEqual(engine.run(self.project, 'worker', event_trigger=True)['skipped'], 'no-event')
             self.assertEqual(len(engine.driver.calls), calls)
 
-    def test_progress_driven_next_handoff_remains_immediate(self):
-        self.item('progress-driven-work')
-        self.config = dataclasses.replace(self.config, limits=dataclasses.replace(
-            self.config.limits, writer_no_progress_backoff_seconds=600))
-        self.project.config = self.config
+    def test_progress_is_recorded_and_writer_handoff_is_independently_actionable(self):
         base = self.delivered_ready_base()
+        self.project.set_control(wake_generation='admit-first-writer-run')
+
         def finish(ctx, *_):
             (ctx.workspace / 'progress.py').write_text('VALUE = 1\n')
             ctx.handle('finish', {'outcome': 'continue', 'summary': 'Made progress',
                                   "next_step": 'Inspect the test result', 'state': base['state'].replace(
                                       'Reassess the task', 'Run the focused test')})
+
         Engine(self.config, driver=ScriptDriver(finish)).run(self.project, 'worker')
         snapshot = self.project.snapshots.get()
         self.assertTrue(snapshot['progress']['signals']['code'])
-        self.assertTrue(should_run(self.project, snapshot,
-                                   current_time=dt.datetime.fromisoformat(
-                                       snapshot['progress']['recorded_at']).timestamp() + 1,
-                                   role_name='worker'))
+        self.assertTrue(should_run(self.project, snapshot, role_name='worker'))
 
     def test_observer_records_offered_signature_not_work_arriving_during_run(self):
         role = self.config.roles['reviewer']

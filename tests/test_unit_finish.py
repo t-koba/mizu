@@ -81,7 +81,7 @@ class UnitFinishTests(Fixture):
         self.assertIn("no next_step was given", message)
         self.assertIn(HANDOFF_REFUSAL + " no next_step was given.", message)
 
-    def test_refusal_names_repeated_parent_step(self):
+    def test_repeated_parent_step_is_a_valid_handoff(self):
         step = "Inspect the inputs"
         store = self.project.snapshots
         parent = store.create(
@@ -91,10 +91,10 @@ class UnitFinishTests(Fixture):
         store.publish(parent)
         self.ready()
         ctx = self.context()
-        ctx.progress_tool = True
-        message = self.refusal(ctx=ctx)
-        self.assertIn("next_step repeats the published parent's step", message)
-        self.assertIn(HANDOFF_REFUSAL, message)
+        self.assertEqual(ctx._op_finish({"outcome": "continue", "summary": "Repeat the step",
+                                         "state": "Inputs still need inspection",
+                                         "next_step": step}), {"sealed": True})
+        self.assertEqual(ctx.finished["next_step"], step)
 
     def test_missing_progress_signal_does_not_refuse_a_continue_finish(self):
         self.ready()

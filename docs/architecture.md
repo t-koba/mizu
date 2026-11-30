@@ -335,7 +335,7 @@ vector database or an automatically complete history search. Usage day buckets
 and the usage window edge use the configured `timezone` day boundary so
 `mizu usage` groups agree with `mizu budget` for the same day.
 
-`continue` starts another meaningful unit. `bounded` is a `continue` that hit a per-run spend bound or entered finite-wall wrap-up before sealing: it saved what it could under the wrap-up allowance and runs again without counting toward `max_failures`. A host-sealed bounded yield may retain role-eligible ready work; it is not a writer-selected parking request. Unchanged readiness alone does not bypass the no-progress self-admission policy. At every writer finish, the host records the bounded role-scoped ready rows and their inventory signature in progress; unavailable or incomplete evidence is recorded as unknown. It also records the count of pending held facts for the author, or unknown when that bounded state cannot be read. These facts are available in snapshot progress and project status. Ready work and unchanged progress never refuse a finish. A configured `continue`/`bounded` handoff still requires a structurally valid `next_step`; a qualifying progress signal affects immediate admission, not finish acceptance. Repeated unchanged units remain subject to the configured no-progress and recovery policy, and a ready-set change or independent wake remains actionable. A whole-unit wall exhausted or deadline wrap-up ended without a seal instead
+`continue` starts another meaningful unit. `bounded` is a `continue` that hit a per-run spend bound or entered finite-wall wrap-up before sealing: it saved what it could under the wrap-up allowance and runs again without counting toward `max_failures`. A host-sealed bounded yield may retain role-eligible ready work; it is not a writer-selected parking request. Unchanged readiness alone does not bypass the no-progress self-admission policy. At every writer finish, the host records the bounded role-scoped ready rows and their inventory signature in progress; unavailable or incomplete evidence is recorded as unknown. It also records the count of pending held facts for the author, or unknown when that bounded state cannot be read. These facts are available in snapshot progress and project status. Ready work and unchanged progress never refuse a finish. A configured `continue`/`bounded` handoff requires a structurally valid `next_step`; progress signals do not gate it and the same step may be repeated. Automatic self-continuations are paced by the declared role daemon-spacing bound. Read-only no-progress admission and session recovery remain separate from writer handoffs. A whole-unit wall exhausted or deadline wrap-up ended without a seal instead
 records a bounded run result, without creating or publishing a snapshot or
 counting toward `max_failures`. Unrelated pre-seal faults still fail even if the
 wall also expires.
@@ -372,25 +372,22 @@ snapshot, or an expired prior wait. Persistent pending obligations and cached
 red CI presence do not count repeatedly: pending obligations are fingerprinted
 by stable identity, so a newly offered obligation counts once while unchanged
 visibility does not reset the streak. Finish alone is
-not progress. The default `no_progress_continuations = 0` therefore parks after
-the first `continue`/`bounded` unit without a selected progress signal. Every
-later unit with the same input observation advances the bounded streak whatever
-its finish outcome; progress or a changed observation, including a changed
-ready-work signature, starts a new streak. A
+not progress. The default `no_progress_continuations = 0` therefore parks a read-only
+`on_change` role after its first `continue`/`bounded` unit without a selected
+progress signal. Every later unit with the same input observation advances the
+bounded streak whatever its finish outcome; progress or a changed observation,
+including a changed ready-work signature, starts a new streak. A
 missing-finish continuation may still use the full work grant when no tool was
 called; otherwise it remains finish-only. Operators may allow 0–100
-consecutive no-progress continuations for read-only on-change roles; writers do
-not self-admit from that allowance or elapsed no-progress backoff. Writer
-continuations require a validated progress-backed `next_step` or an independent wake.
-For read-only roles, `no_progress_backoff_seconds = 0` disables the timer wake;
-a positive value permits a parked on-change cursor to wake after that delay
-measured from its recorded progress timestamp. Writers inherit
-`writer_no_progress_backoff_seconds = 300` as their `no_progress_backoff_seconds`
-default unless a per-role override applies, but the writer self-resolvable-wait
-timer fallback was removed: a parked writer is not re-admitted by a timer.
-Holder-only waits surface as open ready work and progress-backed continuations
-require a validated `next_step` handoff; neither changes the daemon poll cadence
-or bypasses other gates. `no_progress_recovery_after = 2`
+consecutive no-progress continuations for read-only on-change roles. Writer
+handoffs instead require a valid configured `next_step`, ignore progress
+signals, and allow repeated step text. Automatic writer self-continuations
+observe the declared daemon spacing (`daemon_spacing_seconds` when set,
+otherwise effective `cooldown_seconds` for `signals` or `idle_seconds` for
+`periodic`). For read-only roles, `no_progress_backoff_seconds = 0` disables
+the timer wake; a positive value permits a parked on-change cursor to wake after
+that delay measured from its recorded progress timestamp. Holder-only waits
+surface as open ready work; `no_progress_recovery_after = 2`
 rotates a persistent writer conversation to a fresh generation on the next
 independently admitted dispatch after two unchanged-input empty writer
 snapshots with a `wait`, `blocked`, `continue` or `bounded` outcome; it does not

@@ -20,7 +20,6 @@ class ProgressConfigTests(Fixture):
         self.assertEqual(limits.no_progress_continuations, 0)
         self.assertEqual(limits.no_progress_recovery_after, 2)
         self.assertEqual(limits.no_progress_backoff_seconds, 0)
-        self.assertEqual(limits.writer_no_progress_backoff_seconds, 300)
 
         raw = self.file.read_text()
         for setting, invalid in (
@@ -31,13 +30,11 @@ class ProgressConfigTests(Fixture):
                 ("no_progress_recovery_after", "0"),
                 ("no_progress_recovery_after", "101"),
                 ("no_progress_backoff_seconds", "86401"),
-                ("no_progress_backoff_seconds", "-1"),
-                ("writer_no_progress_backoff_seconds", "86401"),
-                ("writer_no_progress_backoff_seconds", "-1")):
+                ("no_progress_backoff_seconds", "-1")):
             candidate = raw
             if setting == "progress_signals":
                 candidate = candidate.replace(
-                    'progress_signals = ["tool", "code", "message", "input"] # Signals qualify immediate progress; writer handoff also needs a new next_step. Empty disables qualification.',
+                    'progress_signals = ["tool", "code", "message", "input"] # Signals record progress; writer handoffs use next_step and declared spacing. Empty disables progress qualification.',
                     f"progress_signals = {invalid}")
             if setting == "no_progress_continuations":
                 candidate = candidate.replace("no_progress_continuations = 0", f"no_progress_continuations = {invalid}")
@@ -45,33 +42,31 @@ class ProgressConfigTests(Fixture):
                 candidate = candidate.replace("no_progress_recovery_after = 2", f"no_progress_recovery_after = {invalid}")
             elif setting == "no_progress_backoff_seconds":
                 candidate = candidate.replace("no_progress_backoff_seconds = 0", f"no_progress_backoff_seconds = {invalid}")
-            elif setting == "writer_no_progress_backoff_seconds":
-                candidate = candidate.replace("writer_no_progress_backoff_seconds = 300",
-                                              f"writer_no_progress_backoff_seconds = {invalid}")
             self.file.write_text(candidate)
             with self.assertRaises(ConfigError):
                 load(self.file)
+        self.file.write_text(raw.replace(
+            "[roles.worker]", "[roles.worker]\nno_progress_backoff_seconds = 1", 1))
+        with self.assertRaisesRegex(ConfigError, "applies only to read-only roles"):
+            load(self.file)
         self.file.write_text(raw)
         self.assertEqual(load(self.file).limits.progress_signals, DEFAULT_PROGRESS_SIGNALS)
         boundary = raw.replace("no_progress_continuations = 0", "no_progress_continuations = 100")
         boundary = boundary.replace("no_progress_backoff_seconds = 0", "no_progress_backoff_seconds = 86400")
-        boundary = boundary.replace("writer_no_progress_backoff_seconds = 300",
-                                    "writer_no_progress_backoff_seconds = 86400")
         boundary = boundary.replace("no_progress_recovery_after = 2", "no_progress_recovery_after = 100")
         self.file.write_text(boundary)
         limits = load(self.file).limits
         self.file.write_text(raw)
         self.assertEqual((limits.no_progress_continuations, limits.no_progress_backoff_seconds,
-                          limits.writer_no_progress_backoff_seconds,
-                          limits.no_progress_recovery_after), (100, 86400, 86400, 100))
+                          limits.no_progress_recovery_after), (100, 86400, 100))
 
         empty = raw.replace(
-            'progress_signals = ["tool", "code", "message", "input"] # Signals qualify immediate progress; writer handoff also needs a new next_step. Empty disables qualification.',
+            'progress_signals = ["tool", "code", "message", "input"] # Signals record progress; writer handoffs use next_step and declared spacing. Empty disables progress qualification.',
             "progress_signals = []")
         self.file.write_text(empty)
         self.assertEqual(load(self.file).limits.progress_signals, ())
         state_opt_in = raw.replace(
-            'progress_signals = ["tool", "code", "message", "input"] # Signals qualify immediate progress; writer handoff also needs a new next_step. Empty disables qualification.',
+            'progress_signals = ["tool", "code", "message", "input"] # Signals record progress; writer handoffs use next_step and declared spacing. Empty disables progress qualification.',
             'progress_signals = ["state"]')
         self.file.write_text(state_opt_in)
         self.assertEqual(load(self.file).limits.progress_signals, ("state",))
@@ -177,7 +172,7 @@ class ProgressAdmissionTests(Fixture):
         self.assertIsNone(_writer_next_task(self.project, legacy, 'worker'))
         candidate = {**snapshot, 'parent': snapshot['id'], 'state': 'Different prose'}
         self.assertIsNone(_writer_next_task(self.project, candidate, 'worker'))
-        candidate.update(next_step='Run the test.', state=snapshot['state'])
+        candidate.update(parent=snapshot['parent'], next_step='Run the test.', state=snapshot['state'])
         self.assertEqual(_writer_next_task(self.project, candidate, 'worker'), 'Run the test.')
         legacy_parent = self.project.snapshots.create(
             self.project.snapshots.capture_files(self.project.workspace),
@@ -186,55 +181,37 @@ class ProgressAdmissionTests(Fixture):
         candidate.update(parent=legacy_parent['id'], next_step='Add the test.')
         self.assertEqual(_writer_next_task(self.project, candidate, 'worker'), 'Add the test.')
 
-    def test_next_handoff_uses_effective_configured_progress_signals(self):
+    def test_repeated_typed_step_is_a_valid_handoff_without_progress(self):
         base = self._baseline()
-        state = "Now: worked.\nNext: Add the test."
-        parent = base["id"]
-        empty_signals = {name: False for name in PROGRESS_SIGNALS}
+        parent = self.project.snapshots.create(
+            self.project.snapshots.capture_files(self.project.workspace),
+            goal=self.project.goal, state="Still working", run=None,
+            outcome="continue", summary="Repeated the actionable step",
+            next_step="Add the test.", parent=base["id"])
+        self.project.snapshots.publish(parent)
+        snapshot = {"outcome": "continue", "next_step": "Add the test.",
+                    "parent": parent["id"]}
+        self.assertEqual(_writer_next_task(self.project, snapshot, "worker"),
+                         "Add the test.")
 
-        def candidate(selected, signal):
-            signals = {**empty_signals, signal: True}
-            return {
-                "outcome": "continue",
-                "state": state, "next_step": "Add the test.",
-                "parent": parent,
-                "progress": self._record(
-                    role="worker", selected=list(selected),
-                    count=0 if signal in selected else 1, signals=signals),
-            }
-
-        def with_signals(signals):
-            roles = dict(self.config.roles)
-            roles["worker"] = dataclasses.replace(roles["worker"], progress_signals=signals)
-            return dataclasses.replace(self.config, roles=roles)
-
+    def test_next_handoff_is_independent_of_progress_signals(self):
+        base = self._baseline()
+        snapshot = {"outcome": "continue", "next_step": "Add the test.",
+                    "parent": base["id"]}
         original = self.project.config
         try:
-            self.project.config = self.config
-            # Input and state remain progress facts, but the public Next contract
-            # requires one of its selected work signals.
-            input_only = candidate(self.config.limits.progress_signals, "input")
-            self.assertIsNone(_writer_next_task(self.project, input_only, "worker"))
-
-            self.project.config = with_signals(("state",))
-            state_only = candidate(("state",), "state")
-            self.assertIsNone(_writer_next_task(self.project, state_only, "worker"))
-
-            self.project.config = with_signals(("tool",))
-            tool_only = candidate(("tool",), "tool")
-            self.assertEqual(_writer_next_task(self.project, tool_only, "worker"), "Add the test.")
-
-            self.project.config = with_signals(())
-            disabled = candidate((), "input")
-            self.assertIsNone(_writer_next_task(self.project, disabled, "worker"))
-
-            self.project.config = with_signals(("tool",))
-            unselected = candidate(("tool",), "input")
-            self.assertIsNone(_writer_next_task(self.project, unselected, "worker"))
+            for signals in ((), ("state",), ("tool",), DEFAULT_PROGRESS_SIGNALS):
+                roles = dict(self.config.roles)
+                roles["worker"] = dataclasses.replace(
+                    roles["worker"], progress_signals=signals)
+                self.project.config = dataclasses.replace(self.config, roles=roles)
+                with self.subTest(signals=signals):
+                    self.assertEqual(_writer_next_task(self.project, snapshot, "worker"),
+                                     "Add the test.")
         finally:
             self.project.config = original
 
-    def test_state_only_next_does_not_create_handoff(self):
+    def test_state_only_next_hands_off_after_spacing_without_progress(self):
         base = self._baseline()
         state = 'Now: only declaring a follow-up.\nNext: Add the test.'
         self.assertNotEqual(state, base["state"])
@@ -248,23 +225,24 @@ class ProgressAdmissionTests(Fixture):
         self.assertNotIn("state", snapshot["progress"]["selected"])
         self.assertFalse(snapshot["progress"]["has_progress"])
         self.assertEqual(snapshot["progress"]["no_progress_count"], 1)
-        self.assertIsNone(_writer_next_task(self.project, snapshot, "worker"))
-        self.assertFalse(should_run(self.project, snapshot, role_name="worker"))
+        self.assertEqual(_writer_next_task(self.project, snapshot, "worker"), "Add the test.")
+        self.assertTrue(should_run(self.project, snapshot, role_name="worker"))
 
-    def test_finish_only_unchanged_run_is_recorded_as_no_progress_and_parked(self):
+    def test_finish_only_unchanged_run_is_recorded_and_handoff_remains_actionable(self):
         snapshot = self._recorded_run()
         self.assertEqual(snapshot["outcome"], "continue")
         self.assertEqual(snapshot["progress"]["selected"], list(DEFAULT_PROGRESS_SIGNALS))
         self.assertEqual(snapshot["progress"]["signals"], {name: False for name in PROGRESS_SIGNALS})
         self.assertFalse(snapshot["progress"]["has_progress"])
         self.assertEqual(snapshot["progress"]["no_progress_count"], 1)
-        self.assertFalse(should_run(self.project, snapshot, role_name="worker"))
+        self.assertTrue(should_run(self.project, snapshot, role_name="worker"))
 
-    def test_continue_without_qualifying_signal_parks_without_a_deadline(self):
+    def test_continue_without_progress_still_declares_handoff(self):
         snapshot = self._recorded_run()
         self.assertEqual(progress_disposition(snapshot["progress"], "continue", self.config, "worker"),
                          "parked_no_progress")
         self.assertIsNone(snapshot["wake_at"])
+        self.assertTrue(should_run(self.project, snapshot, role_name="worker"))
 
     def test_operator_wake_offered_to_run_counts_as_input(self):
         base = self._baseline()
@@ -303,7 +281,7 @@ class ProgressAdmissionTests(Fixture):
         self.assertFalse(snapshot["progress"]["signals"]["tool"])
         self.assertEqual(snapshot["progress"]["no_progress_count"], 1)
 
-    def test_native_only_writer_parks_and_real_edit_still_qualifies(self):
+    def test_native_only_writer_records_no_progress_without_suppressing_handoff(self):
         roles = dict(self.config.roles)
         roles["worker"] = dataclasses.replace(roles["worker"], engine_tools=("native",))
         config = dataclasses.replace(self.config, roles=roles)
@@ -315,7 +293,7 @@ class ProgressAdmissionTests(Fixture):
         self.assertFalse(parked["progress"]["has_progress"])
         self.assertEqual(progress_disposition(parked["progress"], "continue", config, "worker"),
                          "parked_no_progress")
-        self.assertFalse(should_run(self.project, parked, role_name="worker"))
+        self.assertTrue(should_run(self.project, parked, role_name="worker"))
         # Repeated read-only native units advance the same streak to the
         # configured recovery threshold; no signal ever resets it.
         record = parked["progress"]
@@ -401,10 +379,10 @@ class ProgressAdmissionTests(Fixture):
             limits=dataclasses.replace(self.config.limits, progress_outcomes=("wait",)))
         self.assertFalse(should_run(self.project, parked, config=narrowed))
 
-    def test_configured_backoff_does_not_dispatch_empty_writer(self):
+    def test_read_only_backoff_does_not_dispatch_empty_writer(self):
         old_stamp = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(seconds=120)).isoformat(timespec="microseconds")
         parked = self._parked_snapshot(count=1, stamp=old_stamp)
-        limits = dataclasses.replace(self.config.limits, writer_no_progress_backoff_seconds=60)
+        limits = dataclasses.replace(self.config.limits, no_progress_backoff_seconds=60)
         role = dataclasses.replace(self.config.roles["worker"], on_change=True)
         roles = dict(self.config.roles)
         roles["worker"] = role
@@ -499,8 +477,7 @@ class ProgressAdmissionTests(Fixture):
 
     def test_per_role_backoff_default_inherits_project_limit(self):
         self.assertEqual(self.config.limits.no_progress_backoff_seconds, 0)
-        self.assertEqual(self.config.limits.writer_no_progress_backoff_seconds, 300)
-        for name, expected in (("worker", 300), ("searcher", 0)):
+        for name, expected in (("searcher", 0), ("reviewer", 0)):
             with self.subTest(role=name):
                 self.assertIsNone(self.config.roles[name].no_progress_backoff_seconds)
                 self.assertEqual(role_no_progress_backoff_seconds(self.config, self.config.roles[name]), expected)
@@ -517,17 +494,17 @@ class ProgressAdmissionTests(Fixture):
 
     def test_per_role_backoff_bounds_inherit_or_override(self):
         original = self.file.read_text()
-        for value, expected in ((None, 300), (0, 0), (60, 60), (86400, 86400)):
+        for value, expected in ((None, 0), (0, 0), (60, 60), (86400, 86400)):
             with self.subTest(value=value):
                 text = original
                 if value is not None:
                     text = text.replace(
-                        "[roles.worker]", f"[roles.worker]\nno_progress_backoff_seconds = {value}")
+                        "[roles.searcher]", f"[roles.searcher]\nno_progress_backoff_seconds = {value}")
                 self.file.write_text(text)
                 config = load(self.file)
-                self.assertEqual(role_no_progress_backoff_seconds(config, config.roles["worker"]), expected)
+                self.assertEqual(role_no_progress_backoff_seconds(config, config.roles["searcher"]), expected)
                 # Unset roles keep the project default.
-                self.assertEqual(role_no_progress_backoff_seconds(config, config.roles["searcher"]),
+                self.assertEqual(role_no_progress_backoff_seconds(config, config.roles["reviewer"]),
                                  config.limits.no_progress_backoff_seconds)
                 self.file.write_text(original)
 
@@ -537,9 +514,7 @@ class ProgressAdmissionTests(Fixture):
         worker_record = self._record(role="worker", count=1, stamp=stamp)
         searcher_record = self._record(role="searcher", count=1, stamp=stamp)
         limits = dataclasses.replace(self.config.limits, no_progress_backoff_seconds=3600)
-        roles = dict(self.config.roles)
-        roles["worker"] = dataclasses.replace(roles["worker"], no_progress_backoff_seconds=60)
-        config = dataclasses.replace(self.config, limits=limits, roles=roles)
+        config = dataclasses.replace(self.config, limits=limits)
         # Writer timers no longer admit no-progress continuations; the read-only
         # inheriting role uses its configured delay.
         self.assertEqual(progress_disposition(worker_record, "continue", config, "worker", epoch + 61),
@@ -551,9 +526,8 @@ class ProgressAdmissionTests(Fixture):
         parked = self._parked_snapshot(count=1, stamp=stamp)
         self.assertFalse(should_run(self.project, parked, current_time=epoch + 61,
                                    role_name="worker", config=config))
-        # Disabling the role timer keeps it parked after the project timer elapses.
-        roles["worker"] = dataclasses.replace(roles["worker"], no_progress_backoff_seconds=0)
-        disabled = dataclasses.replace(self.config, limits=limits, roles=roles)
+        # The writer no-progress disposition remains separate from read-only timer policy.
+        disabled = dataclasses.replace(self.config, limits=limits)
         self.assertEqual(progress_disposition(worker_record, "continue", disabled, "worker", epoch + 7200),
                          "parked_no_progress")
 

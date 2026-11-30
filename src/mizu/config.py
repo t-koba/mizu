@@ -517,7 +517,6 @@ class Limits:
     no_progress_continuations: int = 0
     no_progress_recovery_after: int = 2
     no_progress_backoff_seconds: int = 0
-    writer_no_progress_backoff_seconds: int = 300
     default_wait_seconds: int = 1800
     maximum_wait_seconds: int = 86400
     #: Consecutive failures before the configured failure reaction (0 disables).
@@ -714,7 +713,6 @@ _LIMIT_RANGES = {"selection_max_interval_seconds": (1, TOML_INTEGER_MAX),
                  "no_progress_continuations": (0, 100),
                  "no_progress_recovery_after": (1, 100),
                  "no_progress_backoff_seconds": (0, MAX_NO_PROGRESS_BACKOFF_SECONDS),
-                 "writer_no_progress_backoff_seconds": (0, MAX_NO_PROGRESS_BACKOFF_SECONDS),
                  "missing_finish_followups": (0, 3),
                  "safe_point_yield_quantum": (0, 1000),
                  "missing_finish_recovery_after": (1, 100),
@@ -1041,14 +1039,12 @@ def role_work_item_events_limit(config: "Config", role: "Role") -> int:
 
 
 def role_no_progress_backoff_seconds(config: "Config", role: "Role") -> int:
-    """Effective role backoff interval for one role for one dispatch.
+    """Effective no-progress timer for a read-only on-change role.
 
-    Schema: role override when set; otherwise writable roles inherit
-    `[limits].writer_no_progress_backoff_seconds` and read-only roles inherit
-    `[limits].no_progress_backoff_seconds`. Read-only on-change roles use it
-    for no-progress re-admission. Trust: configuration. Failure:
-    never raises; malformed overrides read as the applicable project value
-    (load already refuses them fail-closed).
+    Schema: role override when set, otherwise `[limits].no_progress_backoff_seconds`.
+    Writer self-continuations use the independent declared daemon-spacing bound.
+    Trust: configuration. Failure: never raises; malformed overrides read as
+    the project value (load already refuses them fail-closed).
     """
     try:
         value = getattr(role, "no_progress_backoff_seconds", None)
@@ -1056,8 +1052,6 @@ def role_no_progress_backoff_seconds(config: "Config", role: "Role") -> int:
         value = None
     if type(value) is int and 0 <= value <= 86400:
         return value
-    if getattr(role, "workspace", None) == "write":
-        return config.limits.writer_no_progress_backoff_seconds
     return config.limits.no_progress_backoff_seconds
 
 
@@ -2073,6 +2067,9 @@ def load(file: Path) -> Config:
             number(role_doing, f"roles.{name}.work_items_doing", 1, 100)
         role_backoff = role.get("no_progress_backoff_seconds")
         if role_backoff is not None:
+            if workspace == "write":
+                raise ConfigError(
+                    f"roles.{name}.no_progress_backoff_seconds applies only to read-only roles")
             number(role_backoff, f"roles.{name}.no_progress_backoff_seconds",
                    0, MAX_NO_PROGRESS_BACKOFF_SECONDS)
         role_cooldown = role.get("cooldown_seconds")

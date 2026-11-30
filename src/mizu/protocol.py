@@ -5,14 +5,13 @@ import re
 
 from . import reviews
 from .config import (FINISH_OUTCOMES, MAX_WAIT_SECONDS, Config, Limits, Role,
-                     outcome_effects, role_progress_signals)
+                     outcome_effects)
 from .errors import Denied
 from .fs import READ_PAGE_CHARS, SCRIPT_MAX
 from .prompt_sections import WORK_CAPABILITIES
 from .work_item_seed import MAX_ORIGIN_CHARS
 from .work_items import MAX_OPEN_CURSOR_CHARS, MAX_OPEN_PAGE_ROWS, MAX_REVISIONS, STATUSES
 from .kernel.queues import PAGE_MAX as QUEUE_PAGE_MAX
-from .snapshot import WRITER_HANDOFF_PROGRESS_SIGNALS
 
 
 #: Mechanism facts advertised for each scheduler effect, in fixed order. Which
@@ -128,20 +127,12 @@ def _writer_continuation_contract(outcomes: tuple[str, ...], config: Config | No
         parts.append("next_step carries the continuation handoff."
                      if _next_step_carries_handoff(selected, config, role)
                      else "next_step is recorded but applies no handoff here.")
-    if writer and "continue" in selected and "continue" in positive["continuation"]:
-        signals = [name for name in role_progress_signals(config, role)
-                   if name in WRITER_HANDOFF_PROGRESS_SIGNALS]
-        if "continue" in effects.no_progress and signals:
-            condition = ("a step differing from the published parent's step, continue "
-                         "in the configured no-progress outcomes, and a selected work "
-                         "signal among " + ", ".join(signals))
-        else:
-            condition = ("a step differing from the published parent's step, a "
-                         "configured no-progress outcome and qualifying work signal, "
-                         "but none applies")
-        parts.append("Immediate next-step handoff after continue requires " + condition
-                     + "; when any requirement is unmet, no handoff occurs and ready "
-                     "facts are recorded without a verdict.")
+    if writer and any(outcome in selected and outcome in positive["continuation"]
+                      for outcome in ("continue", "bounded")):
+        parts.append("An immediate writer handoff requires a configured continuation "
+                     "outcome and a structurally valid next_step; progress signals and "
+                     "repeating the same step do not gate it. Automatic self-continuations "
+                     "are paced by the declared daemon-spacing bound.")
     parts.append("Ready work and progress are observed facts recorded at finish, not "
                  "kernel verdicts; no finish is refused for them, but integrity "
                  "failures still are.")
