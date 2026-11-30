@@ -1806,6 +1806,19 @@ class QueueAuthorityTests(unittest.TestCase):
         raw["owned"] = declared(remove=["author"])
         self.store = QueueStore(self.root, parse_queues(raw))
 
+    def test_missing_stored_author_fails_closed_on_replace_and_remove(self):
+        target = self.store.append("edits", BODY, "operator")
+        path = self.root / "queues" / "edits" / "messages" / f"{target['seq']:020d}.json"
+        raw = json.loads(path.read_text(encoding="utf-8"))
+        del raw["author"]
+        atomic_write(path, canonical(raw))
+        with self.assertRaises(Denied):
+            self.store.append("edits", BODY, "operator", replaces=target["id"])
+        with self.assertRaises(Denied):
+            self.store.remove(target["id"], "operator")
+        # The corrupt body stays on disk: neither path licenses deletion.
+        self.assertEqual(self.store.message(target["id"], "operator")["id"], target["id"])
+
     def test_default_replacement_is_by_the_author(self):
         original = self.store.append("edits", BODY, "operator")
         with self.assertRaises(Denied):

@@ -726,9 +726,9 @@ class QueueStore:
                     raise Denied(f"Queue {declaration.name} with retain_last does not accept "
                                  "replacements")
                 target = self._message_by_id(replaces)
+                author = self._actor(target.get("author")) if target is not None else None
                 if (target is None or target["queue"] != declaration.name
-                        or not allows_authority(declaration.replace, actor,
-                                                target["author"])):
+                        or not allows_authority(declaration.replace, actor, author)):
                     raise Denied(f"{actor} may not replace {replaces} in {declaration.name}")
             if replaces is not None:
                 by = self._replaced_by(declaration.name, target["seq"])
@@ -777,7 +777,8 @@ class QueueStore:
             if message is None:
                 raise Denied(f"No message {message_id}")
             declaration = self._decl(message["queue"])
-            if not allows_authority(declaration.remove, actor, message["author"]):
+            author = self._actor(message.get("author"))
+            if not allows_authority(declaration.remove, actor, author):
                 raise Denied(f"{actor} may not remove {declaration.name}")
             if pointer.get("id_generated") is True:
                 # The generated-id marker would retire this pointer with the
