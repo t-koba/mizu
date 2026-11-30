@@ -106,12 +106,23 @@ body = {type = "string", max = 65536}
   Readers that did receive it get the new message. A rewrite and a withdrawal
   are both replacements; what the new body says is the deployment's business.
   Only the latest version can be replaced, so versions form one chain, and a
-  queue with `retain_last` accepts no replacement. A writer using a supplied
+  queue with `retain_last` accepts no replacement. Who may replace is policy,
+  declared per queue as `replace` beside `write`, `read` and `wake`; its default
+  is `["author"]`, which reproduces the author-only rule. The linear chain,
+  authenticated author and recorded order stay in the kernel. A writer using a supplied
   id with `replaces` keys the replacement by that id: an identical retry while
   the replacement body is retained returns it even after the target has aged
   out, and the same id with a different target is refused. After the
   replacement body is removed, its id stays refused rather than starting a new
   message.
+- `remove` deletes a message body under a queue's declared `remove` authority,
+  whose default is the empty list (nobody). The kernel records who removed the
+  message and when before unlinking the body, keeps the id resolvable as a
+  tombstone, and finishes delivery, ref and id-index cleanup through the
+  existing bounded retirement intent. A removed message carries no body and
+  is never delivered; by-id reads and ref lookups report its minimal removal
+  fact, and caller-supplied ids cannot be reused. History pages omit removed
+  messages.
 
 ### Delivery
 

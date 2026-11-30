@@ -8,6 +8,7 @@ Layout under the project root:
   queues/delivery-migration.json           one-time cursor/woken conversion marker
   queues/<queue>/retain.json               first sequence not yet considered for removal
   queues/<queue>/replaced/<seq:020d>.json  derived: the id of the message that replaced <seq>
+  queues/<queue>/removed/<seq:020d>.json   derived: who removed <seq> and when
   queues/ids/<id>.json                     global id -> (queue, seq); a generated id retires
                                          with its message, a caller id stays a tombstone
   queues/refs/<id>/to.json                 bounded pointers to messages referring to <id>
@@ -62,9 +63,12 @@ NAME = re.compile(r"[a-z][a-z0-9_-]{0,62}\Z")
 
 #: Queue principals include the role wildcard; an actor is always concrete.
 PRINCIPAL = re.compile(r"(?:role:(?:\*|[a-z][a-z0-9_-]{0,62})|host|operator)\Z")
+#: Authority lists also accept the message author; it is never an actor.
+AUTHORITY = re.compile(r"(?:author|role:(?:\*|[a-z][a-z0-9_-]{0,62})|host|operator)\Z")
 _ID = re.compile(r"[0-9a-f]{32}\Z")
 _DIGEST = re.compile(r"[0-9a-f]{64}\Z")
 _DELIVERY_KEYS = frozenset({"unit", "at"})
+_REMOVED_KEYS = frozenset({"by", "at"})
 _SKIP_KEYS = frozenset({"runs", "gates"})
 _SKIP_UNTIL_KEYS = frozenset({"runs", "gates", "until"})
 _RETIRE_KEYS = frozenset({"id", "queue", "seq", "id_generated", "refs"})
@@ -97,6 +101,19 @@ def _principals(value: Any, where: str) -> tuple[str, ...]:
     for item in value:
         if not isinstance(item, str) or not PRINCIPAL.fullmatch(item):
             raise ConfigError(f"{where}: invalid principal {item!r}")
+        result.append(item)
+    if len(set(result)) != len(result):
+        raise ConfigError(f"{where} has duplicates")
+    return tuple(result)
+
+
+def _authorities(value: Any, where: str) -> tuple[str, ...]:
+    if not isinstance(value, list):
+        raise ConfigError(f"{where} must be a list of authorities")
+    result = []
+    for item in value:
+        if not isinstance(item, str) or not AUTHORITY.fullmatch(item):
+            raise ConfigError(f"{where}: invalid authority {item!r}")
         result.append(item)
     if len(set(result)) != len(result):
         raise ConfigError(f"{where} has duplicates")
@@ -166,6 +183,8 @@ class Queue:
     retain_days: int = DEFAULT_RETAIN_DAYS
     retain_last: int | None = None
     fields: Mapping[str, QueueField] = dataclasses.field(default_factory=dict)
+    replace: tuple[str, ...] = ("author",)
+    remove: tuple[str, ...] = ()
 
 
 def _field(name: str, raw: Any, where: str, *, nested: bool = False) -> QueueField:
@@ -213,10 +232,14 @@ def parse_queues(raw: Any) -> Mapping[str, Queue]:
     for name, spec in raw.items():
         where = f"queues.{name}"
         _name(name, where)
-        _keys(spec, frozenset({"write", "read", "wake", "retain_days", "retain_last", "schema"}), where)
+        _keys(spec, frozenset({"write", "read", "wake", "retain_days", "retain_last",
+                               "schema", "replace", "remove"}), where)
         write = _principals(spec.get("write"), f"{where}.write")
         read = _principals(spec.get("read"), f"{where}.read")
         wake = _principals(spec["wake"], f"{where}.wake") if "wake" in spec else ()
+        replace = (_authorities(spec["replace"], f"{where}.replace")
+                   if "replace" in spec else ("author",))
+        remove = _authorities(spec["remove"], f"{where}.remove") if "remove" in spec else ()
         # Wake files are named for one concrete role. A wildcard or a
         # non-role principal cannot name one, so refuse it rather than
         # silently never waking anybody.
@@ -244,13 +267,19 @@ def parse_queues(raw: Any) -> Mapping[str, Queue]:
         fields = {_name(_key, f"{where}.schema"): _field(_key, value, f"{where}.schema.{_key}")
                   for _key, value in schema.items()}
         result[name] = Queue(name=name, write=write, read=read, wake=wake, retain_days=days,
-                             retain_last=retain_last, fields=MappingProxyType(fields))
+                             retain_last=retain_last, fields=MappingProxyType(fields),
+                             replace=replace, remove=remove)
     return MappingProxyType(result)
 
 
 def allows(principals: tuple[str, ...], actor: str) -> bool:
     """Whether a principal tuple grants access to one concrete authenticated actor."""
     return actor in principals or ("role:*" in principals and actor.startswith("role:"))
+
+
+def allows_authority(principals: tuple[str, ...], actor: str, author: Any) -> bool:
+    """Whether an authority list grants ``actor`` over a message by ``author``."""
+    return ("author" in principals and actor == author) or allows(principals, actor)
 
 
 def _instant(value: Any, where: str) -> dt.datetime:
@@ -446,6 +475,35 @@ class QueueStore:
             raise Denied("Corrupt replacement record")
         return _id(stored["by"], "replacement id")
 
+    def _removed(self, queue: str, seq: int) -> dict | None:
+        """A validated removal fact, or None; corrupt facts license nothing."""
+        name = self._relative(queue, "removed", f"{seq:020d}.json")
+        try:
+            stored = self._optional_json(name)
+        except (Denied, ValueError, RecursionError):
+            return None
+        if not isinstance(stored, Mapping) or set(stored) != _REMOVED_KEYS:
+            return None
+        by, at = stored["by"], stored["at"]
+        if (not isinstance(by, str) or not PRINCIPAL.fullmatch(by) or by == "role:*"):
+            return None
+        try:
+            _instant(at, "removal time")
+        except Denied:
+            return None
+        return {"by": by, "at": at}
+
+    def _removed_view(self, message_id: str, actor: str) -> dict | None:
+        """The minimal view of an authorized removal, or None when unresolved."""
+        pointer = self._id_pointer(message_id)
+        if pointer is None:
+            return None
+        queue, seq = pointer["queue"], pointer["seq"]
+        fact = self._removed(queue, seq)
+        if fact is None or not allows(self._decl(queue).read, actor):
+            return None
+        return {"id": message_id, "seq": seq, "queue": queue, "removed": fact}
+
     def _view(self, message: dict) -> dict:
         """A returned message, carrying ``replaced_by`` once a later message replaced it."""
         by = self._replaced_by(message["queue"], message["seq"])
@@ -636,9 +694,9 @@ class QueueStore:
                                  "replacements")
                 target = self._message_by_id(replaces)
                 if (target is None or target["queue"] != declaration.name
-                        or target.get("author") != actor):
-                    raise Denied(f"Message {replaces} is not this author's message in "
-                                 f"{declaration.name}")
+                        or not allows_authority(declaration.replace, actor,
+                                                target["author"])):
+                    raise Denied(f"{actor} may not replace {replaces} in {declaration.name}")
             if replaces is not None:
                 by = self._replaced_by(declaration.name, target["seq"])
                 if by is not None:
@@ -666,6 +724,38 @@ class QueueStore:
             else:
                 self._retain(declaration.name, declaration, stamp)
             return message
+
+    def remove(self, message_id: str, actor: str, *, now=None) -> dict:
+        """Remove one message under its queue's declared ``remove`` authority.
+
+        The removal fact is published before the body is unlinked. An explicit
+        removal keeps the id resolvable as a tombstone, like a caller-supplied
+        id, so by-id reads can report who removed it instead of losing the id.
+        """
+        message_id = _id(message_id, "message id")
+        actor = self._actor(actor)
+        stamp = _instant(now, "now") if now is not None else _instant(clock(), "now")
+        with self._locked():
+            pointer = self._id_pointer(message_id)
+            if pointer is None:
+                raise Denied(f"No message {message_id}")
+            queue, seq = pointer["queue"], pointer["seq"]
+            message = self._message(queue, seq)
+            if message is None:
+                raise Denied(f"No message {message_id}")
+            declaration = self._decl(message["queue"])
+            if not allows_authority(declaration.remove, actor, message["author"]):
+                raise Denied(f"{actor} may not remove {declaration.name}")
+            if pointer.get("id_generated") is True:
+                # The generated-id marker would retire this pointer with the
+                # body; an authorized removal needs the id to remain a tombstone.
+                atomic_write(self.root / self._relative("ids", message_id + ".json"),
+                             canonical({"queue": queue, "seq": seq}))
+            removed = {"by": actor, "at": stamp.isoformat(timespec="seconds")}
+            atomic_write(self.root / self._relative(queue, "removed", f"{seq:020d}.json"),
+                         canonical(removed))
+            self._remove_message(queue, seq, message)
+            return {"id": message_id, "seq": seq, "queue": queue, "removed": removed}
 
     # -- reading -----------------------------------------------------------------------------
     def _delivery_dir(self, queue: str, seq: int) -> Path:
@@ -1135,6 +1225,9 @@ class QueueStore:
         actor = self._actor(actor)
         message = self._message_by_id(message_id)
         if message is None:
+            removed = self._removed_view(message_id, actor)
+            if removed is not None:
+                return removed
             raise Denied(f"No message {message_id}")
         self._grant(message["queue"], actor, write=False)
         return message
@@ -1151,6 +1244,8 @@ class QueueStore:
         if unit is not None and (not isinstance(unit, str) or len(unit) > _DELIVERY_UNIT_MAX
                                  or "\x00" in unit):
             raise Denied("delivery unit must be a bounded string")
+        if "removed" in message:
+            return message  # no body, no due check and no delivery credit
         stamp = _instant(now, "now") if now is not None else _instant(clock(), "now")
         if not self._due(message, stamp):
             raise Denied("Message is not due yet")
@@ -1180,7 +1275,7 @@ class QueueStore:
             raise Denied("delivery unit must be a bounded string")
         stamp = _instant(now, "now") if now is not None else _instant(clock(), "now")
         if direction == "from":
-            ids = sorted(set(message["refs"]))
+            ids = sorted(set(message.get("refs", ())))
         else:
             ids = sorted({entry["id"] for entry in self._refs_to(message["id"])
                           if isinstance(entry, dict) and isinstance(entry.get("id"), str)})
@@ -1195,7 +1290,12 @@ class QueueStore:
                 referred = self._message_by_id(item)
             except Denied:
                 continue
-            if referred is None or not allows(self._decl(referred["queue"]).read, actor):
+            if referred is None:
+                removed = self._removed_view(item, actor)
+                if removed is not None:
+                    rows.append(removed)
+                continue
+            if not allows(self._decl(referred["queue"]).read, actor):
                 continue
             if not self._due(referred, stamp):
                 # Discovery without handoff: identify the pending reference,

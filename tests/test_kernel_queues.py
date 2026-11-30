@@ -105,6 +105,18 @@ class QueueDeclarations(unittest.TestCase):
         self.assertEqual(queues["tasks"].write, ("role:*", "host", "operator"))
         self.assertEqual(queues["tasks"].read, ("role:alpha", "role:beta"))
         self.assertEqual(queues["tasks"].wake, ("role:alpha",))
+        self.assertEqual(queues["tasks"].replace, ("author",))
+        self.assertEqual(queues["tasks"].remove, ())
+        declared = parse_queues({**DECLARATIONS,
+                                 "tasks": {**DECLARATIONS["tasks"],
+                                           "replace": ["author", "operator"],
+                                           "remove": ["author", "role:*"]}})
+        self.assertEqual(declared["tasks"].replace, ("author", "operator"))
+        self.assertEqual(declared["tasks"].remove, ("author", "role:*"))
+        empty = parse_queues({**DECLARATIONS,
+                              "tasks": {**DECLARATIONS["tasks"],
+                                        "replace": [], "remove": []}})
+        self.assertEqual((empty["tasks"].replace, empty["tasks"].remove), ((), ()))
         self.assertEqual((queues["tasks"].retain_days, queues["checks"].retain_days), (1, 30))
         self.assertEqual(queues["tasks"].fields["choice"].values, ("one", "two"))
         self.assertEqual(queues["tasks"].fields["tags"].item.type, "string")
@@ -140,6 +152,11 @@ class QueueDeclarations(unittest.TestCase):
             '[queues.q]\nwrite = ["alpha"]\nread = ["role:alpha"]\n',
             '[queues.q]\nwrite = ["role:Alpha"]\nread = ["role:alpha"]\n',
             '[queues.q]\nwrite = []\nread = ["role:alpha"]\n',
+            '[queues.q]\nwrite = ["author"]\nread = ["role:alpha"]\n',
+            base + 'replace = ["writer"]\n',
+            base + 'remove = ["author", "author"]\n',
+            base + 'replace = "operator"\n',
+            base + 'remove = 3\n',
             base + 'wake = ["role:beta"]\n',
             base + 'wake = ["host"]\n',
             base + 'wake = ["role:*"]\n',
@@ -1764,6 +1781,173 @@ class QueueStoreTests(unittest.TestCase):
         self.deliver(store, "wild", kept, now=NOW)
         store.read("wild", "role:alpha", now=NOW)
         self.assertEqual(store.message(kept["id"], "role:alpha"), kept)
+
+class QueueAuthorityTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        raw = copy.deepcopy(DECLARATIONS)
+
+        def declared(replace=None, remove=None):
+            spec = {"write": ["role:*", "host", "operator"],
+                    "read": ["role:alpha", "role:beta", "operator"],
+                    "retain_days": 30}
+            if replace is not None:
+                spec["replace"] = replace
+            if remove is not None:
+                spec["remove"] = remove
+            return spec
+
+        raw["edits"] = declared()
+        raw["open_edits"] = declared(replace=["operator", "role:alpha"])
+        raw["closed_edits"] = declared(replace=[])
+        raw["erased"] = declared(remove=["operator"])
+        raw["owned"] = declared(remove=["author"])
+        self.store = QueueStore(self.root, parse_queues(raw))
+
+    def test_default_replacement_is_by_the_author(self):
+        original = self.store.append("edits", BODY, "operator")
+        with self.assertRaises(Denied):
+            self.store.append("edits", BODY, "role:alpha", replaces=original["id"])
+        # The default remove list grants nobody, so no operation is exposed.
+        with self.assertRaises(Denied):
+            self.store.remove(original["id"], "operator")
+        with self.assertRaises(Denied):
+            self.store.remove(original["id"], "role:alpha")
+        rewritten = self.store.append("edits", BODY, "operator", replaces=original["id"])
+        self.assertEqual(rewritten["replaces"], original["id"])
+        self.assertEqual(self.store.message(original["id"], "role:alpha")["replaced_by"],
+                         rewritten["id"])
+
+    def test_declared_replacement_authorities(self):
+        original = self.store.append("open_edits", BODY, "operator")
+        by_delegate = self.store.append("open_edits", BODY, "role:alpha",
+                                        replaces=original["id"])
+        self.assertEqual(by_delegate["replaces"], original["id"])
+        self.store.append("open_edits", BODY, "operator", replaces=by_delegate["id"])
+        with self.assertRaises(Denied):
+            self.store.append("open_edits", BODY, "role:alpha",
+                              replaces=by_delegate["id"])
+        closed = self.store.append("closed_edits", BODY, "operator")
+        for actor in ("operator", "role:alpha"):
+            with self.subTest(actor=actor), self.assertRaises(Denied):
+                self.store.append("closed_edits", BODY, actor, replaces=closed["id"])
+
+    def test_declared_removal_leaves_a_minimal_tombstone(self):
+        target = self.store.append("erased", BODY, "operator", now=NOW)
+        reply = self.store.append("notes", {}, "role:alpha", now=NOW, refs=[target["id"]])
+        # The removal fact is published before the body is unlinked.
+        with patch.object(queue_module, "atomic_write",
+                          side_effect=queue_module.atomic_write) as write:
+            result = self.store.remove(target["id"], "operator", now=LATER)
+        self.assertEqual(result, {"id": target["id"], "seq": target["seq"],
+                                  "queue": "erased",
+                                  "removed": {"by": "operator", "at": LATER}})
+        self.assertTrue(any(call.args[0].parent.name == "removed"
+                            for call in write.call_args_list))
+        self.assertFalse((self.root / "queues" / "erased" / "messages"
+                          / f"{target['seq']:020d}.json").exists())
+        fact = json.loads((self.root / "queues" / "erased" / "removed"
+                           / f"{target['seq']:020d}.json").read_text())
+        self.assertEqual(fact, {"by": "operator", "at": LATER})
+        view = self.store.message(target["id"], "role:alpha", unit="probe", now=NOW)
+        self.assertEqual(view, {"id": target["id"], "seq": target["seq"],
+                                "queue": "erased",
+                                "removed": {"by": "operator", "at": LATER}})
+        self.assertNotIn("body", view)
+        self.assertFalse(self.store.delivered("erased", target["seq"], "role:alpha"))
+        # The removal retires the referring message's outgoing ref, as any
+        # body removal does; the 'to' listing has no stale pointer left.
+        self.assertEqual(self.store.refs(target["id"], "to", "role:alpha")["messages"], [])
+        rows = self.store.refs(reply["id"], "from", "role:alpha", now=NOW)["messages"]
+        self.assertEqual(rows, [view])
+        for actor in ("role:alpha", "role:beta", "operator"):
+            self.assertEqual(self.store.pending("erased", actor, now=LATER)["count"], 0)
+            self.assertEqual(self.store.read("erased", actor, now=LATER)["messages"], [])
+            self.assertEqual(self.store.read("erased", actor, cursor=0,
+                                             now=LATER)["messages"], [])
+        with self.assertRaises(Denied):
+            self.store.remove(target["id"], "operator")
+        with self.assertRaises(Denied):
+            self.store.remove(target["id"], "role:alpha")
+        with self.assertRaises(Denied):
+            self.store.message(target["id"], "role:gamma")
+
+    def test_removal_fact_precedes_the_body_unlink(self):
+        message = self.store.append("erased", BODY, "operator")
+        body = (self.root / "queues" / "erased" / "messages"
+                / f"{message['seq']:020d}.json")
+        original = queue_module.atomic_write
+
+        def refuse_fact(path, *args, **kwargs):
+            if path.parent.name == "removed":
+                raise Denied("removal fact unavailable")
+            return original(path, *args, **kwargs)
+
+        with patch.object(queue_module, "atomic_write", side_effect=refuse_fact):
+            with self.assertRaisesRegex(Denied, "removal fact unavailable"):
+                self.store.remove(message["id"], "operator")
+        self.assertTrue(body.exists())
+        self.assertEqual(self.store.message(message["id"], "role:alpha"), message)
+
+    def test_removal_authority_is_the_original_author(self):
+        mine = self.store.append("owned", BODY, "operator", now=NOW)
+        theirs = self.store.append("owned", BODY, "role:alpha", now=NOW)
+        with self.assertRaises(Denied):
+            self.store.remove(theirs["id"], "operator")
+        with self.assertRaises(Denied):
+            self.store.remove(mine["id"], "role:alpha")
+        self.assertEqual(self.store.remove(mine["id"], "operator", now=LATER)["removed"],
+                         {"by": "operator", "at": LATER})
+        self.assertEqual(self.store.message(mine["id"], "role:alpha")["removed"]["by"],
+                         "operator")
+        self.assertEqual(self.store.remove(theirs["id"], "role:alpha", now=LATER)["removed"],
+                         {"by": "role:alpha", "at": LATER})
+
+    def test_removed_rows_are_listed_in_both_ref_directions(self):
+        target = self.store.append("erased", BODY, "operator", id="ab" * 16)
+        reply = self.store.append("notes", {}, "role:alpha", refs=[target["id"]])
+        removed = self.store.remove(target["id"], "operator", now=LATER)
+        view = {"id": target["id"], "seq": target["seq"], "queue": "erased",
+                "removed": removed["removed"]}
+        self.assertEqual(self.store.refs(reply["id"], "from", "role:alpha")["messages"],
+                         [view])
+        # A pointer left in a 'to' index to a removed body still names it,
+        # without exposing a body or crediting delivery.
+        atomic_write(self.root / "queues" / "refs" / reply["id"] / "to.json",
+                     canonical([{"id": target["id"], "queue": "erased", "seq": target["seq"]}]))
+        rows = self.store.refs(reply["id"], "to", "role:alpha", unit="probe")["messages"]
+        self.assertEqual(rows, [view])
+        self.assertFalse(self.store.delivered("erased", target["seq"], "role:alpha"))
+
+    def test_corrupt_removal_fact_fails_closed(self):
+        message_id = "ab" * 16
+        message = self.store.append("erased", BODY, "operator", id=message_id)
+        reply = self.store.append("notes", {}, "role:alpha", refs=[message["id"]])
+        # Simulate an interrupted removal: the body is gone, the id is still
+        # resolvable and the outgoing ref has not been reconciled yet.
+        (self.root / "queues" / "erased" / "messages"
+         / f"{message['seq']:020d}.json").unlink()
+        path = (self.root / "queues" / "erased" / "removed" / f"{message['seq']:020d}.json")
+        for payload in (b"not json", canonical({"by": "operator"}),
+                        canonical({"by": "writer", "at": NOW}),
+                        canonical({"by": "role:*", "at": NOW}),
+                        canonical({"by": "operator", "at": "2020-01-01T00:00:00"}),
+                        canonical({"by": "operator", "at": NOW, "extra": 1})):
+            with self.subTest(payload=payload[:50]):
+                atomic_write(path, payload)
+                with self.assertRaises(Denied):
+                    self.store.message(message_id, "role:alpha")
+                rows = self.store.refs(reply["id"], "from", "role:alpha")["messages"]
+                self.assertEqual(rows, [])  # a corrupt fact is absent, not a body
+        atomic_write(path, canonical({"by": "operator", "at": NOW}))
+        self.assertEqual(self.store.message(message_id, "role:alpha")["removed"],
+                         {"by": "operator", "at": NOW})
+        self.assertEqual(self.store.refs(reply["id"], "from", "role:alpha")["messages"][0],
+                         {"id": message_id, "seq": message["seq"], "queue": "erased",
+                          "removed": {"by": "operator", "at": NOW}})
+
 
 class QueueConfiguration(Fixture):
     def test_top_level_section_and_lazy_project_accessor(self):

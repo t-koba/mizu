@@ -731,7 +731,9 @@ DEFINITIONS = {
                     "delivery. replaces names your own latest message in the same queue that "
                     "this one rewrites or withdraws: readers that have not received it get only "
                     "this message, and reads of the replaced one carry replaced_by. "
-                    "Each queue's write grant is enforced by the kernel.",
+                    "Replacement is also subject to the queue's declared replace authority, "
+                    "which defaults to the message's author. Each queue's write grant is "
+                    "enforced by the kernel.",
                     obj({"queue": KERNEL_NAME_SCHEMA, "body": KERNEL_FIELDS_SCHEMA,
                          "refs": array(KERNEL_ID_SCHEMA, QUEUE_PAGE_MAX),
                          "deliver_at": text(64), "id": KERNEL_ID_SCHEMA,
