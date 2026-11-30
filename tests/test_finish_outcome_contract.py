@@ -4,6 +4,7 @@ import re
 from dataclasses import replace
 
 from mizu.config import Limits, load, outcome_effects
+from mizu.scheduling import DaemonFacts, evaluate_daemon
 from mizu.protocol import (MAX_FINISH_EFFECT_CONTRACT_CHARS,
                            _writer_continuation_contract, tool_definitions)
 from mizu.unit_prompts import prompt_delta_for, prompt_for
@@ -18,6 +19,11 @@ ADVICE = ("Use outcome=", "ordinary finish", "naming a new proposed follow-up",
           "requires successful verification", "New work can wake you sooner",
           "with wait_seconds=N", "with wait_for_check=<id>")
 DEPLOYMENT_WORDS = ("project", "role", "CI", "VCS", "policy", "branch", "publication")
+DONE_WAKE_FACT = (
+    "done closes this objective: a continuation, changed goal, operator wake, "
+    "changed ready work, check result or receipt-pinned wait, or pending queue "
+    "message can still admit another unit; otherwise it ignores ordinary routed "
+    "events, general checks, wait deadlines and progress.")
 
 
 def described(text):
@@ -73,11 +79,47 @@ class FinishOutcomeContractTests(Fixture):
         writer = replace(role, workspace="write")
         text = _writer_continuation_contract(writer.finish_outcomes, self.config, writer)
         self.assert_resolved(text, self.config, writer)
-        self.assertIn("done is terminal; only an operator can reopen.", text)
+        self.assertIn(DONE_WAKE_FACT, text)
+        self.assertNotIn("done is terminal; only an operator can reopen.", text)
         self.assertIn("Writable units accept done only after configured verification passes.", text)
         self.assertIn("the configured default wait is 47 seconds", text)
         self.assertIn("messages, check results, a deadline, or an operator wake", text)
         self.assertNotIn("Immediate next-step handoff", text)
+
+    def test_done_wake_facts_match_scheduler_gate(self):
+        """The done description names the facts that actually gate re-admission."""
+        role = replace(self.config.roles["consult"], workspace="write")
+        contract = _writer_continuation_contract(role.finish_outcomes, self.config, role)
+        base = dict(armed=True, outcome="done", continuation_ready=False,
+                    goal_changed=False, operator_woke=False, ready_work_changed=False,
+                    ci_wait_due=False, messages_due=False)
+        closed = evaluate_daemon(DaemonFacts(**base))
+        self.assertIs(closed.ready, False)
+        self.assertEqual(closed.reason, "done")
+        for field, phrase in (("continuation_ready", "continuation"),
+                              ("goal_changed", "changed goal"),
+                              ("operator_woke", "operator wake"),
+                              ("ready_work_changed", "changed ready work"),
+                              ("ci_wait_due", "receipt-pinned wait"),
+                              ("messages_due", "pending queue message")):
+            with self.subTest(field=field):
+                decision = evaluate_daemon(DaemonFacts(**{**base, field: True}))
+                self.assertIs(decision.ready, True)
+                self.assertIn(phrase, contract)
+        # These sources exist but the done gate short-circuits them: progress
+        # is explicitly admitted so the gate, not configuration, suppresses it.
+        suppressed = {**base, "routed_events_due": True, "ci_due": True,
+                      "wait_expired": True, "progress_admits": True}
+        for field, phrase in (("routed_events_due", "ordinary routed events"),
+                              ("ci_due", "general checks"),
+                              ("wait_expired", "wait deadlines"),
+                              ("progress_admits", "progress")):
+            with self.subTest(field=field):
+                decision = evaluate_daemon(DaemonFacts(**{**suppressed, field: True}))
+                self.assertIs(decision.ready, False)
+                self.assertEqual(decision.reason, "done")
+                self.assertIn(phrase, contract)
+        self.assertNotIn("only an operator can reopen", contract)
 
     def test_role_override_changes_described_effects(self):
         role = self.configure(

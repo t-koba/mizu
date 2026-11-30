@@ -8,6 +8,12 @@ from mizu.protocol import (DEFINITIONS, _writer_continuation_contract,
 from mizu.unit_prompts import prompt_delta_for, prompt_for
 from support import Fixture
 
+DONE_WAKE_FACT = (
+    "done closes this objective: a continuation, changed goal, operator wake, "
+    "changed ready work, check result or receipt-pinned wait, or pending queue "
+    "message can still admit another unit; otherwise it ignores ordinary routed "
+    "events, general checks, wait deadlines and progress.")
+
 
 class FinishOutcomeTests(Fixture):
     def configure(self, value):
@@ -118,7 +124,8 @@ class FinishOutcomeTests(Fixture):
         self.configure(["done"])
         opening = self.opening()
         self.assertIn("done=[]", opening)
-        self.assertIn("done is terminal; only an operator can reopen.", opening)
+        self.assertIn(DONE_WAKE_FACT, opening)
+        self.assertNotIn("done is terminal; only an operator can reopen.", opening)
         self.assertNotIn("Writable units accept done only after configured verification passes.", opening)
         self.assertNotRegex(opening, r"waiting=\[|Waiting outcomes park|continuation=\[|next_step")
 
