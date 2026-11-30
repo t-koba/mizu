@@ -7,6 +7,11 @@ it — either a wall-clock time, an observed named fact at a generation, or
 any-of several such conditions. The kernel ends a pause by matching its end
 condition, not by reading the cause.
 
+A pause may carry an optional ``admit_after`` wall-clock instant: after that
+spacing the scoped role is admitted while the record still lives until its end
+condition. The kernel stores and compares only a timestamp here; it never
+interprets any fact name, role or meaning.
+
 The gates in ``role_admission`` and ``engine_run`` consult ``gate_paused``, so
 a recorded pause blocks daemon scheduling and run entry until its time or named
 fact end is met; due records are then retired at the next gate. The observed
@@ -123,13 +128,17 @@ def _valid_end(value) -> bool:
 
 
 def _valid_record(record) -> bool:
-    return (isinstance(record, dict)
+    if not (isinstance(record, dict)
             and _valid_name(record.get("name"))
             and _valid_scope(record.get("scope"))
             and _valid_cause(record.get("cause"))
             and _valid_end(record.get("ends"))
             and isinstance(record.get("created_at"), str)
-            and bool(record["created_at"]))
+            and bool(record["created_at"])):
+        return False
+    if "admit_after" in record:
+        return isinstance(record["admit_after"], str) and bool(record["admit_after"])
+    return True
 
 
 def read_pauses(project) -> list:
@@ -166,13 +175,17 @@ def read_pauses(project) -> list:
     return sorted(kept, key=lambda item: item["name"])
 
 
-def record_pause(project, *, name, scope, cause, ends):
+def record_pause(project, *, name, scope, cause, ends, admit_after=None):
     """Persist one pause record, replacing any record with the same name.
 
     Idempotent for an identical record. Never raises; returns the stored
     record or None when any field is invalid, the cap is reached, or the
-    store is unreadable.
+    store is unreadable. The optional ``admit_after`` is stored only when
+    present, and a present non-None value must be a nonempty string.
     """
+    if admit_after is not None and not (
+            isinstance(admit_after, str) and bool(admit_after)):
+        return None
     if not (_valid_name(name) and _valid_scope(scope) and _valid_cause(cause)
             and _valid_end(ends)):
         return None
@@ -182,6 +195,8 @@ def record_pause(project, *, name, scope, cause, ends):
             index = next((i for i, r in enumerate(records) if r["name"] == name), None)
             record = {"name": name, "scope": scope, "cause": cause, "ends": ends,
                       "created_at": now()}
+            if admit_after is not None:
+                record["admit_after"] = admit_after
             if index is None:
                 if len(records) >= MAX_PAUSES:
                     return None
@@ -256,6 +271,20 @@ def _time_ended(value, current_time) -> bool:
         return False
 
 
+def admit_after_elapsed(pause, *, current_time) -> bool:
+    """Whether a pause's optional spacing instant has elapsed. Pure, never raises.
+
+    Only a nonempty string timestamp counts; a malformed or missing value
+    fails closed rather than releasing a gate.
+    """
+    if not isinstance(pause, dict):
+        return False
+    value = pause.get("admit_after")
+    if not (isinstance(value, str) and bool(value)):
+        return False
+    return _time_ended(value, current_time)
+
+
 def pause_ended(pause, *, current_time, facts):
     """Whether a pause's end-of-life condition has been met.
 
@@ -310,10 +339,16 @@ def _retire_due(records, *, current_time, facts):
 
 
 def _records_gate(records, role_name, *, current_time, facts):
-    """Pure record-to-gate evaluation; resolves facts only for applicable records."""
+    """Pure record-to-gate evaluation; resolves facts only for applicable records.
+
+    A pause past its ``admit_after`` is skipped without resolving facts: it no
+    longer gates even though its record lives until its end condition.
+    """
     observed = None
     for pause in records:
         if not applies_to(pause, role_name=role_name):
+            continue
+        if admit_after_elapsed(pause, current_time=current_time):
             continue
         if observed is None:
             observed = _resolve_facts(facts)
@@ -330,10 +365,11 @@ def next_time_end(project, role_name, *, current_time=None):
     crossed end exactly once.
 
     Pure and lock-free: this is a wake-deadline fact, not an admission gate.
-    Fact ends are deliberately ignored here because their state change is a
-    watched file write; only a time end can pass with no writer. Malformed
-    timestamps and unreadable stores fail closed by contributing no deadline.
-    Never raises.
+    Valid ``admit_after`` instants are wake deadlines too: they are time-based
+    gate transitions, unlike fact ends. Fact ends are deliberately ignored here
+    because their state change is a watched file write; only a time end or an
+    admit-after instant can pass with no writer. Malformed timestamps and
+    unreadable stores fail closed by contributing no deadline. Never raises.
     """
     when = now() if current_time is None else current_time
     best_due = None
@@ -350,10 +386,13 @@ def next_time_end(project, role_name, *, current_time=None):
             ends = pause["ends"]
             conditions = ([ends] if ends.get("kind") == END_TIME
                           else ends.get("of", []) if ends.get("kind") == END_ANY else [])
-            for condition in conditions:
-                if condition.get("kind") != END_TIME:
-                    continue
-                at = _as_datetime(condition.get("at"))
+            candidates = [condition.get("at") for condition in conditions
+                          if condition.get("kind") == END_TIME]
+            admit = pause.get("admit_after")
+            if isinstance(admit, str) and bool(admit):
+                candidates.append(admit)
+            for value in candidates:
+                at = _as_datetime(value)
                 if at <= reference:
                     if best_due is None or at < best_due:
                         best_due = at
@@ -371,7 +410,9 @@ def is_paused(project, role_name, *, current_time=None, facts=None, control=None
     The global ``control["paused"]`` flag is checked first, so a project with
     no scoped pauses behaves exactly as before. Otherwise a pause applies when
     its scope covers ``role_name`` and its fact/time end-of-life has not been
-    met. ``facts`` is ``{(name, role): generation}`` or a zero-argument callable
+    met; a pause past its ``admit_after`` no longer gates. Behavior is otherwise
+    unchanged, as this delegates to ``_records_gate``. ``facts`` is
+    ``{(name, role): generation}`` or a zero-argument callable
     returning it; a callable is resolved lazily only when an applicable pause
     exists, and a failed resolution leaves fact ends unmet (fail closed). Time
     ends also accept epoch seconds (the daemon's clock). Pure with respect to

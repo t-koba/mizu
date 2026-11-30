@@ -7,6 +7,7 @@ success facts; configuration-driven reaction and removal of the failure brake
 belong to later slices.
 """
 import contextlib
+import datetime as dt
 import threading
 import time
 from unittest.mock import patch
@@ -19,7 +20,8 @@ from mizu.errors import Busy, Denied
 from mizu.fs import read_json, write_json
 from mizu.scoped_pause import (
     END_ANY, END_FACT, END_TIME, MAX_ANY_ENDS, MAX_PAUSES, SCOPE_PROJECT, SCOPE_ROLE,
-    UnreadablePauseState, _valid_end, applies_to, clear_pauses, end_due, end_pause,
+    UnreadablePauseState, _valid_end, admit_after_elapsed, applies_to, clear_pauses,
+    end_due, end_pause,
     gate_paused, next_time_end, is_paused as _is_paused, pause_ended,
     read_pauses, record_pause,
 )
@@ -271,6 +273,20 @@ class ScopedPauseTests(Fixture):
         write_json(path, {"version": 1, "pauses": [good, good]})
         with self.assertRaises(UnreadablePauseState):
             read_pauses(self.project)
+
+    def test_reader_rejects_invalid_admit_after(self):
+        path = self.project.root / "health" / "pauses" / "records.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        good = {"name": "ok", "scope": project_scope(), "cause": cause(),
+                "ends": time_end(), "created_at": "2026-01-01T00:00:00+00:00"}
+        for value in (123, "", [], None):
+            with self.subTest(value=value):
+                write_json(path, {"version": 1, "pauses": [{**good, "admit_after": value}]})
+                with self.assertRaises(UnreadablePauseState):
+                    read_pauses(self.project)
+        valid = {**good, "admit_after": "2030-01-01T00:00:00+00:00"}
+        write_json(path, {"version": 1, "pauses": [valid]})
+        self.assertEqual(read_pauses(self.project), [valid])
 
     def test_reader_rejects_an_over_cap_store(self):
         path = self.project.root / "health" / "pauses" / "records.json"
@@ -816,4 +832,103 @@ class ScopedPauseGatingTests(Fixture):
         # A different role is never blocked by a fact end it does not satisfy,
         # even when the provider fails.
         self.assertFalse(is_paused(self.project, "reviewer", facts=boom))
+
+    def test_admit_after_delays_the_gate_without_ending_the_record(self):
+        admit = "2030-06-01T00:00:00+00:00"
+        end = "2040-01-01T00:00:00+00:00"
+        before = "2030-01-01T00:00:00+00:00"
+        after = "2031-01-01T00:00:00+00:00"
+        record = record_pause(self.project, name="spaced", scope=role_scope(),
+                              cause=cause(), ends=time_end(end), admit_after=admit)
+        self.assertIsNotNone(record)
+        self.assertEqual(record["admit_after"], admit)
+        self.assertFalse(admit_after_elapsed(record, current_time=before))
+        self.assertTrue(admit_after_elapsed(record, current_time=admit))
+        self.assertTrue(_is_paused(self.project, "worker", current_time=before))
+        self.assertFalse(_is_paused(self.project, "worker", current_time=after))
+        # The spacing releases only the gate; the record lives until its end.
+        self.assertFalse(gate_paused(self.project, "worker", current_time=after))
+        stored = read_pauses(self.project)
+        self.assertEqual(stored, [record])
+        self.assertFalse(pause_ended(stored[0], current_time=after, facts={}))
+        self.assertEqual(end_due(self.project, current_time=after, facts={}), [])
+        self.assertTrue(pause_ended(stored[0], current_time="2041-01-01T00:00:00+00:00",
+                                    facts={}))
+
+    def test_admit_after_is_scoped_to_its_role(self):
+        end = "2040-01-01T00:00:00+00:00"
+        record_pause(self.project, name="worker-space", scope=role_scope("worker"),
+                     cause=cause(), ends=time_end(end),
+                     admit_after="2030-01-01T00:00:00+00:00")
+        record_pause(self.project, name="reviewer-hold", scope=role_scope("reviewer"),
+                     cause=cause(), ends=time_end(end),
+                     admit_after="2035-01-01T00:00:00+00:00")
+        mid = "2031-01-01T00:00:00+00:00"
+        late = "2036-01-01T00:00:00+00:00"
+        self.assertFalse(_is_paused(self.project, "worker", current_time=mid))
+        self.assertTrue(_is_paused(self.project, "reviewer", current_time=mid))
+        self.assertFalse(_is_paused(self.project, "worker", current_time=late))
+        self.assertFalse(_is_paused(self.project, "reviewer", current_time=late))
+
+    def test_next_time_end_includes_admit_after(self):
+        admit = "2030-03-01T00:00:00+00:00"
+        due = "2029-03-01T00:00:00+00:00"
+        reference = "2030-01-01T00:00:00+00:00"
+        record_pause(self.project, name="future", scope=role_scope("worker"),
+                     cause=cause(), ends=time_end("2040-01-01T00:00:00+00:00"),
+                     admit_after=admit)
+        self.assertEqual(next_time_end(self.project, "worker", current_time=reference),
+                         dt.datetime.fromisoformat(admit).timestamp())
+        record_pause(self.project, name="elapsed", scope=role_scope("reviewer"),
+                     cause=cause(), ends=time_end("2040-01-01T00:00:00+00:00"),
+                     admit_after=due)
+        self.assertEqual(next_time_end(self.project, "reviewer", current_time=reference),
+                         dt.datetime.fromisoformat(due).timestamp())
+        self.assertIsNone(next_time_end(self.project, "observer", current_time=reference))
+        # The earliest of a time end and an admit-after instant still wins.
+        earlier = "2028-01-01T00:00:00+00:00"
+        record_pause(self.project, name="earlier-end", scope=role_scope("worker"),
+                     cause=cause(), ends=time_end(earlier), admit_after=admit)
+        self.assertEqual(next_time_end(self.project, "worker", current_time=reference),
+                         dt.datetime.fromisoformat(earlier).timestamp())
+
+    def test_malformed_admit_after_fails_closed(self):
+        for value in (123, "", [], {}):
+            with self.subTest(value=value):
+                self.assertIsNone(record_pause(
+                    self.project, name="bad", scope=role_scope(), cause=cause(),
+                    ends=time_end("2040-01-01T00:00:00+00:00"), admit_after=value))
+        when = "2031-01-01T00:00:00+00:00"
+        for pause in (None, {}, {"admit_after": None}, {"admit_after": 123},
+                      {"admit_after": ""}, {"admit_after": "not-a-time"}):
+            with self.subTest(pause=pause):
+                self.assertFalse(admit_after_elapsed(pause, current_time=when))
+        # A nonempty string is stored opaquely; an unparseable one contributes
+        # no deadline and cannot release the gate by itself.
+        record = record_pause(self.project, name="junk", scope=role_scope(),
+                              cause=cause(), ends=fact_end("unit_success", "worker", 3),
+                              admit_after="not-a-time")
+        self.assertIsNotNone(record)
+        self.assertEqual(read_pauses(self.project), [record])
+        self.assertTrue(_is_paused(self.project, "worker", current_time=when, facts={}))
+        self.assertIsNone(next_time_end(self.project, "worker", current_time=when))
+        # A valid time end on another record still reports its deadline.
+        record_pause(self.project, name="timed", scope=role_scope("reviewer"),
+                     cause=cause(), ends=time_end("2040-01-01T00:00:00+00:00"),
+                     admit_after="not-a-time")
+        self.assertEqual(next_time_end(self.project, "reviewer", current_time=when),
+                         dt.datetime.fromisoformat("2040-01-01T00:00:00+00:00").timestamp())
+
+    def test_elapsed_admit_after_skips_fact_resolution(self):
+        record_pause(self.project, name="spaced", scope=role_scope("worker"),
+                     cause=cause(), ends=fact_end("unit_success", "worker", 3),
+                     admit_after="2030-01-01T00:00:00+00:00")
+        when = "2031-01-01T00:00:00+00:00"
+
+        def boom():
+            raise AssertionError("facts resolved for a released pause")
+
+        self.assertFalse(_is_paused(self.project, "worker", current_time=when, facts=boom))
+        self.assertFalse(gate_paused(self.project, "worker", current_time=when, facts=boom))
+        self.assertEqual([r["name"] for r in read_pauses(self.project)], ["spaced"])
 
