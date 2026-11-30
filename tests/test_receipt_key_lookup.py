@@ -27,6 +27,11 @@ class ReceiptKeyLookupTests(Fixture):
         self.root = self.project.root
         self.directory = self.root / "evidence" / "publications"
         self.policy = PublicationEvidence()
+        # This class tests keyed lookup on a stable inventory; retirement has
+        # its own suite and would collect older same-branch receipts here.
+        collector = patch("mizu.publication_retention.collect", return_value=None)
+        collector.start()
+        self.addCleanup(collector.stop)
 
     def record(self, **overrides):
         arguments = {"branch": BRANCH, "published_sha": SHA, "code_digest": DIGEST,
@@ -130,9 +135,7 @@ class ReceiptKeyLookupTests(Fixture):
         intent, _ = product.prepare("approval", "run")
         product.mark_dispatch()
         builds, rebuilds = self.counted_rebuilds()
-        # This test counts rebuilds on a stable inventory; retirement has its
-        # own tests and would remove the unrelated receipt before its lookup.
-        with builds, patch("mizu.publication_retention.collect", return_value=None):
+        with builds:
             first = self.record()
             second = self.record(code_digest=OTHER_DIGEST)
             replay = self.record()  # An identical replay writes no receipt.
