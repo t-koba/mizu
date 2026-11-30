@@ -270,9 +270,11 @@ stays silent. By default each fact wakes its author in a standalone event
 dispatch; the role may refuse that route with `held_fact_wake = false` or by
 omitting `held_fact` from its `event_wakes`. Each fact has an exact identity and
 an observer-bound token: opening delivery records it once, and a completed unit
-acknowledges it explicitly. Replaying the same publication does not duplicate
-its fact. This is a wake fact only, not ownership, review authority or a
-publication right; it does not change verdict, receipt or acceptance semantics.
+acknowledges it explicitly. The per-author file retains a bounded recent window;
+a replay of the same evidence identity is suppressed only while its fact remains
+in that window. After eviction, a later replay may create a fresh wake fact. This
+is a wake fact only, not ownership, review authority or a publication right; it
+does not change verdict, receipt or acceptance semantics.
 
 ## Tools
 

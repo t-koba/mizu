@@ -396,6 +396,20 @@ class HeldSnapshotFactTests(Fixture):
         self.assertIsNotNone(routing.emit(self.project, reviewed, receipt(reviewed)))
         self.assertIsNotNone(routing.emit(self.project, reviewed, receipt(reviewed)))
 
+    def test_evidence_replay_deduplication_expires_with_fact_retention(self):
+        snapshot = self.authored()
+        evidence_id = "b" * 64
+        first = self.emit_fact(snapshot, "published", evidence_id)
+        self.assertIsNone(self.emit_fact(snapshot, "published", evidence_id))
+        for generation in range(1, routing.MAX_FACTS + 1):
+            self.emit_fact(snapshot, "published", f"{generation:064x}")
+        retained = read_json(self.path())["facts"]
+        self.assertEqual(len(retained), routing.MAX_FACTS)
+        self.assertNotIn(first["event"], {row["event"] for row in retained})
+        replay = self.emit_fact(snapshot, "published", evidence_id)
+        self.assertEqual(replay["generation"], routing.MAX_FACTS + 1)
+        self.assertIsNone(self.emit_fact(snapshot, "published", evidence_id))
+
     def test_authorless_or_unbound_snapshot_facts_are_silent(self):
         for snapshot in (self.authored(author=None), self.authored(author="../escape"),
                          self.authored(snapshot_id="not-a-digest"), {}):

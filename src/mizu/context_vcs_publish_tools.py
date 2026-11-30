@@ -80,9 +80,10 @@ class ContextVcsPublishMixin:
         except OSError as exc:
             raise Denied(f"VCS publication is unavailable: {exc}") from exc
         # A durable receipt wakes the author of the trusted opening snapshot
-        # only when that exact tree was published. Replays are refused by the
-        # fact store's bounded evidence identity; external operator receipts
-        # have no role author in scope and stay silent.
+        # only when that exact tree was published. The bounded fact store
+        # suppresses replay while this evidence identity remains retained; an
+        # evicted fact can be re-emitted. External operator receipts have no
+        # role author in scope and stay silent.
         authored = self.snapshot if isinstance(getattr(self, "snapshot", None), dict) else None
         published_id = receipt.get("publication_id")
         if (authored is not None and authored.get("code_digest") == code_digest
