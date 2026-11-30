@@ -119,7 +119,9 @@ body = {type = "string", max = 65536}
 - `remove` deletes a message body under a queue's declared `remove` authority,
   whose default is the empty list (nobody). The `mizu_queue_remove` tool exposes
   this removal using the `queues` capability and that declared remove authority.
-  The kernel records who removed the message and when before unlinking the body,
+  A durable operation intent is recorded before any removal fact or body
+  mutation. The next queue access completes an interrupted intent before it
+  exposes a message body. The kernel records who removed the message and when,
   keeps the id resolvable as a tombstone, and finishes delivery, ref and id-index
   cleanup through the existing bounded retirement intent. A removed message
   carries no body and is never delivered; by-id reads and ref lookups report

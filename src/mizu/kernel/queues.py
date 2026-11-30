@@ -12,7 +12,7 @@ Layout under the project root:
   queues/ids/<id>.json                     global id -> (queue, seq); a generated id retires
                                          with its message, a caller id stays a tombstone
   queues/refs/<id>/to.json                 bounded pointers to messages referring to <id>
-  queues/intent.json                       the one in-flight append (crash recovery)
+  queues/intent.json                       one in-flight append/removal (crash recovery)
   queues/retire/<id>.json                  durable retirement intent naming a removed
                                            message's outgoing refs and generated-id
                                            fact, finished by a bounded retention pass
@@ -25,12 +25,13 @@ body and are bound to an authenticated principal by the caller. Validation is
 fail-closed and carries no queue name, role name or message meaning. Message
 files are create-only and complete; the queue lock serialises writes and the
 bounded retention that appends and reads may run, completing an interrupted
-append before starting another operation. A removal records its outgoing refs
-and id marker before unlinking the body; later retention passes reconcile
-those intents, finishing delivery, skip and ref cleanup and unlinking a
-pointer only when its body is gone and the pointer still matches the
-generated one named by the intent. Explicit removals keep their id tombstone
-and its removal fact.
+queue operation before another read or write. An explicit removal first records
+a shared operation intent; recovery writes its removal fact and id tombstone,
+then unlinks the body and touches captured wakes. The per-message retirement
+intent makes delivery, skip and ref cleanup replayable, and unlinks a pointer
+only when its body is gone and the pointer still matches the generated id
+named by that intent. Explicit removals keep their id tombstone and removal
+fact.
 """
 from __future__ import annotations
 
@@ -407,8 +408,8 @@ class QueueStore:
 
     @contextlib.contextmanager
     def _locked(self, *, migrate: bool = True) -> Iterator[None]:
-        # ``migrate=False`` is only for migrate_cursors itself, which enters
-        # the lock and then runs the conversion without re-acquiring it.
+        # Direct reads still recover operations but skip the one-time legacy
+        # cursor migration; migrate_cursors enters here before running it itself.
         mkdir(self.root / "locks")
         with lock(self.root / "locks" / "queues.lock"):
             self._recover()
@@ -671,22 +672,93 @@ class QueueStore:
             for principal in woken:
                 self._touch_wake(principal)
 
+    def _recover_remove(self, intent: Mapping) -> None:
+        """Finish a removal committed to the shared operation intent."""
+        if set(intent) != {"kind", "message", "removed", "woken"}:
+            raise Denied("Corrupt queue removal intent")
+        message, removed, woken = intent["message"], intent["removed"], intent["woken"]
+        if not isinstance(message, Mapping) or not isinstance(removed, Mapping):
+            raise Denied("Corrupt queue removal intent")
+        queue, seq = message.get("queue"), message.get("seq")
+        if not isinstance(queue, str) or not NAME.fullmatch(queue) or type(seq) is not int or seq < 1:
+            raise Denied("Corrupt queue removal intent")
+        message_id = _id(message.get("id"), "removed message id")
+        self._actor(message.get("author"))
+        if (not isinstance(message.get("refs"), list) or len(message["refs"]) > MAX_REFS
+                or any(not isinstance(ref, str) or not _ID.fullmatch(ref)
+                       for ref in message["refs"])):
+            raise Denied("Corrupt queue removal intent")
+        if (set(removed) != {"by", "at", "id"} or removed.get("id") != message_id):
+            raise Denied("Corrupt queue removal fact")
+        self._actor(removed.get("by"))
+        _instant(removed.get("at"), "removal time")
+        if (not isinstance(woken, list)
+                or any(not isinstance(role, str) for role in woken)
+                or len(set(woken)) != len(woken)
+                or any(not PRINCIPAL.fullmatch(role) or not role.startswith("role:")
+                       or role == "role:*" for role in woken)):
+            raise Denied("Corrupt queue removal wake list")
+
+        live = self._message(queue, seq)
+        if live is not None and canonical(live) != canonical(message):
+            raise Denied("Queue removal intent does not match its message")
+        pointer = self._id_pointer(message_id)
+        if (pointer is None or pointer.get("queue") != queue or pointer.get("seq") != seq
+                or set(pointer) - {"queue", "seq", "id_generated"}
+                or ("id_generated" in pointer and type(pointer["id_generated"]) is not bool)):
+            raise Denied("Queue removal intent does not match its id pointer")
+
+        fact_path = self.root / self._relative(queue, "removed", f"{seq:020d}.json")
+        if fact_path.exists() or fact_path.is_symlink():
+            if self._removed(queue, seq) != dict(removed):
+                raise Denied("Conflicting queue removal fact")
+        else:
+            # The durable intent precedes this first externally visible fact;
+            # every subsequent write is replayable before a reader can proceed.
+            atomic_write(fact_path, canonical(dict(removed)))
+        atomic_write(self.root / self._relative("ids", message_id + ".json"),
+                     canonical({"queue": queue, "seq": seq}))
+        self._remove_message(queue, seq, message)
+        for principal in woken:
+            self._touch_wake(principal)
+
+    def _remove_intent_started(self, intent: Mapping) -> bool:
+        """Whether an interrupted removal has published any durable effect."""
+        try:
+            message = intent["message"]
+            queue, seq = message["queue"], message["seq"]
+            if (not isinstance(queue, str) or not NAME.fullmatch(queue)
+                    or type(seq) is not int or seq < 1):
+                return True
+            fact = self.root / self._relative(queue, "removed", f"{seq:020d}.json")
+            return (fact.exists() or fact.is_symlink()
+                    or self._message(queue, seq) is None)
+        except (KeyError, TypeError, Denied):
+            return True  # unknown state is not safe to discard
+
     def _recover(self) -> None:
         path = self.root / self._relative("intent.json")
         if not path.exists():
             return
         intent = self._read_json(self._relative("intent.json"))
-        if not isinstance(intent, Mapping) or not isinstance(intent.get("message"), Mapping):
-            raise Denied("Corrupt queue append intent")
+        if not isinstance(intent, Mapping):
+            raise Denied("Corrupt queue operation intent")
+        kind = intent.get("kind", "append")  # old on-disk intents were appends
         try:
-            self._prepare_publish(intent["message"])
-            self._publish(dict(intent["message"]), _instant(clock(), "now"),
-                          id_generated=intent.get("id_generated") is True)
+            if kind == "remove":
+                self._recover_remove(intent)
+            elif kind == "append" and isinstance(intent.get("message"), Mapping):
+                self._prepare_publish(intent["message"])
+                self._publish(dict(intent["message"]), _instant(clock(), "now"),
+                              id_generated=intent.get("id_generated") is True)
+            else:
+                raise Denied("Corrupt queue operation intent")
         except Denied:
-            # Denied is deterministic: a message that cannot be published must
-            # not wedge every later operation on replay. Transient I/O failures
-            # are not Denied and keep the intent for true crash recovery.
-            path.unlink(missing_ok=True)
+            # A deterministic append refusal can discard its uncommitted
+            # intent. A removal remains recoverable once its fact or body
+            # state shows that recovery has begun; unknown state fails closed.
+            if kind == "append" or (kind == "remove" and not self._remove_intent_started(intent)):
+                path.unlink(missing_ok=True)
             raise
         path.unlink()
 
@@ -771,7 +843,8 @@ class QueueStore:
     def remove(self, message_id: str, actor: str, *, now=None) -> dict:
         """Remove one message under its queue's declared ``remove`` authority.
 
-        The removal fact is published before the body is unlinked. An explicit
+        A durable operation intent precedes the removal fact and body unlink;
+        the next queue access recovers it before returning a body. An explicit
         removal keeps the id resolvable as a tombstone, like a caller-supplied
         id, so by-id reads can report who removed it instead of losing the id.
         A queue may declare removal wakes: the readers are selected from
@@ -801,18 +874,15 @@ class QueueStore:
                               if (principal.startswith("role:") and principal != "role:*"
                                   and allows(declaration.read, principal)
                                   and self.delivered(queue, seq, principal)))
-            if pointer.get("id_generated") is True:
-                # The generated-id marker would retire this pointer with the
-                # body; an authorized removal needs the id to remain a tombstone.
-                atomic_write(self.root / self._relative("ids", message_id + ".json"),
-                             canonical({"queue": queue, "seq": seq}))
             removed = {"by": actor, "at": stamp.isoformat(timespec="seconds"),
                        "id": message_id}
-            atomic_write(self.root / self._relative(queue, "removed", f"{seq:020d}.json"),
-                         canonical(removed))
-            self._remove_message(queue, seq, message)
-            for principal in woken:
-                self._touch_wake(principal)
+            # From this point the removal is committed: recovery completes its
+            # fact, id tombstone, body cleanup and wakes before any later read.
+            atomic_write(self.root / self._relative("intent.json"), canonical({
+                "kind": "remove", "message": message, "removed": removed,
+                "woken": list(woken),
+            }))
+            self._recover()
             return {"id": message_id, "seq": seq, "queue": queue, "removed": removed}
 
     # -- reading -----------------------------------------------------------------------------
@@ -1309,25 +1379,29 @@ class QueueStore:
     def message(self, id: str, actor: str, *, unit=None, now=None) -> dict:
         """Resolve one readable, due message, optionally recording its delivery.
 
-        ``unit`` names the consuming operation; without it this read is pure.
-        The body is handed over only at or after its ``deliver_at``; a body
-        withheld by the deadline is neither returned nor credited.
+        ``unit`` names the consuming operation; without it no delivery fact is
+        recorded. Recovery completes any committed queue operation under the
+        lock before lookup. The body is handed over only at or after its
+        ``deliver_at``; a body withheld by the deadline is neither returned nor
+        credited.
         """
-        message = self._read_by_id(id, actor)
         actor = self._actor(actor)
         if unit is not None and (not isinstance(unit, str) or len(unit) > _DELIVERY_UNIT_MAX
                                  or "\x00" in unit):
             raise Denied("delivery unit must be a bounded string")
-        if "removed" in message:
-            return message  # no body, no due check and no delivery credit
         stamp = _instant(now, "now") if now is not None else _instant(clock(), "now")
-        if not self._due(message, stamp):
-            raise Denied("Message is not due yet")
-        if unit is not None:
-            with self._locked():
+        # Complete any committed operation before resolving the id; otherwise
+        # a by-id read could expose a body whose removal intent is pending.
+        with self._locked(migrate=False):
+            message = self._read_by_id(id, actor)
+            if "removed" in message:
+                return message  # no body, no due check and no delivery credit
+            if not self._due(message, stamp):
+                raise Denied("Message is not due yet")
+            if unit is not None:
                 self._write_delivery(message["queue"], message["seq"], actor, unit,
                                      stamp.isoformat(timespec="seconds"))
-        return self._view(message)
+            return self._view(message)
 
     def refs(self, id: str, direction: str, actor: str, *, cursor=None, limit=PAGE_DEFAULT,
              unit=None, now=None) -> dict:
@@ -1337,7 +1411,7 @@ class QueueStore:
         until the release time. A due body handed back to a role is credited
         when ``unit`` names the consuming operation, as other read paths do.
         """
-        message = self._read_by_id(id, actor)
+        actor = self._actor(actor)
         if direction not in ("to", "from"):
             raise Denied("direction must be 'to' or 'from'")
         if type(limit) is not int or not 1 <= limit <= PAGE_MAX:
@@ -1348,42 +1422,45 @@ class QueueStore:
                                  or "\x00" in unit):
             raise Denied("delivery unit must be a bounded string")
         stamp = _instant(now, "now") if now is not None else _instant(clock(), "now")
-        if direction == "from":
-            ids = sorted(set(message.get("refs", ())))
-        else:
-            ids = sorted({entry["id"] for entry in self._refs_to(message["id"])
-                          if isinstance(entry, dict) and isinstance(entry.get("id"), str)})
-        head = ids[-1] if ids else None
-        candidates = [item for item in ids if cursor is None or item > cursor]
-        rows, last = [], cursor
-        for item in candidates:
-            if len(rows) == limit:
-                break
-            last = item
-            try:
-                referred = self._message_by_id(item)
-            except Denied:
-                continue
-            if referred is None:
-                removed = self._removed_view(item, actor)
-                if removed is not None:
-                    rows.append(removed)
-                continue
-            if not allows(self._decl(referred["queue"]).read, actor):
-                continue
-            if not self._due(referred, stamp):
-                # Discovery without handoff: identify the pending reference,
-                # never expose the body or credit delivery before release.
-                rows.append({key: value for key, value in self._view(referred).items()
-                             if key != "body"})
-                continue
-            if unit is not None:
-                with self._locked():
+        # Hold one lock for recovery, lookup and page construction so a committed
+        # removal cannot race a reference listing that would otherwise expose it.
+        with self._locked(migrate=False):
+            message = self._read_by_id(id, actor)
+            if direction == "from":
+                ids = sorted(set(message.get("refs", ())))
+            else:
+                ids = sorted({entry["id"] for entry in self._refs_to(message["id"])
+                              if isinstance(entry, dict) and isinstance(entry.get("id"), str)})
+            head = ids[-1] if ids else None
+            candidates = [item for item in ids if cursor is None or item > cursor]
+            rows, last = [], cursor
+            for item in candidates:
+                if len(rows) == limit:
+                    break
+                last = item
+                try:
+                    referred = self._message_by_id(item)
+                except Denied:
+                    continue
+                if referred is None:
+                    removed = self._removed_view(item, actor)
+                    if removed is not None:
+                        rows.append(removed)
+                    continue
+                if not allows(self._decl(referred["queue"]).read, actor):
+                    continue
+                if not self._due(referred, stamp):
+                    # Discovery without handoff: identify the pending reference,
+                    # never expose the body or credit delivery before release.
+                    rows.append({key: value for key, value in self._view(referred).items()
+                                 if key != "body"})
+                    continue
+                if unit is not None:
                     self._write_delivery(referred["queue"], referred["seq"], actor, unit,
                                          stamp.isoformat(timespec="seconds"))
-            rows.append(self._view(referred))
-        more = head is not None and last is not None and last < head
-        return {"messages": rows, "next": last, "head": head, "more": more}
+                rows.append(self._view(referred))
+            more = head is not None and last is not None and last < head
+            return {"messages": rows, "next": last, "head": head, "more": more}
 
     # -- retention ---------------------------------------------------------------------------
     def _remove_delivery(self, queue: str, seq: int) -> None:

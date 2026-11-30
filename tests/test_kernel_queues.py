@@ -1961,6 +1961,102 @@ class QueueAuthorityTests(unittest.TestCase):
         self.assertTrue(body.exists())
         self.assertEqual(self.store.message(message["id"], "role:alpha"), message)
 
+    def test_interrupted_remove_intent_recovers_before_by_id_read(self):
+        message = self.store.append("erased", BODY, "operator", now=NOW)
+        intent = self.root / "queues" / "intent.json"
+        fact = (self.root / "queues" / "erased" / "removed"
+                / f"{message['seq']:020d}.json")
+        body = (self.root / "queues" / "erased" / "messages"
+                / f"{message['seq']:020d}.json")
+        original = queue_module.atomic_write
+
+        def stop_after_intent(path, *args, **kwargs):
+            result = original(path, *args, **kwargs)
+            if Path(path) == intent:
+                raise RuntimeError("interrupted after removal intent")
+            return result
+
+        with patch.object(queue_module, "atomic_write", side_effect=stop_after_intent):
+            with self.assertRaisesRegex(RuntimeError, "after removal intent"):
+                self.store.remove(message["id"], "operator", now=LATER)
+        self.assertTrue(intent.exists())
+        self.assertFalse(fact.exists())
+        self.assertTrue(body.exists())
+
+        # The next read completes the committed operation before exposing data.
+        view = self.store.message(message["id"], "role:alpha", unit="probe", now=NOW)
+        self.assertEqual(view["removed"]["id"], message["id"])
+        self.assertNotIn("body", view)
+        self.assertFalse(body.exists())
+        self.assertFalse(intent.exists())
+        self.assertNotIn("id_generated", self.store._id_pointer(message["id"]))
+
+    def test_interrupted_remove_after_fact_recovers_body_cleanup_and_wake(self):
+        message = self.store.append("waking", BODY, "operator", now=NOW)
+        reply = self.store.append("notes", {}, "role:alpha", refs=[message["id"]], now=NOW)
+        self.store.record_delivery("waking", message["seq"], "role:alpha", "test", now=NOW)
+        for role in ("alpha", "beta"):
+            (self.root / "wake" / role).unlink(missing_ok=True)
+        intent = self.root / "queues" / "intent.json"
+        fact = (self.root / "queues" / "waking" / "removed"
+                / f"{message['seq']:020d}.json")
+        body = (self.root / "queues" / "waking" / "messages"
+                / f"{message['seq']:020d}.json")
+
+        with patch.object(self.store, "_remove_message",
+                          side_effect=RuntimeError("interrupted after removal fact")):
+            with self.assertRaisesRegex(RuntimeError, "after removal fact"):
+                self.store.remove(message["id"], "operator", now=LATER)
+        self.assertTrue(intent.exists())
+        self.assertTrue(fact.exists())
+        self.assertTrue(body.exists())
+        self.assertFalse((self.root / "wake" / "alpha").exists())
+
+        history = self.store.read("waking", "role:alpha", cursor=0, now=LATER)["messages"]
+        self.assertEqual(len(history), 1)
+        self.assertEqual(history[0]["id"], message["id"])
+        self.assertIn("removed", history[0])
+        self.assertNotIn("body", history[0])
+        ref_rows = self.store.refs(reply["id"], "from", "role:alpha", now=NOW)["messages"]
+        self.assertEqual(len(ref_rows), 1)
+        self.assertEqual(ref_rows[0]["id"], message["id"])
+        self.assertIn("removed", ref_rows[0])
+        self.assertNotIn("body", ref_rows[0])
+        view = self.store.message(message["id"], "role:alpha", unit="probe", now=NOW)
+        self.assertEqual(view["removed"]["id"], message["id"])
+        self.assertNotIn("body", view)
+        self.assertFalse(body.exists())
+        self.assertFalse(intent.exists())
+        self.assertTrue((self.root / "wake" / "alpha").exists())
+        self.assertFalse((self.root / "wake" / "beta").exists())
+        self.assertFalse(self.store.delivered("waking", message["seq"], "role:alpha"))
+
+    def test_interrupted_remove_after_body_unlink_recovers_retirement(self):
+        message = self.store.append("erased", BODY, "operator", now=NOW)
+        intent = self.root / "queues" / "intent.json"
+        retirement = self.root / "queues" / "retire" / f"{message['id']}.json"
+        body = (self.root / "queues" / "erased" / "messages"
+                / f"{message['seq']:020d}.json")
+
+        def stop_after_unlink(queue, seq):
+            self.assertEqual((queue, seq), ("erased", message["seq"]))
+            self.assertFalse(body.exists())
+            raise RuntimeError("interrupted after body unlink")
+
+        with patch.object(self.store, "_remove_delivery", side_effect=stop_after_unlink):
+            with self.assertRaisesRegex(RuntimeError, "after body unlink"):
+                self.store.remove(message["id"], "operator", now=LATER)
+        self.assertTrue(intent.exists())
+        self.assertTrue(retirement.exists())
+        self.assertFalse(body.exists())
+
+        view = self.store.message(message["id"], "role:alpha", now=NOW)
+        self.assertEqual(view["removed"]["id"], message["id"])
+        self.assertNotIn("body", view)
+        self.assertFalse(intent.exists())
+        self.assertFalse(retirement.exists())
+        self.assertNotIn("id_generated", self.store._id_pointer(message["id"]))
+
     def test_removal_authority_is_the_original_author(self):
         mine = self.store.append("owned", BODY, "operator", now=NOW)
         theirs = self.store.append("owned", BODY, "role:alpha", now=NOW)

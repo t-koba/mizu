@@ -741,7 +741,9 @@ DEFINITIONS = {
                          ("id", "direction"))),
     "queue_remove": ("Remove one message by its 32-hex id. The host binds your role as actor; "
                      "no actor argument is accepted. Removal is allowed only under the queue's "
-                     "declared remove authority, and deletes the body with no delivery. By-id, "
+                     "declared remove authority, and deletes the body with no delivery. A durable "
+                     "intent makes an interrupted removal complete before any later read returns "
+                     "a body. By-id, "
                      "history and ref reads then report a minimal removed row naming who removed "
                      "it and when, with no body. A queue may declare remove_wake so a reader "
                      "named in its wake list that already received the message is woken; "
