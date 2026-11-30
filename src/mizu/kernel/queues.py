@@ -16,8 +16,6 @@ Layout under the project root:
   queues/retire/<id>.json                  durable retirement intent naming a removed
                                            message's outgoing refs and generated-id
                                            fact, finished by a bounded retention pass
-                                           that retires its removal fact with the
-                                           generated-id pointer
   locks/queues.lock                        serialises writes
   wake/<role>                              touched on a due append to a waking queue
 
@@ -27,10 +25,11 @@ fail-closed and carries no queue name, role name or message meaning. Message
 files are create-only and complete; the queue lock serialises writes and the
 bounded retention that appends and reads may run, completing an interrupted
 append before starting another operation. A removal records its outgoing refs
-and generated-id fact before unlinking the body; later retention passes
-reconcile those intents, finishing delivery, skip and ref cleanup and
-unlinking a pointer only when its body is gone and the pointer still matches
-the generated one named by the intent.
+and id marker before unlinking the body; later retention passes reconcile
+those intents, finishing delivery, skip and ref cleanup and unlinking a
+pointer only when its body is gone and the pointer still matches the
+generated one named by the intent. Explicit removals keep their id tombstone
+and its removal fact.
 """
 from __future__ import annotations
 
@@ -1542,16 +1541,6 @@ class QueueStore:
                     self._remove_ref(ref, intent["id"])
                 (self.root / self._relative("refs", intent["id"], "to.json")).unlink(missing_ok=True)
                 self._retire_pointer(intent)
-                if intent.get("id_generated") is True:
-                    # The pointer is the only way to name this fact by id; a
-                    # fact is never dropped while a pointer can still name it.
-                    try:
-                        pointer = self._id_pointer(intent["id"])
-                    except Denied:
-                        continue
-                    if pointer is None:
-                        (self.root / self._relative(intent["queue"], "removed",
-                                                    f"{intent['seq']:020d}.json")).unlink(missing_ok=True)
             except Denied:
                 continue  # unsafe state licenses no deletion; leave the intent
 

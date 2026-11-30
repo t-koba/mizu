@@ -1949,50 +1949,6 @@ class QueueAuthorityTests(unittest.TestCase):
         # The ordinary undelivered path crosses the gap without a removed row.
         self.assertEqual(self.store.read("erased", "role:alpha", now=NOW)["messages"], [])
 
-    def test_removal_fact_retires_with_the_generated_pointer(self):
-        generated = self.store.append("erased", BODY, "operator", now=OLD)
-        supplied = self.store.append("erased", BODY, "operator", id="cd" * 16, now=OLD)
-        fact_path = lambda message: (self.root / "queues" / "erased" / "removed"
-                                     / f"{message['seq']:020d}.json")
-        pointer_path = lambda message: (self.root / "queues" / "ids"
-                                        / f"{message['id']}.json")
-        intent_path = lambda message: (self.root / "queues" / "retire"
-                                       / f"{message['id']}.json")
-        self.store.remove(supplied["id"], "operator", now=LATER)
-        fact = {"by": "operator", "at": LATER, "id": supplied["id"]}
-        atomic_write(fact_path(generated), canonical(fact))
-        body = self.store._message("erased", generated["seq"])
-        original = self.store._remove_delivery
-
-        def interrupted(queue, seq):
-            if seq == generated["seq"]:
-                raise Denied("interrupted cleanup")
-            return original(queue, seq)
-
-        with patch.object(self.store, "_remove_delivery", side_effect=interrupted):
-            with self.assertRaisesRegex(Denied, "interrupted cleanup"):
-                self.store._remove_message("erased", generated["seq"], body)
-        self.assertTrue(intent_path(generated).exists())
-        self.assertTrue(pointer_path(generated).exists())
-        self.assertTrue(fact_path(generated).exists())
-
-        # A retention pass finishes the intent: the generated pointer and its
-        # fact go together; the caller tombstone and its fact stay.
-        self.store.read("erased", "role:alpha", cursor=0, now=LATER)
-        self.assertFalse(intent_path(generated).exists())
-        self.assertFalse(pointer_path(generated).exists())
-        self.assertFalse(fact_path(generated).exists())
-        self.assertTrue(pointer_path(supplied).exists())
-        self.assertTrue(fact_path(supplied).exists())
-        self.assertEqual(self.store.message(supplied["id"], "role:alpha")["removed"], fact)
-        with self.assertRaises(Denied):
-            self.store.message(generated["id"], "role:alpha")
-
-        # A second pass is harmless and does not shorten the kept fact.
-        self.store.read("erased", "role:alpha", cursor=0, now=LATER)
-        self.assertFalse(fact_path(generated).exists())
-        self.assertTrue(fact_path(supplied).exists())
-
     def test_legacy_removal_fact_still_names_its_message_in_history(self):
         target = self.store.append("erased", BODY, "operator", id="ef" * 16, now=OLD)
         legacy = {"by": "operator", "at": LATER}
