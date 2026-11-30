@@ -898,6 +898,24 @@ class Snapshots:
         return (info.st_dev, info.st_ino, info.st_mode, info.st_size,
                 info.st_mtime_ns, info.st_ctime_ns)
 
+    def manifest_absent(self, snapshot_id: str) -> bool:
+        """Return True only on proven absence of an immutable snapshot manifest.
+
+        A snapshot ID is the content digest of its immutable record, so a
+        missing manifest cannot later reappear under the same identity. Any
+        other filesystem outcome is unproven and stays False, keeping callers
+        on their pending/unknown path rather than claiming terminal absence.
+        """
+        if not isinstance(snapshot_id, str) or not DIGEST.fullmatch(snapshot_id):
+            raise Denied("Invalid snapshot ID")
+        try:
+            (self.root / "snapshots" / f"{snapshot_id}.json").lstat()
+        except FileNotFoundError:
+            return True
+        except OSError:
+            return False
+        return False
+
     def binding(self, snapshot_id: str) -> dict:
         """Verify that a snapshot exists and is intact; return its binding facts.
 

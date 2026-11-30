@@ -533,7 +533,8 @@ transitions work. Rows carry `id`, `rev`, `holder`, `wait_kind`, `state`, and a
 bounded reason code, plus `blocked_since`, `blocked_age_seconds` (integer seconds,
 clamped to zero after clock rollback). States are
 `absent` (legacy no-wait), `pending`, `due`, `impossible` (missing work-item target, an exact dependency revision superseded
-or substantively conflicting, or a held CI/publication_ci wait whose pinned commit can never receive a run),
+or substantively conflicting, a held CI/publication_ci wait whose pinned commit can never receive a run,
+or a publication_ci wait whose pinned snapshot manifest is no longer retained),
 `terminal` (the same exact CI/publication/proposal route as holder readiness), and `unknown`. Generic wait diagnostics without a current
 item retain `receipt_bound`; status scans have the current item and validate its
 exact route. The local liveness classifier can report `self_resolvable` as
@@ -730,9 +731,15 @@ observation applies immediately to the same held wait. Missing evidence leaves
 ordinary blocked and terminal handling unchanged.
 
 A held `ci` or `publication_ci` wait is `impossible` in blocked-work and
-ready-work liveness only when the operator's VCS adapter answers a bounded
+ready-work liveness when the operator's VCS adapter answers a bounded
 internal `ci_reachable` query for the exact pinned revision with `no` and a
-reason; that adapter reason is shown verbatim to the holder. `yes` and
+reason; that adapter reason is shown verbatim to the holder. A held
+`publication_ci` wait is also `impossible` with reason
+`pinned_snapshot_not_retained` when its pinned snapshot manifest is proven
+absent: a pinned manifest is not a retention root, and its content-addressed
+identity cannot reappear, so no later fact can satisfy the wait. An unreadable
+or malformed manifest is not proven absence and stays pending or unknown.
+`yes` and
 `unknown` answers, adapter failures, current CI evidence, an unresolvable
 receipt route and bounded read errors leave the wait `pending`. The adapter
 owns reachability: Mizu infers nothing from branch heads, CI requests, poll

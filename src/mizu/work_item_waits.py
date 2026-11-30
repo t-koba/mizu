@@ -224,6 +224,16 @@ def _liveness(store, wait, snapshot, *, item=None, writer_roles=None, ci_unreach
             return result("absent", "no_wait")
         if not evaluated(wait):
             return result("unknown", "unsupported_wait")
+        if (isinstance(wait, dict) and wait.get("kind") == "publication_ci"
+                and item is not None
+                and store.snapshots.manifest_absent(wait.get("snapshot_id"))):
+            # A pinned manifest is never a retention root; once reclaimed, no
+            # later fact can satisfy the wait. Check before normalization,
+            # which itself reads that manifest to validate the bound digest.
+            if (item["status"] not in ("blocked", "doing") or not item["holder"]
+                    or item["wait"] != wait):
+                raise Denied("Terminal readiness requires the current held waiter")
+            return result("impossible", "pinned_snapshot_not_retained")
         wait = store._stored_wait(wait)
         kind = wait["kind"]
         if kind in ("ci", "publication_ci"):

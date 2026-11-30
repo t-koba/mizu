@@ -1319,6 +1319,51 @@ class PublicationCiWaitTests(CiWaitFixture):
             self.assertEqual(event["snapshot_relation"], "strict_descendant")
             self.assertEqual(event["conclusion"], "success")
 
+    def test_unretained_pinned_snapshot_reports_impossible_and_unlocks_holder(self):
+        from mizu.work_item_waits import liveness
+        pinned = self.snapshot
+        self.descendant('move head')  # The pinned manifest is no longer current.
+        item = self.block(wait={**self.wait, 'snapshot_id': pinned['id']})
+        snapshots = self.project.snapshots
+
+        def live():
+            current = self.store.get(item['id'])
+            return liveness(self.store, current['wait'], snapshots.get(), item=current)
+
+        # A retained pinned manifest keeps the existing pending outcome.
+        self.assertEqual((live()['state'], live()['reason']),
+                         ('pending', 'terminal_evidence_absent'))
+        (snapshots.root / 'snapshots' / (pinned['id'] + '.json')).unlink()
+        state = live()
+        self.assertEqual((state['state'], state['reason']),
+                         ('impossible', 'pinned_snapshot_not_retained'))
+        # Proven absence is a readiness wake, not another 15-day block.
+        ready = self.store.page_ready(role_name='worker')
+        self.assertIn(item['id'], [row['id'] for row in ready['items']])
+
+    def test_unreadable_pinned_manifest_is_not_claimed_absent(self):
+        from mizu.work_item_waits import liveness
+        pinned = self.snapshot
+        self.descendant('move head')
+        item = self.block(wait={**self.wait, 'snapshot_id': pinned['id']})
+        snapshots = self.project.snapshots
+        path = snapshots.root / 'snapshots' / (pinned['id'] + '.json')
+        path.write_bytes(b'not a manifest')
+        current = self.store.get(item['id'])
+        state = liveness(self.store, current['wait'], snapshots.get(), item=current)
+        self.assertNotEqual(state['reason'], 'pinned_snapshot_not_retained')
+
+    def test_unretained_pinned_snapshot_does_not_affect_receipt_pinned_ci_wait(self):
+        from mizu.work_item_waits import liveness
+        pinned = self.snapshot
+        self.descendant('move head')
+        item = self.block(wait={'kind': 'ci', 'publication_id': self.publication.id,
+                                'checks': ['unit', 'lint']})
+        (self.project.snapshots.root / 'snapshots' / (pinned['id'] + '.json')).unlink()
+        current = self.store.get(item['id'])
+        state = liveness(self.store, current['wait'], self.project.snapshots.get(), item=current)
+        self.assertNotEqual(state['reason'], 'pinned_snapshot_not_retained')
+
     def test_publication_ci_wait_reaches_descendant_beyond_history_index(self):
         # The operator's fixed check: 100 snapshots after pinning, history_index=8.
         item = self.block()
