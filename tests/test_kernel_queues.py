@@ -13,7 +13,7 @@ import support  # noqa: F401  (puts src on the path)
 from support import Fixture
 from mizu.config import load
 from mizu.errors import ConfigError, Denied
-from mizu.fs import atomic_write, canonical
+from mizu.fs import atomic_write, canonical, mkdir
 from mizu.kernel import QueueStore, parse_queues
 from mizu.kernel import queues as queue_module
 from mizu.kernel.queues import (MAX_REFS, MAX_RETENTION_SCAN, PAGE_DEFAULT, PAGE_MAX,
@@ -63,6 +63,40 @@ EXAMPLE = Path(__file__).resolve().parents[1] / "examples" / "development" / "qu
 
 def instant(days):
     return (dt.datetime.now(dt.timezone.utc) + dt.timedelta(days=days)).isoformat()
+
+
+def seed_messages(root, queue, first, count, *, author, body, refs=()):
+    """Commit an exact wide range of messages without per-append lock and fsync.
+
+    The boundary tests below need one past PAGE_MAX delivered messages, a full
+    MAX_REFS index and one past MAX_RETENTION_SCAN messages. Writing those same
+    immutable files and derived indexes in bulk keeps the widths intact while
+    avoiding hundreds of individually durable appends.
+    """
+    directory = root / "queues" / queue / "messages"
+    mkdir(directory)
+    entries = []
+    for seq in range(first, first + count):
+        message = {"queue": queue, "seq": seq, "id": f"{seq:032x}", "author": author,
+                   "at": NOW, "deliver_at": None, "refs": list(refs), "body": body(seq)}
+        (directory / f"{seq:020d}.json").write_bytes(canonical(message))
+        if refs:
+            entries.append({"id": message["id"], "queue": queue, "seq": seq})
+    atomic_write(root / "queues" / queue / "head.json",
+                 canonical({"seq": first + count - 1}))
+    if refs:
+        atomic_write(root / "queues" / "refs" / refs[0] / "to.json", canonical(entries))
+
+
+def seed_deliveries(root, queue, actor, count):
+    """Commit one delivered run of exactly ``count`` messages for ``actor``."""
+    name = actor.replace(":", "_")
+    for seq in range(1, count + 1):
+        path = root / "queues" / queue / "delivery" / f"{seq:020d}" / f"{name}.json"
+        mkdir(path.parent)
+        path.write_bytes(canonical({"unit": "test", "at": NOW}))
+    atomic_write(root / "queues" / queue / "skip" / f"{name}.json",
+                 canonical({"runs": [[1, count]], "gates": [], "until": None}))
 
 
 class QueueDeclarations(unittest.TestCase):
@@ -1004,8 +1038,14 @@ class QueueStoreTests(unittest.TestCase):
         store = QueueStore(root, parse_queues(raw))
         pinned = store.append("events", {"n": 1}, "host")
         referrer = store.append("notes", {}, "role:alpha", now=OLD, refs=[pinned["id"]])
-        total = MAX_RETENTION_SCAN + 5
-        for number in range(2, total + 1):
+        # One seeded pass of MAX_RETENTION_SCAN messages, then two real
+        # appends: the first scans the full bound (including the referred seq
+        # 1), the second crosses it and advances retain.json past it. That is
+        # the same boundary coverage as appending every filler separately.
+        total = MAX_RETENTION_SCAN + 3
+        seed_messages(root, "events", 2, MAX_RETENTION_SCAN,
+                      author="host", body=lambda seq: {"n": seq})
+        for number in range(MAX_RETENTION_SCAN + 2, total + 1):
             store.append("events", {"n": number}, "host")
 
         queue = root / "queues" / "events"
@@ -1050,8 +1090,10 @@ class QueueStoreTests(unittest.TestCase):
         # checks grants host both writing and reading, so a host-authored
         # message is readable by role:alpha without an author credit.
         target = self.store.append("checks", {}, "host", now=NOW)
-        for index in range(MAX_REFS):
-            self.store.append("checks", {"n": index}, "host", refs=[target["id"]], now=NOW)
+        # Seed exactly MAX_REFS referring messages so the index is full at the
+        # boundary the next append must refuse; no appended filler is needed.
+        seed_messages(self.root, "checks", 2, MAX_REFS, author="host",
+                      body=lambda seq: {"n": seq - 2}, refs=[target["id"]])
         with self.assertRaisesRegex(Denied, "Reference index is full"):
             self.store.append("checks", {"n": MAX_REFS}, "host", refs=[target["id"]], now=NOW)
         intent = self.root / "queues" / "intent.json"
@@ -1065,8 +1107,10 @@ class QueueStoreTests(unittest.TestCase):
 
     def test_poisoned_intent_is_discarded_without_wedging_the_store(self):
         target = self.store.append("notes", {}, "role:alpha")
-        for index in range(MAX_REFS):
-            self.store.append("notes", {"n": index}, "role:alpha", refs=[target["id"]])
+        # A full ref index is the precondition for discarding the poisoned
+        # intent; seed the exact MAX_REFS entries directly.
+        seed_messages(self.root, "notes", 2, MAX_REFS, author="role:alpha",
+                      body=lambda seq: {"n": seq - 2}, refs=[target["id"]])
         intent = self.root / "queues" / "intent.json"
         poison = {"queue": "notes", "seq": MAX_REFS + 2, "id": "f" * 32,
                   "author": "role:alpha", "at": "2026-01-01T00:00:00+00:00",
@@ -1648,11 +1692,12 @@ class QueueStoreTests(unittest.TestCase):
     def test_delivered_prefix_beyond_page_max_cannot_hide_later_messages(self):
         # A delivered prefix longer than the page bound must not push a later
         # undelivered message out of reach of wake, opening, read or deadline.
-        # role:beta has no fact, so retention keeps the prefix live.
-        for _ in range(PAGE_MAX + 1):
-            message = self.store.append("tasks", BODY, "operator", now=NOW)
-            self.store.record_delivery("tasks", message["seq"], "role:alpha",
-                                       "test", now=NOW)
+        # role:beta has no fact, so retention keeps the prefix live. Seed
+        # exactly PAGE_MAX + 1 delivered messages with their facts and skip
+        # run; the boundary, not the cost of each append, is what is tested.
+        seed_messages(self.root, "tasks", 1, PAGE_MAX + 1,
+                      author="operator", body=lambda seq: BODY)
+        seed_deliveries(self.root, "tasks", "role:alpha", PAGE_MAX + 1)
         future = self.store.append("tasks", BODY, "operator", now=NOW, deliver_at=SOONER)
         self.assertEqual(self.store.next_delivery("tasks", "role:alpha", now=NOW),
                          _instant(SOONER, "deliver_at"))

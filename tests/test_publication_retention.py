@@ -310,22 +310,31 @@ class ConfiguredPolicyTests(RetentionFixture):
 
 
 class SequentialTests(RetentionFixture):
-    def test_two_thousand_publications_resolve_every_waiter(self):
-        # A bounded configured bound keeps the test's index writes proportional;
-        # the bound is a per-scan budget, never a lifetime rule.
-        self.policy = PublicationEvidence(record_limit=64)
+    def test_every_waiter_resolves_across_index_collections(self):
+        # The property is that every waiter resolves at its own recording,
+        # including at the index bound and after earlier receipts are collected.
+        # Three full index generations cover those boundaries; the former
+        # 2000-record loop repeated the same state and cost minutes in CI.
+        # The bound is a per-scan budget, never a lifetime rule.
+        bound = 64
+        self.policy = PublicationEvidence(record_limit=bound)
         snapshot = self.project.snapshots.get()
-        for index in range(2000):
+        first = None
+        for index in range(3 * bound + 2):
             code_digest = f"{index + 1000:064x}"
             record = self.record(index + 1, code=code_digest)
+            first = first or record
             wait = {"kind": "publication_ci", "snapshot_id": snapshot["id"],
                     "code_digest": code_digest, "branch": BRANCH, "checks": ["unit"]}
             resolved = ci_waits._resolved(self.project.work_items, wait)
             self.assertIsNotNone(resolved, index)
             self.assertEqual(resolved["publication_id"], record["publication_id"])
+            if index == bound - 1:  # the index is exactly full here
+                self.assertEqual(len(self.index()["entries"]), bound)
         index = self.index()
         self.assertLessEqual(len(index["entries"]), self.policy.record_limit)
         self.assertEqual(self.ids(), {entry["publication_id"] for entry in index["entries"]})
+        self.assertNotIn(first["publication_id"], self.ids())  # collection really ran
 
 
 if __name__ == "__main__":
