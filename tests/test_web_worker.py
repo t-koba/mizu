@@ -1,6 +1,6 @@
 """Offline worker IPC regressions: real child/process, cache-seeded fetches.
 
-The separate fetch-media test mocks only HTTPS transport, not worker IPC.
+Fetch media tests mock only HTTPS transport; decoders run as real children.
 """
 import dataclasses
 import http.client
@@ -13,7 +13,7 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 
 from support import Fixture
-from mizu.errors import Denied
+from mizu.errors import ConfigError, Denied
 from mizu.config import MAX_INCLUDE_BYTES, load
 from mizu.fs import PREVIEW_BYTES, canonical, digest, now, read_json, write_json
 from mizu.process import environment
@@ -21,6 +21,14 @@ from mizu.protocol import DEFINITIONS
 from mizu.web import (FETCH_CACHE_SCHEMA_VERSION, PROBE_RESPONSE_HEADERS_MAX,
                       PROBE_RESPONSE_NAME_MAX, PROBE_RESPONSE_VALUE_MAX, RESPONSE_MEDIA_MAX, Web)
 from mizu.web_worker import MAX_WEB_WORKER_INPUT_BYTES, _output_limit, bounded
+from test_probe import FakeConnection, FakeResponse
+
+
+MEDIA = "application/pdf"
+URL = "https://example.org/document"
+RAW = b"%PDF-1.4\nhello from a document\n"
+DECODE = [sys.executable, "-c", "import sys; sys.stdout.write('decoded:' + sys.stdin.read())"]
+UPPER = [sys.executable, "-c", "import sys; sys.stdout.write(sys.stdin.read().upper())"]
 
 
 class WebWorkerTests(Fixture):
@@ -249,3 +257,99 @@ class FetchMediaTests(Fixture):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class FetchDecoderTests(Fixture):
+    """Configured decoders decode once on fetch and identically on replay."""
+
+    def setUp(self):
+        super().setUp()
+        cache = self.root / "cache"
+        receipts = self.root / "receipts"
+        cache.mkdir()
+        receipts.mkdir()
+        self.settings = {**self.config.web, "hosts": ["example.org"], "cache_seconds": 1800}
+        self.web = Web(self.settings, cache, receipts)
+
+    def fetch(self, media=MEDIA, raw=RAW, url=URL):
+        class Connection(FakeConnection):
+            def getresponse(self):
+                return FakeResponse(200, [("Content-Type", media)], raw)
+
+        with patch("mizu.web.PinnedHTTPS", Connection), \
+             patch("mizu.web.public_addresses", return_value=["fake-address"]):
+            return self.web.fetch(url)
+
+    def declare(self, command):
+        self.web.settings = {**self.settings, "decoders": {MEDIA: command}}
+
+    def test_declared_decoder_decodes_fetch_cache_and_replay(self):
+        self.declare(DECODE)
+        first = self.fetch()
+        expected = "decoded:" + RAW.decode()
+        self.assertEqual(first["text"], expected)
+        self.assertEqual(first["content_type"], MEDIA)
+        self.assertEqual(first["decoder"], DECODE)
+        cached = self.fetch()
+        self.assertTrue(cached["cached"])
+        self.assertEqual(cached["text"], expected)
+        self.assertEqual(cached["decoder"], DECODE)
+        self.assertEqual(self.web.replay(first["receipt_id"], "fetch"), first)
+
+    def test_undeclared_media_is_refused_and_named(self):
+        self.assertEqual(self.config.web["decoders"], {})
+        with self.assertRaises(Denied) as refused:
+            self.fetch()
+        self.assertIn(MEDIA, str(refused.exception))
+        self.assertIn("no decoder is declared", str(refused.exception))
+
+    def test_changing_declaration_is_a_cache_miss(self):
+        self.declare(DECODE)
+        first = self.fetch()
+        self.assertTrue(self.fetch()["cached"])
+        self.declare(UPPER)
+        changed = self.fetch()
+        self.assertNotIn("cached", changed)
+        self.assertEqual(changed["text"], RAW.decode().upper())
+        self.assertEqual(changed["decoder"], UPPER)
+        self.assertNotEqual(changed["receipt_id"], first["receipt_id"])
+        self.assertEqual(self.web.replay(changed["receipt_id"], "fetch"), changed)
+
+    def test_failing_decoder_fails_closed_with_bounded_diagnostic(self):
+        self.declare([sys.executable, "-c",
+                      "import sys; sys.stderr.write('E' * 5000); sys.exit(3)"])
+        with self.assertRaises(Denied) as refused:
+            self.fetch()
+        message = str(refused.exception)
+        self.assertIn(MEDIA, message)
+        self.assertIn("external-untrusted", message)
+        self.assertIn("tail capped at 2048 bytes", message)
+        self.assertLess(len(message), 2400)
+
+    def test_decoder_output_limit_fails_closed(self):
+        self.web.settings = {**self.settings, "max_bytes": 16,
+                             "decoders": {MEDIA: [sys.executable, "-c",
+                                                  "import sys; sys.stdout.write('x' * 1000)"]}}
+        with self.assertRaisesRegex(Denied, "Decoder for application/pdf failed"):
+            self.fetch(raw=b"%PDF")
+
+    def test_decoder_configuration_shape(self):
+        original = self.file.read_text()
+
+        def write(declaration):
+            self.file.write_text(original.replace(
+                "[materialize]", f"decoders = {declaration}\n\n[materialize]", 1))
+
+        write('{"application/pdf" = ["python3", "-c", "print(1)"]}')
+        self.assertEqual(load(self.file).web["decoders"],
+                         {"application/pdf": ["python3", "-c", "print(1)"]})
+        for bad in ('"python3"', '{"application/pdf" = []}',
+                    '{"application/pdf" = "python3"}',
+                    '{"application/pdf" = ["python3", ""]}',
+                    r'{"application/pdf" = ["python3", "a\nb"]}',
+                    r'{"application/pdf" = ["python3", "\u0000"]}',
+                    '{"" = ["python3"]}', '{"application/pdf" = [3]}'):
+            with self.subTest(bad=bad):
+                write(bad)
+                with self.assertRaisesRegex(ConfigError, "web.decoders"):
+                    load(self.file)

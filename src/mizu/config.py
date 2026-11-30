@@ -2164,16 +2164,24 @@ def load(file: Path) -> Config:
     web = data.get("web", {})
     keys(web, {"hosts", "feeds", "cache_seconds", "timeout_seconds", "max_bytes", "diagnostic_bytes",
                "search_feed_item_limit", "search_command", "destination_command", "intranet",
-               "probe_hosts", "probe_methods"}, "web")
+               "probe_hosts", "probe_methods", "decoders"}, "web")
     web = {"hosts": [], "feeds": [], "cache_seconds": DEFAULT_WEB_CACHE_SECONDS, "timeout_seconds": 20,
            "max_bytes": 524288, "diagnostic_bytes": ADAPTER_DIAGNOSTIC_BYTES_DEFAULT,
            "search_feed_item_limit": 200,
            "search_command": [], "destination_command": [], "intranet": False,
-           "probe_hosts": [], "probe_methods": [], **web}
+           "probe_hosts": [], "probe_methods": [], "decoders": {}, **web}
     for k in ("hosts", "feeds", "search_command", "destination_command", "probe_hosts", "probe_methods"):
         strings(web[k], f"web.{k}")
     if web["destination_command"] and any(not s or "\n" in s for s in web["destination_command"]):
         raise ConfigError("web.destination_command must be a nonempty argv array without newlines")
+    if not isinstance(web["decoders"], dict):
+        raise ConfigError("web.decoders must be a table of media types mapped to argv arrays")
+    for media, command in web["decoders"].items():
+        if not isinstance(media, str) or not media or any(c in media for c in "\x00\r\n"):
+            raise ConfigError("web.decoders media types must be nonempty strings without newlines")
+        strings(command, f"web.decoders.{media}")
+        if not command or any(not s or "\n" in s or "\r" in s for s in command):
+            raise ConfigError("web.decoders commands must be nonempty argv arrays without newlines")
     import re as _re_probe
     for _m in web["probe_methods"]:
         if not _re_probe.fullmatch(r"[A-Z]{1,16}", _m):

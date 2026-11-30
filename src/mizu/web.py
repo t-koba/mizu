@@ -40,6 +40,9 @@ PROBE_RESPONSE_NAME_MAX = 256
 PROBE_RESPONSE_VALUE_MAX = 8192
 #: Media metadata bound shared by fetch and probe (characters).
 RESPONSE_MEDIA_MAX = 256
+#: Media types with a built-in text representation; others need a decoder.
+BUILTIN_TEXT_MEDIA = frozenset({"application/xml", "application/json",
+                                "application/atom+xml", "application/rss+xml"})
 #: Cache receipt schema bound into static-cache policy fingerprints.
 FETCH_CACHE_SCHEMA_VERSION = 3
 #: Credential/framing headers never sent from role input (fixed mechanism).
@@ -71,8 +74,29 @@ class Text(HTMLParser):
             self.parts.append(data)
 
 
-def decode_fetch(raw: bytes, media: str) -> str:
-    """Use identical UTF-8 replacement and HTML normalization on first/replay reads."""
+def decode_fetch(raw: bytes, media: str, settings: dict | None = None) -> str:
+    """Decode identically on first fetch and replay.
+
+    A declared decoder receives the exact raw bytes on stdin under the web
+    timeout/output bounds and its stdout becomes the text. Without a
+    declaration, UTF-8 replacement and HTML normalization stay unchanged.
+    """
+    command = ((settings or {}).get("decoders") or {}).get(media)
+    if command:
+        label = media[:RESPONSE_MEDIA_MAX]
+        try:
+            result = run(command, timeout=settings["timeout_seconds"],
+                         maximum=settings["max_bytes"], input_data=raw)
+        except (OSError, ValueError) as exc:
+            raise Denied(f"Decoder for {label} failed to start") from exc
+        if result.reason == "exited" and type(result.exit_code) is int and result.exit_code != 0:
+            diagnostic = adapter_failure_diagnostic(
+                result, source=f"web decoder for {label}",
+                maximum_bytes=settings.get("diagnostic_bytes", ADAPTER_DIAGNOSTIC_BYTES_DEFAULT))
+            raise Denied(f"Decoder for {label} refused{diagnostic}")
+        if result.exit_code != 0 or result.reason != "exited":
+            raise Denied(f"Decoder for {label} failed ({result.reason})")
+        return result.stdout
     text = raw.decode("utf-8", "replace")
     if media == "text/html":
         parser = Text()
@@ -339,7 +363,12 @@ class Web:
         result = dict(record["result"])
         if "body" in record:
             raw = self._body(identity, record)
-            result["text"] = decode_fetch(raw, result.get("content_type", ""))
+            media = result.get("content_type", "")
+            decoder = result.get("decoder")
+            # The receipt records the declaration that produced its text, so
+            # replay stays identical even when current settings changed.
+            settings = {**self.settings, "decoders": {media: decoder} if decoder else {}}
+            result["text"] = decode_fetch(raw, media, settings)
         if kind == "search":
             return {**result, "result_id": identity}
         return {**result, "id": identity, "receipt_id": identity}
@@ -376,11 +405,16 @@ class Web:
         # replays each hop live. Static receipts bind to the fetch policy
         # so a change (including intermediate-host revocation) is a miss.
         decider = bool(self.settings.get("destination_command"))
-        policy_digest = None if decider else digest(canonical({
-            "hosts": sorted(self.settings["hosts"]),
-            "intranet": bool(self.settings.get("intranet", False)),
-            "max_bytes": self.settings["max_bytes"],
-            "receipt_schema": FETCH_CACHE_SCHEMA_VERSION}))
+        policy = {"hosts": sorted(self.settings["hosts"]),
+                  "intranet": bool(self.settings.get("intranet", False)),
+                  "max_bytes": self.settings["max_bytes"],
+                  "receipt_schema": FETCH_CACHE_SCHEMA_VERSION}
+        decoders = self.settings.get("decoders") or {}
+        if decoders:
+            # Any declared decoder binds the cache entry to its argv. The
+            # empty default keeps the prior fingerprint and cache entries.
+            policy["decoders"] = decoders
+        policy_digest = None if decider else digest(canonical(policy))
         cache_file = self.cache / f"{digest(url.encode())}.json"
         try:
             cached = None if decider else read_json(cache_file)
@@ -417,14 +451,16 @@ class Web:
                     raise Denied("Compressed web responses are not accepted")
                 raw = _read_body(response, self.settings["max_bytes"], method="GET", label="Web")
                 media = response.getheader("Content-Type", "").split(";")[0]
-                if media and not (media.startswith("text/") or media in (
-                        "application/xml", "application/json", "application/atom+xml", "application/rss+xml")):
-                    raise Denied("Only text, JSON and XML documents are supported")
-                text = decode_fetch(raw, media)
+                decoder = decoders.get(media)
+                if media and not (media.startswith("text/") or media in BUILTIN_TEXT_MEDIA) and not decoder:
+                    raise Denied(f"Media type {media[:RESPONSE_MEDIA_MAX]} is unsupported: no decoder is declared")
+                text = decode_fetch(raw, media, self.settings)
                 receipt = {"id": digest((original + "\n" + digest(raw) + "\n" + str(time.time_ns())).encode()),
                            "url": original, "final_url": url, "retrieved_at": now(),
                            "retrieved_epoch": time.time(), "sha256": digest(raw),
                            "content_type": media[:RESPONSE_MEDIA_MAX], "text": text, "trust": "external-untrusted"}
+                if decoder:
+                    receipt["decoder"] = decoder
                 if not decider:
                     receipt["fetch_policy_digest"] = policy_digest
                     write_json(cache_file, receipt)
