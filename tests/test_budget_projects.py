@@ -531,3 +531,75 @@ class BudgetConfigTests(Fixture):
         self.assertIn("shared_used_requests", status["budget"])
         self.assertIn("shared_limit_requests", status["budget"])
         self.assertEqual(status["budget"]["used_requests"], 1)
+
+
+class RetentionBoundaryTests(unittest.TestCase):
+    """Routine reaping belongs to the first write of a budget day."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+
+    @staticmethod
+    def _expired_state(root, day="2000-01-02"):
+        paths = [root / f"{day}{suffix}" for suffix in Budget._DAY_SUFFIXES]
+        for path in paths:
+            if path.name.endswith(".ids"):
+                path.mkdir()
+                (path / "key").write_bytes(b"x")
+            else:
+                path.write_bytes(b"x")
+        return paths
+
+    def test_repeated_same_day_admissions_do_not_reap(self):
+        budget = Budget(self.root, 100)
+        day = budget._today()
+        budget.take("seed", day=day, project="alpha")
+        stale = self._expired_state(self.root)
+        with patch.object(budget, "gc", side_effect=AssertionError("same-day reap")):
+            for index in range(25):
+                self.assertEqual(budget.take(f"r{index}", day=day, project="alpha"), index + 2)
+        self.assertEqual(DayLedger(self.root, day).counts(),
+                         {"shared": 26, "projects": {"alpha": 26}})
+        for path in stale:
+            self.assertTrue(path.exists(), path.name)
+
+    def test_new_day_write_reaps_once_and_later_charges_leave_expired_state(self):
+        budget = Budget(self.root, 100)
+        budget.take("seed", day=budget._today(), project="alpha")
+        stale = self._expired_state(self.root)
+        new_day = "2099-10-03"
+        with patch.object(budget, "gc", wraps=budget.gc) as reap:
+            self.assertEqual(budget.take("next", day=new_day, project="alpha"), 1)
+        self.assertEqual(reap.call_count, 1)
+        for path in stale:
+            self.assertFalse(path.exists(), path.name)
+        self.assertTrue(DayLedger(self.root, new_day).meta_path.exists())
+        later = self._expired_state(self.root, "2000-01-05")
+        with patch.object(budget, "gc", side_effect=AssertionError("reap after boundary")):
+            self.assertEqual(budget.take("again", day=new_day, project="alpha"), 2)
+        for path in later:
+            self.assertTrue(path.exists(), path.name)
+
+    def test_idempotent_repeat_is_unchanged_and_does_not_reap(self):
+        budget = Budget(self.root, 100)
+        day = "2099-10-04"
+        self.assertEqual(budget.take("r1", day=day, project="alpha"), 1)
+        ledger = DayLedger(self.root, day)
+        body = ledger.log_path.read_bytes()
+        stale = self._expired_state(self.root)
+        with patch.object(budget, "gc", side_effect=AssertionError("repeat reap")):
+            self.assertEqual(budget.take("r1", day=day, project="alpha"), 1)
+        self.assertEqual(ledger.log_path.read_bytes(), body)
+        self.assertEqual(ledger.counts(), {"shared": 1, "projects": {"alpha": 1}})
+        for path in stale:
+            self.assertTrue(path.exists(), path.name)
+
+    def test_zero_retention_reaps_nothing_at_the_day_boundary(self):
+        budget = Budget(self.root, 100, retention_days=0)
+        budget.take("seed", day="2099-10-05", project="alpha")
+        stale = self._expired_state(self.root)
+        budget.take("next", day="2099-10-06", project="alpha")
+        for path in stale:
+            self.assertTrue(path.exists(), path.name)

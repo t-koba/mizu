@@ -237,7 +237,9 @@ class Budget:
         4 MiB). Trust: local operator state under the shared ``budget.lock``
         and the ledger lock, with the append-only log as system of record.
         Retry: idempotent per (project, request_id); a repeat returns the
-        per-project count without charging. Evidence: returns the per-project
+        per-project count without charging. Retention reaping is best-effort
+        and runs only when a new day's state is first written, never on a
+        repeated same-day admission. Evidence: returns the per-project
         count (shared count when no project is named) plus ``day`` and ``zone``
         in the derived reads. Failure: ``InfraExceeded`` when disabled,
         per-project exhausted, shared exhausted, malformed, or oversize; an
@@ -257,10 +259,14 @@ class Budget:
             with lock(self.root / "budget.lock"), ledger.lock():
                 ledger.recover()
                 meta = ledger.meta()
+                new_day = not meta
                 if not meta.get("legacy"):
                     self._convert_legacy(ledger, meta.get("zone", self.timezone))
                 if not ledger.meta():
                     ledger.write_meta(self.timezone)
+                if new_day:
+                    # Reap at the day boundary, not on every admission.
+                    self.gc()
                 known = ledger.has(project, request_id)
                 if not known and self._over_bound(ledger, project, request_id):
                     raise _DayBoundExceeded()
@@ -275,7 +281,6 @@ class Budget:
             raise InfraExceeded("Budget day-file exceeds byte bound; inspect data/budget") from exc
         except (Denied, OSError, ValueError, UnicodeError, RecursionError) as exc:
             raise self._malformed_message() from exc
-        self.gc()
         return count
 
     def _legacy_view(self, day: str, *, bounded: bool) -> dict:
