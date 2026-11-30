@@ -11,7 +11,9 @@ The incoming receipt is always in that reference set.
 
 Schema: the writer index keeps schema 3 (``entries``/``keys``/``stamp``/
 ``incomplete``); collection removes indexed entries and key IDs and refreshes
-the stamp after an fsync'd unlink, so no format or generation changes.
+the stamp after an fsync'd unlink, so no format or generation changes. A
+retired receipt also retires its creation-time CI seek proof; that unlink
+is best effort.
 Bounds: every discovery API is bounded by the configured
 ``publication_evidence`` policy; each victim is re-read with the 8 KiB
 no-follow bound and its saved SHA-256 and listing metadata are checked before
@@ -82,12 +84,17 @@ def _snapshot_digests(project_root: Path, policy):
         raise Uncertain from exc
 
 
-def _ci_requests(project_root: Path, policy, publication_ids):
-    """Publication IDs named by a recorded CI request, or an uncertain set."""
+def _ci_store(project_root: Path, policy):
+    """Bounded CI request view for discovery and retirement."""
     from .ci_requests import CiRequests
-    ci = CiRequests(project_root, policy=CiRequestEvidence(
+    return CiRequests(project_root, policy=CiRequestEvidence(
         name_processing_limit=policy.name_processing_limit,
         record_limit=policy.record_limit))
+
+
+def _ci_requests(project_root: Path, policy, publication_ids):
+    """Publication IDs named by a recorded CI request, or an uncertain set."""
+    ci = _ci_store(project_root, policy)
     try:
         if not publication_ids:
             return set()
@@ -348,4 +355,11 @@ def collect(store, policy, index, entries, keys, incoming):
                 pass
             return None
     sync_dir(store.root)
+    # Discovery proved that no retired receipt has a CI request, so its
+    # creation-time seek proof is necessarily empty and stale. Retire exactly
+    # those proofs; surviving indexes keep serving their first-lookup fast
+    # path. _seek_retire is best effort and cannot fail the committed write.
+    ci = _ci_store(Path(store.root).parent.parent, policy)
+    for publication_id in removed:
+        ci._seek_retire(publication_id)
     return _remove(entries, keys, removed)

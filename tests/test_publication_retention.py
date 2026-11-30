@@ -3,6 +3,7 @@ import dataclasses
 import datetime as dt
 import json
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 
 from support import Fixture, set_project_target
@@ -71,6 +72,10 @@ class RetentionFixture(Fixture):
         return {path.name.split(".")[0] for path in self.directory.iterdir()
                 if RECEIPT_FILE.fullmatch(path.name)}
 
+    def seek_ids(self):
+        directory = self.root / "evidence" / "ci-requests" / "seek"
+        return {path.name for path in directory.iterdir()} if directory.is_dir() else set()
+
     def index(self):
         return json.loads(self.index_path.read_text(encoding="utf-8"))
 
@@ -93,6 +98,38 @@ class CollectionTests(RetentionFixture):
                           for value in key["publication_ids"]}, self.ids())
         self.assertFalse(index["incomplete"])
         self.assertEqual(Publication.list_receipts(self.root, policy=self.policy)["total"], 1)
+
+    def test_repeated_no_ci_publications_leave_no_orphan_seek_proofs(self):
+        records = [self.record(number) for number in range(1, 6)]
+        live = records[-1]["publication_id"]
+        self.assertEqual(self.ids(), {live})
+        self.assertEqual(self.seek_ids(), {live + ".json"})
+        store = CiRequests(self.root)
+        self.assertEqual(store._seek_read(live), ([], False))
+        with patch.object(store, "_rows", side_effect=AssertionError("shared scan used")):
+            pages = store.matching_many({"head": ([live], dt.date(2026, 3, 1))})
+        self.assertEqual(pages, {"head": {"items": [], "incomplete": False}})
+
+    def test_retirement_preserves_a_surviving_seek_index_and_first_lookup(self):
+        pinned = self.record(1)
+        identity = request_id(pinned["publication_id"], pinned["published_sha"], ["ci"])
+        CiRequests(self.root).mark_dispatch(identity, {
+            "request_id": identity, "publication_id": pinned["publication_id"],
+            "sha": pinned["published_sha"], "workflows": ["ci"],
+            "dispatched_at": "2026-03-01T00:00:00+00:00"})
+        for number in (2, 3):
+            retired = self.record(number)
+        newest = self.record(4)
+        live = {pinned["publication_id"], newest["publication_id"]}
+        self.assertEqual(self.ids(), live)
+        self.assertEqual(self.seek_ids(), {value + ".json" for value in live})
+        self.assertNotIn(retired["publication_id"] + ".json", self.seek_ids())
+        store = CiRequests(self.root)
+        self.assertEqual(store._seek_read(pinned["publication_id"]),
+                         ([(identity, "2026-03-01")], False))
+        with patch.object(store, "_rows", side_effect=AssertionError("shared scan used")):
+            page = store.matching([pinned["publication_id"]], not_before=dt.date(2026, 3, 1))
+        self.assertEqual(page, {"items": [identity], "incomplete": False})
 
     def test_unreferenced_receipt_retires_below_the_record_bound_on_an_ordinary_write(self):
         self.policy = PublicationEvidence(record_limit=10)
@@ -250,6 +287,23 @@ class FailureTests(RetentionFixture):
                 Publication.receipt_for_key(self.root, BRANCH, f"{number + 1000:064x}",
                                             policy=self.policy),
                 (records[-1] if number == 3 else fourth)["publication_id"])
+
+    def test_seek_retire_failure_cannot_abort_receipt_collection(self):
+        first = self.record(1)
+        seek = CiRequests(self.root)._seek_path(first["publication_id"])
+        real_unlink = Path.unlink
+
+        def unlink(path, *args, **kwargs):
+            if path == seek:
+                raise OSError("seek unlink refused")
+            return real_unlink(path, *args, **kwargs)
+
+        with patch.object(Path, "unlink", unlink):
+            second = self.record(2)
+        self.assertEqual(self.ids(), {second["publication_id"]})
+        self.assertEqual({entry["publication_id"] for entry in self.index()["entries"]},
+                         self.ids())
+        self.assertTrue(seek.exists())
 
     def test_crash_between_unlink_and_index_commit_repairs_at_the_next_write(self):
         first = self.record(1)
