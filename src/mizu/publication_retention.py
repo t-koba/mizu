@@ -12,8 +12,9 @@ The incoming receipt is always in that reference set.
 Schema: the writer index keeps schema 3 (``entries``/``keys``/``stamp``/
 ``incomplete``); collection removes indexed entries and key IDs and refreshes
 the stamp after an fsync'd unlink, so no format or generation changes. A
-retired receipt also retires its creation-time CI seek proof; that unlink
-is best effort.
+retired receipt retires its creation-time CI seek proof as the receipt is
+unlinked, and an aborted collection retires the proofs of the receipts it
+already unlinked; proof unlink is best effort.
 Bounds: every discovery API is bounded by the configured
 ``publication_evidence`` policy; each victim is re-read with the 8 KiB
 no-follow bound and its saved SHA-256 and listing metadata are checked before
@@ -340,12 +341,19 @@ def collect(store, policy, index, entries, keys, incoming):
         if any(candidate["entry"][field] != module._index_metadata(record)[field]
                for field in ("order", "branch", "code_digest", "published_sha")):
             return None
+    ci = _ci_store(Path(store.root).parent.parent, policy)
+    unlinked = set()
     for candidate in candidates:
         if candidate["id"] not in removed:
             continue
         try:
             (Path(store.root) / candidate["name"]).unlink()
         except OSError:
+            # Discovery proved no retired receipt has a CI request, so an
+            # already-unlinked proof is stale. Retire it before rebuilding the
+            # index: the rebuild cannot name a receipt that is already gone.
+            for publication_id in unlinked:
+                ci._seek_retire(publication_id)
             # An interrupted collection leaves the old index pointing at names
             # that no longer exist; the next writer's stamp check rebuilds it.
             try:
@@ -354,12 +362,10 @@ def collect(store, policy, index, entries, keys, incoming):
             except UNCERTAIN:
                 pass
             return None
+        unlinked.add(candidate["id"])
+        # Retire the proof at the unlink, not in a later sweep: an interruption
+        # before the index commit must not orphan it. Surviving receipts keep
+        # their proofs and first-lookup path. _seek_retire is best effort.
+        ci._seek_retire(candidate["id"])
     sync_dir(store.root)
-    # Discovery proved that no retired receipt has a CI request, so its
-    # creation-time seek proof is necessarily empty and stale. Retire exactly
-    # those proofs; surviving indexes keep serving their first-lookup fast
-    # path. _seek_retire is best effort and cannot fail the committed write.
-    ci = _ci_store(Path(store.root).parent.parent, policy)
-    for publication_id in removed:
-        ci._seek_retire(publication_id)
     return _remove(entries, keys, removed)

@@ -110,6 +110,39 @@ class CollectionTests(RetentionFixture):
             pages = store.matching_many({"head": ([live], dt.date(2026, 3, 1))})
         self.assertEqual(pages, {"head": {"items": [], "incomplete": False}})
 
+    def test_failed_receipt_persistence_leaves_no_orphan_seek_proof(self):
+        with patch.object(Publication, "_write",
+                          side_effect=OSError("receipt write refused")):
+            with self.assertRaisesRegex(OSError, "receipt write refused"):
+                self.record(1)
+        self.assertEqual(self.ids(), set())
+        self.assertEqual(self.seek_ids(), set())
+        clean = self.record(2)
+        self.assertEqual(self.seek_ids(), {clean["publication_id"] + ".json"})
+        store = CiRequests(self.root)
+        self.assertEqual(store._seek_read(clean["publication_id"]), ([], False))
+        with patch.object(store, "_rows", side_effect=AssertionError("shared scan used")):
+            page = store.matching([clean["publication_id"]], not_before=dt.date(2026, 3, 1))
+        self.assertEqual(page, {"items": [], "incomplete": False})
+
+    def test_committed_receipt_keeps_its_seek_proof_after_write_failure(self):
+        real_write = Publication._write
+
+        def commit_then_fail(store, kind, record):
+            real_write(store, kind, record)
+            raise OSError("directory sync refused")
+
+        with patch.object(Publication, "_write", commit_then_fail):
+            with self.assertRaisesRegex(OSError, "directory sync refused"):
+                self.record(1)
+        committed = next(iter(self.ids()))
+        self.assertEqual(self.seek_ids(), {committed + ".json"})
+        store = CiRequests(self.root)
+        self.assertEqual(store._seek_read(committed), ([], False))
+        with patch.object(store, "_rows", side_effect=AssertionError("shared scan used")):
+            page = store.matching([committed], not_before=dt.date(2026, 3, 1))
+        self.assertEqual(page, {"items": [], "incomplete": False})
+
     def test_retirement_preserves_a_surviving_seek_index_and_first_lookup(self):
         pinned = self.record(1)
         identity = request_id(pinned["publication_id"], pinned["published_sha"], ["ci"])
@@ -304,6 +337,59 @@ class FailureTests(RetentionFixture):
         self.assertEqual({entry["publication_id"] for entry in self.index()["entries"]},
                          self.ids())
         self.assertTrue(seek.exists())
+        # A refused best-effort proof unlink must not disturb the receipt or
+        # the surviving publication's first-lookup path.
+        store = CiRequests(self.root)
+        self.assertEqual(store._seek_read(second["publication_id"]), ([], False))
+        with patch.object(store, "_rows", side_effect=AssertionError("shared scan used")):
+            page = store.matching([second["publication_id"]], not_before=dt.date(2026, 3, 1))
+        self.assertEqual(page, {"items": [], "incomplete": False})
+
+    def test_receipt_unlink_failure_retires_already_unlinked_victim_proofs(self):
+        def pin_all(store, policy, candidates):
+            return {candidate["id"] for candidate in candidates}
+
+        with patch.object(publication_retention, "_references", pin_all):
+            first = self.record(1)
+            second = self.record(2)
+            third = self.record(3)
+        for record in (first, second, third):
+            self.assertIn(record["publication_id"] + ".json", self.seek_ids())
+
+        def only_incoming(store, policy, candidates):
+            return {candidate["id"] for candidate in candidates if candidate["incoming"]}
+
+        failing = self.directory / (second["publication_id"] + ".external.json")
+        real_unlink = Path.unlink
+
+        def unlink(path, *args, **kwargs):
+            if path == failing:
+                raise OSError("receipt unlink refused")
+            return real_unlink(path, *args, **kwargs)
+
+        with patch.object(publication_retention, "_references", only_incoming), \
+                patch.object(Path, "unlink", unlink):
+            fourth = self.record(4)
+        self.assertEqual(self.ids(), {second["publication_id"],
+                                      third["publication_id"],
+                                      fourth["publication_id"]})
+        # The first victim was unlinked before the failure; its proof must be
+        # retired on the abort branch, while surviving receipts keep theirs.
+        self.assertNotIn(first["publication_id"] + ".json", self.seek_ids())
+        self.assertEqual(self.seek_ids(), {record["publication_id"] + ".json"
+                                           for record in (second, third, fourth)})
+        # The aborted write left a stale index stamp; the next clean write
+        # repairs it, and the one after that collects the surviving receipts.
+        fifth = self.record(5)
+        self.assertNotIn(first["publication_id"] + ".json", self.seek_ids())
+        sixth = self.record(6)
+        self.assertEqual(self.ids(), {sixth["publication_id"]})
+        self.assertFalse({record["publication_id"] + ".json"
+                          for record in (first, second, third, fourth, fifth)}
+                         & self.seek_ids())
+        self.assertEqual(self.seek_ids(), {sixth["publication_id"] + ".json"})
+        self.assertEqual({entry["publication_id"] for entry in self.index()["entries"]},
+                         self.ids())
 
     def test_crash_between_unlink_and_index_commit_repairs_at_the_next_write(self):
         first = self.record(1)
@@ -314,6 +400,10 @@ class FailureTests(RetentionFixture):
         self.assertEqual(self.ids(),
                          {entry["publication_id"] for entry in index["entries"]})
         self.assertNotIn(first["publication_id"], self.ids())
+        # The writer repairs the stale index from names it already reads; the
+        # vanished receipt's creation-time proof is retired in the same pass.
+        self.assertNotIn(first["publication_id"] + ".json", self.seek_ids())
+        self.assertEqual(self.seek_ids(), {newest["publication_id"] + ".json"})
         self.assertIsNone(Publication.receipt_for_key(
             self.root, BRANCH, f"{1001:064x}", policy=self.policy))
         self.assertEqual(Publication.receipt_for_key(

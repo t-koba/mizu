@@ -948,11 +948,14 @@ class Publication:
             # The writer owns this file: replace an unusable index with a
             # rebuilt one instead of blocking every later receipt write.
             index = None
+        previous = index
         if (index is None or index["incomplete"]
                 or index["schema"] != KEY_INDEX_SCHEMA
                 or index["stamp"] != before_stamp
                 or _receipt_names_differ(store, policy, index)):
             index = cls._build_key_index(store, policy)
+            if previous is not None:
+                cls._retire_vanished_seeks(store, previous, index)
         publication_id = record["publication_id"]
         entry = {"publication_id": publication_id, "kind": kind,
                  "sha256": digest(raw), **_index_metadata(record)}
@@ -1042,6 +1045,48 @@ class Publication:
                 store, cls._prepare_key_index(store, record, kind, policy,
                                               before_stamp, raw))
 
+    @staticmethod
+    def _retire_empty_seek(project_root, publication_id):
+        """Retire a creation-time seek proof only while it holds no requests.
+
+        A proof that has grown entries may describe a real CI request, so it
+        is never removed here: readers keep its first-lookup index and the
+        conservative scan stays available. An absent or invalid proof needs
+        no action.
+        """
+        from .ci_requests import CiRequests
+        ci = CiRequests(project_root)
+        try:
+            entries, invalid = ci._seek_read(publication_id)
+        except OSError:
+            return
+        if entries == [] and not invalid:
+            ci._seek_retire(publication_id)
+
+    @classmethod
+    def _retire_vanished_seeks(cls, store, previous, current):
+        """Retire proofs of indexed receipts that vanished out of band.
+
+        A rebuild forced by changed receipt names is the bounded moment when
+        the writer can name those receipts: they were witnesses in the old
+        index but no longer have a receipt file. This repairs a crash between
+        an unlink and its index commit without scanning the CI ledger. An
+        unreadable receipt is left pinned rather than assumed absent.
+        """
+        current_ids = {entry["publication_id"] for entry in current["entries"]}
+        for entry in previous["entries"]:
+            publication_id = entry["publication_id"]
+            if publication_id in current_ids:
+                continue
+            try:
+                (store.root / _receipt_file_name(publication_id, entry["kind"])).lstat()
+                continue
+            except FileNotFoundError:
+                pass
+            except OSError:
+                continue
+            cls._retire_empty_seek(store.root.parent.parent, publication_id)
+
     @classmethod
     def _write_with_key_index(cls, store, record, kind, policy, before_stamp):
         """Commit a new receipt and its index as one lock-scoped operation.
@@ -1060,7 +1105,20 @@ class Publication:
                                            before_stamp, canonical(record))
             CiRequests(store.root.parent.parent).establish_empty_at_creation(
                 record["publication_id"])
-            store._write(kind, record)
+            try:
+                store._write(kind, record)
+            except BaseException:
+                # The proof predates the receipt. Retire just this publication's
+                # proof when nothing committed: a persisted receipt or a proof
+                # holding real requests must keep its first-lookup path.
+                try:
+                    store.path(kind).lstat()
+                except FileNotFoundError:
+                    cls._retire_empty_seek(store.root.parent.parent,
+                                           record["publication_id"])
+                except OSError:
+                    pass
+                raise
             cls._write_key_index(store, value)
 
     @classmethod
