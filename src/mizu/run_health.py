@@ -31,6 +31,13 @@ MAX_FAILURE_GENERATION = (1 << 62) - 1
 MAX_SUCCESS_GENERATION = (1 << 62) - 1
 MAX_MISSING_FINISH_GENERATION = (1 << 62) - 1
 
+# Recorded outcome counts exposed as opaque named facts for declared policy.
+# The producer only names and bounds counts: it interprets no threshold and
+# creates no action (see ``outcome_facts``).
+FAILURE_COUNT_FACT = "consecutive_failures"
+MISSING_FINISH_COUNT_FACT = "consecutive_missing_finish"
+MAX_OBSERVED_COUNT = MAX_MISSING_FINISH_STREAK
+
 
 def _failure_event_path(project, role_name):
     """Bounded per-role failure-event path (None when unusable, never raises)."""
@@ -329,6 +336,31 @@ def observed_facts(project, roles=None):
                     facts[key] = generation
     return facts
 
+
+def outcome_facts(health) -> dict[str, int]:
+    """Expose already-recorded per-role outcome counts as bounded named facts.
+
+    A failure count and a missing-finish count are read from a role health
+    record; nothing is counted, inferred or written here. Values must be
+    exact non-negative integers no greater than ``MAX_OBSERVED_COUNT``:
+    absent, malformed, negative and oversized values are omitted entirely so
+    a declared policy sees them as zero through its own default. Fail closed
+    on any unexpected input, never raise and never mutate the input.
+
+    These are named facts only. The kernel interprets no threshold from them
+    and creates no action; a caller passes them to declared policy, which
+    decides what, if anything, a count means.
+    """
+    facts = {}
+    try:
+        if isinstance(health, dict):
+            for name in (FAILURE_COUNT_FACT, MISSING_FINISH_COUNT_FACT):
+                value = health.get(name)
+                if type(value) is int and 0 <= value <= MAX_OBSERVED_COUNT:
+                    facts[name] = value
+    except Exception:
+        pass  # A malformed mapping yields at most a partial result.
+    return facts
 
 
 def _reaction_end(at, seconds):
