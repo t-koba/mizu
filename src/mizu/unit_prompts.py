@@ -27,7 +27,7 @@ import time
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from . import acceptance, check_jobs, prompt_sections, reviews
+from . import acceptance, check_jobs, prompt_sections, reaction_rules, reviews
 from .head_state_observation import ci_head_state_facts
 from .ci_observation import MAX_CI_WAKE_ROWS, _valid_ci_summary_fact
 from .summary_observation import ci_summary_facts
@@ -35,8 +35,8 @@ from .errors import ConfigError, Denied, LimitExceeded
 from .fs import DIGEST, canonical, digest, read_json
 from .protocol import DEFINITIONS, _writer_continuation_contract, tool_definitions
 from .report import previous as _previous_report
-from .snapshot import (missing_finish_recovery_due, missing_finish_streak,
-                       no_progress_recovery_due)
+from .run_health import MISSING_FINISH_COUNT_FACT, outcome_facts
+from .snapshot import missing_finish_streak, no_progress_recovery_due
 from .work_readiness import _has_ready_work
 
 if TYPE_CHECKING:  # pragma: no cover - annotations only, never a runtime cycle.
@@ -730,6 +730,24 @@ def prompt_delta_for(context: Context, *, grant_transition: dict | None = None,
                       ensure_ascii=False)
 
 
+def _missing_finish_rotation_rule(config):
+    """Translate the validated missing-finish threshold into one opaque rule.
+
+    The caller owns the meaning of the action descriptor; the evaluator only
+    matches the named fact against ``at_least``. Malformed input yields no
+    rule, so a bad configuration cannot rotate a session. Never raises.
+    """
+    try:
+        after = config.limits.missing_finish_recovery_after
+        if type(after) is not int or not 0 < after <= reaction_rules.MAX_AT_LEAST:
+            return None
+        return {"name": "missing_finish_rotation",
+                "fact": MISSING_FINISH_COUNT_FACT, "at_least": after,
+                "action": {"kind": "rotate"}}
+    except Exception:
+        return None
+
+
 def session_prompt(context: Context, role, run_dir: Path) -> tuple:
     """Choose the full or delta prompt for this dispatch.
 
@@ -781,13 +799,18 @@ def session_prompt(context: Context, role, run_dir: Path) -> tuple:
     missing_reason = None
     try:
         health_record = read_json(context.project.root / "health" / f"{context.role.name}.json", {})
-        if isinstance(health_record, dict) and missing_finish_recovery_due(health_record, context.config):
-            streak = missing_finish_streak(health_record)
-            if _has_ready_work(context.project, context.role):
-                missing_recovery_due = True
-                missing_reason = (
-                    f"missing-finish units {streak} "
-                    f">={context.config.limits.missing_finish_recovery_after}")
+        if isinstance(health_record, dict):
+            rule = _missing_finish_rotation_rule(context.config)
+            selected = reaction_rules.select(
+                outcome_facts(health_record), [rule] if rule else [])
+            if any(isinstance(action, dict) and action.get("kind") == "rotate"
+                   for action in selected):
+                streak = missing_finish_streak(health_record)
+                if _has_ready_work(context.project, context.role):
+                    missing_recovery_due = True
+                    missing_reason = (
+                        f"missing-finish units {streak} "
+                        f">={context.config.limits.missing_finish_recovery_after}")
     except Exception:
         missing_recovery_due = False
         missing_reason = None

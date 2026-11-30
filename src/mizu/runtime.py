@@ -80,8 +80,7 @@ from .fs import (canonical, digest, loads_finite, lock, mkdir, now, read_json, r
                    safe_read, safe_write, sync_dir, write_json, PREVIEW_BYTES, READ_PAGE_CHARS,
                    text_preview, ID)
 from .project import Project
-from .snapshot import (MAX_MISSING_FINISH_STREAK,
-                       missing_finish_recovery_due, missing_finish_streak,
+from .snapshot import (MAX_MISSING_FINISH_STREAK, missing_finish_streak,
                        no_progress_recovery_due)
 from .run_health import (_capture_cause, _clear_missing_finish_streak,
                          _record_health_failure, _record_missing_finish_only)

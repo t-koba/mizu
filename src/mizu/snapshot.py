@@ -308,29 +308,6 @@ def missing_finish_streak(health: dict | None) -> int:
         return 0
 
 
-def missing_finish_recovery_due(health: dict | None, config) -> bool:
-    """Whether consecutive missing-finish failures require a fresh session.
-
-    This is an admission-independent signal: it never schedules a run. A
-    persistent session rotates only when another trigger already admits a
-    unit with unblocked open work, so recovery cannot create a
-    missing-finish spin. A fully blocked/empty queue never rotates (checked
-    at dispatch, not here).
-    """
-    if not isinstance(health, dict):
-        return False
-    try:
-        streak = health.get("consecutive_missing_finish", 0)
-        if type(streak) is not int or not 0 <= streak <= MAX_MISSING_FINISH_STREAK:
-            return False
-        threshold = config.limits.missing_finish_recovery_after
-        if type(threshold) is not int:
-            return False
-        return streak >= threshold
-    except (AttributeError, TypeError, ValueError):
-        return False
-
-
 def open_store(root: Path, config, *, create_dirs: bool = True) -> "Snapshots":
     """Build a Snapshots view with the operator's limits. Single construction site."""
     limits = config.limits
