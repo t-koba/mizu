@@ -132,14 +132,13 @@ class PerProjectBudgetTests(unittest.TestCase):
         ledger = DayLedger(self.root, day)
         with self.assertRaisesRegex(InfraExceeded, "daily model-request budget exhausted"):
             budget.take("new", project="")
-        # The legacy file is converted once, never rewritten as a projection.
-        self.assertEqual(legacy.read_bytes(), legacy_body)
+        # The legacy file is converted once and retired, never rewritten.
+        self.assertFalse(legacy.exists())
         self.assertEqual(budget.audit()["shared_used"], 1)
         self.assertEqual(budget.audit()["projects"], {})
         self.assertEqual(budget.take("old", project=""), 1)
         converted_log = ledger.log_path.read_bytes()
-        self.assertEqual(legacy.read_bytes(), legacy_body)
-        legacy.unlink()
+        self.assertFalse(legacy.exists())
         budget = Budget(self.root, 3)
         self.assertEqual(budget.take("a"), 2)
         self.assertEqual(budget.take("b"), 3)
@@ -184,21 +183,20 @@ class PerProjectBudgetTests(unittest.TestCase):
         day = budget._today()
         legacy = self.root / f"{day}.json"
         legacy.write_bytes(canonical({"requests": ["legacy"]}))
-        body = legacy.read_bytes()
         ledger = DayLedger(self.root, day)
         self.assertEqual(budget.take("first", project="alpha"), 1)
         self.assertEqual(budget.audit()["shared_used"], 2)
         self.assertEqual(budget.audit()["projects"], {"alpha": 1})
         self.assertEqual([charge.id for charge, _ in ledger.read_from(0)],
                          ["legacy", "first"])
-        self.assertEqual(legacy.read_bytes(), body)
+        self.assertFalse(legacy.exists())
         log_body = ledger.log_path.read_bytes()
         self.assertEqual(budget.take("first", project="alpha"), 1)
         with self.assertRaisesRegex(InfraExceeded, "budget exhausted for project 'alpha'"):
             budget.take("second", project="alpha")
         with self.assertRaisesRegex(InfraExceeded, "shared budget exhausted"):
             budget.take("second", project="beta")
-        self.assertEqual(legacy.read_bytes(), body)
+        self.assertFalse(legacy.exists())
         self.assertEqual(ledger.log_path.read_bytes(), log_body)
 
     def test_smallest_per_config_limit_does_not_stop_other_project(self):
@@ -457,12 +455,93 @@ class PerProjectBudgetTests(unittest.TestCase):
         self.assertEqual([charge.id for charge, _ in ledger.read_from(0)],
                          ["old-1", "old-2", "new"])
         self.assertEqual(budget.peek("alpha", day=day)["used"], 2)
-        body, legacy_body = legacy.read_bytes(), ledger.log_path.read_bytes()
+        self.assertFalse(legacy.exists())
+        legacy_body = ledger.log_path.read_bytes()
         for request, project in (("new", "alpha"), ("old-1", "alpha"), ("old-2", "")):
             self.assertGreater(budget.take(request, day=day, project=project), 0)
-        self.assertEqual(legacy.read_bytes(), body)
+        self.assertFalse(legacy.exists())
         self.assertEqual(ledger.log_path.read_bytes(), legacy_body)
         self.assertEqual(ledger.meta()["legacy"], marker)
+
+    def test_conversion_retires_legacy_file_with_exact_counts(self):
+        budget = Budget(self.root, 5, shared_daily=0)
+        day = budget._today()
+        legacy = self.root / f"{day}.json"
+        legacy.write_bytes(canonical({"requests": ["old-1", "old-2"],
+                                      "projects": {"alpha": ["old-1"]}}))
+        ledger = DayLedger(self.root, day)
+        self.assertEqual(budget.take("new", day=day, project="alpha"), 2)
+        self.assertFalse(legacy.exists())
+        self.assertEqual(ledger.meta()["zone"], "UTC")
+        self.assertEqual(len(ledger.meta()["legacy"]), 64)
+        self.assertEqual(ledger.counts(), {"shared": 3, "projects": {"": 1, "alpha": 2}})
+        self.assertEqual([charge.id for charge, _ in ledger.read_from(0)],
+                         ["old-1", "old-2", "new"])
+        self.assertEqual(budget.peek("alpha", day=day)["used"], 2)
+        self.assertEqual(budget.audit(day=day)["shared_used"], 3)
+
+    def test_restart_retires_leftover_legacy_without_double_counting(self):
+        budget = Budget(self.root, 5, shared_daily=0)
+        day = budget._today()
+        legacy = self.root / f"{day}.json"
+        legacy_body = canonical({"requests": ["old-1", "old-2"],
+                                 "projects": {"alpha": ["old-1"]}})
+        legacy.write_bytes(legacy_body)
+        ledger = DayLedger(self.root, day)
+        self.assertEqual(budget.take("seed", day=day, project="alpha"), 2)
+        marker = ledger.meta()["legacy"]
+        self.assertFalse(legacy.exists())
+        # Simulate a restart between the durable marker and the unlink: the
+        # converted file is back on disk although the charges are committed.
+        budget = Budget(self.root, 5, shared_daily=0)
+        legacy.write_bytes(legacy_body)
+        # Read-only paths leave the leftover file; reads ignore it via marker.
+        self.assertEqual(budget.peek("alpha", day=day)["used"], 2)
+        self.assertEqual(budget.audit(day=day)["shared_used"], 3)
+        self.assertTrue(legacy.exists())
+        self.assertEqual(budget.take("seed", day=day, project="alpha"), 2)
+        self.assertFalse(legacy.exists())
+        self.assertEqual(budget.take("next", day=day, project="alpha"), 3)
+        self.assertEqual(ledger.meta()["legacy"], marker)
+        self.assertEqual(ledger.counts(), {"shared": 4, "projects": {"": 1, "alpha": 3}})
+        self.assertEqual([charge.id for charge, _ in ledger.read_from(0)],
+                         ["old-1", "old-2", "seed", "next"])
+
+    def test_repeat_of_converted_day_is_a_noop_without_legacy_file(self):
+        budget = Budget(self.root, 5, shared_daily=0)
+        day = budget._today()
+        legacy = self.root / f"{day}.json"
+        legacy.write_bytes(canonical({"requests": ["old"],
+                                      "projects": {"alpha": ["old"]}}))
+        ledger = DayLedger(self.root, day)
+        self.assertEqual(budget.take("one", day=day, project="alpha"), 2)
+        self.assertFalse(legacy.exists())
+        marker, log_body = ledger.meta()["legacy"], ledger.log_path.read_bytes()
+        # With the marker durable and the file gone, repeats charge nothing.
+        for _ in range(3):
+            self.assertEqual(budget.take("one", day=day, project="alpha"), 2)
+            self.assertFalse(legacy.exists())
+            self.assertEqual(ledger.log_path.read_bytes(), log_body)
+            self.assertEqual(ledger.meta()["legacy"], marker)
+        self.assertEqual(ledger.counts(), {"shared": 2, "projects": {"alpha": 2}})
+
+    def test_malformed_legacy_stays_put_and_zero_retention_still_retires(self):
+        budget = Budget(self.root, 5, retention_days=0)
+        day = budget._today()
+        legacy = self.root / f"{day}.json"
+        ledger = DayLedger(self.root, day)
+        legacy.write_bytes(b'{"requests": "not-a-list", "projects": {}}')
+        with self.assertRaisesRegex(InfraExceeded, "budget ledger is malformed"):
+            budget.take("one", day=day, project="alpha")
+        self.assertTrue(legacy.exists())
+        self.assertFalse(ledger.meta_path.exists())
+        # Retirement is part of conversion, not a retention-day decision.
+        legacy.write_bytes(canonical({"requests": ["old"],
+                                      "projects": {"alpha": ["old"]}}))
+        self.assertEqual(budget.take("one", day=day, project="alpha"), 2)
+        self.assertFalse(legacy.exists())
+        self.assertEqual(budget.audit(day=day)["shared_used"], 2)
+        self.assertEqual(budget.audit(day=day)["projects"], {"alpha": 2})
 
     def test_recovery_of_an_unindexed_charge_prevents_a_double_charge(self):
         budget = Budget(self.root, 5)

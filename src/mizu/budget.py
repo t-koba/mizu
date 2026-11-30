@@ -152,6 +152,18 @@ class Budget:
                 clean[name] = entries
         return requests, clean
 
+    def _retire_legacy(self, day: str) -> None:
+        """Unlink a converted day's legacy file at its one known path.
+
+        Caller holds ``budget.lock`` and the ledger lock. Best-effort: an
+        already-removed file (a prior conversion or a restart) is expected,
+        and no I/O error fails admission. No directory scan is involved.
+        """
+        try:
+            (self.root / f"{day}.json").unlink()
+        except OSError:
+            pass
+
     def _convert_legacy(self, ledger: DayLedger, zone: str) -> None:
         """Fold an unconverted legacy day file into the log exactly once.
 
@@ -159,6 +171,8 @@ class Budget:
         without rewriting it. The zone and the conversion marker are published
         together only after every legacy charge is durable, so an interrupted
         conversion replays idempotently and a failed one leaves no ledger state.
+        Once the marker is durable the legacy file is retired at its known path;
+        a restart between the two is covered by ``take``.
         """
         name = f"{ledger.day}.json"
         try:
@@ -190,6 +204,7 @@ class Budget:
         for request in requests:
             ledger.admit(owner.get(request, ""), request, daily=INTEGER_LIMIT)
         ledger.write_meta(zone, legacy=marker)
+        self._retire_legacy(ledger.day)
 
     @staticmethod
     def _state_bytes(ledger: DayLedger) -> int:
@@ -243,8 +258,8 @@ class Budget:
         count (shared count when no project is named) plus ``day`` and ``zone``
         in the derived reads. Failure: ``InfraExceeded`` when disabled,
         per-project exhausted, shared exhausted, malformed, or oversize; an
-        unconverted legacy file is folded into the ledger once without being
-        rewritten.
+        unconverted legacy file is folded into the ledger once and retired;
+        a leftover from a restart is retired on the next admission.
         """
         day = self._resolve_day(day)
         project = self._check_project(project)
@@ -262,8 +277,14 @@ class Budget:
                 new_day = not meta
                 if not meta.get("legacy"):
                     self._convert_legacy(ledger, meta.get("zone", self.timezone))
-                if not ledger.meta():
+                meta = ledger.meta()
+                if not meta:
                     ledger.write_meta(self.timezone)
+                elif meta.get("legacy"):
+                    # A restart between the durable marker and its unlink can
+                    # leave the converted file behind; retire it under this
+                    # lock. Reads already ignore it once the marker is durable.
+                    self._retire_legacy(day)
                 if new_day:
                     # Reap at the day boundary, not on every admission.
                     self.gc()
