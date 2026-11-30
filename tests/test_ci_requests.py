@@ -9,6 +9,7 @@ import json
 import os
 import shutil
 import sys
+import threading
 import uuid
 from pathlib import Path
 from unittest.mock import patch
@@ -17,9 +18,10 @@ from support import Fixture, ScriptDriver
 from mizu import ci_requests
 from mizu.ci_requests import (ACTIVITY, CI_DIAGNOSTIC_RECORD_BYTES, RECORD_BYTES,
                               CiRequests, _summary, _unresolved_summary, request_id)
-from mizu.config import CiRequestEvidence
-from mizu.errors import Denied, LimitExceeded
-from mizu.fs import canonical, digest, mkdir, read_json, write_json
+from mizu.config import CiRequestEvidence, PublicationEvidence
+from mizu.errors import Busy, Denied, LimitExceeded
+from mizu.fs import (canonical, digest, lock as kernel_lock, mkdir,
+                     read_json, write_json)
 from mizu.protocol import tool_definitions
 from mizu.project import Project
 from mizu.publication import Publication
@@ -2002,3 +2004,81 @@ class CiRequestTests(Fixture):
             "request_id": identity, "publication_id": publication, "sha": SHA,
             "workflows": ["ci"], "dispatched_at": "2026-10-20T00:00:00+00:00"})
         self.assertNotEqual(store.activity(), before)
+
+    def test_dispatch_racing_the_receipt_write_grows_the_empty_proof(self):
+        # The receipt becomes readable before the empty proof is written. A
+        # dispatch in that window must wait for the CI writer lock and grow
+        # the proof, never be hidden by it. The over-cap ledger makes a
+        # dispatch unindexable if it commits before the proof exists.
+        policy = dataclasses.replace(self.config.ci_requests,
+                                     name_processing_limit=100, record_limit=100)
+        store = CiRequests(self.project.root, policy)
+        self.over_cap_ledger(store)
+        publication = Publication(self.project.root, "e" * 40, "2" * 64, "published",
+                                  "push", projection=public_source_identity({}))
+        publication_id = publication.id
+        identity = request_id(publication_id, SHA, ["ci"])
+        marker = {"request_id": identity, "publication_id": publication_id, "sha": SHA,
+                  "workflows": ["ci"], "dispatched_at": "2026-10-20T00:00:00+00:00"}
+        in_window = threading.Event()
+        window_done = threading.Event()
+        problems = []
+        real_write = Publication._write
+
+        def write_with_race(publication_store, kind, record):
+            result = real_write(publication_store, kind, record)
+            if kind == "receipt" and publication_store.id == publication_id:
+                if store._seek_path(publication_id).exists():
+                    problems.append("proof existed before the receipt was committed")
+                try:
+                    Publication.read_receipt(self.project.root, publication_id)
+                except Denied:
+                    problems.append("receipt was not readable in the race window")
+                in_window.set()
+                if not window_done.wait(5):
+                    problems.append("dispatch did not reach the writer window")
+            return result
+
+        def racing_dispatch():
+            if not in_window.wait(5):
+                problems.append("receipt write never signalled")
+                window_done.set()
+                return
+            held = False
+            try:
+                with kernel_lock(store.lock, blocking=False, create=False):
+                    held = True
+                    problems.append("CI writer lock was free with the receipt readable")
+            except Busy:
+                pass
+            if not held:
+                # The writer owns the lock and will publish the empty proof
+                # before this blocked dispatch can grow it.
+                window_done.set()
+            try:
+                store.mark_dispatch(identity, marker)
+            except Exception as exc:
+                problems.append(f"racing dispatch failed: {exc!r}")
+            if held:
+                # The broken window: the marker commits before any proof.
+                window_done.set()
+
+        intent, _ = publication.prepare("approval", "run")
+        publication.mark_dispatch()
+        worker = threading.Thread(target=racing_dispatch, daemon=True)
+        with patch.object(Publication, "_write", write_with_race):
+            worker.start()
+            try:
+                publication.complete(intent, SHA,
+                                     policy=PublicationEvidence(
+                                         name_processing_limit=100, record_limit=100))
+            finally:
+                window_done.set()  # Release the writer if the worker stalled.
+                worker.join(10)
+        self.assertFalse(worker.is_alive(), "racing dispatch exceeded its time bound")
+        self.assertEqual(problems, [])
+        self.assertEqual(read_json(store._seek_path(publication_id))["entries"],
+                         [{"request_id": identity, "date": "2026-10-20"}])
+        self.assertEqual(store.matching([publication_id],
+                                        not_before=dt.date(2026, 10, 20)),
+                         {"items": [identity], "incomplete": False})

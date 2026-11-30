@@ -340,31 +340,41 @@ class CiRequests:
         mkdir(self.root / SEEK_DIR)
         write_json(self._seek_path(publication), index)
 
-    def establish_empty_at_creation(self, publication_id: str) -> bool:
-        """Create a durable empty seek index for a brand-new publication.
+    def _establish_empty_locked(self, publication_id: str) -> bool:
+        """Create an empty seek proof; the caller MUST hold ``lock(self.lock)``.
 
-        The publication writer calls this while holding its receipt lock,
-        after the receipt is durable. ``_op_vcs_request`` refuses to request
-        CI without a valid receipt, so the receipt is the sole visibility
-        boundary: a request racing this call can only grow an index that this
-        create-only write leaves intact. Emptiness needs no ledger scan and no
-        global activity token here, and unrelated request writes cannot revoke
-        it. Create-only and idempotent: an existing index is never touched, so
-        a dispatch that has already grown it cannot lose its entries. A failed
-        creation never hides the receipt; readers certify a missing proof and
-        fall back to the bounded shared scan. Legacy publications keep that
-        conservative lookup path.
+        The publication writer keeps that lock from before its receipt is
+        committed through this call, so a dispatch cannot commit a marker in
+        the window between receipt visibility and proof creation. Create-only
+        and idempotent: a proof that already grew entries is never touched.
         """
         if not isinstance(publication_id, str) or not _HEX64.fullmatch(publication_id):
             return False
-        with lock(self.lock):
-            if self._seek_path(publication_id).exists():
-                return True
-            mkdir(self.root / SEEK_DIR)
-            write_json(self._seek_path(publication_id), {
-                "version": SEEK_VERSION, "publication_id": publication_id, "entries": []},
-                exclusive=True)
+        if self._seek_path(publication_id).exists():
             return True
+        mkdir(self.root / SEEK_DIR)
+        write_json(self._seek_path(publication_id), {
+            "version": SEEK_VERSION, "publication_id": publication_id, "entries": []},
+            exclusive=True)
+        return True
+
+    def establish_empty_at_creation(self, publication_id: str) -> bool:
+        """Create a durable empty seek index for a brand-new publication.
+
+        The publication writer holds the CI writer lock from before the
+        receipt is committed through this call, so a dispatch cannot commit a
+        marker before the empty proof exists. A request that sees the receipt
+        waits for that lock and then grows the proof rather than hiding behind
+        it. Direct callers take the same lock. Emptiness needs no ledger scan
+        and no global activity token here, and unrelated request writes cannot
+        revoke it. Create-only and idempotent: an existing index is never
+        touched, so a dispatch that has already grown it cannot lose its
+        entries. A failed creation never hides the receipt; readers certify a
+        missing proof and fall back to the bounded shared scan. Legacy
+        publications keep that conservative lookup path.
+        """
+        with lock(self.lock):
+            return self._establish_empty_locked(publication_id)
 
     def establish_publication_empty(self, publication_id: str) -> list | None:
         """Serve a publication's durable seek index, creating it if certifiable.

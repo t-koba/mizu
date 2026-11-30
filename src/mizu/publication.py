@@ -1091,15 +1091,16 @@ class Publication:
     def _write_with_key_index(cls, store, record, kind, policy, before_stamp):
         """Commit a new receipt and its index as one lock-scoped operation.
 
-        The receipt is the only durable visibility boundary: it is written
-        first, then the publication's empty CI seek proof is established best
-        effort under the same lock. A missing proof is an already-supported
-        legacy state -- readers certify it or use the bounded shared scan --
-        so neither a hard stop nor a proof failure can leave an orphan proof
-        or hide a committed receipt. A request that grew the proof after the
-        receipt became readable keeps its entries: creation is create-only.
-        Replays return through ``_update_key_index`` and never reach this
-        method.
+        The receipt write and the publication's empty CI seek proof are one
+        serialization: the writer holds the CI writer lock from before the
+        receipt is committed through proof establishment, so no dispatch can
+        interleave a marker into the window between them. A request that
+        reads the new receipt waits for that lock and then grows the proof;
+        creation is create-only, so its entries survive. A missing proof is an
+        already-supported legacy state -- readers certify it or use the
+        bounded shared scan -- so neither a hard stop nor a proof failure can
+        leave an orphan proof or hide a committed receipt. Replays return
+        through ``_update_key_index`` and never reach this method.
         """
         from .ci_requests import CiRequests
         directory, _, lock_path = _key_index_paths(store)
@@ -1107,15 +1108,16 @@ class Publication:
         with kernel_lock(lock_path):
             value = cls._prepare_key_index(store, record, kind, policy,
                                            before_stamp, canonical(record))
-            store._write(kind, record)
-            try:
-                CiRequests(store.root.parent.parent).establish_empty_at_creation(
-                    record["publication_id"])
-            except Exception:
-                # Only the fast first lookup is at stake. The receipt is
-                # durable and readable, so a proof failure never fails or
-                # unwrites it; lookup reconstructs the proof when certifiable.
-                pass
+            ci = CiRequests(store.root.parent.parent)
+            with kernel_lock(ci.lock):
+                store._write(kind, record)
+                try:
+                    ci._establish_empty_locked(record["publication_id"])
+                except Exception:
+                    # Only the fast first lookup is at stake. The receipt is
+                    # durable and readable, so a proof failure never fails or
+                    # unwrites it; lookup reconstructs the proof when certifiable.
+                    pass
             cls._write_key_index(store, value)
 
     @classmethod
