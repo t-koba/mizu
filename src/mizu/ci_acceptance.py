@@ -168,7 +168,7 @@ def retain(project, *, snapshot_id, publication_id, run, attempt):
     No build/CI dispatch or retries. Cache guard precedes acceptance.lock, just
     as for local producers. A retry first resolves the exact immutable index.
     """
-    from . import acceptance, vcs
+    from . import acceptance, held_fact_events, vcs
     from .check_jobs import cache_guard
     from .publication import Publication
     if not _text(run) or type(attempt) is not int or not 1 <= attempt <= 2147483647:
@@ -207,4 +207,10 @@ def retain(project, *, snapshot_id, publication_id, run, attempt):
         receipt_id = acceptance._retain(project.root, value)
         if receipt_id != digest(canonical(value)):
             raise Denied('Concurrent CI acceptance pinned different evidence')
+        # Only a newly retained passing receipt wakes the snapshot's author;
+        # rejected proofs, failures and replayed selectors never reach here.
+        retained = project.snapshots.get(snapshot_id)
+        held_fact_events.emit_snapshot_fact(
+            project, retained, 'ci_passed',
+            held_fact_events.fact_detail('ci_passed', snapshot_id, receipt_id), receipt_id)
         return {'receipt_id': receipt_id}

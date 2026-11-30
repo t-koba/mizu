@@ -8,7 +8,7 @@ behaviour, grant or default changes.
 """
 from __future__ import annotations
 
-from . import reviews
+from . import held_fact_events, reviews
 from . import vcs as _vcs
 from .errors import Denied
 from .fs import lock
@@ -79,6 +79,19 @@ class ContextVcsPublishMixin:
                             "trust": "external-untrusted"}
         except OSError as exc:
             raise Denied(f"VCS publication is unavailable: {exc}") from exc
+        # A durable receipt wakes the author of the trusted opening snapshot
+        # only when that exact tree was published. Replays are refused by the
+        # fact store's bounded evidence identity; external operator receipts
+        # have no role author in scope and stay silent.
+        authored = self.snapshot if isinstance(getattr(self, "snapshot", None), dict) else None
+        published_id = receipt.get("publication_id")
+        if (authored is not None and authored.get("code_digest") == code_digest
+                and isinstance(authored.get("id"), str)
+                and published_id == publication.id):
+            held_fact_events.emit_snapshot_fact(
+                self.project, authored, "published",
+                held_fact_events.fact_detail("published", authored["id"], published_id),
+                published_id)
         record = {**receipt, "published": True, "review": list(review_approvals),
                   "receipt": publication.path("receipt").relative_to(self.project.root).as_posix(),
                   "trust": "external-untrusted", "result": data}

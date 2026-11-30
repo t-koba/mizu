@@ -246,19 +246,24 @@ wait = {readmit = false}
   `snapshot.get("author")`; system-created snapshots have no author. This fact
   serves wake subscriptions, not ownership or authority.
 
-## Held verdict facts
+## Held snapshot facts
 
-When a typed review verdict is recorded against a snapshot that names an
-`author`, the kernel writes one bounded wake fact for that author: the reviewed
-snapshot id, the reviewer role, the verdict and the author role. A snapshot
-without an author is a system snapshot, has no subscriber and writes nothing.
-By default the fact wakes its author in a standalone event dispatch; the role
-may refuse that route with `held_fact_wake = false` or by omitting `held_fact`
-from its `event_wakes`. Each fact has an exact identity and an observer-bound
-token: opening delivery records it once, and a completed unit acknowledges it
-explicitly. This is a wake fact only, not ownership, review authority or a
-publication right; it does not change verdict semantics. Publication and CI
-fact wakes are not yet implemented, so this route covers review verdicts only.
+When a typed review verdict, a durable publication receipt or a passing CI
+acceptance is recorded for a snapshot that names an `author`, the kernel writes
+one bounded wake fact for that author: the snapshot id, the fact kind and its
+bounded evidence identity (review rows also name the reviewer and verdict).
+Publication and CI facts are written only by the trusted host paths holding the
+durable receipt, for the authored snapshot whose code digest was published or
+the exact snapshot whose passing acceptance was retained. A snapshot without an
+author is a system snapshot, has no subscriber and writes nothing; a publication
+recorded by the external operator publisher has no role author in scope and
+stays silent. By default each fact wakes its author in a standalone event
+dispatch; the role may refuse that route with `held_fact_wake = false` or by
+omitting `held_fact` from its `event_wakes`. Each fact has an exact identity and
+an observer-bound token: opening delivery records it once, and a completed unit
+acknowledges it explicitly. Replaying the same publication does not duplicate
+its fact. This is a wake fact only, not ownership, review authority or a
+publication right; it does not change verdict, receipt or acceptance semantics.
 
 ## Tools
 

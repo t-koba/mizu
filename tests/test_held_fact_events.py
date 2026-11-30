@@ -5,6 +5,7 @@ cover the durable record, per-role routing and acknowledgement contract, the
 configuration gates and the event-dispatch admission, plus a completed unit
 acknowledging the token shown in its opening.
 """
+import copy
 import dataclasses
 import json
 
@@ -12,7 +13,7 @@ from support import Fixture, ScriptDriver
 from mizu import held_fact_events as routing
 from mizu.config import DEFAULT_EVENT_WAKE_KINDS, EVENT_WAKE_KINDS, load
 from mizu.errors import ConfigError, Denied, LimitExceeded
-from mizu.fs import read_json, write_json
+from mizu.fs import canonical, digest, read_json, write_json
 from mizu.role_admission import _held_fact_due
 from mizu.runtime import Engine, should_run
 from mizu.services import event_watches
@@ -253,3 +254,165 @@ class HeldFactRoutingTests(Fixture):
         self.assertEqual(len(seen), 1)
         self.assertEqual(read_json(self.ack_path())["acked"], [seen[0]["event"]])
         self.assertEqual(self.page("worker")["events"], [])
+
+
+class HeldSnapshotFactTests(Fixture):
+    """Later publication/CI facts share v1 identities and never break v1 tokens."""
+
+    def authored(self, author="worker", snapshot_id="a" * 64):
+        return {"id": snapshot_id, "author": author, "code_digest": "c" * 64}
+
+    def detail(self, kind, snapshot, evidence_id="b" * 64):
+        return routing.fact_detail(kind, snapshot.get("id", "x"), evidence_id)
+
+    def emit_fact(self, snapshot, kind="published", evidence_id="b" * 64):
+        detail = self.detail(kind, snapshot, evidence_id)
+        return routing.emit_snapshot_fact(self.project, snapshot, kind, detail, evidence_id)
+
+    def page(self, observer="worker"):
+        return routing.delivery(observer, routing.pending(
+            self.project, observer, roles=tuple(self.config.roles)))
+
+    def path(self, author="worker"):
+        return self.project.root / "held-facts" / "events" / f"{author}.json"
+
+    def ack_path(self, observer="worker"):
+        return self.project.root / "held-facts" / "acks" / f"{observer}.json"
+
+    def test_publication_and_ci_facts_name_the_snapshot_and_its_evidence(self):
+        snapshot = self.authored()
+        published = self.emit_fact(snapshot, "published", "b" * 64)
+        passed = self.emit_fact(snapshot, "ci_passed", "d" * 64)
+        self.assertEqual([published["event"], passed["event"]],
+                         ["held_fact:worker:0", "held_fact:worker:1"])
+        self.assertEqual(published["kind"], "published")
+        self.assertEqual(published["detail"],
+                         f"published:{snapshot['id']}:{'b' * 64}")
+        self.assertEqual(passed["kind"], "ci_passed")
+        self.assertEqual(passed["detail"],
+                         f"ci_passed:{snapshot['id']}:{'d' * 64}")
+        self.assertNotIn("reviewer", published)
+        self.assertNotIn("verdict", published)
+        self.assertEqual(published["role"], "worker")
+        self.assertEqual(published["source"], "held_fact")
+        self.assertEqual(published["evidence"], "held-facts/events/worker.json")
+        self.assertEqual(read_json(self.path())["facts"], [published, passed])
+        self.assertEqual([row["event"] for row in self.page()["events"]],
+                         [published["event"], passed["event"]])
+        self.assertEqual(self.page("reviewer")["events"], [])
+
+    def test_facts_keep_the_same_delivery_and_acknowledgement_path(self):
+        snapshot = self.authored()
+        row = self.emit_fact(snapshot)
+        delivered = self.page()["events"][0]
+        self.assertEqual(delivered["event"], row["event"])
+        routing.record_delivery(self.project, "worker", [delivered])
+        self.assertEqual(self.page()["events"], [])
+        self.assertEqual(read_json(self.ack_path())["seen"], [row["event"]])
+        with self.assertRaises(Denied):
+            routing.acknowledgement_payload("reviewer", delivered)
+        with self.assertRaises(Denied):
+            routing.acknowledgement_payload("worker",
+                                            {**delivered, "detail": self.detail("published",
+                                                                                self.authored(snapshot_id="e" * 64))})
+        routing.acknowledge(self.project, "worker", [delivered])
+        self.assertEqual(read_json(self.ack_path())["acked"], [row["event"]])
+
+    def test_review_and_snapshot_facts_share_one_monotonic_generation(self):
+        reviewed = source()
+        review = routing.emit(self.project, reviewed, receipt(reviewed))
+        fact = self.emit_fact(self.authored())
+        self.assertEqual([review["generation"], fact["generation"]], [0, 1])
+        self.assertEqual([row["event"] for row in self.page()["events"]],
+                         [review["event"], fact["event"]])
+        # An old review token still acknowledges its exact legacy payload.
+        legacy_token = digest(canonical({"role": "worker", "payload": review}))
+        self.assertEqual(legacy_token, self.page()["events"][0]["ack_token"])
+        routing.acknowledge(self.project, "worker", [{**review, "ack_token": legacy_token}])
+        self.assertEqual(read_json(self.path())["facts"], [review, fact])
+        self.assertEqual(read_json(self.ack_path())["acked"], [review["event"]])
+        self.assertEqual([row["event"] for row in self.page()["events"]], [fact["event"]])
+
+    def test_replay_of_one_evidence_identity_is_refused(self):
+        snapshot = self.authored()
+        first = self.emit_fact(snapshot, "published", "b" * 64)
+        self.assertIsNone(self.emit_fact(snapshot, "published", "b" * 64))
+        second = self.emit_fact(snapshot, "published", "f" * 64)
+        self.assertEqual([first["event"], second["event"]],
+                         ["held_fact:worker:0", "held_fact:worker:1"])
+        self.assertEqual(len(self.page()["events"]), 2)
+        # A review verdict is not deduplicated: its receipt semantics stay v1.
+        reviewed = source()
+        self.assertIsNotNone(routing.emit(self.project, reviewed, receipt(reviewed)))
+        self.assertIsNotNone(routing.emit(self.project, reviewed, receipt(reviewed)))
+
+    def test_authorless_or_unbound_snapshot_facts_are_silent(self):
+        for snapshot in (self.authored(author=None), self.authored(author="../escape"),
+                         self.authored(snapshot_id="not-a-digest"), {}):
+            self.assertIsNone(self.emit_fact(snapshot))
+        for kind, detail, evidence_id in (
+                ("unknown", self.detail("published", self.authored()), "b" * 64),
+                ("published", "published:short:b", "b" * 64),
+                ("published", self.detail("published", self.authored(), "f" * 64), "b" * 64),
+                ("published", self.detail("published", self.authored()), "bad-id")):
+            snapshot = self.authored()
+            self.assertIsNone(routing.emit_snapshot_fact(
+                self.project, snapshot, kind, detail, evidence_id))
+        self.assertFalse(self.path().parent.exists())
+
+    def test_malformed_facts_and_hybrid_rows_fail_closed(self):
+        snapshot = self.authored()
+        self.emit_fact(snapshot)
+        state = read_json(self.path())
+        for mutate in (
+                lambda row: row.update(kind="unknown"),
+                lambda row: row.update(detail="published:not-a-digest:" + "b" * 64),
+                lambda row: row.update(generation=7),
+                lambda row: row.update(reviewer="reviewer"),
+                lambda row: row.pop("detail")):
+            with self.subTest(mutate=mutate):
+                broken = copy.deepcopy(state)
+                mutate(broken["facts"][0])
+                write_json(self.path(), broken)
+                self.assertEqual(self.page()["events"], [])
+                with self.assertRaises(Denied):
+                    routing.acknowledgement_payload("worker", routing.delivery(
+                        "worker", {"role": "worker", "subscribed": ("held_fact",),
+                                   "events": [broken["facts"][0]]})["events"][0])
+        # Unreadable state never resets the generation or mints a new identity.
+        self.path().write_text("not json")
+        self.assertIsNone(self.emit_fact(snapshot))
+
+
+class HeldSnapshotFactDispatchTests(Fixture):
+    def test_a_snapshot_fact_is_admitted_and_acknowledged_by_the_regular_path(self):
+        snapshot = {"id": "a" * 64, "author": "worker", "code_digest": "c" * 64}
+        detail = routing.fact_detail("ci_passed", snapshot["id"], "b" * 64)
+        routing.emit_snapshot_fact(self.project, snapshot, "ci_passed", detail, "b" * 64)
+        roles = {name: dataclasses.replace(
+            role, daemon=False, interval_seconds=0, calendar="", on_change=False,
+            work_item_events=(), event_wakes=("held_fact",)) for name, role in self.config.roles.items()}
+        self.config = dataclasses.replace(self.config, roles=roles)
+        self.project.set_control(wake_generation="")
+        engine = Engine(self.config, driver=ScriptDriver())
+        state = engine._dispatch_state(self.project, "worker", self.config.roles["worker"],
+                                       event_trigger=True)
+        self.assertEqual(state["_dispatch"].admission, "held_fact")
+        self.assertEqual(len(state["held_fact_events"]), 1)
+        self.assertEqual(state["held_fact_events"][0]["kind"], "ci_passed")
+        seen = []
+
+        def work(ctx, prompt, *_):
+            seen.extend(ctx.held_fact_events)
+            self.assertEqual(json.loads(prompt)["held_fact_events"], ctx.held_fact_events)
+            ctx.handle("finish", {"outcome": "wait", "summary": "Handled the fact",
+                                  "state": "Handled the fact",
+                                  "ack_events": [ctx.held_fact_events[0]["ack_token"]]})
+
+        engine.driver = ScriptDriver(work)
+        result = engine.run(self.project, "worker")
+        self.assertEqual(result["status"], "completed")
+        self.assertEqual(len(seen), 1)
+        ack = self.project.root / "held-facts" / "acks" / "worker.json"
+        self.assertEqual(read_json(ack)["acked"], [seen[0]["event"]])
+        self.assertEqual(routing.pending(self.project, "worker")["events"], [])

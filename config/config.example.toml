@@ -597,8 +597,9 @@ interval_seconds = 900
 # A red ci_branch wakes only roles with ci_wake (default true for write roles,
 # false otherwise), so event-only roles skip CI they never subscribed to.
 # ci_wake = false
-# A recorded verdict wakes the author of the reviewed snapshot by default;
-# this wake fact grants no review or publication authority.
+# A recorded verdict, durable publication receipt or passing CI conclusion
+# wakes the authored snapshot's role by default; this wake fact grants no
+# review or publication authority.
 # held_fact_wake = false
 
 [roles.reporter]

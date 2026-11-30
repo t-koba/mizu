@@ -1,19 +1,21 @@
-"""Durable verdict facts routed to the author of the reviewed snapshot.
+"""Durable snapshot facts routed to the author of that snapshot.
 
-Recording a review verdict writes one small bounded fact per author role: the
-reviewed snapshot id, the reviewer role, the verdict and the author role read
-from ``snapshot.get("author")``. A snapshot without an author is a system
-snapshot and cannot be subscribed to; nothing is written for it. This is a
-wake fact only: it grants no ownership, review authority or publication right.
-Publication and CI verdict wakes are not implemented here.
+Review verdicts, publication receipts and passing CI acceptances each write one
+small bounded fact for the author role read from ``snapshot.get("author")``. A
+snapshot without an author is a system snapshot and cannot be subscribed to;
+nothing is written for it. These are wake facts only: they grant no ownership,
+review authority or publication right. Publication and CI facts are written by
+the trusted host paths that hold the durable receipt, never by a model argument.
 
 Each author role owns one bounded fact file and one bounded acknowledgement
-file, so reads touch only the named role's files. A fact carries an exact
-identity (kind, author, generation) and an observer-bound token. A fact is
-offered to its author once: handing it into an opening records delivery, and
-an explicit acknowledgement selected in a completed unit records receipt.
-Attempts that never reached a unit are paced without delivery. Malformed or
-oversized state fails closed; no new model-facing tool is added.
+file, so reads touch only the named role's files. Review rows keep their v1
+keys and acknowledgement tokens exactly; later fact rows use the same identity,
+author, observer and delivery state with an explicit ``kind`` and a ``detail``
+binding the snapshot and evidence identity. Both shapes are validated, so a
+malformed or oversized row fails closed. A fact is offered to its author once:
+handing it into an opening records delivery, and an explicit acknowledgement
+selected in a completed unit records receipt. Attempts that never reached a
+unit are paced without delivery.
 """
 from __future__ import annotations
 
@@ -34,11 +36,17 @@ MAX_FACT_BYTES = 8192
 MAX_ACK_BYTES = 8192
 MAX_TEXT_CHARS = 128
 VERDICTS = frozenset({"approve", "changes_requested"})
+#: Explicit fact kinds for the later snapshot facts; review verdicts have none.
+FACT_KINDS = frozenset({"published", "ci_passed"})
 _IDENTITY = re.compile(r"held_fact:([a-z0-9][a-z0-9_-]{0,62}):(0|[1-9][0-9]*)\Z")
+_DETAIL = re.compile(r"(published|ci_passed):([0-9a-f]{64}):([0-9a-f]{64})\Z")
 
-_ROW_KEYS = frozenset({"event", "source", "role", "reviewer", "reviewed_snapshot",
-                       "verdict", "at", "generation", "evidence"})
+_SHARED_KEYS = frozenset({"event", "source", "role", "at", "generation", "evidence"})
+#: v1 review rows: unchanged keys, tokens and acknowledgement identities.
+_ROW_KEYS = frozenset({*_SHARED_KEYS, "reviewer", "reviewed_snapshot", "verdict"})
+_FACT_KEYS = frozenset({*_SHARED_KEYS, "kind", "detail"})
 _TOKEN_KEYS = frozenset({*_ROW_KEYS, "ack_token"})
+_FACT_TOKEN_KEYS = frozenset({*_FACT_KEYS, "ack_token"})
 _ACK_KEYS = frozenset({"schema", "role", "acked", "seen", "attempted"})
 
 
@@ -68,6 +76,44 @@ def _validate_generation(value):
         raise Denied("Malformed held-fact generation")
 
 
+def _validate_shared(row, author):
+    """Validate the identity and delivery state common to both row shapes."""
+    generation = row["generation"]
+    _validate_generation(generation)
+    if (row["source"] != SOURCE or row["role"] != author
+            or row["event"] != _identity(author, generation)
+            or row["evidence"] != _evidence(author)
+            or not isinstance(row["at"], str) or len(row["at"]) > MAX_TEXT_CHARS
+            or len(canonical(row)) > MAX_FACT_BYTES):
+        raise Denied("Malformed held-fact row")
+    return generation
+
+
+def _validate_review_row(row, author):
+    generation = _validate_shared(row, author)
+    if (not isinstance(row["verdict"], str) or row["verdict"] not in VERDICTS
+            or not isinstance(row["reviewer"], str)
+            or not isinstance(row["reviewed_snapshot"], str)
+            or DIGEST.fullmatch(row["reviewed_snapshot"]) is None):
+        raise Denied("Malformed held-fact row")
+    try:
+        identifier(row["reviewer"])
+    except Denied as exc:
+        raise Denied("Malformed held-fact reviewer") from exc
+    return generation
+
+
+def _validate_fact_row(row, author):
+    generation = _validate_shared(row, author)
+    if (not isinstance(row["kind"], str) or row["kind"] not in FACT_KINDS
+            or not isinstance(row["detail"], str)):
+        raise Denied("Malformed held-fact fact row")
+    match = _DETAIL.fullmatch(row["detail"])
+    if match is None or match.group(1) != row["kind"]:
+        raise Denied("Malformed held-fact detail")
+    return generation
+
+
 def _validate_facts(value, author):
     if (not isinstance(value, dict) or set(value) != {"schema", "role", "generation", "facts"}
             or type(value["schema"]) is not int or value["schema"] != SCHEMA
@@ -77,25 +123,17 @@ def _validate_facts(value, author):
     _validate_generation(value["generation"])
     previous = -1
     for row in value["facts"]:
-        if not isinstance(row, dict) or set(row) != _ROW_KEYS:
+        if not isinstance(row, dict):
             raise Denied("Malformed held-fact row")
-        generation = row["generation"]
-        _validate_generation(generation)
-        if (generation <= previous or row["source"] != SOURCE or row["role"] != author
-                or row["event"] != _identity(author, generation)
-                or row["evidence"] != _evidence(author)
-                or not isinstance(row["verdict"], str)
-                or row["verdict"] not in VERDICTS
-                or not isinstance(row["reviewer"], str)
-                or not isinstance(row["reviewed_snapshot"], str)
-                or DIGEST.fullmatch(row["reviewed_snapshot"]) is None
-                or not isinstance(row["at"], str) or len(row["at"]) > MAX_TEXT_CHARS
-                or len(canonical(row)) > MAX_FACT_BYTES):
+        keys = set(row)
+        if keys == _ROW_KEYS:
+            generation = _validate_review_row(row, author)
+        elif keys == _FACT_KEYS:
+            generation = _validate_fact_row(row, author)
+        else:
             raise Denied("Malformed held-fact row")
-        try:
-            identifier(row["reviewer"])
-        except Denied as exc:
-            raise Denied("Malformed held-fact reviewer") from exc
+        if generation <= previous:
+            raise Denied("Malformed held-fact row")
         previous = generation
     if value["facts"] and value["facts"][-1]["generation"] > value["generation"]:
         raise Denied("Malformed held-fact generation")
@@ -114,6 +152,32 @@ def _read_facts(project, author):
     except (Denied, LimitExceeded):
         return None
     return value
+
+
+def _write(project, author, build, *, duplicate=None):
+    """Append one bounded fact, optionally refusing a known evidence identity."""
+    path = _event_path(project, author)
+    with record_lock(project.root):
+        if os.path.lexists(path):
+            current = _read_facts(project, author)
+            if current is None or current["generation"] >= MAX_GENERATION:
+                return None
+            generation = current["generation"] + 1
+            retained = [*current["facts"]]
+        else:
+            generation = 0
+            retained = []
+        if duplicate is not None and any(
+                row.get("kind") == duplicate[0] and row.get("detail") == duplicate[1]
+                for row in retained):
+            return None
+        row = build(generation)
+        value = {"schema": SCHEMA, "role": author, "generation": generation,
+                 "facts": [*retained, row][-MAX_FACTS:]}
+        _validate_facts(value, author)
+        mkdir(path.parent)
+        write_json(path, value)
+        return row
 
 
 def emit(project, source, receipt):
@@ -142,27 +206,50 @@ def emit(project, source, receipt):
                 or not DIGEST.fullmatch(receipt["id"])):
             return None
         reviewer = identifier(review["role"])
-        path = _event_path(project, author)
-        with record_lock(project.root):
-            if os.path.lexists(path):
-                current = _read_facts(project, author)
-                if current is None or current["generation"] >= MAX_GENERATION:
-                    return None
-                generation = current["generation"] + 1
-                retained = [*current["facts"]]
-            else:
-                generation = 0
-                retained = []
-            row = {"event": _identity(author, generation), "source": SOURCE, "role": author,
-                   "reviewer": reviewer, "reviewed_snapshot": source["id"],
-                   "verdict": review["verdict"], "at": now(), "generation": generation,
-                   "evidence": _evidence(author)}
-            value = {"schema": SCHEMA, "role": author, "generation": generation,
-                     "facts": [*retained, row][-MAX_FACTS:]}
-            _validate_facts(value, author)
-            mkdir(path.parent)
-            write_json(path, value)
-            return row
+
+        def build(generation):
+            return {"event": _identity(author, generation), "source": SOURCE, "role": author,
+                    "reviewer": reviewer, "reviewed_snapshot": source["id"],
+                    "verdict": review["verdict"], "at": now(), "generation": generation,
+                    "evidence": _evidence(author)}
+
+        return _write(project, author, build)
+    except (Denied, LimitExceeded, OSError, ValueError, TypeError, RecursionError):
+        return None
+
+
+def fact_detail(kind, snapshot_id, evidence_id):
+    """Bound the fact string to one kind, one snapshot and one evidence id."""
+    return f"{kind}:{snapshot_id}:{evidence_id}"
+
+
+def emit_snapshot_fact(project, snapshot, kind, detail, evidence_id):
+    """Record one publication/CI fact for an authored snapshot.
+
+    Additive and non-fatal like ``emit``: authorless or invalid snapshots,
+    unbound evidence identities and corrupt state record nothing. Replay of
+    the same evidence identity is refused while that fact is retained.
+    """
+    try:
+        if not isinstance(snapshot, dict):
+            return None
+        author = snapshot.get("author")
+        if author is None:
+            return None
+        author = identifier(author)
+        snapshot_id = snapshot.get("id")
+        if (not isinstance(snapshot_id, str) or DIGEST.fullmatch(snapshot_id) is None
+                or not isinstance(kind, str) or kind not in FACT_KINDS
+                or not isinstance(evidence_id, str) or DIGEST.fullmatch(evidence_id) is None
+                or detail != fact_detail(kind, snapshot_id, evidence_id)):
+            return None
+
+        def build(generation):
+            return {"event": _identity(author, generation), "source": SOURCE, "role": author,
+                    "kind": kind, "detail": detail, "at": now(), "generation": generation,
+                    "evidence": _evidence(author)}
+
+        return _write(project, author, build, duplicate=(kind, detail))
     except (Denied, LimitExceeded, OSError, ValueError, TypeError, RecursionError):
         return None
 
@@ -236,7 +323,7 @@ def pending(project, observer, *, roles=None, subscribed=True):
     state = _read_state(project, observer)
     done = set(state["acked"]) | set(state["seen"]) | set(state["attempted"])
     rows = [row for row in facts["facts"]
-            if row["event"] not in done and row["reviewer"] != observer]
+            if row["event"] not in done and row.get("reviewer") != observer]
     return {**page, "events": rows}
 
 
@@ -249,14 +336,21 @@ def delivery(observer, page):
         raise Denied("Invalid held-fact event page")
     rows = []
     for row in page["events"]:
-        if not isinstance(row, dict) or set(row) != _ROW_KEYS:
+        if not isinstance(row, dict) or set(row) not in (_ROW_KEYS, _FACT_KEYS):
             raise Denied("Invalid held-fact event row")
         rows.append({**row, "ack_token": _token(observer, row)})
     return {**page, "events": rows}
 
 
 def _validated_payload(observer, event):
-    if not isinstance(event, dict) or set(event) != _TOKEN_KEYS:
+    if not isinstance(event, dict):
+        raise Denied("Invalid held-fact acknowledgement event")
+    keys = set(event)
+    if keys == _TOKEN_KEYS:
+        shape = _ROW_KEYS
+    elif keys == _FACT_TOKEN_KEYS:
+        shape = _FACT_KEYS
+    else:
         raise Denied("Invalid held-fact acknowledgement event")
     payload = {key: value for key, value in event.items() if key != "ack_token"}
     if event["ack_token"] != _token(observer, payload):
@@ -268,19 +362,17 @@ def _validated_payload(observer, event):
         raise Denied("Invalid held-fact acknowledgement event") from exc
     generation = payload.get("generation")
     _validate_generation(generation)
-    if (payload.get("source") != SOURCE
-            or payload.get("event") != _identity(author, generation)
-            or payload.get("evidence") != _evidence(author)
-            or not isinstance(payload.get("verdict"), str)
-            or payload["verdict"] not in VERDICTS
-            or not isinstance(payload.get("reviewer"), str)
-            or len(payload["reviewer"]) > MAX_TEXT_CHARS
-            or not isinstance(payload.get("reviewed_snapshot"), str)
-            or DIGEST.fullmatch(payload["reviewed_snapshot"]) is None
-            or not isinstance(payload.get("at"), str)
-            or len(payload["at"]) > MAX_TEXT_CHARS
-            or len(canonical(payload)) > MAX_FACT_BYTES):
-        raise Denied("Invalid held-fact acknowledgement event")
+    _validate_shared(payload, author)
+    if shape is _ROW_KEYS:
+        if (not isinstance(payload.get("verdict"), str)
+                or payload["verdict"] not in VERDICTS
+                or not isinstance(payload.get("reviewer"), str)
+                or len(payload["reviewer"]) > MAX_TEXT_CHARS
+                or not isinstance(payload.get("reviewed_snapshot"), str)
+                or DIGEST.fullmatch(payload["reviewed_snapshot"]) is None):
+            raise Denied("Invalid held-fact acknowledgement event")
+    else:
+        _validate_fact_row(payload, author)
     return payload
 
 

@@ -1198,7 +1198,8 @@ mechanism; periodic triggers simply re-evaluate existing pending state.
 (a role-cursored operator wake), `ready_work`, `code` (an unobserved
 published code change for an unscheduled `on_change` role), `unit_failure`
 (a new unacknowledged durable failure fact) and `held_fact` (a recorded review
-verdict held for the author of the reviewed snapshot). Unset admits every kind
+verdict, publication receipt or passing CI conclusion held for the authored
+snapshot). Unset admits every kind
 except `unit_failure`, which is opt-in and must be named explicitly; all wake
 sets without it behave exactly as before. Names must be unique known kinds;
 anything else, or a non-array, is refused at load. A kind that is not listed is
@@ -1211,8 +1212,10 @@ unit (and no Windows poll task) for it. The list is an additional gate on
 top of `ci_wake`, `check_result_wake`, queue wake declarations and
 `work_item_events`, which keep their meaning. `roles.<name>.held_fact_wake`
 (default `true`, must be a boolean) separately enables or refuses the held
-verdict-fact route for that role; setting it to `false` means the role never
-receives those facts even when `held_fact` is listed.
+snapshot-fact route for that role; setting it to `false` means the role never
+receives those facts even when `held_fact` is listed. System-created snapshots
+have no author, and an externally recorded publication has no role author in
+scope, so neither wakes a role.
 
 A role subscribing to `unit_failure` sees at most one row per other configured
 source role: the latest fact under `health/events/<source>.json` whose

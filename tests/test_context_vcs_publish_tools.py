@@ -151,3 +151,70 @@ class ContextVcsPublishMixinTests(unittest.TestCase):
 
 if __name__ == "__main__":
     raise SystemExit(unittest.main())
+
+
+class ContextVcsPublishWakeTests(Fixture):
+    """A durable role publication wakes its author; replay stays silent."""
+
+    PUB_ID = "e" * 64
+
+    def setUp(self):
+        super().setUp()
+        base = self.project.snapshots.get()
+        captured = {key: base[key] for key in ("files", "code_digest", "skipped", "bytes")}
+        self.authored = self.project.snapshots.create(
+            captured, goal=base["goal"], state=base["state"], run=None,
+            outcome="wait", summary="Authored tree", author="worker")
+        self.ctx = self.context("worker")
+        self.ctx.snapshot = self.authored
+        self.receipt = {"publication_id": self.PUB_ID, "published_sha": SHA,
+                        "approval": "message-1"}
+        evidence = patch.object(self.ctx, "_mutation_evidence",
+                                return_value=(Mock(), Mock(return_value={"published": True})))
+        evidence.start()
+        self.addCleanup(evidence.stop)
+
+    def publish(self, *, durable=False):
+        with patch(f"{OWNER}._vcs.require_go_approval", return_value=APPROVAL), \
+                patch(f"{OWNER}.reviews.require_approvals", return_value=()), \
+                patch(f"{OWNER}.source_commit", return_value=SOURCE), \
+                patch(f"{OWNER}._vcs.publish_via",
+                      return_value={"published_sha": SHA}) as publish_via, \
+                patch(f"{OWNER}.lock", return_value=contextlib.nullcontext()), \
+                patch(f"{OWNER}.Publication") as publication_cls:
+            publication = publication_cls.return_value
+            publication.id = self.PUB_ID
+            publication.lock = "/project/locks/pub.lock"
+            publication.prepare.return_value = (
+                "intent", self.receipt if durable else None)
+            publication.complete.return_value = self.receipt
+            publication.path.return_value = self.project.root / RECEIPT_PATH
+            result = Context._op_vcs_publish(self.ctx, {"op": "push", "branch": "main"})
+        self.assertEqual(result, {"published": True})
+        return publish_via
+
+    def facts(self, observer="worker"):
+        from mizu import held_fact_events
+        return held_fact_events.delivery(observer, held_fact_events.pending(
+            self.project, observer, roles=tuple(self.config.roles)))["events"]
+
+    def test_durable_receipt_wakes_only_the_authored_snapshot_author(self):
+        publish_via = self.publish()
+        publish_via.assert_called_once()
+        facts = self.facts()
+        self.assertEqual(len(facts), 1)
+        self.assertEqual(facts[0]["kind"], "published")
+        self.assertEqual(facts[0]["detail"],
+                         f"published:{self.authored['id']}:{self.PUB_ID}")
+        self.assertEqual(self.facts("reviewer"), [])
+
+    def test_durable_replay_does_not_duplicate_the_fact(self):
+        self.publish()
+        first = self.facts()[0]["event"]
+        self.publish(durable=True)
+        self.assertEqual([row["event"] for row in self.facts()], [first])
+
+    def test_a_snapshot_without_an_author_stays_silent(self):
+        self.ctx.snapshot = self.project.snapshots.get()
+        self.publish()
+        self.assertEqual(self.facts(), [])
