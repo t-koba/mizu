@@ -11,8 +11,10 @@ from unittest.mock import patch
 from support import Fixture, deadline_wait, ScriptDriver, index_items
 from mizu import work_items as work_items_module
 from mizu.errors import Denied
-from mizu.config import role_no_progress_backoff_seconds
+from mizu.config import load, role_no_progress_backoff_seconds
+from mizu.distribution import public_source_identity
 from mizu.fs import now, read_json
+from mizu.publication import Publication
 from support import history_write_json as write_json
 from mizu.runtime import (Engine, MAX_READY_WORK_AGE_SECONDS, _ready_work_age,
                           daemon, prompt_delta_for, prompt_for, should_run)
@@ -293,6 +295,51 @@ class ReadyWorkTests(Fixture):
         # cooldown and dispatches: spacing stays at 100s, never faster.
         self.assertEqual(starts, [1000 + 100 * i for i in range(12)])
         self.assertEqual(waits, [100] * 12)
+
+    def test_wait_accepts_ready_work_by_default(self):
+        self.item("default-ready")
+        ctx = self.context()
+        self.assertEqual(
+            ctx._op_finish({"outcome": "wait", "summary": "Ready work remains",
+                            "state": "Waiting for the next wake"}), {"sealed": True})
+        self.assertIs(ctx.finish_ready_work, True)
+
+    def test_wait_acceptance_is_independent_of_waiting_parking(self):
+        raw = self.file.read_text().replace("poll_enabled = false", "poll_enabled = true", 1)
+        raw = raw.replace("command = []", 'command = ["adapter"]', 1)
+        self.file.write_text(raw + "\n[limits.outcome_effects]\naccepts_ready = []\n")
+        self.config = load(self.file)
+        self.project.config = self.config
+        self.project.work_items.vcs = self.config.vcs
+        publication = Publication(self.project.root, "a" * 40, "c" * 64, "published", "push",
+                                  projection=public_source_identity({}))
+        intent, _ = publication.prepare("approval", "run")
+        publication.mark_dispatch()
+        receipt = publication.complete(intent, "b" * 40)
+        self.item("ci-held", "blocked", {"kind": "ci",
+                                         "publication_id": receipt["publication_id"],
+                                         "checks": ["unit"]})
+        open_item = self.item("open-at-finish")
+        page = self.project.work_items.page_ready(role_name="worker")
+        self.assertEqual([row["id"] for row in page["items"]], [open_item["id"]])
+        ctx = self.context()
+        with self.assertRaises(Denied) as caught:
+            ctx._op_finish({"outcome": "wait", "summary": "CI is still running",
+                            "state": "Waiting on CI and one open item"})
+        message = str(caught.exception)
+        self.assertIn("1 ready item(s)", message)
+        self.assertIn(open_item["id"], message)
+        # wait still parks through `waiting`; only ready acceptance was removed.
+        self.assertIn("wait=[progress, no_progress, idle, waiting, ready_check]", message)
+        self.assertIsNone(ctx.finished)
+        self.project.work_items.transition(
+            open_item["id"], expected_rev=1, status="blocked", actor="worker",
+            wait={"kind": "deadline", "at": "2099-01-01T00:00:00+00:00"})
+        ctx = self.context()
+        self.assertEqual(
+            ctx._op_finish({"outcome": "wait", "summary": "CI is still running",
+                            "state": "Waiting on CI"}), {"sealed": True})
+        self.assertEqual(ctx.finished["outcome"], "wait")
 
 class SatisfiedWorkWaitTests(Fixture):
     item = ReadyWorkTests.item

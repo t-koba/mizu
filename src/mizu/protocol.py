@@ -23,13 +23,14 @@ _FINISH_EFFECTS = (
     ("no_progress", "is subject to same-input continuation and recovery"),
     ("continuation", "admits another unit through handoff or allowance"),
     ("idle", "is eligible for the idle-with-open-work diagnostic"),
-    ("waiting", "parks this unit and accepts ready work"),
+    ("waiting", "parks this unit"),
+    ("accepts_ready", "is accepted with ready work"),
     ("ready_check", "requires ready-work evidence at finish"),
 )
 #: The ready-inventory parking gate runs on the writer finish path only. A
 #: read-only unit cannot be parked by it, so its contract omits these effects;
 #: an unbound listing keeps the full manual.
-_WRITER_ONLY_EFFECTS = frozenset({"waiting", "ready_check"})
+_WRITER_ONLY_EFFECTS = frozenset({"waiting", "accepts_ready", "ready_check"})
 #: Fixed upper bound for the derived contract, independent of configuration.
 MAX_FINISH_EFFECT_CONTRACT_CHARS = 2048
 
@@ -96,6 +97,7 @@ def _writer_continuation_contract(outcomes: tuple[str, ...], config: Config | No
         "continuation": effects.continuation,
         "idle": effects.idle,
         "waiting": effects.waiting,
+        "accepts_ready": effects.accepts_ready,
         "ready_check": effects.ready_check,
     }
     if not writer:

@@ -124,7 +124,7 @@ class FinishOutcomeTests(Fixture):
 
     def test_blocked_only_description_omits_continuation(self):
         description, _ = finish_definition(("blocked",))
-        self.assertIn("blocked=[no_progress, waiting, ready_check]", description)
+        self.assertIn("blocked=[no_progress, waiting, accepts_ready, ready_check]", description)
         self.assertNotIn("continuation=[", description)
         self.assertNotIn("next_step", description)
 

@@ -115,7 +115,7 @@ class UnitFinishTests(Fixture):
         self.assertNotIn("Finishes available:", message)
         self.assertIn("Finish effects: continue=[progress, no_progress, continuation, "
                       "idle, ready_check]", message)
-        self.assertIn("; wait=[progress, no_progress, idle, waiting, ready_check]", message)
+        self.assertIn("; wait=[progress, no_progress, idle, waiting, accepts_ready, ready_check]", message)
         self.assertIn("1 ready item(s), including", message)
 
     def test_refusal_uses_role_outcomes_and_bound(self):
@@ -130,7 +130,7 @@ class UnitFinishTests(Fixture):
         message = str(caught.exception)
         self.assertEqual(message.count("Finish effects:"), 1)
         self.assertIn("Finish effects: continue=[", message)
-        self.assertIn("blocked=[no_progress, waiting, ready_check]", message)
+        self.assertIn("blocked=[no_progress, waiting, accepts_ready, ready_check]", message)
         self.assertNotIn("bounded=[", message)
         self.assertNotIn("wait=[", message)
         self.assertNotIn("done=[", message)

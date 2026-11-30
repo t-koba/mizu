@@ -236,8 +236,9 @@ class ContextFinishMixin:
         """Validate finish-time ready evidence; the host decides parking.
 
         A host-imposed bounded seal is an automatic yield and may retain ready
-        work. A validated next_step handoff is not parking. A wait or blocked
-        finish with ready work is accepted: the prompt-bound ready-input
+        work. A validated next_step handoff is not parking. Outcomes in
+        ``waiting`` park the unit; outcomes in ``accepts_ready`` are accepted
+        with ready work: the prompt-bound ready-input
         signature is kept, so the row stays visible but an unchanged retry is
         not a fresh wake. Both admission gates compare that real identity, and
         the unchanged unit counts toward no-progress handling, fresh-session
@@ -281,7 +282,7 @@ class ContextFinishMixin:
                 AttributeError, RecursionError) as exc:
             raise Denied("Ready evidence unavailable or incomplete at finish.") from exc
         if page["total"]:
-            if finished["outcome"] in effects.waiting:
+            if finished["outcome"] in effects.accepts_ready:
                 # The validated complete page proves ready work even when the
                 # later diagnostic probe is unreadable.
                 self.finish_ready_work = True

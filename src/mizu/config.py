@@ -123,6 +123,7 @@ DEFAULT_OUTCOME_EFFECTS = {
     "continuation": ("continue", "bounded"),
     "idle": ("wait", "continue"),
     "waiting": ("wait", "blocked"),
+    "accepts_ready": ("wait", "blocked"),
 }
 
 
@@ -135,6 +136,7 @@ class OutcomeEffects:
     continuation: tuple[str, ...] = DEFAULT_OUTCOME_EFFECTS["continuation"]
     idle: tuple[str, ...] = DEFAULT_OUTCOME_EFFECTS["idle"]
     waiting: tuple[str, ...] = DEFAULT_OUTCOME_EFFECTS["waiting"]
+    accepts_ready: tuple[str, ...] = DEFAULT_OUTCOME_EFFECTS["accepts_ready"]
 
     @property
     def ready_check(self) -> tuple[str, ...]:

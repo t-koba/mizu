@@ -9,8 +9,9 @@ from mizu.protocol import (MAX_FINISH_EFFECT_CONTRACT_CHARS,
 from mizu.unit_prompts import prompt_delta_for, prompt_for
 from support import Fixture
 
-EFFECTS = ("progress", "no_progress", "continuation", "idle", "waiting", "ready_check")
-WRITER_ONLY = ("waiting", "ready_check")
+EFFECTS = ("progress", "no_progress", "continuation", "idle", "waiting", "accepts_ready",
+           "ready_check")
+WRITER_ONLY = ("waiting", "accepts_ready", "ready_check")
 ROWS = re.compile(r"\b(continue|wait|blocked|done)=\[([^\]]*)\]")
 ADVICE = ("Use outcome=", "ordinary finish", "naming a new proposed follow-up",
           "to pause until", "to report what prevents", "to mark the work complete",

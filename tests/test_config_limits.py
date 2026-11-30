@@ -271,6 +271,7 @@ class OutcomeEffectsConfigTests(Fixture):
                          ("continue", "bounded", "wait", "blocked"))
         self.assertEqual(outcome_effects(self.config).continuation, ("continue", "bounded"))
         self.assertEqual(outcome_effects(self.config).waiting, ("wait", "blocked"))
+        self.assertEqual(outcome_effects(self.config).accepts_ready, ("wait", "blocked"))
         self.assertEqual(outcome_effects(self.config).ready_check,
                          ("wait", "blocked", "continue", "bounded"))
         project = self._reload_with(

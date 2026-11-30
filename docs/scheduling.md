@@ -370,7 +370,9 @@ never marks `done` positive, even when configured. `no_progress` selects the
 outcomes subject to unchanged-input continuation and recovery, `continuation`
 selects writer handoff and read-only allowance, `idle` selects the
 idle-with-open-work diagnostic, and `waiting` selects wait-style finishes that
-accept ready work. A `reevaluate` disposition is an evidence gap, never proof
+park the unit. `accepts_ready` independently selects finishes that are accepted
+with ready work; both default to `wait` and `blocked`. A `reevaluate` disposition
+is an evidence gap, never proof
 of progress. `examples/development/outcomes.toml` records the development
 deployment's choices.
 
