@@ -343,15 +343,17 @@ class CiRequests:
     def establish_empty_at_creation(self, publication_id: str) -> bool:
         """Create a durable empty seek index for a brand-new publication.
 
-        The publication writer calls this while holding its receipt lock and
-        before the receipt becomes readable. ``_op_vcs_request`` refuses to
-        request CI without a valid receipt, so no request for this publication
-        can predate this fact. Emptiness therefore needs no ledger scan and no
+        The publication writer calls this while holding its receipt lock,
+        after the receipt is durable. ``_op_vcs_request`` refuses to request
+        CI without a valid receipt, so the receipt is the sole visibility
+        boundary: a request racing this call can only grow an index that this
+        create-only write leaves intact. Emptiness needs no ledger scan and no
         global activity token here, and unrelated request writes cannot revoke
         it. Create-only and idempotent: an existing index is never touched, so
-        a dispatch that has already grown it cannot lose its entries. Legacy
-        publications, which have no index at creation, keep the conservative
-        lookup-time certification and shared scan.
+        a dispatch that has already grown it cannot lose its entries. A failed
+        creation never hides the receipt; readers certify a missing proof and
+        fall back to the bounded shared scan. Legacy publications keep that
+        conservative lookup path.
         """
         if not isinstance(publication_id, str) or not _HEX64.fullmatch(publication_id):
             return False

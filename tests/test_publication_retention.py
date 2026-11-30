@@ -2,9 +2,14 @@
 import dataclasses
 import datetime as dt
 import json
+import os
+import subprocess
+import sys
 import unittest
 from pathlib import Path
 from unittest.mock import patch
+
+import mizu.fs
 
 from support import Fixture, set_project_target
 from mizu.cli import execute, parser
@@ -13,8 +18,10 @@ from mizu.config import PublicationEvidence, load
 from mizu.ci_requests import CiRequests, request_id
 from mizu.distribution import public_source_identity
 from mizu.errors import Denied, LimitExceeded
+from mizu.fs import canonical, digest
 from mizu.project import Project
-from mizu.publication import (KEY_INDEX_DIR, KEY_INDEX_FILE, RECEIPT_FILE, Publication)
+from mizu.publication import (EXTERNAL_OP, KEY_INDEX_DIR, KEY_INDEX_FILE, RECEIPT_FILE,
+                              Publication)
 
 BRANCH = "published"
 APPROVAL = "operator-approval"
@@ -36,6 +43,34 @@ def _target(**changes):
             "target_ref": "refs/heads/main", "version": 1}
     base.update(changes)
     return base
+
+
+def _publication_id(number):
+    """The identity the fixture's ``record(number)`` writes."""
+    identity = {"op": EXTERNAL_OP, "branch": BRANCH,
+                "published_sha": f"{number:040x}",
+                "code_digest": f"{number + 1000:064x}",
+                "projection_schema": PROJECTION["schema"],
+                "projection_algorithm": PROJECTION["algorithm"],
+                "projection_digest": PROJECTION["digest"]}
+    return digest(canonical(identity))
+
+
+def _hard_stop_at_receipt_write(config_file, number):
+    """Child process entry: exit hard at entry to the receipt writer."""
+    from mizu.config import load
+    from mizu.project import Project
+
+    root = Project(load(Path(config_file)), "sample").root
+
+    def stop(*_args, **_kwargs):
+        os._exit(73)  # no Python handler or cleanup runs after a hard stop
+
+    with patch.object(Publication, "_write", side_effect=stop):
+        Publication.record_external(
+            root, branch=BRANCH, published_sha=f"{number:040x}",
+            code_digest=f"{number + 1000:064x}", approval=APPROVAL,
+            projection=PROJECTION, policy=PublicationEvidence(record_limit=3))
 
 
 class RetentionFixture(Fixture):
@@ -125,7 +160,7 @@ class CollectionTests(RetentionFixture):
             page = store.matching([clean["publication_id"]], not_before=dt.date(2026, 3, 1))
         self.assertEqual(page, {"items": [], "incomplete": False})
 
-    def test_committed_receipt_keeps_its_seek_proof_after_write_failure(self):
+    def test_committed_receipt_stays_readable_without_seek_proof_after_write_failure(self):
         real_write = Publication._write
 
         def commit_then_fail(store, kind, record):
@@ -136,12 +171,100 @@ class CollectionTests(RetentionFixture):
             with self.assertRaisesRegex(OSError, "directory sync refused"):
                 self.record(1)
         committed = next(iter(self.ids()))
-        self.assertEqual(self.seek_ids(), {committed + ".json"})
+        # The proof is no longer created before the receipt, so a failure
+        # after the receipt landed leaves a readable receipt and no proof at
+        # all -- not a proof without a receipt. That is the equivalent
+        # guarantee: nothing orphaned, and no evidence lost.
+        self.assertEqual(self.seek_ids(), set())
+        self.assertEqual(Publication.read_receipt(
+            self.root, committed)["publication_id"], committed)
+        clean = self.record(2)
+        self.assertEqual(self.seek_ids(), {clean["publication_id"] + ".json"})
+        listing = Publication.list_receipts(self.root, policy=self.policy)
+        self.assertEqual(listing["total"], 2)
+        self.assertEqual({row["publication_id"] for row in listing["publications"]},
+                         {committed, clean["publication_id"]})
+
+    def test_hard_stop_at_receipt_write_leaves_no_orphan_seek_proof(self):
+        crashed = _publication_id(1)
+        tests = str(Path(__file__).resolve().parent)
+        env = dict(os.environ)
+        env["PYTHONPATH"] = os.pathsep.join(
+            [str(Path(tests).parent / "src"), tests, env.get("PYTHONPATH", "")])
+        child = subprocess.run(
+            [sys.executable, "-c",
+             "import sys; from test_publication_retention import "
+             "_hard_stop_at_receipt_write as run; run(sys.argv[1], int(sys.argv[2]))",
+             str(self.file), "1"],
+            capture_output=True, text=True, env=env,
+            cwd=str(Path(tests).parent), check=False)
+        self.assertEqual(child.returncode, 73, child.stderr)
+        self.assertEqual(self.ids(), set())
+        self.assertEqual(self.seek_ids(), set())
+
+        clean = self.record(2)
+        self.assertEqual(self.ids(), {clean["publication_id"]})
+        self.assertEqual(self.seek_ids(), {clean["publication_id"] + ".json"})
+        self.assertNotIn(crashed + ".json", self.seek_ids())
+        self.assertEqual(CiRequests(self.root)._seek_read(crashed), (None, False))
+
+    def test_seek_sync_failure_keeps_committed_receipt_without_orphan_proof(self):
+        real_sync = mizu.fs.sync_dir
+        refused = []
+
+        def refuse_seek_sync(path):
+            if Path(path).name == "seek":
+                refused.append(path)
+                raise OSError("seek directory sync refused")
+            return real_sync(path)
+
+        with patch("mizu.fs.sync_dir", side_effect=refuse_seek_sync):
+            first = self.record(1)
+        self.assertTrue(refused)
+        committed = first["publication_id"]
+        self.assertIn(committed, self.ids())
         store = CiRequests(self.root)
         self.assertEqual(store._seek_read(committed), ([], False))
         with patch.object(store, "_rows", side_effect=AssertionError("shared scan used")):
             page = store.matching([committed], not_before=dt.date(2026, 3, 1))
         self.assertEqual(page, {"items": [], "incomplete": False})
+
+        clean = self.record(2)
+        self.assertEqual(self.ids(), {clean["publication_id"]})
+        self.assertEqual(self.seek_ids(), {clean["publication_id"] + ".json"})
+        self.assertEqual(store._seek_read(committed), (None, False))
+
+    def test_successful_publication_establishes_empty_proof_without_scan(self):
+        record = self.record(1)
+        publication_id = record["publication_id"]
+        self.assertEqual(self.seek_ids(), {publication_id + ".json"})
+        store = CiRequests(self.root)
+        self.assertEqual(store._seek_read(publication_id), ([], False))
+        with patch.object(store, "_rows", side_effect=AssertionError("shared scan used")):
+            page = store.matching([publication_id], not_before=dt.date(2026, 3, 1))
+        self.assertEqual(page, {"items": [], "incomplete": False})
+
+    def test_request_entries_survive_a_later_creation_proof_attempt(self):
+        pinned = self.record(1)
+        publication_id = pinned["publication_id"]
+        identity = request_id(publication_id, pinned["published_sha"], ["ci"])
+        CiRequests(self.root).mark_dispatch(identity, {
+            "request_id": identity, "publication_id": publication_id,
+            "sha": pinned["published_sha"], "workflows": ["ci"],
+            "dispatched_at": "2026-03-01T00:00:00+00:00"})
+        grown = [(identity, "2026-03-01")]
+        store = CiRequests(self.root)
+        self.assertEqual(store._seek_read(publication_id), (grown, False))
+
+        # Recreate the receipt out of band with a proof already carrying a
+        # real request. The writer's creation step must leave those entries.
+        (self.directory / f"{publication_id}.external.json").unlink()
+        recreated = self.record(1)
+        self.assertEqual(recreated["publication_id"], publication_id)
+        self.assertEqual(store._seek_read(publication_id), (grown, False))
+        with patch.object(store, "_rows", side_effect=AssertionError("shared scan used")):
+            page = store.matching([publication_id], not_before=dt.date(2026, 3, 1))
+        self.assertEqual(page, {"items": [identity], "incomplete": False})
 
     def test_retirement_preserves_a_surviving_seek_index_and_first_lookup(self):
         pinned = self.record(1)
