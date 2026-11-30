@@ -304,7 +304,7 @@ class ReadyWorkTests(Fixture):
                             "state": "Waiting for the next wake"}), {"sealed": True})
         self.assertIs(ctx.finish_ready_work, True)
 
-    def test_wait_acceptance_is_independent_of_waiting_parking(self):
+    def test_wait_records_ready_work_even_without_accepts_ready(self):
         raw = self.file.read_text().replace("poll_enabled = false", "poll_enabled = true", 1)
         raw = raw.replace("command = []", 'command = ["adapter"]', 1)
         self.file.write_text(raw + "\n[limits.outcome_effects]\naccepts_ready = []\n")
@@ -323,17 +323,12 @@ class ReadyWorkTests(Fixture):
         page = self.project.work_items.page_ready(role_name="worker")
         self.assertEqual([row["id"] for row in page["items"]], [open_item["id"]])
         ctx = self.context()
-        with self.assertRaises(Denied) as caught:
+        self.assertEqual(
             ctx._op_finish({"outcome": "wait", "summary": "CI is still running",
-                            "state": "Waiting on CI and one open item"})
-        message = str(caught.exception)
-        self.assertIn("1 ready item(s)", message)
-        self.assertIn(open_item["id"], message)
-        self.assertIn("Ready work is present and outcome 'wait' does not accept ready work", message)
-        self.assertNotIn("Next-step handoff unavailable:", message)
-        # wait still parks through `waiting`; only ready acceptance was removed.
-        self.assertIn("wait=[progress, no_progress, idle, waiting, ready_check]", message)
-        self.assertIsNone(ctx.finished)
+                            "state": "Waiting on CI and one open item"}), {"sealed": True})
+        self.assertIs(ctx.finish_ready_work, True)
+        self.assertEqual(ctx.finish_ready_inventory["total"], 1)
+        self.assertEqual(ctx.finish_ready_inventory["status"], "observed")
         self.project.work_items.transition(
             open_item["id"], expected_rev=1, status="blocked", actor="worker",
             wait={"kind": "deadline", "at": "2099-01-01T00:00:00+00:00"})
@@ -344,7 +339,7 @@ class ReadyWorkTests(Fixture):
         self.assertEqual(ctx.finished["outcome"], "wait")
 
     def test_ci_wait_removes_doing_item_from_ready_page(self):
-        """A refused wait names the ci wait that releases its ready item."""
+        """A CI wait changes recorded readiness; neither state refuses a finish."""
         raw = self.file.read_text().replace("poll_enabled = false", "poll_enabled = true", 1)
         raw = raw.replace("command = []", 'command = ["adapter"]', 1)
         self.file.write_text(raw + "\n[limits.outcome_effects]\naccepts_ready = []\n")
@@ -356,27 +351,20 @@ class ReadyWorkTests(Fixture):
         intent, _ = publication.prepare("approval", "run")
         publication.mark_dispatch()
         receipt = publication.complete(intent, "b" * 40)
-        # A doing item with no wait is ready, so a wait finish cannot park.
+        # A doing item with no wait is ready: the finish records that fact.
         item = self.item("doing-no-wait")
         self.project.work_items.transition(item["id"], expected_rev=1,
                                            status="doing", actor="worker")
         page = self.project.work_items.page_ready(role_name="worker")
         self.assertEqual([row["id"] for row in page["items"]], [item["id"]])
         ctx = self.context()
-        with self.assertRaises(Denied) as caught:
+        self.assertEqual(
             ctx._op_finish({"outcome": "wait", "summary": "CI is still running",
-                            "state": "Waiting on CI and one doing item"})
-        message = str(caught.exception)
-        self.assertIn(item["id"], message)
-        self.assertIn("Ready work is present and outcome 'wait' does not accept ready work", message)
-        self.assertIn("a ci wait on the item removes it from the ready page", message)
-        for kind in ("deadline", "code_change", "object_resolved", "ci",
-                     "publication_ci", "proposal_merged"):
-            self.assertIn(kind, message)
-        self.assertNotIn("Next-step handoff unavailable:", message)
-        self.assertIsNone(ctx.finished)
-        # Registering that ci wait takes the item off the ready page; the same
-        # wait finish now succeeds without polling for a check in next_step.
+                            "state": "Waiting on CI and one doing item"}), {"sealed": True})
+        self.assertIs(ctx.finish_ready_work, True)
+        self.assertEqual(ctx.finish_ready_inventory["total"], 1)
+        # Registering that ci wait takes the item off the ready page; the
+        # finish records the new empty inventory rather than judging it.
         self.project.work_items.transition(
             item["id"], expected_rev=2, status="blocked", actor="worker",
             wait={"kind": "ci", "publication_id": receipt["publication_id"],

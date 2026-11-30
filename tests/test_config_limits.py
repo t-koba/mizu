@@ -296,9 +296,10 @@ class OutcomeEffectsConfigTests(Fixture):
                          ("continue", "bounded", "wait", "blocked"))
         self.assertEqual(outcome_effects(self.config).continuation, ("continue", "bounded"))
         self.assertEqual(outcome_effects(self.config).waiting, ("wait", "blocked"))
+        # accepts_ready survives only for configuration compatibility; no
+        # finish is gated by ready work or by the obsolete ready_check effect.
         self.assertEqual(outcome_effects(self.config).accepts_ready, ("wait", "blocked"))
-        self.assertEqual(outcome_effects(self.config).ready_check,
-                         ("wait", "blocked", "continue", "bounded"))
+        self.assertEqual(outcome_effects(self.config).ready_check, ())
         project = self._reload_with(
             "limits", 'outcome_effects = {idle = ["bounded"], no_progress = ["done", "wait"]}')
         worker = project.roles["worker"]

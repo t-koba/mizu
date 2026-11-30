@@ -221,9 +221,13 @@ doing slot; a held doing item stays actionable, and an item carrying a
 registered wait re-enters the page only when recorded evidence makes that wait
 due, impossible, absent or terminal. Pending, unknown and receipt-bound waits
 stay held. Capacity and pending-wait counts are display facts; the change
-fingerprint tracks ready-set membership alone. Admission and the finish probe
-read the same page, so a role with nothing actionable has no ready work to
-report.
+fingerprint tracks ready-set membership alone. Admission and the finish read
+the same role-scoped page, so a role with nothing actionable has no ready work
+to report. Ready work and an unchanged progress record are observed facts: the
+kernel records them at finish and never refuses a finish because of them. It
+still refuses integrity failures — malformed or unbound evidence, a missing
+grant, an undelivered acknowledgement, a broken continuation handoff, or an
+unverified `done`.
 
 ## Finishing a unit
 
@@ -240,7 +244,12 @@ wait = {readmit = false}
   slot is free. Otherwise the role sleeps until a message wakes it.
 - A unit that is re-admitted on unchanged input and makes no progress is a
   no-progress unit whatever outcome it chose; the configured no-progress
-  allowance, fresh-session recovery and parking apply.
+  allowance and fresh-session recovery describe that fact, never a refusal.
+- Every writer finish records bounded ready facts: all role-scoped ready rows,
+  their total and signature when the complete page is readable, or an unknown
+  fact on an evidence gap. It also records the count of pending held wake facts
+  for its author, or unknown if that state cannot be read. Both facts are
+  inspectable in snapshot progress and project status.
 - The kernel attaches no other meaning to an outcome name.
 - Snapshots created by a role run record that role as `author`, readable as
   `snapshot.get("author")`; system-created snapshots have no author. This fact

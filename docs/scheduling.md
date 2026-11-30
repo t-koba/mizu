@@ -126,27 +126,22 @@ scan order, other metadata changes, prompt size and equal totals cannot substitu
 for membership or exact terminal evidence. This probabilistic fingerprint is change evidence, not an
 authorization or collision-free set proof, and retains constant extra memory.
 Full and resumed/delta inputs capture that scan's signature when the ready
-projection is built. Writer snapshots normally store it in validated progress
-schema 3, or schema 4/5 with resolution-delivery receipts; observer completion
-cursors store it in schema 3 as `ready_work_signature` (64 lowercase hex, or
-null for no delivered input). A writer `continue`/`bounded` finish that parks
-reanchors its signature to the validated complete empty finish-time inventory,
-so dispositions made in that unit do not cause a redundant self-wake. Any ready
-work remaining at that check refuses those finishes; work becoming ready after
-it remains new input. A writer-selected `wait` or `blocked` finish keeps the
-delivered ready-input signature: the row stays visible, but an unchanged set is
-not a fresh wake,
-even when every ready row is this holder's own future deadline. Such retries
-advance no-progress handling to the configured fresh-session recovery threshold
-and park until the set changes or an independent wake arrives. No new set is
-anchored by either finish. Finish-time `ready_work` remains the
-separate idle diagnostic, not an admission cursor: True from the bounded probe
-or from the validated complete inventory of a parking wait/blocked finish,
-False from a readable empty probe, null only when neither observation was
-available.
+projection is built. Writer finish records store it in progress schema 8, retaining the schema-3
+signature and schema-4/5 resolution-delivery receipts when present; observer
+completion cursors store schema 3's `ready_work_signature` (64 lowercase hex,
+or null for no delivered input). Every writer finish reads the bounded role-scoped
+ready page and stores its complete raw rows, total, signature and coverage in
+progress, or an explicit unknown inventory when evidence is incomplete. Ready
+work never refuses a finish. When the page is complete and empty, its signature
+anchors the next ready-set probe; when rows remain, the prompt-bound signature
+stays intact except that a newly resolved wait resets it. The raw finish-time
+inventory is independent of that admission cursor. Finish-time `ready_work` is
+True or False from the complete inventory and null when evidence is unknown.
+Unchanged ready sets remain subject to no-progress admission and recovery policy;
+changes and independent wakes retain their existing routing.
 
-A writable role with both `work_order` and `work_items_transition` also records
-progress schema 5's resolution-delivery receipts. `wait_resolution_tokens` holds
+A writable role with both `work_order` and `work_items_transition` records
+schema-8 progress with schema-5-compatible resolution-delivery receipts. `wait_resolution_tokens` holds
 at most 200 exact `item_id:wait_rev` keys actually shown in its opening pages,
 carried forward while still eligible. `wait_resolution_high_water` is an exact
 `{signature, token}` object: a 64-lowercase-hex fingerprint of only the current
@@ -176,19 +171,23 @@ busy admission, failed delivery and restart leave unseen causes discoverable.
 There is no separate store, generic ready-set cursor, acknowledgement, or
 additional event type; existing `ready_work` subscriptions use this signature.
 
-An unchanged set anchored after any finish parks until independent input, wait
-expiry or another genuine wake: a `wait` or `blocked` finish with ready work
-keeps its delivered signature, so the visible row advances no-progress handling
-through fresh-session recovery and parks on the same set. `continue`/`bounded`
-still require new actionable input or a writer handoff. Additions, removals
-(including the last item), replacements with equal totals, and blocked-wait
-satisfaction change membership and wake once after delivery. Claiming the same
-ID or rewriting its other metadata does not. A new terminal evidence binding
-for the same ID is new input; acknowledging its notification is not. Legacy schema 1/2 or absent signatures
-admit nonempty current sets for reassessment, but empty sets create no event.
-Malformed progress or unreadable current ledgers fail closed for this signal;
-control/goal/operator short-circuit behavior and other wake sources are unchanged.
-No mutable index, ordering policy or new configuration is added.
+An unchanged set remains scheduling evidence after finish: the configured
+no-progress policy and fresh-session recovery observe the same inputs, while
+`continue`/`bounded` immediate admission still requires a valid progress-backed
+writer handoff. Neither fact refuses a finish. Every writer finish records the
+complete bounded role-scoped ready rows, total, signature and coverage when
+readable; an incomplete or unreadable page is recorded as unknown. It also
+records the count of pending held facts for its author, or unknown when that
+bounded state cannot be read. These facts are exposed in snapshot progress and
+project status. Additions, removals (including the last item), replacements
+with equal totals, and blocked-wait satisfaction change membership and wake
+once after delivery. Claiming the same ID or rewriting its other metadata does
+not. A new terminal evidence binding for the same ID is new input; acknowledging
+its notification is not. Legacy schema 1/2 or absent signatures admit nonempty
+current sets for reassessment, but empty sets create no event. Malformed
+progress or unreadable current ledgers fail closed for this signal;
+control/goal/operator short-circuit behavior and other wake sources are
+unchanged. No mutable index, ordering policy or new configuration is added.
 Next, an eligible owned check-result wake or unacknowledged receipt-pinned CI
 wait evidence admits the role (daemon reason `ci_wait`), including after `done`.
 The CI wait routes only to its current blocked holder. Without changed ready
@@ -232,25 +231,14 @@ or corrupt progress evidence, or an unavailable parent, fails closed. This reads
 one parent, adds no store or task lifecycle, and
 never changes WorkItems eligibility or any wait/event routing.
 
-Before a writable writer parks with a `continue`/`bounded` finish without a
-validated immediate next-step handoff, the host requires a complete, empty
-role-scoped ready inventory. It reads `page_ready` under its 100-row
-API maximum before sealing or applying acknowledgements; inventories larger
-than that bound fail closed.
-Unreadable evidence, false `coverage_complete`, truncation/overflow, or any ready
-item refuses those finishes with a bounded actionable diagnostic. Resolve evidence
-gaps and retry in the same unit. Every ready item needs a durable disposition:
-finish it with the existing completion evidence, block it on a supported named
-observable wait, or drop it with a reason. Holding it as `doing` is not a
-disposition. Unheld open work and this role's held work count; other holders'
-work does not block the role. A progress-backed new `next_step` may instead hand off
-immediately under the existing validation rules. A writer-selected `wait` or
-`blocked` finish is instead accepted with role-eligible ready work: the host
-keeps the delivered ready-set signature, so the row remains visible but the
-unchanged set does not re-admit the role or wait for a holder deadline instant.
-Repeated unchanged finishes count toward no-progress recovery and park until the
-set changes or an independent wake arrives, without requiring any item
-transition. A host-imposed bounded yield may likewise retain ready work.
+At finish, a writer reads the role-scoped `page_ready` inventory under its
+100-row API bound. The full rows and inventory fingerprint are stored as raw
+progress facts when coverage is complete; overflow, truncation or unavailable
+evidence is recorded as unknown. Ready work and unchanged progress never block
+sealing. A `continue`/`bounded` finish still needs a structurally valid typed
+`next_step` when continuation is configured; progress and the configured
+no-progress policy determine whether that handoff admits immediately, not
+whether finish is accepted. A host-imposed bounded yield may retain ready work.
 
 Ready-work presence alone never authorizes a timed re-admission, for either
 `wait` or no-progress `continue`/`bounded` records. Ready-set changes still wake
@@ -372,11 +360,14 @@ never marks `done` positive, even when configured. `no_progress` selects the
 outcomes subject to unchanged-input continuation and recovery, `continuation`
 selects writer handoff and read-only allowance, `idle` selects the
 idle-with-open-work diagnostic, and `waiting` selects wait-style finishes that
-park the unit. `accepts_ready` independently selects finishes that are accepted
-with ready work; both default to `wait` and `blocked`. A `reevaluate` disposition
-is an evidence gap, never proof
-of progress. `examples/development/outcomes.toml` records the development
-deployment's choices.
+park the unit. `accepts_ready` is an obsolete compatibility key: ready work is
+recorded for every finish and never gates one. The `ready_check` API property
+is always empty; it is not a configuration setting. Ready work and progress
+are observed facts, not kernel verdicts,
+and no finish is refused for them; integrity failures still are. A
+`reevaluate` disposition is an evidence gap, never proof of progress.
+`examples/development/outcomes.toml` records the development deployment's
+choices.
 
 ### Readiness evaluation while idle
 

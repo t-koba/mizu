@@ -9,24 +9,10 @@ from .config import FINISH_OUTCOMES, outcome_effects, role_progress_signals
 from .errors import Busy, Denied, LimitExceeded
 from .fs import DIGEST, canonical, digest, now, write_json
 from .protocol import _writer_continuation_contract
-from .snapshot import (PROGRESS_SIGNALS, WRITER_HANDOFF_PROGRESS_SIGNALS,
-                       progress_disposition, validate_next_step, validate_progress)
+from .snapshot import (MAX_READY_INVENTORY_BYTES, PROGRESS_SIGNALS,
+                       WRITER_HANDOFF_PROGRESS_SIGNALS, progress_disposition,
+                       validate_next_step, validate_progress)
 from .work_items import MAX_OPEN_PAGE_ROWS
-
-
-#: Wait kinds a role may register on a work item. All are applied by the
-#: single ``work_items_transition`` grant; no wait kind has its own capability
-#: gate in transition, normalization or the tool manual.
-_REGISTERABLE_WAIT_KINDS = ("deadline", "code_change", "object_resolved",
-                            "ci", "publication_ci", "proposal_merged")
-
-
-def _registerable_wait_kinds(role) -> tuple[str, ...]:
-    """Name only the structured waits this role can actually register."""
-    capabilities = getattr(role, "capabilities", ()) or ()
-    if "work_items_transition" not in capabilities:
-        return ()
-    return _REGISTERABLE_WAIT_KINDS
 
 
 #: Progress records keep their ``obligations_digest`` field: the digest of an
@@ -34,9 +20,9 @@ def _registerable_wait_kinds(role) -> tuple[str, ...]:
 _NO_OBLIGATIONS_DIGEST = digest(canonical([]))
 
 
-#: Sentinel for _progress_record callers that carry no ready-work observation.
-#: Omission keeps legacy shapes for direct callers; run completion supplies
-#: the prompt-bound signature explicitly and produces schema 3.
+#: Sentinel for _progress_record callers that carry no ready-work or finish-fact
+#: observation. Omission keeps legacy shapes; run completion supplies the
+#: bounded finish facts explicitly.
 _READY_WORK_UNSET: object = object()
 
 
@@ -76,7 +62,9 @@ def _progress_record(snapshot: dict, role_name: str, selected: tuple[str, ...],
                     ready_work: bool | None | object = _READY_WORK_UNSET,
                     ready_work_signature: str | None | object = _READY_WORK_UNSET,
                     wait_resolution_tokens: list[str] | object = _READY_WORK_UNSET,
-                    wait_resolution_high_water: dict | object = _READY_WORK_UNSET) -> dict:
+                    wait_resolution_high_water: dict | object = _READY_WORK_UNSET,
+                    ready_inventory: dict | object = _READY_WORK_UNSET,
+                    parked_with_undelivered_facts: int | None | object = _READY_WORK_UNSET) -> dict:
     """Build compact unit evidence and its bounded consecutive no-progress count.
 
     Every finish outcome with no selected progress signal and unchanged input
@@ -88,13 +76,12 @@ def _progress_record(snapshot: dict, role_name: str, selected: tuple[str, ...],
     unreadable. An explicit value produces a schema-2 record; omission keeps
     the legacy schema-1 shape for direct callers without an observation.
     An explicit ready_work_signature produces schema 3 and binds the ready-set
-    event baseline. It normally reflects the unit input; a validated writer
-    parking finish may reanchor it to the complete empty finish-time inventory
-    so the unit's own dispositions do not trigger a redundant wake.
-    Schema 4 also records the bounded exact wait-resolution causes offered to
-    the writer. Schema 5 adds a proof-set-bound shown prefix for overflow; neither
-    receipt admits an old proof on an unrelated ready-set change. Historical
-    schemas 6–7 remain readable but new records never carry wait conversions.
+    event baseline. It normally reflects the unit input; a complete empty
+    finish-time page may reanchor it so the unit's own dispositions do not
+    trigger a redundant wake. Schemas 4–5 add exact wait-resolution delivery
+    receipts. Schema 8 adds the bounded finish inventory and pending held-fact
+    count to a current schema-2–5 base. Historical schemas 6–7 remain readable;
+    new finish records do not carry wait-conversion diagnostics.
     """
     obligations_digest = _NO_OBLIGATIONS_DIGEST
     has_progress = any(signals.get(name, False) for name in selected)
@@ -121,7 +108,10 @@ def _progress_record(snapshot: dict, role_name: str, selected: tuple[str, ...],
     if (wait_resolution_tokens is not _READY_WORK_UNSET
             and ready_work_signature is _READY_WORK_UNSET):
         raise Denied("Wait-resolution delivery requires a ready-work observation")
-    if ready_work_signature is not _READY_WORK_UNSET and ready_work is _READY_WORK_UNSET:
+    has_finish_facts = (ready_inventory is not _READY_WORK_UNSET
+                        or parked_with_undelivered_facts is not _READY_WORK_UNSET)
+    if ((ready_work_signature is not _READY_WORK_UNSET or has_finish_facts)
+            and ready_work is _READY_WORK_UNSET):
         ready_work = None
     if ready_work is _READY_WORK_UNSET:
         record = {"schema": 1, "signals": {name: bool(signals.get(name, False))
@@ -146,6 +136,15 @@ def _progress_record(snapshot: dict, role_name: str, selected: tuple[str, ...],
         record.update(schema=4, wait_resolution_tokens=wait_resolution_tokens)
     if wait_resolution_high_water is not _READY_WORK_UNSET:
         record.update(schema=5, wait_resolution_high_water=wait_resolution_high_water)
+    if (ready_inventory is not _READY_WORK_UNSET
+            or parked_with_undelivered_facts is not _READY_WORK_UNSET):
+        record.update(
+            schema=8,
+            ready_inventory=(dict(ready_inventory) if ready_inventory is not _READY_WORK_UNSET
+                             else {"status": "unknown"}),
+            parked_with_undelivered_facts=(parked_with_undelivered_facts
+                                           if parked_with_undelivered_facts is not _READY_WORK_UNSET
+                                           else 0))
     return validate_progress(record)
 
 
@@ -217,50 +216,22 @@ def _resolved_wait_row(row) -> bool:
 
 
 class ContextFinishMixin:
-    def _parking_refusal(self, page, ids, reason, outcome, *, handoff):
-        """Name the ready-work gate or a failed handoff, then the effects.
-
-        ``handoff`` is true only when this outcome's own continuation handoff
-        was attempted and refused. Every other refusal is a ready-work
-        refusal: the correct cause is the outstanding item, and the message
-        names the ways forward the role's grants actually permit.
-        """
-        # Resolve the contract from the same project policy the handoff check
-        # used; a second rendering from a different config could contradict it.
+    def _handoff_refusal(self, reason: str) -> str:
+        """Name the invalid handoff and the resolved finish-effect contract."""
         config = self.project.config
         roles = getattr(config, "roles", None)
         role = roles.get(self.role.name) if isinstance(roles, dict) else None
         role = role or self.role
-        effects = outcome_effects(config, role)
-        outcomes = tuple(name for name in FINISH_OUTCOMES
-                         if name in role.finish_outcomes)
-        head = f"{page['total']} ready item(s), including {ids}. "
-        if handoff and outcome in effects.continuation:
-            detail = f"Next-step handoff unavailable: {reason}. "
-        else:
-            kinds = _registerable_wait_kinds(role)
-            forward = []
-            if kinds:
-                forward.append("advance an item by transitioning it")
-                note = ("; a ci wait on the item removes it from the ready page"
-                        if "ci" in kinds else "")
-                forward.append(f"record a structured wait on it ({', '.join(kinds)}{note})")
-                # Setting an item blocked is itself a work-item transition, so
-                # it is available only with the grant that makes it possible.
-                if "blocked" in outcomes:
-                    forward.append("record it blocked")
-            ways = ("No item-transition grant is available here." if not forward
-                    else "Accepted ways forward: " + "; ".join(forward[:-1])
-                    + ("; or " if len(forward) > 1 else "") + forward[-1] + ".")
-            detail = (f"Ready work is present and outcome {outcome!r} does not accept "
-                      f"ready work. A next-step handoff does not release this gate: "
-                      f"{reason}. " + ways + " ")
-        return (head + detail + _writer_continuation_contract(outcomes, config, role))
+        outcomes = tuple(name for name in FINISH_OUTCOMES if name in role.finish_outcomes)
+        return (f"Next-step handoff unavailable: {reason}. "
+                + _writer_continuation_contract(outcomes, config, role))
 
     def _finish_progress(self, captured, finished, *, ready_work=None):
-        if ready_work is None:
-            # A validated finish-time inventory is stronger evidence than a
-            # failed diagnostic probe: parking with ready work stays visible.
+        if getattr(self, "_finish_ready_recorded", False):
+            # The finish path took the full role-scoped page: use its fact,
+            # including an unknown result, instead of a later one-row probe.
+            ready_work = self.finish_ready_work
+        elif ready_work is None:
             ready_work = getattr(self, "finish_ready_work", None)
         return _progress_record(
             self.snapshot, self.role.name, tuple(role_progress_signals(self.config, self.role)),
@@ -272,81 +243,92 @@ class ContextFinishMixin:
             ready_work=ready_work,
             ready_work_signature=getattr(self, "ready_work_signature", None),
             wait_resolution_tokens=getattr(self, "wait_resolution_tokens", _READY_WORK_UNSET),
-            wait_resolution_high_water=getattr(self, "wait_resolution_high_water", _READY_WORK_UNSET))
+            wait_resolution_high_water=getattr(self, "wait_resolution_high_water", _READY_WORK_UNSET),
+            ready_inventory=getattr(self, "finish_ready_inventory", _READY_WORK_UNSET),
+            parked_with_undelivered_facts=getattr(self, "parked_with_undelivered_facts", _READY_WORK_UNSET))
 
-    def _check_writer_parking(self, finished):
-        """Validate finish-time ready evidence; the host decides parking.
+    def _record_writer_finish_facts(self, finished):
+        """Record bounded finish facts; refuse only a broken handoff.
 
-        A host-imposed bounded seal is an automatic yield and may retain ready
-        work. A validated next_step handoff is not parking. Outcomes in
-        ``waiting`` park the unit; outcomes in ``accepts_ready`` are accepted
-        with ready work: the prompt-bound ready-input
-        signature is kept, so the row stays visible but an unchanged retry is
-        not a fresh wake. Both admission gates compare that real identity, and
-        the unchanged unit counts toward no-progress handling, fresh-session
-        recovery and parking until the set changes or an independent wake
-        arrives. Other finishes require a complete
-        empty role-scoped inventory under the page API maximum. Unknown waits
-        and overflow are evidence gaps, never dispositions.
+        Ready work and an unchanged progress record are observations, not
+        verdicts. The role-scoped page is still read at its bounded maximum:
+        a complete page records the ready inventory, while any evidence gap
+        records an unknown inventory instead of refusing the finish. New held
+        facts pending for this author are counted from that author's bounded
+        fact and acknowledgement files. A configured continuation still needs
+        a structurally valid handoff; progress only affects immediate admission.
         """
-        # One context can be retried after a refusal; evidence from an earlier
-        # attempt must not leak into this finish's progress record.
         self.finish_ready_work = None
-        effects = outcome_effects(self.config, self.role)
-        if finished["outcome"] == "bounded" and self.bound_hit is not None:
-            return
-        if finished["outcome"] not in effects.ready_check:
-            return
-        reason = (f"outcome {finished['outcome']!r} is not in the configured "
-                  f"continuation outcomes {effects.continuation}")
-        handoff_failed = False
-        if finished["outcome"] in effects.continuation:
-            if finished.get("next_step") is None:
+        self.finish_ready_inventory = {"status": "unknown"}
+        self._finish_ready_recorded = True
+        self.parked_with_undelivered_facts = 0
+        roles = getattr(self.config, "roles", {})
+        role = roles.get(self.role.name) if isinstance(roles, dict) else None
+        role = role or self.role
+        subscribed_held = (bool(getattr(role, "held_fact_wake", True))
+                           and "held_fact" in (getattr(role, "event_wakes", ()) or ()))
+        self.parked_with_undelivered_facts = held_fact_events.pending_count(
+            self.project, self.role.name, roles=tuple(roles), subscribed=subscribed_held)
+
+        effects = outcome_effects(self.config, role)
+        if (finished["outcome"] in effects.continuation
+                and not (finished["outcome"] == "bounded" and self.bound_hit is not None)):
+            reason = None
+            step = finished.get("next_step")
+            if step is None:
                 reason = "no next_step was given"
-                handoff_failed = True
             else:
-                captured = self.project.snapshots.capture_files(self.workspace, persist=False)
-                candidate = {**finished, "parent": self.snapshot["id"],
-                             "progress": self._finish_progress(captured, finished)}
-                step, failure = _writer_handoff(self.project, candidate, self.role.name)
-                if step:
-                    return
-                reason = failure
-                handoff_failed = True
+                try:
+                    step = validate_next_step(step)
+                except (Denied, OSError, ValueError, TypeError):
+                    reason = "next_step is malformed"
+                if reason is None:
+                    try:
+                        parent = self.project.snapshots.get(self.snapshot["id"])
+                    except (Busy, Denied, LimitExceeded, OSError, ValueError, TypeError,
+                            KeyError, AttributeError, RecursionError):
+                        reason = "published parent snapshot is missing or malformed"
+                    else:
+                        if step == parent.get("next_step"):
+                            reason = "next_step repeats the published parent's step"
+            if reason is not None:
+                raise Denied(self._handoff_refusal(reason))
+
         try:
             page = self.project.work_items.page_ready(
                 role_name=self.role.name, limit=MAX_OPEN_PAGE_ROWS)
-            if (page.get("coverage_complete") is not True or page.get("truncated") is not False
-                    or type(page.get("total")) is not int or page["total"] < 0
+            if (not isinstance(page, dict) or type(page.get("total")) is not int
+                    or not 0 <= page["total"] <= MAX_OPEN_PAGE_ROWS
+                    or page.get("coverage_complete") is not True
+                    or type(page.get("truncated")) is not bool or page["truncated"]
+                    or type(page.get("overflow_count")) is not int
+                    or page["overflow_count"] != 0
                     or not isinstance(page.get("items"), list)
                     or len(page["items"]) != page["total"]
+                    or any(not isinstance(row, dict) for row in page["items"])
+                    or len(canonical(page["items"])) > MAX_READY_INVENTORY_BYTES
                     or not isinstance(page.get("signature"), str)
-                    or not DIGEST.fullmatch(page["signature"])):
+                    or DIGEST.fullmatch(page["signature"]) is None
+                    or type(page.get("unknown_blocked")) is not int
+                    or not 0 <= page["unknown_blocked"] <= MAX_OPEN_PAGE_ROWS):
                 raise Denied("Ready inventory is incomplete, unknown, or exceeds the bounded page")
         except (Busy, Denied, LimitExceeded, OSError, ValueError, TypeError, KeyError,
-                AttributeError, RecursionError) as exc:
-            raise Denied("Ready evidence unavailable or incomplete at finish.") from exc
-        if page["total"]:
-            if finished["outcome"] in effects.accepts_ready:
-                # The validated complete page proves ready work even when the
-                # later diagnostic probe is unreadable.
-                self.finish_ready_work = True
-                # Keep the signature captured with this unit's ready input.
-                # An unchanged row remains visible but is not fresh progress:
-                # both admission gates and the no-progress record compare the
-                # real ready identity, so unchanged retries reach the existing
-                # recovery threshold and park until a genuine change or wake.
-                # A resolved wait is that independent wake: its liveness state
-                # is new evidence even when the ready membership is unchanged.
-                if any(_resolved_wait_row(row) for row in page["items"]):
-                    self.ready_work_signature = None
-                return
-            ids = ", ".join(str(row.get("id", "unknown"))[:64] for row in page["items"][:3])
-            raise Denied(self._parking_refusal(
-                page, ids, reason, finished["outcome"], handoff=handoff_failed))
-        # Anchor the next event probe to the validated finish-time empty set,
-        # not the opening set whose removals were already handled by this run.
-        self.ready_work_signature = page["signature"]
+                AttributeError, RecursionError):
+            return
+        self.finish_ready_work = bool(page["total"])
+        self.finish_ready_inventory = {
+            "status": "observed", "total": page["total"], "items": page["items"],
+            "signature": page["signature"],
+            "coverage_complete": page["coverage_complete"],
+            "unknown_blocked": page["unknown_blocked"]}
+        # A resolved wait is an independent wake: its liveness is new
+        # evidence even when ready membership is unchanged.
+        if page["total"] and any(_resolved_wait_row(row) for row in page["items"]):
+            self.ready_work_signature = None
+        elif not page["total"]:
+            # Anchor the next event probe to the validated finish-time empty
+            # set, not the opening set whose removals were handled by this run.
+            self.ready_work_signature = page["signature"]
 
     def _op_finish(self, args: dict) -> dict:
         if args["outcome"] not in self.role.finish_outcomes:
@@ -437,7 +419,7 @@ class ContextFinishMixin:
             # a fresh verdict: the unit saved what it could and runs again.
             args = {**args, "outcome": "bounded"}
         if self.role.workspace == "write":
-            self._check_writer_parking(args)
+            self._record_writer_finish_facts(args)
             if args["outcome"] == "wait":
                 args["wait_liveness"] = self._writer_wait_liveness(releases=releases)
         self.close_exec()

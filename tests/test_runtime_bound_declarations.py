@@ -1187,6 +1187,12 @@ DECLARATIONS = {
         'MAX_WAIT_RESOLUTION_TOKENS': (
             '200', 'mechanism',
             'snapshot progress / one token per row across the two public 100-row work-item pages'),
+        'MAX_READY_INVENTORY_ROWS': (
+            '100', 'mechanism',
+            'snapshot progress / finish facts mirror one bounded role-scoped 100-row ready page'),
+        'MAX_READY_INVENTORY_BYTES': (
+            '1024 * 1024', 'mechanism',
+            'snapshot progress / raw ready rows stay within the bounded ready-page envelope'),
         'MAX_PROGRESS_SIGNALS': (
             '16', 'safety',
             'snapshot progress / bounded signal names accepted in a stored progress record'),
@@ -2151,6 +2157,8 @@ COMPARISON_BOUND_ARGUMENTS = {
         '6', 'format', 'snapshot progress / schema 6 preserves exact held-structured-wait conversions'),
     ('snapshot.py', 'validate_progress', 1, 3): (
         '7', 'format', 'snapshot progress / schema 7 adds ready work without a proven held structured wait'),
+    ('snapshot.py', 'validate_progress', 1, 5): (
+        '8', 'format', 'snapshot progress / schema 8 adds bounded ready inventory and pending held-fact observations'),
     ('snapshot.py', 'validate_progress', 1, 4): (
         '64', 'safety', 'snapshot progress / cap persisted timestamp text before parsing'),
     ('snapshot.py', 'validate_progress', 0, 0): (

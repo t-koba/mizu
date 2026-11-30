@@ -15,7 +15,7 @@ import threading
 import time
 from pathlib import Path
 
-from . import platform as _platform
+from . import held_fact_events, platform as _platform
 from .config import (MAX_NO_PROGRESS_BACKOFF_SECONDS, outcome_effects,
                      role_no_progress_backoff_seconds, role_progress_signals)
 from .errors import CaptureLimitExceeded, Denied, LimitExceeded, SnapshotConflict
@@ -51,6 +51,12 @@ _WAIT_RESOLUTION_TOKEN = re.compile(r"wi_[0-9a-f]{32}:[1-9][0-9]{0,2}\Z")
 MAX_WAIT_RESOLUTION_TOKENS = 200
 _PROGRESS_TIMESTAMP = re.compile(
     r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})\Z")
+#: Finish-time ready inventory facts mirror one bounded role-scoped ready page.
+MAX_READY_INVENTORY_ROWS = 100
+_READY_INVENTORY_KEYS = frozenset({"status", "total", "items", "signature",
+                                   "coverage_complete", "unknown_blocked"})
+MAX_READY_INVENTORY_BYTES = 1024 * 1024
+_PROGRESS_FACT_KEYS = frozenset({"ready_inventory", "parked_with_undelivered_facts"})
 
 
 def validate_next_step(value) -> str:
@@ -84,6 +90,9 @@ def validate_progress(value: dict) -> dict:
     4–5 add exact wait-resolution delivery receipts. Schema 6 adds a bounded
     writer wait-conversion diagnostic to any schema-2–5 record. Schema 7 records
     ready work without a proven held structured wait, independently of liveness.
+    Schema 8 adds bounded finish facts to the current schema-2–5 base: the
+    ready inventory (observed or unknown) and pending held-fact count (or
+    unknown). These are observations, never a verdict on the outcome.
     """
     fields_v1 = {"schema", "signals", "selected", "role", "has_progress",
                  "no_progress_count", "obligations_digest", "recorded_at"}
@@ -95,19 +104,30 @@ def validate_progress(value: dict) -> dict:
     if not isinstance(value, dict):
         raise Denied("Invalid snapshot progress record")
     schema = value.get("schema")
-    if type(schema) is not int or schema not in (1, 2, 3, 4, 5, 6, 7):
+    if type(schema) is not int or schema not in (1, 2, 3, 4, 5, 6, 7, 8):
         raise Denied("Invalid snapshot progress schema")
-    if schema in (6, 7):
-        if "wait_conversion" not in value:
+    fact_fields = set(value) & _PROGRESS_FACT_KEYS
+    base_keys = set(value) - fact_fields
+    if schema == 8:
+        if fact_fields != _PROGRESS_FACT_KEYS:
+            raise Denied("Invalid snapshot progress facts")
+        base_schema = next((version for version, fields in base_fields.items()
+                            if frozenset(fields) == frozenset(base_keys)), None)
+        if base_schema is None or base_schema < 2:
             raise Denied("Invalid snapshot progress record")
-        base = frozenset(set(value) - {"wait_conversion"})
+    elif schema in (6, 7):
+        if fact_fields or "wait_conversion" not in value:
+            raise Denied("Invalid snapshot progress record")
+        base = frozenset(base_keys - {"wait_conversion"})
         base_schema = next((version for version, fields in base_fields.items()
                             if frozenset(fields) == base), None)
         if base_schema is None or base_schema < 2:
             raise Denied("Invalid snapshot progress record")
     else:
+        if fact_fields:
+            raise Denied("Invalid snapshot progress facts")
         base_schema = schema
-        if set(value) != base_fields[schema]:
+        if base_keys != base_fields[schema]:
             raise Denied("Invalid snapshot progress record")
     if "ready_work" in value:
         ready = value["ready_work"]
@@ -127,18 +147,51 @@ def validate_progress(value: dict) -> dict:
             raise Denied("Invalid snapshot wait-resolution delivery")
     if "wait_resolution_high_water" in value:
         validate_wait_resolution_high_water(value["wait_resolution_high_water"])
+    if "ready_inventory" in value:
+        inventory = value["ready_inventory"]
+        if (not isinstance(inventory, dict)
+                or inventory.get("status") not in ("observed", "unknown")):
+            raise Denied("Invalid snapshot ready inventory fact")
+        if inventory["status"] == "unknown":
+            if set(inventory) != {"status"}:
+                raise Denied("Invalid snapshot ready inventory fact")
+        elif (set(inventory) != _READY_INVENTORY_KEYS
+              or type(inventory["total"]) is not int
+              or not 0 <= inventory["total"] <= MAX_READY_INVENTORY_ROWS
+              or not isinstance(inventory["items"], list)
+              or len(inventory["items"]) != inventory["total"]
+              or any(not isinstance(row, dict) for row in inventory["items"])
+              or len(canonical(inventory["items"])) > MAX_READY_INVENTORY_BYTES
+              or type(inventory["coverage_complete"]) is not bool
+              or inventory["coverage_complete"] is not True
+              or type(inventory["unknown_blocked"]) is not int
+              or not 0 <= inventory["unknown_blocked"] <= MAX_READY_INVENTORY_ROWS
+              or not isinstance(inventory["signature"], str)
+              or DIGEST.fullmatch(inventory["signature"]) is None):
+            raise Denied("Invalid snapshot ready inventory fact")
+    if "parked_with_undelivered_facts" in value:
+        count = value["parked_with_undelivered_facts"]
+        if (count is not None
+                and (type(count) is not int or not 0 <= count <= held_fact_events.MAX_FACTS)):
+            raise Denied("Invalid snapshot parked held-fact count")
     if schema in (6, 7):
         conversion = value["wait_conversion"]
         if (not isinstance(conversion, dict)
                 or set(conversion) != {"status", "reason", "wait_kind", "backoff_seconds"}
                 or conversion.get("status") != "converted"
-                or (schema == 6 and (
-                    conversion.get("reason") != "ready_work_with_pending_structured_wait"
-                    or not isinstance(conversion.get("wait_kind"), str)
-                    or not ID.fullmatch(conversion["wait_kind"])))
-                or (schema == 7 and (
-                    conversion.get("reason") != "ready_work_without_proven_structured_wait"
-                    or conversion.get("wait_kind") is not None))
+                or (conversion.get("reason") == "ready_work_with_pending_structured_wait"
+                    and (conversion.get("wait_kind") is None
+                         or not isinstance(conversion.get("wait_kind"), str)
+                         or not ID.fullmatch(conversion["wait_kind"])))
+                or (conversion.get("reason") == "ready_work_without_proven_structured_wait"
+                    and conversion.get("wait_kind") is not None)
+                or conversion.get("reason") not in (
+                    "ready_work_with_pending_structured_wait",
+                    "ready_work_without_proven_structured_wait")
+                or (schema == 6 and conversion.get("reason") !=
+                    "ready_work_with_pending_structured_wait")
+                or (schema == 7 and conversion.get("reason") !=
+                    "ready_work_without_proven_structured_wait")
                 or type(conversion.get("backoff_seconds")) is not int
                 or not 1 <= conversion["backoff_seconds"] <= MAX_NO_PROGRESS_BACKOFF_SECONDS
                 or value.get("ready_work") is not True):
@@ -207,6 +260,9 @@ def progress_projection(value: dict | None) -> dict | None:
         projected["wait_resolution_high_water"] = dict(value["wait_resolution_high_water"])
     if "wait_conversion" in value:
         projected["wait_conversion"] = dict(value["wait_conversion"])
+    for name in sorted(_PROGRESS_FACT_KEYS):
+        if name in value:
+            projected[name] = deepcopy(value[name])
     return projected
 
 

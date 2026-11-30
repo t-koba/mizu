@@ -71,10 +71,10 @@ class FinishOutcomeTests(Fixture):
         [finish] = [t for t in tool_definitions(("finish",), role=role, config=self.config) if t["operation"] == "finish"]
         self.assertIn("Writable units accept done only after configured verification passes.",
                       finish["description"])
-        self.assertIn("Ready work can block parking: a finish outside accepts_ready parks "
-                      "while ready work remains, and the accepted ways forward are to "
-                      "advance an item, record a structured wait on it, or record it blocked.",
-                      finish["description"])
+        self.assertIn("Ready work and progress are observed facts recorded at finish, "
+                      "not kernel verdicts; no finish is refused for them, but "
+                      "integrity failures still are.", finish["description"])
+        self.assertNotIn("Ready work can block parking", finish["description"])
 
     def test_default_opening_states_effects_not_refusals(self):
         opening = self.opening()
@@ -82,8 +82,9 @@ class FinishOutcomeTests(Fixture):
         description, _ = DEFINITIONS["finish"]
         self.assertIn("no wake deadline for a read-only unit", opening)
         self.assertIn("wait_seconds sets a wake deadline", description)
-        self.assertIn("Ready work can block parking:", description)
-        self.assertNotIn("Ready work can block parking:", opening)
+        for text in (opening, description):
+            self.assertIn("Ready work and progress are observed facts recorded at finish", text)
+            self.assertNotIn("Ready work can block parking:", text)
         for text in (opening, description):
             self.assertIn("Finish effects:", text)
             for outcome in ("continue", "wait", "blocked", "done"):
@@ -137,7 +138,7 @@ class FinishOutcomeTests(Fixture):
 
     def test_blocked_only_description_omits_continuation(self):
         description, _ = finish_definition(("blocked",))
-        self.assertIn("blocked=[no_progress, waiting, accepts_ready, ready_check]", description)
+        self.assertIn("blocked=[no_progress, waiting]", description)
         self.assertNotIn("continuation=[", description)
         self.assertNotIn("next_step", description)
 

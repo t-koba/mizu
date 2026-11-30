@@ -197,10 +197,12 @@ class CiWaitTests(CiWaitFixture):
         self.assertEqual(without_blocked_age(after_ack), without_blocked_age(terminal))
         self.assertTrue(should_run(self.project, snapshot, role_name="worker"))
         def handoff(ctx, *_):
-            with self.assertRaisesRegex(Denied, "1 ready item"):
-                ctx.handle("finish", {"outcome": "wait", "summary": "CI observed",
-                                      "state": "Now: CI terminal but work undisposed"})
-            self.assertIsNone(ctx.finished)
+            # A terminal CI wait re-enters the ready page; the finish records
+            # that fact instead of refusing the wait outcome.
+            self.assertEqual(ctx.handle("finish", {"outcome": "wait", "summary": "CI observed",
+                                                   "state": "Now: CI terminal but work undisposed"}),
+                             {"sealed": True})
+            self.assertIs(ctx.finish_ready_work, True)
             (ctx.workspace / "progress.py").write_text("VALUE = 1\n")
             ctx.handle("finish", {"outcome": "continue", "summary": "CI reassessed",
                                   "next_step": 'Repair the exact failed check', "state": "Now: CI terminal.\nNext: Repair the exact failed check"})
@@ -1335,7 +1337,7 @@ class PublicationCiWaitTests(CiWaitFixture):
         (self.project.snapshots.root / 'snapshots' / (pinned['id'] + '.json')).unlink()
         current = self.store.get(item['id'])
         live = liveness(self.store, current['wait'], self.project.snapshots.get(), item=current)
-        self.assertEqual(live, expected)
+        self.assertEqual(without_blocked_age(live), without_blocked_age(expected))
 
     def test_failed_evidence_read_is_unknown_not_impossible_when_manifest_is_gone(self):
         from mizu.work_item_waits import liveness

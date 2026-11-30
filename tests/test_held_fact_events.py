@@ -123,6 +123,27 @@ class HeldFactRoutingTests(Fixture):
         self.assertEqual(self.page("worker", roles=())["events"], [])
         self.assertEqual(self.page("worker", subscribed=False)["events"], [])
 
+    def test_pending_count_is_bounded_role_scoped_and_reports_unknown(self):
+        roles = tuple(self.config.roles)
+
+        def count(observer="worker", **kwargs):
+            return routing.pending_count(self.project, observer, roles=roles, **kwargs)
+
+        self.assertEqual(count(), 0)
+        self.emit()
+        self.assertEqual(count(), 1)
+        self.assertEqual(count("reviewer"), 0)
+        self.assertEqual(count(subscribed=False), 0)
+        routing.record_delivery(self.project, "worker", self.page("worker")["events"])
+        self.assertEqual(count(), 0)
+        for _ in range(routing.MAX_FACTS + 2):
+            self.emit()
+        self.assertEqual(count(), routing.MAX_FACTS)
+        # Malformed author state is unknown, never an invented zero or an
+        # exception in the finish path.
+        write_json(self.project.root / "held-facts" / "events" / "worker.json", {"bad": True})
+        self.assertIsNone(count())
+
     def test_a_role_does_not_receive_its_own_review_of_its_own_snapshot(self):
         self.emit(reviewer="worker")
         self.assertEqual(self.page("worker")["events"], [])

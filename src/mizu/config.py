@@ -123,6 +123,8 @@ DEFAULT_OUTCOME_EFFECTS = {
     "continuation": ("continue", "bounded"),
     "idle": ("wait", "continue"),
     "waiting": ("wait", "blocked"),
+    # Obsolete configuration compatibility only: ready facts are recorded for
+    # every finish, so this value no longer gates or changes any outcome.
     "accepts_ready": ("wait", "blocked"),
 }
 
@@ -136,12 +138,14 @@ class OutcomeEffects:
     continuation: tuple[str, ...] = DEFAULT_OUTCOME_EFFECTS["continuation"]
     idle: tuple[str, ...] = DEFAULT_OUTCOME_EFFECTS["idle"]
     waiting: tuple[str, ...] = DEFAULT_OUTCOME_EFFECTS["waiting"]
+    # Obsolete, retained only so existing configuration tables still parse.
+    # Ready work is recorded as a fact at finish, never judged or gated.
     accepts_ready: tuple[str, ...] = DEFAULT_OUTCOME_EFFECTS["accepts_ready"]
 
     @property
     def ready_check(self) -> tuple[str, ...]:
-        """Outcomes whose finish must validate ready-work evidence."""
-        return self.waiting + self.continuation
+        """Obsolete: ready facts are recorded at finish, never required."""
+        return ()
 
 
 #: Shared-fragment `include` bounds (fixed mechanism, not knobs per ADR-006).

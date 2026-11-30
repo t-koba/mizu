@@ -24,13 +24,9 @@ _FINISH_EFFECTS = (
     ("continuation", "admits another unit through handoff or allowance"),
     ("idle", "is eligible for the idle-with-open-work diagnostic"),
     ("waiting", "parks this unit"),
-    ("accepts_ready", "is accepted with ready work"),
-    ("ready_check", "requires ready-work evidence at finish"),
 )
-#: The ready-inventory parking gate runs on the writer finish path only. A
-#: read-only unit cannot be parked by it, so its contract omits these effects;
-#: an unbound listing keeps the full manual.
-_WRITER_ONLY_EFFECTS = frozenset({"waiting", "accepts_ready", "ready_check"})
+#: Parking is a scheduler fact for writers only; a read-only unit cannot park.
+_WRITER_ONLY_EFFECTS = frozenset({"waiting"})
 #: Fixed upper bound for the derived contract, independent of configuration.
 MAX_FINISH_EFFECT_CONTRACT_CHARS = 2048
 
@@ -97,8 +93,6 @@ def _writer_continuation_contract(outcomes: tuple[str, ...], config: Config | No
         "continuation": effects.continuation,
         "idle": effects.idle,
         "waiting": effects.waiting,
-        "accepts_ready": effects.accepts_ready,
-        "ready_check": effects.ready_check,
     }
     if not writer:
         for name in _WRITER_ONLY_EFFECTS:
@@ -146,19 +140,11 @@ def _writer_continuation_contract(outcomes: tuple[str, ...], config: Config | No
                          "configured no-progress outcome and qualifying work signal, "
                          "but none applies")
         parts.append("Immediate next-step handoff after continue requires " + condition
-                     + "; when any requirement is unmet, no handoff occurs and the "
-                     "unit parks with no deadline until a ready work item or another wake.")
-    if (writer and any(outcome in effects.ready_check
-                       and outcome not in effects.accepts_ready for outcome in selected)):
-        # Naming item actions is only truthful for a role that can transition
-        # items; the parking fact itself holds for every writer. As with the
-        # writer flag, an absent role names the generic fully-granted contract.
-        can_transition = (role is None
-                          or "work_items_transition" in (getattr(role, "capabilities", ()) or ()))
-        parts.append("Ready work can block parking: a finish outside accepts_ready parks "
-                     "while ready work remains"
-                     + (", and the accepted ways forward are to advance an item, record a "
-                        "structured wait on it, or record it blocked." if can_transition else "."))
+                     + "; when any requirement is unmet, no handoff occurs and ready "
+                     "facts are recorded without a verdict.")
+    parts.append("Ready work and progress are observed facts recorded at finish, not "
+                 "kernel verdicts; no finish is refused for them, but integrity "
+                 "failures still are.")
     return " ".join(parts)[:MAX_FINISH_EFFECT_CONTRACT_CHARS]
 
 

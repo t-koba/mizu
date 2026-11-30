@@ -378,7 +378,7 @@ class WriterCiWaitTests(CiWaitFixture):
         self.assertIs(_writer_wait_sources(
             self.project, self.config.roles["worker"]), None)
 
-    def test_unknown_ci_inventory_refuses_parking_only_for_its_holder(self):
+    def test_unknown_ci_inventory_records_unknown_only_for_its_holder(self):
         self.block(key="other-unknown", actor="reviewer")
         args = {"outcome": "wait", "summary": "Waiting on external results",
                 "state": "Now: no eligible ready work"}
@@ -390,10 +390,9 @@ class WriterCiWaitTests(CiWaitFixture):
             page = self.store.page_ready(role_name="worker")
             self.assertEqual(page["total"], 0)
             self.assertFalse(page["coverage_complete"])
-            with self.assertRaisesRegex(Denied, "evidence unavailable or incomplete"):
-                ctx.handle("finish", args)
-            self.assertIsNone(ctx.finished)
-            self.assertFalse((ctx.run_dir / "finish-intent.json").exists())
+            self.assertTrue(ctx.handle("finish", args)["sealed"])
+            self.assertIsNone(ctx.finish_ready_work)
+            self.assertEqual(ctx.finish_ready_inventory, {"status": "unknown"})
 
     def test_exact_held_ci_request_and_terminal_evidence(self):
         # Keep code waits self-resolvable so they do not mask unknown CI evidence.
@@ -447,7 +446,7 @@ class WriterParkingTests(Fixture):
         self.assertIsNone(ctx.finished)
         self.assertFalse((ctx.run_dir / "finish-intent.json").exists())
 
-    def test_wait_and_blocked_accept_ready_work_while_continue_refuses(self):
+    def test_no_progress_continue_records_ready_work_without_refusal(self):
         item = self.ready("ready")
         for status in ("open", "doing"):
             if status == "doing":
@@ -459,9 +458,9 @@ class WriterParkingTests(Fixture):
                     self.assertTrue(self.finish(ctx, outcome)["sealed"])
             ctx = self.context()
             with self.subTest(status=status, outcome="continue"):
-                with self.assertRaisesRegex(Denied, "ready item"):
-                    self.finish(ctx, "continue")
-                self.assert_unsealed(ctx)
+                self.assertTrue(self.finish(ctx, "continue")["sealed"])
+                self.assertFalse(ctx._finish_progress(ctx.snapshot, ctx.finished)["has_progress"])
+                self.assertEqual(ctx.finish_ready_inventory["items"][0]["id"], item["id"])
         self.assertEqual(self.project.work_items.get(item["id"])["status"], "doing")
 
     def test_wait_with_ready_work_parks_until_new_work_without_item_transition(self):
@@ -737,30 +736,35 @@ class WriterParkingTests(Fixture):
         self.project.config = self.config
         self.ready("first ready")
         self.ready("second ready")
-        with self.assertRaisesRegex(Denied, r"2 ready item\(s\)"):
-            self.finish(self.context(), "continue")
+        ctx = self.context()
+        self.assertTrue(self.finish(ctx, "wait")["sealed"])
+        # Two rows are beyond the one-row prompt display but inside the bounded
+        # API page; the finish fact records the whole inventory.
+        self.assertEqual(ctx.finish_ready_inventory["total"], 2)
+        self.assertEqual(ctx.finish_ready_inventory["status"], "observed")
 
     def test_other_role_held_work_does_not_block_writer(self):
         item = self.ready("other holder")
         self.project.work_items.transition(item["id"], expected_rev=1, actor="reviewer", status="doing")
         self.assertTrue(self.finish(self.context())["sealed"])
 
-    def test_unknown_incomplete_truncated_and_unreadable_inventory_refuse(self):
-        ctx = self.context()
+    def test_unknown_incomplete_truncated_and_unreadable_inventory_record_unknown(self):
         store = self.project.work_items
         page = store.page_ready(role_name="worker")
         for bad in ({**page, "coverage_complete": False},
                     {**page, "truncated": True}, {**page, "total": None},
                     {**page, "items": [], "total": 1}, {**page, "signature": None}, {}):
             with self.subTest(page=bad), patch.object(store, "page_ready", return_value=bad):
-                with self.assertRaisesRegex(Denied, "evidence unavailable or incomplete"):
-                    self.finish(ctx)
-                self.assert_unsealed(ctx)
+                ctx = self.context()
+                self.assertTrue(self.finish(ctx)["sealed"])
+                self.assertIsNone(ctx.finish_ready_work)
+                self.assertEqual(ctx.finish_ready_inventory, {"status": "unknown"})
         for error in (Denied, Busy, LimitExceeded, OSError):
             with self.subTest(error=error), patch.object(store, "page_ready", side_effect=error("fixture")):
-                with self.assertRaisesRegex(Denied, "evidence unavailable or incomplete"):
-                    self.finish(ctx)
-                self.assert_unsealed(ctx)
+                ctx = self.context()
+                self.assertTrue(self.finish(ctx)["sealed"])
+                self.assertIsNone(ctx.finish_ready_work)
+                self.assertEqual(ctx.finish_ready_inventory, {"status": "unknown"})
         # The finish scan uses the bounded page API maximum, not the smaller
         # prompt display setting; a real 101-row ready set is incomplete.
         from mizu.work_items import MAX_OPEN_PAGE_ROWS
@@ -769,9 +773,9 @@ class WriterParkingTests(Fixture):
         self.project.config = self.config
         for index in range(MAX_OPEN_PAGE_ROWS + 1):
             self.ready(f"overflow-{index}")
-        with self.assertRaisesRegex(Denied, "evidence unavailable or incomplete"):
-            self.finish(ctx)
-        self.assert_unsealed(ctx)
+        ctx = self.context()
+        self.assertTrue(self.finish(ctx)["sealed"])
+        self.assertEqual(ctx.finish_ready_inventory, {"status": "unknown"})
 
     def test_progress_backed_new_next_permits_ready_work_and_is_immediate(self):
         from mizu.runtime import _writer_next_task
@@ -784,10 +788,10 @@ class WriterParkingTests(Fixture):
         snapshot = self.project.snapshots.get()
         self.assertEqual(_writer_next_task(self.project, snapshot, "worker"), "Inspect the remaining work")
         self.assertTrue(should_run(self.project, snapshot, role_name="worker"))
-        # Repeating a handoff is parking, even with fresh code progress.
+        # Repeating a handoff is an integrity failure, even with fresh code progress.
         ctx = self.context()
         (ctx.workspace / "new.py").write_text("VALUE = 2\n")
-        with self.assertRaisesRegex(Denied, "1 ready item"):
+        with self.assertRaisesRegex(Denied, "next_step repeats the published parent's step"):
             self.finish(ctx, "continue")
         self.assert_unsealed(ctx)
 

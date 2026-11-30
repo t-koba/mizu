@@ -10,9 +10,8 @@ from mizu.protocol import (MAX_FINISH_EFFECT_CONTRACT_CHARS,
 from mizu.unit_prompts import prompt_delta_for, prompt_for
 from support import Fixture
 
-EFFECTS = ("progress", "no_progress", "continuation", "idle", "waiting", "accepts_ready",
-           "ready_check")
-WRITER_ONLY = ("waiting", "accepts_ready", "ready_check")
+EFFECTS = ("progress", "no_progress", "continuation", "idle", "waiting")
+WRITER_ONLY = ("waiting",)
 ROWS = re.compile(r"\b(continue|wait|blocked|done)=\[([^\]]*)\]")
 ADVICE = ("Use outcome=", "ordinary finish", "naming a new proposed follow-up",
           "to pause until", "to report what prevents", "to mark the work complete",
@@ -178,31 +177,24 @@ class FinishOutcomeContractTests(Fixture):
         self.assertNotIn(fact, text)
         self.assertNotIn("wait_seconds", text)
 
-    def test_ready_work_ways_forward_are_writer_only(self):
-        parking = ("Ready work can block parking: a finish outside accepts_ready parks "
-                   "while ready work remains")
-        fact = (parking + ", and the accepted ways forward are to advance an item, "
-                "record a structured wait on it, or record it blocked.")
+    def test_ready_facts_are_recorded_not_judged(self):
+        fact = ("Ready work and progress are observed facts recorded at finish, not "
+                "kernel verdicts; no finish is refused for them, but integrity "
+                "failures still are.")
         role = self.config.roles["consult"]
-        writer = replace(role, workspace="write",
-                         capabilities=(*role.capabilities, "work_items_transition"))
-        contract = _writer_continuation_contract(writer.finish_outcomes, self.config, writer)
-        self.assertIn(fact, contract)
-        self.assert_resolved(contract, self.config, writer)
-        ungranted = replace(role, workspace="write")
-        text = _writer_continuation_contract(ungranted.finish_outcomes, self.config, ungranted)
-        self.assertIn(parking, text)
-        self.assertNotIn("record a structured wait on it", text)
-        self.assertNotIn("record it blocked", text)
-        self.assert_resolved(text, self.config, ungranted)
-        reader = _writer_continuation_contract(role.finish_outcomes, self.config, role)
-        self.assertNotIn(fact, reader)
-        self.assert_resolved(reader, self.config, role)
+        for unit in (role, replace(role, workspace="write")):
+            with self.subTest(workspace=unit.workspace):
+                text = _writer_continuation_contract(unit.finish_outcomes, self.config, unit)
+                self.assertIn(fact, text)
+                self.assertNotIn("Ready work can block parking", text)
+                self.assertNotIn("does not accept ready work", text)
+                self.assertNotIn("ready work item or another wake", text)
+                self.assert_resolved(text, self.config, unit)
         self.configure(effects='accepts_ready = ["continue", "wait", "blocked"]\n')
-        no_gate = replace(self.config.roles["consult"], workspace="write",
-                          capabilities=(*role.capabilities, "work_items_transition"))
+        no_gate = replace(self.config.roles["consult"], workspace="write")
         text = _writer_continuation_contract(no_gate.finish_outcomes, self.config, no_gate)
-        self.assertNotIn(fact, text)
+        self.assertIn(fact, text)
+        self.assertNotIn("Ready work can block parking", text)
         self.assert_resolved(text, self.config, no_gate)
 
     def test_wait_deadline_claim_tracks_the_scheduler_branch(self):
@@ -275,8 +267,7 @@ class FinishOutcomeContractTests(Fixture):
         self.assertIn(prefix + "a step differing from the published parent's step, "
                       "continue in the configured no-progress outcomes, and a selected "
                       "work signal among code; when any requirement is unmet, no handoff "
-                      "occurs and the unit parks with no deadline until a ready work item "
-                      "or another wake.", contract)
+                      "occurs and ready facts are recorded without a verdict.", contract)
         self.assertNotIn("default wait", contract.split(prefix, 1)[1])
         narrowed = replace(writer, progress_signals=("state",))
         self.assertIn(prefix + "a step differing from the published parent's step, a "

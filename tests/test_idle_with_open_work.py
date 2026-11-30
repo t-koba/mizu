@@ -231,6 +231,34 @@ class IdleWithOpenWorkTests(Fixture):
             _progress_record({}, 'worker', (), {name: False for name in PROGRESS_SIGNALS},
                              'wait', wait_resolution_high_water=boundary)
 
+    def test_finish_fact_fields_validate_and_project(self):
+        base = _progress_record({}, "worker", (),
+                                {name: False for name in PROGRESS_SIGNALS}, "wait",
+                                ready_work=True,
+                                ready_inventory={"status": "observed", "total": 2,
+                                                 "items": [{"id": "a"}, {"id": "b"}],
+                                                 "signature": "c" * 64,
+                                                 "coverage_complete": True,
+                                                 "unknown_blocked": 1},
+                                parked_with_undelivered_facts=3)
+        validate_progress(base)
+        projected = progress_projection(base)
+        self.assertEqual(projected["ready_inventory"], base["ready_inventory"])
+        self.assertIsNot(projected["ready_inventory"], base["ready_inventory"])
+        self.assertEqual(projected["parked_with_undelivered_facts"], 3)
+        for bad in ({"status": "observed"}, {"status": "unknown", "total": 0},
+                    {**base["ready_inventory"], "total": 101},
+                    {**base["ready_inventory"], "signature": "bad"},
+                    {**base["ready_inventory"], "coverage_complete": "yes"}):
+            with self.subTest(inventory=bad), self.assertRaises(Denied):
+                validate_progress({**base, "ready_inventory": bad})
+        for bad in (-1, True, 9, "1"):
+            with self.subTest(count=bad), self.assertRaises(Denied):
+                validate_progress({**base, "parked_with_undelivered_facts": bad})
+        with self.assertRaises(Denied):
+            validate_progress({**{k: v for k, v in base.items() if k != "ready_inventory"},
+                               "schema": 1})
+
     def test_progress_counter_signal_and_timestamp_boundaries(self):
         progress = self.park("continue", has_progress=False, ready_work="legacy")["progress"]
 
@@ -263,8 +291,9 @@ class IdleWithOpenWorkTests(Fixture):
         with patch.object(self.project.work_items, "page_ready", side_effect=probe):
             snap = self.run_writer("continue", with_progress=True)
         self.assertEqual(seen.get("limit"), 1)
-        self.assertEqual(snap["progress"]["schema"], 5)
+        self.assertEqual(snap["progress"]["schema"], 8)
         self.assertIs(snap["progress"]["ready_work"], True)
+        self.assertEqual(snap["progress"]["ready_inventory"]["status"], "observed")
         idle = self.status_idle()
         self.assertFalse(idle["active"])
         self.assertEqual(idle["reason"], "has_progress")
@@ -277,7 +306,7 @@ class IdleWithOpenWorkTests(Fixture):
         self.assertFalse(idle["active"])
         self.assertEqual(idle["reason"], "no_ready_work")
 
-    def test_writer_run_binds_unknown_when_probe_unreadable(self):
+    def test_writer_run_uses_full_inventory_when_diagnostic_probe_unreadable(self):
         self.item("ready-but-unreadable")
         real = self.project.work_items.page_ready
 
@@ -290,9 +319,12 @@ class IdleWithOpenWorkTests(Fixture):
 
         with patch.object(self.project.work_items, "page_ready", side_effect=unreadable_finish_probe):
             snap = self.run_writer("continue", with_progress=True)
-        self.assertEqual(snap["progress"]["schema"], 5)
+        self.assertEqual(snap["progress"]["schema"], 8)
         self.assertNotIn("wait_conversion", snap["progress"])
-        self.assertIs(snap["progress"]["ready_work"], None)
+        # The full bounded page is the finish fact; a failing one-row probe
+        # cannot downgrade it to unknown.
+        self.assertIs(snap["progress"]["ready_work"], True)
+        self.assertEqual(snap["progress"]["ready_inventory"]["status"], "observed")
         idle = self.status_idle()
         self.assertFalse(idle["active"])
         self.assertEqual(idle["reason"], "has_progress")
@@ -369,20 +401,20 @@ class IdleWithOpenWorkTests(Fixture):
         # Read-only run created no snapshot.
         self.assertEqual(self.project.snapshots.get()["id"], snap["id"])
 
-    def test_unreadable_at_finish_stays_unknown_after_later_changes(self):
+    def test_unreadable_full_inventory_at_finish_stays_unknown_after_later_changes(self):
         self.item("ready-unreadable")
+        from mizu.work_items import MAX_OPEN_PAGE_ROWS
         real = self.project.work_items.page_ready
 
-        def unreadable_finish_probe(*, limit=25, role_name=None,
-                                    _delivered_wait_resolution_tokens=None):
-            if limit == 1:
+        def unreadable_finish_probe(*, limit=25, role_name=None, **kwargs):
+            if limit == MAX_OPEN_PAGE_ROWS:
                 raise OSError("gone")
-            return real(limit=limit, role_name=role_name,
-                        _delivered_wait_resolution_tokens=_delivered_wait_resolution_tokens)
+            return real(limit=limit, role_name=role_name, **kwargs)
 
         with patch.object(self.project.work_items, "page_ready", side_effect=unreadable_finish_probe):
             snap = self.run_writer("continue", with_progress=True)
         self.assertIs(snap["progress"]["ready_work"], None)
+        self.assertEqual(snap["progress"]["ready_inventory"], {"status": "unknown"})
         self.assertEqual(self.status_idle()["reason"], "has_progress")
         # Later ledger changes do not resolve the recorded unknown.
         self.item("later-work")

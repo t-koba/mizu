@@ -327,6 +327,34 @@ def pending(project, observer, *, roles=None, subscribed=True):
     return {**page, "events": rows}
 
 
+def pending_count(project, observer, *, roles=None, subscribed=True) -> int | None:
+    """Count pending facts from one author's bounded files, or return unknown.
+
+    Unlike event delivery, which safely treats unreadable files as no event,
+    this diagnostic must not turn an evidence gap into a false zero.
+    """
+    try:
+        observer = identifier(observer)
+        names = tuple(project.roles if roles is None else roles)
+        if not subscribed or observer not in names:
+            return 0
+        for name in names:
+            identifier(name)
+        try:
+            facts = read_json(_event_path(project, observer), None, max_bytes=MAX_FACT_BYTES)
+        except FileNotFoundError:
+            return 0
+        if facts is None:
+            return 0
+        _validate_facts(facts, observer)
+        state = _read_state(project, observer)
+        done = set(state["acked"]) | set(state["seen"]) | set(state["attempted"])
+        return min(MAX_FACTS, sum(row["event"] not in done and row.get("reviewer") != observer
+                                  for row in facts["facts"]))
+    except (Denied, LimitExceeded, OSError, ValueError, TypeError, AttributeError, RecursionError):
+        return None
+
+
 def delivery(observer, page):
     """Add observer-bound acknowledgement tokens to a pending page (pure)."""
     identifier(observer)
