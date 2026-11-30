@@ -1005,13 +1005,15 @@ class EngineRunMixin:
 
                 def _pace_uncredited_opening_failure():
                     # A fact that never reached a driver is unseen but can
-                    # still be paced; never credit delivery here.
-                    if context is None or getattr(context, "_opening_handoff_credited", False):
+                    # still be paced; never credit delivery here. Before the
+                    # Context exists no driver was handed anything, so the
+                    # admission-selected facts are the ones still unseen.
+                    if context is not None and getattr(context, "_opening_handoff_credited", False):
                         return
+                    facts = (dispatch_state["failure_events"] if context is None
+                             else getattr(context, "failure_events", None) or [])
                     try:
-                        failure_events.record_attempt(
-                            project, role_name, getattr(context, "failure_events", None) or [],
-                            at=now())
+                        failure_events.record_attempt(project, role_name, facts, at=now())
                     except Exception:
                         pass
 

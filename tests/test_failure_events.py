@@ -521,6 +521,33 @@ class FailureEventRoutingTests(Fixture):
         # the two later event-triggered runs that found no new fact.
         self.assertEqual(read_failure_event(self.project, "reviewer")["generation"], 0)
 
+    def test_pre_context_materialization_failure_paces_admitted_fact_without_delivery(self):
+        emit_failure_event(self.project, "worker", "r1", ProtocolError("boom"))
+        self.subscribe("reviewer", ("unit_failure",))
+        driver = ScriptDriver()
+        engine = Engine(self.config, driver=driver)
+
+        def fail_materialize(*args, **kwargs):
+            raise ProtocolError("synthetic pre-context materialization failure")
+
+        with mock.patch.object(self.project.snapshots, "materialize",
+                               side_effect=fail_materialize) as materialize:
+            for attempt in range(3):
+                if attempt == 0:
+                    with self.assertRaises(ProtocolError):
+                        engine.run(self.project, "reviewer", event_trigger=True)
+                else:
+                    self.assertEqual(engine.run(
+                        self.project, "reviewer", event_trigger=True)["skipped"], "no-event")
+        self.assertEqual(materialize.call_count, 1)
+        self.assertEqual(driver.calls, [])
+        state = read_json(self.ack_path("reviewer"))
+        self.assertEqual(state["acked"], {})
+        self.assertEqual(state["seen"], {})
+        self.assertEqual(state["attempted"]["worker"]["generation"], 0)
+        self.assertEqual(read_failure_event(self.project, "worker")["generation"], 0)
+        self.assertEqual(read_failure_event(self.project, "reviewer")["generation"], 0)
+
     def test_successful_handoff_never_records_an_attempt(self):
         emit_failure_event(self.project, "worker", "r1", ProtocolError("boom"))
         self.subscribe("reviewer", ("unit_failure",))
