@@ -15,7 +15,7 @@ from . import (check_jobs, ci_waits, failure_events, proposal_waits, queue_facts
 from . import scheduling as _scheduling
 from . import scoped_pause as _scoped_pause
 from .run_health import observed_facts
-from .config import ALLOWED_PROGRESS_OUTCOMES, outcome_effects
+from .config import ALLOWED_PROGRESS_OUTCOMES, failure_reaction, outcome_effects
 from .ci_observation import wake_ci_failures
 from .ci_wake import _ci_due_for, _ci_wake_enabled
 from .errors import Denied, LimitExceeded, MizuError
@@ -149,9 +149,13 @@ def _role_events_due(project: Project, snapshot: dict, role_name=None, *,
             # the identical pending truth; self-routing, subscription and
             # already-delivered generations stay excluded there.
             subscribed_failures = "unit_failure" in project.config.roles[name].event_wakes
+            retry = failure_reaction(project.config).get("retry_seconds", 0)
+            if type(retry) is not int or retry < 0:
+                retry = 0
             if (subscribed_failures and failure_events.pending(
                     project, name, roles=tuple(project.config.roles),
-                    subscribed=subscribed_failures)["events"]):
+                    subscribed=subscribed_failures, current_time=time.time(),
+                    retry_seconds=retry)["events"]):
                 return True
         except (Denied, LimitExceeded, OSError, ValueError, TypeError, KeyError, AttributeError):
             pass

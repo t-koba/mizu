@@ -6,11 +6,13 @@ acknowledgement contract and event-trigger admission. The configured
 reaction uses the fact without changing control state.
 """
 import dataclasses
+import datetime as dt
 import json
+import time
 from unittest import mock
 
 from support import Fixture, ScriptDriver
-from mizu import failure_events as routing
+from mizu import dispatch_evidence, failure_events as routing
 from mizu.config import EVENT_WAKE_KINDS, load
 from mizu.errors import ConfigError, Denied, LimitExceeded, MissingFinish, ProtocolError
 from mizu.fs import digest, read_json, write_json
@@ -257,8 +259,8 @@ class FailureEventRoutingTests(Fixture):
         row = self.page("reviewer")["events"][0]
         routing.record_delivery(self.project, "reviewer", [row])
         state = read_json(path)
-        self.assertEqual(state, {"schema": 2, "role": "reviewer",
-                                 "acked": {}, "seen": {"worker": 0}})
+        self.assertEqual(state, {"schema": 3, "role": "reviewer",
+                                 "acked": {}, "seen": {"worker": 0}, "attempted": {}})
         self.assertEqual(self.page("reviewer")["events"], [])
 
     def test_malformed_ack_state_fails_closed(self):
@@ -348,6 +350,172 @@ class FailureEventRoutingTests(Fixture):
         self.assertEqual(engine._dispatch_state(
             self.project, "reviewer", engine.config.roles["reviewer"],
             event_trigger=True)["_dispatch"].admission, "unit_failure")
+
+    def test_pre_handoff_failure_paces_same_generation_without_delivery(self):
+        event = emit_failure_event(self.project, "worker", "run-1", ProtocolError("boom"))
+        self.subscribe("reviewer", ("unit_failure",))
+        row = self.page("reviewer")["events"][0]
+        routing.record_attempt(self.project, "reviewer", [row])
+        # No retry configured: the same generation stays paced indefinitely.
+        self.assertEqual(routing.pending(self.project, "reviewer",
+                                         roles=("worker",))["events"], [])
+        state = read_json(self.ack_path("reviewer"))
+        self.assertEqual(state["schema"], 3)
+        self.assertEqual(state["acked"], {})
+        self.assertEqual(state["seen"], {})
+        self.assertEqual(set(state["attempted"]), {"worker"})
+        self.assertEqual(state["attempted"]["worker"]["generation"], 0)
+        # The fact still exists; nothing delivered or acknowledged it.
+        self.assertEqual(read_failure_event(self.project, "worker")["generation"],
+                         event["generation"])
+
+    def test_new_source_generation_admits_after_pacing(self):
+        emit_failure_event(self.project, "worker", "r1", ProtocolError("one"))
+        self.subscribe("reviewer", ("unit_failure",))
+        routing.record_attempt(self.project, "reviewer", self.page("reviewer")["events"])
+        self.assertEqual(routing.pending(self.project, "reviewer",
+                                         roles=("worker",))["events"], [])
+        emit_failure_event(self.project, "worker", "r2", ProtocolError("two"))
+        row = routing.pending(self.project, "reviewer", roles=("worker",))["events"][0]
+        self.assertEqual(row["event"], "unit_failure:worker:1")
+        state = read_json(self.ack_path("reviewer"))
+        self.assertEqual(state["attempted"]["worker"]["generation"], 0)
+        self.assertEqual(state["acked"], {})
+        self.assertEqual(state["seen"], {})
+
+    def test_configured_retry_admits_after_window(self):
+        emit_failure_event(self.project, "worker", "r1", ProtocolError("boom"))
+        self.subscribe("reviewer", ("unit_failure",))
+        start = dt.datetime(2026, 1, 1, tzinfo=dt.timezone.utc)
+        routing.record_attempt(self.project, "reviewer", self.page("reviewer")["events"],
+                               at=start.isoformat())
+        at = start.timestamp()
+        def pending(t, retry):
+            return routing.pending(self.project, "reviewer", roles=("worker",),
+                                   current_time=t, retry_seconds=retry)["events"]
+        self.assertEqual(pending(at + 30, 60), [])
+        self.assertEqual(pending(at + 61, 60)[0]["event"], "unit_failure:worker:0")
+        self.assertEqual(pending(at + 61, 0), [])
+        self.assertEqual(pending(at + 10_000, 0), [])
+        self.assertEqual(pending(float("nan"), 60), [])
+        self.assertEqual(pending(at + 61, True), [])
+
+    def test_record_attempt_does_not_mark_delivery(self):
+        emit_failure_event(self.project, "worker", "r1", ProtocolError("boom"))
+        self.subscribe("reviewer", ("unit_failure",))
+        row = self.page("reviewer")["events"][0]
+        routing.record_attempt(self.project, "reviewer", [row])
+        state = read_json(self.ack_path("reviewer"))
+        self.assertEqual(state["acked"], {})
+        self.assertEqual(state["seen"], {})
+        routing.record_delivery(self.project, "reviewer", [row])
+        state = read_json(self.ack_path("reviewer"))
+        self.assertEqual(state["acked"], {})
+        self.assertEqual(state["seen"], {"worker": 0})
+        routing.acknowledge(self.project, "reviewer", [row])
+        state = read_json(self.ack_path("reviewer"))
+        self.assertEqual(state["acked"], {"worker": 0})
+        self.assertEqual(state["seen"], {"worker": 0})
+        self.assertEqual(state["attempted"]["worker"]["generation"], 0)
+
+    def test_legacy_schema2_state_reads_and_upgrades_on_attempt(self):
+        emit_failure_event(self.project, "worker", "r1", ProtocolError("boom"))
+        self.subscribe("reviewer", ("unit_failure",))
+        row = self.page("reviewer")["events"][0]
+        path = self.ack_path("reviewer")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        write_json(path, {"schema": 2, "role": "reviewer",
+                          "acked": {"worker": 0}, "seen": {}})
+        self.assertEqual(self.page("reviewer")["events"], [])
+        routing.record_attempt(self.project, "reviewer", [row],
+                               at="2026-01-01T00:00:00Z")
+        state = read_json(path)
+        self.assertEqual(state, {"schema": 3, "role": "reviewer",
+                                 "acked": {"worker": 0}, "seen": {},
+                                 "attempted": {"worker": {
+                                     "generation": 0, "at": "2026-01-01T00:00:00Z"}}})
+
+    def test_malformed_attempt_state_paces_without_raising(self):
+        emit_failure_event(self.project, "worker", "r1", ProtocolError("boom"))
+        self.subscribe("reviewer", ("unit_failure",))
+        path = self.ack_path("reviewer")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        for attempted in ({"worker": {"generation": "0", "at": "t"}},
+                          {"worker": {"generation": 0, "at": "not-a-date"}},
+                          []):
+            with self.subTest(attempted=attempted):
+                write_json(path, {"schema": 3, "role": "reviewer",
+                                  "acked": {}, "seen": {}, "attempted": attempted})
+                self.assertEqual(routing.pending(
+                    self.project, "reviewer", roles=("worker",),
+                    current_time=time.time(), retry_seconds=60)["events"], [])
+
+    def test_pre_handoff_failure_paces_opening_fact_without_a_new_admission(self):
+        emit_failure_event(self.project, "worker", "r1", ProtocolError("boom"))
+        self.subscribe("reviewer", ("unit_failure",))
+        driver = ScriptDriver(lambda ctx, prompt, profile=None: ctx.handle(
+            "finish", {"outcome": "wait", "summary": "Seen", "state": "Next."}))
+        engine = Engine(self.config, driver=driver)
+
+        def fail_projection(*args, **kwargs):
+            raise ProtocolError("synthetic pre-handoff projection failure")
+
+        with mock.patch.object(dispatch_evidence, "capture_projection",
+                               side_effect=fail_projection) as capture:
+            for attempt in range(3):
+                if attempt == 0:
+                    with self.assertRaises(ProtocolError):
+                        engine.run(self.project, "reviewer", event_trigger=True)
+                else:
+                    self.assertEqual(engine.run(
+                        self.project, "reviewer", event_trigger=True)["skipped"], "no-event")
+        self.assertEqual(capture.call_count, 1)
+        self.assertEqual(driver.calls, [])
+        state = read_json(self.ack_path("reviewer"))
+        self.assertEqual(state["acked"], {})
+        self.assertEqual(state["seen"], {})
+        self.assertEqual(state["attempted"]["worker"]["generation"], 0)
+        self.assertEqual(read_failure_event(self.project, "worker")["generation"], 0)
+        # The observer's own terminal failure is recorded once, not grown by
+        # the two later event-triggered runs that found no new fact.
+        self.assertEqual(read_failure_event(self.project, "reviewer")["generation"], 0)
+
+    def test_successful_handoff_never_records_an_attempt(self):
+        emit_failure_event(self.project, "worker", "r1", ProtocolError("boom"))
+        self.subscribe("reviewer", ("unit_failure",))
+
+        def fail_after_handoff(context, prompt, profile=None):
+            raise ProtocolError("observer failed after the handoff")
+
+        engine = Engine(self.config, driver=ScriptDriver(fail_after_handoff))
+        with self.assertRaises(ProtocolError):
+            engine.run(self.project, "reviewer")
+        state = read_json(self.ack_path("reviewer"))
+        self.assertEqual(state["acked"], {})
+        self.assertEqual(state["seen"], {"worker": 0})
+        self.assertEqual(state["attempted"], {})
+
+    def test_configured_retry_reopens_both_admission_paths(self):
+        from mizu.role_admission import _role_events_due
+        emit_failure_event(self.project, "worker", "r1", ProtocolError("boom"))
+        self.subscribe("reviewer", ("unit_failure",))
+        limits = dataclasses.replace(self.config.limits, failure_pause_scope="role",
+                                     failure_pause_retry_seconds=60)
+        config = dataclasses.replace(self.config, limits=limits)
+        self.project.config = config
+        engine = Engine(config, driver=ScriptDriver())
+        snap = self.project.snapshots.get()
+        for seconds, due in ((10, False), (61, True)):
+            with self.subTest(seconds=seconds):
+                at = (dt.datetime.now(dt.timezone.utc)
+                      - dt.timedelta(seconds=seconds)).isoformat()
+                write_json(self.ack_path("reviewer"), {
+                    "schema": 3, "role": "reviewer", "acked": {}, "seen": {},
+                    "attempted": {"worker": {"generation": 0, "at": at}}})
+                dispatch = engine._dispatch_state(
+                    self.project, "reviewer", config.roles["reviewer"], event_trigger=True)
+                self.assertEqual("skip" not in dispatch, due)
+                self.assertEqual(_role_events_due(self.project, snap, "reviewer"), due)
 
     def test_coarse_watch_follows_the_subscription(self):
         from mizu.services import event_watches

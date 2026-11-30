@@ -8,24 +8,30 @@ to ``unit_failure`` through ``roles.<name>.event_wakes``. It never interprets
 the recorded error text.
 
 Each observer owns one small acknowledgement file mapping a source role to the
-highest generation it has explicitly acknowledged, and to the highest generation
-actually delivered into an opening. Delivery bounds automatic retries: the same
-source generation is delivered once per observer, while acknowledgement remains
-an explicit, separate act by a completed unit. Reads touch only configured role
-names and bounded files; malformed or oversized state fails closed. Tokens are
-observer-bound like work-item event tokens and add no authority: acknowledgement
-also requires a delivered token selected in a completed unit.
+highest generation it has explicitly acknowledged, to the highest generation
+actually delivered into an opening, and to the highest generation attempted
+without a handoff. Delivery bounds automatic retries: the same source generation
+is delivered once per observer, while acknowledgement remains an explicit,
+separate act by a completed unit. An attempt that never reached a unit is paced
+without being marked delivered; an operator-configured spacing can re-admit it.
+Reads touch only configured role names and bounded files; malformed or oversized
+state fails closed. Tokens are observer-bound like work-item event tokens and
+add no authority: acknowledgement also requires a delivered token selected in a
+completed unit.
 """
 from __future__ import annotations
 
+import datetime as dt
+import math
+
 from .errors import Denied
-from .fs import canonical, digest, identifier, mkdir, read_json, write_json
+from .fs import canonical, digest, identifier, mkdir, now, read_json, write_json
 from .run_health import (FAILURE_EVENT_KIND, MAX_ERROR_TEXT, MAX_FAILURE_EVENT_BYTES,
                          MAX_FAILURE_GENERATION, MAX_UNIT_CHARS, read_failure_event)
 from .smoke_refs import record_lock
 
 SOURCE = FAILURE_EVENT_KIND
-SCHEMA = 2
+SCHEMA = 3
 #: Ceiling for one observer's durable acknowledgement generation map.
 MAX_ACK_BYTES = 8192
 
@@ -66,17 +72,21 @@ def _row(fact):
             "at": fact["at"], "generation": generation, "evidence": _evidence(source)}
 
 
-def _validate_acks(value, observer):
-    # Schema 1 held only `acked`; it is read as an empty delivery map and the
-    # next write upgrades the file. Later schemas require both maps.
+_ACK_KEYS = {1: {"schema", "role", "acked"},
+             2: {"schema", "role", "acked", "seen"},
+             SCHEMA: {"schema", "role", "acked", "seen", "attempted"}}
+
+
+def _validate_acks(value, observer, *, check_attempted=True):
+    # Earlier schemas held only `acked`, then `acked` and `seen`; both are read
+    # as empty new maps for the missing generations and upgraded on the next
+    # write. Writers validate every map; readers may leave pacing state to the
+    # caller so malformed attempts fail closed instead of admitting a fact.
     if (not isinstance(value, dict) or value.get("role") != observer
-            or type(value.get("schema")) is not int or value["schema"] not in (1, SCHEMA)
+            or type(value.get("schema")) is not int or value["schema"] not in _ACK_KEYS
             or not isinstance(value.get("acked"), dict)):
         raise Denied("Malformed unit-failure acknowledgement state")
-    if (set(value) != {"schema", "role", "acked"}
-            and set(value) != {"schema", "role", "acked", "seen"}):
-        raise Denied("Malformed unit-failure acknowledgement state")
-    if (value["schema"] == SCHEMA) != ("seen" in value):
+    if set(value) != _ACK_KEYS[value["schema"]]:
         raise Denied("Malformed unit-failure acknowledgement state")
     seen = value.get("seen", {})
     if (not isinstance(seen, dict)
@@ -88,9 +98,24 @@ def _validate_acks(value, observer):
             if (type(generation) is not int
                     or not 0 <= generation <= MAX_FAILURE_GENERATION):
                 raise Denied("Malformed unit-failure acknowledgement generation")
+    attempted = value.get("attempted", {})
+    if not check_attempted:
+        return
+    if not isinstance(attempted, dict):
+        raise Denied("Malformed unit-failure attempt state")
+    for source, record in attempted.items():
+        identifier(source)
+        if (not isinstance(record, dict) or set(record) != {"generation", "at"}
+                or type(record["generation"]) is not int
+                or not 0 <= record["generation"] <= MAX_FAILURE_GENERATION
+                or not isinstance(record["at"], str) or len(record["at"]) > MAX_UNIT_CHARS):
+            raise Denied("Malformed unit-failure attempt state")
+    if len(canonical({"acked": value["acked"], "seen": seen,
+                      "attempted": attempted})) > MAX_ACK_BYTES:
+        raise Denied("Malformed unit-failure acknowledgement state")
 
 
-def _read_acks(project, observer, roles=None):
+def _read_acks(project, observer, roles=None, *, check_attempted=True):
     """One validated generation of an observer's map, or an empty new map."""
     identifier(observer)
     try:
@@ -98,27 +123,60 @@ def _read_acks(project, observer, roles=None):
     except FileNotFoundError:
         value = None
     if value is None:
-        return {"schema": SCHEMA, "role": observer, "acked": {}, "seen": {}}
-    _validate_acks(value, observer)
+        return {"schema": SCHEMA, "role": observer, "acked": {}, "seen": {}, "attempted": {}}
+    _validate_acks(value, observer, check_attempted=check_attempted)
+    attempted = value.get("attempted", {})
     state = {"schema": SCHEMA, "role": observer, "acked": value["acked"],
-             "seen": value.get("seen", {})}
+             "seen": value.get("seen", {}),
+             "attempted": attempted if isinstance(attempted, dict) else None}
     if roles is None:
         return state
     # State for a role not configured in this project is retained but never
     # selected as a wake source.
-    return {**state, "acked": {source: generation for source, generation in state["acked"].items()
-                               if source in roles},
-            "seen": {source: generation for source, generation in state["seen"].items()
-                     if source in roles}}
+    filtered = {**state,
+                "acked": {source: generation for source, generation in state["acked"].items()
+                          if source in roles},
+                "seen": {source: generation for source, generation in state["seen"].items()
+                         if source in roles}}
+    if isinstance(state["attempted"], dict):
+        filtered["attempted"] = {source: record for source, record in state["attempted"].items()
+                                 if source in roles}
+    return filtered
 
 
-def pending(project, observer, *, roles=None, subscribed=True):
+def _as_datetime(value):
+    """Parse an ISO instant (or an epoch number) as an aware UTC datetime."""
+    if type(value) in (int, float):
+        return dt.datetime.fromtimestamp(value, dt.timezone.utc)
+    if not isinstance(value, str):
+        raise TypeError("Invalid instant")
+    parsed = dt.datetime.fromisoformat(value.replace("Z", "+00:00"))
+    return parsed if parsed.tzinfo is not None else parsed.replace(tzinfo=dt.timezone.utc)
+
+
+def _retry_due(attempt, current_time, retry_seconds):
+    """Whether an explicitly configured spacing has elapsed for one attempt."""
+    if (type(retry_seconds) is not int or retry_seconds <= 0
+            or type(current_time) not in (int, float)):
+        return False
+    try:
+        return (math.isfinite(current_time)
+                and _as_datetime(current_time)
+                >= _as_datetime(attempt["at"]) + dt.timedelta(seconds=retry_seconds))
+    except (KeyError, TypeError, ValueError, OverflowError, OSError):
+        return False
+
+
+def pending(project, observer, *, roles=None, subscribed=True, current_time=None,
+            retry_seconds=0):
     """One latest unacknowledged fact per configured source role.
 
     ``subscribed`` reflects ``roles.<name>.event_wakes``: an unsubscribed
     observer sees no failure facts. A generation already delivered into an
-    opening is not pending again; acknowledgement is a separate act. A role
-    never routes its own failure to
+    opening is not pending again; acknowledgement is a separate act. A
+    generation attempted without a handoff is likewise paced until a higher
+    generation arrives or a positive ``retry_seconds`` has elapsed at a finite
+    ``current_time``. A role never routes its own failure to
     itself: a failed unit cannot acknowledge it, so self-routing would repeat
     the fact on every event-triggered run. Malformed facts or acknowledgement
     state fail closed instead of guessing a generation.
@@ -130,7 +188,9 @@ def pending(project, observer, *, roles=None, subscribed=True):
     names = tuple(project.roles if roles is None else roles)
     for name in names:
         identifier(name)
-    state = _read_acks(project, observer, roles=set(names))
+    state = _read_acks(project, observer, roles=set(names), check_attempted=False)
+    if state["attempted"] is None:
+        return page  # Unreadable pacing state contributes no event.
     rows = []
     for name in names:
         if name == observer:
@@ -142,6 +202,17 @@ def pending(project, observer, *, roles=None, subscribed=True):
         delivered = max(state["acked"].get(name, -1), state["seen"].get(name, -1))
         if generation <= delivered:
             continue
+        attempt = state["attempted"].get(name)
+        if attempt is not None:
+            if (not isinstance(attempt, dict) or set(attempt) != {"generation", "at"}
+                    or type(attempt["generation"]) is not int
+                    or not 0 <= attempt["generation"] <= MAX_FAILURE_GENERATION
+                    or not isinstance(attempt["at"], str)
+                    or len(attempt["at"]) > MAX_UNIT_CHARS):
+                continue  # Malformed pacing state: no event from this source.
+            if (attempt["generation"] >= generation
+                    and not _retry_due(attempt, current_time, retry_seconds)):
+                continue
         rows.append(_row(fact))
     return {**page, "events": rows}
 
@@ -183,6 +254,63 @@ def _validated_payload(observer, event):
             or len(canonical(payload)) > MAX_FAILURE_EVENT_BYTES):
         raise Denied("Invalid unit-failure acknowledgement event")
     return payload
+
+
+def _validated_attempt(observer, event):
+    """Validate an opening failure row with or without an added delivery token."""
+    if not isinstance(event, dict):
+        raise Denied("Invalid unit-failure attempt event")
+    payload = {key: value for key, value in event.items() if key != "ack_token"}
+    if set(payload) != _ROW_KEYS:
+        raise Denied("Invalid unit-failure attempt event")
+    token = event.get("ack_token")
+    identifier(observer)
+    return _validated_payload(
+        observer, {**payload, "ack_token": _token(observer, payload) if token is None else token})
+
+
+def record_attempt(project, observer, events, *, at=None):
+    """Pace opening facts that were never handed to a unit.
+
+    Host-only, after a terminal failure before the prompt handoff. Only the
+    highest attempted generation per source is stored; no fact is delivered or
+    acknowledged, and neither delivery map is changed. Never raises, so
+    bookkeeping cannot alter the failure it observes.
+    """
+    try:
+        identifier(observer)
+        if not isinstance(events, (list, tuple)) or not events:
+            return
+        when = now() if at is None else at
+        if not isinstance(when, str) or not when:
+            return
+        selected = []
+        for event in events:
+            try:
+                selected.append(_validated_attempt(observer, event))
+            except Exception:
+                continue
+        if not selected:
+            return
+        with record_lock(project.root):
+            state = _read_acks(project, observer)
+            changed = False
+            for payload in selected:
+                source = payload["role"]
+                generation = payload["generation"]
+                previous = state["attempted"].get(source)
+                if (isinstance(previous, dict) and type(previous.get("generation")) is int
+                        and previous["generation"] >= generation):
+                    continue
+                state["attempted"][source] = {"generation": generation, "at": when}
+                changed = True
+            if changed:
+                _validate_acks(state, observer)
+                path = _ack_path(project, observer)
+                mkdir(path.parent)
+                write_json(path, state)
+    except Exception:
+        return
 
 
 def acknowledgement_payload(observer, event):

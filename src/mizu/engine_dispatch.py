@@ -13,7 +13,7 @@ from . import (check_jobs, ci_waits, failure_events, lock_diagnostics,
                proposal_waits, queue_facts, work_item_events)
 from . import scheduling as _scheduling
 from .ci_wake import _ci_due_for, _ci_due_for_with_facts
-from .config import role_work_item_events_limit
+from .config import failure_reaction, role_work_item_events_limit
 from .errors import Denied
 from .fs import digest
 from .role_admission import (_on_change_observed, _progress_self_admits,
@@ -65,10 +65,14 @@ class EngineDispatchMixin:
         terminal_page = work_item_events.delivery(role_name, terminal_page)
         terminal_events = terminal_page["events"]
         subscribed_failures = "unit_failure" in role.event_wakes
+        retry = failure_reaction(self.config).get("retry_seconds", 0)
+        if type(retry) is not int or retry < 0:
+            retry = 0
         failure_page = failure_events.delivery(
             role_name, failure_events.pending(
                 project, role_name, roles=tuple(self.config.roles),
-                subscribed=subscribed_failures))
+                subscribed=subscribed_failures, current_time=time.time(),
+                retry_seconds=retry))
         failure_events_rows = failure_page["events"]
         wait_limit = project.config.limits.wait_events_limit
         ci_events, ci_manifest = ci_waits.delivery(work_items, role_name, limit=wait_limit)

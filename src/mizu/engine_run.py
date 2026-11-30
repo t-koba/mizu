@@ -467,7 +467,9 @@ class EngineRunMixin:
                                                           opening_results, run_id)
                     except (Denied, OSError, ValueError, TypeError):
                         pass
+                    context._opening_handoff_credited = True
 
+                context._opening_handoff_credited = False
                 context._opening_handoff = credit_opening_handoff
                 dispatch_evidence.capture_projection(context, role.profile, prompt_mode,
                                                      session_key, rotation, session_dir)
@@ -1000,11 +1002,25 @@ class EngineRunMixin:
                     write_json(run_dir / "error.json", error)
                     if result is not None:
                         write_json(run_dir / "result.json", {**result, "status": "interrupted", **error})
+
+                def _pace_uncredited_opening_failure():
+                    # A fact that never reached a driver is unseen but can
+                    # still be paced; never credit delivery here.
+                    if context is None or getattr(context, "_opening_handoff_credited", False):
+                        return
+                    try:
+                        failure_events.record_attempt(
+                            project, role_name, getattr(context, "failure_events", None) or [],
+                            at=now())
+                    except Exception:
+                        pass
+
                 if handled:
                     counts_as_failure = handled.get("counts_as_failure", False)
                     if type(counts_as_failure) is not bool:
                         raise ConfigError("Invalid selector counts_as_failure policy")
                     if counts_as_failure:
+                        _pace_uncredited_opening_failure()
                         _record_health_failure(project, role_name, run_id, exc,
                                                failure_reaction(self.config), cause=cause,
                                                resolved=resolved)
@@ -1025,6 +1041,7 @@ class EngineRunMixin:
                     _record_missing_finish_only(project, role_name, run_id, exc, cause=cause,
                                                 resolved=resolved)
                 else:
+                    _pace_uncredited_opening_failure()
                     _record_health_failure(project, role_name, run_id, exc,
                                            failure_reaction(self.config), cause=cause,
                                            resolved=resolved)
