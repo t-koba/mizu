@@ -739,8 +739,10 @@ reason; that adapter reason is shown verbatim to the holder. A held
 absent: a pinned manifest is not a retention root, and its content-addressed
 identity cannot reappear, so no later fact can satisfy the wait. A recorded
 terminal result takes precedence and stays `terminal`: it resolves from the
-stored code digest and branch without the pinned manifest. An unreadable or
-malformed manifest is not proven absence and stays pending or unknown.
+stored code digest and branch without the pinned manifest when the read
+succeeds; a failed evidence read is `unknown`, never `impossible`. An
+unreadable or malformed manifest is not proven absence and stays pending or
+unknown.
 `yes` and
 `unknown` answers, adapter failures, current CI evidence, an unresolvable
 receipt route and bounded read errors leave the wait `pending`. The adapter

@@ -1337,6 +1337,20 @@ class PublicationCiWaitTests(CiWaitFixture):
         live = liveness(self.store, current['wait'], self.project.snapshots.get(), item=current)
         self.assertEqual(live, expected)
 
+    def test_failed_evidence_read_is_unknown_not_impossible_when_manifest_is_gone(self):
+        from mizu.work_item_waits import liveness
+        pinned = self.snapshot
+        self.descendant('move head')
+        item = self.block(wait={**self.wait, 'snapshot_id': pinned['id']})
+        snapshots = self.project.snapshots
+        (snapshots.root / 'snapshots' / (pinned['id'] + '.json')).unlink()
+        current = self.store.get(item['id'])
+        with patch('mizu.ci_waits.terminal_evidence', side_effect=OSError('read refused')):
+            live = liveness(self.store, current['wait'], snapshots.get(), item=current)
+        self.assertEqual((live['state'], live['reason']), ('unknown', 'unreadable'))
+        self.assertNotIn('outcome', live)
+        self.assertNotIn('evidence', live)
+
     def test_unretained_pinned_snapshot_reports_impossible_and_unlocks_holder(self):
         from mizu.work_item_waits import liveness
         pinned = self.snapshot

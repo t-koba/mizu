@@ -243,12 +243,10 @@ def _liveness(store, wait, snapshot, *, item=None, writer_roles=None, ci_unreach
             from . import ci_waits
             # A recorded terminal result resolves from the stored code digest
             # and branch without the pinned manifest, and is stronger than a
-            # reclaimed manifest: the wait is satisfied, not impossible.
-            try:
-                observed = ci_waits.terminal_evidence(store, item)
-            except (Busy, ConfigError, Denied, LimitExceeded, OSError, ValueError,
-                    TypeError, KeyError, RecursionError):
-                observed = None
+            # reclaimed manifest: the wait is satisfied, not impossible. A
+            # failed read propagates to the outer handler, as it does when the
+            # manifest is present, so an unknown cannot become an impossibility.
+            observed = ci_waits.terminal_evidence(store, item)
             if observed is not None:
                 return terminal_result(observed)
             return result("impossible", "pinned_snapshot_not_retained")
