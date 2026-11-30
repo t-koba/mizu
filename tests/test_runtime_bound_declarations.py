@@ -1997,6 +1997,8 @@ RANGE_ARGUMENTS = {
         '0', 'mechanism', 'scheduler evidence / begin disjoint adjacent-pair grouping at the first entry'),
     ('scheduler_evidence.py', 'summarize', 2, 0): (
         '2', 'mechanism', 'scheduler evidence / adjacent-pair stride'),
+    ('snapshot.py', 'Snapshots._child_ancestry', 0, 0): (
+        '1', 'mechanism', 'snapshot ancestry / the first lifting entry is the direct parent'),
     ('snapshot.py', 'Snapshots.merge', 0, 0): (
         '1', 'mechanism', 'snapshot merge / begin path-component traversal after the root'),
     ('snapshot.py', 'Snapshots.validate_paths', 0, 0): (
@@ -2076,6 +2078,12 @@ SYMBOLIC_RANGE_ARGUMENTS = {
     ('scheduler_evidence.py', 'summarize', 1, 0): (
         'len(sequence) - 1', 'mechanism',
         'scheduler evidence / adjacent-pair scan stops before an unmatched final entry'),
+    ('snapshot.py', 'Snapshots._child_ancestry', 1, 0): (
+        'min(self.history_index, depth.bit_length())', 'configured policy',
+        'snapshot ancestry / lift entries bounded by limits.history_index and actual depth'),
+    ('snapshot.py', 'Snapshots._descendant_distance_from.distance', 0, 0): (
+        'steps.bit_length()', 'configured policy',
+        'snapshot ancestry / one bit per distance doubling, bounded by limits.history_index'),
     ('snapshot.py', 'Snapshots.merge', 0, 0): (
         'self.history_index', 'configured policy',
         'snapshot merge / ancestry walk bounded by limits.history_index parent edges'),

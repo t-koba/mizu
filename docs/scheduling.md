@@ -685,12 +685,14 @@ branch, SHA or publication ID overrides are refused. Stored reads revalidate the
 immutable snapshot/digest and pinned branch, not current configuration or rolling
 history membership. A later snapshot or branch-head change never rebases the wait.
 With `vcs.ci_wait_descendants = true` (the default), the host may also
-observe a retained published snapshot that is a **strict descendant** of the
-pinned snapshot. It validates the exact immutable manifests and every `parent`
-link, allowing at most `limits.history_index` edges, using the same ancestry
-contract as host publisher supersession. History order alone proves nothing;
-missing/legacy parents, incomplete chains and over-budget ancestry cannot
-resolve a wait. `false` preserves exact-only observation. Receipt-pinned `ci`
+observe a published snapshot that is a **strict descendant** of the pinned
+snapshot. Every snapshot carries an immutable binary-lifting ancestor fact
+recorded at creation; the proof follows at most `limits.history_index` lifting
+entries, so a descendant beyond the rolling history window can still be
+proven. Snapshots without the fact use a bounded parent walk instead. History
+order alone proves nothing; missing or incomplete facts, missing manifests and
+over-budget reads cannot resolve a wait. `false` preserves exact-only
+observation. Receipt-pinned `ci`
 waits do not use descendants. Neither policy nor a later publication changes the
 original wait, its branch, or its delivery binding.
 

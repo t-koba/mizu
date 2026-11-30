@@ -42,8 +42,9 @@ and nonblank text character bounds are explicit, positive integers at most
 `PREVIEW_BYTES` (128 KiB). This source-record ceiling keeps the projected outcome
 comfortably within the existing 1 MiB prompt frame. `newer_snapshot` is an exact
 `{snapshot_id, code_digest}` reference, like the subject, not a head or prefix.
-It proves strict descent from the subject using immutable parent links, bounded
-by the configured `limits.history_index`. An absent or incomplete reference
+It proves strict descent from the subject using immutable snapshot ancestry
+facts, bounded per response by the configured `limits.history_index`; snapshots
+without the fact use a bounded parent walk. An absent or incomplete reference
 refuses the record write; it is never proof of supersession. Only the exact
 `refused`/`reason` and `superseded`/`replacement` variants shown above are
 accepted for this route; unsupported or incomplete variants fail configuration

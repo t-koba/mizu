@@ -1319,35 +1319,55 @@ class PublicationCiWaitTests(CiWaitFixture):
             self.assertEqual(event["snapshot_relation"], "strict_descendant")
             self.assertEqual(event["conclusion"], "success")
 
-    def test_descendant_ancestry_is_strict_complete_and_edge_bounded(self):
+    def test_publication_ci_wait_reaches_descendant_beyond_history_index(self):
+        # The operator's fixed check: 100 snapshots after pinning, history_index=8.
         item = self.block()
-        one = self.descendant('one')
-        two = self.descendant('two')
-        three = self.descendant('three')
-        for snap in (one, two, three):
-            self.publish_descendant(snap, source=snap['id'][:40])
-        with patch.object(self.project.snapshots, 'history_index', 2):
-            resolved = ci_waits._candidate_wait(self.store, item['wait'], two['id'])
-            self.assertEqual(resolved['observed_snapshot']['snapshot_id'], two['id'])
-            for sid in (three['id'], self.snapshot['id']):
-                with self.subTest(sid=sid), self.assertRaises(Denied):
-                    ci_waits._candidate_wait(self.store, item['wait'], sid)
-            with patch.object(self.project.snapshots, '_history_ids', return_value=[three['id']]):
+        snapshots = self.project.snapshots
+        with patch.object(snapshots, 'history_index', 8):
+            chain = [self.descendant(f'deep-{i}') for i in range(100)]
+            receipt = self.publish_descendant(chain[-1])
+            self.assertNotIn(self.snapshot['id'], snapshots._history_ids())
+            result = self.poll_until_observed(ticks=12)
+            self.assertTrue(result['observed'] >= 1)
+            event = next(event for event in self.delivery_context().wait_events
+                         if event['kind'] == 'ci')
+            self.assertEqual(event['snapshot_relation'], 'strict_descendant')
+            self.assertEqual(event['observed_snapshot'],
+                             {'snapshot_id': chain[-1]['id'],
+                              'code_digest': chain[-1]['code_digest']})
+            self.assertEqual(event['publication_id'], receipt['publication_id'])
+
+    def test_descendant_ancestry_is_strict_complete_and_lift_bounded(self):
+        item = self.block()
+        snapshots = self.project.snapshots
+        with patch.object(snapshots, 'history_index', 2):
+            one, two, three, four = [self.descendant(label) for label in ('one', 'two', 'three', 'four')]
+            for snap in (one, two, three, four):
+                self.publish_descendant(snap, source=snap['id'][:40])
+            for snap in (two, three):
+                resolved = ci_waits._candidate_wait(self.store, item['wait'], snap['id'])
+                self.assertEqual(resolved['observed_snapshot']['snapshot_id'], snap['id'])
+            with self.assertRaisesRegex(Denied, 'Ancestry fact incomplete within history budget'):
+                ci_waits._candidate_wait(self.store, item['wait'], four['id'])
+            with self.assertRaises(Denied):
+                ci_waits._candidate_wait(self.store, item['wait'], self.snapshot['id'])
+            with patch.object(snapshots, '_history_ids', return_value=[four['id']]):
                 result, adapter = self.poll()
                 self.assertEqual(result['observed'], 0)
                 adapter.assert_not_called()
-            with patch.object(self.project.snapshots, '_history_ids', return_value=[two['id']]):
+            with patch.object(snapshots, '_history_ids', return_value=[three['id']]):
                 self.poll_until_observed()
-            self.assertEqual(self.delivery_context().wait_events[0]['observed_snapshot']['snapshot_id'], two['id'])
-        # Losing a middle manifest is not permission to infer ancestry from history order.
-        path = self.project.snapshots.root / 'snapshots' / (one['id'] + '.json')
+            self.assertEqual(self.delivery_context().wait_events[0]['observed_snapshot']['snapshot_id'], three['id'])
+        # Three edges must land at two before jumping to the root. Losing that
+        # middle manifest is not permission to infer ancestry from history order.
+        path = snapshots.root / 'snapshots' / (two['id'] + '.json')
         raw = path.read_bytes()
         path.unlink()
         with self.assertRaisesRegex(Denied, 'not found'):
-            ci_waits._candidate_wait(self.store, item['wait'], two['id'])
+            ci_waits._candidate_wait(self.store, item['wait'], three['id'])
         path.write_bytes(raw)
         # A retained-looking legacy root cannot prove the edge, nor can a sibling.
-        legacy = {k: v for k, v in three.items() if k != 'parent'}
+        legacy = {k: v for k, v in three.items() if k not in {'parent', 'ancestry'}}
         from mizu.fs import digest
         legacy['id'] = digest(canonical({k: v for k, v in legacy.items() if k != 'id'}))
         write_json(self.project.snapshots.root / 'snapshots' / (legacy['id'] + '.json'), legacy)
@@ -1389,13 +1409,14 @@ class PublicationCiWaitTests(CiWaitFixture):
     def test_candidate_memo_preserves_bounds_branches_duplicates_and_revalidates(self):
         item = self.block()
         snapshots = self.project.snapshots
-        one, two, three, four = [self.descendant(str(i)) for i in range(4)]
-        # The first walk runs out of edges. It must not poison the still-eligible
-        # older descendants whose links that walk already validated.
-        with patch.object(snapshots, 'history_index', 3), patch.object(
-                snapshots, '_history_ids', return_value=[four['id'], three['id'], two['id']]):
-            self.assertEqual(list(ci_waits._candidates(self.store, item, True)), [
-                (self.snapshot['id'], None), (three['id'], three['id']), (two['id'], two['id'])])
+        # An out-of-budget candidate must not poison still-eligible older ones.
+        with patch.object(snapshots, 'history_index', 2):
+            one, two, three = [self.descendant(str(i)) for i in range(3)]
+            too_far = self.descendant('too far', parent=three['id'], publish=False)
+            with patch.object(snapshots, '_history_ids', return_value=[too_far['id'], three['id']]):
+                self.assertEqual(list(ci_waits._candidates(self.store, item, True)), [
+                    (self.snapshot['id'], None), (three['id'], three['id'])])
+        four = self.descendant('four')
         sibling = self.descendant('sibling', parent=self.snapshot['id'], publish=False)
         child_wait = {**item, 'wait': {**item['wait'], 'snapshot_id': one['id'],
                                     'code_digest': one['code_digest']}}
@@ -1408,10 +1429,14 @@ class PublicationCiWaitTests(CiWaitFixture):
             else:
                 path.unlink()
             with self.subTest(corrupt=corrupt), patch.object(snapshots, '_history_ids', return_value=history):
-                self.assertEqual(list(ci_waits._candidates(self.store, child_wait, True)), [(one['id'], None)])
-                # An unrelated valid branch still qualifies for the original wait.
+                # Both lifts to one bypass two, but two itself is not a candidate.
+                self.assertEqual(list(ci_waits._candidates(self.store, child_wait, True)), [
+                    (one['id'], None), (four['id'], four['id']), (three['id'], three['id'])])
+                # From three, the path to the original wait must land at two.
+                # Four's direct jump and the unrelated valid branch still qualify.
                 self.assertEqual(list(ci_waits._candidates(self.store, item, True)), [
-                    (self.snapshot['id'], None), (sibling['id'], sibling['id']), (one['id'], one['id'])])
+                    (self.snapshot['id'], None), (four['id'], four['id']),
+                    (sibling['id'], sibling['id']), (one['id'], one['id'])])
             path.write_bytes(raw)
             # No cache survives a discovery call; repaired links are read again.
             with patch.object(snapshots, '_history_ids', return_value=history):

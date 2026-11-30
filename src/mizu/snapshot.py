@@ -576,6 +576,38 @@ class Snapshots:
         """Digest of retained publication history; invalid history fails closed."""
         return digest(canonical(self._history_ids()))
 
+    def _ancestry(self, record: dict) -> dict | None:
+        fact = record.get("ancestry")
+        if (not isinstance(fact, dict) or set(fact) != {"depth", "up"}
+                or type(fact["depth"]) is not int or fact["depth"] < 0
+                or not isinstance(fact["up"], list) or len(fact["up"]) > self.history_index
+                or any(sid is not None and (not isinstance(sid, str) or not DIGEST.fullmatch(sid))
+                       for sid in fact["up"])):
+            return None
+        return fact
+
+    def _child_ancestry(self, parent: dict) -> dict | None:
+        fact = self._ancestry(parent)
+        if fact is None:
+            return None
+        depth = fact["depth"] + 1
+        up = [parent["id"]]
+        for bit in range(1, min(self.history_index, depth.bit_length())):
+            # Compose two equal jumps. The previous entry is the midpoint,
+            # which is the parent only for the first doubling.
+            if bit > 1:
+                try:
+                    fact = self._ancestry(self.get(up[-1]))
+                except Denied:
+                    # A pruned or invalid midpoint cannot prove longer jumps.
+                    break
+                if fact is None:
+                    break
+            if bit > len(fact["up"]) or fact["up"][bit - 1] is None:
+                break
+            up.append(fact["up"][bit - 1])
+        return {"depth": depth, "up": up}
+
     def create(self, captured: dict, *, goal: str, state: str, run: str | None,
                outcome: str, summary: str, verification: dict | None = None,
                wake_at: float | None = None, wake_generation: str = "",
@@ -596,7 +628,10 @@ class Snapshots:
         if parent is not None:
             if not isinstance(parent, str) or not DIGEST.fullmatch(parent):
                 raise Denied("Invalid parent snapshot ID")
-            self.get(parent)
+            parent_record = self.get(parent)
+            ancestry = self._child_ancestry(parent_record)
+        else:
+            ancestry = {"depth": 0, "up": []}
         if progress is not None:
             validate_progress(progress)
         record = {**captured, "created_at": now(), "goal": goal,
@@ -611,6 +646,10 @@ class Snapshots:
             record["review"] = check(review)
         if next_step is not None:
             record["next_step"] = validate_next_step(next_step)
+        if ancestry is None:
+            record.pop("ancestry", None)
+        else:
+            record["ancestry"] = ancestry
         record["id"] = digest(canonical(record))
         write_json(self.root / "snapshots" / f"{record['id']}.json", record, exclusive=True)
         return record
@@ -735,22 +774,55 @@ class Snapshots:
         return total
 
     def _descendant_distance_from(self, ancestor_id: str):
-        """Return a call-local checker sharing validated parent links/distances.
+        """Return a call-local checker for strict immutable ancestry.
 
-        Only exact immutable links prove ancestry. Cache parent IDs, not full
-        manifests; an unfinished bounded walk is not proof of non-ancestry.
+        Reuse validated lifting facts when both endpoints carry them; do not
+        cache full manifests here. Otherwise share parent IDs and distances
+        from a bounded legacy walk.
+        Incomplete evidence is not proof of non-ancestry.
         Never retain this checker across discovery calls or evidence validation.
         """
         if not isinstance(ancestor_id, str) or not DIGEST.fullmatch(ancestor_id):
             raise Denied("Ancestry requires exact snapshot IDs")
-        self.get(ancestor_id)
+        ancestor = self._ancestry(self.get(ancestor_id))
+        facts = {ancestor_id: ancestor}
         parents, distances = {}, {ancestor_id: 0}
 
-        def distance(descendant_id):
+        def load_fact(sid, record=None):
+            if sid not in facts or record is not None:
+                if record is None:
+                    record = self.get(sid)
+                facts[sid] = self._ancestry(record)
+                if facts[sid] is None:
+                    parents.setdefault(sid, record.get("parent"))
+            return facts[sid]
+
+        def distance(descendant_id, *, return_manifest=False):
             if not isinstance(descendant_id, str) or not DIGEST.fullmatch(descendant_id):
                 raise Denied("Ancestry requires exact snapshot IDs")
             if ancestor_id == descendant_id:
                 raise SnapshotNotDescendant("Replacement must be a newer snapshot")
+            if ancestor is not None:
+                descendant = self.get(descendant_id) if return_manifest else None
+                fact = load_fact(descendant_id, descendant)
+                if fact is not None:
+                    steps = fact["depth"] - ancestor["depth"]
+                    if steps <= 0:
+                        raise SnapshotNotDescendant("Replacement is not a newer descendant")
+                    incomplete = "Ancestry fact incomplete within history budget"
+                    if steps.bit_length() > self.history_index:
+                        raise Denied(incomplete)
+                    current = descendant_id
+                    for bit in range(steps.bit_length()):
+                        if not steps & (1 << bit):
+                            continue
+                        if fact is None or bit >= len(fact["up"]) or fact["up"][bit] is None:
+                            raise Denied(incomplete)
+                        current = fact["up"][bit]
+                        fact = load_fact(current)
+                    if current != ancestor_id:
+                        raise SnapshotNotDescendant("Replacement is not a newer descendant")
+                    return descendant if return_manifest else steps
             current, path = descendant_id, []
             while current is not None and current not in distances:
                 if len(path) >= self.history_index:
@@ -768,19 +840,18 @@ class Snapshots:
                 raise SnapshotNotDescendant("Replacement is not a newer descendant")
             if steps > self.history_index:
                 raise Denied("Replacement ancestry is incomplete within history budget")
-            return steps
+            return self.get(descendant_id) if return_manifest else steps
 
         return distance
 
     def require_descendant(self, ancestor_id: str, descendant_id: str) -> dict:
-        """Validate a strict immutable parent chain within history_index edges.
+        """Validate strict ancestry with bounded lifts or a bounded parent walk.
 
-        History order is not ancestry. Missing/legacy parents and an overlong
-        chain refuse the claim, even if the endpoint is retained or current.
+        History order is not ancestry. Missing proof refuses the claim even
+        if the endpoint is retained or current.
         Return the validated descendant manifest, independent of moving history.
         """
-        self._descendant_distance_from(ancestor_id)(descendant_id)
-        return self.get(descendant_id)
+        return self._descendant_distance_from(ancestor_id)(descendant_id, return_manifest=True)
 
     def get(self, snapshot_id: str | None = None) -> dict:
         if snapshot_id is None:
