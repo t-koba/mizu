@@ -2004,6 +2004,19 @@ class QueueAuthorityTests(unittest.TestCase):
             {"id": target["id"], "seq": target["seq"], "queue": "erased",
              "removed": legacy}])
 
+    def test_corrupt_removal_fact_id_does_not_hide_later_rows(self):
+        first = self.store.append("erased", BODY, "operator", now=OLD)
+        second = self.store.append("erased", BODY, "operator", now=OLD)
+        self.store.remove(first["id"], "operator", now=LATER)
+        path = (self.root / "queues" / "erased" / "removed"
+                / f"{first['seq']:020d}.json")
+        raw = json.loads(path.read_text(encoding="utf-8"))
+        raw["id"] = "not-an-id"
+        atomic_write(path, canonical(raw))
+        page = self.store.read("erased", "role:alpha", cursor=0, now=NOW)
+        self.assertEqual([row["seq"] for row in page["messages"]], [second["seq"]])
+        self.assertEqual(page["messages"][0]["id"], second["id"])
+
     def test_corrupt_removal_fact_fails_closed(self):
         message_id = "ab" * 16
         message = self.store.append("erased", BODY, "operator", id=message_id)

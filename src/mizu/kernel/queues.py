@@ -494,12 +494,12 @@ class QueueStore:
             return None
         try:
             _instant(at, "removal time")
+            fact = {"by": by, "at": at}
+            if "id" in stored:
+                fact["id"] = _id(stored["id"], "removed message id")
+            return fact
         except Denied:
             return None
-        if "id" in stored:
-            _id(stored["id"], "removed message id")
-            return {"by": by, "at": at, "id": stored["id"]}
-        return {"by": by, "at": at}
 
     def _removed_ids(self, queue: str) -> dict[tuple[str, int], str]:
         """Id pointers naming a seq, keyed by ``(queue, seq)``.
