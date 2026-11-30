@@ -347,8 +347,6 @@ class ReadyWorkTests(Fixture):
         """A refused wait names the ci wait that releases its ready item."""
         raw = self.file.read_text().replace("poll_enabled = false", "poll_enabled = true", 1)
         raw = raw.replace("command = []", 'command = ["adapter"]', 1)
-        raw = raw.replace('"work_items_transition", "work_order", "finish"]',
-                          '"work_items_transition", "work_order", "vcs_read", "finish"]', 1)
         self.file.write_text(raw + "\n[limits.outcome_effects]\naccepts_ready = []\n")
         self.config = load(self.file)
         self.project.config = self.config

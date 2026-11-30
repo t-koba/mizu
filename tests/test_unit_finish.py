@@ -124,10 +124,31 @@ class UnitFinishTests(Fixture):
         # refused; the handoff rule is only a diagnostic here.
         self.assertIn(READY_REFUSAL + "'continue' does not accept ready work.", message)
         self.assertIn(WAYS_FORWARD, message)
-        self.assertIn("deadline, code_change, object_resolved", message)
-        self.assertNotIn("publication_ci", message)
-        self.assertNotIn(CI_WAIT_FACT, message)
+        self.assertIn("deadline, code_change, object_resolved, ci, "
+                      "publication_ci, proposal_merged", message)
+        self.assertIn(CI_WAIT_FACT, message)
         self.assertNotIn(HANDOFF_REFUSAL, message)
+
+    def test_refusal_without_transition_grant_names_no_unachievable_action(self):
+        """A writer lacking work_items_transition is not told to record blocked."""
+        self.ready()
+        raw = self.file.read_text()
+        self.file.write_text(raw + "\n[limits.outcome_effects]\naccepts_ready = []\n")
+        self.config = self.project.config = load(self.file)
+        narrowed = dataclasses.replace(
+            self.config.roles["worker"],
+            capabilities=tuple(c for c in self.config.roles["worker"].capabilities
+                               if c != "work_items_transition"))
+        self.project.config = dataclasses.replace(
+            self.config, roles={**self.config.roles, "worker": narrowed})
+        ctx = self.context()
+        with self.assertRaises(Denied) as caught:
+            ctx._op_finish({"outcome": "wait", "summary": "Still ready",
+                            "state": "The item is still open"})
+        message = str(caught.exception)
+        self.assertIn(READY_REFUSAL + "'wait' does not accept ready work.", message)
+        self.assertIn("No item-transition grant is available here.", message)
+        self.assertNotIn(WAYS_FORWARD, message)
 
     def test_refusal_lists_configured_finishes_and_contract(self):
         self.ready()
@@ -175,8 +196,6 @@ class UnitFinishTests(Fixture):
         """A wait with no ready acceptance names the item gate, not a handoff."""
         item = self.ready()
         raw = self.file.read_text()
-        raw = raw.replace('"work_items_transition", "work_order", "finish"]',
-                          '"work_items_transition", "work_order", "vcs_read", "finish"]', 1)
         self.file.write_text(raw + "\n[limits.outcome_effects]\naccepts_ready = []\n")
         self.config = self.project.config = load(self.file)
         ctx = self.context()

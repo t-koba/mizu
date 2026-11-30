@@ -13,9 +13,11 @@ from .snapshot import (PROGRESS_SIGNALS, WRITER_HANDOFF_PROGRESS_SIGNALS,
 from .work_items import MAX_OPEN_PAGE_ROWS
 
 
-#: Wait kinds a role may register on a work item, resolved from its grants.
-_ITEM_WAIT_KINDS = ("deadline", "code_change", "object_resolved")
-_VCS_WAIT_KINDS = ("ci", "publication_ci", "proposal_merged")
+#: Wait kinds a role may register on a work item. All are applied by the
+#: single ``work_items_transition`` grant; no wait kind has its own capability
+#: gate in transition, normalization or the tool manual.
+_REGISTERABLE_WAIT_KINDS = ("deadline", "code_change", "object_resolved",
+                            "ci", "publication_ci", "proposal_merged")
 
 
 def _registerable_wait_kinds(role) -> tuple[str, ...]:
@@ -23,9 +25,7 @@ def _registerable_wait_kinds(role) -> tuple[str, ...]:
     capabilities = getattr(role, "capabilities", ()) or ()
     if "work_items_transition" not in capabilities:
         return ()
-    if "vcs_read" in capabilities:
-        return _ITEM_WAIT_KINDS + _VCS_WAIT_KINDS
-    return _ITEM_WAIT_KINDS
+    return _REGISTERABLE_WAIT_KINDS
 
 
 #: Progress records keep their ``obligations_digest`` field: the digest of an
@@ -244,8 +244,10 @@ class ContextFinishMixin:
                 note = ("; a ci wait on the item removes it from the ready page"
                         if "ci" in kinds else "")
                 forward.append(f"record a structured wait on it ({', '.join(kinds)}{note})")
-            if "blocked" in outcomes:
-                forward.append("record it blocked")
+                # Setting an item blocked is itself a work-item transition, so
+                # it is available only with the grant that makes it possible.
+                if "blocked" in outcomes:
+                    forward.append("record it blocked")
             ways = ("No item-transition grant is available here." if not forward
                     else "Accepted ways forward: " + "; ".join(forward[:-1])
                     + ("; or " if len(forward) > 1 else "") + forward[-1] + ".")
