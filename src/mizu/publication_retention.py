@@ -33,7 +33,7 @@ from pathlib import Path
 
 from . import lineage
 from .config import CiRequestEvidence, Limits
-from .errors import Denied, LimitExceeded
+from .errors import Busy, Denied, LimitExceeded
 from .fs import DIGEST, canonical, digest, safe_read, sync_dir
 
 #: Any of these means a reference could not be established: pin, never delete.
@@ -285,6 +285,14 @@ def collect(store, policy, index, entries, keys, incoming):
     deleted unless the remaining index fits the byte capacity and every
     victim still matches its indexed witness.
     """
+    # A prior write may have committed a receipt's retirement but failed to
+    # unlink its seek proof. Retry that bounded witness before discovery so
+    # the next clean write finishes the retirement. CI availability must never
+    # deny the publication write, so uncertainty here only skips the retry.
+    try:
+        _ci_store(Path(store.root).parent.parent, policy).retry_retire_pending()
+    except (Busy, *UNCERTAIN):
+        pass
     from . import publication as module
     # The per-publication lock file may already have changed the directory
     # stamp after the writer captured ``before_stamp``; pin the current one.

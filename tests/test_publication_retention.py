@@ -13,8 +13,8 @@ import mizu.fs
 
 from support import Fixture, set_project_target
 from mizu.cli import execute, parser
-from mizu import ci_waits, publication_retention
-from mizu.config import PublicationEvidence, load
+from mizu import ci_requests, ci_waits, publication_retention
+from mizu.config import CiRequestEvidence, PublicationEvidence, load
 from mizu.ci_requests import CiRequests, request_id
 from mizu.distribution import public_source_identity
 from mizu.errors import Denied, LimitExceeded
@@ -467,6 +467,143 @@ class FailureTests(RetentionFixture):
         with patch.object(store, "_rows", side_effect=AssertionError("shared scan used")):
             page = store.matching([second["publication_id"]], not_before=dt.date(2026, 3, 1))
         self.assertEqual(page, {"items": [], "incomplete": False})
+
+    def test_transient_seek_retire_failure_is_retried_on_next_clean_write(self):
+        first = self.record(1)
+        store = CiRequests(self.root)
+        seek = store._seek_path(first["publication_id"])
+        witness = store._seek_pending_path()
+        real_unlink = Path.unlink
+
+        def unlink(path, *args, **kwargs):
+            if path == seek:
+                raise OSError("seek unlink refused")
+            return real_unlink(path, *args, **kwargs)
+
+        with patch.object(Path, "unlink", unlink):
+            second = self.record(2)
+        # The collection committed despite the transient best-effort failure.
+        self.assertEqual(self.ids(), {second["publication_id"]})
+        self.assertEqual({entry["publication_id"] for entry in self.index()["entries"]},
+                         self.ids())
+        self.assertTrue(seek.exists())
+        self.assertEqual(json.loads(witness.read_text(encoding="utf-8"))["pending"],
+                         [first["publication_id"]])
+        # The surviving receipt still takes the durable first-lookup path.
+        self.assertEqual(store._seek_read(second["publication_id"]), ([], False))
+        with patch.object(store, "_rows", side_effect=AssertionError("shared scan used")):
+            page = store.matching([second["publication_id"]],
+                                  not_before=dt.date(2026, 3, 1))
+        self.assertEqual(page, {"items": [], "incomplete": False})
+
+        # The NEXT clean write, with the injection gone, finishes the retirement.
+        third = self.record(3)
+        self.assertFalse(seek.exists())
+        self.assertFalse(witness.exists())
+        self.assertEqual(self.ids(), {third["publication_id"]})
+        self.assertEqual(store._seek_read(third["publication_id"]), ([], False))
+        with patch.object(store, "_rows", side_effect=AssertionError("shared scan used")):
+            page = store.matching([third["publication_id"]],
+                                  not_before=dt.date(2026, 3, 1))
+        self.assertEqual(page, {"items": [], "incomplete": False})
+
+    def test_pending_witness_lives_inside_seek_and_preserves_root_certification(self):
+        first = self.record(1)
+        store = CiRequests(self.root)
+        seek = store._seek_path(first["publication_id"])
+        real_unlink = Path.unlink
+
+        def unlink(path, *args, **kwargs):
+            if path == seek:
+                raise OSError("seek unlink refused")
+            return real_unlink(path, *args, **kwargs)
+
+        with patch.object(Path, "unlink", unlink):
+            self.record(2)
+        witness = store._seek_pending_path()
+        self.assertEqual(witness.parent, store.root / ci_requests.SEEK_DIR)
+        self.assertNotIn(ci_requests.SEEK_RETIRE,
+                         {path.name for path in store.root.iterdir()})
+        target = "9" * 64
+        identity = request_id(target, "a" * 40, ["ci"])
+        store.mark_dispatch(identity, {
+            "request_id": identity, "publication_id": target, "sha": "a" * 40,
+            "workflows": ["ci"], "dispatched_at": "2026-03-01T00:00:00+00:00"})
+        self.assertTrue(store._seek_certifiable("8" * 64))
+        self.assertFalse(store._seek_certifiable(target))
+        rows, incomplete = store._rows(strict=True)
+        self.assertFalse(incomplete)
+        self.assertEqual({row["request_id"] for row in rows}, {identity})
+
+    def test_malformed_and_over_bound_witnesses_are_never_overwritten_or_claimed(self):
+        store = CiRequests(self.root, policy=CiRequestEvidence(record_limit=2))
+        target = "a" * 64
+        proof = store._seek_path(target)
+        witness = store._seek_pending_path()
+        mizu.fs.mkdir(proof.parent)
+        raw_cases = [
+            b"not json",
+            canonical({"version": 1, "pending": [target, "bad"]}),
+            canonical({"version": 1, "pending": [target, target]}),
+            canonical({"version": 1, "pending": [target] * 3}),
+        ]
+        big_store = CiRequests(self.root, policy=CiRequestEvidence(record_limit=2000))
+        over_bound = canonical({"version": 1,
+                                "pending": [f"{number:064x}" for number in range(1000)]})
+        self.assertGreater(len(over_bound), ci_requests.SEEK_BYTES)
+        real_unlink = Path.unlink
+
+        def unlink(path, *args, **kwargs):
+            if path == proof:
+                raise OSError("seek unlink refused")
+            return real_unlink(path, *args, **kwargs)
+
+        for raw in [*raw_cases, over_bound]:
+            with self.subTest(raw=raw[:40]):
+                witness.write_bytes(raw)
+                mizu.fs.write_json(proof, {"version": 1, "publication_id": target,
+                                           "entries": []})
+                with patch.object(Path, "unlink", unlink):
+                    store._seek_retire(target)
+                self.assertEqual(witness.read_bytes(), raw)
+                self.assertTrue(proof.exists())
+                self.assertEqual(big_store.retry_retire_pending(), 0)
+                self.assertEqual(witness.read_bytes(), raw)
+                self.assertTrue(proof.exists())
+
+    def test_retry_keeps_witness_for_still_failing_proofs(self):
+        store = CiRequests(self.root)
+        good, bad = "1" * 64, "2" * 64
+        mizu.fs.mkdir(store.root / ci_requests.SEEK_DIR)
+        for value in (good, bad):
+            mizu.fs.write_json(store._seek_path(value),
+                               {"version": 1, "publication_id": value, "entries": []})
+        mizu.fs.write_json(store._seek_pending_path(),
+                           {"version": 1, "pending": [good, bad]})
+        real_unlink = Path.unlink
+
+        def unlink(path, *args, **kwargs):
+            if path == store._seek_path(bad):
+                raise OSError("seek unlink still refused")
+            return real_unlink(path, *args, **kwargs)
+
+        with patch.object(Path, "unlink", unlink):
+            self.assertEqual(store.retry_retire_pending(), 1)
+        self.assertFalse(store._seek_path(good).exists())
+        self.assertTrue(store._seek_path(bad).exists())
+        witness = store._seek_pending_path()
+        self.assertEqual(json.loads(witness.read_text(encoding="utf-8"))["pending"], [bad])
+        self.assertEqual(store.retry_retire_pending(), 1)
+        self.assertFalse(store._seek_path(bad).exists())
+        self.assertFalse(witness.exists())
+
+    def test_retire_refuses_invalid_publication_ids(self):
+        store = CiRequests(self.root)
+        for invalid in ("not-hex", "a" * 63, "A" * 64, "", None, 123):
+            with self.subTest(invalid=invalid):
+                with self.assertRaises(Denied):
+                    store._seek_retire(invalid)
+        self.assertFalse(store._seek_pending_path().exists())
 
     def test_receipt_unlink_failure_retires_already_unlinked_victim_proofs(self):
         def pin_all(store, policy, candidates):

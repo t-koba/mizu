@@ -46,6 +46,10 @@ _MATCHING_KEY = object()
 SEEK_DIR = "seek"
 SEEK_VERSION = 1
 SEEK_BYTES = CI_DIAGNOSTIC_RECORD_BYTES
+#: Pending retirements live *inside* seek/, never at the ledger root: root
+#: certification and strict row scans admit only attempt markers beside the
+#: single seek directory, while no seek reader enumerates the directory.
+SEEK_RETIRE = "retire-pending.json"
 _HEX64 = re.compile(r"[0-9a-f]{64}\Z")
 #: Superseded flat index layout; removed under the writer lock before seek use.
 LEGACY_SEEK_FILE = re.compile(r"seek-[0-9a-f]{64}\.json\Z")
@@ -209,11 +213,127 @@ class CiRequests:
     def _seek_path(self, publication_id: str) -> Path:
         return self.root / SEEK_DIR / f"{publication_id}.json"
 
-    def _seek_retire(self, publication_id: str) -> None:
+    def _seek_pending_path(self) -> Path:
+        return self.root / SEEK_DIR / SEEK_RETIRE
+
+    def _seek_pending_read(self) -> tuple[list[str] | None, bool]:
+        """Validated pending IDs; ``(None, True)`` means unreadable or over-bound.
+
+        ``(None, False)`` is an absent witness. A malformed witness is never
+        repaired or replaced: it cannot be trusted to name safe retirements.
+        """
+        # safe_read maps a missing file to Denied, so distinguish absence
+        # with a stat of the exact path before the fail-closed bounded read.
+        try:
+            self._seek_pending_path().lstat()
+        except FileNotFoundError:
+            return None, False
+        except OSError:
+            return None, True
+        try:
+            raw = safe_read(self.root, f"{SEEK_DIR}/{SEEK_RETIRE}", SEEK_BYTES)
+        except (Denied, LimitExceeded, OSError, ValueError, TypeError):
+            return None, True
+        try:
+            record = loads_finite(raw)
+        except (ValueError, UnicodeError, RecursionError):
+            return None, True
+        if (not isinstance(record, dict)
+                or set(record) != {"version", "pending"}
+                or type(record["version"]) is not int
+                or record["version"] != SEEK_VERSION
+                or not isinstance(record["pending"], list)
+                or len(record["pending"]) > self.policy.record_limit
+                or len(canonical(record)) > SEEK_BYTES):
+            return None, True
+        pending = record["pending"]
+        if (any(not isinstance(value, str) or not _HEX64.fullmatch(value)
+                for value in pending)
+                or len(set(pending)) != len(pending)):
+            return None, True
+        return pending, False
+
+    def _write_seek_pending(self, pending: list[str]) -> None:
+        """Publish a complete witness, bounded before any bytes are written."""
+        record = {"version": SEEK_VERSION, "pending": sorted(pending)}
+        if len(canonical(record)) > SEEK_BYTES:
+            return
+        mkdir(self.root / SEEK_DIR)
+        write_json(self._seek_pending_path(), record)
+
+    def _seek_retire_locked(self, publication_id: str) -> None:
+        """Retire one proof with ``lock(self.lock)`` already held."""
+        if not isinstance(publication_id, str) or not _HEX64.fullmatch(publication_id):
+            raise Denied("Invalid publication id for seek retirement")
         try:
             self._seek_path(publication_id).unlink()
+            return
+        except FileNotFoundError:
+            return
         except OSError:
             pass
+        # A transient unlink failure must not deny the caller and must not
+        # lose the retirement: leave a bounded witness for the next writer.
+        # A witness that cannot be validated is never overwritten.
+        try:
+            pending, invalid = self._seek_pending_read()
+            if invalid:
+                return
+            ids = list(pending or ())
+            if publication_id in ids or len(ids) >= self.policy.record_limit:
+                return
+            ids.append(publication_id)
+            self._write_seek_pending(ids)
+        except (MizuError, OSError, ValueError, TypeError):
+            return  # Preserve the first-error availability guarantee.
+
+    def _seek_retire(self, publication_id: str) -> None:
+        """Best-effort proof retirement; a transient failure is witnessed."""
+        with lock(self.lock):
+            self._seek_retire_locked(publication_id)
+
+    def retry_retire_pending(self) -> int:
+        """Finish witnessed proof retirements; return the count completed.
+
+        The common path costs one existence check and no lock or read. An
+        unreadable, malformed or over-bound witness is left untouched and
+        claims nothing. Only proofs actually unlinked (or already absent) are
+        counted, and the witness keeps every id that still fails.
+        """
+        path = self._seek_pending_path()
+        try:
+            if not path.exists():
+                return 0
+        except OSError:
+            return 0
+        with lock(self.lock):
+            pending, invalid = self._seek_pending_read()
+            if invalid:
+                return 0
+            if not pending:
+                try:
+                    path.unlink()
+                except (FileNotFoundError, OSError):
+                    pass
+                return 0
+            remaining, retired = [], 0
+            for publication_id in pending[:self.policy.record_limit]:
+                try:
+                    self._seek_path(publication_id).unlink()
+                    retired += 1
+                except FileNotFoundError:
+                    retired += 1
+                except OSError:
+                    remaining.append(publication_id)
+            if retired:
+                if remaining:
+                    self._write_seek_pending(remaining)
+                else:
+                    try:
+                        path.unlink()
+                    except (FileNotFoundError, OSError):
+                        pass
+            return retired
 
     def _seek_read(self, publication_id: str) -> tuple[list | None, bool]:
         """Validated (identity, UTC date) pairs, or (None, invalid)."""
@@ -306,14 +426,14 @@ class CiRequests:
             if invalid:
                 # A corrupt or over-budget index cannot be extended. Retire it
                 # under this lock so readers keep using the conservative scan.
-                self._seek_retire(publication)
+                self._seek_retire_locked(publication)
                 entries, invalid = None, False
         if row is None:
             # An unindexable marker is legacy evidence for its publication.
             # Retire any index so readers fall back to the full, conservative
             # scan rather than trusting an index that cannot describe it.
             if entries is not None:
-                self._seek_retire(publication)
+                self._seek_retire_locked(publication)
             return
         if entries is None:
             if not self._retire_legacy_seeks():
@@ -332,10 +452,7 @@ class CiRequests:
         if len(entries) > self.policy.record_limit or len(canonical(index)) > SEEK_BYTES:
             # The index cannot describe this ledger within the read budget;
             # retire it rather than leave an incomplete index behind.
-            try:
-                self._seek_path(publication).unlink()
-            except OSError:
-                pass
+            self._seek_retire_locked(publication)
             return
         mkdir(self.root / SEEK_DIR)
         write_json(self._seek_path(publication), index)
