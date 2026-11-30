@@ -2537,14 +2537,16 @@ stores use the same defaults when no policy is supplied. The same policy also
 bounds the write path: external receipts, their idempotent replays and product
 receipts are written under it, and a rebuild or writer index validation that
 exceeds `record_limit` names that bound (a full index is not an incomplete
-scan). When the writer index reaches its record or byte bound it collects only
-receipts that nothing references: no retained snapshot with the same exact
-code digest on any branch, no pending CI request naming the publication, no
-pending work-item CI, publication CI or proposal merge wait, no lineage observation bound to
-the configured promotion target, and never the newest receipt of a branch or
-the incoming receipt. Reference discovery is bounded by this policy; any
-uncertain or corrupt evidence pins candidates instead of deleting them. There
-is no age or count lifetime rule. These settings do not change CI-request
+scan). Every receipt write collects receipts that nothing references: no
+retained snapshot with the same exact code digest on any branch, no pending
+CI request naming the publication, no pending work-item CI, publication CI
+or proposal merge wait, no lineage observation bound to the configured
+promotion target, and never the newest receipt of a branch or the incoming
+receipt. Retirement is driven by references, not by index occupancy; a write
+refuses only when a scan or the index actually exceeds a bound, naming that
+bound. Reference discovery is bounded by this policy; any uncertain or
+corrupt evidence pins candidates instead of deleting them. There is no age
+or count lifetime rule. These settings do not change CI-request
 evidence budgets, dispatch or provider reads.
 
 A requested page is capped by both budgets and reads the writer-owned key index in
