@@ -72,6 +72,12 @@ class ReviewVerdictTests(PublishFixture):
     def publication_state(self):
         return reviews.publication_state(self.context())
 
+    def test_review_receipt_records_the_reviewer_as_author(self):
+        result = self.review()
+        receipt = self.project.snapshots.get(result["snapshot"])
+        self.assertEqual(receipt["author"], "reviewer")
+        self.assertEqual(receipt["review"]["role"], "reviewer")
+
     def test_publication_state_matched_receipt_is_conclusive_even_if_scan_stops(self):
         self.review("changes_requested")
         with patch.object(Publication, "list_receipts", side_effect=LimitExceeded("Bounded read")):

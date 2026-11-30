@@ -521,6 +521,11 @@ class EngineTests(Fixture):
         self.assertLess(started["admission_elapsed_seconds"], 5.0)
         self.assertFalse(list((self.project.root / "active").glob("*.json")))
 
+    def test_complete_work_unit_records_its_role_as_author(self):
+        result = Engine(self.config, driver=ScriptDriver()).run(self.project, "worker")
+        self.assertEqual(result["status"], "completed")
+        self.assertEqual(self.project.snapshots.get(result["snapshot"])["author"], "worker")
+
     def test_failure_preserves_uncommitted_changes_not_snapshot(self):
         old = self.project.snapshots.get()["id"]
         def fails(ctx, *_):

@@ -78,7 +78,8 @@ def record(context, finished):
         wake_at=(time.time() + finished["wait_seconds"]
                  if finished["outcome"] == "wait" else None),
         wake_generation=context.wake_generation,
-        next_step=finished.get("next_step"), parent=source["id"], review=review)
+        next_step=finished.get("next_step"), parent=source["id"], review=review,
+        author=context.role.name)
     write_json(context.run_dir / "review.json",
                {"snapshot": receipt["id"], "review": review}, exclusive=True)
     return receipt

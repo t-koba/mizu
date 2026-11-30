@@ -767,7 +767,7 @@ class EngineRunMixin:
                         outcome=finished["outcome"], summary=finished["summary"], verification=verification,
                         wake_at=time.time() + finished["wait_seconds"] if finished["outcome"] == "wait" else None,
                         wake_generation=context.wake_generation, progress=progress,
-                        next_step=finished.get("next_step"),
+                        next_step=finished.get("next_step"), author=role.name,
                         parent=context.snapshot["id"])
                     if context.safe_point_yield_requested:
                         safe_point.target(project.snapshots, run_id, snapshot["id"])

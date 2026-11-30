@@ -242,6 +242,9 @@ wait = {readmit = false}
   no-progress unit whatever outcome it chose; the configured no-progress
   allowance, fresh-session recovery and parking apply.
 - The kernel attaches no other meaning to an outcome name.
+- Snapshots created by a role run record that role as `author`, readable as
+  `snapshot.get("author")`; system-created snapshots have no author. This fact
+  serves wake subscriptions, not ownership or authority.
 
 ## Tools
 

@@ -612,6 +612,7 @@ class Snapshots:
                outcome: str, summary: str, verification: dict | None = None,
                wake_at: float | None = None, wake_generation: str = "",
                progress: dict | None = None, next_step: str | None = None, review: dict | None = None,
+               author: str | None = None,
                parent: str | None | object = _CURRENT_PARENT) -> dict:
         """Persist an immutable capture; publication is a separate CAS operation.
 
@@ -634,11 +635,15 @@ class Snapshots:
             ancestry = {"depth": 0, "up": []}
         if progress is not None:
             validate_progress(progress)
+        if author is not None and (not isinstance(author, str) or ID.fullmatch(author) is None):
+            raise Denied("Invalid snapshot author")
         record = {**captured, "created_at": now(), "goal": goal,
                   "goal_digest": digest(goal.encode()), "state": state, "run": run,
                   "outcome": outcome, "summary": summary, "verification": verification,
                   "wake_at": wake_at, "wake_generation": wake_generation,
                   "parent": parent}
+        if author is not None:
+            record["author"] = author
         if progress is not None:
             record["progress"] = progress
         if review is not None:
