@@ -934,9 +934,10 @@ index. Every write collects receipts that no retained snapshot, pending CI
 request, pending work-item CI, publication CI or proposal merge wait, bound
 promotion lineage or newer same-branch receipt references; retirement is
 driven by references, not by index occupancy. Uncertain discovery pins
-candidates and commits no removal. A write refuses only when a scan or the
-index actually exceeds a bound, naming `name_processing_limit`, `record_limit`
-or the fixed key-index byte limit. Collection runs under the writer lock,
+candidates and commits no removal. A write refuses only when its name scan
+exceeds `name_processing_limit` or the index exceeds the fixed `KEY_INDEX_BYTES`
+capacity; `record_limit` bounds discovery scans and candidate listing, not the
+writer index. Collection runs under the writer lock,
 validates each victim's bounded bytes and saved digest before unlink, and
 refreshes the index from its directory if an unlink is interrupted. There is
 no age-based pruning.
