@@ -150,9 +150,15 @@ def _writer_continuation_contract(outcomes: tuple[str, ...], config: Config | No
                      "unit parks with no deadline until a ready work item or another wake.")
     if (writer and any(outcome in effects.ready_check
                        and outcome not in effects.accepts_ready for outcome in selected)):
+        # Naming item actions is only truthful for a role that can transition
+        # items; the parking fact itself holds for every writer. As with the
+        # writer flag, an absent role names the generic fully-granted contract.
+        can_transition = (role is None
+                          or "work_items_transition" in (getattr(role, "capabilities", ()) or ()))
         parts.append("Ready work can block parking: a finish outside accepts_ready parks "
-                     "while ready work remains, and the accepted ways forward are to "
-                     "advance an item, record a structured wait on it, or record it blocked.")
+                     "while ready work remains"
+                     + (", and the accepted ways forward are to advance an item, record a "
+                        "structured wait on it, or record it blocked." if can_transition else "."))
     return " ".join(parts)[:MAX_FINISH_EFFECT_CONTRACT_CHARS]
 
 

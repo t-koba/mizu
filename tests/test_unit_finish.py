@@ -149,6 +149,8 @@ class UnitFinishTests(Fixture):
         self.assertIn(READY_REFUSAL + "'wait' does not accept ready work.", message)
         self.assertIn("No item-transition grant is available here.", message)
         self.assertNotIn(WAYS_FORWARD, message)
+        self.assertNotIn("record a structured wait on it", message)
+        self.assertNotIn("record it blocked", message)
 
     def test_refusal_lists_configured_finishes_and_contract(self):
         self.ready()

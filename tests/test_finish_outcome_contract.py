@@ -179,19 +179,28 @@ class FinishOutcomeContractTests(Fixture):
         self.assertNotIn("wait_seconds", text)
 
     def test_ready_work_ways_forward_are_writer_only(self):
-        fact = ("Ready work can block parking: a finish outside accepts_ready parks "
-                "while ready work remains, and the accepted ways forward are to "
-                "advance an item, record a structured wait on it, or record it blocked.")
+        parking = ("Ready work can block parking: a finish outside accepts_ready parks "
+                   "while ready work remains")
+        fact = (parking + ", and the accepted ways forward are to advance an item, "
+                "record a structured wait on it, or record it blocked.")
         role = self.config.roles["consult"]
-        writer = replace(role, workspace="write")
+        writer = replace(role, workspace="write",
+                         capabilities=(*role.capabilities, "work_items_transition"))
         contract = _writer_continuation_contract(writer.finish_outcomes, self.config, writer)
         self.assertIn(fact, contract)
         self.assert_resolved(contract, self.config, writer)
+        ungranted = replace(role, workspace="write")
+        text = _writer_continuation_contract(ungranted.finish_outcomes, self.config, ungranted)
+        self.assertIn(parking, text)
+        self.assertNotIn("record a structured wait on it", text)
+        self.assertNotIn("record it blocked", text)
+        self.assert_resolved(text, self.config, ungranted)
         reader = _writer_continuation_contract(role.finish_outcomes, self.config, role)
         self.assertNotIn(fact, reader)
         self.assert_resolved(reader, self.config, role)
         self.configure(effects='accepts_ready = ["continue", "wait", "blocked"]\n')
-        no_gate = replace(self.config.roles["consult"], workspace="write")
+        no_gate = replace(self.config.roles["consult"], workspace="write",
+                          capabilities=(*role.capabilities, "work_items_transition"))
         text = _writer_continuation_contract(no_gate.finish_outcomes, self.config, no_gate)
         self.assertNotIn(fact, text)
         self.assert_resolved(text, self.config, no_gate)
