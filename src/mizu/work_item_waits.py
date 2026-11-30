@@ -219,6 +219,13 @@ def _liveness(store, wait, snapshot, *, item=None, writer_roles=None, ci_unreach
                 **({"self_resolvable": self_resolvable}
                    if writer_roles is not None or self_resolvable is not None else {})}
 
+    def terminal_result(observed):
+        envelope, computed = observed
+        event = envelope["payload"]
+        outcome = event["conclusion"] if event["kind"] == "ci" else event["outcome"]["outcome"]
+        return {**result("terminal", "receipt_route_terminal"), "outcome": outcome,
+                "evidence": {"record_digest": computed or digest(canonical(envelope))}}
+
     try:
         if wait is None:
             return result("absent", "no_wait")
@@ -233,6 +240,17 @@ def _liveness(store, wait, snapshot, *, item=None, writer_roles=None, ci_unreach
             if (item["status"] not in ("blocked", "doing") or not item["holder"]
                     or item["wait"] != wait):
                 raise Denied("Terminal readiness requires the current held waiter")
+            from . import ci_waits
+            # A recorded terminal result resolves from the stored code digest
+            # and branch without the pinned manifest, and is stronger than a
+            # reclaimed manifest: the wait is satisfied, not impossible.
+            try:
+                observed = ci_waits.terminal_evidence(store, item)
+            except (Busy, ConfigError, Denied, LimitExceeded, OSError, ValueError,
+                    TypeError, KeyError, RecursionError):
+                observed = None
+            if observed is not None:
+                return terminal_result(observed)
             return result("impossible", "pinned_snapshot_not_retained")
         wait = store._stored_wait(wait)
         kind = wait["kind"]
@@ -255,11 +273,7 @@ def _liveness(store, wait, snapshot, *, item=None, writer_roles=None, ci_unreach
                 if ci_waits.holder_only(store, item):
                     self_resolvable = "sole_requester_ci"
                 return result("pending", "terminal_evidence_absent")
-            envelope, computed = observed
-            event = envelope["payload"]
-            outcome = event["conclusion"] if event["kind"] == "ci" else event["outcome"]["outcome"]
-            return {**result("terminal", "receipt_route_terminal"), "outcome": outcome,
-                    "evidence": {"record_digest": computed or digest(canonical(envelope))}}
+            return terminal_result(observed)
         if kind == "proposal_merged":
             if item is None:
                 return result("receipt_bound", "proposal_receipt_route")

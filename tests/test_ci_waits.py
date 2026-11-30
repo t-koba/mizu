@@ -1319,6 +1319,24 @@ class PublicationCiWaitTests(CiWaitFixture):
             self.assertEqual(event["snapshot_relation"], "strict_descendant")
             self.assertEqual(event["conclusion"], "success")
 
+    def test_retained_terminal_evidence_survives_pinned_manifest_reclamation(self):
+        # A recorded terminal result is stronger than a reclaimed pinned
+        # manifest: the wait is satisfied, not impossible.
+        from mizu.work_item_waits import liveness
+        item = self.block()
+        self.receipt_for()
+        self.poll_until_observed()
+        current = self.store.get(item['id'])
+        expected = liveness(self.store, current['wait'], self.project.snapshots.get(),
+                            item=current)
+        self.assertEqual(expected['state'], 'terminal')
+        pinned = self.snapshot
+        self.descendant('move head')
+        (self.project.snapshots.root / 'snapshots' / (pinned['id'] + '.json')).unlink()
+        current = self.store.get(item['id'])
+        live = liveness(self.store, current['wait'], self.project.snapshots.get(), item=current)
+        self.assertEqual(live, expected)
+
     def test_unretained_pinned_snapshot_reports_impossible_and_unlocks_holder(self):
         from mizu.work_item_waits import liveness
         pinned = self.snapshot
