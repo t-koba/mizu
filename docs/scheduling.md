@@ -63,10 +63,11 @@ Daemon roles reject this setting. See [configuration](configuration.md) for the
 separate `event_poll_seconds` policy and unchanged delivery/acknowledgement rules.
 
 `roles.<name>.event_wakes` narrows which wake kinds (queue message,
-work item, undelivered unit failure, wait, CI, operator wake, ready work,
-code change) may admit a standalone
+work item, undelivered unit failure, held review verdict, wait, CI, operator
+wake, ready work, code change) may admit a standalone
 `--event` dispatch of a role; the default is all kinds except the opt-in
-`unit_failure` failure fact. The runtime
+`unit_failure` failure fact. `held_fact` is on by default but can be refused
+per role with `held_fact_wake = false`. The runtime
 masks unlisted kinds in the facts passed to `evaluate_dispatch`, so a masked
 wake exits as `no-event` and consumes nothing, and a role with an empty list
 gets no event units. Continuations, schedules and daemon loops are unaffected.

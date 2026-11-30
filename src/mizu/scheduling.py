@@ -39,6 +39,8 @@ class DaemonFacts:
     ci_wait_due: bool | None = None
     # Due unacknowledged messages in a queue that wakes this role.
     messages_due: bool | None = False
+    # A recorded review verdict held for the author of the reviewed snapshot.
+    has_held_fact: bool = False
     outcome: str | None = None
     routed_events_due: bool | None = None
     ci_due: bool | None = None
@@ -75,6 +77,7 @@ class DispatchFacts:
     has_message: bool = False
     has_work_item: bool = False
     has_unit_failure: bool = False
+    has_held_fact: bool = False
     ready_work_changed: bool = False
     has_wait: bool = False
     has_ci: bool = False
@@ -97,7 +100,7 @@ class DispatchDecision:
 
 def _has_event(facts: DispatchFacts) -> bool:
     return bool(facts.has_message or facts.has_work_item or facts.has_unit_failure
-                or facts.has_wait or facts.has_ci or facts.ready_work_changed
+                or facts.has_held_fact or facts.has_wait or facts.has_ci or facts.ready_work_changed
                 or (facts.event_trigger and facts.operator_woke))
 
 
@@ -108,6 +111,8 @@ def _event_label(facts: DispatchFacts) -> str:
         return "work_item"
     if facts.has_unit_failure:
         return "unit_failure"
+    if facts.has_held_fact:
+        return "held_fact"
     if facts.has_wait:
         return "wait"
     if facts.has_ci:
@@ -150,7 +155,7 @@ def evaluate_daemon(facts: DaemonFacts) -> DaemonDecision:
         return DaemonDecision(ready=False, reason="done")
     if facts.routed_events_due is None:
         return DaemonDecision(ready=None, reason="collecting", needed="routed_events_due")
-    if facts.routed_events_due:
+    if facts.routed_events_due or facts.has_held_fact:
         return DaemonDecision(ready=True, reason="events")
     if facts.ci_due is None:
         return DaemonDecision(ready=None, reason="collecting", needed="ci_due")

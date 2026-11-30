@@ -8,7 +8,7 @@ import unittest
 from support import ScriptDriver
 from test_vcs_publish import (PublishFixture, PUSH_OK, adapter_settings, approve,
                               current_digest, make_context, with_caps)
-from mizu import reviews, storage, storage_runs
+from mizu import held_fact_events, reviews, storage, storage_runs
 from mizu.config import load
 from mizu.distribution import public_source_identity
 from mizu.errors import ConfigError, Denied, LimitExceeded
@@ -77,6 +77,23 @@ class ReviewVerdictTests(PublishFixture):
         receipt = self.project.snapshots.get(result["snapshot"])
         self.assertEqual(receipt["author"], "reviewer")
         self.assertEqual(receipt["review"]["role"], "reviewer")
+
+    def test_verdict_wakes_the_trusted_author_of_the_reviewed_snapshot(self):
+        captured = self.project.snapshots.capture_files(self.project.workspace)
+        authored = self.project.snapshots.create(
+            captured, goal=self.project.goal, state="Authored.", run=None,
+            outcome="wait", summary="Authored", author="worker")
+        self.project.snapshots.publish(authored)
+        result = self.review()
+        receipt = self.project.snapshots.get(result["snapshot"])
+        self.assertEqual(receipt["review"]["reviewed_snapshot"], authored["id"])
+        facts = held_fact_events.pending(self.project, "worker",
+                                         roles=tuple(self.config.roles))["events"]
+        self.assertEqual(len(facts), 1)
+        self.assertEqual(facts[0]["reviewed_snapshot"], authored["id"])
+        self.assertEqual(facts[0]["reviewer"], "reviewer")
+        self.assertEqual(facts[0]["verdict"], "approve")
+        self.assertEqual(facts[0]["role"], "worker")
 
     def test_publication_state_matched_receipt_is_conclusive_even_if_scan_stops(self):
         self.review("changes_requested")

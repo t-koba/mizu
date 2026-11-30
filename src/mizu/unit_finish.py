@@ -3,7 +3,8 @@ from __future__ import annotations
 
 import datetime as dt
 
-from . import check_jobs, ci_waits, failure_events, proposal_waits, reviews, work_item_events
+from . import (check_jobs, ci_waits, failure_events, held_fact_events,
+               proposal_waits, reviews, work_item_events)
 from .config import FINISH_OUTCOMES, outcome_effects, role_progress_signals
 from .errors import Busy, Denied, LimitExceeded
 from .fs import DIGEST, canonical, digest, now, write_json
@@ -360,9 +361,12 @@ class ContextFinishMixin:
         terminal = {event["ack_token"]: event for event in self.work_item_events}
         routed_failures = {event["ack_token"]: event
                            for event in getattr(self, "failure_events", ())}
+        held_facts = {event["ack_token"]: event
+                      for event in getattr(self, "held_fact_events", ())}
         ci_tokens = {entry.ack_token for entry in self.ci_wait_manifest}
         proposal_tokens = {entry.ack_token for entry in self.proposal_wait_manifest}
-        delivered = terminal.keys() | routed_failures.keys() | ci_tokens | proposal_tokens
+        delivered = (terminal.keys() | routed_failures.keys() | held_facts.keys()
+                     | ci_tokens | proposal_tokens)
         if (not isinstance(tokens, list) or len(tokens) > 512
                 or any(not isinstance(token, str) or len(token) > 64 for token in tokens)
                 or len(set(tokens)) != len(tokens)
@@ -381,6 +385,9 @@ class ContextFinishMixin:
             elif token in routed_failures:
                 failure_events.acknowledgement_payload(
                     self.role.name, routed_failures[token])
+            elif token in held_facts:
+                held_fact_events.acknowledgement_payload(
+                    self.role.name, held_facts[token])
         if args.get('wait_for_check'):
             if 'check_job' not in self.role.capabilities or args['outcome'] != 'wait':
                 raise Denied('Check wait requires check_job and outcome=wait')

@@ -10,8 +10,8 @@ import dataclasses
 import time
 from typing import TYPE_CHECKING
 
-from . import (check_jobs, ci_waits, failure_events, proposal_waits, queue_facts,
-               reviews, work_item_events)
+from . import (check_jobs, ci_waits, failure_events, held_fact_events,
+               proposal_waits, queue_facts, reviews, work_item_events)
 from . import scheduling as _scheduling
 from . import scoped_pause as _scoped_pause
 from .run_health import observed_facts
@@ -116,11 +116,34 @@ def _receipt_wait_due(store, role, *, limit=1) -> bool:
         return bool(ci_waits.readiness_events(ci_state)
                     or proposal_waits.readiness_events(proposal_state))
 
-def _role_events_due(project: Project, snapshot: dict, role_name=None, *,
-                     completed_wait_probes=None) -> bool:
-    """Check-job results, terminal work-item events or CI waits due to a role.
 
-    Inspect the named role, else project write roles. ``completed_wait_probes``
+def _held_fact_due(project: Project, role_name, config) -> bool:
+    """Whether a configured role has an unacknowledged verdict fact held for it."""
+    effective = project.config if config is None else config
+    names = [role_name] if role_name in project.roles else [
+        name for name in project.roles
+        if name in effective.roles and effective.roles[name].workspace == "write"]
+    for name in names:
+        role = effective.roles.get(name)
+        if role is None or not getattr(role, "held_fact_wake", True):
+            continue
+        if "held_fact" not in role.event_wakes:
+            continue
+        try:
+            if held_fact_events.pending(
+                    project, name, roles=tuple(effective.roles))["events"]:
+                return True
+        except (Denied, LimitExceeded, OSError, ValueError, TypeError, AttributeError):
+            pass
+    return False
+
+
+def _role_events_due(project: Project, snapshot: dict, role_name=None, *,
+                     completed_wait_probes=None, include_held=True) -> bool:
+    """Check-job results, routed events and due waits for one role.
+
+    ``include_held`` lets a caller that already collected the held-fact gate
+    avoid a second read. Inspect the named role, else project write roles. ``completed_wait_probes``
     names roles whose check-job/CI probes completed empty earlier in this same
     ``should_run`` evaluation. An omitted role (or ``None``) is probed here;
     errors never populate the set.
@@ -156,6 +179,8 @@ def _role_events_due(project: Project, snapshot: dict, role_name=None, *,
                     project, name, roles=tuple(project.config.roles),
                     subscribed=subscribed_failures, current_time=time.time(),
                     retry_seconds=retry)["events"]):
+                return True
+            if include_held and _held_fact_due(project, name, project.config):
                 return True
         except (Denied, LimitExceeded, OSError, ValueError, TypeError, KeyError, AttributeError):
             pass
@@ -245,8 +270,13 @@ def should_run(project: Project, snapshot: dict, current_time: float | None = No
             if observer and value not in ALLOWED_PROGRESS_OUTCOMES:
                 value = "wait"
         elif needed == "routed_events_due":
-            value = _role_events_due(project, snapshot, role_name,
-                                     completed_wait_probes=completed_wait_probes)
+            # The daemon and the event gate read the same held-fact truth.
+            held_due = _held_fact_due(project, role_name, effective)
+            facts = dataclasses.replace(facts, has_held_fact=held_due)
+            value = (_role_events_due(project, snapshot, role_name,
+                                      completed_wait_probes=completed_wait_probes,
+                                      include_held=False)
+                     or held_due)
         elif needed == "ci_due":
             try:
                 effective = config if config is not None else getattr(project, "config", None)

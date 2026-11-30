@@ -11,7 +11,7 @@ from __future__ import annotations
 import re
 import time
 
-from . import config
+from . import config, held_fact_events
 from .errors import Denied, LimitExceeded
 from .fs import DIGEST, ID, loads_finite, safe_read, write_json
 from .publication import Publication
@@ -82,6 +82,9 @@ def record(context, finished):
         author=context.role.name)
     write_json(context.run_dir / "review.json",
                {"snapshot": receipt["id"], "review": review}, exclusive=True)
+    # Additive wake fact: a verdict wakes the author of the reviewed snapshot.
+    # A corrupt or unwritable fact store never changes the verdict or receipt.
+    held_fact_events.emit(context.project, source, receipt)
     return receipt
 
 

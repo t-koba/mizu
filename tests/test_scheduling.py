@@ -39,6 +39,24 @@ def _dispatch(**overrides):
     return DispatchFacts(**base)
 
 
+class HeldFactTests(unittest.TestCase):
+    def test_dispatch_held_fact_is_an_event_and_labels_itself(self):
+        self.assertEqual(evaluate_dispatch(_dispatch()).admission, "schedule")
+        gated = evaluate_dispatch(_dispatch(event_trigger=True, has_held_fact=True))
+        self.assertTrue(gated.admitted)
+        self.assertEqual(gated.admission, "held_fact")
+        self.assertEqual(evaluate_dispatch(_dispatch(
+            event_trigger=True, code_unchanged=True, has_held_fact=True)).admission,
+            "held_fact")
+
+    def test_daemon_held_fact_reuses_the_routed_event_step(self):
+        self.assertEqual(evaluate_daemon(_daemon(has_held_fact=True)).reason, "events")
+        self.assertTrue(evaluate_daemon(_daemon(has_held_fact=True)).ready)
+        self.assertEqual(evaluate_daemon(_daemon(has_held_fact=True,
+                                                  routed_events_due=None)).needed,
+                         "routed_events_due")
+
+
 class DaemonEvaluatorTests(unittest.TestCase):
     def test_inputs_are_immutable(self):
         facts = _daemon()

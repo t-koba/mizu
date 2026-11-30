@@ -246,6 +246,20 @@ wait = {readmit = false}
   `snapshot.get("author")`; system-created snapshots have no author. This fact
   serves wake subscriptions, not ownership or authority.
 
+## Held verdict facts
+
+When a typed review verdict is recorded against a snapshot that names an
+`author`, the kernel writes one bounded wake fact for that author: the reviewed
+snapshot id, the reviewer role, the verdict and the author role. A snapshot
+without an author is a system snapshot, has no subscriber and writes nothing.
+By default the fact wakes its author in a standalone event dispatch; the role
+may refuse that route with `held_fact_wake = false` or by omitting `held_fact`
+from its `event_wakes`. Each fact has an exact identity and an observer-bound
+token: opening delivery records it once, and a completed unit acknowledges it
+explicitly. This is a wake fact only, not ownership, review authority or a
+publication right; it does not change verdict semantics. Publication and CI
+fact wakes are not yet implemented, so this route covers review verdicts only.
+
 ## Tools
 
 | Tool | Effect |

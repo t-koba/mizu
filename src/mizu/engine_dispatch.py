@@ -9,8 +9,8 @@ from __future__ import annotations
 import time
 from typing import TYPE_CHECKING
 
-from . import (check_jobs, ci_waits, failure_events, lock_diagnostics,
-               proposal_waits, queue_facts, work_item_events)
+from . import (check_jobs, ci_waits, failure_events, held_fact_events,
+               lock_diagnostics, proposal_waits, queue_facts, work_item_events)
 from . import scheduling as _scheduling
 from .ci_wake import _ci_due_for, _ci_due_for_with_facts
 from .config import failure_reaction, role_work_item_events_limit
@@ -74,6 +74,16 @@ class EngineDispatchMixin:
                 subscribed=subscribed_failures, current_time=time.time(),
                 retry_seconds=retry))
         failure_events_rows = failure_page["events"]
+        # A held verdict wakes the trusted author of the reviewed snapshot by
+        # default; both the role declaration and its wake-kind filter can
+        # refuse it. Unsubscribed roles read no fact files.
+        subscribed_held = (bool(getattr(role, "held_fact_wake", True))
+                           and "held_fact" in role.event_wakes)
+        held_page = held_fact_events.delivery(
+            role_name, held_fact_events.pending(
+                project, role_name, roles=tuple(self.config.roles),
+                subscribed=subscribed_held))
+        held_fact_rows = held_page["events"]
         wait_limit = project.config.limits.wait_events_limit
         ci_events, ci_manifest = ci_waits.delivery(work_items, role_name, limit=wait_limit)
         proposal_events, proposal_manifest = proposal_waits.delivery(
@@ -141,6 +151,7 @@ class EngineDispatchMixin:
         message_wake = message_due and wakes("queue")
         work_item_wake = bool(terminal_events) and wakes("work_item")
         unit_failure_wake = bool(failure_events_rows) and wakes("unit_failure")
+        held_fact_wake = bool(held_fact_rows) and wakes("held_fact")
         if event_trigger:
             event_gate = _scheduling.evaluate(_scheduling.DispatchFacts(
                 event_trigger=True,
@@ -154,6 +165,7 @@ class EngineDispatchMixin:
                 has_message=message_wake,
                 has_work_item=work_item_wake,
                 has_unit_failure=unit_failure_wake,
+                has_held_fact=held_fact_wake,
                 has_wait=has_wait,
                 has_ci=ci_failures_wake,
             ))
@@ -189,6 +201,7 @@ class EngineDispatchMixin:
             has_message=message_wake,
             has_work_item=work_item_wake,
             has_unit_failure=unit_failure_wake,
+            has_held_fact=held_fact_wake,
             has_wait=has_wait,
             has_ci=ci_failures_wake,
             operator_woke=bool(operator_woke and role.workspace != "write"),
@@ -201,6 +214,7 @@ class EngineDispatchMixin:
         return {'next_task': next_task, 'ci_manifest': ci_manifest,
                 'proposal_manifest': proposal_manifest, 'queues': queues, 'snapshot': snapshot, 'terminal_events': terminal_events, 'terminal_page': terminal_page,
                 'failure_events': failure_events_rows, 'failure_page': failure_page,
+                'held_fact_events': held_fact_rows, 'held_fact_page': held_page,
                 'wait_events': wait_events, 'ci_present': ci_present, 'ci_failures': ci_failures, 'prior_wait_expired': prior_wait_expired, '_resolved_wait': resolved_wait,
                 'external_check_wake_facts': external_check_wake_facts,
                 '_pending_wait_resolution': pending_resolution,

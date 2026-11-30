@@ -847,9 +847,10 @@ class ServiceSettings:
 #: Wake kinds that may admit a standalone ``mizu run --event`` dispatch of a
 #: role; ``roles.<name>.event_wakes`` selects a subset.
 EVENT_WAKE_KINDS = ("queue", "work_item", "wait", "ci",
-                    "operator", "ready_work", "code", "unit_failure")
+                    "operator", "ready_work", "code", "unit_failure", "held_fact")
 #: The failure-fact wake is opt-in: a deployment must name it to receive routed
-#: failure events. Existing defaults and wake sets are unchanged.
+#: failure events. Held verdict facts are on by default and can be refused per
+#: role with ``held_fact_wake = false``.
 DEFAULT_EVENT_WAKE_KINDS = tuple(k for k in EVENT_WAKE_KINDS if k != "unit_failure")
 
 FINISH_OUTCOMES = ("continue", "wait", "blocked", "done")
@@ -883,6 +884,9 @@ class Role:
     ci_wake: bool = False
     #: One automatic dispatch per owned terminal result; inert without check_job.
     check_result_wake: bool = True
+    #: Whether a recorded review verdict wakes the author of the reviewed
+    #: snapshot. This is a wake subscription, never review or publish authority.
+    held_fact_wake: bool = True
     #: Direct exec shell state is confined to one role unit; never acceptance.
     persistent_exec: bool = False
     #: Per-role per-run spend overrides. None keeps the project `[limits]`
@@ -1943,7 +1947,7 @@ def load(file: Path) -> Config:
             raise ConfigError("Invalid role name")
         keys(role, {"profile", "policy", "workspace", "capabilities", "engine_tools", "on_change",
                     "finish_outcomes", "interval_seconds", "calendar", "daemon", "selector", "attributes",
-                    "work_item_events", "work_item_sources", "command_evidence_sources", "experiment_evidence_sources", "ci_wake", "check_result_wake", "persistent_exec", "requests_per_run", "tools_per_run", "wrap_up_requests", "wrap_up_tools", "run_seconds", "work_item_events_limit", "work_items_doing", "no_progress_backoff_seconds", "cooldown_seconds", "progress_signals", "progress_outcomes", "outcome_effects", "event_poll_seconds", "event_batch_seconds", "event_wakes", "daemon_policy", "daemon_spacing_seconds", "context_sections"}, f"roles.{name}")
+                    "work_item_events", "work_item_sources", "command_evidence_sources", "experiment_evidence_sources", "ci_wake", "check_result_wake", "held_fact_wake", "persistent_exec", "requests_per_run", "tools_per_run", "wrap_up_requests", "wrap_up_tools", "run_seconds", "work_item_events_limit", "work_items_doing", "no_progress_backoff_seconds", "cooldown_seconds", "progress_signals", "progress_outcomes", "outcome_effects", "event_poll_seconds", "event_batch_seconds", "event_wakes", "daemon_policy", "daemon_spacing_seconds", "context_sections"}, f"roles.{name}")
         profile = string(role.get("profile", ""), f"roles.{name}.profile")
         selector = string(role.get("selector", ""), f"roles.{name}.selector")
         if ("profile" in role) == ("selector" in role):
@@ -2030,6 +2034,8 @@ def load(file: Path) -> Config:
         ci_wake = boolean(role.get("ci_wake", workspace == "write"), f"roles.{name}.ci_wake")
         check_result_wake = boolean(role.get("check_result_wake", True),
                                     f"roles.{name}.check_result_wake")
+        held_fact_wake = boolean(role.get("held_fact_wake", True),
+                                 f"roles.{name}.held_fact_wake")
         finish_outcomes = strings(role.get("finish_outcomes", list(FINISH_OUTCOMES)),
                                   f"roles.{name}.finish_outcomes")
         selected_outcomes = set(finish_outcomes)
@@ -2127,7 +2133,8 @@ def load(file: Path) -> Config:
                            strings(role.get("engine_tools", []), "engine_tools"),
                            boolean(role.get("on_change", False), "on_change"), interval, calendar, daemon, selector, attrs,
                            work_item_events=work_events, work_item_sources=work_sources, ci_wake=ci_wake,
-                           check_result_wake=check_result_wake, finish_outcomes=finish_outcomes,
+                           check_result_wake=check_result_wake, held_fact_wake=held_fact_wake,
+                           finish_outcomes=finish_outcomes,
                            persistent_exec=persistent_exec,
                            requests_per_run=role_requests, tools_per_run=role_tools,
                            wrap_up_requests=role_wrap_requests, wrap_up_tools=role_wrap_tools,

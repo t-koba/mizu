@@ -138,7 +138,7 @@ class FailureEventTests(Fixture):
 
 
 EXISTING_KINDS = ("queue", "work_item", "wait", "ci",
-                  "operator", "ready_work", "code")
+                  "operator", "ready_work", "code", "held_fact")
 
 
 class FailureEventRoutingTests(Fixture):

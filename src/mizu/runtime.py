@@ -369,6 +369,7 @@ class Context(ContextFinishMixin, ContextDriverMixin, ContextLifecycleMixin,
         self.queues: list = []
         self.work_item_events: list = []
         self.failure_events: list = []
+        self.held_fact_events: list = []
         self._work_order_generation = False
         self._work_order_inputs = None
         self.wait_events: list = []

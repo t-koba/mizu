@@ -160,6 +160,8 @@ def event_watches(config: Config, project: Project) -> dict[str, list[str]]:
             # Coarse, non-authoritative hint: admission still requires a new
             # undelivered fact for this observer.
             paths.append(str(project.root / "health" / "events"))
+        if getattr(role, "held_fact_wake", True) and "held_fact" in role.event_wakes:
+            paths.append(str(project.root / "held-facts" / "events"))
         if unscheduled_on_change:
             # Coarse published-code pointer: the persisted level state whose
             # change wakes ``mizu run --event``; admission still compares the

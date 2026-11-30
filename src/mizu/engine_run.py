@@ -19,8 +19,9 @@ import uuid
 from typing import TYPE_CHECKING
 
 from . import (check_jobs, ci_waits, delegation_gates, delivery_settlement,
-               dispatch_evidence, editor, failure_events, lock_diagnostics,
-               proposal_waits, queue_facts, reviews, safe_point, work_item_events)
+               dispatch_evidence, editor, failure_events, held_fact_events,
+               lock_diagnostics, proposal_waits, queue_facts, reviews, safe_point,
+               work_item_events)
 from . import platform as _platform
 from . import scoped_pause as _scoped_pause
 from .ci_observation import effective_ci_wake_branches
@@ -409,6 +410,7 @@ class EngineRunMixin:
                 context.queues = queues
                 context.work_item_events = terminal_events
                 context.failure_events = dispatch_state["failure_events"]
+                context.held_fact_events = dispatch_state.get("held_fact_events", [])
                 context.wait_events = wait_events
                 context.ci_wait_manifest = dispatch_state["ci_manifest"]
                 context.proposal_wait_manifest = dispatch_state["proposal_manifest"]
@@ -417,7 +419,7 @@ class EngineRunMixin:
                     _operator_woke({"wake_generation": context.wake_generation}, role_cursor,
                                    observer=role.workspace != "write")
                     or bool(queues or terminal_events or context.failure_events
-                            or wait_events or ci_failures)
+                            or context.held_fact_events or wait_events or ci_failures)
                     or (role.workspace == "write" and prior_wait_expired))
                 # Capture the completion index with the opening prompt: its
                 # terminal IDs are seeded as seen and filtered as `already`,
@@ -441,6 +443,7 @@ class EngineRunMixin:
                 # before the driver call from consuming an unseen wake.
                 opening_queues = decoded.get("queues", [])
                 opening_failures = decoded.get("failure_events", [])
+                opening_held_facts = decoded.get("held_fact_events", [])
                 # Only terminal results actually present in this bounded prompt
                 # are eligible for delivery credit at the real handoff boundary.
                 opening_results = [
@@ -455,6 +458,10 @@ class EngineRunMixin:
                         pass
                     try:
                         failure_events.record_delivery(project, role_name, opening_failures)
+                    except (Denied, OSError, ValueError, TypeError):
+                        pass
+                    try:
+                        held_fact_events.record_delivery(project, role_name, opening_held_facts)
                     except (Denied, OSError, ValueError, TypeError):
                         pass
                     try:
@@ -880,9 +887,14 @@ class EngineRunMixin:
                 selected_terminal = [e for e in context.work_item_events if e["ack_token"] in selected_tokens]
                 selected_failures = [e for e in context.failure_events
                                      if e["ack_token"] in selected_tokens]
+                selected_held = [e for e in context.held_fact_events
+                                 if e["ack_token"] in selected_tokens]
                 if selected_failures:
                     with contextlib.suppress(OSError, ValueError, TypeError, AttributeError, Denied):
                         failure_events.acknowledge(project, role_name, selected_failures)
+                if selected_held:
+                    with contextlib.suppress(OSError, ValueError, TypeError, AttributeError, Denied):
+                        held_fact_events.acknowledge(project, role_name, selected_held)
                 if selected_terminal:
                     with contextlib.suppress(OSError, ValueError, TypeError, AttributeError, Denied):
                         work_item_events.acknowledge(
@@ -1016,6 +1028,9 @@ class EngineRunMixin:
                         failure_events.record_attempt(project, role_name, facts, at=now())
                     except Exception:
                         pass
+                    held = (dispatch_state.get("held_fact_events", []) if context is None
+                            else getattr(context, "held_fact_events", None) or [])
+                    held_fact_events.record_attempt(project, role_name, held)
 
                 if handled:
                     counts_as_failure = handled.get("counts_as_failure", False)
