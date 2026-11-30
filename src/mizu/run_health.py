@@ -17,15 +17,19 @@ MAX_REACTION_PAUSE_SECONDS = 86400
 
 # Named facts: durable, bounded, per-role events configuration can route. A
 # failure fact records a terminal failure; a success fact records a sealed unit
-# and is the observed fact that releases a fact-ended scoped pause. The kernel
-# never interprets either; it matches names and generations only.
+# and is the observed fact that releases a fact-ended scoped pause. A
+# missing-finish fact records a counted missing-finish without altering either.
+# The kernel never interprets these; it matches names and generations only.
 FAILURE_EVENT_KIND = "unit_failure"
 SUCCESS_EVENT_KIND = "unit_success"
+MISSING_FINISH_EVENT_KIND = "unit_missing_finish"
 MAX_UNIT_CHARS = 128
 MAX_FAILURE_EVENT_BYTES = 4096
 MAX_SUCCESS_EVENT_BYTES = 4096
+MAX_MISSING_FINISH_EVENT_BYTES = 4096
 MAX_FAILURE_GENERATION = (1 << 62) - 1
 MAX_SUCCESS_GENERATION = (1 << 62) - 1
+MAX_MISSING_FINISH_GENERATION = (1 << 62) - 1
 
 
 def _failure_event_path(project, role_name):
@@ -205,12 +209,101 @@ def emit_success_event(project, role_name, run_id, *, at=None):
         return None
 
 
+def _missing_finish_event_path(project, role_name):
+    """Bounded per-role missing-finish-event path (None when unusable, never raises).
+
+    Missing-finish events live under ``health/events/missing_finish/`` so they
+    never collide with failure or success events directly under
+    ``health/events/`` or ``health/events/success/``, and are not read by the
+    ``health/*.json`` health-record globs.
+    """
+    try:
+        name = str(role_name)
+        if (not name or "/" in name or "\\" in name or "\x00" in name
+                or ".." in name):
+            return None
+        return (project.root / "health" / "events" / "missing_finish" /
+                f"{name}.json")
+    except Exception:
+        return None
+
+
+def read_missing_finish_event(project, role_name):
+    """Return one bounded named missing-finish event for a role (never raises).
+
+    Schema: ``kind`` names the event, ``role`` and ``unit`` identify its source,
+    ``at`` is its time and ``generation`` lets a later routing slice detect a
+    new event without interpreting the fact. Unknown kinds, wrong roles,
+    unbounded fields and malformed records fail closed as absent.
+    """
+    try:
+        name = str(role_name)
+        path = _missing_finish_event_path(project, name)
+        if path is None:
+            return None
+        value = read_json(path, None, max_bytes=MAX_MISSING_FINISH_EVENT_BYTES)
+        if (not isinstance(value, dict)
+                or value.get("kind") != MISSING_FINISH_EVENT_KIND):
+            return None
+        if (value.get("role") != name
+                or not isinstance(value.get("unit"), str)
+                or len(value["unit"]) > MAX_UNIT_CHARS
+                or not isinstance(value.get("at"), str)
+                or type(value.get("generation")) is not int
+                or not 0 <= value["generation"] <= MAX_MISSING_FINISH_GENERATION):
+            return None
+        return value
+    except Exception:
+        return None
+
+
+def emit_missing_finish_event(project, role_name, run_id, *, at=None):
+    """Persist one bounded named missing-finish event, or None on any failure.
+
+    The record is one bounded file per role, replaced on each counted
+    missing-finish; its own generation counter distinguishes a new event from
+    one already observed. This is additive: the configured reaction, control
+    state, dispatch and the failure and success facts are untouched. Never
+    raises, so bookkeeping cannot break the run it observes.
+    """
+    try:
+        name = str(role_name)
+        path = _missing_finish_event_path(project, name)
+        if path is None:
+            return None
+        previous = read_missing_finish_event(project, name)
+        if previous is None:
+            # A record already at this path that cannot be read is not a fresh
+            # start: writing generation 0 would regress a load-bearing counter.
+            try:
+                # lexists sees a dangling symlink as present; exists() would
+                # follow it and report absent, regressing the counter.
+                if os.path.lexists(path):
+                    return None
+            except Exception:
+                return None
+        generation = (previous["generation"] + 1) if previous else 0
+        generation = min(generation, MAX_MISSING_FINISH_GENERATION)
+        record = {
+            "kind": MISSING_FINISH_EVENT_KIND,
+            "role": name,
+            "unit": (str(run_id) if isinstance(run_id, str) else "")[:MAX_UNIT_CHARS],
+            "at": at if isinstance(at, str) and at else now(),
+            "generation": generation,
+        }
+        write_json(path, record)
+        return record
+    except Exception:
+        return None
+
+
 def observed_facts(project, roles=None):
     """Return observed named facts as ``{(kind, role): generation}``.
 
-    Only durable, bounded named events are facts; both failure and success
-    events contribute, keyed by their kind and role at the highest valid
-    generation observed. ``roles`` defaults to the project's enabled roles.
+    Only durable, bounded named events are facts; failure, success and
+    missing-finish events contribute, keyed by their kind and role at the
+    highest valid generation observed. ``roles`` defaults to the project's
+    enabled roles.
     Malformed or unreadable events fail closed as absent. Never raises.
     """
     facts = {}
@@ -220,7 +313,9 @@ def observed_facts(project, roles=None):
         return facts
     for role in names:
         for kind, reader in ((FAILURE_EVENT_KIND, read_failure_event),
-                             (SUCCESS_EVENT_KIND, read_success_event)):
+                             (SUCCESS_EVENT_KIND, read_success_event),
+                             (MISSING_FINISH_EVENT_KIND,
+                              read_missing_finish_event)):
             try:
                 event = reader(project, role)
             except Exception:
@@ -360,6 +455,7 @@ def _record_health_failure(project, role_name, run_id, exc, reaction, cause=None
         if isinstance(exc, MissingFinish):
             streak = missing_finish_streak(health) + 1
             streak = min(streak, MAX_MISSING_FINISH_STREAK)
+            emit_missing_finish_event(project, role_name, run_id)
         else:
             streak = 0
         observed = _capture_cause(exc, cause)
@@ -411,6 +507,7 @@ def _record_missing_finish_only(project, role_name, run_id, exc, cause=None,
                     "last_run": run_id, "updated_at": now(), **_failure_fact(exc),
                     **({"capture_limit": recorded} if recorded else {})})
         emit_failure_event(project, role_name, run_id, exc)
+        emit_missing_finish_event(project, role_name, run_id)
 
 
 def _clear_missing_finish_streak(project, role_name):

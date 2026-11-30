@@ -12,12 +12,15 @@ from unittest import mock
 from support import Fixture, ScriptDriver
 from mizu import failure_events as routing
 from mizu.config import EVENT_WAKE_KINDS, load
-from mizu.errors import ConfigError, Denied, LimitExceeded, ProtocolError
+from mizu.errors import ConfigError, Denied, LimitExceeded, MissingFinish, ProtocolError
 from mizu.fs import digest, read_json, write_json
 from mizu.runtime import Engine
 from mizu.run_health import (
-    FAILURE_EVENT_KIND, MAX_ERROR_TEXT, MAX_FAILURE_EVENT_BYTES, MAX_UNIT_CHARS,
-    emit_failure_event, observed_facts, read_failure_event,
+    FAILURE_EVENT_KIND, MAX_ERROR_TEXT, MAX_FAILURE_EVENT_BYTES,
+    MAX_MISSING_FINISH_EVENT_BYTES, MAX_MISSING_FINISH_GENERATION, MAX_UNIT_CHARS,
+    MISSING_FINISH_EVENT_KIND, SUCCESS_EVENT_KIND, emit_failure_event,
+    emit_missing_finish_event, emit_success_event, observed_facts,
+    read_failure_event, read_missing_finish_event, read_success_event,
 )
 from mizu.runtime import _record_health_failure, _record_missing_finish_only
 
@@ -419,3 +422,122 @@ class SignalsDaemonAdmissionTests(Fixture):
         self.assertFalse(_role_events_due(self.project, snap, "reviewer"))
         self.emit_worker_failure("r2")
         self.assertTrue(_role_events_due(self.project, snap, "reviewer"))
+
+
+class MissingFinishFactTests(Fixture):
+    """A counted missing-finish adds a bounded fact without touching the others."""
+
+    def missing_finish(self, *, counts_as_failure=True):
+        return MissingFinish(configured=2, used=2,
+                             counts_as_failure=counts_as_failure)
+
+    def path(self, role="worker"):
+        return (self.project.root / "health" / "events" / "missing_finish" /
+                f"{role}.json")
+
+    def test_emit_then_read_returns_bounded_record_and_advances_generation(self):
+        self.assertIsNone(read_missing_finish_event(self.project, "worker"))
+        first = emit_missing_finish_event(self.project, "worker", "run-1",
+                                          at="2026-01-01T00:00:00Z")
+        self.assertEqual(first, {
+            "kind": MISSING_FINISH_EVENT_KIND, "role": "worker", "unit": "run-1",
+            "at": "2026-01-01T00:00:00Z", "generation": 0})
+        self.assertEqual(read_json(self.path()), first)
+        second = emit_missing_finish_event(self.project, "worker", "run-2")
+        self.assertEqual(second["generation"], 1)
+        self.assertEqual(second["unit"], "run-2")
+        self.assertEqual(read_missing_finish_event(self.project, "worker"), second)
+        bounded = emit_missing_finish_event(self.project, "worker", "u" * 500)
+        self.assertEqual(len(bounded["unit"]), MAX_UNIT_CHARS)
+        self.assertEqual(bounded["generation"], 2)
+        other = emit_missing_finish_event(self.project, "reviewer", "run-3")
+        self.assertEqual(other["generation"], 0)
+        self.assertEqual(read_missing_finish_event(self.project, "worker")["generation"], 2)
+
+    def test_event_paths_are_isolated_from_failure_and_success(self):
+        emit_failure_event(self.project, "worker", "r1", ProtocolError("boom"))
+        emit_success_event(self.project, "worker", "r2")
+        emit_missing_finish_event(self.project, "worker", "r3")
+        self.assertEqual(read_failure_event(self.project, "worker")["generation"], 0)
+        self.assertEqual(read_success_event(self.project, "worker")["generation"], 0)
+        self.assertEqual(read_missing_finish_event(self.project, "worker")["generation"], 0)
+        self.assertEqual(read_json(self.path())["kind"], MISSING_FINISH_EVENT_KIND)
+
+    def test_only_counted_missing_finish_emits_advance_the_fact(self):
+        from mizu.runtime import Engine
+        from support import ScriptDriver
+
+        result = Engine(self.config, driver=ScriptDriver()).run(self.project, "worker")
+        self.assertEqual(result["status"], "completed")
+        self.assertIsNone(read_missing_finish_event(self.project, "worker"))
+        _record_health_failure(self.project, "worker", "r1", ProtocolError("terminal"),
+                               reaction(after=99))
+        self.assertIsNone(read_missing_finish_event(self.project, "worker"))
+        _record_missing_finish_only(self.project, "worker", "r2",
+                                    self.missing_finish(counts_as_failure=False))
+        self.assertEqual(read_missing_finish_event(self.project, "worker")["generation"], 0)
+        _record_health_failure(self.project, "worker", "r3",
+                               self.missing_finish(counts_as_failure=True),
+                               reaction(after=99))
+        event = read_missing_finish_event(self.project, "worker")
+        self.assertEqual(event["generation"], 1)
+        self.assertEqual(event["unit"], "r3")
+        # The failure fact and the dedicated streak still count both outcomes.
+        self.assertEqual(read_failure_event(self.project, "worker")["generation"], 2)
+        health = read_json(self.project.root / "health" / "worker.json")
+        self.assertEqual(health["consecutive_missing_finish"], 2)
+        self.assertEqual(health["consecutive_failures"], 2)
+
+    def test_observed_facts_includes_missing_finish_beside_other_kinds(self):
+        emit_failure_event(self.project, "worker", "r1", ProtocolError("one"))
+        emit_failure_event(self.project, "worker", "r2", ProtocolError("two"))
+        emit_success_event(self.project, "worker", "r3")
+        emit_missing_finish_event(self.project, "worker", "r4")
+        emit_missing_finish_event(self.project, "worker", "r5")
+        emit_missing_finish_event(self.project, "reviewer", "r6")
+        self.assertEqual(observed_facts(self.project), {
+            (FAILURE_EVENT_KIND, "worker"): 1,
+            (SUCCESS_EVENT_KIND, "worker"): 0,
+            (MISSING_FINISH_EVENT_KIND, "worker"): 1,
+            (MISSING_FINISH_EVENT_KIND, "reviewer"): 0,
+        })
+
+    def test_reader_fails_closed_on_malformed_and_oversized_records(self):
+        self.path().parent.mkdir(parents=True, exist_ok=True)
+        self.path().write_text("not json")
+        self.assertIsNone(read_missing_finish_event(self.project, "worker"))
+        self.path().write_bytes(b"x" * (MAX_MISSING_FINISH_EVENT_BYTES + 1))
+        self.assertIsNone(read_missing_finish_event(self.project, "worker"))
+        valid = {"kind": MISSING_FINISH_EVENT_KIND, "role": "worker", "unit": "r1",
+                 "at": "t", "generation": 0}
+        for change in ({"kind": "other"}, {"role": "other"},
+                       {"unit": "u" * (MAX_UNIT_CHARS + 1)},
+                       {"at": 7}, {"generation": -1},
+                       {"generation": MAX_MISSING_FINISH_GENERATION + 1},
+                       {"generation": True}):
+            with self.subTest(change=change):
+                write_json(self.path(), {**valid, **change})
+                self.assertIsNone(read_missing_finish_event(self.project, "worker"))
+                self.assertNotIn((MISSING_FINISH_EVENT_KIND, "worker"),
+                                 observed_facts(self.project))
+
+    def test_unsafe_role_name_never_writes(self):
+        self.assertIsNone(emit_missing_finish_event(self.project, "../escape", "r"))
+        self.assertIsNone(read_missing_finish_event(self.project, "../escape"))
+        self.assertFalse(self.path("escape").exists())
+        self.assertFalse((self.project.root / "health" / "events" /
+                          "missing_finish").exists())
+
+    def test_unreadable_existing_record_never_resets_generation(self):
+        for _ in range(3):
+            self.assertIsNotNone(emit_missing_finish_event(self.project, "worker", "r"))
+        self.assertEqual(read_missing_finish_event(self.project, "worker")["generation"], 2)
+        self.path().write_text("not json")
+        self.assertIsNone(emit_missing_finish_event(self.project, "worker", "r"))
+        self.assertNotIn((MISSING_FINISH_EVENT_KIND, "worker"),
+                         observed_facts(self.project))
+        self.path().unlink()
+        self.path().symlink_to(self.path().parent / "missing-target.json")
+        self.assertIsNone(emit_missing_finish_event(self.project, "worker", "r"))
+        self.assertNotIn((MISSING_FINISH_EVENT_KIND, "worker"),
+                         observed_facts(self.project))
