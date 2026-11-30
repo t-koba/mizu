@@ -743,7 +743,8 @@ DEFINITIONS = {
                    "as delivered to your role. Reads are bounded; next, head and more locate the "
                    "page, including a delayed flag when delivery stops at a not-yet-due message. "
                    "cursor is only a page position through history; the rows it returns are "
-                   "still recorded delivered, like any read. "
+                   "still recorded delivered, like any read. History pages may include minimal "
+                   "removed rows that carry no body and cannot be delivered. "
                    "The host binds the role and the queue's read grant is enforced by the kernel.",
                    obj({"queue": KERNEL_NAME_SCHEMA,
                         "cursor": KERNEL_CURSOR_SCHEMA,

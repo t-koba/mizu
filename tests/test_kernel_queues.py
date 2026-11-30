@@ -1843,18 +1843,20 @@ class QueueAuthorityTests(unittest.TestCase):
             result = self.store.remove(target["id"], "operator", now=LATER)
         self.assertEqual(result, {"id": target["id"], "seq": target["seq"],
                                   "queue": "erased",
-                                  "removed": {"by": "operator", "at": LATER}})
+                                  "removed": {"by": "operator", "at": LATER,
+                                          "id": target["id"]}})
         self.assertTrue(any(call.args[0].parent.name == "removed"
                             for call in write.call_args_list))
         self.assertFalse((self.root / "queues" / "erased" / "messages"
                           / f"{target['seq']:020d}.json").exists())
         fact = json.loads((self.root / "queues" / "erased" / "removed"
                            / f"{target['seq']:020d}.json").read_text())
-        self.assertEqual(fact, {"by": "operator", "at": LATER})
+        self.assertEqual(fact, {"by": "operator", "at": LATER, "id": target["id"]})
         view = self.store.message(target["id"], "role:alpha", unit="probe", now=NOW)
         self.assertEqual(view, {"id": target["id"], "seq": target["seq"],
                                 "queue": "erased",
-                                "removed": {"by": "operator", "at": LATER}})
+                                "removed": {"by": "operator", "at": LATER,
+                                        "id": target["id"]}})
         self.assertNotIn("body", view)
         self.assertFalse(self.store.delivered("erased", target["seq"], "role:alpha"))
         # The removal retires the referring message's outgoing ref, as any
@@ -1866,7 +1868,7 @@ class QueueAuthorityTests(unittest.TestCase):
             self.assertEqual(self.store.pending("erased", actor, now=LATER)["count"], 0)
             self.assertEqual(self.store.read("erased", actor, now=LATER)["messages"], [])
             self.assertEqual(self.store.read("erased", actor, cursor=0,
-                                             now=LATER)["messages"], [])
+                                             now=LATER)["messages"], [view])
         with self.assertRaises(Denied):
             self.store.remove(target["id"], "operator")
         with self.assertRaises(Denied):
@@ -1899,11 +1901,11 @@ class QueueAuthorityTests(unittest.TestCase):
         with self.assertRaises(Denied):
             self.store.remove(mine["id"], "role:alpha")
         self.assertEqual(self.store.remove(mine["id"], "operator", now=LATER)["removed"],
-                         {"by": "operator", "at": LATER})
+                         {"by": "operator", "at": LATER, "id": mine["id"]})
         self.assertEqual(self.store.message(mine["id"], "role:alpha")["removed"]["by"],
                          "operator")
         self.assertEqual(self.store.remove(theirs["id"], "role:alpha", now=LATER)["removed"],
-                         {"by": "role:alpha", "at": LATER})
+                         {"by": "role:alpha", "at": LATER, "id": theirs["id"]})
 
     def test_removed_rows_are_listed_in_both_ref_directions(self):
         target = self.store.append("erased", BODY, "operator", id="ab" * 16)
@@ -1920,6 +1922,74 @@ class QueueAuthorityTests(unittest.TestCase):
         rows = self.store.refs(reply["id"], "to", "role:alpha", unit="probe")["messages"]
         self.assertEqual(rows, [view])
         self.assertFalse(self.store.delivered("erased", target["seq"], "role:alpha"))
+
+    def test_history_read_reports_removed_rows_without_body_or_delivery(self):
+        target = self.store.append("erased", BODY, "operator", id="ab" * 16, now=OLD)
+        self.store.remove(target["id"], "operator", now=LATER)
+        with patch.object(self.store, "_due", side_effect=AssertionError("due checked")):
+            page = self.store.read("erased", "role:alpha", cursor=0, unit="probe", now=NOW)
+        self.assertEqual(page["messages"], [
+            {"id": target["id"], "seq": target["seq"], "queue": "erased",
+             "removed": {"by": "operator", "at": LATER, "id": target["id"]}}])
+        self.assertFalse(page["delayed"])
+        self.assertFalse(self.store.delivered("erased", target["seq"], "role:alpha"))
+        # The ordinary undelivered path crosses the gap without a removed row.
+        self.assertEqual(self.store.read("erased", "role:alpha", now=NOW)["messages"], [])
+
+    def test_removal_fact_retires_with_the_generated_pointer(self):
+        generated = self.store.append("erased", BODY, "operator", now=OLD)
+        supplied = self.store.append("erased", BODY, "operator", id="cd" * 16, now=OLD)
+        fact_path = lambda message: (self.root / "queues" / "erased" / "removed"
+                                     / f"{message['seq']:020d}.json")
+        pointer_path = lambda message: (self.root / "queues" / "ids"
+                                        / f"{message['id']}.json")
+        intent_path = lambda message: (self.root / "queues" / "retire"
+                                       / f"{message['id']}.json")
+        self.store.remove(supplied["id"], "operator", now=LATER)
+        fact = {"by": "operator", "at": LATER, "id": supplied["id"]}
+        atomic_write(fact_path(generated), canonical(fact))
+        body = self.store._message("erased", generated["seq"])
+        original = self.store._remove_delivery
+
+        def interrupted(queue, seq):
+            if seq == generated["seq"]:
+                raise Denied("interrupted cleanup")
+            return original(queue, seq)
+
+        with patch.object(self.store, "_remove_delivery", side_effect=interrupted):
+            with self.assertRaisesRegex(Denied, "interrupted cleanup"):
+                self.store._remove_message("erased", generated["seq"], body)
+        self.assertTrue(intent_path(generated).exists())
+        self.assertTrue(pointer_path(generated).exists())
+        self.assertTrue(fact_path(generated).exists())
+
+        # A retention pass finishes the intent: the generated pointer and its
+        # fact go together; the caller tombstone and its fact stay.
+        self.store.read("erased", "role:alpha", cursor=0, now=LATER)
+        self.assertFalse(intent_path(generated).exists())
+        self.assertFalse(pointer_path(generated).exists())
+        self.assertFalse(fact_path(generated).exists())
+        self.assertTrue(pointer_path(supplied).exists())
+        self.assertTrue(fact_path(supplied).exists())
+        self.assertEqual(self.store.message(supplied["id"], "role:alpha")["removed"], fact)
+        with self.assertRaises(Denied):
+            self.store.message(generated["id"], "role:alpha")
+
+        # A second pass is harmless and does not shorten the kept fact.
+        self.store.read("erased", "role:alpha", cursor=0, now=LATER)
+        self.assertFalse(fact_path(generated).exists())
+        self.assertTrue(fact_path(supplied).exists())
+
+    def test_legacy_removal_fact_still_names_its_message_in_history(self):
+        target = self.store.append("erased", BODY, "operator", id="ef" * 16, now=OLD)
+        legacy = {"by": "operator", "at": LATER}
+        path = self.root / "queues" / "erased" / "removed" / f"{target['seq']:020d}.json"
+        self.store.remove(target["id"], "operator", now=LATER)
+        atomic_write(path, canonical(legacy))
+        page = self.store.read("erased", "role:alpha", cursor=0, now=NOW)
+        self.assertEqual(page["messages"], [
+            {"id": target["id"], "seq": target["seq"], "queue": "erased",
+             "removed": legacy}])
 
     def test_corrupt_removal_fact_fails_closed(self):
         message_id = "ab" * 16

@@ -16,6 +16,8 @@ Layout under the project root:
   queues/retire/<id>.json                  durable retirement intent naming a removed
                                            message's outgoing refs and generated-id
                                            fact, finished by a bounded retention pass
+                                           that retires its removal fact with the
+                                           generated-id pointer
   locks/queues.lock                        serialises writes
   wake/<role>                              touched on a due append to a waking queue
 
@@ -68,7 +70,9 @@ AUTHORITY = re.compile(r"(?:author|role:(?:\*|[a-z][a-z0-9_-]{0,62})|host|operat
 _ID = re.compile(r"[0-9a-f]{32}\Z")
 _DIGEST = re.compile(r"[0-9a-f]{64}\Z")
 _DELIVERY_KEYS = frozenset({"unit", "at"})
-_REMOVED_KEYS = frozenset({"by", "at"})
+_REMOVED_KEYS = frozenset({"by", "at", "id"})
+#: Facts written before the id was carried inline; pointer lookup is a fallback.
+_LEGACY_REMOVED_KEYS = frozenset({"by", "at"})
 _SKIP_KEYS = frozenset({"runs", "gates"})
 _SKIP_UNTIL_KEYS = frozenset({"runs", "gates", "until"})
 _RETIRE_KEYS = frozenset({"id", "queue", "seq", "id_generated", "refs"})
@@ -482,7 +486,8 @@ class QueueStore:
             stored = self._optional_json(name)
         except (Denied, ValueError, RecursionError):
             return None
-        if not isinstance(stored, Mapping) or set(stored) != _REMOVED_KEYS:
+        if not isinstance(stored, Mapping) or set(stored) not in (
+                _REMOVED_KEYS, _LEGACY_REMOVED_KEYS):
             return None
         by, at = stored["by"], stored["at"]
         if (not isinstance(by, str) or not PRINCIPAL.fullmatch(by) or by == "role:*"):
@@ -491,7 +496,35 @@ class QueueStore:
             _instant(at, "removal time")
         except Denied:
             return None
+        if "id" in stored:
+            _id(stored["id"], "removed message id")
+            return {"by": by, "at": at, "id": stored["id"]}
         return {"by": by, "at": at}
+
+    def _removed_ids(self, queue: str) -> dict[tuple[str, int], str]:
+        """Id pointers naming a seq, keyed by ``(queue, seq)``.
+
+        A removal fact is keyed by sequence and carries no id, so the id index
+        is the only record that can name a removed message in a history page.
+        Unusable pointers name nothing. This scan runs only when a history
+        read has already found a removal fact, never for an ordinary read.
+        """
+        found: dict[tuple[str, int], str] = {}
+        directory = self.root / self._relative("ids")
+        if not directory.exists():
+            return found
+        if directory.is_symlink() or not directory.is_dir():
+            raise Denied("Corrupt id index directory")
+        for path in directory.glob("*.json"):
+            if not _ID.fullmatch(path.stem):
+                continue
+            try:
+                pointer = self._id_pointer(path.stem)
+            except (Denied, ValueError, RecursionError):
+                continue
+            if pointer is not None:
+                found[(pointer["queue"], pointer["seq"])] = path.stem
+        return found
 
     def _removed_view(self, message_id: str, actor: str) -> dict | None:
         """The minimal view of an authorized removal, or None when unresolved."""
@@ -751,7 +784,8 @@ class QueueStore:
                 # body; an authorized removal needs the id to remain a tombstone.
                 atomic_write(self.root / self._relative("ids", message_id + ".json"),
                              canonical({"queue": queue, "seq": seq}))
-            removed = {"by": actor, "at": stamp.isoformat(timespec="seconds")}
+            removed = {"by": actor, "at": stamp.isoformat(timespec="seconds"),
+                       "id": message_id}
             atomic_write(self.root / self._relative(queue, "removed", f"{seq:020d}.json"),
                          canonical(removed))
             self._remove_message(queue, seq, message)
@@ -979,6 +1013,7 @@ class QueueStore:
                                       stamp=stamp, compact=True)
                      if cursor is None else ((), ()))
             rows, delayed = [], False
+            removed_ids = None
             # Bound the page by rows returned, not by positions examined:
             # already-delivered rows are skipped and must never push a later
             # undelivered message out of reach. The scan still stops at a
@@ -997,8 +1032,23 @@ class QueueStore:
                     delayed = True  # head-of-line: no page may cross it
                     break
                 seq = candidate
-                if message is None or (cursor is None
-                                       and not self._awaits(declaration.name, candidate, actor)):
+                if message is None:
+                    # History can name a removed message only while its
+                    # validated fact and the pointer carrying its id survive.
+                    fact = (self._removed(declaration.name, candidate)
+                            if cursor is not None else None)
+                    if fact is not None:
+                        message_id = fact.get("id")
+                        if message_id is None:
+                            # A legacy fact has no inline id; find it only then.
+                            if removed_ids is None:
+                                removed_ids = self._removed_ids(declaration.name)
+                            message_id = removed_ids.get((declaration.name, candidate))
+                        if message_id is not None:
+                            rows.append({"id": message_id, "seq": candidate,
+                                         "queue": declaration.name, "removed": fact})
+                    continue
+                if cursor is None and not self._awaits(declaration.name, candidate, actor):
                     continue
                 if unit is not None:
                     self._write_delivery(declaration.name, candidate, actor, unit,
@@ -1451,8 +1501,9 @@ class QueueStore:
         stays with retention, a removed body has its delivery facts, skip
         entries and outgoing refs finished and its own ref index unlinked,
         and a generated pointer is unlinked only when it still matches the
-        intent. Malformed or unsafe intents license no deletion and remain
-        for a later pass.
+        intent; its removal fact is unlinked only once that pointer is gone.
+        Malformed or unsafe intents license no deletion and remain for a
+        later pass.
         """
         directory = self.root / self._relative("retire")
         if not directory.exists():
@@ -1490,6 +1541,16 @@ class QueueStore:
                     self._remove_ref(ref, intent["id"])
                 (self.root / self._relative("refs", intent["id"], "to.json")).unlink(missing_ok=True)
                 self._retire_pointer(intent)
+                if intent.get("id_generated") is True:
+                    # The pointer is the only way to name this fact by id; a
+                    # fact is never dropped while a pointer can still name it.
+                    try:
+                        pointer = self._id_pointer(intent["id"])
+                    except Denied:
+                        continue
+                    if pointer is None:
+                        (self.root / self._relative(intent["queue"], "removed",
+                                                    f"{intent['seq']:020d}.json")).unlink(missing_ok=True)
             except Denied:
                 continue  # unsafe state licenses no deletion; leave the intent
 

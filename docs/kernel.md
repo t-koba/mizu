@@ -121,8 +121,23 @@ body = {type = "string", max = 65536}
   tombstone, and finishes delivery, ref and id-index cleanup through the
   existing bounded retirement intent. A removed message carries no body and
   is never delivered; by-id reads and ref lookups report its minimal removal
-  fact, and caller-supplied ids cannot be reused. History pages omit removed
-  messages.
+  fact, and caller-supplied ids cannot be reused. The fact names the removed
+  id inline, so a history page need not enumerate the id index; facts written
+  before that field existed fall back to a pointer lookup. History pages also
+  report a minimal removed row while that fact survives, with no body, no
+  delivery credit and no due check; gaps with no removal fact are still skipped. The
+  removal fact's end of life is its pointer: once the retirement intent is
+  reconciled and a generated-id pointer is gone, the fact is unlinked, while
+  a caller-id tombstone keeps its pointer, so the removal fact stays and
+  by-id reads keep reporting removed.
+
+- Removal reach: the kernel removes message files, delivery facts, skip
+  entries, replacement and ref-index files and generated-id pointers under
+  its root, plus a removal fact when its generated-id pointer retires. The
+  retirement intent makes interrupted cleanup resumable. A body already
+  handed to a model session, a stored unit opening, a run record, an external
+  system or a backup is outside the kernel's reach and must be handled by its
+  owner; the kernel does not rewrite it.
 
 ### Delivery
 
