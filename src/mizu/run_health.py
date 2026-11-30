@@ -402,13 +402,17 @@ def _failure_reaction_rule(reaction):
         seconds = reaction.get("seconds")
         if type(seconds) is not int or not 1 <= seconds <= MAX_REACTION_PAUSE_SECONDS:
             return None
+        retry = reaction.get("retry_seconds", 0)
+        if type(retry) is not int or not 0 <= retry <= MAX_REACTION_PAUSE_SECONDS:
+            return None
         end_role = reaction.get("end_role")
         if not isinstance(end_role, str) or (end_role and not ID.fullmatch(end_role)):
             return None
         return {"name": "failure_pause", "fact": FAILURE_COUNT_FACT,
                 "at_least": after,
                 "action": {"kind": "pause", "scope": scope, "seconds": seconds,
-                           "end_role": end_role, "after": after}}
+                           "retry_seconds": retry, "end_role": end_role,
+                           "after": after}}
     except Exception:
         return None
 
@@ -418,15 +422,16 @@ def apply_failure_reaction(project, role_name, exc, reaction, *, failures,
     """Record the operator-declared reaction to a consecutive failure.
 
     ``reaction`` is ``config.failure_reaction(config)``: ``scope`` selects a
-    role or the whole project, ``after`` is the failure threshold and
-    ``seconds`` bounds the time end. This caller declares one opaque rule and
-    the kernel-neutral evaluator (``reaction_rules.select``) decides whether
-    the observed failure count reaches its threshold; only this caller
-    boundary interprets the selected action descriptor. A configured observer
-    role may release a role-scoped pause early through its next success fact;
-    a self-observer is ignored because a gated role cannot emit its own
-    success. The cause is opaque bounded policy data; no error text enters the
-    pause record. Never touches control state and never raises.
+    role or the whole project, ``after`` is the failure threshold, ``seconds``
+    bounds the time end and ``retry_seconds`` spaces a configured self-observer's
+    admission. This caller declares one opaque rule and the
+    kernel-neutral evaluator (``reaction_rules.select``) decides whether the
+    observed failure count reaches its threshold; only this caller boundary
+    interprets the selected action descriptor. A configured observer role may
+    release a role-scoped pause early through its next success fact; a
+    self-observer does so only after its configured retry spacing has admitted
+    it for a new unit. The cause is opaque bounded policy data; no error text
+    enters the pause record. Never touches control state and never raises.
     """
     if isinstance(exc, Cancelled):
         return None
@@ -446,6 +451,9 @@ def apply_failure_reaction(project, role_name, exc, reaction, *, failures,
         seconds = action.get("seconds")
         if type(seconds) is not int or not 1 <= seconds <= MAX_REACTION_PAUSE_SECONDS:
             return None
+        retry = action.get("retry_seconds")
+        if type(retry) is not int or not 0 <= retry <= MAX_REACTION_PAUSE_SECONDS:
+            retry = 0
         end_role = action.get("end_role")
         if not isinstance(end_role, str) or (end_role and not ID.fullmatch(end_role)):
             return None
@@ -466,10 +474,18 @@ def apply_failure_reaction(project, role_name, exc, reaction, *, failures,
                 and len(recorded_cause) <= MAX_ERROR_TEXT):
             cause["capture_limit"] = recorded_cause
         ends = time_end
-        if (scope == scoped_pause.SCOPE_ROLE and isinstance(end_role, str)
-                and end_role and end_role != role_name
-                and len(end_role) <= scoped_pause.MAX_ROLE_CHARS
-                and ID.fullmatch(end_role)):
+        admit_after = None
+        observer = (scope == scoped_pause.SCOPE_ROLE
+                    and isinstance(end_role, str) and end_role
+                    and len(end_role) <= scoped_pause.MAX_ROLE_CHARS
+                    and ID.fullmatch(end_role))
+        self_retry = observer and end_role == role_name and retry > 0
+        use_fact = observer and (end_role != role_name or self_retry)
+        if self_retry:
+            admit_after = _reaction_end(at, retry)
+            if not admit_after:
+                use_fact = False
+        if use_fact:
             event = read_success_event(project, end_role)
             generation = (event["generation"] + 1
                           if isinstance(event, dict)
@@ -478,8 +494,11 @@ def apply_failure_reaction(project, role_name, exc, reaction, *, failures,
                         "role": end_role, "generation": generation}
             if 0 <= generation <= scoped_pause.MAX_GENERATION:
                 ends = {"kind": scoped_pause.END_ANY, "of": [time_end, fact_end]}
+            else:
+                admit_after = None
         return scoped_pause.record_pause(project, name=pause_name, scope=pause_scope,
-                                         cause=cause, ends=ends)
+                                         cause=cause, ends=ends,
+                                         admit_after=admit_after)
     except Exception:
         return None
 

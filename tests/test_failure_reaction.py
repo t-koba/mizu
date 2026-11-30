@@ -15,11 +15,12 @@ from mizu.errors import Cancelled, ConfigError, ProtocolError
 from mizu.run_health import (SUCCESS_EVENT_KIND, apply_failure_reaction,
                              emit_success_event, observed_facts)
 from mizu.scoped_pause import (END_ANY, END_FACT, END_TIME, _valid_end,
-                               is_paused, read_pauses)
+                               gate_paused, is_paused, read_pauses)
 
 
 def inert():
-    return {"scope": "none", "after": 0, "seconds": 0, "end_role": ""}
+    return {"scope": "none", "after": 0, "seconds": 0, "end_role": "",
+            "retry_seconds": 0}
 
 
 class FailureReactionTests(Fixture):
@@ -33,7 +34,8 @@ class FailureReactionTests(Fixture):
         reaction = failure_reaction(self.configured(
             failure_pause_scope="role", max_failures=2))
         self.assertEqual(reaction, {"scope": "role", "after": 2,
-                                    "seconds": 300, "end_role": ""})
+                                    "seconds": 300, "end_role": "",
+                                    "retry_seconds": 0})
         exc = ProtocolError("boom")
         self.assertIsNone(apply_failure_reaction(
             self.project, "worker", exc, reaction, failures=1))
@@ -96,6 +98,105 @@ class FailureReactionTests(Fixture):
         self.assertTrue(is_paused(self.project, "worker", facts=facts))
         emit_success_event(self.project, "reviewer", "after")
         self.assertFalse(is_paused(self.project, "worker", facts=facts))
+
+    def test_self_retry_spacing_gates_only_the_failing_role(self):
+        reaction = failure_reaction(self.configured(
+            failure_pause_scope="role", max_failures=1,
+            failure_pause_end_role="worker", failure_pause_retry_seconds=60,
+            failure_pause_seconds=600))
+        self.assertEqual(reaction["retry_seconds"], 60)
+        apply_failure_reaction(self.project, "worker", ProtocolError("boom"),
+                               reaction, failures=1, at="2026-01-01T00:00:00Z")
+        record = read_pauses(self.project)[0]
+        self.assertEqual(record["admit_after"], "2026-01-01T00:01:00+00:00")
+        self.assertTrue(_valid_end(record["ends"]))
+        self.assertEqual(record["ends"]["kind"], END_ANY)
+        self.assertEqual(record["ends"]["of"][1],
+                         {"kind": END_FACT, "name": SUCCESS_EVENT_KIND,
+                          "role": "worker", "generation": 0})
+        self.assertEqual(record["ends"]["of"][0],
+                         {"kind": END_TIME, "at": "2026-01-01T00:10:00+00:00"})
+        facts = lambda: observed_facts(self.project)
+        before = "2026-01-01T00:00:30+00:00"
+        after = "2026-01-01T00:01:00+00:00"
+        self.assertTrue(gate_paused(self.project, "worker",
+                                    current_time=before, facts=facts))
+        self.assertFalse(gate_paused(self.project, "reviewer",
+                                     current_time=before, facts=facts))
+        self.assertFalse(gate_paused(self.project, "worker",
+                                     current_time=after, facts=facts))
+        self.assertFalse(gate_paused(self.project, "reviewer",
+                                     current_time=after, facts=facts))
+        # Spacing only skips the gate; the record remains until its end.
+        self.assertEqual(read_pauses(self.project)[0]["admit_after"],
+                         "2026-01-01T00:01:00+00:00")
+
+    def test_self_retry_pause_ends_on_the_roles_own_success_fact(self):
+        emit_success_event(self.project, "worker", "before")
+        reaction = failure_reaction(self.configured(
+            failure_pause_scope="role", max_failures=1,
+            failure_pause_end_role="worker", failure_pause_retry_seconds=60,
+            failure_pause_seconds=600))
+        apply_failure_reaction(self.project, "worker", ProtocolError("boom"),
+                               reaction, failures=1, at="2026-01-01T00:00:00Z")
+        record = read_pauses(self.project)[0]
+        self.assertEqual(record["ends"]["of"][1],
+                         {"kind": END_FACT, "name": SUCCESS_EVENT_KIND,
+                          "role": "worker", "generation": 1})
+        facts = lambda: observed_facts(self.project)
+        before = "2026-01-01T00:00:30+00:00"
+        self.assertTrue(gate_paused(self.project, "worker",
+                                    current_time=before, facts=facts))
+        emit_success_event(self.project, "worker", "after")
+        self.assertFalse(gate_paused(self.project, "worker",
+                                     current_time=before, facts=facts))
+        self.assertEqual(read_pauses(self.project), [])
+
+    def test_self_observer_without_retry_keeps_a_time_only_pause(self):
+        reaction = failure_reaction(self.configured(
+            failure_pause_scope="role", max_failures=1,
+            failure_pause_end_role="worker"))
+        self.assertEqual(reaction["retry_seconds"], 0)
+        apply_failure_reaction(self.project, "worker", ProtocolError("boom"),
+                               reaction, failures=1, at="2026-01-01T00:00:00Z")
+        record = read_pauses(self.project)[0]
+        self.assertEqual(record["ends"],
+                         {"kind": END_TIME, "at": "2026-01-01T00:05:00+00:00"})
+        self.assertNotIn("admit_after", record)
+        self.assertTrue(gate_paused(self.project, "worker",
+                                    current_time="2026-01-01T00:01:00+00:00"))
+
+    def test_observer_role_keeps_any_of_end_without_admission_spacing(self):
+        reaction = failure_reaction(self.configured(
+            failure_pause_scope="role", max_failures=1,
+            failure_pause_end_role="reviewer", failure_pause_retry_seconds=60))
+        apply_failure_reaction(self.project, "worker", ProtocolError("boom"),
+                               reaction, failures=1, at="2026-01-01T00:00:00Z")
+        record = read_pauses(self.project)[0]
+        self.assertEqual(record["ends"]["kind"], END_ANY)
+        self.assertEqual(record["ends"]["of"][1],
+                         {"kind": END_FACT, "name": SUCCESS_EVENT_KIND,
+                          "role": "reviewer", "generation": 0})
+        self.assertNotIn("admit_after", record)
+        facts = lambda: observed_facts(self.project)
+        before = "2026-01-01T00:01:00+00:00"
+        self.assertTrue(gate_paused(self.project, "worker", current_time=before,
+                                    facts=facts))
+        emit_success_event(self.project, "reviewer", "observed")
+        self.assertFalse(gate_paused(self.project, "worker", current_time=before,
+                                     facts=facts))
+
+    def test_scope_none_with_retry_never_pauses(self):
+        reaction = failure_reaction(self.configured(
+            failure_pause_scope="none", max_failures=1,
+            failure_pause_end_role="worker", failure_pause_retry_seconds=60))
+        self.assertEqual(reaction["retry_seconds"], 60)
+        for failures in (1, 3):
+            self.assertIsNone(apply_failure_reaction(
+                self.project, "worker", ProtocolError("boom"), reaction,
+                failures=failures))
+        self.assertEqual(read_pauses(self.project), [])
+        self.assertFalse(gate_paused(self.project, "worker"))
 
     def test_scope_none_never_pauses(self):
         reaction = failure_reaction(self.config)
@@ -172,6 +273,9 @@ class FailureReactionConfigTests(Fixture):
         for line in ('failure_pause_scope = "project"',
                      'failure_pause_seconds = 1',
                      'failure_pause_seconds = 86400',
+                     'failure_pause_retry_seconds = 0',
+                     'failure_pause_retry_seconds = 60',
+                     'failure_pause_retry_seconds = 86400',
                      'failure_pause_end_role = ""',
                      'failure_pause_end_role = "reviewer-two"'):
             with self.subTest(valid=line):
@@ -183,6 +287,9 @@ class FailureReactionConfigTests(Fixture):
         for line in ('failure_pause_scope = "everything"',
                      'failure_pause_seconds = 0',
                      'failure_pause_seconds = 86401',
+                     'failure_pause_retry_seconds = -1',
+                     'failure_pause_retry_seconds = 86401',
+                     'failure_pause_retry_seconds = true',
                      'failure_pause_end_role = "../escape"',
                      'failure_pause_end_role = "reviewer.one-2"',
                      'failure_pause_end_role = "Reviewer"',
@@ -205,5 +312,11 @@ class FailureReactionConfigTests(Fixture):
         self.assertEqual(failure_reaction(types.SimpleNamespace(limits=limits)), inert())
         limits = types.SimpleNamespace(failure_pause_scope="role",
                                        max_failures=1, failure_pause_seconds=300,
+                                       failure_pause_retry_seconds=60,
                                        failure_pause_end_role="Reviewer")
+        self.assertEqual(failure_reaction(types.SimpleNamespace(limits=limits)), inert())
+        limits = types.SimpleNamespace(failure_pause_scope="role",
+                                       max_failures=1, failure_pause_seconds=300,
+                                       failure_pause_retry_seconds=86401,
+                                       failure_pause_end_role="")
         self.assertEqual(failure_reaction(types.SimpleNamespace(limits=limits)), inert())

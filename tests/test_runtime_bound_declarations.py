@@ -4197,6 +4197,23 @@ def no_defaults(limit, /, count, *, size):
                     and isinstance(node.func, ast.Name) and node.func.id == 'validate_selectors')
         self.assertEqual(ast.unparse(call.args[3]), 'limits.selection_max_interval_seconds')
 
+    def test_failure_pause_retry_spacing_is_configured_policy(self):
+        from mizu.config import Limits, _LIMIT_RANGES
+        self.assertEqual(Limits().failure_pause_retry_seconds, 0)
+        self.assertEqual(_LIMIT_RANGES['failure_pause_retry_seconds'], (0, 86400))
+        tree = ast.parse((ROOT / 'run_health.py').read_text(encoding='utf-8'))
+        for name in ('_failure_reaction_rule', 'apply_failure_reaction'):
+            func = next(node for node in tree.body if isinstance(node, ast.FunctionDef)
+                        and node.name == name)
+            checks = [node for node in ast.walk(func)
+                      if isinstance(node, ast.Compare)
+                      and any(isinstance(part, ast.Name) and part.id == 'retry'
+                              for part in (node.left, *node.comparators))
+                      and any(isinstance(limit, ast.Name)
+                              and limit.id == 'MAX_REACTION_PAUSE_SECONDS'
+                              for limit in node.comparators)]
+            self.assertEqual(len(checks), 1, name)
+
     def test_probe_executable_identity_uses_configured_bound(self):
         from mizu.config import (DEFAULT_PROBE_EXECUTABLE_BYTES, Limits,
                                  TOML_INTEGER_MAX, _LIMIT_RANGES)

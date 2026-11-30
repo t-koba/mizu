@@ -233,6 +233,9 @@ max_failures = 3
 # Reaction scope: none (default, counters only), role (failing role) or project.
 failure_pause_scope = "none"
 failure_pause_seconds = 300 # Bounded wall-clock end of a reaction pause (1-86400).
+# Retry spacing for a self-observer: admits the failing role after this many
+# seconds; its own next success fact then ends the pause (0-86400; 0 disables).
+# failure_pause_retry_seconds = 0
 # Optional observer role whose next success fact ends a role-scoped pause early.
 # failure_pause_end_role = "reviewer"
 parallel_runs = 4              # Active execution slot cap, independent of pending tickets.

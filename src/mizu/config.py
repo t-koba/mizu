@@ -522,6 +522,9 @@ class Limits:
     failure_pause_scope: str = "none"
     #: Bounded wall-clock seconds for a recorded failure-reaction pause (1-86400).
     failure_pause_seconds: int = 300
+    #: Spacing before a self-observed failing role is admitted for a retry
+    #: while its pause record stays until its end condition (0 disables).
+    failure_pause_retry_seconds: int = 0
     #: Optional observer role whose success fact can end a role-scoped pause early.
     failure_pause_end_role: str = ""
     parallel_checks: int = 2
@@ -700,6 +703,7 @@ _LIMIT_RANGES = {"selection_max_interval_seconds": (1, TOML_INTEGER_MAX),
                  "maximum_wait_seconds": (1, MAX_WAIT_SECONDS),
                  "daily_requests": (0, 100000), "shared_daily_requests": (0, 100000), "max_failures": (0, 1073741824),
                  "failure_pause_seconds": (1, 86400),
+                 "failure_pause_retry_seconds": (0, 86400),
                  "budget_day_file_bytes": (1, MAX_USAGE_POLICY_COUNT),
                  "busy_retry_seconds": (0, 86400),
                  "admission_wait_seconds": (0, 86400),
@@ -734,11 +738,13 @@ def failure_reaction(config) -> dict:
     """Resolve the operator-declared automatic failure reaction.
 
     ``[limits] max_failures`` supplies ``after``; the pause scope, wall-clock
-    bound and optional observer role come from the sibling failure-pause
-    settings. Trust: configuration validated at load. Failure: never raises;
-    missing or malformed values fail closed to no reaction.
+    bound, optional observer role and self-admission spacing come from the
+    sibling failure-pause settings. Trust: configuration validated at load.
+    Failure: never raises; missing or malformed values fail closed to no
+    reaction.
     """
-    inert = {"scope": "none", "after": 0, "seconds": 0, "end_role": ""}
+    inert = {"scope": "none", "after": 0, "seconds": 0, "end_role": "",
+             "retry_seconds": 0}
     try:
         limits = getattr(config, "limits")
         scope = getattr(limits, "failure_pause_scope")
@@ -752,12 +758,16 @@ def failure_reaction(config) -> dict:
         low, high = _LIMIT_RANGES["failure_pause_seconds"]
         if type(seconds) is not int or not low <= seconds <= high:
             return dict(inert)
+        retry = getattr(limits, "failure_pause_retry_seconds")
+        low, high = _LIMIT_RANGES["failure_pause_retry_seconds"]
+        if type(retry) is not int or not low <= retry <= high:
+            return dict(inert)
         end_role = getattr(limits, "failure_pause_end_role")
         if (not isinstance(end_role, str)
                 or (end_role and not ID.fullmatch(end_role))):
             return dict(inert)
         return {"scope": scope, "after": after, "seconds": seconds,
-                "end_role": end_role}
+                "end_role": end_role, "retry_seconds": retry}
     except Exception:
         return dict(inert)
 

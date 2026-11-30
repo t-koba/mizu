@@ -37,8 +37,8 @@ class FailurePausePolicyTests(support.Fixture):
                          {"name": "failure_pause", "fact": FAILURE_COUNT_FACT,
                           "at_least": 2,
                           "action": {"kind": "pause", "scope": "role",
-                                     "seconds": 300, "end_role": "reviewer",
-                                     "after": 2}})
+                                     "seconds": 300, "retry_seconds": 0,
+                                     "end_role": "reviewer", "after": 2}})
 
     def test_evaluator_receives_the_declared_rule(self):
         reaction = self.reaction(failure_pause_scope="role", max_failures=2)
@@ -90,6 +90,9 @@ class FailurePausePolicyTests(support.Fixture):
             {**valid, "after": "1"}, {**valid, "after": 1 << 63},
             {**valid, "seconds": 0}, {**valid, "seconds": MAX_REACTION_PAUSE_SECONDS + 1},
             {**valid, "seconds": True},
+            {**valid, "retry_seconds": -1},
+            {**valid, "retry_seconds": MAX_REACTION_PAUSE_SECONDS + 1},
+            {**valid, "retry_seconds": True}, {**valid, "retry_seconds": "60"},
             {**valid, "end_role": None}, {**valid, "end_role": "../escape"},
             {**valid, "end_role": "Reviewer"}, {**valid, "end_role": "a.b"},
         ]
@@ -137,9 +140,32 @@ class FailurePausePolicyTests(support.Fixture):
         # A gated role cannot emit the success fact that would release itself.
         self.assertEqual(record["ends"]["kind"], END_TIME)
 
+    def test_retry_spacing_comes_from_the_selected_descriptor(self):
+        base = _failure_reaction_rule(self.reaction(
+            failure_pause_scope="role", max_failures=1,
+            failure_pause_end_role="worker"))["action"]
+        reaction = self.reaction(failure_pause_scope="role", max_failures=1,
+                                 failure_pause_end_role="worker")
+        for retry, expected in ((90, "2026-01-01T00:01:30+00:00"),
+                                (0, None), (-1, None), (True, None),
+                                (MAX_REACTION_PAUSE_SECONDS + 1, None)):
+            with self.subTest(retry=retry), mock.patch.object(
+                    reaction_rules, "select",
+                    return_value=[{**base, "retry_seconds": retry}]):
+                self.assertIsNotNone(apply_failure_reaction(
+                    self.project, "worker", ProtocolError("boom"), reaction,
+                    failures=1, at="2026-01-01T00:00:00Z"))
+                record = read_pauses(self.project)[0]
+                self.assertEqual(record.get("admit_after"), expected)
+
     def test_threshold_comparison_is_not_in_the_caller(self):
         source = inspect.getsource(apply_failure_reaction)
+        rule_source = inspect.getsource(_failure_reaction_rule)
         self.assertIsNone(re.search(r"failures\s*(?:<|>=)\s*after", source))
-        self.assertIsNone(re.search(
-            r"failures\s*(?:<|>=)\s*after", inspect.getsource(_failure_reaction_rule)))
+        self.assertIsNone(re.search(r"failures\s*(?:<|>=)\s*after", rule_source))
+        self.assertIsNone(re.search(r"failures\s*(?:<|>|<=|>=|==)", source))
         self.assertIn("reaction_rules.select", source)
+        self.assertIn('action.get("retry_seconds")', source)
+        self.assertIn("admit_after=admit_after", source)
+        self.assertIn('"retry_seconds": retry', rule_source)
+        self.assertIn('failure_pause_retry_seconds', inspect.getsource(failure_reaction))

@@ -194,6 +194,31 @@ class LimitsCoverageTests(unittest.TestCase):
         self.assertEqual({field.name for field in dataclasses.fields(Limits)}, documented)
 
 
+class FailurePauseRetryLimitConfigTests(Fixture):
+    """The self-admission spacing is an ordinary bounded integer limit."""
+
+    def test_default_range_and_refusals(self):
+        key = 'failure_pause_retry_seconds'
+        base = self.file.read_text()
+        self.assertEqual(getattr(load(self.file).limits, key), 0)
+        self.assertEqual(getattr(Limits(), key), 0)
+        self.assertEqual(_LIMIT_RANGES[key], (0, 86400))
+        for value in ('0', '1', '60', '86400', '-1', '86401',
+                      'true', '1.5', '"60"', '[]', '{}'):
+            with self.subTest(value=value):
+                pattern = re.compile(rf'(?m)^#? ?{key} = .*$')
+                updated, count = pattern.subn(f'{key} = {value}', base)
+                if count == 0:
+                    updated = base.replace('\n[limits]\n',
+                                           f'\n[limits]\n{key} = {value}\n', 1)
+                self.file.write_text(updated)
+                if value in ('0', '1', '60', '86400'):
+                    self.assertEqual(getattr(load(self.file).limits, key), int(value))
+                else:
+                    with self.assertRaisesRegex(ConfigError, f'limits.{key}'):
+                        load(self.file)
+
+
 class ProgressOutcomesConfigTests(Fixture):
     def _reload_with(self, section, line):
         raw = self.file.read_text()
