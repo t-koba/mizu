@@ -364,6 +364,7 @@ class _Kqueue:
         self._stop_fd = stop.fileno()
         failed: list[Path] = []
         flags, fflags = kqueue_vnode_flags(select)
+        error_flag = getattr(select, "KQ_EV_ERROR", 0)
         try:
             for path in (*directories, *files):
                 fd = None
@@ -374,10 +375,16 @@ class _Kqueue:
                         open_flags |= getattr(os, "O_DIRECTORY", 0)
                     fd = os.open(os.fspath(path), open_flags)
                     event = select.kevent(fd, select.KQ_FILTER_VNODE, flags, fflags, 0, 0)
-                    self._kq.control([event], 0, 0)
+                    # A changelist error arrives as an EV_ERROR kevent rather
+                    # than an exception: request a slot so it can be inspected.
+                    returned = self._kq.control([event], 1, 0)
                 except OSError:
                     if fd is not None:
                         os.close(fd)
+                    failed.append(path)
+                    continue
+                if any(getattr(item, "flags", 0) & error_flag for item in returned):
+                    os.close(fd)
                     failed.append(path)
                     continue
                 self._fds.append(fd)

@@ -442,6 +442,90 @@ class NativeWakeTests(unittest.TestCase):
                 finally:
                     watcher.close()
 
+    def test_kqueue_changelist_error_is_an_unwatchable_fact(self):
+        from mizu import daemon_notify
+
+        class Stop:
+            def fileno(self):
+                return -1
+
+        notes = {f"KQ_NOTE_{name}": 1 << number for number, name in enumerate(
+            ("DELETE", "WRITE", "EXTEND", "ATTRIB", "LINK", "RENAME", "REVOKE"))}
+        error_flag = 0x0020
+        fake_select = types.SimpleNamespace(
+            KQ_EV_ADD=0x0001, KQ_EV_ENABLE=0x0002, KQ_EV_CLEAR=0x0004,
+            KQ_EV_ERROR=error_flag,
+            KQ_FILTER_VNODE=0x0100, KQ_FILTER_READ=0x0200,
+            kevent=lambda fd, filt, flags, fflags, data, udata: (
+                fd, filt, flags, fflags, data, udata),
+            **notes)
+
+        with tempfile.TemporaryDirectory(prefix="kqueue-error-") as tmp:
+            root = Path(tmp)
+            good = root / "good.json"
+            bad = root / "bad.json"
+            good.write_text("{}")
+            bad.write_text("{}")
+            fd_for = {root: 1000, good: 1001, bad: 1002}
+            # The control case shares the setup so a change that marks every
+            # path unwatchable cannot pass by accident. The raised-OSError case
+            # guards the pre-existing rejection path while this is refactored.
+            for mode in ("error", "raises", "control"):
+                with self.subTest(mode=mode):
+                    calls = []
+                    closed = []
+                    reported = [fd_for[bad]]
+
+                    class FakeKqueue:
+                        def control(self, events, max_events, timeout):
+                            calls.append((events, max_events, timeout))
+                            if mode == "raises" and events[0][0] in reported:
+                                raise OSError("registration failed")
+                            return [types.SimpleNamespace(flags=error_flag, data=5)
+                                    for event in events
+                                    if mode == "error" and event[0] in reported]
+
+                        def close(self):
+                            pass
+
+                    fake_select.kqueue = FakeKqueue
+
+                    def synthetic_open(path, flags, *args, **kwargs):
+                        path = Path(path)
+                        if path not in fd_for:
+                            raise FileNotFoundError(path)
+                        return fd_for[path]
+
+                    fake_os = types.SimpleNamespace(
+                        O_RDONLY=os.O_RDONLY,
+                        O_CLOEXEC=getattr(os, "O_CLOEXEC", 0),
+                        O_NONBLOCK=getattr(os, "O_NONBLOCK", 0),
+                        O_DIRECTORY=0x10000,
+                        open=synthetic_open, close=closed.append, fspath=os.fspath)
+
+                    with patch.object(daemon_notify, "os", fake_os), \
+                            patch.object(daemon_notify, "select", fake_select):
+                        watcher = daemon_notify._Kqueue((root,), (good, bad), Stop())
+                        try:
+                            registrations = [call for call in calls
+                                             if call[0][0][1] == fake_select.KQ_FILTER_VNODE]
+                            self.assertEqual(len(registrations), 3)
+                            self.assertTrue(all(call[1] > 0 for call in registrations))
+                            self.assertTrue(any(
+                                call[0][0][1] == fake_select.KQ_FILTER_READ
+                                for call in calls))
+                            if mode == "control":
+                                self.assertEqual(watcher.unwatchable, ())
+                                self.assertEqual(closed, [])
+                                self.assertEqual(watcher._fds, list(fd_for.values()))
+                            else:
+                                self.assertEqual(watcher.unwatchable, (bad,))
+                                self.assertIn(fd_for[bad], closed)
+                                self.assertEqual(watcher._fds,
+                                                 [fd_for[root], fd_for[good]])
+                        finally:
+                            watcher.close()
+
     def setUp(self):
         from mizu import daemon_notify
         if not daemon_notify.available():
