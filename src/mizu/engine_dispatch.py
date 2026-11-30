@@ -14,7 +14,7 @@ from . import (check_jobs, ci_waits, failure_events, held_fact_events,
 from . import scheduling as _scheduling
 from .ci_wake import _ci_due_for, _ci_due_for_with_facts
 from .config import failure_reaction, role_work_item_events_limit
-from .errors import Denied
+from .errors import Denied, LimitExceeded
 from .fs import digest
 from .role_admission import (_on_change_observed, _progress_self_admits,
                              _reconcile_work_item_waits)
@@ -79,10 +79,19 @@ class EngineDispatchMixin:
         # refuse it. Unsubscribed roles read no fact files.
         subscribed_held = (bool(getattr(role, "held_fact_wake", True))
                            and "held_fact" in role.event_wakes)
-        held_page = held_fact_events.delivery(
-            role_name, held_fact_events.pending(
-                project, role_name, roles=tuple(self.config.roles),
-                subscribed=subscribed_held))
+        held_fact_unavailable = False
+        try:
+            held_page = held_fact_events.delivery(
+                role_name, held_fact_events.pending(
+                    project, role_name, roles=tuple(self.config.roles),
+                    subscribed=subscribed_held))
+        except (Denied, LimitExceeded, OSError, ValueError, TypeError, RecursionError):
+            # A damaged held-fact route is unknown, not an empty proof; keep it
+            # closed without suppressing independent queue/wait/CI admissions.
+            held_fact_unavailable = True
+            held_page = {"role": role_name,
+                         "subscribed": (held_fact_events.SOURCE,) if subscribed_held else (),
+                         "events": []}
         held_fact_rows = held_page["events"]
         wait_limit = project.config.limits.wait_events_limit
         ci_events, ci_manifest = ci_waits.delivery(work_items, role_name, limit=wait_limit)
@@ -215,6 +224,7 @@ class EngineDispatchMixin:
                 'proposal_manifest': proposal_manifest, 'queues': queues, 'snapshot': snapshot, 'terminal_events': terminal_events, 'terminal_page': terminal_page,
                 'failure_events': failure_events_rows, 'failure_page': failure_page,
                 'held_fact_events': held_fact_rows, 'held_fact_page': held_page,
+                'held_fact_unavailable': held_fact_unavailable,
                 'wait_events': wait_events, 'ci_present': ci_present, 'ci_failures': ci_failures, 'prior_wait_expired': prior_wait_expired, '_resolved_wait': resolved_wait,
                 'external_check_wake_facts': external_check_wake_facts,
                 '_pending_wait_resolution': pending_resolution,

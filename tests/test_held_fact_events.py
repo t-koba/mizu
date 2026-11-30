@@ -265,6 +265,21 @@ class HeldFactRoutingTests(Fixture):
             self.project, "worker", self.config.roles["worker"],
             event_trigger=True)["skip"]["skipped"], "no-event")
 
+    def test_malformed_ack_does_not_suppress_an_independent_queue_wake(self):
+        self.emit()
+        write_json(self.ack_path(), {"schema": 1, "role": "worker",
+                                     "acked": ["held_fact:other:0"],
+                                     "seen": [], "attempted": []})
+        self.project.kernel_queues.append("work", {"kind": "item", "title": "wake"},
+                                          "operator")
+        engine = Engine(self.config, driver=ScriptDriver())
+        state = engine._dispatch_state(self.project, "worker", self.config.roles["worker"],
+                                       event_trigger=True)
+        self.assertTrue(state["held_fact_unavailable"])
+        self.assertEqual(state["held_fact_events"], [])
+        self.assertEqual(state["_dispatch"].admission, "queue")
+        self.assertTrue(any(row["messages"] for row in state["queues"]))
+
     def test_watch_hint_and_daemon_admission_follow_the_role_gate(self):
         self.emit()
         hint = str(self.project.root / "held-facts" / "events")
