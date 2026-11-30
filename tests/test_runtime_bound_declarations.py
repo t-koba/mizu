@@ -1855,6 +1855,9 @@ PARAMETER_DEFAULTS = {
         '10', 'policy', 'proposal waits / caller-selected readiness candidate batch'),
     ('budget.py', 'Budget.__init__', 'retention_days'): (
         '31', 'configured policy', 'budget / [limits] retention_days fallback'),
+    ('failure_events.py', 'pending', 'retry_seconds'): (
+        '0', 'configured policy',
+        'failure routing / standalone no-pacing fallback for [limits].failure_pause_retry_seconds; callers forward the configured retry spacing'),
     ('check_jobs.py', 'logs', 'offset'): (
         '0', 'mechanism', 'check jobs / initial evidence page position'),
     ('check_jobs.py', 'logs', 'limit'): (
