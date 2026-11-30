@@ -400,6 +400,47 @@ class FailureEventRoutingTests(Fixture):
         self.assertEqual(pending(float("nan"), 60), [])
         self.assertEqual(pending(at + 61, True), [])
 
+    def test_repeated_attempt_restarts_retry_window_on_same_generation(self):
+        emit_failure_event(self.project, "worker", "r1", ProtocolError("boom"))
+        self.subscribe("reviewer", ("unit_failure",))
+        rows = self.page("reviewer")["events"]
+        t0 = dt.datetime(2026, 1, 1, tzinfo=dt.timezone.utc)
+        t1 = t0 + dt.timedelta(seconds=60)
+        routing.record_attempt(self.project, "reviewer", rows, at=t0.isoformat())
+        state = read_json(self.ack_path("reviewer"))
+        self.assertEqual(state["attempted"]["worker"]["at"], t0.isoformat())
+        # A configured retry re-admits; the run fails pre-handoff again on the
+        # same source generation. That repeat must restart the spacing window.
+        routing.record_attempt(self.project, "reviewer", rows, at=t1.isoformat())
+        state = read_json(self.ack_path("reviewer"))
+        self.assertEqual(state["attempted"]["worker"],
+                         {"generation": 0, "at": t1.isoformat()})
+        self.assertEqual(state["acked"], {})
+        self.assertEqual(state["seen"], {})
+        at = t1.timestamp()
+        def pending(t):
+            return routing.pending(self.project, "reviewer", roles=("worker",),
+                                   current_time=t, retry_seconds=60)["events"]
+        self.assertEqual(pending(at + 30), [])
+        self.assertEqual(pending(at + 61)[0]["event"], "unit_failure:worker:0")
+
+    def test_out_of_order_earlier_attempt_cannot_shrink_retry_window(self):
+        emit_failure_event(self.project, "worker", "r1", ProtocolError("boom"))
+        self.subscribe("reviewer", ("unit_failure",))
+        rows = self.page("reviewer")["events"]
+        t0 = dt.datetime(2026, 1, 1, tzinfo=dt.timezone.utc)
+        t1 = t0 + dt.timedelta(seconds=60)
+        routing.record_attempt(self.project, "reviewer", rows, at=t1.isoformat())
+        # A later-arriving but earlier-dated attempt must not move the window
+        # backwards, which would re-admit immediately.
+        routing.record_attempt(self.project, "reviewer", rows, at=t0.isoformat())
+        state = read_json(self.ack_path("reviewer"))
+        self.assertEqual(state["attempted"]["worker"]["at"], t1.isoformat())
+        at = t0.timestamp()
+        self.assertEqual(routing.pending(
+            self.project, "reviewer", roles=("worker",),
+            current_time=at + 30, retry_seconds=60)["events"], [])
+
     def test_record_attempt_does_not_mark_delivery(self):
         emit_failure_event(self.project, "worker", "r1", ProtocolError("boom"))
         self.subscribe("reviewer", ("unit_failure",))

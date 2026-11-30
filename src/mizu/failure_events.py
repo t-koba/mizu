@@ -269,6 +269,14 @@ def _validated_attempt(observer, event):
         observer, {**payload, "ack_token": _token(observer, payload) if token is None else token})
 
 
+def _later_at(stored, incoming):
+    """Later of two ISO instants; fall back to ``incoming`` if either is bad."""
+    try:
+        return stored if _as_datetime(stored) >= _as_datetime(incoming) else incoming
+    except (KeyError, TypeError, ValueError, OverflowError, OSError):
+        return incoming
+
+
 def record_attempt(project, observer, events, *, at=None):
     """Pace opening facts that were never handed to a unit.
 
@@ -300,9 +308,15 @@ def record_attempt(project, observer, events, *, at=None):
                 generation = payload["generation"]
                 previous = state["attempted"].get(source)
                 if (isinstance(previous, dict) and type(previous.get("generation")) is int
-                        and previous["generation"] >= generation):
-                    continue
-                state["attempted"][source] = {"generation": generation, "at": when}
+                        and previous["generation"] > generation):
+                    continue  # A lower generation is stale; never regress.
+                at = when
+                if (isinstance(previous, dict) and previous.get("generation") == generation):
+                    # A repeat attempt on the same generation restarts the
+                    # spacing window, but an out-of-order earlier instant must
+                    # not move it backwards.
+                    at = _later_at(previous.get("at"), when)
+                state["attempted"][source] = {"generation": generation, "at": at}
                 changed = True
             if changed:
                 _validate_acks(state, observer)
