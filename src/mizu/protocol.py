@@ -148,6 +148,11 @@ def _writer_continuation_contract(outcomes: tuple[str, ...], config: Config | No
         parts.append("Immediate next-step handoff after continue requires " + condition
                      + "; when any requirement is unmet, no handoff occurs and the "
                      "unit parks with no deadline until a ready work item or another wake.")
+    if (writer and any(outcome in effects.ready_check
+                       and outcome not in effects.accepts_ready for outcome in selected)):
+        parts.append("Ready work can block parking: a finish outside accepts_ready parks "
+                     "while ready work remains, and the accepted ways forward are to "
+                     "advance an item, record a structured wait on it, or record it blocked.")
     return " ".join(parts)[:MAX_FINISH_EFFECT_CONTRACT_CHARS]
 
 

@@ -178,6 +178,24 @@ class FinishOutcomeContractTests(Fixture):
         self.assertNotIn(fact, text)
         self.assertNotIn("wait_seconds", text)
 
+    def test_ready_work_ways_forward_are_writer_only(self):
+        fact = ("Ready work can block parking: a finish outside accepts_ready parks "
+                "while ready work remains, and the accepted ways forward are to "
+                "advance an item, record a structured wait on it, or record it blocked.")
+        role = self.config.roles["consult"]
+        writer = replace(role, workspace="write")
+        contract = _writer_continuation_contract(writer.finish_outcomes, self.config, writer)
+        self.assertIn(fact, contract)
+        self.assert_resolved(contract, self.config, writer)
+        reader = _writer_continuation_contract(role.finish_outcomes, self.config, role)
+        self.assertNotIn(fact, reader)
+        self.assert_resolved(reader, self.config, role)
+        self.configure(effects='accepts_ready = ["continue", "wait", "blocked"]\n')
+        no_gate = replace(self.config.roles["consult"], workspace="write")
+        text = _writer_continuation_contract(no_gate.finish_outcomes, self.config, no_gate)
+        self.assertNotIn(fact, text)
+        self.assert_resolved(text, self.config, no_gate)
+
     def test_wait_deadline_claim_tracks_the_scheduler_branch(self):
         """wait_seconds promises a deadline only where one is scheduled: a
         writer's wake_at, or a check-wait timeout, never an ordinary read."""

@@ -13,6 +13,21 @@ from .snapshot import (PROGRESS_SIGNALS, WRITER_HANDOFF_PROGRESS_SIGNALS,
 from .work_items import MAX_OPEN_PAGE_ROWS
 
 
+#: Wait kinds a role may register on a work item, resolved from its grants.
+_ITEM_WAIT_KINDS = ("deadline", "code_change", "object_resolved")
+_VCS_WAIT_KINDS = ("ci", "publication_ci", "proposal_merged")
+
+
+def _registerable_wait_kinds(role) -> tuple[str, ...]:
+    """Name only the structured waits this role can actually register."""
+    capabilities = getattr(role, "capabilities", ()) or ()
+    if "work_items_transition" not in capabilities:
+        return ()
+    if "vcs_read" in capabilities:
+        return _ITEM_WAIT_KINDS + _VCS_WAIT_KINDS
+    return _ITEM_WAIT_KINDS
+
+
 #: Progress records keep their ``obligations_digest`` field: the digest of an
 #: empty identity list, constant since records stopped carrying obligations.
 _NO_OBLIGATIONS_DIGEST = digest(canonical([]))
@@ -201,19 +216,43 @@ def _resolved_wait_row(row) -> bool:
 
 
 class ContextFinishMixin:
-    def _parking_refusal(self, page, ids, reason):
-        """Name the failed handoff and one config-derived finish contract."""
+    def _parking_refusal(self, page, ids, reason, outcome, *, handoff):
+        """Name the ready-work gate or a failed handoff, then the effects.
+
+        ``handoff`` is true only when this outcome's own continuation handoff
+        was attempted and refused. Every other refusal is a ready-work
+        refusal: the correct cause is the outstanding item, and the message
+        names the ways forward the role's grants actually permit.
+        """
         # Resolve the contract from the same project policy the handoff check
         # used; a second rendering from a different config could contradict it.
         config = self.project.config
         roles = getattr(config, "roles", None)
         role = roles.get(self.role.name) if isinstance(roles, dict) else None
         role = role or self.role
+        effects = outcome_effects(config, role)
         outcomes = tuple(name for name in FINISH_OUTCOMES
                          if name in role.finish_outcomes)
-        return (f"{page['total']} ready item(s), including {ids}. "
-                f"Next-step handoff unavailable: {reason}. "
-                + _writer_continuation_contract(outcomes, config, role))
+        head = f"{page['total']} ready item(s), including {ids}. "
+        if handoff and outcome in effects.continuation:
+            detail = f"Next-step handoff unavailable: {reason}. "
+        else:
+            kinds = _registerable_wait_kinds(role)
+            forward = []
+            if kinds:
+                forward.append("advance an item by transitioning it")
+                note = ("; a ci wait on the item removes it from the ready page"
+                        if "ci" in kinds else "")
+                forward.append(f"record a structured wait on it ({', '.join(kinds)}{note})")
+            if "blocked" in outcomes:
+                forward.append("record it blocked")
+            ways = ("No item-transition grant is available here." if not forward
+                    else "Accepted ways forward: " + "; ".join(forward[:-1])
+                    + ("; or " if len(forward) > 1 else "") + forward[-1] + ".")
+            detail = (f"Ready work is present and outcome {outcome!r} does not accept "
+                      f"ready work. A next-step handoff does not release this gate: "
+                      f"{reason}. " + ways + " ")
+        return (head + detail + _writer_continuation_contract(outcomes, config, role))
 
     def _finish_progress(self, captured, finished, *, ready_work=None):
         if ready_work is None:
@@ -257,9 +296,11 @@ class ContextFinishMixin:
             return
         reason = (f"outcome {finished['outcome']!r} is not in the configured "
                   f"continuation outcomes {effects.continuation}")
+        handoff_failed = False
         if finished["outcome"] in effects.continuation:
             if finished.get("next_step") is None:
                 reason = "no next_step was given"
+                handoff_failed = True
             else:
                 captured = self.project.snapshots.capture_files(self.workspace, persist=False)
                 candidate = {**finished, "parent": self.snapshot["id"],
@@ -268,6 +309,7 @@ class ContextFinishMixin:
                 if step:
                     return
                 reason = failure
+                handoff_failed = True
         try:
             page = self.project.work_items.page_ready(
                 role_name=self.role.name, limit=MAX_OPEN_PAGE_ROWS)
@@ -297,7 +339,8 @@ class ContextFinishMixin:
                     self.ready_work_signature = None
                 return
             ids = ", ".join(str(row.get("id", "unknown"))[:64] for row in page["items"][:3])
-            raise Denied(self._parking_refusal(page, ids, reason))
+            raise Denied(self._parking_refusal(
+                page, ids, reason, finished["outcome"], handoff=handoff_failed))
         # Anchor the next event probe to the validated finish-time empty set,
         # not the opening set whose removals were already handled by this run.
         self.ready_work_signature = page["signature"]

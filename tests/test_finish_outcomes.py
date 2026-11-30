@@ -71,6 +71,10 @@ class FinishOutcomeTests(Fixture):
         [finish] = [t for t in tool_definitions(("finish",), role=role, config=self.config) if t["operation"] == "finish"]
         self.assertIn("Writable units accept done only after configured verification passes.",
                       finish["description"])
+        self.assertIn("Ready work can block parking: a finish outside accepts_ready parks "
+                      "while ready work remains, and the accepted ways forward are to "
+                      "advance an item, record a structured wait on it, or record it blocked.",
+                      finish["description"])
 
     def test_default_opening_states_effects_not_refusals(self):
         opening = self.opening()
@@ -78,6 +82,8 @@ class FinishOutcomeTests(Fixture):
         description, _ = DEFINITIONS["finish"]
         self.assertIn("no wake deadline for a read-only unit", opening)
         self.assertIn("wait_seconds sets a wake deadline", description)
+        self.assertIn("Ready work can block parking:", description)
+        self.assertNotIn("Ready work can block parking:", opening)
         for text in (opening, description):
             self.assertIn("Finish effects:", text)
             for outcome in ("continue", "wait", "blocked", "done"):
