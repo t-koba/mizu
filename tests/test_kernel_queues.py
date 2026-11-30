@@ -107,6 +107,10 @@ class QueueDeclarations(unittest.TestCase):
         self.assertEqual(queues["tasks"].wake, ("role:alpha",))
         self.assertEqual(queues["tasks"].replace, ("author",))
         self.assertEqual(queues["tasks"].remove, ())
+        self.assertFalse(queues["tasks"].remove_wake)
+        waking = parse_queues({**DECLARATIONS,
+                               "tasks": {**DECLARATIONS["tasks"], "remove_wake": True}})
+        self.assertTrue(waking["tasks"].remove_wake)
         declared = parse_queues({**DECLARATIONS,
                                  "tasks": {**DECLARATIONS["tasks"],
                                            "replace": ["author", "operator"],
@@ -157,6 +161,9 @@ class QueueDeclarations(unittest.TestCase):
             base + 'remove = ["author", "author"]\n',
             base + 'replace = "operator"\n',
             base + 'remove = 3\n',
+            base + 'wake = ["role:alpha"]\nremove_wake = "yes"\n',
+            base + 'wake = ["role:alpha"]\nremove_wake = 1\n',
+            base + 'remove_wake = true\n',
             base + 'wake = ["role:beta"]\n',
             base + 'wake = ["host"]\n',
             base + 'wake = ["role:*"]\n',
@@ -1804,6 +1811,14 @@ class QueueAuthorityTests(unittest.TestCase):
         raw["closed_edits"] = declared(replace=[])
         raw["erased"] = declared(remove=["operator"])
         raw["owned"] = declared(remove=["author"])
+        raw["waking"] = declared(remove=["operator"])
+        raw["waking"]["wake"] = ["role:alpha", "role:beta"]
+        raw["waking"]["remove_wake"] = True
+        raw["quiet"] = declared(remove=["operator"])
+        raw["quiet"]["wake"] = ["role:alpha", "role:beta"]
+        raw["authored"] = declared(remove=["author"])
+        raw["authored"]["wake"] = ["role:alpha"]
+        raw["authored"]["remove_wake"] = True
         self.store = QueueStore(self.root, parse_queues(raw))
 
     def test_missing_stored_author_fails_closed_on_replace_and_remove(self):
@@ -1888,6 +1903,46 @@ class QueueAuthorityTests(unittest.TestCase):
             self.store.remove(target["id"], "role:alpha")
         with self.assertRaises(Denied):
             self.store.message(target["id"], "role:gamma")
+
+    def test_declared_removal_wakes_only_delivered_wake_readers(self):
+        target = self.store.append("waking", BODY, "operator", now=NOW)
+        self.store.record_delivery("waking", target["seq"], "role:alpha", "test", now=NOW)
+        self.assertFalse(self.store.delivered("waking", target["seq"], "role:beta"))
+        # The append wakes both declared readers; clear those to observe only
+        # the wake caused by removal.
+        for role in ("alpha", "beta"):
+            (self.root / "wake" / role).unlink(missing_ok=True)
+        removed = self.store.remove(target["id"], "operator", now=LATER)
+        wake = self.root / "wake" / "alpha"
+        self.assertTrue(wake.exists())
+        self.assertEqual(set(json.loads(wake.read_text(encoding="utf-8"))), {"at"})
+        self.assertFalse((self.root / "wake" / "beta").exists())
+        self.assertFalse((self.root / "wake" / "operator").exists())
+        for reader in ("role:alpha", "role:beta"):
+            with self.subTest(reader=reader):
+                view = self.store.message(target["id"], reader, unit="probe", now=NOW)
+                self.assertEqual(view["removed"], removed["removed"])
+                self.assertNotIn("body", view)
+                rows = self.store.read("waking", reader, cursor=0, now=LATER)["messages"]
+                self.assertEqual(rows, [view])
+        self.assertFalse(self.store.delivered("waking", target["seq"], "role:alpha"))
+
+    def test_removal_without_declared_wake_touches_no_wake(self):
+        target = self.store.append("quiet", BODY, "operator", now=NOW)
+        self.store.record_delivery("quiet", target["seq"], "role:alpha", "test", now=NOW)
+        for role in ("alpha", "beta"):
+            (self.root / "wake" / role).unlink(missing_ok=True)
+        self.store.remove(target["id"], "operator", now=LATER)
+        self.assertFalse(any((self.root / "wake").iterdir()))
+
+    def test_removal_does_not_wake_the_author_without_delivery(self):
+        message = self.store.append("authored", BODY, "role:alpha", now=NOW)
+        # An append credits its author when it may read the queue; clear that
+        # fact so authorship alone has to stand in for delivery.
+        self.store._remove_delivery("authored", message["seq"])
+        self.assertFalse(self.store.delivered("authored", message["seq"], "role:alpha"))
+        self.store.remove(message["id"], "role:alpha", now=LATER)
+        self.assertFalse((self.root / "wake" / "alpha").exists())
 
     def test_removal_fact_precedes_the_body_unlink(self):
         message = self.store.append("erased", BODY, "operator")

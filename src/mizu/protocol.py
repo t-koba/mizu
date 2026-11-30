@@ -766,7 +766,10 @@ DEFINITIONS = {
                      "no actor argument is accepted. Removal is allowed only under the queue's "
                      "declared remove authority, and deletes the body with no delivery. By-id, "
                      "history and ref reads then report a minimal removed row naming who removed "
-                     "it and when, with no body. Caller-supplied ids cannot be reused.",
+                     "it and when, with no body. A queue may declare remove_wake so a reader "
+                     "named in its wake list that already received the message is woken; "
+                     "readers that did not receive it get no wake. Caller-supplied ids "
+                     "cannot be reused.",
                      obj({"id": KERNEL_ID_SCHEMA}, ("id",))),
     "finish": finish_definition(FINISH_OUTCOMES),
 }

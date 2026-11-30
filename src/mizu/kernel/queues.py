@@ -17,7 +17,8 @@ Layout under the project root:
                                            message's outgoing refs and generated-id
                                            fact, finished by a bounded retention pass
   locks/queues.lock                        serialises writes
-  wake/<role>                              touched on a due append to a waking queue
+  wake/<role>                              touched on a due append or a declared
+                                           removal wake for a reader of the message
 
 Trust: queue declarations are operator configuration; writers supply only a
 body and are bound to an authenticated principal by the caller. Validation is
@@ -188,6 +189,7 @@ class Queue:
     fields: Mapping[str, QueueField] = dataclasses.field(default_factory=dict)
     replace: tuple[str, ...] = ("author",)
     remove: tuple[str, ...] = ()
+    remove_wake: bool = False
 
 
 def _field(name: str, raw: Any, where: str, *, nested: bool = False) -> QueueField:
@@ -236,13 +238,18 @@ def parse_queues(raw: Any) -> Mapping[str, Queue]:
         where = f"queues.{name}"
         _name(name, where)
         _keys(spec, frozenset({"write", "read", "wake", "retain_days", "retain_last",
-                               "schema", "replace", "remove"}), where)
+                               "schema", "replace", "remove", "remove_wake"}), where)
         write = _principals(spec.get("write"), f"{where}.write")
         read = _principals(spec.get("read"), f"{where}.read")
         wake = _principals(spec["wake"], f"{where}.wake") if "wake" in spec else ()
         replace = (_authorities(spec["replace"], f"{where}.replace")
                    if "replace" in spec else ("author",))
         remove = _authorities(spec["remove"], f"{where}.remove") if "remove" in spec else ()
+        remove_wake = spec.get("remove_wake", False)
+        if type(remove_wake) is not bool:
+            raise ConfigError(f"{where}.remove_wake must be a boolean")
+        if remove_wake and not wake:
+            raise ConfigError(f"{where}.remove_wake needs a non-empty wake list")
         # Wake files are named for one concrete role. A wildcard or a
         # non-role principal cannot name one, so refuse it rather than
         # silently never waking anybody.
@@ -271,7 +278,7 @@ def parse_queues(raw: Any) -> Mapping[str, Queue]:
                   for _key, value in schema.items()}
         result[name] = Queue(name=name, write=write, read=read, wake=wake, retain_days=days,
                              retain_last=retain_last, fields=MappingProxyType(fields),
-                             replace=replace, remove=remove)
+                             replace=replace, remove=remove, remove_wake=remove_wake)
     return MappingProxyType(result)
 
 
@@ -599,6 +606,13 @@ class QueueStore:
         value = message.get("deliver_at")
         return value is None or _instant(value, "deliver_at") <= stamp
 
+    def _touch_wake(self, principal: str) -> None:
+        """Touch one concrete role's wake directory; shared by append and removal."""
+        role = identifier(principal[5:])
+        wake = self.root / "wake" / role
+        mkdir(wake.parent)
+        atomic_write(wake, canonical({"at": clock()}))
+
     def _publish(self, message: dict, stamp: dt.datetime, *, id_generated=False) -> None:
         queue, seq, message_id = message["queue"], message["seq"], message["id"]
         path = self.root / self._relative(queue, "messages", f"{seq:020d}.json")
@@ -655,10 +669,7 @@ class QueueStore:
                         and self._wakes(declaration, message, author)):
                     woken.append(author)
             for principal in woken:
-                role = identifier(principal[5:])
-                wake = self.root / "wake" / role
-                mkdir(wake.parent)
-                atomic_write(wake, canonical({"at": clock()}))
+                self._touch_wake(principal)
 
     def _recover(self) -> None:
         path = self.root / self._relative("intent.json")
@@ -763,6 +774,9 @@ class QueueStore:
         The removal fact is published before the body is unlinked. An explicit
         removal keeps the id resolvable as a tombstone, like a caller-supplied
         id, so by-id reads can report who removed it instead of losing the id.
+        A queue may declare removal wakes: the readers are selected from
+        delivery facts before those facts are unlinked, and touched only
+        after the removal commits, so a failed removal never wakes anyone.
         """
         message_id = _id(message_id, "message id")
         actor = self._actor(actor)
@@ -779,6 +793,14 @@ class QueueStore:
             author = self._actor(message.get("author"))
             if not allows_authority(declaration.remove, actor, author):
                 raise Denied(f"{actor} may not remove {declaration.name}")
+            woken = ()
+            if declaration.remove_wake:
+                # Delivery facts are the only proof a reader had the body and
+                # _remove_message unlinks them, so select before removing it.
+                woken = tuple(principal for principal in declaration.wake
+                              if (principal.startswith("role:") and principal != "role:*"
+                                  and allows(declaration.read, principal)
+                                  and self.delivered(queue, seq, principal)))
             if pointer.get("id_generated") is True:
                 # The generated-id marker would retire this pointer with the
                 # body; an authorized removal needs the id to remain a tombstone.
@@ -789,6 +811,8 @@ class QueueStore:
             atomic_write(self.root / self._relative(queue, "removed", f"{seq:020d}.json"),
                          canonical(removed))
             self._remove_message(queue, seq, message)
+            for principal in woken:
+                self._touch_wake(principal)
             return {"id": message_id, "seq": seq, "queue": queue, "removed": removed}
 
     # -- reading -----------------------------------------------------------------------------

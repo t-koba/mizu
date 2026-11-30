@@ -184,6 +184,10 @@ class QueueTools(Fixture):
 
     def test_remove_definition_and_mutation_classification(self):
         self.assertIn("queue_remove", DEFINITIONS)
+        description = DEFINITIONS["queue_remove"][0]
+        self.assertIn("remove_wake", description)
+        self.assertIn("already received the message is woken", description)
+        self.assertIn("readers that did not receive it get no wake", description)
         self.assertTrue(operation_allowed("queue_remove", {"queues"}))
         self.assertFalse(operation_allowed("queue_remove", set()))
         self.assertIn("mizu_queue_remove",

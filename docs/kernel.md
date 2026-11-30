@@ -49,6 +49,7 @@ A queue is declared by the deployment:
 write = ["role:*", "host", "operator"]   # principals that may append
 read = ["role:writer", "operator"]       # principals that may read
 wake = ["role:writer"]                   # readers woken by a new message (subset of read)
+remove_wake = false                      # default false; wake prior readers on removal
 retain_days = 30                         # default 30; see Retention
 # retain_last = 1                        # keep only newest N (not with wake or retain_days)
 [queues.proposals.schema]                # optional; without it the body is any bounded JSON object
@@ -128,7 +129,10 @@ body = {type = "string", max = 65536}
   report a minimal removed row while that fact survives, with no body, no
   delivery credit and no due check; gaps with no removal fact are still skipped.
   An explicit removal keeps its id tombstone and its removal fact, so by-id
-  reads keep reporting removed.
+  reads keep reporting removed. A queue may declare `remove_wake = true`
+  (default `false`), which wakes only readers named in its `wake` list that
+  already received the message; readers that never received it get no wake.
+  The removal fact stays readable by every authorized reader either way.
 
 - Removal reach: the kernel removes message files, delivery facts, skip
   entries, replacement and ref-index files and generated-id pointers under
