@@ -1004,13 +1004,12 @@ class PublicationCiWaitTests(CiWaitFixture):
         store = Project(config, "sample").work_items
         self.assertEqual(store.publication_evidence, narrow_names)
         self.assertEqual(ci_waits._resolved(store, wait)["sha"], SHA)
-        # A budget below the indexed receipt count cannot establish the whole
-        # store's validity and fails closed.
+        # Keyed lookup reads one bounded index artifact, so a record budget
+        # below the indexed receipt count no longer denies resolution either.
         narrow_records = PublicationEvidence(record_limit=1)
         config = dataclasses.replace(self.config, publication_evidence=narrow_records)
         store = Project(config, "sample").work_items
-        with self.assertRaises(Denied):
-            ci_waits._resolved(store, wait)
+        self.assertEqual(ci_waits._resolved(store, wait)["sha"], SHA)
         policy = PublicationEvidence(name_processing_limit=10001, record_limit=1001)
         store = Project(dataclasses.replace(self.config, publication_evidence=policy), "sample").work_items
         with patch.object(Publication, "receipt_for_key",

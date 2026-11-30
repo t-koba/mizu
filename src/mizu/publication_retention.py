@@ -274,8 +274,8 @@ def collect(store, policy, index, entries, keys, incoming):
     coherent current index view, ``entries``/``keys`` the prospective append
     and ``incoming`` the receipt being written (``record``, ``kind``, ``raw``).
     The caller removes the returned entries/keys from its append. Nothing is
-    deleted unless the remaining inventory fits both the record and byte
-    bounds and every victim still matches its indexed witness.
+    deleted unless the remaining index fits the byte capacity and every
+    victim still matches its indexed witness.
     """
     from . import publication as module
     # The per-publication lock file may already have changed the directory
@@ -301,7 +301,7 @@ def collect(store, policy, index, entries, keys, incoming):
     value = {"schema": module.KEY_INDEX_SCHEMA, "stamp": index["stamp"],
              "entries": remaining_entries, "keys": remaining_keys,
              "incomplete": index["incomplete"]}
-    if (not removed or len(remaining_entries) > policy.record_limit
+    if (not removed
             or len(canonical({**value, "stamp": [2 ** 63 - 1, 2 ** 63 - 1]}))
             > module.KEY_INDEX_BYTES):
         return None

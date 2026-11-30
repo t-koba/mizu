@@ -328,8 +328,9 @@ class ReceiptKeyLookupTests(Fixture):
     def test_key_bounds_and_name_changes_fail_closed(self):
         matching = self.record()
         self.record(code_digest=OTHER_DIGEST)
-        with self.assertRaises(Denied):
-            self.lookup(policy=PublicationEvidence(record_limit=1))
+        # A narrow record budget bounds discovery scans, not keyed index reads.
+        self.assertEqual(self.lookup(policy=PublicationEvidence(record_limit=1)),
+                         matching["publication_id"])
         relaxed = PublicationEvidence(name_processing_limit=100, record_limit=100)
         self.assertEqual(self.lookup(policy=relaxed), matching["publication_id"])
         outsider = self.directory / ("0" * 64 + ".external.json")

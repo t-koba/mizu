@@ -1434,37 +1434,42 @@ class ReceiptWriteCapacityTests(Fixture):
              "publication_ids": [receipt["publication_id"]]}])
         return value
 
-    def test_second_external_receipt_is_refused_before_it_is_committed(self):
+    def test_narrow_record_budget_does_not_refuse_a_second_external_receipt(self):
         with patch.object(publication, "PublicationEvidence", return_value=self.narrow):
             first = self.record()
-            original = self.index_path.read_bytes()
-            with self.assertRaises(Denied):
-                self.record(published_sha=OTHER_SHA, code_digest=OTHER_DIGEST)
+            second = self.record(published_sha=OTHER_SHA, code_digest=OTHER_DIGEST)
+            # The narrow record budget limits scans, not keyed index reads.
             self.assertEqual(
                 Publication.receipt_for_key(self.root, BRANCH, DIGEST, policy=self.narrow),
                 first["publication_id"])
-        self.assertEqual(self.receipts(), [first["publication_id"] + ".external.json"])
-        current = self.assert_index_matches(first)
-        self.assertEqual(current["entries"], json.loads(original)["entries"])
-        self.assertEqual(current["keys"], json.loads(original)["keys"])
+            self.assertEqual(
+                Publication.receipt_for_key(self.root, BRANCH, OTHER_DIGEST,
+                                            policy=self.narrow),
+                second["publication_id"])
+        self.assertEqual(set(self.receipts()),
+                         {first["publication_id"] + ".external.json",
+                          second["publication_id"] + ".external.json"})
+        value = json.loads(self.index_path.read_text(encoding="utf-8"))
+        self.assertEqual({entry["publication_id"] for entry in value["entries"]},
+                         {first["publication_id"], second["publication_id"]})
 
-    def test_product_receipt_is_refused_before_it_is_committed(self):
+    def test_narrow_record_budget_does_not_refuse_a_product_receipt(self):
         product = Publication(self.root, "e" * 40, "f" * 64, BRANCH, "push",
                               projection=public_source_identity({}))
         intent, _ = product.prepare(APPROVAL, "run-ref")
         product.mark_dispatch()
         with patch.object(publication, "PublicationEvidence", return_value=self.narrow):
             first = self.record()
-            original = self.index_path.read_bytes()
-            with self.assertRaises(Denied):
-                product.complete(intent, "1" * 40)
+            completed = product.complete(intent, "1" * 40)
             self.assertEqual(
-                Publication.receipt_for_key(self.root, BRANCH, DIGEST, policy=self.narrow),
-                first["publication_id"])
-        self.assertEqual(self.receipts(), [first["publication_id"] + ".external.json"])
-        current = self.assert_index_matches(first)
-        self.assertEqual(current["entries"], json.loads(original)["entries"])
-        self.assertEqual(current["keys"], json.loads(original)["keys"])
+                Publication.receipt_for_key(self.root, BRANCH, "f" * 64, policy=self.narrow),
+                completed["publication_id"])
+        self.assertEqual(set(self.receipts()),
+                         {first["publication_id"] + ".external.json",
+                          completed["publication_id"] + ".receipt.json"})
+        value = json.loads(self.index_path.read_text(encoding="utf-8"))
+        self.assertEqual({entry["publication_id"] for entry in value["entries"]},
+                         {first["publication_id"], completed["publication_id"]})
 
     def test_serialized_index_capacity_is_checked_before_the_receipt_is_committed(self):
         first = self.record()

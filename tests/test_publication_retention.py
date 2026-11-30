@@ -11,7 +11,7 @@ from mizu import ci_waits, publication_retention
 from mizu.config import PublicationEvidence, load
 from mizu.ci_requests import CiRequests, request_id
 from mizu.distribution import public_source_identity
-from mizu.errors import Denied
+from mizu.errors import Denied, LimitExceeded
 from mizu.project import Project
 from mizu.publication import (KEY_INDEX_DIR, KEY_INDEX_FILE, RECEIPT_FILE, Publication)
 
@@ -108,21 +108,28 @@ class CollectionTests(RetentionFixture):
 
     def test_publication_continues_above_one_scan_budget_with_live_pins(self):
         self.policy = PublicationEvidence(record_limit=2)
-        pinned = self.record(1)
-        wait = {"kind": "ci", "publication_id": pinned["publication_id"], "checks": ["unit"]}
-        self.block("live-wait", wait)
-        newest = None
-        for number in range(2, 12):
+        pinned = []
+        for number in (1, 2):
+            receipt = self.record(number)
+            wait = {"kind": "ci", "publication_id": receipt["publication_id"],
+                    "checks": ["unit"]}
+            self.block(f"live-wait-{number}", wait)
+            pinned.append(receipt)
+        newest = self.record(3)
+        live = [*pinned, newest]
+        # Two live pins already fill the scan budget, yet the third receipt
+        # commits without retiring either pin.
+        self.assertEqual(self.ids(), {receipt["publication_id"] for receipt in live})
+        for number, receipt in enumerate(live, 1):
             code_digest = f"{number + 1000:064x}"
-            newest = self.record(number, code=code_digest)
-            # Each write's prospective inventory exceeds the scan budget, yet
-            # it commits after collecting the unreferenced predecessor.
-            self.assertEqual(Publication.receipt_for_key(
-                self.root, BRANCH, code_digest, policy=self.policy), newest["publication_id"])
-            self.assertEqual(self.ids(), {pinned["publication_id"], newest["publication_id"]})
-            self.assertTrue((self.directory /
-                             (pinned["publication_id"] + ".external.json")).is_file())
-            self.assertEqual(Publication.read_receipt(self.root, pinned["publication_id"]), pinned)
+            self.assertEqual(
+                Publication.receipt_for_key(self.root, BRANCH, code_digest,
+                                            policy=self.policy),
+                receipt["publication_id"])
+        for receipt in pinned:
+            self.assertEqual(Publication.read_receipt(self.root, receipt["publication_id"]),
+                             receipt)
+        self.assertEqual(len(self.index()["entries"]), 3)
 
     def test_retained_snapshot_digest_pins_a_receipt_on_any_branch(self):
         digest = self.project.snapshots.get()["code_digest"]
@@ -223,19 +230,26 @@ class CollectionTests(RetentionFixture):
 
 
 class FailureTests(RetentionFixture):
-    def test_uncertain_reference_discovery_pins_every_candidate_and_names_the_bound(self):
+    def test_uncertain_reference_discovery_pins_every_candidate_and_still_commits(self):
         self.policy = PublicationEvidence(record_limit=1)
-        self.record(1)
-        self.record(2)
-        third = self.record(3)
-        self.assertEqual(self.ids(), {third["publication_id"]})
+        records = [self.record(number) for number in range(1, 4)]
+        # Ordinary writes retire each unreferenced predecessor.
+        self.assertEqual(self.ids(), {records[-1]["publication_id"]})
         with patch.object(publication_retention, "_ci_requests",
                           side_effect=publication_retention.Uncertain):
-            with self.assertRaisesRegex(Denied, "publication_evidence.record_limit"):
-                self.record(4)
-        self.assertEqual(self.ids(), {third["publication_id"]})
+            fourth = self.record(4)
+        # Discovery is uncertain, so every candidate still live at the fourth
+        # write is pinned. The narrow record budget bounds discovery scans,
+        # not the live inventory, so the write commits and both remain.
+        live = [records[-1], fourth]
+        self.assertEqual(self.ids(), {receipt["publication_id"] for receipt in live})
         self.assertEqual({entry["publication_id"] for entry in self.index()["entries"]},
                          self.ids())
+        for number in (3, 4):
+            self.assertEqual(
+                Publication.receipt_for_key(self.root, BRANCH, f"{number + 1000:064x}",
+                                            policy=self.policy),
+                (records[-1] if number == 3 else fourth)["publication_id"])
 
     def test_crash_between_unlink_and_index_commit_repairs_at_the_next_write(self):
         first = self.record(1)
@@ -279,9 +293,13 @@ class FailureTests(RetentionFixture):
                     store, PublicationEvidence(name_processing_limit=2, record_limit=3))
         names = [f"{i:064x}.external.json" for i in range(2)]
         with patch("mizu.publication.os.listdir", return_value=names):
-            with self.assertRaisesRegex(Denied, "publication_evidence.record_limit"):
-                Publication._build_key_index(
-                    store, PublicationEvidence(name_processing_limit=10, record_limit=1))
+            rebuilt = Publication._build_key_index(
+                store, PublicationEvidence(name_processing_limit=10, record_limit=1))
+        # The narrow record budget is a scan budget: directory names are
+        # already bounded by name_processing_limit, and missing receipt bytes
+        # mark the rebuild incomplete rather than refusing it.
+        self.assertTrue(rebuilt["incomplete"])
+        self.assertEqual(rebuilt["entries"], [])
 
     def test_refusal_after_collection_never_names_unlinked_or_incoming(self):
         # Two short-branch receipts fit the byte bound; a third with a long
@@ -305,19 +323,29 @@ class FailureTests(RetentionFixture):
         self.assertEqual({entry["publication_id"] for entry in self.index()["entries"]},
                          self.ids())
 
-    def test_oversized_record_is_pinned_and_names_the_record_bound(self):
-        # Snapshot-matched receipts are all pinned, so no victim can free the
-        # bound and the oversized receipt cannot be deleted as a victim.
+    def test_oversized_record_is_pinned_and_keyed_lookup_fails_closed(self):
+        # Snapshot-matched receipts are all pinned, so collection cannot remove
+        # the oversized receipt as a victim.
         digest = self.project.snapshots.get()["code_digest"]
         first = self.record(1, code=digest)
-        self.record(2, code=digest)
-        self.record(3, code=digest)
+        second = self.record(2, code=digest)
+        third = self.record(3, code=digest)
         path = self.directory / (first["publication_id"] + ".external.json")
         original = path.read_bytes()
-        path.write_bytes(b'{"x":"' + b"y" * 20000 + b'"}')
-        with self.assertRaisesRegex(Denied, "publication_evidence.record_limit"):
-            self.record(4)
-        self.assertEqual(path.read_bytes(), b'{"x":"' + b"y" * 20000 + b'"}')
+        oversized = b'{"x":"' + b"y" * 20000 + b'"}'
+        path.write_bytes(oversized)
+        fourth = self.record(4)
+        self.assertEqual(path.read_bytes(), oversized)
+        # A narrow record budget no longer refuses the write: all four pinned
+        # receipts stay live, including the unreadable one.
+        self.assertEqual(self.ids(), {receipt["publication_id"]
+                                      for receipt in (first, second, third, fourth)})
+        self.assertEqual({entry["publication_id"] for entry in self.index()["entries"]},
+                         self.ids())
+        # The oversized bytes exceed the keyed read bound: resolution refuses
+        # them instead of treating the receipt as absent.
+        with self.assertRaises((Denied, LimitExceeded)):
+            Publication.receipt_for_key(self.root, BRANCH, digest, policy=self.policy)
         path.write_bytes(original)
 
 

@@ -794,12 +794,13 @@ class Publication:
         structurally but applies no receipt-count policy bound here: this
         reader validates no receipt bytes, and the fixed ``KEY_INDEX_BYTES``
         read bounds the metadata it may inspect. The caller's bounds instead
-        cap the receipts a listing page validates. Keyed observation validates
-        every indexed receipt, so it keeps the ``policy.record_limit`` entry,
-        key and ID bounds. Legacy schema-2 indexes have no listing metadata
-        and are refused there (the caller falls back to the bounded scan),
-        while keyed observation can still use their witnessed bytes. Failure:
-        ``Denied`` for any invalid index.
+        cap the receipts a listing page validates. Keyed observation reads the
+        same one bounded index artifact -- whose byte capacity bounds the whole
+        live inventory -- and validates every indexed receipt, but applies no
+        record-count bound either. Legacy schema-2 indexes have no listing
+        metadata and are refused there (the caller falls back to the bounded
+        scan), while keyed observation can still use their witnessed bytes.
+        Failure: ``Denied`` for any invalid index.
         """
         _, path, _ = _key_index_paths(store)
         try:
@@ -825,9 +826,6 @@ class Publication:
         entries, keys, stamp = value["entries"], value["keys"], value["stamp"]
         if not isinstance(entries, list) or not isinstance(keys, list):
             raise Denied("Invalid publication key index")
-        if not for_listing and (len(entries) > policy.record_limit
-                                or len(keys) > policy.record_limit):
-            raise Denied("publication_evidence.record_limit exceeded")
         if stamp is not None and (not isinstance(stamp, list) or len(stamp) != 2
                                   or any(type(part) is not int for part in stamp)):
             raise Denied("Invalid publication key index")
@@ -867,8 +865,6 @@ class Publication:
                     or not DIGEST.fullmatch(key["code_digest"])
                     or not isinstance(ids, list) or not ids):
                 raise Denied("Invalid publication key index")
-            if not for_listing and len(ids) > policy.record_limit:
-                raise Denied("publication_evidence.record_limit exceeded")
             check_branch(key["branch"])
             for publication_id in ids:
                 if (not isinstance(publication_id, str)
@@ -890,8 +886,8 @@ class Publication:
         unreadable, oversized or invalid individual receipt is not indexed and
         marks the result incomplete, so keyed lookups fail closed without
         blocking the writer that is recording a new receipt. Duplicate
-        identities, malformed receipt names and configured bounds still refuse
-        the whole rebuild.
+        identities, malformed receipt names and the name-processing bound still
+        refuse the whole rebuild.
         """
         try:
             names = sorted(os.listdir(store.root))
@@ -913,8 +909,6 @@ class Publication:
             if publication_id in seen:
                 raise Denied("Multiple publication receipt files for one identity")
             seen.add(publication_id)
-            if len(seen) > policy.record_limit:
-                raise Denied("publication_evidence.record_limit exceeded")
             try:
                 receipt = cls.read_receipt(Path(store.root).parent.parent, publication_id)
                 raw = safe_read(store.root, name, RECORD_BYTES)
@@ -989,7 +983,6 @@ class Publication:
         # each discovery scan bounded by the configured publication evidence
         # policy. A refusal still names the bound actually exceeded.
         sized = canonical({**value, "stamp": [sys.maxsize, sys.maxsize]})
-        reason = None
         # A refusal writes the index as it stands on disk, never the uncommitted
         # incoming receipt. A successful collection has already unlinked its
         # victims, so those names must not survive in a refusal either.
@@ -1019,9 +1012,8 @@ class Publication:
                 refreshed = None
             if refreshed is not None:
                 refusal = refreshed
-        if len(entries) > policy.record_limit:
-            reason = "publication_evidence.record_limit exceeded"
-        elif len(sized) > KEY_INDEX_BYTES:
+        reason = None
+        if len(sized) > KEY_INDEX_BYTES:
             reason = "publication key index exceeds KEY_INDEX_BYTES capacity"
         if reason is not None:
             cls._write_key_index(store, {**value, "entries": refusal["entries"],
@@ -1330,8 +1322,9 @@ class ReceiptKeyObservation:
     its bytes. Later answers resolve distinct (branch, code_digest) keys from
     those same bytes with the ordinary candidate validation. Only the bytes of
     unambiguous candidates are retained; all other reads are checked and
-    discarded. Bounds are those of the index (``policy.record_limit`` entries
-    and keys) and ``RECORD_BYTES`` per receipt. No receipt-directory
+    discarded. Bounds are the one ``KEY_INDEX_BYTES`` index artifact, whose
+    byte capacity bounds the receipt inventory, and ``RECORD_BYTES`` per
+    receipt; no record-count bound is applied. No receipt-directory
     enumeration, long-lived process cache or cross-poll reuse is introduced:
     the observation dies with the call that owns it.
     """
