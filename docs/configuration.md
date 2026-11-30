@@ -1864,7 +1864,7 @@ Configures outbound retrieval for `fetch`, `search` and `feed_updates`:
 | `search_command` | `[]` | Trusted argv command receiving/returning bounded JSON; request contains `query` and `budget_seconds` (seconds, the configured whole-command upper bound; see [extensions](extensions.md#search-adapter)) |
 | `diagnostic_bytes` | `2048` | Maximum stderr tail shown on a configured program's nonzero exit (0–8192; `0` disables). The excerpt is labelled `external-untrusted` and is model-visible; it may contain host paths or other private adapter output |
 | `destination_command` | `[]` | Trusted argv owning the destination decision per request (`url`, `host`, `role`, `capability` fetch/probe, redirect `hop`, `method`); stdin bounded JSON, stdout must be `{"allow": bool}`. Unset keeps the `hosts`/`probe_hosts` lists; when set the decider decides authoritatively per hop and anything but explicit `true` denies (fail closed). While set, `fetch` bypasses the response cache so every hop is decided live; `probe` never caches. HTTPS-only, port 443, DNS pinning, bounds and receipts stay in mechanism |
-| `decoders` | `{}` | Trusted argv per media type (`"application/pdf" = ["pdftotext", "-layout", "-", "-"]`); stdin receives the exact raw body bytes and stdout becomes the fetch text under `timeout_seconds`/`max_bytes`. A declared type takes precedence over built-in decoding; its `content_type` and `decoder` argv are recorded in the result and receipt, and its declarations join the fetch-policy digest so any change is a cache miss. Replay uses the recorded declaration. A nonzero exit fails closed with a bounded `diagnostic_bytes` stderr tail; every other fault fails closed too. Unconfigured non-text types are refused |
+| `decoders` | `{}` | Trusted argv per media type (`"application/pdf" = ["pdftotext", "-layout", "-", "-"]`); stdin receives the exact raw body bytes and stdout becomes the fetch text under `timeout_seconds`/`max_bytes`. A declared type takes precedence over built-in decoding; its `content_type` and `decoder` argv are recorded in the result and receipt, and its declarations join the fetch-policy digest so any change is a cache miss. A fresh fetch persists the bounded decoded output beside the raw body; replay verifies that artifact instead of invoking the decoder (legacy receipts without it use the recorded declaration). A nonzero exit fails closed with a bounded `diagnostic_bytes` stderr tail; every other fault fails closed too. Unconfigured non-text types are refused |
 | `intranet` | `false` | When true, permits any private unicast IP (`ip.is_private`); multicast, link-local, loopback, unspecified, and transition addresses stay refused |
 | `cache_seconds` | `1800` | Response cache TTL: reuse window and expired-entry reclamation age (`retrieved_epoch` vs now; epoch-less entries use mtime for reclamation only). Static-cache hits require the current fetch-policy digest (canonical sorted `hosts`, `intranet`, `max_bytes`, receipt-schema version, and decoder declarations when any are configured); changes to these settings or the receipt schema invalidate reuse and re-run live redirect checks. Legacy, prior-schema or incomplete receipts without the current digest miss. Unused for `fetch` while `destination_command` is set (cache bypassed); still ages already-stored entries for reclamation |
 | `timeout_seconds`| `20` | Per-request timeout in seconds (1–16,777,216). `search_command` receives this value as the upper-bound `budget_seconds` for its whole invocation; the host still enforces this subprocess deadline |
@@ -2038,11 +2038,16 @@ continuation uses bounded safe reads with no retry or subprocess.
 Fetch/probe records live at `sources/<receipt_id>/receipt.json`; search records
 at `sources/search-<result_id>.json`. IDs bind canonical record content, kind and
 run scope; replay verifies these with bounded, non-link-following reads. A live
-fetch retains the exact response bytes in the receipt's body-only `payload`
+fetch retains the exact response bytes in the receipt's private `payload`
 directory as `body` with representation `raw-response-body`, under
-`[web] max_bytes`, binding byte length and SHA-256. It does not also store normalized
-text in the run receipt: continuation decodes UTF-8 with replacement and applies
-the same HTML text extraction as the initial response. The existing shared cache
+`[web] max_bytes`, binding byte length and SHA-256. It does not store text in the
+run receipt. Built-in text/HTML continuation decodes the retained bytes with UTF-8
+replacement and the same HTML extraction as the initial response. When a declared
+decoder ran, its bounded output is also persisted as a private `payload/decoded`
+artifact with representation `decoded-fetch-text`, byte length and SHA-256; replay
+verifies that artifact and returns its text without rerunning the decoder, even if
+current declarations changed. Legacy decoder receipts without the artifact fall
+back to the recorded declaration. The existing shared cache
 remains text-only; a cache-hit receipt is pageable but has `raw_available: false`
 and cannot supply experiment bytes. No raw bytes are reconstructed from text and
 there is no global raw-body cache. Probe/search replay their first stored result.

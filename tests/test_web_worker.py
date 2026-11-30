@@ -10,6 +10,7 @@ import sys
 import time
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 from support import Fixture
@@ -20,6 +21,7 @@ from mizu.process import environment
 from mizu.protocol import DEFINITIONS
 from mizu.web import (FETCH_CACHE_SCHEMA_VERSION, PROBE_RESPONSE_HEADERS_MAX,
                       PROBE_RESPONSE_NAME_MAX, PROBE_RESPONSE_VALUE_MAX, RESPONSE_MEDIA_MAX, Web)
+from mizu.web_operations import fetch as page_fetch
 from mizu.web_worker import MAX_WEB_WORKER_INPUT_BYTES, _output_limit, bounded
 from test_probe import FakeConnection, FakeResponse
 
@@ -353,3 +355,81 @@ class FetchDecoderTests(Fixture):
                 write(bad)
                 with self.assertRaisesRegex(ConfigError, "web.decoders"):
                     load(self.file)
+
+    def labelled_decoder(self, log):
+        """A real child decoder that logs and labels every invocation."""
+        script = ("import sys\n"
+                  f"handle = open({str(log)!r}, 'a')\n"
+                  "handle.write('call\\n')\n"
+                  "handle.close()\n"
+                  "sys.stdout.write('labeled:' + sys.stdin.read())\n")
+        return [sys.executable, "-c", script]
+
+    def test_paged_replay_reuses_one_decoded_text(self):
+        log = self.root / "decoder-calls"
+        self.declare(self.labelled_decoder(log))
+        first = self.fetch()
+        expected = "labeled:" + RAW.decode()
+        self.assertEqual(first["text"], expected)
+        self.assertEqual(log.read_text(), "call\n")
+        identity = first["receipt_id"]
+        record = read_json(self.web.receipts / identity / "receipt.json")
+        self.assertNotIn("text", record["result"])
+        artifact = self.web.receipts / identity / "payload" / "decoded"
+        self.assertEqual(artifact.read_bytes(), expected.encode("utf-8"))
+        self.assertEqual(record["decoded"], {
+            "representation": "decoded-fetch-text",
+            "byte_length": len(expected.encode("utf-8")),
+            "sha256": digest(expected.encode("utf-8"))})
+        self.assertEqual(self.web.raw_source(identity)[1]["sha256"], digest(RAW))
+        context = SimpleNamespace(web=self.web)
+        collected = ""
+        for offset in range(0, len(expected), 7):
+            page = page_fetch(context, {"receipt_id": identity, "offset": offset, "limit": 7})
+            self.assertEqual(page["receipt_id"], identity)
+            self.assertEqual(page["text"], expected[offset:offset + 7])
+            collected += page["text"]
+        self.assertEqual(collected, expected)
+        self.assertEqual(self.web.replay(identity, "fetch")["text"], expected)
+        self.assertEqual(log.read_text(), "call\n")
+
+    def test_replay_ignores_a_changed_decoder_declaration(self):
+        log = self.root / "decoder-calls"
+        self.declare(self.labelled_decoder(log))
+        first = self.fetch()
+        expected = first["text"]
+        self.assertEqual(log.read_text(), "call\n")
+        self.declare(UPPER)
+        with patch("mizu.web.decode_fetch", side_effect=AssertionError("decoder rerun on replay")):
+            self.assertEqual(self.web.replay(first["receipt_id"], "fetch")["text"], expected)
+        without_declaration = Web(self.settings, self.web.cache, self.web.receipts)
+        with patch("mizu.web.decode_fetch", side_effect=AssertionError("decoder rerun on replay")):
+            self.assertEqual(without_declaration.replay(first["receipt_id"], "fetch")["text"], expected)
+        self.assertEqual(log.read_text(), "call\n")
+
+    def test_tampered_decoded_text_is_denied_without_decoder_fallback(self):
+        log = self.root / "decoder-calls"
+        self.declare(self.labelled_decoder(log))
+        first = self.fetch()
+        artifact = self.web.receipts / first["receipt_id"] / "payload" / "decoded"
+        artifact.unlink()
+        artifact.write_bytes(b"tampered text")
+        with patch("mizu.web.decode_fetch", side_effect=AssertionError("decoder rerun on replay")):
+            with self.assertRaisesRegex(Denied, "decoded text length or SHA-256 mismatch"):
+                self.web.replay(first["receipt_id"], "fetch")
+        self.assertEqual(log.read_text(), "call\n")
+
+    def test_legacy_decoder_receipt_falls_back_to_recorded_declaration(self):
+        log = self.root / "decoder-calls"
+        self.declare(self.labelled_decoder(log))
+        first = self.fetch()
+        source = self.web.receipts / first["receipt_id"]
+        record = read_json(source / "receipt.json")
+        record.pop("decoded")
+        legacy_id = digest(canonical(record))
+        (source / "payload" / "decoded").unlink()
+        legacy = source.rename(self.web.receipts / legacy_id)
+        write_json(legacy / "receipt.json", record)
+        self.declare(UPPER)  # Current settings differ from the recorded declaration.
+        self.assertEqual(self.web.replay(legacy_id, "fetch")["text"], first["text"])
+        self.assertEqual(log.read_text(), "call\ncall\n")

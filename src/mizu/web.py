@@ -45,6 +45,8 @@ BUILTIN_TEXT_MEDIA = frozenset({"application/xml", "application/json",
                                 "application/atom+xml", "application/rss+xml"})
 #: Cache receipt schema bound into static-cache policy fingerprints.
 FETCH_CACHE_SCHEMA_VERSION = 3
+#: Representation of the decoded text persisted beside a raw fetch body.
+DECODED_REPRESENTATION = "decoded-fetch-text"
 #: Credential/framing headers never sent from role input (fixed mechanism).
 PROBE_REFUSED_HEADERS = frozenset({
     "authorization", "proxy-authorization", "cookie", "cookie2",
@@ -75,11 +77,12 @@ class Text(HTMLParser):
 
 
 def decode_fetch(raw: bytes, media: str, settings: dict | None = None) -> str:
-    """Decode identically on first fetch and replay.
+    """Decode raw bytes once, under the web timeout and output bounds.
 
-    A declared decoder receives the exact raw bytes on stdin under the web
-    timeout/output bounds and its stdout becomes the text. Without a
-    declaration, UTF-8 replacement and HTML normalization stay unchanged.
+    A declared decoder receives the exact raw bytes on stdin and its stdout
+    becomes the text. Without a declaration, UTF-8 replacement and HTML
+    normalization stay unchanged. Fresh decoder fetches persist this text so
+    replay verifies the artifact instead of running the decoder again.
     """
     command = ((settings or {}).get("decoders") or {}).get(media)
     if command:
@@ -292,18 +295,33 @@ class Web:
         return digest(str(self.receipts.resolve()).encode())
 
     def retain(self, kind: str, result: dict, raw: bytes | None = None) -> dict:
-        """Publish one immutable, run-scoped result; raw fetches store no text."""
+        """Publish one immutable, run-scoped result; raw records hold no text.
+
+        A declared decoder's bounded output is a separate verified artifact.
+        """
         result = {k: v for k, v in result.items() if k not in ("id", "receipt_id", "result_id")}
         stored = dict(result)
         if kind == "fetch":
             result["raw_available"] = stored["raw_available"] = raw is not None
         record = {"kind": kind, "scope": self._scope(), "result": stored}
+        decoded: bytes | None = None
         if raw is not None:
             if kind != "fetch" or len(raw) > self.settings["max_bytes"]:
                 raise Denied("Invalid retained raw body")
             stored.pop("text", None)
             record["body"] = {"representation": "raw-response-body",
                               "byte_length": len(raw), "sha256": digest(raw)}
+            if result.get("decoder"):
+                # Only a declared decoder produces an artifact; HTML/plain
+                # text keeps decoding its retained raw body on replay.
+                text = result.get("text")
+                if not isinstance(text, str):
+                    raise Denied("Invalid retained decoded text")
+                decoded = text.encode("utf-8", "surrogatepass")
+                if len(decoded) > self.settings["max_bytes"]:
+                    raise Denied("Invalid retained decoded text")
+                record["decoded"] = {"representation": DECODED_REPRESENTATION,
+                                     "byte_length": len(decoded), "sha256": digest(decoded)}
         identity = digest(canonical(record))
         if kind == "search":
             target = self.receipts / f"search-{identity}.json"
@@ -312,6 +330,9 @@ class Web:
         if raw is not None:
             payload_dir = target.parent / "payload"
             atomic_write(payload_dir / "body", raw, exclusive=True, mode=0o444)
+            if decoded is not None:
+                # Kept private: experiments need only the raw body mount.
+                atomic_write(payload_dir / "decoded", decoded, exclusive=True)
             # The enclosing run directory remains private; expose only this
             # body-only mount root to the non-root experiment user.
             payload_dir.chmod(0o755)
@@ -358,17 +379,38 @@ class Web:
         self._body(identity, record)
         return self.receipts / identity / "payload", {"receipt_id": identity, **record["body"]}
 
+    def _decoded(self, identity: str, record: dict) -> str | None:
+        """Verify the persisted decoder output; None means a legacy receipt."""
+        metadata = record.get("decoded")
+        if metadata is None:
+            return None
+        if (not isinstance(metadata, dict)
+                or metadata.get("representation") != DECODED_REPRESENTATION
+                or type(metadata.get("byte_length")) is not int):
+            raise Denied("Invalid retained decoded text metadata")
+        raw = safe_read(self.receipts, f"{identity}/payload/decoded", self.settings["max_bytes"])
+        if len(raw) != metadata["byte_length"] or digest(raw) != metadata.get("sha256"):
+            raise Denied("Retained decoded text length or SHA-256 mismatch")
+        try:
+            return raw.decode("utf-8", "surrogatepass")
+        except UnicodeDecodeError as exc:
+            raise Denied("Retained decoded text is not UTF-8") from exc
+
     def replay(self, identity: str, kind: str) -> dict:
         record = self._load(identity, kind)
         result = dict(record["result"])
         if "body" in record:
             raw = self._body(identity, record)
-            media = result.get("content_type", "")
-            decoder = result.get("decoder")
-            # The receipt records the declaration that produced its text, so
-            # replay stays identical even when current settings changed.
-            settings = {**self.settings, "decoders": {media: decoder} if decoder else {}}
-            result["text"] = decode_fetch(raw, media, settings)
+            decoded = self._decoded(identity, record)
+            if decoded is not None:
+                result["text"] = decoded
+            else:
+                media = result.get("content_type", "")
+                decoder = result.get("decoder")
+                # Legacy receipts without a decoded artifact use the recorded
+                # declaration, never the decoder currently configured.
+                settings = {**self.settings, "decoders": {media: decoder} if decoder else {}}
+                result["text"] = decode_fetch(raw, media, settings)
         if kind == "search":
             return {**result, "result_id": identity}
         return {**result, "id": identity, "receipt_id": identity}
