@@ -130,7 +130,9 @@ class ReceiptKeyLookupTests(Fixture):
         intent, _ = product.prepare("approval", "run")
         product.mark_dispatch()
         builds, rebuilds = self.counted_rebuilds()
-        with builds:
+        # This test counts rebuilds on a stable inventory; retirement has its
+        # own tests and would remove the unrelated receipt before its lookup.
+        with builds, patch("mizu.publication_retention.collect", return_value=None):
             first = self.record()
             second = self.record(code_digest=OTHER_DIGEST)
             replay = self.record()  # An identical replay writes no receipt.

@@ -983,45 +983,46 @@ class Publication:
                  "entries": entries, "keys": keys,
                  "incomplete": index["incomplete"]}
         # The stamp is refreshed after a receipt commit; reserve the widest
-        # native stamp representation for this pre-commit capacity check. A
-        # full index is not an incomplete scan: when a bound is reached, the
-        # writer first tries to collect receipts nothing references.
+        # native stamp representation for this pre-commit capacity check.
+        # Retirement is reference-based, not occupancy-based: every write
+        # collects receipts nothing references under the writer's lock, with
+        # each discovery scan bounded by the configured publication evidence
+        # policy. A refusal still names the bound actually exceeded.
         sized = canonical({**value, "stamp": [sys.maxsize, sys.maxsize]})
         reason = None
         # A refusal writes the index as it stands on disk, never the uncommitted
         # incoming receipt. A successful collection has already unlinked its
         # victims, so those names must not survive in a refusal either.
         refusal = index
-        if len(entries) > policy.record_limit or len(sized) > KEY_INDEX_BYTES:
-            from .publication_retention import collect
-            collected = collect(store, policy, index, entries, keys,
-                                {"record": record, "kind": kind, "raw": raw})
-            if collected is not None:
-                entries, keys = collected
-                value = {**value, "entries": entries, "keys": keys}
-                sized = canonical({**value, "stamp": [sys.maxsize, sys.maxsize]})
-                kept = [item for item in entries
-                        if not (item["publication_id"] == publication_id
-                                and item["kind"] == kind)]
-                kept_keys = []
-                for key in keys:
-                    ids = [value for value in key["publication_ids"]
-                           if value != publication_id]
-                    if ids:
-                        kept_keys.append({**key, "publication_ids": ids})
-                refusal = {**value, "entries": kept, "keys": kept_keys}
-            else:
-                # An interrupted collection may have repaired its own index.
-                try:
-                    refreshed = cls._read_key_index(store, policy)
-                except (Denied, LimitExceeded, OSError):
-                    refreshed = None
-                if refreshed is not None:
-                    refusal = refreshed
-            if len(entries) > policy.record_limit:
-                reason = "publication_evidence.record_limit exceeded"
-            elif len(sized) > KEY_INDEX_BYTES:
-                reason = "Publication key index exceeds capacity"
+        from .publication_retention import collect
+        collected = collect(store, policy, index, entries, keys,
+                            {"record": record, "kind": kind, "raw": raw})
+        if collected is not None:
+            entries, keys = collected
+            value = {**value, "entries": entries, "keys": keys}
+            sized = canonical({**value, "stamp": [sys.maxsize, sys.maxsize]})
+            kept = [item for item in entries
+                    if not (item["publication_id"] == publication_id
+                            and item["kind"] == kind)]
+            kept_keys = []
+            for key in keys:
+                ids = [value for value in key["publication_ids"]
+                       if value != publication_id]
+                if ids:
+                    kept_keys.append({**key, "publication_ids": ids})
+            refusal = {**value, "entries": kept, "keys": kept_keys}
+        else:
+            # An interrupted collection may have repaired its own index.
+            try:
+                refreshed = cls._read_key_index(store, policy)
+            except (Denied, LimitExceeded, OSError):
+                refreshed = None
+            if refreshed is not None:
+                refusal = refreshed
+        if len(entries) > policy.record_limit:
+            reason = "publication_evidence.record_limit exceeded"
+        elif len(sized) > KEY_INDEX_BYTES:
+            reason = "publication key index exceeds KEY_INDEX_BYTES capacity"
         if reason is not None:
             cls._write_key_index(store, {**value, "entries": refusal["entries"],
                                          "keys": refusal["keys"]})

@@ -3,9 +3,10 @@
 Offline only: no adapter, no network, no real publication.
 """
 import dataclasses
-import json
 import io
+import json
 import uuid
+from contextlib import contextmanager
 from unittest.mock import Mock, patch
 
 from support import Fixture, set_project_target
@@ -50,6 +51,16 @@ class ExternalPublicationTests(Fixture):
                      "approval": APPROVAL, "projection": public_source_identity({})}
         arguments.update(overrides)
         return Publication.record_external(self.root, **arguments)
+
+    @contextmanager
+    def retained(self):
+        """Keep several receipts together for listing tests only.
+
+        Writer-side retirement has its own tests; listing needs a stable
+        multi-receipt inventory without depending on retirement policy.
+        """
+        with patch("mizu.publication_retention.collect", return_value=None):
+            yield
 
     def test_recording_creates_evidence_file_and_read_receipt_returns_it(self):
         record = self.record()
@@ -166,7 +177,7 @@ class ExternalPublicationTests(Fixture):
     def test_listing_pages_through_every_receipt_newest_first(self):
         stamps = [f"2026-02-{index + 1:02d}T00:00:00+00:00" for index in range(5)]
         records = []
-        with patch("mizu.publication.now", side_effect=stamps):
+        with patch("mizu.publication.now", side_effect=stamps), self.retained():
             for index in range(5):
                 records.append(self.record(
                     branch=BRANCH if index < 3 else "other",
@@ -287,7 +298,8 @@ class ExternalPublicationTests(Fixture):
                 self.assertFalse(found["scan_stopped"])
 
     def test_equal_instants_break_by_publication_id_descending(self):
-        with patch("mizu.publication.now", return_value="2026-03-01T00:00:00+00:00"):
+        with patch("mizu.publication.now", return_value="2026-03-01T00:00:00+00:00"), \
+                self.retained():
             ids = [self.record(published_sha="%040x" % index,
                                code_digest="%064x" % index)["publication_id"]
                    for index in range(1, 4)]
@@ -305,8 +317,9 @@ class ExternalPublicationTests(Fixture):
                 Publication.list_receipts(self.root, cursor=bad)
 
     def test_list_receipts_reports_a_truncated_page(self):
-        for index in range(3):
-            self.record(published_sha="%040x" % index, code_digest="%064x" % index)
+        with self.retained():
+            for index in range(3):
+                self.record(published_sha="%040x" % index, code_digest="%064x" % index)
         page = Publication.list_receipts(self.root, limit=2)
         self.assertEqual(len(page["publications"]), 2)
         self.assertEqual(page["total"], 3)
@@ -317,7 +330,8 @@ class ExternalPublicationTests(Fixture):
         self.assertFalse(exact["scan_stopped"])
 
     def test_configured_listing_budgets_reach_cli_and_runtime(self):
-        records = [self.record(published_sha="%040x" % i) for i in range(3)]
+        with self.retained():
+            records = [self.record(published_sha="%040x" % i) for i in range(3)]
         directory = self.root / "evidence" / "publications"
         # Non-record names count, and sorting precedes processing regardless of
         # the order returned by listdir. Enumeration itself remains unbounded.
@@ -356,8 +370,9 @@ class ExternalPublicationTests(Fixture):
         self.assertFalse(complete["scan_stopped"])
 
     def test_list_receipts_reports_a_stopped_scan_instead_of_an_absent_receipt(self):
-        for index in range(3):
-            self.record(published_sha="%040x" % index, code_digest="%064x" % index)
+        with self.retained():
+            for index in range(3):
+                self.record(published_sha="%040x" % index, code_digest="%064x" % index)
         # Bump the directory stamp so this narrow reader must use its scan;
         # with a fresh index the reader would instead get a bounded index page.
         (self.root / "evidence" / "publications" / "!reader-change").touch()
@@ -373,7 +388,7 @@ class ExternalPublicationTests(Fixture):
     def test_unusable_index_falls_back_to_the_bounded_scan(self):
         with patch("mizu.publication.now", side_effect=[
                 "2026-04-01T00:00:00+00:00", "2026-04-02T00:00:00+00:00",
-                "2026-04-03T00:00:00+00:00"]):
+                "2026-04-03T00:00:00+00:00"]), self.retained():
             records = [self.record(published_sha="%040x" % index,
                                    code_digest="%064x" % index)
                        for index in range(3)]

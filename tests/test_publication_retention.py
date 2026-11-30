@@ -84,16 +84,45 @@ class RetentionFixture(Fixture):
 class CollectionTests(RetentionFixture):
     def test_unreferenced_receipts_end_at_the_writer(self):
         records = [self.record(index) for index in range(1, 6)]
-        # The fourth write reached the bound and collected the three older
-        # receipts; the fifth write only appends within the bound.
-        self.assertEqual(self.ids(),
-                         {records[3]["publication_id"], records[4]["publication_id"]})
+        # Every write retires receipts nothing references, well below the
+        # record bound; the last write leaves only its incoming receipt.
+        self.assertEqual(self.ids(), {records[-1]["publication_id"]})
         index = self.index()
         self.assertEqual({entry["publication_id"] for entry in index["entries"]}, self.ids())
         self.assertEqual({value for key in index["keys"]
                           for value in key["publication_ids"]}, self.ids())
         self.assertFalse(index["incomplete"])
-        self.assertEqual(Publication.list_receipts(self.root, policy=self.policy)["total"], 2)
+        self.assertEqual(Publication.list_receipts(self.root, policy=self.policy)["total"], 1)
+
+    def test_unreferenced_receipt_retires_below_the_record_bound_on_an_ordinary_write(self):
+        self.policy = PublicationEvidence(record_limit=10)
+        first = self.record(1)
+        second = self.record(2)
+        index = self.index()
+        self.assertLess(len(index["entries"]), self.policy.record_limit)
+        self.assertEqual(self.ids(), {second["publication_id"]})
+        self.assertEqual([entry["publication_id"] for entry in index["entries"]],
+                         [second["publication_id"]])
+        self.assertEqual(Publication.list_receipts(self.root, policy=self.policy)["total"], 1)
+        self.assertNotIn(first["publication_id"], self.ids())
+
+    def test_publication_continues_above_one_scan_budget_with_live_pins(self):
+        self.policy = PublicationEvidence(record_limit=2)
+        pinned = self.record(1)
+        wait = {"kind": "ci", "publication_id": pinned["publication_id"], "checks": ["unit"]}
+        self.block("live-wait", wait)
+        newest = None
+        for number in range(2, 12):
+            code_digest = f"{number + 1000:064x}"
+            newest = self.record(number, code=code_digest)
+            # Each write's prospective inventory exceeds the scan budget, yet
+            # it commits after collecting the unreferenced predecessor.
+            self.assertEqual(Publication.receipt_for_key(
+                self.root, BRANCH, code_digest, policy=self.policy), newest["publication_id"])
+            self.assertEqual(self.ids(), {pinned["publication_id"], newest["publication_id"]})
+            self.assertTrue((self.directory /
+                             (pinned["publication_id"] + ".external.json")).is_file())
+            self.assertEqual(Publication.read_receipt(self.root, pinned["publication_id"]), pinned)
 
     def test_retained_snapshot_digest_pins_a_receipt_on_any_branch(self):
         digest = self.project.snapshots.get()["code_digest"]
@@ -109,9 +138,9 @@ class CollectionTests(RetentionFixture):
     def test_pending_ci_and_publication_waits_pin_their_receipts(self):
         self.policy = PublicationEvidence(record_limit=5)
         pinned = self.record(1)
-        other = self.record(2)
         self.block("ci-wait", {"kind": "ci", "publication_id": pinned["publication_id"],
                                "checks": ["unit"]})
+        other = self.record(2)
         self.record(3)
         self.record(4)
         self.record(5)
@@ -119,14 +148,15 @@ class CollectionTests(RetentionFixture):
         self.assertEqual(self.ids(), {pinned["publication_id"], newest["publication_id"]})
         self.assertNotIn(other["publication_id"], self.ids())
         # A publication CI wait pins every receipt of its exact (branch, digest)
-        # key; ambiguity stays visible to strict keyed resolution.
+        # key, including receipts written after the wait; ambiguity stays
+        # visible to strict keyed resolution.
         digest = self.project.snapshots.get()["code_digest"]
-        first = self.record(7, code=digest)
-        second = self.record(8, code=digest)
-        self.record(9)
         self.block("publication-wait", {"kind": "publication_ci",
                                         "snapshot_id": self.project.snapshots.get()["id"],
                                         "checks": ["unit"]})
+        first = self.record(7, code=digest)
+        second = self.record(8, code=digest)
+        self.record(9)
         self.record(10)
         self.assertEqual(self.ids() & {first["publication_id"], second["publication_id"]},
                          {first["publication_id"], second["publication_id"]})
@@ -137,12 +167,12 @@ class CollectionTests(RetentionFixture):
 
     def test_pending_ci_request_pins_its_exact_receipt(self):
         pinned = self.record(1)
-        other = self.record(2)
         identity = request_id(pinned["publication_id"], f"{1:040x}", ["ci"])
         CiRequests(self.root).mark_dispatch(identity, {
             "request_id": identity, "publication_id": pinned["publication_id"],
             "sha": f"{1:040x}", "workflows": ["ci"],
             "dispatched_at": "2026-03-01T00:00:00+00:00"})
+        other = self.record(2)
         self.record(3)
         newest = self.record(4)
         self.assertEqual(self.ids(), {pinned["publication_id"], newest["publication_id"]})
@@ -151,7 +181,6 @@ class CollectionTests(RetentionFixture):
     def test_proposal_merged_wait_pins_its_exact_receipt(self):
         self.policy = PublicationEvidence(record_limit=5)
         pinned = self.record(1)
-        other = self.record(2)
 
         def normalize(store, value, *, stored=False):
             return {**value,
@@ -163,6 +192,7 @@ class CollectionTests(RetentionFixture):
             self.block("proposal-wait", {"kind": "proposal_merged",
                                          "proposal_id": "forge:owner/repo#1",
                                          "publication_id": pinned["publication_id"]})
+        other = self.record(2)
         for number in (3, 4, 5):
             self.record(number)
         newest = self.record(6)
@@ -194,24 +224,24 @@ class CollectionTests(RetentionFixture):
 
 class FailureTests(RetentionFixture):
     def test_uncertain_reference_discovery_pins_every_candidate_and_names_the_bound(self):
-        first = self.record(1)
-        second = self.record(2)
+        self.policy = PublicationEvidence(record_limit=1)
+        self.record(1)
+        self.record(2)
         third = self.record(3)
+        self.assertEqual(self.ids(), {third["publication_id"]})
         with patch.object(publication_retention, "_ci_requests",
                           side_effect=publication_retention.Uncertain):
             with self.assertRaisesRegex(Denied, "publication_evidence.record_limit"):
                 self.record(4)
-        self.assertEqual(self.ids(), {first["publication_id"], second["publication_id"],
-                                      third["publication_id"]})
+        self.assertEqual(self.ids(), {third["publication_id"]})
         self.assertEqual({entry["publication_id"] for entry in self.index()["entries"]},
                          self.ids())
 
     def test_crash_between_unlink_and_index_commit_repairs_at_the_next_write(self):
         first = self.record(1)
-        self.record(2)
         (self.directory / (first["publication_id"] + ".external.json")).unlink()
         # The index still names a removed receipt; the next writer rebuilds it.
-        newest = self.record(3)
+        newest = self.record(2)
         index = self.index()
         self.assertEqual(self.ids(),
                          {entry["publication_id"] for entry in index["entries"]})
@@ -219,15 +249,21 @@ class FailureTests(RetentionFixture):
         self.assertIsNone(Publication.receipt_for_key(
             self.root, BRANCH, f"{1001:064x}", policy=self.policy))
         self.assertEqual(Publication.receipt_for_key(
-            self.root, BRANCH, f"{1003:064x}", policy=self.policy), newest["publication_id"])
+            self.root, BRANCH, f"{1002:064x}", policy=self.policy), newest["publication_id"])
+
+    def test_write_refusal_names_the_name_processing_bound(self):
+        self.record(1)
+        names = [f"{number:064x}.external.json" for number in range(4)]
+        with patch("mizu.publication.os.listdir", return_value=names):
+            with self.assertRaisesRegex(Denied, "publication_evidence.name_processing_limit"):
+                self.record(2, policy=PublicationEvidence(name_processing_limit=3))
+        self.assertEqual(len(self.ids()), 1)  # no receipt committed by the refusal
 
     def test_corrupt_candidate_is_pinned_and_keyed_lookup_fails_closed(self):
         first = self.record(1)
-        self.record(2)
-        self.record(3)
         path = self.directory / (first["publication_id"] + ".external.json")
         path.write_bytes(b"{}")
-        self.record(4)
+        self.record(2)
         self.assertTrue(path.exists())  # never a deletion victim
         with self.assertRaises(Denied):
             Publication.receipt_for_key(self.root, BRANCH, f"{1001:064x}",
@@ -257,14 +293,15 @@ class FailureTests(RetentionFixture):
         original = module.KEY_INDEX_BYTES
         module.KEY_INDEX_BYTES = len(self.index_path.read_bytes()) + 8
         try:
-            with self.assertRaisesRegex(Denied, "Publication key index exceeds capacity"):
+            with self.assertRaisesRegex(Denied, "KEY_INDEX_BYTES"):
                 self.record(3, branch="b" * 200)
         finally:
             module.KEY_INDEX_BYTES = original
-        # Collection cannot free a bound that the remaining live receipts still
-        # exceed, so nothing is unlinked and the refused index names exactly
-        # the receipts on disk, never the uncommitted incoming one.
-        self.assertEqual(self.ids(), {first["publication_id"], second["publication_id"]})
+        # The earlier receipt was already retired on an ordinary write. The
+        # collection below cannot free a byte bound that the remaining live
+        # receipt and the long-branch incoming one still exceed, so nothing is
+        # unlinked and the refused index names exactly the receipts on disk.
+        self.assertEqual(self.ids(), {second["publication_id"]})
         self.assertEqual({entry["publication_id"] for entry in self.index()["entries"]},
                          self.ids())
 
@@ -329,8 +366,8 @@ class SequentialTests(RetentionFixture):
             resolved = ci_waits._resolved(self.project.work_items, wait)
             self.assertIsNotNone(resolved, index)
             self.assertEqual(resolved["publication_id"], record["publication_id"])
-            if index == bound - 1:  # the index is exactly full here
-                self.assertEqual(len(self.index()["entries"]), bound)
+            if index == bound - 1:  # collection keeps a live index below the bound
+                self.assertEqual(len(self.index()["entries"]), 1)
         index = self.index()
         self.assertLessEqual(len(index["entries"]), self.policy.record_limit)
         self.assertEqual(self.ids(), {entry["publication_id"] for entry in index["entries"]})
