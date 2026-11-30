@@ -2489,16 +2489,21 @@ prefix, so it does **not** bound directory-listing memory. `scan_stopped` flags
 omitted names or candidates; `total` counts validated dispatches, a lower bound
 when scanning stops.
 
-A publication whose ledger was certified complete and free of legacy markers
-under the writer lock gets a bounded per-publication seek index,
-`evidence/ci-requests/seek/<publication_id>.json`, written under that same lock
-(the subdirectory is created under that lock) as each dispatch marker. The
-ledger directory holds only attempt markers beside the single `seek`
-subdirectory, so index files cannot crowd markers out of a bounded scandir
-window. The index holds only validated 64-hex request identities and
-their UTC dispatch dates, bounded by `record_limit` and a 64 KiB envelope; a
-dispatch whose index cannot be written does not proceed. Publications without
-an index keep the shared scan and its conservative `may_be_incomplete` result.
+A brand-new publication gets a bounded per-publication seek index,
+`evidence/ci-requests/seek/<publication_id>.json`, at receipt-creation time:
+the publication writer holds the CI writer lock from before the receipt is
+committed through proof creation, so no dispatch can commit a marker in
+between. This empty proof needs no ledger scan or certification and is written
+even when the shared scan budget is exhausted. Later dispatches grow the same
+index under that lock; for a publication without an index (a legacy or
+out-of-band record) a dispatch first certifies the ledger free of legacy
+markers under the writer lock, and does not proceed if no index can be
+written. The ledger directory holds only attempt markers beside the single
+`seek` subdirectory, so index files cannot crowd markers out of a bounded
+scandir window. The index holds only validated 64-hex request identities and
+their UTC dispatch dates, bounded by `record_limit` and a 64 KiB envelope.
+Publications without an index keep the shared scan and its conservative
+`may_be_incomplete` result.
 Each validly indexed publication is served only from its own index with each
 marker and outcome revalidated (publication, SHA, identity, date, attempt and
 spend flags) instead of listing unrelated markers; only publications without an
@@ -2516,10 +2521,12 @@ Every request write first rotates the durable activity token at
 outcome or resolution record. The token's content and filesystem timestamps are
 a local identity for quiescence observation during a CI wait scan, never a
 proof that a publication has no requests. A publication with no index is known
-empty only when its ledger is certified free of markers naming that publication
-under the writer lock; that publication-local proof needs no shared scan and is
-recorded as a durable empty seek index. A failed or unavailable certification
-leaves the publication on the conservative shared scan. Date windows use
+empty at lookup only when its ledger is certified free of markers naming that
+publication under the writer lock and a durable empty seek index is recorded;
+a failed or unavailable certification leaves it on the conservative shared
+scan. A brand-new publication needs no such certification: its creation-time
+empty proof is authoritative because the CI writer lock serialized it against
+dispatch. Date windows use
 midnight UTC; datetime windows are converted to UTC, and naive datetimes are
 refused. Uncertainty from other publications in the same query still marks that
 query's page incomplete.

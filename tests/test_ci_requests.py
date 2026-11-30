@@ -1953,6 +1953,29 @@ class CiRequestTests(Fixture):
             page = store.matching_many({"head": ([publication], instant)})["head"]
         self.assertEqual(page, {"items": [], "incomplete": False})
 
+    def test_creation_and_first_lookup_never_enumerate_ci_markers(self):
+        # Establishing a brand-new publication's empty proof takes no scan of
+        # unrelated CI requests, and its first lookup is served from that
+        # proof without a scan either -- even when the shared scan budget is
+        # already exhausted. (The retention collector may separately certify
+        # other candidate publications during a write; that is not creation.)
+        policy = dataclasses.replace(self.config.ci_requests,
+                                     name_processing_limit=100, record_limit=100)
+        store = CiRequests(self.project.root, policy)
+        self.over_cap_ledger(store)  # Budget exhausted before any patched call.
+        publication_id = "c" * 64
+        instant = dt.datetime(2026, 10, 22, tzinfo=dt.timezone.utc)
+        with patch.object(store, "_rows", side_effect=AssertionError("shared scan used")), \
+                patch.object(store, "_seek_certifiable",
+                             side_effect=AssertionError("ledger certification used")), \
+                patch.object(store, "_read", side_effect=AssertionError("dispatch read used")):
+            self.assertTrue(store.establish_empty_at_creation(publication_id))
+            self.assertEqual(read_json(store._seek_path(publication_id)), {
+                "version": ci_requests.SEEK_VERSION, "publication_id": publication_id,
+                "entries": []})
+            page = store.matching([publication_id], not_before=instant)
+        self.assertEqual(page, {"items": [], "incomplete": False})
+
     def test_first_dispatch_grows_creation_index_without_a_shared_scan(self):
         policy = dataclasses.replace(self.config.ci_requests,
                                      name_processing_limit=100, record_limit=100)
