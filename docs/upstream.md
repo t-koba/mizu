@@ -122,6 +122,8 @@ pi-durable 1.6.1 は park / wrap / hook 結果 / signal / `CommitResult` に tag
 既定モデル変更は、`models.json` / bundled catalog でモデルを明示固定しこれらの機能を使わない
 Mizu には影響しない。長い RPC 行の再走査修正は Mizu の RPC mode に関係するが、コード変更は不要である。
 [docs/operations.md](operations.md) が参照する cache-stat の実装は 1.7.0 でも変わらない。
+1.7.0 の full-output temp-file 保存失敗の修正は bash tool（`!` コマンド）、外部 editor、`/share` に限る。Mizu の launcher は `noTools: 'builtin'` で `read` / `bash` / `edit` / `write` を無効化し、外部 editor や `/share` も使わないため、この経路は到達不能で対象外である。
+agent レベルの自動 retry は profile の `settings.retry` で有効化される。`tests/pi-reasoning.test.mjs` が offline の faux provider で一時的な provider エラー後の `auto_retry_start` / `auto_retry_end` と正常な settlement を検証する。
 
 pi-durable の launcher は Pi 自身の `ModelRuntime` で固定モデルを解決する。
 解決元は pi と同じ二つ: 同梱カタログと engine directory の `models.json`。

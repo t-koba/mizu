@@ -73,6 +73,21 @@ function sse(model, blocks) {
     { headers: { 'content-type': 'text/event-stream' } });
 }
 
+// A refusal with a transient provider explanation is parsed by pi-ai into an
+// assistant error message, which is the agent-level retry trigger. No SDK code
+// is replaced; this is only the remote service's synthetic response.
+function sseError(model, message) {
+  const events = [
+    { type: 'message_start', message: { id: 'fixture-error', type: 'message',
+      role: 'assistant', model, content: [], usage: { input_tokens: 10, output_tokens: 0 } } },
+    { type: 'message_delta', delta: { stop_reason: 'refusal',
+      stop_details: { explanation: message }, stop_sequence: null }, usage: { output_tokens: 0 } },
+    { type: 'message_stop' },
+  ];
+  return new Response(events.map(e => `event: ${e.type}\ndata: ${JSON.stringify(e)}\n\n`).join(''),
+    { headers: { 'content-type': 'text/event-stream' } });
+}
+
 async function endpoint(adapter, includeReasoning = true) {
   const ai = await installed(adapter, 'pi-ai');
   const { anthropicProvider } = await installed(adapter, 'pi-ai', 'providers/anthropic');
@@ -85,6 +100,7 @@ async function endpoint(adapter, includeReasoning = true) {
   const allowedModels = new Set([model.id]);
   let expected = [];
   let pending;
+  let next;
   let summary = false;
   const emitted = [];
   const requests = [];
@@ -104,8 +120,10 @@ async function endpoint(adapter, includeReasoning = true) {
         assertReplay(payload, expected);
       }
       const response = summary ? { id: 'summary', blocks: [text('Earlier work summarized.')] } : pending;
-      pending = undefined;
+      pending = next;
+      next = undefined;
       if (!summary) {
+        if (response.error) return sseError(payload.model, response.error);
         emitted.push(response);
         expected.push(response);
       }
@@ -127,9 +145,17 @@ async function endpoint(adapter, includeReasoning = true) {
     ai, model, provider, emitted, requests, allowModel: id => allowedModels.add(id),
     reply(id, extra = [text(`answer-${id}`)]) {
       assert.equal(pending, undefined);
+      assert.equal(next, undefined);
       const response = { id, blocks: [...(includeReasoning ? thinking(id) : []), ...extra] };
       pending = response;
       return response;
+    },
+    failThenReply(id, extra, message) {
+      assert.equal(pending, undefined);
+      assert.equal(next, undefined);
+      assert.equal(summary, false);
+      next = { id, blocks: [...(includeReasoning ? thinking(id) : []), ...extra] };
+      pending = { id: 'transient-error', blocks: [], error: message };
     },
     summarize() { summary = true; pending = { id: 'summary', blocks: [text('Earlier work summarized.')] }; },
     retain(messages) {
@@ -148,6 +174,7 @@ async function endpoint(adapter, includeReasoning = true) {
     checked() {
       assert.equal(failures.length, 0, failures[0]?.message);
       assert.equal(pending, undefined, 'scripted provider response was consumed');
+      assert.equal(next, undefined, 'queued provider response was consumed');
     },
   };
 }
@@ -241,6 +268,62 @@ test('Pi production registration delivers host result text and replays retained 
       remote.checked();
     }
     assert.equal(remote.requests.at(-1).messages.filter(m => m.role === 'assistant').length, retained + 1);
+  } finally {
+    session?.dispose();
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test('Pi agent-level auto-retry recovers from one transient provider error under managed session settings', { timeout: 30000 }, async () => {
+  const sdk = await installed('pi', 'pi-coding-agent');
+  const directory = await mkdtemp(join(tmpdir(), 'mizu-retry-pi-'));
+  let session;
+  try {
+    const remote = await endpoint('pi');
+    const runtime = await sdk.ModelRuntime.create({ authPath: join(directory, 'auth.json'),
+      modelsPath: null, modelsStorePath: join(directory, 'models.json'), refreshOnCreate: false });
+    runtime.registerNativeProvider(remote.provider);
+    const settingsManager = sdk.SettingsManager.inMemory({ compaction: { enabled: false },
+      retry: { enabled: true, maxRetries: 1, baseDelayMs: 0, maxAgentDelayMs: 0 }, cacheWarming: 'off' });
+    const call = async (_config, operation) => {
+      if (operation === '_hello') return {};
+      throw new Error(`unexpected host tool request: ${operation}`);
+    };
+    const resourceLoader = new sdk.DefaultResourceLoader({ cwd: directory, agentDir: directory, settingsManager,
+      noExtensions: true, noSkills: true, noPromptTemplates: true, noThemes: true, noContextFiles: true,
+      systemPrompt: 'Offline agent retry contract.',
+      extensionFactories: [{ name: 'mizu', factory: pi => register(pi,
+        { tools: [bridgeTool] }, { request: call }) }] });
+    await resourceLoader.reload();
+    const sessionManager = sdk.SessionManager.inMemory(directory);
+    ({ session } = await sdk.createAgentSession({ cwd: directory, agentDir: directory, modelRuntime: runtime,
+      model: remote.model, thinkingLevel: 'medium', settingsManager, resourceLoader, sessionManager,
+      noTools: 'builtin', tools: [bridgeTool.name] }));
+    const events = [];
+    const unsubscribe = session.subscribe(event => events.push(event));
+    try {
+      const answer = 'Recovered after one transient provider error.';
+      remote.failThenReply('retry-success', [text(answer)], 'server_busy: transient offline fixture');
+      await session.prompt('Probe the agent retry path.');
+      assert.equal(remote.requests.length, 2, 'one failed request followed by exactly one retry request');
+      const starts = events.filter(event => event.type === 'auto_retry_start');
+      const ends = events.filter(event => event.type === 'auto_retry_end');
+      assert.equal(starts.length, 1, 'one agent-level retry started');
+      assert.equal(ends.length, 1, 'one agent-level retry finished');
+      assert.deepEqual({ attempt: starts[0].attempt, maxAttempts: starts[0].maxAttempts, delayMs: starts[0].delayMs },
+        { attempt: 1, maxAttempts: 1, delayMs: 0 });
+      assert.match(starts[0].errorMessage, /server_busy/);
+      assert.deepEqual({ success: ends[0].success, attempt: ends[0].attempt }, { success: true, attempt: 1 });
+      const settled = events.filter(event => event.type === 'agent_settled');
+      assert.equal(settled.length, 1, 'the retried turn settled');
+      assert.equal(settled[0].aborted, false);
+      const assistants = sessionManager.buildSessionContext().messages.filter(m => m.role === 'assistant');
+      const finalText = assistants.at(-1).content.filter(b => b.type === 'text').map(b => b.text).join('');
+      assert.equal(finalText, answer, 'the retry response is the final answer');
+      remote.checked();
+    } finally {
+      unsubscribe();
+    }
   } finally {
     session?.dispose();
     await rm(directory, { recursive: true, force: true });
