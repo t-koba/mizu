@@ -10,7 +10,8 @@ import dataclasses
 import time
 from typing import TYPE_CHECKING
 
-from . import check_jobs, ci_waits, proposal_waits, queue_facts, reviews, work_item_events
+from . import (check_jobs, ci_waits, failure_events, proposal_waits, queue_facts,
+               reviews, work_item_events)
 from . import scheduling as _scheduling
 from . import scoped_pause as _scoped_pause
 from .run_health import observed_facts
@@ -142,6 +143,15 @@ def _role_events_due(project: Project, snapshot: dict, role_name=None, *,
                 return True
             if (not wait_probes_completed
                     and _receipt_wait_due(project.work_items, name, limit=1)):
+                return True
+            # A settled signals daemon must admit on the same subscribed,
+            # undelivered failure fact that wakes its event dispatch. Consult
+            # the identical pending truth; self-routing, subscription and
+            # already-delivered generations stay excluded there.
+            subscribed_failures = "unit_failure" in project.config.roles[name].event_wakes
+            if (subscribed_failures and failure_events.pending(
+                    project, name, roles=tuple(project.config.roles),
+                    subscribed=subscribed_failures)["events"]):
                 return True
         except (Denied, LimitExceeded, OSError, ValueError, TypeError, KeyError, AttributeError):
             pass

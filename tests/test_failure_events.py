@@ -13,7 +13,7 @@ from support import Fixture, ScriptDriver
 from mizu import failure_events as routing
 from mizu.config import EVENT_WAKE_KINDS, load
 from mizu.errors import ConfigError, Denied, LimitExceeded, ProtocolError
-from mizu.fs import read_json, write_json
+from mizu.fs import digest, read_json, write_json
 from mizu.runtime import Engine
 from mizu.run_health import (
     FAILURE_EVENT_KIND, MAX_ERROR_TEXT, MAX_FAILURE_EVENT_BYTES, MAX_UNIT_CHARS,
@@ -353,3 +353,69 @@ class FailureEventRoutingTests(Fixture):
         self.assertIn(watch, event_watches(self.config, self.project)["reviewer"])
         self.subscribe("reviewer", ())
         self.assertNotIn(watch, event_watches(self.config, self.project).get("reviewer", []))
+
+
+class SignalsDaemonAdmissionTests(Fixture):
+    """A settled signals daemon admits on the same fact that wakes it.
+
+    ``_role_events_due`` is the routed-events probe behind ``should_run``.
+    It must consult the identical subscription and pending truth used by
+    standalone event admission, so a selected daemon admits once on a new
+    failure and never re-admits an already-delivered generation.
+    """
+
+    def subscribe(self, observer, wakes, *, daemon=False):
+        roles = dict(self.config.roles)
+        role = roles[observer]
+        roles[observer] = dataclasses.replace(
+            role, event_wakes=wakes, daemon=daemon,
+            daemon_policy="signals" if daemon else role.daemon_policy)
+        self.config = dataclasses.replace(self.config, roles=roles)
+        self.project.config = self.config
+        return self.config.roles[observer]
+
+    def emit_worker_failure(self, unit="r1"):
+        emit_failure_event(self.project, "worker", unit, ProtocolError("boom"))
+
+    def delivered(self, observer="reviewer"):
+        page = routing.delivery(observer, routing.pending(
+            self.project, observer, roles=tuple(self.config.roles),
+            subscribed="unit_failure" in self.config.roles[observer].event_wakes))
+        routing.record_delivery(self.project, observer, page["events"])
+        return page["events"]
+
+    def settle_reviewer(self):
+        # Match the control wake digest and use a non-done outcome so should_run
+        # reaches the routed-events probe rather than an earlier gate.
+        write_json(self.project.root / "observed" / "reviewer.json", {
+            "wake_generation_digest": digest(b"test-wake"), "outcome": "wait",
+        })
+
+    def test_selected_daemon_admits_on_new_failure(self):
+        from mizu.role_admission import _role_events_due, should_run
+        self.subscribe("reviewer", ("unit_failure",), daemon=True)
+        self.settle_reviewer()
+        snap = self.project.snapshots.get()
+        self.assertFalse(_role_events_due(self.project, snap, "reviewer"))
+        self.assertFalse(should_run(self.project, snap, role_name="reviewer"))
+        self.emit_worker_failure()
+        self.assertTrue(_role_events_due(self.project, snap, "reviewer"))
+        self.assertTrue(should_run(self.project, snap, role_name="reviewer"))
+
+    def test_unselected_role_ignores_the_failure(self):
+        from mizu.role_admission import _role_events_due
+        self.subscribe("reviewer", (), daemon=True)
+        self.emit_worker_failure()
+        self.assertFalse(_role_events_due(
+            self.project, self.project.snapshots.get(), "reviewer"))
+
+    def test_delivered_generation_does_not_readmit_but_new_one_does(self):
+        from mizu.role_admission import _role_events_due
+        self.subscribe("reviewer", ("unit_failure",), daemon=True)
+        snap = self.project.snapshots.get()
+        self.emit_worker_failure("r1")
+        self.assertTrue(_role_events_due(self.project, snap, "reviewer"))
+        self.delivered()
+        self.assertFalse(_role_events_due(self.project, snap, "reviewer"))
+        self.emit_worker_failure("r2")
+        self.assertTrue(_role_events_due(self.project, snap, "reviewer"))
