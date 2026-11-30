@@ -360,10 +360,13 @@ when set, else `[limits] progress_signals`) selects which observed signals
 qualify; any selected true signal is progress. The default selects successful
 non-finish Mizu operations except pure reads of existing workspace, proposal,
 research, VCS or retained command/experiment evidence and exact web-receipt
-replays; new native engine-tool authorizations (not idempotent replays), changed
-code, successful queue writes and work-item transitions, and fresh/due one-shot input
-also qualify. The free-text `state` signal remains opt-in; a paraphrase alone is
-not progress under the default. Input means a changed inbox or operator
+replays; changed code, successful queue writes and work-item transitions, and
+fresh/due one-shot input also qualify. Engine-native tool calls are admitted
+without an effect report, so they never set the tool signal themselves: a
+read-only native call cannot keep a unit productive. A native tool that changes
+the workspace shows up as the code signal when that unit's workspace is captured.
+The free-text `state` signal remains opt-in; a paraphrase alone is not progress
+under the default. Input means a changed inbox or operator
 wake generation, consumed decision/wait events, CI failures due for this
 snapshot, or an expired prior wait. Persistent pending obligations and cached
 red CI presence do not count repeatedly: pending obligations are fingerprinted

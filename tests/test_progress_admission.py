@@ -276,22 +276,23 @@ class ProgressAdmissionTests(Fixture):
         self.assertTrue(result["progress"]["signals"]["input"])
         self.assertEqual(result["progress"]["no_progress_count"], 0)
 
-    def test_native_engine_tool_progress_excludes_refusals_and_idempotent_replays(self):
+    def test_native_engine_tool_admission_never_claims_tool_progress(self):
         ctx = self.context()
         ctx.role = dataclasses.replace(ctx.role, engine_tools=("native",))
         args = {"name": "native", "invocation_id": "native-first"}
         with self.assertRaises(Denied):
             ctx.handle("_engine_tool", {**args, "name": "ungranted"})
         self.assertFalse(ctx.progress_tool)
+        # Native admission proves a grant and a new invocation id, not an
+        # effect. A read-only native call must not keep the unit looking
+        # productive, whether it is novel, replayed, or a fresh invocation.
         self.assertEqual(ctx.handle("_engine_tool", args), {"allowed": True})
-        self.assertTrue(ctx.progress_tool)
-        # Clear only the observation flag to detect any extra replay evidence.
-        ctx.progress_tool = False
+        self.assertFalse(ctx.progress_tool)
         self.assertEqual(ctx.handle("_engine_tool", args), {"allowed": True})
         self.assertFalse(ctx.progress_tool)
         self.assertEqual(ctx.tool_count, 1)
         ctx.handle("_engine_tool", {**args, "invocation_id": "native-next"})
-        self.assertTrue(ctx.progress_tool)
+        self.assertFalse(ctx.progress_tool)
         self.assertEqual(ctx.tool_count, 2)
 
         roles = dict(self.config.roles)
@@ -299,8 +300,40 @@ class ProgressAdmissionTests(Fixture):
         config = dataclasses.replace(self.config, roles=roles)
         snapshot = self._recorded_run(
             lambda ctx, base: ctx.handle("_engine_tool", args), custom_config=config)
-        self.assertTrue(snapshot["progress"]["signals"]["tool"])
-        self.assertEqual(snapshot["progress"]["no_progress_count"], 0)
+        self.assertFalse(snapshot["progress"]["signals"]["tool"])
+        self.assertEqual(snapshot["progress"]["no_progress_count"], 1)
+
+    def test_native_only_writer_parks_and_real_edit_still_qualifies(self):
+        roles = dict(self.config.roles)
+        roles["worker"] = dataclasses.replace(roles["worker"], engine_tools=("native",))
+        config = dataclasses.replace(self.config, roles=roles)
+
+        def native_only(ctx, base):
+            ctx.handle("_engine_tool", {"name": "native", "invocation_id": "read-only"})
+
+        parked = self._recorded_run(native_only, custom_config=config)
+        self.assertFalse(parked["progress"]["has_progress"])
+        self.assertEqual(progress_disposition(parked["progress"], "continue", config, "worker"),
+                         "parked_no_progress")
+        self.assertFalse(should_run(self.project, parked, role_name="worker"))
+        # Repeated read-only native units advance the same streak to the
+        # configured recovery threshold; no signal ever resets it.
+        record = parked["progress"]
+        for count in (2, 3):
+            record = _progress_record(
+                {"progress": record}, "worker", tuple(config.limits.progress_signals),
+                record["signals"], "continue")
+            self.assertEqual(record["no_progress_count"], count)
+        self.assertTrue(no_progress_recovery_due(record, "continue", config))
+
+        def native_then_edit(ctx, base):
+            ctx.handle("_engine_tool", {"name": "native", "invocation_id": "edit-path"})
+            (ctx.workspace / "edited.txt").write_text("changed\n")
+
+        edited = self._recorded_run(native_then_edit, custom_config=config)
+        self.assertTrue(edited["progress"]["signals"]["code"])
+        self.assertFalse(edited["progress"]["signals"]["tool"])
+        self.assertEqual(edited["progress"]["no_progress_count"], 0)
 
     def _publish_progress(self, progress, outcome):
         current = self.project.snapshots.get()

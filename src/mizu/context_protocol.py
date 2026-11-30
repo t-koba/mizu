@@ -110,7 +110,6 @@ class Fields:
     bound_hit: Field
     wrap_up_attempted: Field
     tool_admission_exception: Field
-    progress_tool: Field
     drain_admission_refused: Field
     request_bound_exhausted: Field
     request_admission_refused: Field
@@ -328,7 +327,10 @@ def _engine_tool(inputs: ProtocolInputs) -> dict:
             raise refusal
         fields.tool_admission_exception.set(None)
         state.engine_tool_invocations[key] = name
-    fields.progress_tool.set(True)
+    # Admission proves only that the tool is granted and new; the engine does
+    # not report an effect here. The tool progress signal is left unset so a
+    # read-only native call cannot keep a unit looking productive. A mutation
+    # is captured by the code signal when the workspace is captured at finish.
     return {"allowed": True}
 
 
