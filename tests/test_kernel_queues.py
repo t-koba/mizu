@@ -1936,9 +1936,6 @@ class QueueAuthorityTests(unittest.TestCase):
                                         "id": target["id"]}})
         self.assertNotIn("body", view)
         self.assertFalse(self.store.delivered("erased", target["seq"], "role:alpha"))
-        # The removal retires the referring message's outgoing ref, as any
-        # body removal does; the 'to' listing has no stale pointer left.
-        self.assertEqual(self.store.refs(target["id"], "to", "role:alpha")["messages"], [])
         rows = self.store.refs(reply["id"], "from", "role:alpha", now=NOW)["messages"]
         self.assertEqual(rows, [view])
         for actor in ("role:alpha", "role:beta", "operator"):
@@ -1952,6 +1949,25 @@ class QueueAuthorityTests(unittest.TestCase):
             self.store.remove(target["id"], "role:alpha")
         with self.assertRaises(Denied):
             self.store.message(target["id"], "role:gamma")
+
+    def test_removed_target_keeps_incoming_refs_through_retirement(self):
+        target = self.store.append("erased", BODY, "operator", now=NOW)
+        target_id = target["id"]
+        reply = self.store.append("erased", BODY, "operator", now=NOW, refs=[target_id])
+        retirement = self.root / "queues" / "retire" / f"{target_id}.json"
+        index = self.root / "queues" / "refs" / target_id / "to.json"
+
+        # Leave the retirement intent for the next bounded pass to replay.
+        with patch.object(self.store, "_retire_pointer"):
+            self.store.remove(target_id, "operator", now=LATER)
+        self.assertTrue(retirement.exists())
+        self.store.append("erased", BODY, "operator", now=LATER)
+        self.assertFalse(retirement.exists())
+        self.assertEqual(self.store.refs(target_id, "to", "role:alpha", now=LATER)["messages"],
+                         [reply])
+
+        self.store.remove(reply["id"], "operator", now=LATER)
+        self.assertFalse(index.exists())
 
     def test_declared_removal_wakes_only_delivered_wake_readers(self):
         target = self.store.append("waking", BODY, "operator", now=NOW)

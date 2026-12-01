@@ -137,8 +137,10 @@ body = {type = "string", max = 65536}
   The removal fact stays readable by every authorized reader either way.
 
 - Removal reach: the kernel removes message files, delivery facts, skip
-  entries, replacement and ref-index files and generated-id pointers under
+  entries, replacement records, outgoing refs and generated-id pointers under
   its root. Explicit removals keep their id tombstones and removal facts.
+  `message_refs(id, direction="to")` still lists readable referrers to an
+  explicitly removed target; its incoming index is removed with the last ref.
   The retirement intent makes interrupted cleanup resumable. A body already
   handed to a model session, a stored unit opening, a run record, an external
   system or a backup is outside the kernel's reach and must be handled by its

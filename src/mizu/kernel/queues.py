@@ -1720,7 +1720,8 @@ class QueueStore:
 
         Retention starts each pass with this. A body that is still present
         stays with retention; for an absent body, delivery facts, skip entries,
-        replacement records and ref indexes are cleaned. A generated id pointer
+        replacement records and outgoing refs are cleaned. Incoming refs belong
+        to their referrers and survive this cleanup. A generated id pointer
         is removed only when it still matches the intent, while a caller-supplied
         id tombstone is retained. The retirement intent is removed after that
         cleanup and pointer check; explicit removal facts remain, and retention
@@ -1761,7 +1762,6 @@ class QueueStore:
                 self._replaced_path(intent["queue"], intent["seq"]).unlink(missing_ok=True)
                 for ref in intent["refs"]:
                     self._remove_ref(ref, intent["id"])
-                (self.root / self._relative("refs", intent["id"], "to.json")).unlink(missing_ok=True)
                 self._retire_pointer(intent)
             except Denied:
                 continue  # unsafe state licenses no deletion; leave the intent
@@ -1773,9 +1773,8 @@ class QueueStore:
         fact) is recorded before the body is unlinked, so an interrupted
         cleanup can be finished by retention on a later pass. Caller-supplied
         ids keep their tombstone (the idempotency contract); generated ids
-        retire with the message. Outgoing refs and the message's own ref
-        index are removed here, so normal and reconciled paths share one
-        owner.
+        retire with the message. Both removal paths drain outgoing refs via
+        _remove_ref, which unlinks an incoming index when its last edge goes.
         """
         if (not isinstance(message, Mapping) or message.get("queue") != queue
                 or message.get("seq") != seq):
@@ -1803,7 +1802,6 @@ class QueueStore:
         self._replaced_path(queue, seq).unlink(missing_ok=True)
         for ref in refs:
             self._remove_ref(ref, message_id)
-        (self.root / self._relative("refs", message_id, "to.json")).unlink(missing_ok=True)
         self._retire_pointer({"id": message_id, "queue": queue, "seq": seq,
                               "id_generated": generated, "refs": list(refs)})
 
