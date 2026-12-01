@@ -901,11 +901,8 @@ class QueueStore:
             if declaration.retain_last is not None and (deliver is not None or ref_ids):
                 raise Denied(f"Queue {declaration.name} with retain_last does not accept "
                              "refs or delayed messages")
-            self._check_refs(ref_ids, actor)
-            # An identical retry is a read of the committed message, not a new
-            # write. Resolve it before validating a replacement target: the
-            # target can be aged out, and the stored message already records
-            # both its author and what it replaced.
+            # An identical retry returns the committed message without a new
+            # write, even if a reference or replacement target is now gone.
             if id is not None:
                 pointer = self._id_pointer(id)
                 existing = self._message_by_id(id) if pointer is not None else None
@@ -920,6 +917,7 @@ class QueueStore:
                     if not same:
                         raise Denied(f"Message id {id} already carries different content")
                     return existing
+            self._check_refs(ref_ids, actor)
             if replaces is not None:
                 if declaration.retain_last is not None:
                     raise Denied(f"Queue {declaration.name} with retain_last does not accept "

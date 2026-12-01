@@ -246,6 +246,19 @@ class QueueStoreTests(unittest.TestCase):
         with self.assertRaises(Denied):
             self.store.append("notes", {}, "role:alpha", id=message_id)
 
+    def test_referrer_retry_after_target_removal_is_idempotent(self):
+        raw = {**DECLARATIONS, "tasks": {**DECLARATIONS["tasks"], "remove": ["operator"]}}
+        store = QueueStore(self.root, parse_queues(raw))
+        target = store.append("tasks", BODY, "operator", id="ab" * 16, now=NOW)
+        request = {"id": "cd" * 16, "refs": [target["id"]]}
+        first = store.append("tasks", BODY, "role:alpha", now=NOW, **request)
+        store.remove(target["id"], "operator", now=SOONER)
+
+        with patch.object(queue_module, "atomic_write", wraps=queue_module.atomic_write) as write:
+            self.assertEqual(store.append("tasks", BODY, "role:alpha", now=LATER, **request),
+                             first)
+        write.assert_not_called()
+
     def test_schema_validation_is_fail_closed(self):
         good = {"title": "ok", "count": 3, "flag": True, "when": instant(0),
                 "digest": "a" * 64, "target": "b" * 32, "principal": "role:beta",
