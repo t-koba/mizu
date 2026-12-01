@@ -643,18 +643,29 @@ class Snapshots:
 
     def _ancestry(self, record: dict) -> dict | None:
         fact = record.get("ancestry")
-        if (not isinstance(fact, dict) or set(fact) != {"depth", "up"}
+        if (not isinstance(fact, dict)
+                or set(fact) not in ({"depth", "up"}, {"depth", "up", "base"})
                 or type(fact["depth"]) is not int or fact["depth"] < 0
                 or not isinstance(fact["up"], list) or len(fact["up"]) > self.history_index
                 or any(sid is not None and (not isinstance(sid, str) or not DIGEST.fullmatch(sid))
                        for sid in fact["up"])):
             return None
-        return fact
+        base = fact.get("base")
+        if ("base" in fact and (not isinstance(base, str) or not DIGEST.fullmatch(base)
+                                or base == record.get("id"))):
+            return None
+        return {"depth": fact["depth"], "up": fact["up"], "base": base}
 
     def _child_ancestry(self, parent: dict) -> dict | None:
         fact = self._ancestry(parent)
         if fact is None:
-            return None
+            if "ancestry" in parent:
+                return None
+            # A legacy manifest has no lift table. Start a new segment at that
+            # exact content-addressed parent; descendants can lift within the
+            # segment without rewriting the legacy ID or guessing its depth.
+            fact = {"depth": 0, "up": [], "base": parent["id"]}
+        base = fact["base"]
         depth = fact["depth"] + 1
         up = [parent["id"]]
         for bit in range(1, min(self.history_index, depth.bit_length())):
@@ -666,12 +677,15 @@ class Snapshots:
                 except Denied:
                     # A pruned or invalid midpoint cannot prove longer jumps.
                     break
-                if fact is None:
+                if fact is None or fact["base"] != base:
                     break
             if bit > len(fact["up"]) or fact["up"][bit - 1] is None:
                 break
             up.append(fact["up"][bit - 1])
-        return {"depth": depth, "up": up}
+        result = {"depth": depth, "up": up}
+        if base is not None:
+            result["base"] = base
+        return result
 
     def create(self, captured: dict, *, goal: str, state: str, run: str | None,
                outcome: str, summary: str, verification: dict | None = None,

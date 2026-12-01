@@ -106,7 +106,9 @@ class SnapshotAncestryTests(unittest.TestCase):
         with self.assertRaisesRegex(Denied, "^Replacement ancestry is incomplete within history budget$"):
             self.snapshots.require_descendant(first["id"], long["id"])
         children = self.chain(2, parent=short["id"], publish=False)
-        self.assertTrue(all("ancestry" not in record for record in children))
+        self.assertTrue(all("ancestry" in record for record in children))
+        self.assertEqual(children[-1]["ancestry"], {
+            "depth": 2, "up": [children[0]["id"], short["id"]], "base": short["id"]})
         self.assertEqual(self.snapshots.require_descendant(short["id"], children[-1]["id"]), children[-1])
 
     def test_malformed_facts_fall_back_and_are_not_inherited(self):
@@ -115,7 +117,9 @@ class SnapshotAncestryTests(unittest.TestCase):
         for fact in (None, [], {"depth": 1}, {"depth": 1, "up": [], "extra": 0},
                      {"depth": True, "up": [parent_id]}, {"depth": -1, "up": [parent_id]},
                      {"depth": 1, "up": parent_id}, {"depth": 1, "up": [parent_id] * 9},
-                     {"depth": 1, "up": [parent_id.upper()]}, {"depth": 1, "up": [1]}):
+                     {"depth": 1, "up": [parent_id.upper()]}, {"depth": 1, "up": [1]},
+                     {"depth": 1, "up": [parent_id], "base": None},
+                     {"depth": 1, "up": [parent_id], "base": parent_id.upper()}):
             with self.subTest(fact=fact):
                 malformed = self.rewrite_fact(child, ancestry=fact)
                 self.assertEqual(self.snapshots.require_descendant(parent_id, malformed["id"]), malformed)
