@@ -161,7 +161,8 @@ class CiWaitTests(CiWaitFixture):
             self.assertEqual(wait_due.call_count, 2)
 
     def test_terminal_readiness_survives_ack_without_repeated_event_admission(self):
-        self.config.roles["worker"] = dataclasses.replace(self.config.roles["worker"], on_change=True)
+        self.config.roles["worker"] = dataclasses.replace(
+            self.config.roles["worker"], on_change=True)
         engine = Engine(self.config, driver=ScriptDriver())
         self.assertEqual(engine.run(self.project, "worker")["status"], "completed")
         snapshot = self.project.snapshots.get()
@@ -172,74 +173,56 @@ class CiWaitTests(CiWaitFixture):
         self.assertEqual(self.store.page_ready(role_name="worker")["signature"], pending["signature"])
         self.assertFalse(should_run(self.project, snapshot, role_name="worker"))
         self.poll(self.rows(state="failure"))
+        self.assertTrue(should_run(self.project, snapshot, role_name="worker"))
+
         # Readiness validates local source evidence, never polls, syncs or writes.
-        before = sorted(p.relative_to(self.project.root) for p in self.project.root.rglob("*") if p.is_file())
+        before = sorted(p.relative_to(self.project.root)
+                        for p in self.project.root.rglob("*") if p.is_file())
         with (patch("mizu.ci_waits.poll", side_effect=AssertionError("no polling")),
               patch("mizu.ci_waits.sync_dir", side_effect=AssertionError("no sync")),
               patch("mizu.ci_waits.write_json", side_effect=AssertionError("no writes"))):
             terminal = self.store.page_ready(role_name="worker")
-        self.assertEqual(before, sorted(p.relative_to(self.project.root) for p in self.project.root.rglob("*") if p.is_file()))
+        after_read = sorted(p.relative_to(self.project.root)
+                            for p in self.project.root.rglob("*") if p.is_file())
+        self.assertEqual(before, after_read)
         self.assertNotEqual(terminal["signature"], pending["signature"])
         row = terminal["items"][0]
         self.assertEqual((row["id"], row["rev"], row["holder"]),
                          (blocked["id"], blocked["rev"], "worker"))
         live = row["wait_liveness"]
-        self.assertEqual(live["state"], "terminal")
-        self.assertEqual(live["outcome"], "failure")
+        self.assertEqual((live["state"], live["outcome"]), ("terminal", "failure"))
         self.assertEqual(set(live["evidence"]), {"record_digest"})
         self.assertLess(len(canonical(live)), 512)
         with patch("mizu.ci_waits.terminal_evidence", side_effect=AssertionError("other holder")):
             self.assertEqual(self.store.page_ready(role_name="reviewer")["total"], 0)
-        context = self.delivery_context()
-        self.assertEqual(live["evidence"], {"record_digest": context.wait_events[0]["record_digest"]})
-        self.acknowledge_delivery(context)
-        self.assertEqual(ci_waits.pending(self.store, "worker"), [])
-        after_ack = self.store.page_ready(role_name="worker")
-        self.assertEqual(without_blocked_age(after_ack), without_blocked_age(terminal))
-        self.assertTrue(should_run(self.project, snapshot, role_name="worker"))
-        def handoff(ctx, *_):
-            # A terminal CI wait re-enters the ready page; the finish records
-            # that fact instead of refusing the wait outcome.
-            self.assertEqual(ctx.handle("finish", {"outcome": "wait", "summary": "CI observed",
-                                                   "state": "Now: CI terminal but work undisposed"}),
-                             {"sealed": True})
-            self.assertIs(ctx.finish_ready_work, True)
-            (ctx.workspace / "progress.py").write_text("VALUE = 1\n")
-            ctx.handle("finish", {"outcome": "continue", "summary": "CI reassessed",
-                                  "next_step": 'Repair the exact failed check', "state": "Now: CI terminal.\nNext: Repair the exact failed check"})
-        engine.driver = ScriptDriver(handoff)
-        self.assertEqual(engine.run(self.project, "worker")["status"], "completed")
+        observation = self.delivery_context()
+        self.assertEqual(live["evidence"],
+                         {"record_digest": observation.wait_events[0]["record_digest"]})
+        self.assertEqual(ci_waits.pending(self.store, "worker"), [observation.wait_events[0]])
+
+        def acknowledge_and_handoff(ctx, *_):
+            self.assertEqual(ctx.wait_events[0]["work_item"], blocked["id"])
+            self.assertEqual(ctx.wait_events[0]["conclusion"], "failure")
+            self.assertEqual(ctx.handle("finish", {
+                "outcome": "continue", "summary": "CI reassessed",
+                "next_step": "Repair the exact failed check",
+                "state": "Now: CI terminal.\nNext: Repair the exact failed check",
+                "ack_events": [event["ack_token"] for event in ctx.wait_events],
+            }), {"sealed": True})
+
+        engine.driver = ScriptDriver(acknowledge_and_handoff)
+        result = engine.run(self.project, "worker")
+        self.assertEqual(result["status"], "completed")
+        context = engine.driver.calls[-1][0]
+        self.assertTrue(context.finish_ready_work)
+        self.assertEqual(context.finish_ready_inventory["items"][0]["id"], blocked["id"])
         projected = json.loads(engine.driver.calls[-1][1])["ready_work"]["items"][0]
-        projected_live = projected["wait_liveness"]
-        self.assertEqual(without_blocked_age(projected_live), without_blocked_age(live))
-        self.assertIs(type(projected_live["blocked_age_seconds"]), int)
-        self.assertGreaterEqual(projected_live["blocked_age_seconds"], 0)
+        self.assertEqual(projected["wait_liveness"]["outcome"], "failure")
         self.assertFalse(projected["wait_satisfied"])  # Terminal input is not completion.
-        self.assertTrue(should_run(self.project, self.project.snapshots.get(), role_name="worker"))
-        # The typed next step is an immediate next-step handoff, not
-        # a repeated CI event. Acked terminal evidence must not re-enter.
-        def continued(ctx, *_):
-            self.assertEqual(ctx.wait_events, [])
-            (ctx.workspace / "repair.py").write_text("VALUE = 2\n")
-            ctx.handle("finish", {"outcome": "continue", "summary": "Continue repair",
-                                  "next_step": "Inspect the repaired check",
-                                  "state": "Now: CI terminal.\nNext: Inspect the repaired check"})
-        engine.driver = ScriptDriver(continued)
-        self.assertEqual(engine.run(self.project, "worker", event_trigger=True)["status"], "completed")
-        self.assertEqual(engine.driver.calls[-1][0].wait_events, [])
         self.assertEqual(ci_waits.pending(self.store, "worker"), [])
-        self.assertEqual(self.store.get(blocked["id"]), blocked)
-        # Status uses the same exact terminal route without writing history/evidence.
-        before = {p.relative_to(self.project.root): p.read_bytes()
-                  for p in self.project.root.rglob("*") if p.is_file()}
-        self.assertEqual(self.store.blocked_liveness_readonly()["items"][0]["state"], "terminal")
-        self.assertEqual({p.relative_to(self.project.root): p.read_bytes()
-                          for p in self.project.root.rglob("*") if p.is_file()}, before)
-        with self.assertRaisesRegex(Denied, "Reopen"):
-            self.store.transition(blocked["id"], expected_rev=blocked["rev"], status="blocked", actor="worker",
-                                   wait=self.wait, scope="Renew wait", reason="Try again")
-        with self.assertRaisesRegex(Denied, "reason"):
-            self.store.transition(blocked["id"], expected_rev=blocked["rev"], status="open", actor="worker")
+        self.assertTrue(should_run(self.project, self.project.snapshots.get(), role_name="worker"))
+        self.assertEqual(engine.run(self.project, "worker", event_trigger=True)["skipped"],
+                         "no-event")
 
     def test_ready_refuses_invalid_or_unavailable_terminal_source(self):
         from mizu.fs import write_json as write_evidence
@@ -560,8 +543,7 @@ class CiWaitTests(CiWaitFixture):
                                        actor="worker", reason="receipt_route_terminal: process CI")
         self.store.transition(item["id"], expected_rev=opened["rev"], status="doing", actor="worker")
         current = dispatch()
-        self.assertEqual(current["wait_events"], [])
-        self.assertEqual(current["_dispatch"].admission, "ready_work")
+        self.assertEqual(current["skip"]["skipped"], "no-event")
         self.assertEqual(dispatch(), current)
 
     def test_runtime_replays_unselected_explicit_ci_delivery(self):

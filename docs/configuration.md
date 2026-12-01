@@ -1205,8 +1205,10 @@ anything else, or a non-array, is refused at load. A kind that is not listed is
 masked before the dispatch gate: an `--event` run for that wake exits with
 `no-event` before any run directory, slot or model use, and acknowledges
 nothing, so the record, event, wait, CI failure or cursor stays pending for
-whichever role or run may consume it. An empty list means no wake starts the
-role standalone, and `mizu service` renders no event service, path or timer
+whichever role or run may consume it. `ready_work` admits only read-only
+observer roles; writers never wake from derived ready-set changes. Writers use
+exact subscribed events and wait facts, including due deadline facts. An empty
+list means no wake starts the role standalone, and `mizu service` renders no event service, path or timer
 unit (and no Windows poll task) for it. The list is an additional gate on
 top of `ci_wake`, `check_result_wake`, queue wake declarations and
 `work_item_events`, which keep their meaning. `roles.<name>.held_fact_wake`
