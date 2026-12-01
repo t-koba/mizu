@@ -568,7 +568,8 @@ class NativeWakeTests(unittest.TestCase):
         stop = threading.Event()
         deadline = time.monotonic() + 0.5
         with self._watcher_spy() as calls, patch.object(Path, "stat", counting):
-            reason = daemon_wake.wait(stop, self.root, baseline, deadline)
+            reason = daemon_wake.wait(stop, self.root, baseline, deadline,
+                                      fallback_poll=0.02)
         self.assertEqual(reason, "deadline")
         # Output equality cannot tell the native wait from the portable loop:
         # both produce two boundary reads with this deadline. Assert the native
@@ -1010,25 +1011,26 @@ class NativeWakeTests(unittest.TestCase):
         for event in coverage:
             self.assertEqual(event["remote_origin"], "unverified")
 
-    def test_unwatchable_registration_failure_is_reported_as_a_fact(self):
-        """A failed registration is still reported, alongside the coverage
-        fact that every arming emits.
-        """
+    def test_unwatchable_registration_falls_back_for_control_changes(self):
+        """A failed fixed-path registration is reported and remains live."""
         from mizu import daemon_notify
-        some_path = self.root / "remote-mount"
+        control = self.root / "control.json"
+        control.write_text('{"armed": false}\n')
+
+        closed = []
 
         class FakeWatcher:
-            unwatchable = (some_path,)
+            unwatchable = (control,)
             paths = ()
 
             def __init__(self, *args, **kwargs):
                 pass
 
             def wait(self, deadline):
-                stop.wait(max(0, deadline - time.monotonic()))
+                raise AssertionError("unwatchable watcher should use fallback")
 
             def close(self):
-                pass
+                closed.append(True)
 
             def __enter__(self):
                 return self
@@ -1038,37 +1040,81 @@ class NativeWakeTests(unittest.TestCase):
 
         baseline = daemon_wake.fingerprint(self.root)
         stop = threading.Event()
-        deadline = time.monotonic() + 0.2
         captured = io.StringIO()
+
+        def update_control():
+            time.sleep(0.05)
+            staged = self.root / "control.json.tmp"
+            staged.write_text('{"armed": true}\n')
+            os.replace(staged, control)
+
+        thread = threading.Thread(target=update_control)
+        thread.start()
+        watchdog = threading.Timer(1.5, stop.set)
+        watchdog.start()
+        started = time.monotonic()
+        portable_wait = daemon_wake._wait_portable
+
+        def after_close(*args, **kwargs):
+            self.assertTrue(closed, "fallback began before watcher cleanup")
+            return portable_wait(*args, **kwargs)
+
         with patch.object(daemon_notify, "available", return_value=True), \
                 patch.object(daemon_notify, "Watcher", FakeWatcher), \
-                patch.object(daemon_wake, "_wait_portable",
-                             side_effect=AssertionError("polling fallback ran")), \
+                patch.object(daemon_wake, "_wait_portable", side_effect=after_close), \
                 contextlib.redirect_stdout(captured):
-            reason = daemon_wake.wait(stop, self.root, baseline, deadline)
+            reason = daemon_wake.wait(stop, self.root, baseline, None,
+                                      fallback_poll=0.01)
+        watchdog.cancel()
+        thread.join(timeout=1.0)
 
-        self.assertEqual(reason, "deadline")
+        self.assertEqual(reason, "change")
+        self.assertFalse(thread.is_alive())
+        self.assertLess(time.monotonic() - started, 1.0)
         events = [json.loads(line) for line in captured.getvalue().splitlines()
                   if line.strip()]
         unwatchable = [e for e in events
                        if e.get("event") == "native_wake_unwatchable"]
-        self.assertTrue(unwatchable, "registration failure not reported")
-        for event in unwatchable:
-            self.assertEqual(event, {"event": "native_wake_unwatchable",
-                                     "paths": ["remote-mount"]})
+        self.assertEqual(unwatchable, [{"event": "native_wake_unwatchable",
+                                        "paths": ["control.json"]}])
         coverage = [e for e in events if e.get("event") == "native_wake_coverage"]
         self.assertTrue(coverage)
-        for event in coverage:
-            self.assertEqual(event["paths"], [])
-            self.assertEqual(event["remote_origin"], "unverified")
+        self.assertEqual(coverage[0]["paths"], [])
+        self.assertEqual(coverage[0]["remote_origin"], "unverified")
 
-    def test_arming_failure_does_not_resume_periodic_polling(self):
-        # A reported native failure must not silently become the one-second
-        # loop: an idle daemon still makes no interior stat calls or wakeups.
+    def test_backend_unavailable_polls_control_without_a_deadline(self):
+        """A later operator change wakes even if native support is absent."""
+        from mizu import daemon_notify
+        control = self.root / "control.json"
+        control.write_text('{"armed": false}\n')
+        baseline = daemon_wake.fingerprint(self.root)
+        stop = threading.Event()
+
+        def update_control():
+            time.sleep(0.05)
+            staged = self.root / "control.json.tmp"
+            staged.write_text('{"armed": true}\n')
+            os.replace(staged, control)
+
+        thread = threading.Thread(target=update_control)
+        thread.start()
+        watchdog = threading.Timer(1.5, stop.set)
+        watchdog.start()
+        started = time.monotonic()
+        with patch.object(daemon_notify, "available", return_value=False):
+            reason = daemon_wake.wait(stop, self.root, baseline, None,
+                                      fallback_poll=0.01)
+        watchdog.cancel()
+        thread.join(timeout=1.0)
+        self.assertEqual(reason, "change")
+        self.assertFalse(thread.is_alive())
+        self.assertLess(time.monotonic() - started, 1.0)
+
+    def test_arming_failure_polls_fixed_paths_and_honours_deadline(self):
         from mizu import daemon_notify
         baseline = daemon_wake.fingerprint(self.root)
         stop = threading.Event()
-        deadline = time.monotonic() + 0.25
+        deadline = time.monotonic() + 0.15
         original = Path.stat
         marks = []
 
@@ -1078,14 +1124,14 @@ class NativeWakeTests(unittest.TestCase):
 
         with patch.object(daemon_notify, "stop_bridge",
                           side_effect=OSError("boom")), \
-                patch.object(daemon_wake, "POLL_SECONDS", 0.02), \
                 patch.object(Path, "stat", counting):
-            reason = daemon_wake.wait(stop, self.root, baseline, deadline)
+            reason = daemon_wake.wait(stop, self.root, baseline, deadline,
+                                      fallback_poll=0.02)
         self.assertEqual(reason, "deadline")
         self.assertGreaterEqual(time.monotonic(), deadline - 0.02)
         self.assertTrue(marks)
-        self.assertLess(max(marks) - min(marks), 0.05,
-                        "fingerprint recomputed after arming failure")
+        self.assertGreater(max(marks) - min(marks), 0.03,
+                           "degraded fallback did not recheck the fixed paths")
 
     def test_arming_failure_reports_change_already_present(self):
         from mizu import daemon_notify
@@ -1094,6 +1140,13 @@ class NativeWakeTests(unittest.TestCase):
         with patch.object(daemon_notify, "stop_bridge", side_effect=OSError("boom")):
             reason = daemon_wake.wait(threading.Event(), self.root, baseline, None)
         self.assertEqual(reason, "change")
+
+    def test_backend_unavailable_without_fallback_or_deadline_fails_visibly(self):
+        from mizu import daemon_notify
+        baseline = daemon_wake.fingerprint(self.root)
+        with patch.object(daemon_notify, "available", return_value=False):
+            with self.assertRaisesRegex(ValueError, "fallback poll or deadline"):
+                daemon_wake.wait(threading.Event(), self.root, baseline, None)
 
     def test_arming_failure_still_honours_stop(self):
         from mizu import daemon_notify
@@ -1107,7 +1160,8 @@ class NativeWakeTests(unittest.TestCase):
         thread = threading.Thread(target=stopper)
         thread.start()
         with patch.object(daemon_notify, "stop_bridge", side_effect=OSError("boom")):
-            reason = daemon_wake.wait(stop, self.root, baseline, None)
+            reason = daemon_wake.wait(stop, self.root, baseline, None,
+                                      fallback_poll=0.01)
         thread.join()
         self.assertEqual(reason, "stop")
 

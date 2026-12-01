@@ -17,7 +17,10 @@ import time
 from . import admission, check_jobs, ci_waits, daemon_wake, editor, queue_facts
 from .ci_observation import POLL_STATE_FILE, _clean_ci_failures, _clean_ci_successes
 from .ci_polling import _live_ci_branches, poll_ci
-from .config import DAEMON_POLICIES, Config, load, role_daemon_spacing_seconds
+from .config import (
+    DAEMON_POLICIES, Config, load, role_daemon_spacing_seconds,
+    role_event_poll_seconds,
+)
 from .errors import Busy, ConfigError, Denied, MizuError
 from .fs import lock, now, read_json, write_json
 from .project import Project
@@ -428,9 +431,11 @@ def daemon(config: Config, name: str, role_name: str) -> None:
                 deadline = _wake_deadline(config, project, name, role_name,
                                           ordinary_after, baseline, delivery_cache,
                                           pause_wake_cache)
+                fallback_poll = role_event_poll_seconds(config.roles[role_name])
                 reason = daemon_wake.wait(stop, root, baseline, deadline,
                                           config_file=config_path,
-                                          config_files=input_files)
+                                          config_files=input_files,
+                                          fallback_poll=fallback_poll)
                 if reason == "change" or reason == "deadline":
                     readiness_memo.clear()
     finally:

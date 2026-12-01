@@ -1172,7 +1172,10 @@ cadence. Unscheduled
 watched roles also get periodic recovery at their effective per-role
 `event_poll_seconds` (default 60 seconds, 60–2,678,400 seconds). Windows has no file trigger: unscheduled watched roles
 get a `mizu run --event` polling task at that cadence, while scheduled roles
-recheck their event inputs on the scheduled trigger.
+recheck their event inputs on the scheduled trigger. The same interval bounds
+fixed-path fingerprint polling for a daemon only when native watching is
+unavailable, fails, or cannot register a watched path; healthy native daemon
+waits remain tick-free, and the fallback does not traverse retained state.
 
 For a watched non-daemon role, optional `event_batch_seconds` (integer
 60–2,678,400 seconds) replaces immediate filesystem triggers and event recovery
@@ -1180,10 +1183,12 @@ polls with one periodic `mizu run --event` trigger at that cadence on every
 platform, including for interval/calendar roles. Unset preserves the existing
 platform behavior exactly. It is invalid with `daemon = true`; daemon spacing
 and ordinary interval/calendar schedules are unchanged. `event_poll_seconds`
-remains the separate unscheduled recovery setting when batching is unset and
-does not add a faster poll when batching is set. This is service-trigger policy,
-not a runtime delivery embargo: ordinary schedules, explicit runs and other
-admission paths can still deliver pending inputs before the next batch trigger.
+remains the separate unscheduled service-recovery setting when batching is unset;
+for daemon roles it also bounds polling only while native watching is degraded.
+It does not add a poll to healthy native waits or a faster service trigger when
+batching is set. This is recovery policy, not a runtime delivery embargo:
+ordinary schedules, explicit runs and other admission paths can still deliver
+pending inputs before the next batch trigger.
 Busy roles and existing admission gates can delay a run. Source filters,
 ordering, count caps, receipts and acknowledgement rules are unchanged; inputs
 remain pending until delivered and explicitly acknowledged under those rules.

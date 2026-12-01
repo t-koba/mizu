@@ -54,13 +54,18 @@ reevaluation for every unscheduled watched role at its effective
 Windows has
 no file trigger and instead renders a bounded poll task invoking
 `mizu run --event` at that same effective cadence for event-only roles, as noted below.
+For resident daemons the same policy is used only as a fixed-path polling
+fallback when native watching is unavailable, fails, or cannot register a
+watched path; healthy native waits remain tick-free.
 
 A watched non-daemon role can instead opt into `event_batch_seconds` (integer
 60–2,678,400 seconds, unset by default) for periodic event-only triggers on all
 platforms, including for scheduled roles. It replaces file hints/recovery polls,
 not ordinary schedules or admission; those can still deliver inputs earlier.
 Daemon roles reject this setting. See [configuration](configuration.md) for the
-separate `event_poll_seconds` policy and unchanged delivery/acknowledgement rules.
+`event_poll_seconds` service-recovery policy and its degraded native-daemon
+fallback; healthy native waits remain tick-free, and delivery/acknowledgement
+rules are unchanged.
 
 `roles.<name>.event_wakes` narrows which wake kinds (queue message,
 work item, undelivered unit failure, held review verdict, publication receipt,

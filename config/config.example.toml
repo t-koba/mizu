@@ -566,10 +566,10 @@ daemon = true
 # Per-effect positive outcome overrides (optional inline table; same supported
 # effects and unique outcome names as [limits].outcome_effects).
 # outcome_effects = {idle = ["wait", "continue"]}
-# Per-role event-only recovery poll override (optional, 60-2678400 seconds,
-# default 60; the Task Scheduler minimum/bounds). Applies to unscheduled watched
-# roles on all platforms: Linux/macOS recheck pending event inputs alongside
-# file triggers, Windows polls at this cadence; scheduled timers are unchanged.
+# Per-role event recovery poll override (optional, 60-2678400 seconds,
+# default 60). Applies to unscheduled watched service recovery on all platforms
+# and to fixed-path polling only when a daemon's native watcher is unavailable
+# or incomplete; healthy native daemon waits remain tick-free.
 # event_poll_seconds = 60
 
 [roles.searcher]

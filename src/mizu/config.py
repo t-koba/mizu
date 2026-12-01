@@ -933,10 +933,11 @@ class Role:
     #: `[limits] outcome_effects` values; named effects must be supported and
     #: hold unique outcome names like the project bound.
     outcome_effects: dict[str, tuple[str, ...]] | None = None
-    #: Per-role event-only recovery poll override. None keeps the fixed
-    #: 60-second default; a set value must lie in 60-2678400 like the
-    #: Task Scheduler repetition bound. Only unscheduled watched roles use
-    #: it for recovery reevaluation; scheduled timers stay on their schedule.
+    #: Per-role event recovery poll override. None keeps the fixed 60-second
+    #: default; a set value must lie in 60-2678400. Used for unscheduled watched
+    #: service recovery and only as a degraded fixed-path daemon fallback when
+    #: native watching is unavailable or incomplete; healthy native waits stay
+    #: tick-free.
     event_poll_seconds: int | None = None
     #: Opt-in periodic event trigger for watched non-daemon roles, including
     #: scheduled roles. None preserves file triggers/recovery defaults; set
@@ -1191,13 +1192,14 @@ def role_progress_outcomes(config, role):
 
 
 def role_event_poll_seconds(role: "Role") -> int:
-    """Effective event-only recovery poll for one role for one rendering.
+    """Effective event-recovery poll for service and degraded daemon waits.
 
-    Schema: role override when set, else the fixed 60-second default. There
-    is no project `[limits]` knob; the bounds mirror the Task Scheduler
-    repetition minimum/maximum (60-2678400). Trust: configuration. Failure:
-    never raises; malformed overrides read as the default (load already
-    refuses them fail-closed).
+    Schema: role override when set, else the fixed 60-second default. The
+    bounds are 60-2678400 seconds. It governs unscheduled watched-service
+    recovery and bounds fixed-path polling only when a daemon's native watcher
+    is unavailable or incomplete; healthy native waits remain tick-free.
+    Trust: configuration. Failure: never raises; malformed overrides read as
+    the default (load already refuses them fail-closed).
     """
     try:
         value = getattr(role, "event_poll_seconds", None)

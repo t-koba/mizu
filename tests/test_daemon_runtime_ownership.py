@@ -133,6 +133,9 @@ class DaemonRuntimeOwnershipTests(Fixture):
                        if "idle_seconds = 15" not in ln)
         self.file.write_text('include = ["shared.toml"]\n' + text)
         config = load_config(self.file)
+        config = dataclasses.replace(config, roles={
+            **config.roles,
+            "worker": dataclasses.replace(config.roles["worker"], event_poll_seconds=75)})
         expected = tuple(sorted((self.file.resolve(), fragment.resolve())))
         self.assertEqual(config.input_files, expected)
 
@@ -160,7 +163,8 @@ class DaemonRuntimeOwnershipTests(Fixture):
         self.assertEqual(wake_wait.call_count, 1)
         self.assertEqual(wake_wait.call_args.args[2], ("baseline",))
         self.assertEqual(wake_wait.call_args.kwargs,
-                         {"config_file": config.file, "config_files": expected})
+                         {"config_file": config.file, "config_files": expected,
+                          "fallback_poll": 75})
 
     def test_daemon_survives_first_pass_config_failure(self):
         # A load failure before Project() is built leaves `project` as None at
@@ -382,7 +386,7 @@ class DaemonRuntimeOwnershipTests(Fixture):
             # would release it in production.
             stop_seen = []
             def edited_wait(stop, watched_root, baseline, deadline, poll=None,
-                            config_file=None, config_files=()):
+                            config_file=None, config_files=(), fallback_poll=None):
                 if not stop_seen:
                     stop_seen.append(stop)
                     threading.Timer(2.2, stop.set).start()
@@ -390,7 +394,8 @@ class DaemonRuntimeOwnershipTests(Fixture):
                 if waits[0] == 2:
                     (watched_root / "PROJECT.md").write_text("a different goal\n")
                 return real_wait(stop, watched_root, baseline, deadline, poll,
-                                 config_file=config_file, config_files=config_files)
+                                 config_file=config_file, config_files=config_files,
+                                 fallback_poll=fallback_poll)
             with (patch.object(daemon_runtime, "should_run", side_effect=counted),
                   patch.object(daemon_runtime.daemon_wake, "wait", side_effect=edited_wait),
                   patch.object(daemon_runtime.signal, "signal"),
@@ -450,7 +455,7 @@ class DaemonRuntimeOwnershipTests(Fixture):
             # would release it in production.
             stop_seen = []
             def edited_wait(stop, watched_root, baseline, deadline, poll=None,
-                            config_file=None, config_files=()):
+                            config_file=None, config_files=(), fallback_poll=None):
                 if not stop_seen:
                     stop_seen.append(stop)
                     threading.Timer(2.2, stop.set).start()
@@ -459,7 +464,8 @@ class DaemonRuntimeOwnershipTests(Fixture):
                     cfg.write_text(cfg.read_text().replace("idle_seconds = 60",
                                                            "idle_seconds = 6100"))
                 return real_wait(stop, watched_root, baseline, deadline, poll,
-                                 config_file=config_file, config_files=config_files)
+                                 config_file=config_file, config_files=config_files,
+                                 fallback_poll=fallback_poll)
             with (patch.object(daemon_runtime, "should_run", side_effect=counted),
                   patch.object(daemon_runtime.daemon_wake, "wait", side_effect=edited_wait),
                   patch.object(daemon_runtime.signal, "signal"),

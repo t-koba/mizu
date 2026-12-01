@@ -1,12 +1,12 @@
-"""Portable change detection for the resident daemon's idle wait.
+"""Resident daemon wake detection with a bounded degraded fallback.
 
 A settled daemon must not re-read configuration, rebuild its project, or run
-full admission on a fixed idle tick.  It takes a cheap, metadata-only
-fingerprint of the authoritative state paths (the project root plus the
-authoritative deployment config file) and blocks
-until that fingerprint changes, an explicit deadline passes, or the daemon is
-stopped.  A changed fingerprint is only a reason to look: admission still reads
-durable state and decides whether a role may run.
+full admission on a fixed idle tick. It fingerprints a fixed set of authoritative
+paths and normally blocks on native notifications until a change, exact deadline,
+or stop. If native watching is unavailable or incomplete, the caller's configured
+recovery interval bounds metadata-only polling of that same fixed set. A changed
+fingerprint is only a reason to look: admission still reads durable state and
+decides whether a role may run.
 
 Detection relies on writer-published top-level hints plus exact deadlines,
 never traversal of retained state: writers bump a fixed watched directory when
@@ -20,13 +20,9 @@ enumerates directories.
 from __future__ import annotations
 
 import json
+import math
 import time
 from pathlib import Path
-
-# Wake latency of the portable detector.  This is the wait boundary's
-# granularity, not a scheduling policy: a native notification backend can lower
-# it to zero without changing the daemon's admission or deadline logic.
-POLL_SECONDS = 1.0
 
 # Every top-level input that admission can read, plus the directories where
 # writers publish nested hints. A negative admission result is memoized until
@@ -93,11 +89,13 @@ def fingerprint(root: Path | None, config_file: Path | None = None,
 
 def wait(stop, root: Path | None, baseline: tuple, deadline: float | None,
          poll: float | None = None, config_file: Path | None = None,
-         *, config_files=()) -> str:
+         *, config_files=(), fallback_poll: float | None = None) -> str:
     """Block until state changes, ``deadline`` passes, or ``stop`` is set.
 
-    ``deadline`` is a monotonic instant.  Returns ``"change"``, ``"deadline"``
-    or ``"stop"``.  A change already present when this is called returns
+    ``deadline`` is a monotonic instant. ``fallback_poll`` is used only when a
+    native backend or one of its fixed-path registrations is unavailable; a
+    healthy native wait remains tick-free. Returns ``"change"``, ``"deadline"``
+    or ``"stop"``. A change already present when this is called returns
     immediately, so a change that happens during a state read cannot be lost.
     """
     if poll is None:
@@ -109,26 +107,36 @@ def wait(stop, root: Path | None, baseline: tuple, deadline: float | None,
             print(json.dumps({"event": "native_wake_unavailable",
                               "reason": "unsupported_platform"}), flush=True)
             return _wait_unwatchable(stop, root, baseline, deadline,
-                                     config_file, config_files)
+                                     config_file, config_files, fallback_poll)
         try:
             return _wait_native(stop, root, baseline, deadline,
-                                config_file, config_files)
+                                config_file, config_files, fallback_poll)
         except OSError as exc:
-            # An unusable backend is a reported fact, never a reason to start
-            # the fixed-cadence loop: that would restore the idle overhead this
-            # wait exists to remove. Stop and the exact deadline still apply.
+            # An unusable backend is a reported fact. Use the configured
+            # recovery interval only in this degraded path; healthy native waits
+            # retain zero periodic work.
             print(json.dumps({"event": "native_wake_unavailable",
                               "error": str(exc)}), flush=True)
             return _wait_unwatchable(stop, root, baseline, deadline,
-                                     config_file, config_files)
+                                     config_file, config_files, fallback_poll)
     return _wait_portable(stop, root, baseline, deadline, poll,
                           config_file, config_files)
 
 
-def _wait_unwatchable(stop, root, baseline, deadline, config_file, config_files) -> str:
-    """A backend loss still reports a change already present at call time."""
+def _wait_unwatchable(stop, root, baseline, deadline, config_file, config_files,
+                      fallback_poll) -> str:
+    """Recover from missing native coverage without an indefinite blind wait."""
     if fingerprint(root, config_file, config_files=config_files) != baseline:
         return "change"
+    if fallback_poll is not None:
+        if (type(fallback_poll) not in (int, float)
+                or not math.isfinite(fallback_poll) or fallback_poll <= 0):
+            raise ValueError("fallback_poll must be a finite positive interval")
+        return _wait_portable(stop, root, baseline, deadline, fallback_poll,
+                              config_file, config_files)
+    if deadline is None:
+        raise ValueError("native wake unavailable without a fallback poll or deadline; "
+                         "configure roles.<name>.event_poll_seconds")
     return _wait_signal_only(stop, deadline)
 
 
@@ -161,28 +169,37 @@ def _wait_portable(stop, root, baseline, deadline, poll, config_file, config_fil
     return "stop"
 
 
-def _wait_native(stop, root, baseline, deadline, config_file, config_files) -> str:
+def _wait_native(stop, root, baseline, deadline, config_file, config_files,
+                 fallback_poll) -> str:
     from . import daemon_notify
     while not stop.is_set():
         # A wake is a hint, not authority. Re-arm before blocking again: a
         # directory that first appeared on this wake must be watched before
         # the daemon can see a file restored inside it.
+        unwatchable = None
         with daemon_notify.Watcher(root, config_file, config_files, stop) as watcher:
             # Report the coverage boundary as a fact on every arming: local
             # writes on watched paths wake the daemon, but an accepted watch
             # cannot establish remote-origin delivery, so that is reported as
-            # unverified instead of being silently assumed. No polling starts.
+            # unverified instead of being silently assumed.
             print(json.dumps(daemon_notify.coverage_fact(watcher)), flush=True)
             if watcher.unwatchable:
+                unwatchable = watcher.unwatchable
                 print(json.dumps({"event": "native_wake_unwatchable",
-                                  "paths": [p.name for p in watcher.unwatchable]}),
+                                  "paths": [p.name for p in unwatchable]}),
                       flush=True)
-            while not stop.is_set():
-                if fingerprint(root, config_file, config_files=config_files) != baseline:
-                    return "change"
-                now = time.monotonic()
-                if deadline is not None and now >= deadline:
-                    return "deadline"
-                watcher.wait(deadline)
-                break
+            else:
+                while not stop.is_set():
+                    if fingerprint(root, config_file, config_files=config_files) != baseline:
+                        return "change"
+                    now = time.monotonic()
+                    if deadline is not None and now >= deadline:
+                        return "deadline"
+                    watcher.wait(deadline)
+                    break
+        # Release every watcher resource before a potentially long degraded
+        # recovery wait; polling does not depend on the partially armed backend.
+        if unwatchable is not None:
+            return _wait_unwatchable(stop, root, baseline, deadline,
+                                     config_file, config_files, fallback_poll)
     return "stop"

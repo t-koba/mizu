@@ -33,7 +33,7 @@ from mizu.runtime import Context
 
 
 def deadline_wait(stop, root, baseline, deadline, poll=None, config_file=None,
-                  config_files=()):
+                  config_files=(), fallback_poll=None):
     """Stand-in for daemon_wake.wait that sleeps once to the deadline.
 
     Timing tests drive a fake clock through ``stop.wait`` and assert exact

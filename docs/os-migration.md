@@ -131,8 +131,11 @@ does not show that changes originating on another host are delivered, and no fil
 blacklist can prove support. Every arming therefore emits a `native_wake_coverage` fact
 naming the watched paths whose watch was accepted: local-origin changes are covered, while
 remote-origin delivery is reported as unverified rather than assumed. A path whose
-registration fails is reported separately as a `native_wake_unwatchable` fact; neither
-starts a polling fallback. The matched
+registration fails is reported separately as a `native_wake_unwatchable` fact;
+the daemon then polls the same fixed fingerprint at its configured
+`event_poll_seconds` recovery cadence. Unsupported or failed native backends use
+the same degraded fallback, so an un-deadlined daemon does not remain blocked on
+stop alone. Healthy native waits still do no periodic work. The matched
 before/after CPU receipts for this change are retained path-free in
 `docs/evidence/native-wake-cpu-evidence.json`; verify them with
 `scripts/verify-stage4-cpu-evidence.py --record docs/evidence/native-wake-cpu-evidence.json --repo <checkout>`.
