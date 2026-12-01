@@ -650,7 +650,7 @@ def read_manifest(stream, metadata_bytes: int, snapshot_id: str,
         'file_names': [name for name, _ in ordered],
         'file_shas': [entry['sha256'] for _, entry in ordered],
     }
-    for field in ('progress', 'next_step'):
+    for field in ('progress', 'next_step', 'ancestry'):
         if field in record:
             audit[field] = record[field]
     return audit, goal_digest

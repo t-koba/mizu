@@ -19,8 +19,8 @@ class SnapshotAncestryTests(unittest.TestCase):
         workspace.mkdir()
         self.captured = self.snapshots.capture_files(workspace)
 
-    def open_store(self, history_index=8):
-        return Snapshots(self.root / "store", excludes=(), max_file=64, max_bytes=4096,
+    def open_store(self, history_index=8, *, root=None):
+        return Snapshots(root or self.root / "store", excludes=(), max_file=64, max_bytes=4096,
                          max_files=4, history_index=history_index)
 
     def chain(self, length, *, parent=None, branch="main", publish=True):
@@ -56,6 +56,31 @@ class SnapshotAncestryTests(unittest.TestCase):
         self.assertEqual([c.args[0] for c in reads.call_args_list],
                          [records[i]["id"] for i in (0, 99, 98, 96, 64)])
         self.assertEqual(snapshots._descendant_distance_from(first["id"])(last["id"]), 99)
+
+    def test_hundred_descendants_from_legacy_pin_prove_after_reopen(self):
+        root = self.root / "legacy-store"
+        store = self.open_store(root=root)
+        modern_root = store.create(self.captured, parent=None, goal="ancestry", state="",
+                                   run=None, outcome="wait", summary="modern root")
+        body = {key: value for key, value in modern_root.items()
+                if key not in {"id", "ancestry"}}
+        legacy = {**body, "id": digest(canonical(body))}
+        write_json(store.root / "snapshots" / f"{legacy['id']}.json", legacy)
+        store.publish(legacy)
+        parent = legacy
+        with patch.object(store, "history_index", 8):
+            for index in range(100):
+                parent = store.create(self.captured, parent=parent["id"], goal="ancestry",
+                                      state="", run=None, outcome="wait",
+                                      summary=f"legacy-descendant-{index}")
+                store.publish(parent)
+        reopened = self.open_store(root=root)
+        self.assertNotIn(legacy["id"], reopened._history_ids())
+        with patch.object(reopened, "get", wraps=reopened.get) as reads:
+            self.assertEqual(reopened.require_descendant(legacy["id"], parent["id"]), parent)
+        self.assertLessEqual(reads.call_count, reopened.history_index + 2)
+        self.assertEqual(reopened._descendant_distance_from(legacy["id"])(parent["id"]), 100)
+        self.assertEqual(reopened.verify_descendant_distance(legacy["id"], parent["id"], 100), parent)
 
     def test_read_budget_is_inclusive_and_rejects_bits_outside_it(self):
         self.snapshots = self.open_store(history_index=3)
