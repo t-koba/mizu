@@ -1,7 +1,7 @@
 """Durable snapshot facts routed to the author of that snapshot.
 
-Review verdicts, publication receipts and passing CI acceptances each write one
-small bounded fact for the author role read from ``snapshot.get("author")``. A
+Review verdicts, publication receipts, passing CI acceptances and terminal CI
+observations write bounded facts for the author in ``snapshot.get("author")``. A
 snapshot without an author is a system snapshot and cannot be subscribed to;
 nothing is written for it. These are wake facts only: they grant no ownership,
 review authority or publication right. Publication and CI facts are written by
@@ -23,7 +23,7 @@ import os
 import re
 
 from .errors import Denied, LimitExceeded
-from .fs import DIGEST, canonical, digest, identifier, mkdir, now, read_json, write_json
+from .fs import DIGEST, canonical, digest, identifier, mkdir, now, read_json, sync_dir, write_json
 from .smoke_refs import record_lock
 
 SOURCE = "held_fact"
@@ -37,9 +37,10 @@ MAX_ACK_BYTES = 8192
 MAX_TEXT_CHARS = 128
 VERDICTS = frozenset({"approve", "changes_requested"})
 #: Explicit fact kinds for the later snapshot facts; review verdicts have none.
-FACT_KINDS = frozenset({"published", "ci_passed"})
+CI_CONCLUSIONS = frozenset({"ci_succeeded", "ci_failed"})
+FACT_KINDS = frozenset({"published", "ci_passed", *CI_CONCLUSIONS})
 _IDENTITY = re.compile(r"held_fact:([a-z0-9][a-z0-9_-]{0,62}):(0|[1-9][0-9]*)\Z")
-_DETAIL = re.compile(r"(published|ci_passed):([0-9a-f]{64}):([0-9a-f]{64})\Z")
+_DETAIL = re.compile(r"([a-z_]+):([0-9a-f]{64}):([0-9a-f]{64})\Z")
 
 _SHARED_KEYS = frozenset({"event", "source", "role", "at", "generation", "evidence"})
 #: v1 review rows: unchanged keys, tokens and acknowledgement identities.
@@ -115,11 +116,17 @@ def _validate_fact_row(row, author):
 
 
 def _validate_facts(value, author):
-    if (not isinstance(value, dict) or set(value) != {"schema", "role", "generation", "facts"}
+    if (not isinstance(value, dict)
+            or set(value) - {"last_ci"} != {"schema", "role", "generation", "facts"}
             or type(value["schema"]) is not int or value["schema"] != SCHEMA
             or value["role"] != author or not isinstance(value["facts"], list)
             or len(value["facts"]) > MAX_FACTS):
         raise Denied("Malformed held-fact record")
+    if "last_ci" in value:
+        detail = value["last_ci"]
+        match = _DETAIL.fullmatch(detail) if isinstance(detail, str) else None
+        if match is None or match.group(1) not in CI_CONCLUSIONS:
+            raise Denied("Malformed held-fact CI replay key")
     _validate_generation(value["generation"])
     previous = -1
     for row in value["facts"]:
@@ -139,11 +146,15 @@ def _validate_facts(value, author):
         raise Denied("Malformed held-fact generation")
 
 
-def _read_facts(project, author):
+def _read_facts(project, author, *, retry_io=False):
     """One validated author fact file, or None when absent or unusable."""
     try:
         value = read_json(_event_path(project, author), None, max_bytes=MAX_FACT_BYTES)
-    except (Denied, LimitExceeded, OSError, ValueError, TypeError, RecursionError):
+    except OSError:
+        if retry_io:
+            raise
+        return None
+    except (Denied, LimitExceeded, ValueError, TypeError, RecursionError):
         return None
     if value is None:
         return None
@@ -157,26 +168,36 @@ def _read_facts(project, author):
 def _write(project, author, build, *, duplicate=None):
     """Append one bounded fact, optionally refusing a known evidence identity."""
     path = _event_path(project, author)
+    terminal = duplicate is not None and duplicate[0] in CI_CONCLUSIONS
     with record_lock(project.root):
+        current = {}
         if os.path.lexists(path):
-            current = _read_facts(project, author)
-            if current is None or current["generation"] >= MAX_GENERATION:
+            current = _read_facts(project, author, retry_io=terminal)
+            if current is None:
                 return None
-            generation = current["generation"] + 1
-            retained = [*current["facts"]]
-        else:
-            generation = 0
-            retained = []
-        if duplicate is not None and any(
+        generation = current.get("generation", -1) + 1
+        retained = current.get("facts", [])
+        last_ci = current.get("last_ci")
+        if terminal and last_ci == duplicate[1]:
+            # A replay key survives event eviction by other producers. Retry
+            # directory sync if publication was interrupted after replacement.
+            sync_dir(path.parent)
+            sync_dir(path.parent.parent)
+            return None
+        if generation > MAX_GENERATION or (duplicate is not None and any(
                 row.get("kind") == duplicate[0] and row.get("detail") == duplicate[1]
-                for row in retained):
+                for row in retained)):
             return None
         row = build(generation)
         value = {"schema": SCHEMA, "role": author, "generation": generation,
                  "facts": [*retained, row][-MAX_FACTS:]}
+        if terminal or last_ci is not None:
+            value["last_ci"] = duplicate[1] if terminal else last_ci
         _validate_facts(value, author)
         mkdir(path.parent)
         write_json(path, value)
+        if terminal:
+            sync_dir(path.parent.parent)
         return row
 
 
@@ -228,7 +249,8 @@ def emit_snapshot_fact(project, snapshot, kind, detail, evidence_id):
 
     Additive and non-fatal like ``emit``: authorless or invalid snapshots,
     unbound evidence identities and corrupt state record nothing. Replay of
-    the same evidence identity is refused while that fact is retained.
+    the same evidence identity is refused while that fact is retained. The CI
+    poll additionally keeps its last terminal replay key and retries I/O errors.
     """
     try:
         if not isinstance(snapshot, dict):
@@ -250,8 +272,48 @@ def emit_snapshot_fact(project, snapshot, kind, detail, evidence_id):
                     "evidence": _evidence(author)}
 
         return _write(project, author, build, duplicate=(kind, detail))
-    except (Denied, LimitExceeded, OSError, ValueError, TypeError, RecursionError):
+    except OSError:
+        if isinstance(kind, str) and kind in CI_CONCLUSIONS:
+            raise
         return None
+    except (Denied, LimitExceeded, ValueError, TypeError, RecursionError):
+        return None
+
+
+def terminal_fact_confirmed(project, author, detail):
+    """Check if a terminal CI fact is durably stored without affecting readiness.
+
+    Returns True when the detail is retained or is the last CI replay key.
+    Raises OSError on transient read/sync failure; returns False on corrupt,
+    missing or unbound state. Only terminal conclusions are confirmed; other
+    details return False. Directory sync on success ensures a previously
+    interrupted replacement is durable before the CI-wait marker is cleared.
+    """
+    try:
+        if not isinstance(author, str) or not isinstance(detail, str):
+            return False
+        author = identifier(author)
+        match = _DETAIL.fullmatch(detail)
+        if match is None or match.group(1) not in CI_CONCLUSIONS:
+            return False
+        current = _read_facts(project, author, retry_io=True)
+        if current is None:
+            return False
+        last_ci = current.get("last_ci")
+        retained = current.get("facts", [])
+        if last_ci != detail and not any(
+                isinstance(row, dict) and row.get("kind") == match.group(1)
+                and row.get("detail") == detail for row in retained):
+            return False
+        path = _event_path(project, author)
+        sync_dir(path.parent)
+        sync_dir(path.parent.parent)
+        return True
+    except OSError:
+        raise
+    except (Denied, LimitExceeded, ValueError, TypeError, RecursionError,
+            AttributeError, KeyError):
+        return False
 
 
 

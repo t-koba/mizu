@@ -11,15 +11,16 @@ from __future__ import annotations
 import contextlib
 import heapq
 import json
+import os
 import uuid
 from dataclasses import asdict
 from time import time
 
-from . import ci_ancestry, lineage, vcs
+from . import ci_ancestry, held_fact_events, lineage, vcs
 from .ci_requests import CiRequests
 from .errors import Busy, ConfigError, Denied, LimitExceeded
-from .fs import (MAX_FRAME, PREVIEW_BYTES, canonical, digest, identifier, loads_finite, lock,
-                 mkdir, safe_read, sync_dir, touch_directory, write_json)
+from .fs import (DIGEST, MAX_FRAME, PREVIEW_BYTES, canonical, digest, identifier, loads_finite, lock,
+                 mkdir, reuse_owned_locks, safe_read, sync_dir, touch_directory, write_json)
 from .fs import now as observed_now
 from .shared_records import RECORD_BYTES, RECEIPT_BYTES, KindPolicy, SharedRecords, _token
 from .publication import Publication
@@ -1306,6 +1307,101 @@ def _invalidation_fingerprint(store, epoch, receipt_keys, quiet, proofs, descend
         return None
 
 
+_AUTHOR_PENDING = "ci-wait-author-pending.json"
+_CI_FACT = {"success": "ci_succeeded", "failure": "ci_failed"}
+
+
+def _result_author_snapshot(store, record, *, unique=False):
+    """Only an explicit, unique receipt binding can name a snapshot's author."""
+    try:
+        receipt = Publication.read_receipt(store.root, record["publication_id"])
+        snapshot_id = receipt.get("snapshot_id")
+        if snapshot_id is None or (receipt["branch"], receipt["published_sha"]) != (
+                record["branch"], record["sha"]):
+            return None
+        target = record.get("observed_snapshot", record)
+        if ("snapshot_id" in target and (target["snapshot_id"], target["code_digest"]) !=
+                (snapshot_id, receipt["code_digest"])):
+            return None
+        if not unique and Publication.receipt_for_key(
+                store.root, receipt["branch"], receipt["code_digest"],
+                policy=store.publication_evidence) != receipt["publication_id"]:
+            return None
+        snapshot = store.snapshots.get(snapshot_id)
+        if snapshot["code_digest"] == receipt["code_digest"] and snapshot.get("author"):
+            return snapshot
+    except (Denied, LimitExceeded, ValueError, RecursionError):
+        pass
+    return None
+
+
+def _emit_author_fact(project, records_lock, snapshot, record):
+    # Timing telemetry remains in durable evidence, but does not change the
+    # author's identity for the same terminal checks and run IDs.
+    checks = [
+        {key: row[key] for key in ("check", "sha", "state", "run") if key in row}
+        for row in record["checks"]
+    ]
+    evidence_id = digest(canonical({
+        "snapshot_id": snapshot["id"], "publication_id": record["publication_id"],
+        "branch": record["branch"], "sha": record["sha"],
+        "checks": checks, "conclusion": record["conclusion"],
+    }))
+    kind = _CI_FACT[record["conclusion"]]
+    detail = held_fact_events.fact_detail(kind, snapshot["id"], evidence_id)
+    with reuse_owned_locks((records_lock,)):
+        row = held_fact_events.emit_snapshot_fact(project, snapshot, kind, detail, evidence_id)
+        if row is not None:
+            return row
+        # Deduplicated terminal facts return None; only clear the replay marker
+        # when the fact is durably confirmed. A transient write/sync/read
+        # failure or corrupt state keeps the marker for a later already-due poll.
+        if held_fact_events.terminal_fact_confirmed(project, snapshot.get("author"), detail):
+            return None
+        raise OSError("CI author fact not durably stored")
+
+
+def _clear_author_pending(pending):
+    pending.unlink()
+    sync_dir(pending.parent)
+
+
+def _replay_author_fact(project, pending, records_lock):
+    if not os.path.lexists(pending):
+        return
+    with lock(records_lock):
+        # The marker precedes the create-only result. An interrupted write
+        # with no exact result cannot emit a fact. Replay doesn't depend on
+        # the current item revision or another adapter call.
+        try:
+            intent = loads_finite(safe_read(project.root, pending.name, 320))
+            if (not isinstance(intent, dict) or set(intent) != {"id", "rev", "result_digest", "snapshot_id"}
+                    or type(intent["rev"]) is not int or intent["rev"] <= 0
+                    or any(not isinstance(intent[key], str) or not DIGEST.fullmatch(intent[key])
+                           for key in ("result_digest", "snapshot_id"))):
+                raise Denied("Invalid CI author replay marker")
+            store = project.work_items
+            record = _read(store, intent)
+            if (record is not None and record.get("work_item") == intent["id"]
+                    and record.get("rev") == intent["rev"]
+                    and digest(canonical(record)) == intent["result_digest"]):
+                conclusion = record["conclusion"]
+                if conclusion in _CI_FACT:
+                    snapshot = _result_author_snapshot(store, record)
+                    if snapshot is not None and snapshot["id"] == intent["snapshot_id"]:
+                        sync_dir(_path(store, intent).parent)
+                        _emit_author_fact(project, records_lock, snapshot, record)
+        except FileNotFoundError:
+            # Another poll may have consumed the marker before lock acquisition.
+            if not os.path.lexists(pending):
+                return
+            raise
+        except (Denied, LimitExceeded, ValueError, TypeError, KeyError, RecursionError):
+            # Bad evidence never authorizes a wake or blocks future results.
+            pass
+        _clear_author_pending(pending)
+
+
 def poll(config, project, state, *, now, interval, reader=None, changes_reader=None):
     from .vcs_poll_policy import (capped_vcs_settings, upstream_fetch_due,
                                   vcs_poll_max_ci_wait_targets, vcs_poll_status_timeout)
@@ -1331,7 +1427,14 @@ def poll(config, project, state, *, now, interval, reader=None, changes_reader=N
         store.root, policy=store.publication_evidence)
     descendants = config.vcs.get("ci_wait_descendants", True)
     proofs = ci_ancestry.PollProofs(store)
+    pending = project.root / _AUTHOR_PENDING
+    records_lock = project.root / "locks" / "records.lock"
     try:
+        try:
+            _replay_author_fact(project, pending, records_lock)
+        except OSError as exc:
+            # Keep the marker for retry without blocking unrelated waits.
+            errors.append(_poll_error_code(exc))
         enrollment = None
         page = None
         fingerprint = None
@@ -1464,7 +1567,7 @@ def poll(config, project, state, *, now, interval, reader=None, changes_reader=N
                 exact_empty = empty_at is not None and candidate is None
                 if rows is None and enrollment is None and not exact_empty:
                     continue
-                with lock(project.root / "locks" / "records.lock"):
+                with lock(records_lock):
                     current = project.work_items.current(item["id"])
                     if current != item or _evidence(project.work_items, current) is not None:
                         continue
@@ -1494,13 +1597,25 @@ def poll(config, project, state, *, now, interval, reader=None, changes_reader=N
                               **{k: wait[k] for k in binding},
                               "wait_digest": digest(canonical(item["wait"])), "checks": rows,
                               "conclusion": _conclusion(rows), "observed_at": observed_now()}
-                    if len(canonical(record)) > PREVIEW_BYTES:
+                    record_bytes = canonical(record)
+                    if len(record_bytes) > PREVIEW_BYTES:
                         raise Denied("CI wait evidence exceeds byte bound")
                     _read(project.work_items, item)  # screen parents before writing
                     path = _path(project.work_items, item)
                     mkdir(path.parent)
                     sync_dir(path.parent.parent)
                     sync_dir(project.root)
+                    # The fresh publication_ci resolution above established
+                    # uniqueness; direct receipt waits still need to prove it.
+                    # An I/O failure is not an unbound result: leave the wait
+                    # eligible for the next scheduled poll before writing evidence.
+                    snapshot = _result_author_snapshot(
+                        store, record, unique=wait["kind"] == "publication_ci")
+                    if snapshot is not None:
+                        result_digest = digest(record_bytes)
+                        write_json(pending, {"id": item["id"], "rev": item["rev"],
+                                             "result_digest": result_digest,
+                                             "snapshot_id": snapshot["id"]}, exclusive=True)
                     write_json(path, record, exclusive=True)
                     observed += 1
                     proofs.prune(item)
@@ -1514,6 +1629,9 @@ def poll(config, project, state, *, now, interval, reader=None, changes_reader=N
                         _directory(directory)
                         mkdir(directory)
                         touch_directory(directory)
+                    if snapshot is not None:
+                        _emit_author_fact(project, records_lock, snapshot, record)
+                        _clear_author_pending(pending)
             except (Denied, LimitExceeded, OSError, ValueError) as exc:
                 if not retry_ready and len(scan_errors) < limit:
                     scan_errors.append(_poll_error_code(exc))

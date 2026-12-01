@@ -1197,8 +1197,8 @@ mechanism; periodic triggers simply re-evaluate existing pending state.
 (a role-cursored operator wake), `ready_work`, `code` (an unobserved
 published code change for an unscheduled `on_change` role), `unit_failure`
 (a new unacknowledged durable failure fact) and `held_fact` (a recorded review
-verdict, publication receipt or passing CI conclusion held for the authored
-snapshot). Unset admits every kind
+verdict, publication receipt, passing CI acceptance or exact terminal CI
+observation held for the authored snapshot). Unset admits every kind
 except `unit_failure`, which is opt-in and must be named explicitly; all wake
 sets without it behave exactly as before. Names must be unique known kinds;
 anything else, or a non-array, is refused at load. A kind that is not listed is

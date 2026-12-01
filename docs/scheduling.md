@@ -63,10 +63,10 @@ Daemon roles reject this setting. See [configuration](configuration.md) for the
 separate `event_poll_seconds` policy and unchanged delivery/acknowledgement rules.
 
 `roles.<name>.event_wakes` narrows which wake kinds (queue message,
-work item, undelivered unit failure, held review verdict, publication receipt
-or passing CI conclusion, wait, CI, operator wake, ready work, code change) may
-admit a standalone
-`--event` dispatch of a role; the default is all kinds except the opt-in
+work item, undelivered unit failure, held review verdict, publication receipt,
+CI acceptance or terminal CI observation, wait, CI, operator wake, ready work,
+code change) may admit a standalone `--event` dispatch of a role; the default
+is all kinds except the opt-in
 `unit_failure` failure fact. `held_fact` is on by default but can be refused
 per role with `held_fact_wake = false`. The runtime
 masks unlisted kinds in the facts passed to `evaluate_dispatch`, so a masked
@@ -1042,6 +1042,28 @@ writable daemon can still wake on a queue message delivered by a VCS driver
 through the generic message signal even with `ci_wake = false`. Do not read
 `ci_wake = false` as excluding every VCS-derived input from a writable daemon's
 generic wake.
+
+Independently of holder notification, the existing `ci_waits.poll` producer
+routes `ci_succeeded` or `ci_failed` to the author of the exact published
+snapshot observed (the observed descendant, not the wait pin, for descendant
+results). The receipt must be unique for its branch and code digest, match the
+observed SHA, and explicitly name an intact snapshot with that digest. A legacy
+receipt without a snapshot binding may still serve its holder but cannot wake
+an author. The fact's evidence ID hashes the exact snapshot ID, publication ID,
+branch, SHA, normalized terminal check names, states and run IDs (when present),
+and conclusion. Optional timing/cost telemetry remains in each durable waiter
+result but does not change the author identity. Identical observations share one
+author fact across waiters, while each waiter retains its own result record.
+Neither conclusion creates acceptance;
+`ci_passed` remains reserved for retained passing CI acceptance.
+
+The poll writer records one bounded pending marker before creating the terminal
+result and removes it after routing the fact. Its next due tick can replay that
+one marker, checking the exact retained result digest and receipt/snapshot
+binding, even if the holder has moved on. A marker without matching durable
+evidence emits nothing. Replay does not query the adapter or append a duplicate;
+readiness and read tools do not produce these facts. No poll is scheduled solely
+to observe a snapshot on behalf of its author.
 
 ## Platform triggers
 

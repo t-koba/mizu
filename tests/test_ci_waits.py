@@ -2,6 +2,7 @@
 import dataclasses
 import errno
 import json
+import time
 import uuid
 import weakref
 from collections import Counter
@@ -9,7 +10,7 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 
 from support import Fixture, ScriptDriver, without_blocked_age, forget_ledger
-from mizu import ci_requests, ci_waits, vcs
+from mizu import acceptance, ci_requests, ci_waits, held_fact_events, vcs
 from mizu.config import PublicationEvidence
 from mizu.errors import Denied, LimitExceeded
 from mizu.fs import PREVIEW_BYTES, canonical, digest, read_json
@@ -895,6 +896,319 @@ class PublicationCiWaitTests(CiWaitFixture):
         self.snapshot = self.project.snapshots.get()
         self.wait = {"kind": "publication_ci", "snapshot_id": self.snapshot["id"],
                      "checks": ["unit", "lint"]}
+
+    def park_author(self, author="worker"):
+        snapshots = self.project.snapshots
+        self.snapshot = snapshots.create(
+            snapshots.capture_files(self.project.workspace), goal=self.project.goal,
+            state="Parked without a registered wait", run=None, outcome="wait",
+            summary="Await external facts", wake_at=time.time() + 86400,
+            wake_generation=self.project.control()["wake_generation"],
+            author=author, parent=self.snapshot["id"])
+        snapshots.publish(self.snapshot)
+        self.wait["snapshot_id"] = self.snapshot["id"]
+        return self.snapshot
+
+    def author_facts(self, role="worker"):
+        return held_fact_events.pending(self.project, role, roles=tuple(self.config.roles))["events"]
+
+    def author_fact_detail(self, kind, snapshot, evidence):
+        stable_checks = [
+            {key: check[key] for key in ("check", "sha", "state", "run") if key in check}
+            for check in evidence["checks"]
+        ]
+        identity = digest(canonical({
+            "snapshot_id": snapshot["id"], "publication_id": evidence["publication_id"],
+            "branch": evidence["branch"], "sha": evidence["sha"],
+            "checks": stable_checks, "conclusion": evidence["conclusion"],
+        }))
+        return f"{kind}:{snapshot['id']}:{identity}"
+
+    def assert_author_wakes_on_ci(self, conclusion, kind):
+        snapshot = self.park_author()
+        receipt = self.external_snapshot_receipt(snapshot)
+        # The author registers no wait. Another holder's existing work-item
+        # poll is the only source of the terminal observation.
+        self.assertFalse(should_run(self.project, snapshot, role_name="worker"))
+        _, idle_reader = self.poll()
+        idle_reader.assert_not_called()
+        wait = ({"kind": "ci", "publication_id": receipt["publication_id"],
+                 "checks": self.wait["checks"]} if conclusion == "success" else self.wait)
+        item = self.block(actor="reviewer", wait=wait)
+        self.assertEqual(ci_waits.pending(self.store, "worker"), [])
+        self.assertFalse(should_run(self.project, snapshot, role_name="worker"))
+
+        polled, reader = self.poll(self.rows(conclusion))
+        self.assertTrue(polled["ok"], polled)
+        self.assertEqual(polled["observed"], 1)
+        reader.assert_called_once()
+        self.assertTrue(should_run(self.project, snapshot, role_name="worker"))
+        envelope, _ = ci_waits.terminal_evidence(self.store, item)
+        evidence = envelope["payload"]
+        self.assertEqual(evidence["conclusion"], conclusion)
+        self.assertEqual(self.author_facts("reviewer"), [])
+        self.assertEqual(acceptance.audit(self.project.root), 0)
+
+        def handle(ctx, *_):
+            fact, = ctx.held_fact_events
+            self.assertEqual(fact["kind"], kind)
+            self.assertEqual(fact["detail"], self.author_fact_detail(kind, snapshot, evidence))
+            self.assertEqual(ctx.wait_events, [])
+            ctx.handle("finish", {"outcome": "wait", "wait_seconds": 86400,
+                "summary": "Handle the CI fact and park again", "state": "Awaiting the next fact",
+                "ack_events": [fact["ack_token"]]})
+
+        engine = Engine(self.config, driver=ScriptDriver(handle))
+        self.assertEqual(engine._dispatch_state(
+            self.project, "worker", self.config.roles["worker"],
+            event_trigger=True)["_dispatch"].admission, "held_fact")
+        self.assertEqual(engine.run(self.project, "worker")["status"], "completed")
+        self.assertEqual(self.author_facts(), [])
+        self.assertFalse(should_run(self.project, self.project.snapshots.get(), role_name="worker"))
+
+    def test_terminal_success_wakes_unregistered_author_without_acceptance(self):
+        self.assert_author_wakes_on_ci("success", "ci_succeeded")
+
+    def test_terminal_failure_wakes_unregistered_author_without_acceptance(self):
+        self.assert_author_wakes_on_ci("failure", "ci_failed")
+
+    def test_same_terminal_observation_deduplicates_author_fact_across_waiters(self):
+        snapshot = self.park_author()
+        receipt = self.external_snapshot_receipt(snapshot)
+        first = self.block("snapshot", actor="reviewer")
+        second = self.block("receipt", actor="reporter", wait={"kind": "ci",
+            "publication_id": receipt["publication_id"], "checks": ["lint", "unit"]})
+
+        with patch.object(ci_waits, "observed_now", side_effect=[
+                "2026-01-01T00:00:00+00:00", "2026-01-01T00:00:01+00:00"]):
+            polled, reader = self.poll()
+        self.assertTrue(polled["ok"], polled)
+        self.assertEqual(polled["observed"], 2)
+        reader.assert_called_once()
+        evidence = []
+        for item in (first, second):
+            envelope, _ = ci_waits.terminal_evidence(self.store, item)
+            result = envelope["payload"]
+            self.assertEqual(result["work_item"], item["id"])
+            self.assertEqual(result["holder"], item["holder"])
+            self.assertEqual(result["publication_id"], receipt["publication_id"])
+            self.assertEqual(result["checks"], self.rows())
+            self.assertEqual(result["conclusion"], "success")
+            self.assertEqual(self.store.get(item["id"]), item)
+            evidence.append(result)
+        self.assertNotEqual(evidence[0]["observed_at"], evidence[1]["observed_at"])
+        self.assertNotEqual(evidence[0]["evidence_digest"], evidence[1]["evidence_digest"])
+        fact, = self.author_facts()
+        self.assertEqual(fact["kind"], "ci_succeeded")
+        self.assertTrue(should_run(self.project, snapshot, role_name="worker"))
+        self.assertEqual(acceptance.audit(self.project.root), 0)
+        self.assertFalse((self.project.root / ci_waits._AUTHOR_PENDING).exists())
+
+        # A genuinely different rerun remains a distinct terminal fact.
+        self.block("rerun", actor="reviewer")
+        rerun_rows = [{**row, "run": "rerun-" + row["check"]} for row in self.rows()]
+        rerun, rerun_reader = self.poll(rerun_rows)
+        self.assertTrue(rerun["ok"], rerun)
+        self.assertEqual(rerun["observed"], 1)
+        rerun_reader.assert_called_once()
+        facts = self.author_facts()
+        self.assertEqual(len(facts), 2)
+        self.assertEqual([fact["kind"] for fact in facts], ["ci_succeeded", "ci_succeeded"])
+        self.assertNotEqual(facts[0]["detail"], facts[1]["detail"])
+        self.assertEqual(acceptance.audit(self.project.root), 0)
+
+    def test_timing_enrichment_preserves_evidence_without_duplicate_author_wake(self):
+        snapshot = self.park_author()
+        receipt = self.external_snapshot_receipt(snapshot)
+        first_waiter = self.block("before-timing", actor="reviewer")
+
+        observed_at = "2026-12-01T00:30:00+00:00"
+        with patch.object(ci_waits, "observed_now", return_value=observed_at):
+            first, first_reader = self.poll()
+        self.assertTrue(first["ok"], first)
+        self.assertEqual(first["observed"], 1)
+        first_reader.assert_called_once()
+        first_envelope, _ = ci_waits.terminal_evidence(self.store, first_waiter)
+        first_result = first_envelope["payload"]
+        self.assertEqual(first_result["checks"], self.rows())
+        self.assertEqual(first_result["observed_at"], observed_at)
+        fact, = self.author_facts()
+
+        second_waiter = self.block("after-timing", actor="reporter", wait={
+            "kind": "ci", "publication_id": receipt["publication_id"],
+            "checks": ["lint", "unit"],
+        })
+        timed_rows = [{**row, "started_at": "2026-12-01T00:00:00+00:00",
+                       "completed_at": "2026-12-01T00:01:00+00:00"}
+                      for row in self.rows()]
+        with patch.object(ci_waits, "observed_now", return_value=observed_at):
+            enriched, second_reader = self.poll(timed_rows)
+        self.assertTrue(enriched["ok"], enriched)
+        self.assertEqual(enriched["observed"], 1)
+        second_reader.assert_called_once()
+        second_envelope, _ = ci_waits.terminal_evidence(self.store, second_waiter)
+        second_result = second_envelope["payload"]
+        self.assertEqual(second_result["observed_at"], first_result["observed_at"])
+        self.assertNotEqual(second_result["evidence_digest"], first_result["evidence_digest"])
+        self.assertEqual(len(self.author_facts()), 1)
+        self.assertEqual(self.author_facts()[0]["detail"], fact["detail"])
+        self.assertEqual(fact["detail"], self.author_fact_detail(
+            "ci_succeeded", snapshot, second_envelope["payload"]))
+        for check in second_envelope["payload"]["checks"]:
+            self.assertEqual(check["started_at"], "2026-12-01T00:00:00+00:00")
+            self.assertEqual(check["completed_at"], "2026-12-01T00:01:00+00:00")
+            self.assertEqual(check["job_seconds"], 60)
+        self.assertEqual(acceptance.audit(self.project.root), 0)
+
+    def test_descendant_terminal_fact_targets_observed_snapshot_not_wait_pin(self):
+        self.park_author()
+        item = self.block(actor="reporter")
+        (self.project.workspace / "descendant.txt").write_text("descendant")
+        observed = self.park_author("reviewer")
+        self.external_snapshot_receipt(observed)
+        polled, _ = self.poll()
+        self.assertEqual(polled["observed"], 1)
+        self.assertEqual(self.author_facts(), [])
+        fact, = self.author_facts("reviewer")
+        envelope, _ = ci_waits.terminal_evidence(self.store, item)
+        evidence = envelope["payload"]
+        self.assertEqual(fact["detail"], self.author_fact_detail("ci_succeeded", observed, evidence))
+
+    def test_unbound_and_ambiguous_publication_do_not_wake_author(self):
+        snapshot = self.park_author()
+        unbound = self.receipt_for()
+        item = self.block("unbound", actor="reviewer")
+        polled, _ = self.poll()
+        self.assertEqual(polled["observed"], 1)
+        self.assertEqual(ci_waits.terminal_evidence(self.store, item)[0]["payload"]["publication_id"],
+                         unbound["publication_id"])
+        self.assertEqual(self.author_facts(), [])
+        bound = self.external_snapshot_receipt(snapshot, sha="e" * 40)
+        # A direct receipt wait can still settle, but the competing receipt
+        # makes the author projection ambiguous for this digest and branch.
+        direct = self.block("ambiguous", actor="reviewer", wait={"kind": "ci",
+            "publication_id": bound["publication_id"], "checks": ["lint", "unit"]})
+        polled, _ = self.poll(self.rows(sha="e" * 40))
+        self.assertEqual(polled["observed"], 1)
+        self.assertIsNotNone(ci_waits.terminal_evidence(self.store, direct))
+        self.assertEqual(self.author_facts(), [])
+
+    def test_poll_retries_transient_author_binding_failure(self):
+        snapshot = self.park_author()
+        self.external_snapshot_receipt(snapshot)
+        item = self.block(actor="reviewer")
+        pending = self.project.root / ci_waits._AUTHOR_PENDING
+
+        with patch.object(ci_waits, "_result_author_snapshot", side_effect=OSError("transient read")):
+            polled, reader = self.poll()
+        reader.assert_called_once()
+        self.assertEqual(polled["observed"], 0)
+        self.assertEqual(polled["errors"], ["io"])
+        self.assertFalse(ci_waits._path(self.store, item).exists())
+        self.assertFalse(pending.exists())
+        self.assertEqual(self.author_facts(), [])
+        self.assertFalse(should_run(self.project, snapshot, role_name="worker"))
+
+        polled, reader = self.poll()
+        reader.assert_called_once()
+        self.assertTrue(polled["ok"], polled)
+        self.assertEqual(polled["observed"], 1)
+        envelope, _ = ci_waits.terminal_evidence(self.store, item)
+        fact, = self.author_facts()
+        self.assertEqual(fact["kind"], "ci_succeeded")
+        self.assertEqual(fact["detail"], self.author_fact_detail("ci_succeeded", snapshot, envelope["payload"]))
+        self.assertTrue(should_run(self.project, snapshot, role_name="worker"))
+        self.assertFalse(pending.exists())
+        self.assertEqual(acceptance.audit(self.project.root), 0)
+
+    def test_poll_replays_author_fact_after_result_commit_and_holder_moves_on(self):
+        snapshot = self.park_author()
+        self.external_snapshot_receipt(snapshot)
+        item = self.block(actor="reviewer")
+        with patch.object(ci_waits, "_emit_author_fact", side_effect=OSError("interrupted")):
+            polled, _ = self.poll(self.rows("failure"))
+        self.assertEqual(polled["observed"], 1)
+        self.assertEqual(polled["errors"], ["io"])
+        envelope, _ = ci_waits.terminal_evidence(self.store, item)
+        evidence = envelope["payload"]
+        self.assertEqual(evidence["conclusion"], "failure")
+        self.assertFalse(should_run(self.project, snapshot, role_name="worker"))
+        self.assertEqual(self.author_facts(), [])
+        self.store.transition(item["id"], expected_rev=item["rev"], status="open", actor="reviewer",
+                              reason="Plan follow-up after observing failure")
+
+        self.state = {}  # New producer process; only durable records survive.
+        polled, reader = self.poll()
+        reader.assert_not_called()
+        self.assertTrue(polled["ok"], polled)
+        row, = self.author_facts()
+        self.assertEqual(row["detail"], self.author_fact_detail("ci_failed", snapshot, evidence))
+        _, reader = self.poll()
+        reader.assert_not_called()
+        self.assertEqual(self.author_facts(), [row])
+
+    def test_poll_keeps_marker_when_held_fact_write_fails(self):
+        snapshot = self.park_author()
+        self.external_snapshot_receipt(snapshot)
+        item = self.block(actor="reviewer")
+        with patch.object(held_fact_events, "write_json", side_effect=OSError("injected held-fact write failure")):
+            polled, _ = self.poll(self.rows("failure"))
+        self.assertEqual(polled["observed"], 1)
+        self.assertEqual(polled["errors"], ["io"])
+        envelope, _ = ci_waits.terminal_evidence(self.store, item)
+        evidence = envelope["payload"]
+        self.assertEqual(evidence["conclusion"], "failure")
+        self.assertEqual(self.author_facts(), [])
+        marker = read_json(self.project.root / ci_waits._AUTHOR_PENDING)
+        self.assertEqual(marker["result_digest"], evidence["evidence_digest"])
+        self.store.transition(item["id"], expected_rev=item["rev"], status="open", actor="reviewer",
+                              reason="Plan follow-up after observing failure")
+
+        self.state = {}  # New producer process; only durable records survive.
+        polled, reader = self.poll()
+        reader.assert_not_called()
+        self.assertTrue(polled["ok"], polled)
+        self.assertEqual(polled["observed"], 0)
+        row, = self.author_facts()
+        self.assertEqual(row["detail"], self.author_fact_detail("ci_failed", snapshot, evidence))
+        self.assertFalse((self.project.root / ci_waits._AUTHOR_PENDING).exists())
+        _, reader = self.poll()
+        reader.assert_not_called()
+        self.assertEqual(self.author_facts(), [row])
+
+    def test_poll_replay_refuses_a_receipt_that_became_ambiguous(self):
+        snapshot = self.park_author()
+        self.external_snapshot_receipt(snapshot)
+        self.block(actor="reviewer")
+        with patch.object(ci_waits, "_emit_author_fact", side_effect=OSError("interrupted")):
+            polled, _ = self.poll()
+        self.assertEqual(polled["observed"], 1)
+        self.receipt_for(sha="e" * 40)
+        _, reader = self.poll()
+        reader.assert_not_called()
+        self.assertEqual(self.author_facts(), [])
+        self.assertFalse((self.project.root / ci_waits._AUTHOR_PENDING).exists())
+
+    def test_poll_replay_after_emit_does_not_revive_an_evicted_fact(self):
+        snapshot = self.park_author()
+        self.external_snapshot_receipt(snapshot)
+        self.block(actor="reviewer")
+        with patch.object(ci_waits, "_clear_author_pending", side_effect=OSError("interrupted")):
+            polled, _ = self.poll()
+        self.assertEqual(polled["errors"], ["io"])
+        row, = self.author_facts()
+        self.assertEqual(row["kind"], "ci_succeeded")
+        for n in range(held_fact_events.MAX_FACTS):
+            identity = f"{n:064x}"
+            detail = held_fact_events.fact_detail("published", snapshot["id"], identity)
+            held_fact_events.emit_snapshot_fact(self.project, snapshot, "published", detail, identity)
+        retained = self.author_facts()
+        self.assertNotIn(row, retained)
+        polled, reader = self.poll()
+        reader.assert_not_called()
+        self.assertTrue(polled["ok"], polled)
+        self.assertEqual(self.author_facts(), retained)
+        self.assertFalse((self.project.root / ci_waits._AUTHOR_PENDING).exists())
 
     def test_publication_rebinding_preserves_age_without_releasing_pending_or_unknown_waits(self):
         from test_blocked_wait_age import clock

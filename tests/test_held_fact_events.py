@@ -398,25 +398,28 @@ class HeldSnapshotFactTests(Fixture):
 
     def test_publication_and_ci_facts_name_the_snapshot_and_its_evidence(self):
         snapshot = self.authored()
-        published = self.emit_fact(snapshot, "published", "b" * 64)
-        passed = self.emit_fact(snapshot, "ci_passed", "d" * 64)
-        self.assertEqual([published["event"], passed["event"]],
-                         ["held_fact:worker:0", "held_fact:worker:1"])
-        self.assertEqual(published["kind"], "published")
-        self.assertEqual(published["detail"],
-                         f"published:{snapshot['id']}:{'b' * 64}")
-        self.assertEqual(passed["kind"], "ci_passed")
-        self.assertEqual(passed["detail"],
-                         f"ci_passed:{snapshot['id']}:{'d' * 64}")
-        self.assertNotIn("reviewer", published)
-        self.assertNotIn("verdict", published)
-        self.assertEqual(published["role"], "worker")
-        self.assertEqual(published["source"], "held_fact")
-        self.assertEqual(published["evidence"], "held-facts/events/worker.json")
-        self.assertEqual(read_json(self.path())["facts"], [published, passed])
+        facts = []
+        for generation, kind in enumerate(("published", "ci_passed", "ci_succeeded", "ci_failed")):
+            evidence_id = f"{generation:064x}"
+            row = self.emit_fact(snapshot, kind, evidence_id)
+            self.assertEqual(row["event"], f"held_fact:worker:{generation}")
+            self.assertEqual(row["kind"], kind)
+            self.assertEqual(row["detail"], f"{kind}:{snapshot['id']}:{evidence_id}")
+            self.assertNotIn("reviewer", row)
+            self.assertNotIn("verdict", row)
+            self.assertEqual(row["role"], "worker")
+            self.assertEqual(row["source"], "held_fact")
+            self.assertEqual(row["evidence"], "held-facts/events/worker.json")
+            facts.append(row)
+        state = read_json(self.path())
+        self.assertEqual(state["facts"], facts)
+        self.assertEqual(state["last_ci"], facts[-1]["detail"])
         self.assertEqual([row["event"] for row in self.page()["events"]],
-                         [published["event"], passed["event"]])
+                         [row["event"] for row in facts])
         self.assertEqual(self.page("reviewer")["events"], [])
+        for broken in (None, facts[1]["detail"], "ci_failed:unbound"):
+            write_json(self.path(), {**state, "last_ci": broken})
+            self.assertEqual(self.page()["events"], [])
 
     def test_facts_keep_the_same_delivery_and_acknowledgement_path(self):
         snapshot = self.authored()
@@ -497,6 +500,7 @@ class HeldSnapshotFactTests(Fixture):
         state = read_json(self.path())
         for mutate in (
                 lambda row: row.update(kind="unknown"),
+                lambda row: row.update(kind="ci_failed"),
                 lambda row: row.update(detail="published:not-a-digest:" + "b" * 64),
                 lambda row: row.update(generation=7),
                 lambda row: row.update(reviewer="reviewer"),

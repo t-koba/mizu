@@ -280,26 +280,30 @@ wait = {readmit = false}
 
 ## Held snapshot facts
 
-When a typed review verdict, a durable publication receipt or a passing CI
-acceptance is recorded for a snapshot that names an `author`, the kernel writes
-one bounded wake fact for that author: the snapshot id, the fact kind and its
-bounded evidence identity (review rows also name the reviewer and verdict).
-Publication and CI facts are written only by the trusted host paths holding the
-durable receipt, for the authored snapshot whose code digest was published or
-the exact snapshot whose passing acceptance was retained. A snapshot without an
-author is a system snapshot, has no subscriber and writes nothing. The local
-`mizu publication record` command emits `published` only when the durable receipt
-names an exact retained snapshot and its whole-capture code digest matches; it
-does not infer an author from an unbound receipt or a matching digest alone.
-By default each fact wakes its author in a standalone event
-dispatch; the role may refuse that route with `held_fact_wake = false` or by
-omitting `held_fact` from its `event_wakes`. Each fact has an exact identity and
-an observer-bound token: opening delivery records it once, and a completed unit
+When a typed review verdict, a durable publication receipt, a passing CI
+acceptance, or an exact terminal CI observation is recorded for a snapshot that
+names an `author`, the trusted producer writes a bounded wake fact for that
+role. Review rows name the reviewer and verdict. Other facts use
+`<kind>:<snapshot-id>:<evidence-id>`: `published` identifies a publication
+receipt, `ci_passed` identifies a retained passing acceptance, and
+`ci_succeeded` / `ci_failed` identify terminal observations from the existing
+CI-wait poll. The latter do not grant acceptance. An authorless snapshot has
+no subscriber. The local `mizu publication record` command emits `published`
+only when the durable receipt names an exact retained snapshot and its
+whole-capture code digest matches. It uses that snapshot's author without
+falling back to the current snapshot or matching by digest alone. Unbound
+receipts are silent, and failure to record the fact does not invalidate the
+receipt. Publication facts are separate from later CI poll results.
+
+By default a held fact can wake its author in a standalone event dispatch.
+The role may refuse the route with `held_fact_wake = false` or by omitting
+`held_fact` from `event_wakes`. Each fact has an exact identity and an
+observer-bound token: opening delivery records it once, and a completed unit
 acknowledges it explicitly. The per-author file retains a bounded recent window;
-a replay of the same evidence identity is suppressed only while its fact remains
-in that window. After eviction, a later replay may create a fresh wake fact. This
-is a wake fact only, not ownership, review authority or a publication right; it
-does not change verdict, receipt or acceptance semantics.
+ordinary publication and acceptance replay is suppressed while its fact is
+retained. For CI poll recovery, the file also retains the last terminal replay
+key so an interrupted append cannot be repeated even after event eviction.
+These facts grant no ownership, review authority or publication right.
 
 ## Tools
 
