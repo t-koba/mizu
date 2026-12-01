@@ -66,7 +66,8 @@ class MemoryKeysetSource:
     revision = "fixture-v1"
     visibility_id = "reader-1"
 
-    def __init__(self, rows, revision="fixture-v1", order=None):
+    def __init__(self, rows, revision="fixture-v1", order=None, *, relation="r"):
+        self.relation = relation
         self.revision = revision
         if order is not None:
             self.order = order
@@ -110,6 +111,22 @@ class MemoryKeysetSource:
 
     def has_after(self, key):
         return bool(self._keys) if key is None else self._upper_bound(key) < len(self._keys)
+
+
+class MemoryLookupSource:
+    visibility_id = "reader-1"
+
+    def __init__(self, relation, buckets, revision="fixture-v1"):
+        self.relation = relation
+        self.revision = revision
+        self.buckets = buckets
+        self.calls = []
+
+    def lookup(self, pairs, outer, predicate):
+        key = tuple(outer[left] for left, _ in pairs)
+        self.calls.append((pairs, key, predicate))
+        for row in self.buckets.get(key, ()):
+            yield dict(row)
 
 
 class KernelQueryTests(unittest.TestCase):
@@ -271,6 +288,121 @@ class KernelQueryTests(unittest.TestCase):
                          [[2, "a"], [2, "b"]])
         self.assertEqual([key for call in source.calls for key in call["visited"]],
                          [(2, "a"), (2, "b"), (1, "c")])
+
+    def keyset_join_page(self, where, sources, *, cursor=0, limit=20, max_rows=100,
+                         visible=all_fields):
+        query = {"relation": "m", "where": where, "select": ["id"], "limit": limit,
+                 "order": [{"field": "seq", "desc": False}]}
+        return evaluate(sources, SCHEMAS, query, visible=visible, visibility_id="reader-1",
+                        max_rows=max_rows, max_bytes=1024, cursor=cursor)
+
+    def message_index(self, rows=MESSAGES):
+        return MemoryKeysetSource(rows, order=(("seq", False), ("id", False)), relation="m")
+
+    def test_keyset_correlated_exists_and_not_exists_recheck_lookup_candidates(self):
+        # Each candidate for m2 fails a different part of the join.
+        refs = MemoryLookupSource("r", {("m1",): [REFS[1], REFS[0]],
+                                        ("m2",): [REFS[0], REFS[3]], ("m3",): [REFS[2]]})
+        sources = {"m": self.message_index(), "r": refs}
+        for op, expected in (("exists", ["m1", "m3"]), ("not_exists", ["m2", "m4", "m5"])):
+            with self.subTest(op=op):
+                refs.calls.clear()
+                where = {"op": op, "relation": "r", "on": {"id": "to_id"},
+                         "where": {"op": "eq", "field": "ref_author", "value": "alice"}}
+                result = self.keyset_join_page(where, sources)
+                self.assertEqual([row["id"] for row in result["rows"]], expected)
+                self.assertEqual(self.base_ids(where), expected)
+                self.assertFalse(result["pending"])
+                self.assertEqual(refs.calls, [((("id", "to_id"),), (row["id"],),
+                                               ("eq", "ref_author", "alice")) for row in MESSAGES])
+
+    def test_keyset_null_join_key_skips_lookup_and_does_not_spend_peer_budget(self):
+        outer_schema = Relation("m", {"id": "str", "maybe": "str"},
+                                key="id", nullable=frozenset({"maybe"}))
+        peer_schema = Relation("r", {"to_id": "str", "ref_author": "str"})
+        schemas = {"m": outer_schema, "r": peer_schema}
+        root = MemoryKeysetSource([{"id": "m-null", "maybe": None}],
+                                  order=(("id", False),), relation="m")
+        refs = MemoryLookupSource("r", {(None,): [{"to_id": "m-null", "ref_author": "alice"}]})
+        query = {"relation": "m", "where": {
+            "op": "not_exists", "relation": "r", "on": {"maybe": "to_id"}},
+            "select": ["id"], "order": [{"field": "id", "desc": False}]}
+        result = evaluate({"m": root, "r": refs}, schemas, query, visible=all_fields,
+                          visibility_id="reader-1", max_rows=1, max_bytes=1024)
+        self.assertEqual(result["rows"], [{"id": "m-null"}])
+        self.assertEqual(refs.calls, [])
+
+    def test_keyset_lookup_rejects_invalid_or_unauthorized_rows(self):
+        where = {"op": "not_exists", "relation": "r", "on": {"id": "to_id"},
+                 "where": {"op": "eq", "field": "ref_author", "value": "alice"}}
+        root = self.message_index(MESSAGES[:1])
+        for peer, peer_view, error in (
+            ({**REFS[0], "ref_author": 0}, None, r"declared row\.ref_author"),
+            (REFS[0], None, "unauthorized row"),
+            (REFS[0], {"to_id": "m1"}, "not visible"),
+        ):
+            with self.subTest(error=error):
+                refs = MemoryLookupSource("r", {("m1",): [peer]})
+                with self.assertRaisesRegex(Denied, error):
+                    self.keyset_join_page(where, {"m": root, "r": refs}, visible=(
+                        lambda name, row: peer_view if name == "r" else dict(row)))
+
+    def test_keyset_lookup_charges_shared_budget_before_deciding_absence(self):
+        where = {"op": "not_exists", "relation": "r", "on": {"id": "to_id"},
+                 "where": {"op": "eq", "field": "ref_author", "value": "dave"}}
+        refs = MemoryLookupSource("r", {("m1",): REFS[:2]})
+        sources = {"m": self.message_index(MESSAGES[:2]), "r": refs}
+        with self.assertRaises(LimitExceeded):
+            self.keyset_join_page(where, sources, max_rows=2)
+        first = self.keyset_join_page(where, sources, max_rows=3)
+        self.assertEqual(first["rows"], [{"id": "m1"}])
+        self.assertTrue(first["pending"])
+        last = self.keyset_join_page(where, sources, max_rows=3, cursor=first["next"])
+        self.assertEqual(last["rows"], [{"id": "m2"}])
+        self.assertFalse(last["pending"])
+
+    def test_keyset_cursor_binds_each_lookup_in_recursive_existence(self):
+        where = {"op": "exists", "relation": "r", "on": {"id": "to_id"}, "where": {
+            "op": "not_exists", "relation": "d", "on": {"from_id": "msg_id"},
+            "where": {"op": "eq", "field": "principal", "value": "p"},
+        }}
+        root = self.message_index(MESSAGES[:2])
+        refs = MemoryLookupSource("r", {("m1",): REFS[:2], ("m2",): REFS[3:]})
+        facts = MemoryLookupSource("d", {("m2",): FACTS[:1], ("m3",): FACTS[2:]})
+        sources = {"m": root, "r": refs, "d": facts}
+        first = self.keyset_join_page(where, sources, limit=1)
+        self.assertEqual(first["rows"], [{"id": "m1"}])
+        self.assertTrue(first["pending"])
+        self.assertEqual(refs.calls, [((("id", "to_id"),), ("m1",), None)])
+        self.assertEqual(facts.calls, [((("from_id", "msg_id"),), (key,),
+                                        ("eq", "principal", "p")) for key in ("m2", "m3")])
+        last = self.keyset_join_page(where, sources, limit=1, cursor=first["next"])
+        self.assertEqual(last["rows"], [{"id": "m2"}])
+        self.assertFalse(last["pending"])
+        for source in (refs, facts):
+            with self.subTest(relation=source.relation):
+                replacement = MemoryLookupSource(source.relation, source.buckets, "fixture-v2")
+                with self.assertRaisesRegex(Denied, "continuation is invalid or stale"):
+                    self.keyset_join_page(where, {**sources, source.relation: replacement},
+                                          limit=1, cursor=first["next"])
+        self.assertEqual(len(root.calls), 2)
+
+    def test_keyset_rejects_missing_and_mismatched_lookups_before_scanning(self):
+        where = {"op": "or", "args": [
+            {"op": "eq", "field": "id", "value": "m1"},
+            {"op": "not", "arg": {"op": "exists", "relation": "r", "on": {"id": "to_id"}}},
+        ]}
+        root = self.message_index(MESSAGES[:1])
+        with self.assertRaises(Denied):
+            self.keyset_join_page(where, {"m": root})
+        wrong_view = MemoryLookupSource("r", {})
+        wrong_view.visibility_id = "reader-2"
+        for invalid in (REFS, wrong_view, MemoryLookupSource("d", {}),
+                        MemoryLookupSource("r", {}, ""), MemoryLookupSource("r", {}, "x" * 257)):
+            with self.subTest(invalid=invalid):
+                with self.assertRaises(Denied):
+                    self.keyset_join_page(where, {"m": root, "r": invalid})
+        self.assertEqual(root.calls, [])
 
     def test_anti_join_excludes_authored_references_and_counts(self):
         where = {"op": "and", "args": [

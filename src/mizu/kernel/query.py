@@ -15,16 +15,16 @@ in a row's visible view and skip the rest.
 call, including rows examined by nested checks; a row denied by ``visible``
 consumes none of it. The bound limits work, not caller-visible data. Plain
 relation sequences are bounded candidates supplied by the caller and must fit
-the row bound for a complete sort. A trusted ``KeysetSource`` may provide a
-caller-authorized immutable view indexed by the complete query order, ending
-in the relation's unique key; that path resumes by key without rescanning the
-prefix and returns ``pending`` when the work bound leaves candidates unexamined. Exact counts and joins still require a supporting index/aggregate. Each
-call emits at most
+the row bound for a complete sort. Keyset evaluation resumes by key without
+rescanning the prefix and returns ``pending`` when the work bound leaves root
+candidates unexamined. Joined relations on that path require trusted lookup
+indexes; exact counts are not supported. Each call emits at most
 ``max_bytes`` of serialized rows. Keyset results use ``next=None`` when done;
 while ``pending`` is true they carry a JSON-safe cursor and ``more=None`` (an
 empty page may still be pending). The cursor binds the normalized query and
-schema, visibility identity, source revision and both call limits. Replaying it
-on the same immutable view returns the same page; a changed binding is refused.
+schema, visibility identity, all used source revisions and both call limits.
+Replaying it on the same immutable views returns the same page; a changed
+binding is refused.
 
 A regex pattern is compiled to a linear-time grammar: at most one repetition,
 anchored at the start and unconditional. Python's backtracking engine can
@@ -246,6 +246,38 @@ class KeysetSource(Protocol):
     def has_after(self, key: Any | None) -> bool: ...
 
 
+_JoinPairs = tuple[tuple[str, str], ...]
+
+
+@runtime_checkable
+class LookupSource(Protocol):
+    """Trusted index for a non-root relation in the same authorized view.
+
+    ``revision`` and ``visibility_id`` are nonempty single-line strings of at
+    most 256 characters. As with a keyset source, the revision must change
+    when data or authorization changes. ``lookup`` is read-only and repeatable
+    for one revision. It seeks by ``pairs`` (outer field, peer field) and the
+    visible, read-only outer row and yields declared rows lazily, without
+    scanning the relation. ``predicate`` is a compiled scalar expression, or
+    None if absent or if it contains a join. The index may omit rows only when
+    it can prove from visible values that they cannot match. The evaluator
+    rechecks schema, visibility and matches and refuses unauthorized results.
+    A probe that cannot finish within the shared row budget fails rather than
+    returning a partial existence result.
+    """
+
+    relation: str
+    revision: str
+    visibility_id: str
+
+    def lookup(self, pairs: _JoinPairs, outer: Mapping[str, Any],
+               predicate: tuple | None) -> Iterator[dict]: ...
+
+
+_RelationInput = Sequence[dict] | KeysetSource | LookupSource
+_PeerReader = Callable[[str, _JoinPairs, dict, tuple | None], Iterator[dict]]
+
+
 class _Budget:
     """Per-call count of authorized rows examined, including nested relations."""
     __slots__ = ("max_rows", "examined")
@@ -306,6 +338,19 @@ def _pattern(raw: Any) -> re.Pattern[str]:
 def _predicate_literal(value: Any, relation: Relation, field: str, where: str) -> Any:
     return (None if value is None and field in relation.nullable
             else _literal(value, relation.fields[field], where))
+
+
+def _joined_relations(node: tuple | None) -> Iterator[str]:
+    if node is None:
+        return
+    if node[0] in _JOINS:
+        yield node[1]
+        yield from _joined_relations(node[3])
+    elif node[0] in _BOOLEANS:
+        for child in node[1]:
+            yield from _joined_relations(child)
+    elif node[0] == "not":
+        yield from _joined_relations(node[1])
 
 
 def _compile(expr: Any, schemas: Mapping[str, Relation], name: str, depth: int) -> tuple:
@@ -386,7 +431,8 @@ def _compile(expr: Any, schemas: Mapping[str, Relation], name: str, depth: int) 
             pairs.append((left, right))
         nested = (_compile(expr["where"], schemas, other, depth + 1)
                   if "where" in expr else None)
-        return (op, other, tuple(pairs), nested)
+        scalar = nested if next(_joined_relations(nested), None) is None else None
+        return (op, other, tuple(pairs), nested, scalar)
     raise Denied(f"Unknown operation {op!r}")
 
 
@@ -466,35 +512,82 @@ def _tie_slot(row: Mapping[str, Any], field: str, relation: Relation) -> tuple[i
     return (1, _sort_value(row[field], field, relation))
 
 
-def _rows(relations: Mapping[str, Sequence[dict]], name: str) -> Sequence[dict]:
+def _relation_input(relations: Mapping[str, _RelationInput], name: str) -> _RelationInput | None:
     try:
-        rows = relations.get(name)
+        return relations.get(name)
     except Exception as exc:
         raise Denied("Relation table is unreadable") from exc
+
+
+def _rows(relations: Mapping[str, _RelationInput], name: str) -> Sequence[dict]:
+    rows = _relation_input(relations, name)
     if not isinstance(rows, Sequence) or isinstance(rows, (str, bytes, bytearray)):
         raise Denied(f"Relation {name!r} has no row sequence")
     return rows
 
 
-def _has_join(node: tuple | None) -> bool:
-    if node is None:
-        return False
-    if node[0] in _JOINS:
-        return True
-    if node[0] in _BOOLEANS:
-        return any(_has_join(child) for child in node[1])
-    if node[0] == "not":
-        return _has_join(node[1])
-    return False
+def _source_token(value: Any, where: str) -> str:
+    token = _text(value, where, 256)
+    if not token:
+        raise Denied(f"{where} must not be empty")
+    return token
+
+
+def _lookup_sources(
+    relations: Mapping[str, _RelationInput], plan: dict, visibility_id: str,
+) -> tuple[dict[str, LookupSource], dict[str, tuple[str, str]]]:
+    sources = {}
+    views = {}
+    for name in dict.fromkeys(_joined_relations(plan["where"])):
+        source = _relation_input(relations, name)
+        try:
+            if (name == plan["relation"] or not isinstance(source, LookupSource)
+                    or not callable(source.lookup)):
+                raise Denied(f"Joined relation {name!r} requires a non-root lookup source")
+            revision = _source_token(source.revision, "lookup source revision")
+            visibility = _source_token(source.visibility_id, "lookup source visibility")
+            relation = _identifier(source.relation, "lookup source relation")
+            if relation != name or visibility != visibility_id:
+                raise Denied(f"Lookup source for {name!r} does not match its relation or visibility view")
+        except Denied:
+            raise
+        except Exception as exc:
+            raise Denied(f"Lookup source metadata for {name!r} is unreadable") from exc
+        sources[name] = source
+        views[name] = (revision, visibility)
+    return sources, views
+
+
+def _peer_reader(relations: Mapping[str, _RelationInput], schemas: Mapping[str, Relation],
+                 visible: Callable[[str, dict], dict | None], budget: _Budget,
+                 lookups: Mapping[str, LookupSource] | None = None) -> _PeerReader:
+    def peers(name: str, pairs: _JoinPairs, row: dict, scalar: tuple | None) -> Iterator[dict]:
+        if any(_visible_field(row, left) is None for left, _ in pairs):
+            return
+        if lookups is None:
+            candidates = _rows(relations, name)
+        else:
+            candidates = lookups[name].lookup(pairs, MappingProxyType(row), scalar)
+        for raw in candidates:
+            peer = _authorized(raw, name, schemas[name], visible, budget)
+            if peer is not None:
+                yield peer
+            elif lookups is not None:
+                raise Denied("Lookup source contains an unauthorized row")
+
+    return peers
 
 
 def _keyset_binding(query: dict, schemas: Mapping[str, Relation],
-                    max_rows: int, max_bytes: int, visibility_id: str) -> str:
+                    max_rows: int, max_bytes: int, visibility_id: str,
+                    lookup_views: Mapping[str, tuple[str, str]]) -> str:
     declared = {name: {"fields": dict(schema.fields), "key": schema.key,
                        "nullable": sorted(schema.nullable), "row_bytes": schema.row_bytes}
                 for name, schema in schemas.items()}
     payload = {"query": query, "schemas": declared, "max_rows": max_rows,
                "max_bytes": max_bytes, "visibility_id": visibility_id}
+    if lookup_views:
+        payload["lookups"] = lookup_views
     try:
         raw = json.dumps(payload, ensure_ascii=False, sort_keys=True,
                          separators=(",", ":"), allow_nan=False, default=_dump).encode("utf-8")
@@ -539,11 +632,11 @@ def _ordered_after(current: tuple, previous: tuple,
 
 
 def _evaluate_keyset(source: KeysetSource, relation: Relation, plan: dict,
-                     schemas: Mapping[str, Relation], relations: Mapping[str, Sequence[dict]],
+                     schemas: Mapping[str, Relation], relations: Mapping[str, _RelationInput],
                      query: dict, *, visible: Callable[[str, dict], dict | None],
                      visibility_id: str | None, max_rows: int, max_bytes: int,
                      cursor: Any) -> dict:
-    """Evaluate scalar predicates over a source-owned total-order index.
+    """Evaluate predicates over a source-owned total-order index.
 
     This path deliberately does not claim exact ``more`` or ``count`` before
     exhausting its candidates: while work remains, ``pending`` is true and
@@ -552,14 +645,13 @@ def _evaluate_keyset(source: KeysetSource, relation: Relation, plan: dict,
     try:
         source_relation, source_key = source.relation, source.key
         source_order = tuple(source.order)
-        revision = _text(source.revision, "ordered source revision", 256)
-        source_visibility = _text(source.visibility_id, "ordered source visibility", 256)
+        revision = _source_token(source.revision, "ordered source revision")
+        source_visibility = _source_token(source.visibility_id, "ordered source visibility")
     except Denied:
         raise
     except Exception as exc:
         raise Denied("Ordered query source metadata is unreadable") from exc
-    if (not revision or not source_visibility or source_relation != relation.name
-            or relation.key is None or source_key != relation.key):
+    if source_relation != relation.name or relation.key is None or source_key != relation.key:
         raise Denied("Ordered query source does not match its declared unique key")
     if (len(source_order) > MAX_KEYSET_ORDER
             or any(not isinstance(item, (tuple, list)) or len(item) != 2
@@ -575,14 +667,13 @@ def _evaluate_keyset(source: KeysetSource, relation: Relation, plan: dict,
     if (not order or len(order) > MAX_KEYSET_ORDER or source_order != order
             or relation.key not in fields):
         raise Denied("Ordered query source does not match the query's total order")
-    if plan["count"] or _has_join(plan["where"]):
-        raise Denied("Ordered query source requires count-free scalar predicates")
-    visibility_id = _text(visibility_id, "ordered query visibility", 256)
-    if not visibility_id:
-        raise Denied("Ordered query requires a bounded visibility identity")
+    if plan["count"]:
+        raise Denied("Ordered query source does not support exact counts")
+    visibility_id = _source_token(visibility_id, "ordered query visibility")
     if source_visibility != visibility_id:
         raise Denied("Ordered query source is stale or belongs to another visibility view")
-    binding = _keyset_binding(query, schemas, max_rows, max_bytes, visibility_id)
+    lookups, lookup_views = _lookup_sources(relations, plan, visibility_id)
+    binding = _keyset_binding(query, schemas, max_rows, max_bytes, visibility_id, lookup_views)
     if cursor is None or (type(cursor) is int and cursor == 0):
         after = None
     elif (isinstance(cursor, dict)
@@ -599,6 +690,7 @@ def _evaluate_keyset(source: KeysetSource, relation: Relation, plan: dict,
         raise Denied("Ordered query continuation is invalid or stale")
     last_key = after
     budget = _Budget(max_rows)
+    peers = _peer_reader(relations, schemas, visible, budget, lookups)
     rows: list[dict] = []
     used = 0
     pending = False
@@ -618,8 +710,7 @@ def _evaluate_keyset(source: KeysetSource, relation: Relation, plan: dict,
                 raise Denied("Ordered query source did not seek strictly after its cursor")
             if last_key is not None and not _ordered_after(view_key, last_key, order, relation):
                 raise Denied("Ordered query source returned a repeated or reversed key")
-            matches = (plan["where"] is None or _eval(
-                plan["where"], row, schemas, relations, visible, budget))
+            matches = plan["where"] is None or _eval(plan["where"], row, peers)
             if matches:
                 projected = ({field: _visible_field(row, field) for field in plan["select"]}
                              if plan["select"] else dict(row))
@@ -656,9 +747,7 @@ def _evaluate_keyset(source: KeysetSource, relation: Relation, plan: dict,
             "pending": pending, "count": None}
 
 
-def _eval(node: tuple, row: dict, schemas: Mapping[str, Relation],
-          relations: Mapping[str, Sequence[dict]], visible: Callable[[str, dict], dict | None],
-          budget: _Budget) -> bool:
+def _eval(node: tuple, row: dict, peers: _PeerReader) -> bool:
     op = node[0]
     if op == "eq":
         return _visible_field(row, node[1]) == node[2]
@@ -682,27 +771,21 @@ def _eval(node: tuple, row: dict, schemas: Mapping[str, Relation],
         value = _visible_field(row, node[1])
         return value is not None and node[2].search(value) is not None
     if op == "and":
-        return all(_eval(item, row, schemas, relations, visible, budget) for item in node[1])
+        return all(_eval(item, row, peers) for item in node[1])
     if op == "or":
-        return any(_eval(item, row, schemas, relations, visible, budget) for item in node[1])
+        return any(_eval(item, row, peers) for item in node[1])
     if op == "not":
-        return not _eval(node[1], row, schemas, relations, visible, budget)
-    _, other, pairs, nested = node
-    other_rows = _rows(relations, other)
-    found = False
-    for raw in other_rows:
-        peer = _authorized(raw, other, schemas[other], visible, budget)
-        if peer is None:
-            continue
+        return not _eval(node[1], row, peers)
+    _, other, pairs, nested, scalar = node
+    for peer in peers(other, pairs, row, scalar):
         if (all((value := _visible_field(row, left)) is not None
                 and value == _visible_field(peer, right) for left, right in pairs)
-                and (nested is None or _eval(nested, peer, schemas, relations, visible, budget))):
-            found = True
-            break
-    return found if op == "exists" else not found
+                and (nested is None or _eval(nested, peer, peers))):
+            return op == "exists"
+    return op == "not_exists"
 
 
-def evaluate(relations: Mapping[str, Sequence[dict]], schemas: Mapping[str, Relation],
+def evaluate(relations: Mapping[str, _RelationInput], schemas: Mapping[str, Relation],
              query: dict, *, visible: Callable[[str, dict], dict | None],
              max_rows: int, max_bytes: int, cursor: Any = 0,
              visibility_id: str | None = None) -> dict:
@@ -713,11 +796,12 @@ def evaluate(relations: Mapping[str, Sequence[dict]], schemas: Mapping[str, Rela
     automatic tie-breaker. Plain sequences use an integer result offset and
     must fit the row bound for a complete sort. A trusted keyset source instead
     supplies an immutable authorized view indexed by the query's total order,
-    ending in the visible unique key. Its cursor binds source revision, query,
-    visibility and page limits. Keyset pages return ``pending`` with
+    ending in the visible unique key. Each joined relation in a keyset query
+    must supply a lookup source with the same visibility identity. The cursor
+    binds all used source revisions, query, visibility and page limits. Keyset
+    queries do not support exact counts; pages return ``pending`` with
     ``more=None`` while candidates remain unexamined; empty pending pages are
-    valid. This slice supports scalar predicates, not joins or exact counts.
-    Dropping the cursor cancels paging; replay on the same source revision is
+    valid. Dropping the cursor cancels paging; replay on the same source views is
     read-only and deterministic.
     """
     checked = _schemas(schemas)
@@ -732,10 +816,7 @@ def evaluate(relations: Mapping[str, Sequence[dict]], schemas: Mapping[str, Rela
         raise Denied("max_bytes must be a positive bounded integer")
     name = plan["relation"]
     relation = checked[name]
-    try:
-        source = relations.get(name)
-    except Exception as exc:
-        raise Denied("Relation table is unreadable") from exc
+    source = _relation_input(relations, name)
     if isinstance(source, KeysetSource):
         return _evaluate_keyset(source, relation, plan, checked, relations, query,
                                 visible=visible, visibility_id=visibility_id,
@@ -744,12 +825,13 @@ def evaluate(relations: Mapping[str, Sequence[dict]], schemas: Mapping[str, Rela
         raise Denied("cursor must be a nonnegative bounded integer")
 
     budget = _Budget(max_rows)
+    peers = _peer_reader(relations, checked, visible, budget)
     matched: list[dict] = []
     for raw in _rows(relations, name):
         row = _authorized(raw, name, relation, visible, budget)
         if row is None:
             continue
-        if plan["where"] is None or _eval(plan["where"], row, checked, relations, visible, budget):
+        if plan["where"] is None or _eval(plan["where"], row, peers):
             matched.append(row)
 
     keyed = []
