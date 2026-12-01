@@ -287,9 +287,11 @@ bounded evidence identity (review rows also name the reviewer and verdict).
 Publication and CI facts are written only by the trusted host paths holding the
 durable receipt, for the authored snapshot whose code digest was published or
 the exact snapshot whose passing acceptance was retained. A snapshot without an
-author is a system snapshot, has no subscriber and writes nothing; a publication
-recorded by the external operator publisher has no role author in scope and
-stays silent. By default each fact wakes its author in a standalone event
+author is a system snapshot, has no subscriber and writes nothing. The local
+`mizu publication record` command emits `published` only when the durable receipt
+names an exact retained snapshot and its whole-capture code digest matches; it
+does not infer an author from an unbound receipt or a matching digest alone.
+By default each fact wakes its author in a standalone event
 dispatch; the role may refuse that route with `held_fact_wake = false` or by
 omitting `held_fact` from its `event_wakes`. Each fact has an exact identity and
 an observer-bound token: opening delivery records it once, and a completed unit

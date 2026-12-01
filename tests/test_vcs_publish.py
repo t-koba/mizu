@@ -399,17 +399,25 @@ class PublicationReceiptTests(PublishFixture):
         self.assertEqual(receipt, {**store.identity, "schema": store.schema,
                          "publication_id": digest(canonical(store.identity)),
                          "approval": approval["id"], "run": ctx.run_dir.name,
-                         "published_sha": "b" * 40})
+                         "snapshot_id": ctx.snapshot["id"], "published_sha": "b" * 40})
         self.assertEqual(out["publication_id"], store.id)
         self.assertEqual(out["published_sha"], "b" * 40)
         self.assertEqual(self.project.root / out["receipt"], store.path("receipt"))
+        snapshots = self.project.snapshots
+        same_tree = snapshots.create(snapshots.capture_files(ctx.workspace),
+            goal=ctx.snapshot["goal"], state=ctx.snapshot["state"], run=None,
+            outcome="wait", summary="Same capture, different snapshot", parent=ctx.snapshot["id"])
+        snapshots.publish(same_tree)
         retry = make_context(self, ctx.config, ctx.role)
+        self.assertEqual(retry.snapshot["code_digest"], ctx.snapshot["code_digest"])
+        self.assertNotEqual(retry.snapshot["id"], ctx.snapshot["id"])
         with patch.object(vcs, "run") as adapter:
             replay = retry.handle("vcs_publish", args)
         adapter.assert_not_called()
         self.assertEqual(replay["publication_id"], out["publication_id"])
         self.assertEqual(replay["published_sha"], out["published_sha"])
         self.assertEqual(replay["run"], ctx.run_dir.name)
+        self.assertEqual(replay["snapshot_id"], ctx.snapshot["id"])
         self.assertEqual(store.path("receipt").read_bytes(), receipt_bytes)
         self.assertEqual(json.loads((retry.run_dir / replay["evidence"]).read_bytes()), replay)
         # Replay still needs a current digest-bound human approval.
@@ -418,6 +426,23 @@ class PublicationReceiptTests(PublishFixture):
             with self.assertRaises(Denied):
                 retry.handle("vcs_publish", args)
         adapter.assert_not_called()
+
+    def test_legacy_receipt_replay_does_not_infer_snapshot_binding(self):
+        ctx, store, approval, args = self.publication()
+        intent, receipt = store.prepare(approval["id"], ctx.run_dir.name)
+        self.assertIsNone(receipt)
+        store.mark_dispatch()
+        store.complete(intent, "b" * 40, policy=ctx.config.publication_evidence)
+        stored = Publication.read_receipt(self.project.root, store.id)
+        self.assertNotIn("snapshot_id", stored)
+
+        retry = make_context(self, ctx.config, ctx.role)
+        with patch.object(vcs, "run") as adapter, \
+                patch("mizu.context_vcs_publish_tools.held_fact_events.emit_snapshot_fact") as emit:
+            replay = retry.handle("vcs_publish", args)
+        adapter.assert_not_called()
+        emit.assert_not_called()
+        self.assertNotIn("snapshot_id", replay)
 
     def test_identity_changes_only_with_stable_request_pins(self):
         _, store, _, _ = self.publication()

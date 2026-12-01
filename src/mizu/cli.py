@@ -223,6 +223,7 @@ def parser() -> argparse.ArgumentParser:
     record.add_argument("--branch", required=True, help="Published branch name")
     record.add_argument("--published-sha", required=True, help="Published commit SHA (40 or 64 hex)")
     record.add_argument("--code-digest", required=True, help="Approved whole-capture code digest, not the filtered Git tree digest (64 hex)")
+    record.add_argument("--snapshot-id", help="Exact stored snapshot ID matching the whole-capture digest (64 hex)")
     record.add_argument("--projection-schema", required=True, type=int, help="Public-source projection schema (1)")
     record.add_argument("--projection-algorithm", required=True, help="Public-source projection algorithm (mizu-public-source-v1)")
     record.add_argument("--projection-digest", required=True, help="Curated public-source manifest digest (64 hex)")
@@ -475,11 +476,14 @@ def _cmd_publication_record(config, project, args):
     """Record one operator-run publication as a durable receipt.
 
     Schema: the schema-3 receipt, with required whole-capture and versioned
-    public-source projection identities, or schema 4 with exactly those
-    fields plus a validated lineage observation. The write is create-only:
-    an identical request replays the stored record, a conflicting one
-    (including a differing lineage) is refused. A bounded ``--lineage``
-    JSON value is validated against the published SHA with the same shape
+    public-source projection identities, schema 4 with lineage, or schema 5
+    when ``--snapshot-id`` binds a stored manifest to the whole-capture digest.
+    The write is create-only: an identical request replays the stored record,
+    and a conflicting one (including a differing lineage) is refused. A bound
+    receipt can wake the exact snapshot's author with a ``published`` held
+    fact. This is best effort and replay does not duplicate a retained fact.
+    The command infers no snapshot or author from an unbound receipt. A bounded
+    ``--lineage`` JSON value is validated against the published SHA with the same shape
     as the product path; when project.toml `[vcs.lineage_target]` is configured the
     observation is bound to that descriptor and must match it, otherwise it
     stays unbound legacy; lineage never enters the publication ID and a
@@ -488,6 +492,8 @@ def _cmd_publication_record(config, project, args):
     ancestry from a branch head. Failure: ``Denied`` for invalid input or
     a conflicting receipt.
     """
+    from . import held_fact_events
+    from .errors import LimitExceeded
     from .fs import loads_finite
     from .publication import LINEAGE_JSON_BYTES, Publication
     lineage_value = None
@@ -505,14 +511,29 @@ def _cmd_publication_record(config, project, args):
             lineage_value = loads_finite(encoded)
         except (ValueError, UnicodeError, RecursionError) as exc:
             raise Denied("Invalid lineage observation for external publication") from exc
-    return Publication.record_external(
+    receipt = Publication.record_external(
         project.root, branch=args.branch, published_sha=args.published_sha,
         code_digest=args.code_digest, approval=args.approval,
         source_commit=args.source_commit, run=args.run,
+        snapshot_id=args.snapshot_id, snapshots=project.snapshots,
         projection={"schema": args.projection_schema, "algorithm": args.projection_algorithm,
                     "digest": args.projection_digest},
         lineage=lineage_value, lineage_target=project.lineage_target,
         policy=config.publication_evidence)
+    snapshot_id = receipt.get("snapshot_id")
+    if snapshot_id is None:
+        return receipt
+    try:
+        snapshot = project.snapshots.get(snapshot_id)
+    except (OSError, Denied, LimitExceeded, ValueError, TypeError, RecursionError):
+        # An unavailable snapshot must not turn a durable write into a failure.
+        return receipt
+    if snapshot["id"] == snapshot_id and snapshot["code_digest"] == receipt["code_digest"]:
+        publication_id = receipt["publication_id"]
+        held_fact_events.emit_snapshot_fact(
+            project, snapshot, "published",
+            held_fact_events.fact_detail("published", snapshot_id, publication_id), publication_id)
+    return receipt
 
 
 def _cmd_publication_list(config, project, args):

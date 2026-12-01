@@ -93,7 +93,8 @@ def _role_state_backup_manifest(project_root: Path):
 
 
 @contextlib.contextmanager
-def quiescent(project: Project, *, require_pause: bool = True, snapshot_gc: bool = False):
+def quiescent(project: Project, *, require_pause: bool = True, snapshot_gc: bool = False,
+              snapshot_refs: bool = False):
     if require_pause and not project.control().get("paused"):
         raise Denied("Pause the project before storage maintenance")
     with contextlib.ExitStack() as stack:
@@ -107,7 +108,7 @@ def quiescent(project: Project, *, require_pause: bool = True, snapshot_gc: bool
         for path in exclusions:
             stack.enter_context(lock(path, blocking=False))
         stack.enter_context(lock(project.root / "locks" / "editor-ingest.lock", blocking=False))
-        if snapshot_gc:
+        if snapshot_gc or snapshot_refs:
             # Delivery binding takes publication before the record lock.
             stack.enter_context(lock(project.root / "locks" / "publication.lock", blocking=False))
         stack.enter_context(lock(project.root / "locks" / "records.lock", blocking=False))
@@ -909,11 +910,12 @@ def _audit_collect(project: Project, *, history_cutoff: float | None = None) -> 
                 continue
             record = project.snapshots.audit_manifest(
                 sid, metadata_bytes=_AUDIT_JSON_BYTES, maximum=_SNAPSHOT_AUDIT_BYTES)
-            # GC needs only parent/time after validation; retain content digests
-            # separately so large embedded goals and file maps do not
-            # accumulate across the scan. The audit record carries no file map.
-            manifests[sid] = {"parent": record.get("parent"),
-                              "created_at": record.get("created_at")}
+            # Keep only the binding facts needed across the scan.
+            manifests[sid] = {"id": sid, "parent": record.get("parent"),
+                              "created_at": record.get("created_at"),
+                              "code_digest": record["code_digest"]}
+            if "ancestry" in record:
+                manifests[sid]["ancestry"] = record["ancestry"]
             manifest_objects[sid] = set(record["file_shas"])
             del record
         except (OSError, Denied, LimitExceeded, ValueError, TypeError, RecursionError):
@@ -1093,6 +1095,8 @@ def _audit_collect(project: Project, *, history_cutoff: float | None = None) -> 
         reference_dict(child / "evidence.json", "snapshot", artifact_ids,
                        required=True, must_exist=True)
     work_item_ids: set[str] = set()
+    publication_waits: dict[str, set[str]] = {}
+    publication_resolutions: dict[str, set[str]] = {}
     work_item_skipped_paths: set[Path] = set()
     work_items_dir = root / "work-items"
     try:
@@ -1116,12 +1120,23 @@ def _audit_collect(project: Project, *, history_cutoff: float | None = None) -> 
                             # stable without taking the writer lock; reclaim
                             # calls this again under project quiescence.
                             item_references = set()
+                            current = None
                             for record in project.work_items.history(item_entry.name):
                                 # Every historical binding stays replayable, even
                                 # after re-binding, dropping or history eviction.
                                 resolution = record.get("wait_resolution")
                                 if resolution is not None and "snapshot_id" in resolution["evidence"]:
-                                    item_references.add(resolution["evidence"]["snapshot_id"])
+                                    evidence = resolution["evidence"]
+                                    item_references.add(evidence["snapshot_id"])
+                                    if ("publication_id" in evidence and current is not None
+                                            and (current.get("wait") or {}).get("kind") == "publication_ci"
+                                            and current.get("delivery")):
+                                        anchors = publication_resolutions.setdefault(evidence["publication_id"], set())
+                                        anchors.update((current["wait"]["snapshot_id"],
+                                                        current["delivery"]["snapshot_id"]))
+                                wait = record.get("wait") or {}
+                                if wait.get("kind") == "publication_ci":
+                                    item_references.add(wait["snapshot_id"])
                                 delivery = record.get("delivery")
                                 if delivery is not None:
                                     item_references.add(delivery["snapshot_id"])
@@ -1131,6 +1146,15 @@ def _audit_collect(project: Project, *, history_cutoff: float | None = None) -> 
                                     if digest_id is None:
                                         raise Denied("Invalid completed snapshot reference")
                                     item_references.add(digest_id)
+                                current = record
+                            if current is not None:
+                                wait = current.get("wait") or {}
+                                if (current["status"] in ("blocked", "doing")
+                                        and wait.get("kind") == "publication_ci"):
+                                    anchors = publication_waits.setdefault(wait["branch"], set())
+                                    anchors.add(wait["snapshot_id"])
+                                    if current.get("delivery"):
+                                        anchors.add(current["delivery"]["snapshot_id"])
                         except (Denied, LimitExceeded, OSError, ValueError):
                             work_item_skipped_paths.add(work_items_dir / item_entry.name)
                             continue
@@ -1174,12 +1198,19 @@ def _audit_collect(project: Project, *, history_cutoff: float | None = None) -> 
             skipped_references.add(root / "shared-records" / "host")
     except (Denied, LimitExceeded, OSError, ValueError):
         skipped_references.add(root / "shared-records" / "host")
+    from .publication_retention import snapshot_roots
+    try:
+        receipt_ids, receipt_proof_ids = snapshot_roots(
+            project, manifests, publication_waits, publication_resolutions)
+    except (Denied, LimitExceeded, OSError, ValueError):
+        receipt_ids, receipt_proof_ids = set(), set()
+        skipped_references.add(root / "evidence" / "publication-keys")
     referenced_ids = (set(history_ids) | set(run_ids) | set(artifact_ids)
-                      | set(work_item_ids) | host_record_ids)
+                      | set(work_item_ids) | host_record_ids | receipt_ids)
     reference_roots = referenced_ids.copy()
     ancestors, incomplete = _snapshot_ancestry(
         manifests, reference_roots, project.snapshots.history_index)
-    referenced_ids.update(ancestors)
+    referenced_ids.update(ancestors | receipt_proof_ids)
     skipped_references.update(snapshots_dir / f"{sid}.json" for sid in incomplete)
     unreferenced = sorted(sid for sid in manifests if sid not in referenced_ids)
     unreferenced_bytes = 0
@@ -1230,6 +1261,7 @@ def _audit_collect(project: Project, *, history_cutoff: float | None = None) -> 
         "live_ids": live_ids,
         "referenced_ids": referenced_ids,
         "reference_roots": reference_roots,
+        "receipt_proof_ids": receipt_proof_ids,
         "history_ids": history_ids,
         "run_ids": run_ids,
         "artifact_ids": artifact_ids,
@@ -1434,7 +1466,7 @@ def reclaim(project: Project, *, apply: bool = False) -> dict:
             "reference_records_skipped_sample": skipped_reference_paths[:_AUDIT_SAMPLE],
             "reference_records_skipped_truncated": len(skipped_reference_paths) > _AUDIT_SAMPLE,
         }
-    with quiescent(project):
+    with quiescent(project, snapshot_refs=True):
         collected = _audit_collect(project)
         if collected["manifest_skipped"]:
             raise Denied(
@@ -1542,7 +1574,7 @@ def _automatic_snapshot_gc(project: Project, instant: int) -> dict:
                 collected["manifests"], roots, project.snapshots.history_index)
             if incomplete:
                 raise Denied("Incomplete snapshot parent ancestry")
-            expired.difference_update(protected)
+            expired.difference_update(protected | collected["receipt_proof_ids"])
             retained_objects = set()
             for sid, objects in collected["manifest_objects"].items():
                 if sid not in expired:

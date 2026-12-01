@@ -70,6 +70,31 @@ class WaitResolutionTests(Fixture):
                                       'next_step': f"Reassess ready work from {context.snapshot['id'][:8]}"})
         return ScriptDriver(finish)
 
+    def test_reconcile_and_replay_supersession_from_an_exact_receipt_outside_history(self):
+        item = self.block(kind='publication_ci')
+        snapshots = self.project.snapshots
+        with patch.object(snapshots, 'history_index', 8):
+            target = self.snapshot('published first')
+            for i in range(8):
+                self.snapshot(f'unreceipted-{i}')
+            self.assertNotIn(target['id'], snapshots._history_ids())
+            receipt = Publication.record_external(
+                self.project.root, branch='published', published_sha='b' * 40, approval='operator',
+                code_digest=target['code_digest'], snapshot_id=target['id'], snapshots=snapshots,
+                projection=public_source_identity(target['files']))
+            self.reconcile()
+            opened = self.store.get(item['id'])
+            self.assertEqual(opened['status'], 'open')
+            evidence = opened['wait_resolution']['evidence']
+            self.assertEqual(evidence['snapshot_id'], target['id'])
+            self.assertEqual(evidence['publication_id'], receipt['publication_id'])
+            self.snapshot('later publication')
+            self.receipt(snapshots.get())  # Ordinary writer collection runs.
+            self.assertEqual(Publication.read_receipt(
+                self.project.root, receipt['publication_id']), receipt)
+            self.reconcile()  # The durable supersession proof remains replayable.
+            self.assertEqual(self.store.get(item['id']), opened)
+
     def test_reconcile_requires_a_positive_page_limit(self):
         with self.assertRaises(Denied):
             self.reconcile(limit=0)

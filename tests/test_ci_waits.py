@@ -1339,6 +1339,61 @@ class PublicationCiWaitTests(CiWaitFixture):
         live = liveness(self.store, current['wait'], self.project.snapshots.get(), item=current)
         self.assertEqual(without_blocked_age(live), without_blocked_age(expected))
 
+    def test_descendant_terminal_evidence_survives_pinned_manifest_reclamation(self):
+        from mizu.work_item_waits import liveness
+        item = self.block()
+        self.descendant('intermediate one')
+        self.descendant('intermediate two')
+        child = self.descendant('verified descendant', verified=True)
+        receipt = self.publish_descendant(child)
+        self.poll_until_observed()
+        current = self.store.get(item['id'])
+        before = ci_waits._evidence(self.store, current)
+        record = ci_waits._read(self.store, current)
+        self.assertEqual(record['ancestry_distance'], 3)
+        self.assertEqual(before['snapshot_relation'], 'strict_descendant')
+        self.assertEqual(before['publication_id'], receipt['publication_id'])
+        self.assertEqual(before['observed_snapshot'], {
+            'snapshot_id': child['id'], 'code_digest': child['code_digest']})
+        expected = liveness(self.store, current['wait'], self.project.snapshots.get(), item=current)
+
+        self.descendant('advance history')
+        pinned = self.snapshot
+        (self.project.snapshots.root / 'snapshots' / (pinned['id'] + '.json')).unlink()
+        after = ci_waits._evidence(self.store, current)
+        self.assertEqual(after, before)
+        live = liveness(self.store, current['wait'], self.project.snapshots.get(), item=current)
+        self.assertEqual(without_blocked_age(live), without_blocked_age(expected))
+
+    def test_descendant_terminal_proof_tampering_fails_closed_after_pin_reclamation(self):
+        from mizu.work_item_waits import liveness
+        item = self.block()
+        self.descendant('intermediate one')
+        self.descendant('intermediate two')
+        child = self.descendant('verified descendant', verified=True)
+        self.publish_descendant(child)
+        self.poll_until_observed()
+        current = self.store.get(item['id'])
+        path = ci_waits._path(self.store, current)
+        original = ci_waits._read(self.store, current)
+        pinned = self.snapshot
+        (self.project.snapshots.root / 'snapshots' / (pinned['id'] + '.json')).unlink()
+
+        for mutation in ('missing', 'wrong-distance'):
+            record = dict(original)
+            if mutation == 'missing':
+                record.pop('ancestry_distance')
+            else:
+                record['ancestry_distance'] = 2
+            write_json(path, record)
+            with self.subTest(mutation=mutation), self.assertRaises(Denied):
+                ci_waits._evidence(self.store, current)
+            live = liveness(self.store, current['wait'], self.project.snapshots.get(), item=current)
+            self.assertEqual((live['state'], live['reason']), ('unknown', 'unreadable'))
+            self.assertNotIn('outcome', live)
+            self.assertNotIn('evidence', live)
+            write_json(path, original)
+
     def test_failed_evidence_read_is_unknown_not_impossible_when_manifest_is_gone(self):
         from mizu.work_item_waits import liveness
         pinned = self.snapshot
@@ -1415,6 +1470,323 @@ class PublicationCiWaitTests(CiWaitFixture):
                              {'snapshot_id': chain[-1]['id'],
                               'code_digest': chain[-1]['code_digest']})
             self.assertEqual(event['publication_id'], receipt['publication_id'])
+
+    def external_snapshot_receipt(self, snapshot, sha=SHA):
+        return Publication.record_external(
+            self.project.root, branch="published", published_sha=sha, approval="operator",
+            code_digest=snapshot["code_digest"], snapshot_id=snapshot["id"],
+            projection=public_source_identity(snapshot["files"]), snapshots=self.project.snapshots)
+
+    def test_four_edge_exact_receipt_resumes_after_gc_and_restart(self):
+        from mizu.storage import _automatic_snapshot_gc
+
+        self.config = dataclasses.replace(self.config, limits=dataclasses.replace(
+            self.config.limits, history_index=2))
+        self.project = Project(self.config, "sample")
+        self.store = self.project.work_items
+        item = self.block()
+        # Four edges exceed the two-slot lift window; the first poll can lift two.
+        _, frontier, _, target = [self.descendant(f"proof-{i}") for i in range(4)]
+        for i in range(5):
+            self.descendant(f"evict-{i}")
+        self.assertNotIn(target["id"], self.project.snapshots._history_ids())
+        receipt = self.external_snapshot_receipt(target)
+
+        result, reader = self.poll()
+        self.assertEqual(result["observed"], 0, result)
+        reader.assert_not_called()
+        self.assertIsNone(ci_waits.terminal_evidence(self.store, item))
+        checkpoint, = (self.store.root / "ci-wait-proofs").glob("*.json")
+        proof = read_json(checkpoint)
+        self.assertEqual((proof["source"], proof["frontier"], proof["walked"], proof["remaining"]),
+                         (target["id"], frontier["id"], 2, 2))
+
+        gc = _automatic_snapshot_gc(self.project, 2_000_000_000)
+        self.assertEqual(gc["status"], "collected", gc)
+        self.assertGreater(gc["snapshots"], 0)
+        self.project = Project(self.config, "sample")
+        self.store, self.state = self.project.work_items, {}
+
+        result, reader = self.poll()
+        reader.assert_called_once_with(self.config.vcs, "status", {"branch": "published", "sha": SHA})
+        self.assertEqual(result["observed"], 1, result)
+        self.assertFalse(checkpoint.exists())
+        terminal, _ = ci_waits.terminal_evidence(self.store, item)
+        event = terminal["payload"]
+        self.assertEqual(event["conclusion"], "success")
+        self.assertEqual(event["ancestry_distance"], 4)
+        self.assertEqual(event["observed_snapshot"],
+                         {"snapshot_id": target["id"], "code_digest": target["code_digest"]})
+        self.assertEqual(event["publication_id"], receipt["publication_id"])
+
+    def test_late_exact_receipt_outside_history_survives_gc_and_restart(self):
+        from mizu.storage import _automatic_snapshot_gc
+
+        self.config = dataclasses.replace(self.config, limits=dataclasses.replace(
+            self.config.limits, history_index=8))
+        self.project = Project(self.config, "sample")
+        self.store = self.project.work_items
+        item = self.block()
+        chain = [self.descendant(f"exact-{i}") for i in range(65)]
+        target = chain[44]  # distance 45: the proof opens a lift 13 parents back
+        self.assertNotIn(target["id"], self.project.snapshots._history_ids())
+        self.poll()[1].assert_not_called()
+        receipt = self.external_snapshot_receipt(target)
+        strict = self.project.snapshots._descendant_distance_from(self.snapshot["id"])
+        self.assertIn((target["id"], target["id"]), list(
+            ci_waits._candidates(self.store, item, True, wait_distance=strict)))
+
+        # A later same-branch receipt cannot retire this wait's discoverable
+        # receipt. It is neither the newest receipt nor a rolling digest root.
+        self.receipt_for(code_digest="0" * 64, sha="f" * 40)
+        self.assertEqual(Publication.read_receipt(self.project.root, receipt["publication_id"]), receipt)
+        pending = Mock(return_value={"checks": self.rows("pending")})
+        self.assertEqual(self.poll(reader=pending)[0]["observed"], 0)
+        pending.assert_called_once_with(self.config.vcs, "status", {"branch": "published", "sha": SHA})
+        self.assertIsNone(ci_waits._read(self.store, item))
+
+        result = _automatic_snapshot_gc(self.project, 2_000_000_000)
+        self.assertEqual(result["status"], "collected", result)
+        self.assertGreater(result["snapshots"], 0)
+        for retained in (self.snapshot, target, chain[31]):
+            self.assertEqual(self.project.snapshots.binding(retained["id"])["id"], retained["id"])
+
+        self.project = Project(self.config, "sample")
+        self.store, self.state = self.project.work_items, {}
+        with patch("mizu.publication.os.listdir", side_effect=AssertionError("receipt directory scan")):
+            self.poll_until_observed()
+        event = next(event for event in self.delivery_context().wait_events if event["kind"] == "ci")
+        self.assertEqual(event["observed_snapshot"],
+                         {"snapshot_id": target["id"], "code_digest": target["code_digest"]})
+        self.assertEqual(event["publication_id"], receipt["publication_id"])
+        self.assertEqual(ci_waits._read(self.store, item)["ancestry_distance"], 45)
+
+    def test_exact_receipt_at_255_and_256_resumes_across_gc_and_restart(self):
+        from mizu import ci_ancestry
+        from mizu.fs import write_json as write_local
+        from mizu.storage import _automatic_snapshot_gc
+
+        self.config = dataclasses.replace(self.config, limits=dataclasses.replace(
+            self.config.limits, history_index=8))
+
+        def reopen():
+            self.project = Project(self.config, "sample")
+            self.store, self.state = self.project.work_items, {}
+
+        reopen()
+
+        def block_at(key, record):
+            return self.block(key, wait={**self.wait, 'snapshot_id': record['id']})
+
+        unrelated = self.descendant('sibling', publish=False)
+        with patch.object(self.project.snapshots, '_history_ids', return_value=[unrelated['id']]):
+            sibling = block_at('sibling', unrelated)
+        first = self.descendant('first')
+        long = block_at('distance-256', first)
+        second = self.descendant('second')
+        short = block_at('distance-255', second)
+        chain = [self.descendant(f'boundary-{i}') for i in range(255)]
+        target = chain[-1]
+        for i in range(9):
+            self.descendant(f'evict-{i}')
+        snapshots = self.project.snapshots
+        self.assertNotIn(target['id'], snapshots._history_ids())
+        receipt = self.external_snapshot_receipt(target)
+        receipt_id = receipt['publication_id']
+        self.receipt_for(code_digest='0' * 64, sha='f' * 40)  # exact receipt is not newest
+        paths = ci_ancestry.PollProofs(self.store)
+        long_path, sibling_path = (paths._path(item, receipt_id) for item in (long, sibling))
+
+        result, reader = self.poll()
+        reader.assert_called_once()
+        self.assertEqual(result['observed'], 1, result)
+        self.assertEqual(ci_waits._read(self.store, short)['ancestry_distance'], 255)
+        self.assertIsNone(ci_waits._read(self.store, long))
+        checkpoint = read_json(long_path)
+        frontier = chain[126]
+        self.assertEqual(checkpoint['frontier'], frontier['id'])
+        self.assertEqual(checkpoint['walked'], 128)
+        self.assertEqual(checkpoint['remaining'], 128)
+        self.assertNotEqual(read_json(sibling_path)['binding'], checkpoint['binding'])
+
+        gc = _automatic_snapshot_gc(self.project, 2_000_000_000)
+        self.assertEqual(gc['status'], 'collected', gc)
+        self.assertGreater(gc['snapshots'], 0)
+        for record in (first, second, target, frontier):
+            self.assertEqual(snapshots.get(record['id']), record)
+
+        # A missing, corrupt or differently-bound checkpoint cannot shortcut
+        # discovery, even if its claimed distance is correct.
+        for mutation in ('missing', 'checksum', 'other-wait'):
+            if mutation == 'missing':
+                long_path.unlink()
+            elif mutation == 'checksum':
+                write_local(long_path, {**checkpoint, 'walked': 129})
+            else:
+                write_local(long_path, read_json(sibling_path))
+            reopen()
+            with self.subTest(mutation=mutation):
+                self.poll()[1].assert_not_called()
+                self.assertEqual(read_json(long_path), checkpoint)
+                self.assertIsNone(ci_waits._read(self.store, long))
+                self.assertIsNone(ci_waits._read(self.store, sibling))
+
+        frontier_path = snapshots.root / 'snapshots' / (frontier['id'] + '.json')
+        frontier_path.unlink()
+        reopen()
+        self.poll()[1].assert_not_called()
+        write_local(frontier_path, {**frontier, 'parent': '0' * 64})
+        self.poll()[1].assert_not_called()
+        write_local(frontier_path, frontier)
+
+        reopen()
+        result, reader = self.poll()
+        reader.assert_called_once_with(self.config.vcs, 'status', {'branch': 'published', 'sha': SHA})
+        self.assertEqual(result['observed'], 1, result)
+        self.assertFalse(long_path.exists())
+        self.assertIsNone(ci_waits._read(self.store, sibling))
+        original = ci_waits._read(self.store, long)
+        self.assertEqual(original['ancestry_distance'], 256)
+        self.assertEqual(original['ancestry_prefix'], checkpoint)
+        self.assertEqual(original['publication_id'], receipt_id)
+        gc = _automatic_snapshot_gc(self.project, 2_000_000_000)
+        self.assertEqual(gc['status'], 'collected', gc)
+        reopen()
+        snapshots = self.project.snapshots
+        with patch.object(snapshots, 'get', wraps=snapshots.get) as reads:
+            event = ci_waits._evidence(self.store, long)
+        self.assertLessEqual(reads.call_count, snapshots.history_index + 2)
+        self.assertEqual(event['ancestry_distance'], 256)
+        self.assertEqual(event['observed_snapshot'], {
+            'snapshot_id': target['id'], 'code_digest': target['code_digest']})
+        self.assertNotIn('ancestry_prefix', event)
+        result_path = ci_waits._path(self.store, long)
+        for mutation in ('distance', 'prefix', 'missing-prefix'):
+            record = dict(original)
+            if mutation == 'distance':
+                record['ancestry_distance'] = 255
+            elif mutation == 'prefix':
+                # Even a checksummed but incorrect frontier is not a lift.
+                prefix = {k: v for k, v in checkpoint.items() if k != 'sha256'}
+                record['ancestry_prefix'] = ci_ancestry._sealed({**prefix, 'frontier': second['id']})
+            else:
+                record.pop('ancestry_prefix')
+            write_local(result_path, record)
+            with self.subTest(mutation=mutation), self.assertRaises(Denied):
+                ci_waits._evidence(self.store, long)
+        write_local(result_path, original)
+        self.assertEqual(ci_waits._evidence(self.store, long), event)
+        delivery = self.delivery_context()
+        selected = [row for row in delivery.wait_events if row['work_item'] == long['id']]
+        self.assertEqual([row['evidence_digest'] for row in selected], [event['evidence_digest']])
+        self.acknowledge_delivery(delivery, selected)
+        self.assertFalse(any(row['work_item'] == long['id'] for row in self.delivery_context().wait_events))
+        self.store.transition(sibling['id'], expected_rev=sibling['rev'], status='open',
+                              actor='worker', reason='Cancel sibling wait')
+        self.poll()[1].assert_not_called()
+        self.assertFalse(sibling_path.exists())
+
+    def test_long_proof_keeps_advancing_on_quiet_change_stream(self):
+        from mizu import ci_ancestry
+
+        self.config = dataclasses.replace(self.config, limits=dataclasses.replace(
+            self.config.limits, history_index=8), vcs={**self.config.vcs, 'change_stream_enabled': True})
+        self.project = Project(self.config, 'sample')
+        self.store = self.project.work_items
+        item = self.block()
+        for i in range(511):
+            target = self.descendant(f'long-{i}')
+        for i in range(9):
+            self.descendant(f'advance-{i}')
+        receipt = self.external_snapshot_receipt(target)
+        path = ci_ancestry.PollProofs(self.store)._path(item, receipt['publication_id'])
+
+        for expected in (128, 256, None):
+            self.clock += 30
+            reader = Mock(return_value={'checks': self.rows()})
+            result = ci_waits.poll(self.config, self.project, self.state, now=self.clock,
+                                   interval=15, reader=reader, changes_reader=Mock(
+                                       return_value={'subjects': [], 'next_cursor': 'quiet'}))
+            self.assertTrue(result['ok'], result)
+            if expected is not None:
+                reader.assert_not_called()
+                self.assertIsNone(self.state['ci_wait_invalidation'])
+                self.assertEqual(read_json(path)['walked'], expected)
+            else:
+                reader.assert_called_once()
+                self.assertEqual(result['observed'], 1)
+        self.assertFalse(path.exists())
+        with patch.object(self.project.snapshots, 'get', wraps=self.project.snapshots.get) as reads:
+            self.assertEqual(ci_waits._evidence(self.store, item)['ancestry_distance'], 511)
+        self.assertLessEqual(reads.call_count, self.project.snapshots.history_index + 2)
+
+    def test_snapshot_receipt_does_not_select_a_same_digest_impostor_or_ambiguous_key(self):
+        from mizu.storage import _automatic_snapshot_gc
+
+        parent = self.descendant("wait parent")
+        item = self.block(wait={**self.wait, "snapshot_id": parent["id"]})
+        sibling = self.descendant("same capture", parent=self.snapshot["id"], publish=False)
+        actual = self.descendant("same capture")
+        self.assertEqual(sibling["code_digest"], actual["code_digest"])
+        self.external_snapshot_receipt(sibling)
+        # The pinned wait cannot observe the sibling; the rolling descendant
+        # cannot borrow the sibling's publication just because content matches.
+        self.poll()[1].assert_not_called()
+        receipt = self.external_snapshot_receipt(actual, sha="e" * 40)
+        self.poll()[1].assert_not_called()
+        keys = ci_waits._receipt_keys(self.store)
+        self.assertEqual(list(keys.snapshot_receipts("published", self.project.snapshots, strict=True)), [])
+        self.assertIsNone(ci_waits._read(self.store, item))
+        self.assertEqual(Publication.read_receipt(self.project.root, receipt["publication_id"]), receipt)
+        # No CI authority does not mean no GC reference: the sibling was not
+        # published into history and only its retained receipt keeps it live.
+        report = _automatic_snapshot_gc(self.project, 2_000_000_000)
+        self.assertEqual(report["status"], "collected", report)
+        self.assertEqual(self.project.snapshots.binding(sibling["id"])["id"], sibling["id"])
+
+    def test_corrupt_out_of_window_snapshot_receipt_cannot_authorize_poll_or_gc(self):
+        from mizu.storage import _automatic_snapshot_gc
+
+        item = self.block()
+        target = self.descendant("corruptible", publish=False)
+        receipt = self.external_snapshot_receipt(target)
+        path = self.project.root / "evidence" / "publications" / (receipt["publication_id"] + ".external.json")
+        path.write_bytes(b"{}")
+        result, adapter = self.poll()
+        adapter.assert_not_called()
+        self.assertFalse(result["ok"], result)
+        self.assertIsNone(ci_waits._read(self.store, item))
+        distance = self.project.snapshots._descendant_distance_from(self.snapshot["id"])
+        with self.assertRaises(Denied):
+            list(ci_waits._candidates(self.store, item, True, wait_distance=distance))
+        report = _automatic_snapshot_gc(self.project, 2_000_000_000)
+        self.assertNotEqual(report["status"], "collected", report)
+        self.assertEqual(self.project.snapshots.binding(target["id"])["id"], target["id"])
+
+    def test_publication_ci_wait_proves_hundred_descendants_from_legacy_pin(self):
+        snapshots = self.project.snapshots
+        with patch.object(snapshots, 'history_index', 8):
+            body = {key: value for key, value in self.snapshot.items()
+                    if key not in {'id', 'ancestry'}}
+            body['parent'] = self.snapshot['id']
+            legacy = {**body, 'id': digest(canonical(body))}
+            write_json(snapshots.root / 'snapshots' / (legacy['id'] + '.json'), legacy)
+            snapshots.publish(legacy)
+            self.snapshot = legacy
+            self.wait = {'kind': 'publication_ci', 'snapshot_id': legacy['id'],
+                         'checks': ['unit', 'lint']}
+            item = self.block(wait=self.wait)
+            chain = [self.descendant(f'legacy-deep-{index}') for index in range(100)]
+            receipt = self.publish_descendant(chain[-1])
+            self.assertNotIn(legacy['id'], snapshots._history_ids())
+            result = self.poll_until_observed(ticks=12)
+            self.assertGreaterEqual(result['observed'], 1)
+            current = self.store.get(item['id'])
+            evidence = ci_waits._read(self.store, current)
+            self.assertEqual(evidence['snapshot_relation'], 'strict_descendant')
+            self.assertEqual(evidence['ancestry_distance'], 100)
+            self.assertEqual(evidence['observed_snapshot']['snapshot_id'], chain[-1]['id'])
+            self.assertEqual(evidence['publication_id'], receipt['publication_id'])
 
     def test_descendant_ancestry_is_strict_complete_and_lift_bounded(self):
         item = self.block()

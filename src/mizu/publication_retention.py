@@ -4,9 +4,10 @@ A receipt is removed only when the receipt writer can prove, from bounded
 local APIs, that nothing references it. References come from retained
 snapshots (exact code digest, any branch), pending CI requests (exact
 publication ID), pending work-item waits (exact CI or proposal-merge publication
-ID, or every receipt of a publication CI wait's branch/digest), a lineage
-observation bound
-to the configured promotion target, and the newest receipt of each branch.
+ID, a publication CI wait's branch/digest, or a snapshot-bearing receipt for
+its branch and a strict descendant), recorded supersession proofs using an
+exact receipt, a lineage observation bound to the configured promotion target,
+and the newest receipt of each branch.
 The incoming receipt is always in that reference set.
 
 Schema: the writer index keeps schema 3 (``entries``/``keys``/``stamp``/
@@ -32,7 +33,7 @@ import tomllib
 from pathlib import Path
 
 from . import lineage
-from .config import CiRequestEvidence, Limits
+from .config import CiRequestEvidence
 from .errors import Busy, Denied, LimitExceeded
 from .fs import DIGEST, canonical, digest, safe_read, sync_dir
 
@@ -67,14 +68,45 @@ def _project_lineage_target(project_root: Path):
     return lineage.check_target(vcs.get("lineage_target"))
 
 
-def _snapshot_digests(project_root: Path, policy):
+def snapshot_roots(project, manifests, waits, resolutions):
+    """Snapshot roots of all retained receipts and lift reads needed by waits.
+
+    Ambiguity forbids polling, not retention. Missing or invalid evidence must
+    prevent GC instead of hiding a root. Inventory and proofs use existing bounds.
+    """
+    from . import ci_ancestry
+    from .publication import ReceiptKeyObservation
+    from .snapshot import SnapshotNotDescendant, SnapshotProofWindow
+    observation = ReceiptKeyObservation(project.root, project.config.publication_evidence,
+                                        all_receipts=True)
+    roots, proof_reads, checkers = set(), set(), {}
+    def load(sid):
+        if sid not in manifests:
+            raise Denied("Missing publication ancestry manifest")
+        proof_reads.add(sid)
+        return manifests[sid]
+
+    for receipt in observation.retained_receipts():
+        sid = receipt["snapshot_id"]
+        if manifests.get(sid, {}).get("code_digest") != receipt["code_digest"]:
+            raise Denied("Missing or mismatched retained publication snapshot")
+        roots.add(sid)
+        for anchor in waits.get(receipt["branch"], set()) | resolutions.get(receipt["publication_id"], set()):
+            if anchor not in checkers:
+                checkers[anchor] = project.snapshots._descendant_distance_from(anchor, load_record=load)
+            checker = checkers[anchor]
+            try:
+                try:
+                    checker(sid)
+                except SnapshotProofWindow:
+                    ci_ancestry.retention(project.snapshots, checker, load, anchor, sid)
+            except SnapshotNotDescendant:
+                continue
+    return roots, proof_reads
+
+
+def _snapshot_digests(snapshots, policy):
     """Exact code digests of every retained published snapshot."""
-    from .snapshot import Snapshots
-    limits = Limits()
-    snapshots = Snapshots(project_root, excludes=(), max_file=limits.file_bytes,
-                          max_bytes=limits.snapshot_bytes,
-                          max_files=limits.snapshot_files,
-                          history_index=limits.history_index, create_dirs=False)
     try:
         history_ids = snapshots._history_ids()
         if len(history_ids) > policy.record_limit:
@@ -114,12 +146,8 @@ def _ci_requests(project_root: Path, policy, publication_ids):
         raise Uncertain from exc
 
 
-def _waits(project_root: Path, policy, snapshots):
+def _waits(items, policy):
     """Pending work-item wait references as (kind, value) pairs."""
-    from .ledger import Ledger
-    from .work_items import WorkItems
-    items = WorkItems(project_root, snapshots, Ledger(project_root),
-                      publication_evidence=policy)
     limit = min(100, policy.record_limit)
     cursor, seen, refs = None, 0, set()
     try:
@@ -138,7 +166,7 @@ def _waits(project_root: Path, policy, snapshots):
                     branch, code_digest = wait.get("branch"), wait.get("code_digest")
                     if (isinstance(branch, str) and isinstance(code_digest, str)
                             and DIGEST.fullmatch(code_digest)):
-                        refs.add(("key", (branch, code_digest)))
+                        refs.add(("snapshot", (branch, code_digest, wait["snapshot_id"])))
                 elif kind == "proposal_merged":
                     # Stored proposal waits revalidate their exact receipt on
                     # every transition replay, like ci waits do.
@@ -153,6 +181,23 @@ def _waits(project_root: Path, policy, snapshots):
             cursor = page["next_cursor"]
     except UNCERTAIN as exc:
         raise Uncertain from exc
+
+
+def _resolution_receipts(items, policy, exact_victims):
+    """Recorded supersession proofs must stay replayable after the wait ends."""
+    pinned, read = set(), 0
+    for item_id, _, revisions in items._iter_items(recover=False, name_limit=policy.name_processing_limit):
+        for record in items._iter_chain(item_id, history_revisions=revisions):
+            read += 1
+            if read > policy.record_limit:
+                raise Uncertain
+            evidence = (record.get("wait_resolution") or {}).get("evidence") or {}
+            publication_id = evidence.get("publication_id")
+            if publication_id in exact_victims:
+                pinned.add(publication_id)
+                if pinned == exact_victims:
+                    return pinned
+    return pinned
 
 
 def _candidates(store, policy, entries, incoming):
@@ -209,9 +254,24 @@ def _candidates(store, policy, entries, incoming):
     return candidates
 
 
+def _may_follow(snapshots, checkers, anchor, sid):
+    from .snapshot import SnapshotNotDescendant
+    if sid == anchor:
+        return True
+    if anchor not in checkers:
+        checkers[anchor] = snapshots._descendant_distance_from(anchor)
+    try:
+        checkers[anchor](sid)
+        return True
+    except SnapshotNotDescendant:
+        return False
+
+
 def _references(store, policy, candidates):
     """Return IDs that must be retained, or raise ``Uncertain``."""
-    from .snapshot import Snapshots
+    from .ledger import Ledger
+    from .publication import _check_snapshot_binding, _snapshot_store
+    from .work_items import WorkItems
     project_root = Path(store.root).parent.parent
     pinned = {candidate["id"] for candidate in candidates if candidate["incoming"]}
     pinned.update(candidate["id"] for candidate in candidates if not candidate["valid"])
@@ -226,24 +286,50 @@ def _references(store, policy, candidates):
             newest[entry["branch"]] = key
     pinned.update(value[1] for value in newest.values())
 
-    digests = _snapshot_digests(project_root, policy)
+    snapshots = _snapshot_store(project_root)
+    digests = _snapshot_digests(snapshots, policy)
     pinned.update(candidate["id"] for candidate in candidates
                   if candidate["entry"]["code_digest"] in digests)
     pinned.update(_ci_requests(project_root, policy,
                                [candidate["id"] for candidate in candidates]))
 
-    limits = Limits()
-    snapshots = Snapshots(project_root, excludes=(), max_file=limits.file_bytes,
-                          max_bytes=limits.snapshot_bytes,
-                          max_files=limits.snapshot_files,
-                          history_index=limits.history_index, create_dirs=False)
-    for kind, value in _waits(project_root, policy, snapshots):
+    wait_keys, anchors, checkers = set(), {}, {}
+    items = WorkItems(project_root, snapshots, Ledger(project_root), publication_evidence=policy)
+    for kind, value in _waits(items, policy):
         if kind == "id":
             pinned.add(value)
         else:
-            pinned.update(candidate["id"] for candidate in candidates
-                          if (candidate["entry"]["branch"],
-                              candidate["entry"]["code_digest"]) == value)
+            branch, code_digest, sid = value
+            wait_keys.add((branch, code_digest))
+            anchors.setdefault(branch, set()).add(sid)
+    for candidate in candidates:
+        record = candidate["record"] or {}
+        if "snapshot_id" not in record:
+            continue
+        branch, sid = record["branch"], record["snapshot_id"]
+        key = (branch, record["code_digest"])
+        if key in wait_keys:
+            continue
+        try:
+            _check_snapshot_binding(snapshots, record)
+            if any(_may_follow(snapshots, checkers, anchor, sid) for anchor in anchors.get(branch, ())):
+                wait_keys.add(key)
+        except UNCERTAIN:
+            # Unknown binding or ancestry cannot authorize retirement.
+            pinned.add(candidate["id"])
+            if branch in anchors:
+                wait_keys.add(key)
+    # Do not manufacture uniqueness by retiring another receipt of a wait's key.
+    pinned.update(candidate["id"] for candidate in candidates
+                  if (candidate["entry"]["branch"], candidate["entry"]["code_digest"]) in wait_keys)
+
+    exact_victims = {candidate["id"] for candidate in candidates
+                     if candidate["id"] not in pinned and "snapshot_id" in candidate["record"]}
+    if exact_victims:
+        try:
+            pinned.update(_resolution_receipts(items, policy, exact_victims))
+        except (Busy, Uncertain, *UNCERTAIN):
+            pinned.update(exact_victims)
 
     target = _project_lineage_target(project_root)
     if target is not None:

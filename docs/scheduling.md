@@ -710,28 +710,35 @@ existing publication lock through the work-item append. Caller-supplied digest,
 branch, SHA or publication ID overrides are refused. Stored reads revalidate the
 immutable snapshot/digest and pinned branch, not current configuration or rolling
 history membership. A later snapshot or branch-head change never rebases the wait.
-With `vcs.ci_wait_descendants = true` (the default), the host may also
-observe a published snapshot that is a **strict descendant** of the pinned
-snapshot. Every snapshot carries an immutable binary-lifting ancestor fact
-recorded at creation; the proof follows at most `limits.history_index` lifting
-entries, so a descendant beyond the rolling history window can still be
-proven. Snapshots without the fact use a bounded parent walk instead. History
-order alone proves nothing; missing or incomplete facts, missing manifests and
-over-budget reads cannot resolve a wait. `false` preserves exact-only
-observation. Receipt-pinned `ci`
-waits do not use descendants. Neither policy nor a later publication changes the
-original wait, its branch, or its delivery binding.
+With `vcs.ci_wait_descendants = true` (the default), the host searches both the
+rolling snapshot history and exact snapshot IDs from the bounded local receipt
+index. A snapshot-bearing receipt can introduce a candidate even after its
+snapshot leaves rolling history, including when the receipt is recorded late
+while the manifest still exists. The bounded key index drives discovery;
+polling does not scan the receipt directory. Receipts without a snapshot ID
+still use only the original pin and rolling history. `false` keeps exact-only observation, and receipt-pinned `ci` waits
+never use descendants. None of this rebases the original wait.
 
-For each exact or descendant target, the host CI-wait poll searches local
-completed publication receipts for that snapshot's whole code digest and the
-wait's immutable branch, using the bounded receipt listing in strict mode.
-Exactly one validated match is required: none, multiple matches (even at
-the same SHA), truncated/scan-stopped enumeration, unsafe or corrupt candidate
-records remain pending. Ordinary publication listings still skip invalid records;
-this uniqueness consumer cannot use a skipped record as proof of absence. Both
-product and operator-recorded external receipts use their existing validation.
-The receipt records the whole capture identity; any public-source projection
-retains its separate identity and is not treated as the whole snapshot.
+A different candidate must be a **strict descendant** of the wait's pin.
+Immutable binary-lifting facts bound each proof to `limits.history_index`
+lift reads plus endpoint reads, with a bounded parent walk for older snapshots.
+For an exact snapshot-bearing receipt whose distance exceeds one lift window,
+polling validates a lift and checkpoints the new frontier for the next due
+tick. It resumes even on a quiet change stream or after restarting the daemon.
+No status read uses that receipt until the ancestry proof reaches the exact
+pin. GC uses its validated manifest inventory to protect the required route
+for live waits, even before a checkpoint is written. History or receipt order
+and a claimed distance cannot prove ancestry. Polling skips proven negatives;
+unavailable evidence is not a match. Strict automatic-reopen reconciliation
+remains a separate single-window check and stops on uncertain evidence.
+
+Both exact and descendant targets require one validated indexed receipt for
+the wait's branch and the target's whole-capture digest. Zero or multiple
+matches (even at the same SHA) cannot resolve a wait. An unsafe, corrupt or
+incomplete index is not proof of absence. If the selected receipt records a
+snapshot ID, it must equal the exact snapshot being observed: another
+snapshot with the same digest cannot use that receipt. The public-source
+projection identifies the filtered Git tree separately.
 
 Only after this match does the host query the receipt's exact published SHA.
 The declared terminal predicate below is unchanged. Explicit partial/unknown

@@ -22,7 +22,8 @@ versioned lineage observation; the product receipt carries the same nested
 observation without changing its publication identity. A filtered projection
 digest is never stored or compared as a ``code_digest``, and no exact
 whole-snapshot match is claimed for a filtered tree. Legacy records stay
-readable and are never rewritten; new external writes require schema 3 or 4.
+readable and are never rewritten. Schema 5 binds an exact snapshot; unbound
+external callers retain schemas 3 and 4.
 
 The writer-owned key index (``publication-keys/receipt-key-index.json``) also
 serves as the complete receipt inventory of a non-strict listing. Schema-3
@@ -88,6 +89,29 @@ EXTERNAL_PROJECTION_FIELDS = EXTERNAL_FIELDS | set(PROJECTION_KEYS)
 EXTERNAL_LINEAGE_SCHEMA = 4
 #: Exact fields of an external receipt with a lineage observation.
 EXTERNAL_LINEAGE_FIELDS = EXTERNAL_PROJECTION_FIELDS | {"lineage"}
+#: A snapshot-bound external identity, with optional lineage as before.
+EXTERNAL_SNAPSHOT_SCHEMA = 5
+
+
+def _check_snapshot_id(snapshot_id):
+    if not isinstance(snapshot_id, str) or not DIGEST.fullmatch(snapshot_id):
+        raise Denied("Invalid publication snapshot ID")
+
+
+def _check_snapshot_binding(snapshots, record):
+    if snapshots.binding(record["snapshot_id"])["code_digest"] != record["code_digest"]:
+        raise Denied("Publication snapshot digest mismatch")
+
+
+def _snapshot_store(project_root):
+    from .config import Limits
+    from .snapshot import Snapshots
+    limits = Limits()
+    return Snapshots(Path(project_root), excludes=(), max_file=limits.file_bytes,
+                     max_bytes=limits.snapshot_bytes, max_files=limits.snapshot_files,
+                     history_index=limits.history_index, create_dirs=False)
+
+
 #: Maximum UTF-8 bytes of a caller-supplied lineage JSON value.
 LINEAGE_JSON_BYTES = 4096
 
@@ -314,11 +338,10 @@ def _index_metadata(record: dict) -> dict:
 def _external_record(record, publication_id: str) -> dict:
     """Validate one external receipt record against its stable publication ID.
 
-    Schema: exactly the recorded fields, schema 2 (legacy), 3, or 4 with a
-    lineage observation, operation ``external``, and a publication ID equal
-    to the file name and to the digest of its identity. Schema 4 carries
-    exactly the schema-3 fields plus ``lineage``; schema 2/3 never carry
-    lineage. The outer receipt identity is validated here; lineage validity
+    Schema 2 is legacy, 3 binds a projection, 4 adds lineage, and 5 binds an
+    exact snapshot ID with optional lineage. The operation is ``external``;
+    the publication ID equals the file name and the digest of its identity.
+    This validates receipt bytes, not current snapshot availability. Lineage
     is projected separately so a malformed optional observation becomes
     unknown without suppressing otherwise valid CI status.
     Bounds: 8 KiB record (read bound), 40/64-hex commit SHAs, a 64-hex code
@@ -328,24 +351,23 @@ def _external_record(record, publication_id: str) -> dict:
     """
     if not isinstance(record, dict):
         raise Denied(f"Invalid external publication receipt: {publication_id}")
-    if record.get("schema") == EXTERNAL_SCHEMA:
-        if set(record) != EXTERNAL_FIELDS:
-            raise Denied(f"Invalid external publication receipt: {publication_id}")
-        projection = None
-    elif record.get("schema") == PROJECTION_SCHEMA:
-        if set(record) != EXTERNAL_PROJECTION_FIELDS:
-            raise Denied(f"Invalid external publication receipt: {publication_id}")
-        projection = _projection_of(record)
-        assert projection is not None
-        _check_projection(projection["schema"], projection["algorithm"], projection["digest"])
-    elif record.get("schema") == EXTERNAL_LINEAGE_SCHEMA:
-        if set(record) != EXTERNAL_LINEAGE_FIELDS:
-            raise Denied(f"Invalid external publication receipt: {publication_id}")
-        projection = _projection_of(record)
-        assert projection is not None
-        _check_projection(projection["schema"], projection["algorithm"], projection["digest"])
-    else:
+    schema = record.get("schema")
+    fields = {
+        EXTERNAL_SCHEMA: EXTERNAL_FIELDS,
+        PROJECTION_SCHEMA: EXTERNAL_PROJECTION_FIELDS,
+        EXTERNAL_LINEAGE_SCHEMA: EXTERNAL_LINEAGE_FIELDS,
+        EXTERNAL_SNAPSHOT_SCHEMA: EXTERNAL_PROJECTION_FIELDS | {"snapshot_id"},
+    }
+    if type(schema) is not int or schema not in fields:
         raise Denied(f"Invalid external publication receipt: {publication_id}")
+    expected = fields[schema]
+    if schema == EXTERNAL_SNAPSHOT_SCHEMA and "lineage" in record:
+        expected = expected | {"lineage"}
+    if set(record) != expected:
+        raise Denied(f"Invalid external publication receipt: {publication_id}")
+    projection = _projection_of(record)
+    if schema != EXTERNAL_SCHEMA:
+        _check_projection(projection["schema"], projection["algorithm"], projection["digest"])
     if (record.get("op") != EXTERNAL_OP
             or record.get("publication_id") != publication_id):
         raise Denied(f"Invalid external publication receipt: {publication_id}")
@@ -356,6 +378,9 @@ def _external_record(record, publication_id: str) -> dict:
         identity = {**identity, "projection_schema": projection["schema"],
                     "projection_algorithm": projection["algorithm"],
                     "projection_digest": projection["digest"]}
+    if schema == EXTERNAL_SNAPSHOT_SCHEMA:
+        _check_snapshot_id(record["snapshot_id"])
+        identity["snapshot_id"] = record["snapshot_id"]
     try:
         computed = digest(canonical(identity))
     except (TypeError, ValueError) as exc:
@@ -382,12 +407,26 @@ def _external_record(record, publication_id: str) -> dict:
     return record
 
 
+def _check_product_receipt(intent, receipt):
+    published_sha = receipt.get("published_sha")
+    if (not isinstance(published_sha, str) or not SHA.fullmatch(published_sha)
+            or {k: v for k, v in receipt.items() if k not in ("lineage", "snapshot_id")}
+            != {**intent, "published_sha": published_sha}):
+        raise Denied(f"Invalid publication receipt: {intent['publication_id']}")
+    if "snapshot_id" in receipt:
+        if intent["schema"] != PROJECTION_SCHEMA:
+            raise Denied("Invalid product publication snapshot binding")
+        _check_snapshot_id(receipt["snapshot_id"])
+
+
 def _summary(record: dict) -> dict:
     """Project one validated receipt onto its caller-visible fields."""
     summary = {"publication_id": record["publication_id"], "op": record["op"],
                "branch": record["branch"], "published_sha": record["published_sha"],
                "code_digest": record["code_digest"], "approval": record["approval"],
                "source_commit": record.get("source_commit"), "run": record.get("run")}
+    if "snapshot_id" in record:
+        summary["snapshot_id"] = record["snapshot_id"]
     projection = _projection_of(record)
     if projection is not None:
         summary = {**summary, "projection_schema": projection["schema"],
@@ -592,10 +631,7 @@ class Publication:
             identifier(intent["run"])
             if dispatched != {"publication_id": publication_id}:
                 raise Denied(f"Invalid publication dispatch marker: {publication_id}")
-            published_sha = receipt.get("published_sha")
-            if (not isinstance(published_sha, str) or not SHA.fullmatch(published_sha)
-                    or {k: v for k, v in receipt.items() if k != "lineage"} != {**intent, "published_sha": published_sha}):
-                raise Denied(f"Invalid publication receipt: {publication_id}")
+            _check_product_receipt(intent, receipt)
             validated = receipt
         with _VALIDATED_RECEIPTS_LOCK:
             _VALIDATED_RECEIPTS[key] = deepcopy(validated)
@@ -625,10 +661,9 @@ class Publication:
         if dispatched is not None and dispatched != {"publication_id": self.id}:
             raise Denied(f"Invalid publication dispatch marker: {self.id}")
         if receipt is not None:
-            sha = receipt.get("published_sha")
-            if (dispatched is None or not isinstance(sha, str) or not SHA.fullmatch(sha)
-                    or {k: v for k, v in receipt.items() if k != "lineage"} != {**intent, "published_sha": sha}):
+            if dispatched is None:
                 raise Denied(f"Invalid publication receipt: {self.id}")
+            _check_product_receipt(intent, receipt)
             # A previous caller may have failed at directory fsync after the
             # receipt rename. Re-establish durability before acknowledging it.
             sync_dir(self.root)
@@ -649,6 +684,7 @@ class Publication:
                         code_digest: str, approval: str, source_commit: str | None = None,
                         run: str | None = None, projection: dict | None = None,
                         lineage=None, lineage_target=None,
+                        snapshot_id: str | None = None, snapshots=None,
                         policy: PublicationEvidence | None = None) -> dict:
         """Record one operator-run publication as a durable receipt.
 
@@ -670,9 +706,12 @@ class Publication:
         the observation is bound to that descriptor and must match it;
         without it the observation stays unbound legacy. Lineage never
         enters the publication ID. A receipt without lineage stays unknown.
-        Identity: the publication ID is the digest of the operation, branch,
-        code digest, published SHA and projection, so the same
-        publication keeps one ID. Bounds: 8 KiB record, 256 characters per
+        With ``snapshot_id``, schema 5 also binds that exact stored manifest to
+        the code digest and includes the ID in the publication identity. The
+        binding is checked under snapshot GC exclusion, even on replay. The
+        manifest need not still be in rolling history. Unbound receipts keep
+        the existing identity: operation, branch, code digest, SHA, projection.
+        Bounds: 8 KiB record, 256 characters per
         reference, lineage JSON at most 4096 UTF-8 bytes. Trust: the operator
         asserts this content; the product never infers a published SHA or
         ancestry from a branch head. Retry: none; the write is create-only
@@ -702,6 +741,9 @@ class Publication:
                  "projection_algorithm": projection["algorithm"],
                  "projection_digest": projection["digest"]}
         identity = {**identity, **extra}
+        if snapshot_id is not None:
+            _check_snapshot_id(snapshot_id)
+            identity["snapshot_id"] = snapshot_id
         from . import lineage as lineage_module
         validated = None
         if lineage is not None:
@@ -728,27 +770,31 @@ class Publication:
             if validated is None:
                 raise Denied("Invalid lineage observation for external publication")
         compared = ("branch", "published_sha", "code_digest", "approval",
-                    "source_commit", "run", *PROJECTION_KEYS, "lineage")
+                    "source_commit", "run", *PROJECTION_KEYS, "lineage", "snapshot_id")
         publication_id = digest(canonical(identity))
         store = cls.__new__(cls)
         store.id = publication_id
         store.root = Path(project_root) / "evidence" / "publications"
         store.identity = identity
+        schema = PROJECTION_SCHEMA if validated is None else EXTERNAL_LINEAGE_SCHEMA
+        record = {**identity, "schema": schema, "publication_id": publication_id,
+                  "approval": approval, "source_commit": source_commit, "run": run,
+                  "recorded_at": now()}
         if validated is not None:
-            record = {"schema": EXTERNAL_LINEAGE_SCHEMA, "publication_id": publication_id,
-                      "op": EXTERNAL_OP, "branch": branch, "published_sha": published_sha,
-                      "code_digest": code_digest, "approval": approval,
-                      "source_commit": source_commit, "run": run, "recorded_at": now(),
-                      **extra, "lineage": validated}
-        else:
-            record = {"schema": PROJECTION_SCHEMA, "publication_id": publication_id,
-                      "op": EXTERNAL_OP, "branch": branch, "published_sha": published_sha,
-                      "code_digest": code_digest, "approval": approval,
-                      "source_commit": source_commit, "run": run, "recorded_at": now(),
-                      **extra}
-        # Observe the directory before this writer creates its lock or
-        # receipt file; the index must describe exactly this state. It also
-        # covers the replay path, which writes no receipt at all.
+            record["lineage"] = validated
+        if snapshot_id is not None:
+            record["schema"] = EXTERNAL_SNAPSHOT_SCHEMA
+        with kernel_lock(Path(project_root) / "locks" / "publication.lock"):
+            if snapshot_id is not None:
+                snapshots = snapshots if snapshots is not None else _snapshot_store(project_root)
+                if snapshots.root != Path(project_root):
+                    raise Denied("Invalid publication snapshot store")
+                _check_snapshot_binding(snapshots, record)
+            return cls._commit_external(store, record, policy, compared)
+
+    @classmethod
+    def _commit_external(cls, store, record, policy, compared):
+        publication_id = store.id
         before_stamp = _directory_stamp(store.root)
         with kernel_lock(store.lock):
             try:
@@ -1357,6 +1403,7 @@ class Publication:
         return observation.resolve(branch, code_digest)
 
     def complete(self, intent: dict, published_sha: str, observation=None, *,
+                 snapshot_id: str | None = None, snapshots=None,
                  policy: PublicationEvidence | None = None) -> dict:
         if not isinstance(published_sha, str) or not SHA.fullmatch(published_sha):
             raise Denied(f"Invalid published SHA: {self.id}")
@@ -1365,9 +1412,17 @@ class Publication:
             receipt["lineage"] = observation
         before_stamp = _directory_stamp(self.root)
         cls = type(self)
-        cls._write_with_key_index(self, receipt, "receipt",
-                                  policy if policy is not None else PublicationEvidence(),
-                                  before_stamp)
+        if snapshot_id is not None:
+            _check_snapshot_id(snapshot_id)
+            receipt["snapshot_id"] = snapshot_id
+        with kernel_lock(self.root.parent.parent / "locks" / "publication.lock"):
+            if snapshot_id is not None:
+                if snapshots is None or snapshots.root != self.root.parent.parent:
+                    raise Denied("Invalid publication snapshot store")
+                _check_snapshot_binding(snapshots, receipt)
+            cls._write_with_key_index(self, receipt, "receipt",
+                                     policy if policy is not None else PublicationEvidence(),
+                                     before_stamp)
         return receipt
 
 
@@ -1378,25 +1433,37 @@ class ReceiptKeyObservation:
     the SHA-256 of every indexed receipt against one bounded no-follow read of
     its bytes. Later answers resolve distinct (branch, code_digest) keys from
     those same bytes with the ordinary candidate validation. Only the bytes of
-    unambiguous candidates are retained; all other reads are checked and
-    discarded. Bounds are the one ``KEY_INDEX_BYTES`` index artifact, whose
+    unambiguous candidates are retained during discovery; GC requests the
+    complete inventory, including ambiguous keys. Bounds are the one ``KEY_INDEX_BYTES`` index artifact, whose
     byte capacity bounds the receipt inventory, and ``RECORD_BYTES`` per
     receipt; no record-count bound is applied. No receipt-directory
     enumeration, long-lived process cache or cross-poll reuse is introduced:
     the observation dies with the call that owns it.
     """
 
-    def __init__(self, project_root, policy):
+    def __init__(self, project_root, policy, *, all_receipts=False):
         self.root = Path(project_root)
         self.policy = policy
         self._loaded = False
+        self._error = None
         self._generation = None
         self._keys = {}
         self._observed = {}
+        self._all_receipts = all_receipts
+        self._snapshot_receipts = {}
+        self._branch_keys = {}
 
     def _load(self):
-        if self._loaded:
-            return
+        if not self._loaded:
+            try:
+                self._read_inventory()
+            except (Denied, LimitExceeded, OSError, ValueError) as exc:
+                self._error = exc.with_traceback(None)
+            self._loaded = True
+        if self._error is not None:
+            raise self._error.with_traceback(None)
+
+    def _read_inventory(self):
         store = Publication._receipt_store(self.root)
         index = Publication._read_key_index(store, self.policy)
         if index is not None:
@@ -1408,7 +1475,11 @@ class ReceiptKeyObservation:
             for key in index["keys"]:
                 self._keys.setdefault(
                     (key["branch"], key["code_digest"]), []).extend(key["publication_ids"])
-            candidates = {ids[0] for ids in self._keys.values() if len(ids) == 1}
+            candidates = set()
+            for (branch, code_digest), ids in self._keys.items():
+                if self._all_receipts or len(ids) == 1:
+                    self._branch_keys.setdefault(branch, []).append((code_digest, ids))
+                    candidates.update(ids)
             for entry in index["entries"]:
                 name = _receipt_file_name(entry["publication_id"], entry["kind"])
                 try:
@@ -1420,7 +1491,8 @@ class ReceiptKeyObservation:
                     raise Denied("Publication evidence changed")
                 if entry["publication_id"] in candidates:
                     self._observed[entry["publication_id"]] = {entry["kind"]: (raw, sha)}
-        self._loaded = True
+        elif self._all_receipts and _directory_stamp(store.root) is not None:
+            raise Denied("Missing publication key index")
 
     def generation(self):
         """Head of the validated key index; ``None`` means no index exists."""
@@ -1434,11 +1506,61 @@ class ReceiptKeyObservation:
         if len(ids) != 1:
             return None
         publication_id = ids[0]
+        receipt = self._receipt(publication_id)
+        if receipt["code_digest"] != code_digest or receipt["branch"] != branch:
+            return None
+        return publication_id
+
+    def _receipt(self, publication_id):
         observed = self._observed.get(publication_id)
         if observed is None:
             raise Denied("Publication evidence changed")
         store = Publication._receipt_store_for_id(self.root, publication_id)
-        receipt = Publication._validated_receipt(store, publication_id, observed=observed)
-        if receipt["code_digest"] != code_digest or receipt["branch"] != branch:
-            return None
-        return publication_id
+        return Publication._validated_receipt(store, publication_id, observed=observed)
+
+    def snapshot_receipts(self, branch, snapshots, *, strict=False):
+        """Unique exact bindings for discovery. Ambiguity never selects a receipt."""
+        if snapshots.root != self.root:
+            raise Denied("Invalid publication snapshot store")
+        self._load()
+        if branch not in self._snapshot_receipts:
+            receipts, error = [], None
+            for code_digest, ids in self._branch_keys.get(branch, ()):
+                if len(ids) != 1:
+                    continue
+                try:
+                    # Neither legacy shape can add a snapshot without this
+                    # member. Leave it on the existing on-demand validation
+                    # path. Escaped names and UTF-16/32 need the full parser.
+                    observed = self._observed[ids[0]]
+                    raw, _ = next(iter(observed.values()))
+                    if b'"snapshot_id"' not in raw and b"\\u" not in raw and b"\0" not in raw:
+                        continue
+                    receipt = self._receipt(ids[0])
+                    if (receipt["branch"], receipt["code_digest"]) != (branch, code_digest):
+                        raise Denied("Publication key index receipt mismatch")
+                    if "snapshot_id" in receipt:
+                        _check_snapshot_binding(snapshots, receipt)
+                        receipts.append(receipt)
+                except (Denied, LimitExceeded, OSError, ValueError) as exc:
+                    error = error or exc.with_traceback(None)
+            receipts.sort(key=_receipt_order)
+            self._snapshot_receipts[branch] = tuple(receipts), error
+        receipts, error = self._snapshot_receipts[branch]
+        if strict and error is not None:
+            raise error.with_traceback(None)
+        return (deepcopy(receipt) for receipt in receipts)
+
+    def retained_receipts(self):
+        """Complete retention inventory, including ambiguous keys, or fail closed."""
+        if not self._all_receipts:
+            raise Denied("Publication retention requires a complete inventory")
+        self._load()
+        for branch, keys in self._branch_keys.items():
+            for code_digest, ids in keys:
+                for publication_id in ids:
+                    receipt = self._receipt(publication_id)
+                    if (receipt["branch"], receipt["code_digest"]) != (branch, code_digest):
+                        raise Denied("Publication key index receipt mismatch")
+                    if "snapshot_id" in receipt:
+                        yield receipt

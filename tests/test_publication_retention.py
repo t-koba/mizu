@@ -134,6 +134,17 @@ class CollectionTests(RetentionFixture):
         self.assertFalse(index["incomplete"])
         self.assertEqual(Publication.list_receipts(self.root, policy=self.policy)["total"], 1)
 
+    def test_unreferenced_snapshot_receipt_does_not_pin_itself(self):
+        snapshots = self.project.snapshots
+        (self.project.workspace / "app.py").write_text("Unpublished capture")
+        snapshot = snapshots.create(snapshots.capture_files(self.project.workspace),
+                                    goal="Goal", state="State", run=None,
+                                    outcome="wait", summary="Capture to publish externally")
+        bound = self.record(1, code=snapshot["code_digest"], snapshot_id=snapshot["id"])
+        newest = self.record(2)
+        self.assertEqual(self.ids(), {newest["publication_id"]})
+        self.assertNotIn(bound["publication_id"], self.ids())
+
     def test_repeated_no_ci_publications_leave_no_orphan_seek_proofs(self):
         records = [self.record(number) for number in range(1, 6)]
         live = records[-1]["publication_id"]
@@ -334,6 +345,27 @@ class CollectionTests(RetentionFixture):
                                       also_pinned["publication_id"],
                                       newest["publication_id"]})
         self.assertNotIn(middle["publication_id"], self.ids())
+
+    def test_publication_wait_keeps_legacy_anchor_receipt_after_history_rollover(self):
+        snapshots = self.project.snapshots
+        snapshots.history_index = 8
+        anchor = snapshots.get()
+        self.block("legacy-publication-wait", {
+            "kind": "publication_ci", "snapshot_id": anchor["id"], "checks": ["unit"]})
+        receipt = self.record(1, code=anchor["code_digest"])
+
+        for number in range(8):
+            (self.project.workspace / "app.py").write_text(f"revision {number}\n", encoding="utf-8")
+            capture = snapshots.capture_files(self.project.workspace)
+            child = snapshots.create(capture, goal="Goal", state="State", run=None,
+                                     outcome="wait", summary=f"Roll history {number}")
+            snapshots.publish(child)
+        self.assertNotIn(anchor["id"], snapshots._history_ids())
+
+        newest = self.record(2)  # Runs reference discovery and receipt retirement.
+        self.assertIn(receipt["publication_id"], self.ids())
+        self.assertIn(newest["publication_id"], self.ids())
+        self.assertEqual(Publication.read_receipt(self.root, receipt["publication_id"]), receipt)
 
     def test_pending_ci_and_publication_waits_pin_their_receipts(self):
         self.policy = PublicationEvidence(record_limit=5)

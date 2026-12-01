@@ -1213,8 +1213,8 @@ top of `ci_wake`, `check_result_wake`, queue wake declarations and
 (default `true`, must be a boolean) separately enables or refuses the held
 snapshot-fact route for that role; setting it to `false` means the role never
 receives those facts even when `held_fact` is listed. System-created snapshots
-have no author, and an externally recorded publication has no role author in
-scope, so neither wakes a role.
+have no author. An external publication emits `published` only when its receipt
+binds the exact retained snapshot; an unbound receipt does not wake an author.
 
 A role subscribing to `unit_failure` sees at most one row per other configured
 source role: the latest fact under `health/events/<source>.json` whose
@@ -2130,7 +2130,7 @@ best-effort daemon periodic fetch.
 | `diagnostic_bytes` | `2048` | Maximum stderr tail on a nonzero exit or optional VCS CI typed-outcome diagnostic (0–8192; `0` disables); both are labelled `external-untrusted` and model-visible. The typed text is informational and never changes outcome validation |
 | `ci_branch` | `""` | CI/reporting branch exposed only to `vcs_read` roles and included in the default CI wake set when nonempty |
 | `default_branch` | `""` (shipped example: `"main"`) | Default branch added to the CI live-ref inventory and used as the empty-workspace poll target and for the `sync` receipt `upstream` SHA; empty adds no branch and leaves `upstream` null |
-| `ci_wait_descendants` | `true` | Strict boolean: snapshot-bound `publication_ci` waits may observe a published strict descendant whose ancestry is proven by immutable snapshot facts, each proof bounded by `limits.history_index` reads rather than total parent edges; `false` keeps exact-only matching. Snapshots without the fact fall back to a bounded parent walk. Existing receipt-pinned `ci` waits are unchanged; see [CI waits](scheduling.md#exact-sha-work-item-ci-waits) |
+| `ci_wait_descendants` | `true` | Strict boolean: snapshot-bound `publication_ci` waits may observe a published strict descendant whose ancestry is proven by immutable snapshot facts. Exact snapshot-bearing receipts can resume across poll ticks; each proof window is bounded by `limits.history_index` lift reads plus endpoint reads rather than total parent edges; `false` keeps exact-only matching. Snapshots without the fact fall back to a bounded parent walk. Existing receipt-pinned `ci` waits are unchanged; see [CI waits](scheduling.md#exact-sha-work-item-ci-waits) |
 | `ci_wake_extra_branches` | `[]` | Add up to 64 valid branch names to the CI wake set; deduplicated with `ci_branch`; empty preserves existing default behavior |
 | `ci_cache_max_branches` | `128` | Retained branches per failure/success map (integer 1–2048); effective capacity is the maximum of this value, the deduplicated selected wake-branch count, and one |
 | `ci_cache_max_checks_per_branch` | `16` | Retained rows per branch (integer 1–1024, bounded by the local VCS status-parser cap); effective branch capacity times this value must not exceed 2048 |

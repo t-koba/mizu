@@ -28,6 +28,10 @@ class ContextVcsPublishMixin:
         if captured.get("skipped"):
             raise Denied("Publication requires a representable snapshot")
         code_digest = captured["code_digest"]
+        authored = self.snapshot if isinstance(getattr(self, "snapshot", None), dict) else None
+        snapshot_id = (authored["id"] if authored is not None
+                       and authored.get("code_digest") == code_digest
+                       and isinstance(authored.get("id"), str) else None)
         from .distribution import public_source_identity
         try:
             projection = public_source_identity(captured.get("files", {}))
@@ -67,6 +71,7 @@ class ContextVcsPublishMixin:
                         raise Denied(f"VCS publication {publication.id}: {exc}") from exc
                     receipt = publication.complete(
                         intent, data["published_sha"], data.get("lineage"),
+                        snapshot_id=snapshot_id, snapshots=self.project.snapshots,
                         policy=self.config.publication_evidence)
                 else:
                     # Retain a run-local observation even on a durable replay.
@@ -82,13 +87,12 @@ class ContextVcsPublishMixin:
         # A durable receipt wakes the author of the trusted opening snapshot
         # only when that exact tree was published. The bounded fact store
         # suppresses replay while this evidence identity remains retained; an
-        # evicted fact can be re-emitted. External operator receipts have no
-        # role author in scope and stay silent.
-        authored = self.snapshot if isinstance(getattr(self, "snapshot", None), dict) else None
+        # evicted fact can be re-emitted. The separate CLI receipt path uses
+        # its own exact snapshot binding; unbound receipts stay silent and
+        # never borrow this publisher context's author.
         published_id = receipt.get("publication_id")
-        if (authored is not None and authored.get("code_digest") == code_digest
-                and isinstance(authored.get("id"), str)
-                and published_id == publication.id):
+        if (snapshot_id is not None and published_id == publication.id
+                and receipt.get("snapshot_id") == snapshot_id):
             held_fact_events.emit_snapshot_fact(
                 self.project, authored, "published",
                 held_fact_events.fact_detail("published", authored["id"], published_id),

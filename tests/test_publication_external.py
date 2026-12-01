@@ -5,19 +5,20 @@ Offline only: no adapter, no network, no real publication.
 import dataclasses
 import io
 import json
+import time
 import uuid
 from contextlib import contextmanager
 from unittest.mock import Mock, patch
 
 from support import Fixture, set_project_target
-from mizu import publication
+from mizu import held_fact_events, publication
 from mizu.cli import execute, parser
 from mizu.config import PublicationEvidence
 from mizu.errors import Denied
 from mizu.fs import canonical, digest, mkdir
 from mizu.publication import Publication
 from mizu.distribution import public_source_identity
-from mizu.runtime import Context
+from mizu.runtime import Context, should_run
 
 SHA = "a" * 40
 OTHER_SHA = "b" * 40
@@ -496,6 +497,83 @@ class ExternalPublicationTests(Fixture):
         for extra in ({"sha": SHA}, {"publication_id": record["publication_id"]}, {"id": "x"}):
             with self.subTest(extra=extra), self.assertRaises(Denied):
                 ctx.handle("vcs_read", {"op": "publications", **extra})
+
+    def cli_record(self, code_digest, *extra):
+        projection = public_source_identity({})
+        return execute(parser().parse_args([
+            "--config", str(self.file), "publication", "record", "sample",
+            "--branch", BRANCH, "--published-sha", SHA, "--approval", APPROVAL,
+            "--code-digest", code_digest, "--projection-schema", str(projection["schema"]),
+            "--projection-algorithm", projection["algorithm"], "--projection-digest", projection["digest"],
+            *extra]))
+
+    def park_writer(self):
+        current = self.project.snapshots.get()
+        snapshot = self.project.snapshots.create(
+            self.project.snapshots.capture_files(self.project.workspace),
+            goal=self.project.goal, state="Awaiting publication", run=None,
+            outcome="wait", summary="Park the writer until a fact arrives",
+            wake_at=time.time() + 86400, wake_generation=self.project.control()["wake_generation"],
+            author="worker", parent=current["id"])
+        self.project.snapshots.publish(snapshot)
+        self.assertFalse(should_run(self.project, snapshot, role_name="worker"))
+        return snapshot
+
+    def test_cli_bound_receipt_wakes_writer_once_for_exact_snapshot(self):
+        bound = self.park_writer()
+        args = (bound["code_digest"], "--snapshot-id", bound["id"])
+        receipt = self.cli_record(*args)
+        self.assertEqual(Publication.read_receipt(self.root, receipt["publication_id"]), receipt)
+        self.assertTrue(should_run(self.project, bound, role_name="worker"))
+        events = held_fact_events.pending(self.project, "worker")["events"]
+        self.assertEqual([(row["kind"], row["detail"]) for row in events],
+                         [("published", f"published:{bound['id']}:{receipt['publication_id']}")])
+
+        self.assertEqual(self.cli_record(*args), receipt)
+        self.assertEqual(held_fact_events.pending(self.project, "worker")["events"], events)
+
+    def test_cli_unbound_receipt_does_not_wake_matching_current_author(self):
+        parked = self.park_writer()
+        receipt = self.cli_record(parked["code_digest"])
+        self.assertNotIn("snapshot_id", receipt)
+        self.assertEqual(held_fact_events.pending(self.project, "worker")["events"], [])
+        self.assertFalse(should_run(self.project, parked, role_name="worker"))
+
+    def test_cli_returns_durable_receipt_if_snapshot_disappears_after_commit(self):
+        parked = self.park_writer()
+        commit_external = Publication._commit_external
+
+        def commit_then_remove_manifest(*args, **kwargs):
+            receipt = commit_external(*args, **kwargs)
+            (self.root / "snapshots" / f"{parked['id']}.json").unlink()
+            return receipt
+
+        with patch.object(Publication, "_commit_external", side_effect=commit_then_remove_manifest):
+            receipt = self.cli_record(parked["code_digest"], "--snapshot-id", parked["id"])
+        self.assertEqual(Publication.read_receipt(self.root, receipt["publication_id"]), receipt)
+        self.assertEqual(held_fact_events.pending(self.project, "worker")["events"], [])
+
+    def test_cli_snapshot_binding_checks_manifest_and_changes_identity(self):
+        snap = self.project.snapshots.get()
+
+        def record(code, sid):
+            return self.cli_record(code, "--snapshot-id", sid)
+
+        with self.assertRaisesRegex(Denied, "digest mismatch"):
+            record(OTHER_DIGEST, snap["id"])
+        with self.assertRaisesRegex(Denied, "Snapshot not found"):
+            record(snap["code_digest"], "f" * 64)
+        bound = record(snap["code_digest"], snap["id"])
+        self.assertEqual(bound["schema"], publication.EXTERNAL_SNAPSHOT_SCHEMA)
+        self.assertEqual(bound["snapshot_id"], snap["id"])
+        self.assertEqual(record(snap["code_digest"], snap["id"]), bound)
+        legacy = self.record(code_digest=snap["code_digest"])
+        self.assertNotEqual(bound["publication_id"], legacy["publication_id"])
+        self.assertNotIn("snapshot_id", legacy)
+        path = self.root / "evidence" / "publications" / (bound["publication_id"] + ".external.json")
+        path.write_bytes(canonical({**bound, "snapshot_id": "f" * 64}))
+        with self.assertRaisesRegex(Denied, "identity"):
+            Publication.read_receipt(self.root, bound["publication_id"])
 
     def test_cli_record_and_list_round_trip(self):
         args = parser().parse_args([

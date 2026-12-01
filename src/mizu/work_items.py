@@ -475,13 +475,15 @@ class WorkItems:
                 write_json(directory / "create.json", record, exclusive=True)
             return {"record": record, "created": True}
 
-    def _iter_items(self, *, recover: bool):
+    def _iter_items(self, *, recover: bool, name_limit: int | None = None):
         """Yield (item id, creation record, validated revisions) for every seeded item."""
         directory = self.root / "work-items"
         if not _directory(directory):
             return
         with os.scandir(directory) as entries:
-            for entry in entries:
+            for count, entry in enumerate(entries, 1):
+                if name_limit is not None and count > name_limit:
+                    raise LimitExceeded("Work-item directory scan exceeded its name bound")
                 if ITEM_ID.fullmatch(entry.name) is None or not _directory(directory / entry.name):
                     raise Denied("Invalid work-item directory entry")
                 revisions = self._history_revisions(entry.name, recover=recover)

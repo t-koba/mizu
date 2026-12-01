@@ -15,7 +15,7 @@ import uuid
 from dataclasses import asdict
 from time import time
 
-from . import lineage, vcs
+from . import ci_ancestry, lineage, vcs
 from .ci_requests import CiRequests
 from .errors import Busy, ConfigError, Denied, LimitExceeded
 from .fs import (MAX_FRAME, PREVIEW_BYTES, canonical, digest, identifier, loads_finite, lock,
@@ -23,7 +23,7 @@ from .fs import (MAX_FRAME, PREVIEW_BYTES, canonical, digest, identifier, loads_
 from .fs import now as observed_now
 from .shared_records import RECORD_BYTES, RECEIPT_BYTES, KindPolicy, SharedRecords, _token
 from .publication import Publication
-from .snapshot import SnapshotNotDescendant
+from .snapshot import SnapshotNotDescendant, SnapshotProofWindow
 from .vcs import _reject_terminal_controls, parse_status_checks
 from .vcs_poll_policy import DEFAULT_VCS_POLL_INTERVAL_SECONDS
 from .work_items import _directory, _timestamp
@@ -78,23 +78,36 @@ def normalize_publication(value, *, snapshots, branch=None, stored=False):
 
 
 def _resolved(store, wait, observed_snapshot=None, *, receipt_cache=None, wait_distance=None,
-               receipt_keys=None):
+               receipt_keys=None, ancestry_distance=None, resumed=None):
     if wait["kind"] == "ci":
+        if observed_snapshot is not None or ancestry_distance is not None or resumed is not None:
+            raise Denied("Receipt-pinned CI evidence cannot carry snapshot ancestry")
         return wait
     target = wait
     if observed_snapshot is not None:
         if (not isinstance(observed_snapshot, dict)
                 or set(observed_snapshot) != {"snapshot_id", "code_digest"}):
             raise Denied("Invalid observed CI snapshot")
-        if wait_distance is None:
-            snapshot = store.snapshots.require_descendant(
+        if resumed is not None:
+            snapshot, distance, proof, exact_receipt = resumed
+            if (snapshot['id'] != observed_snapshot['snapshot_id']
+                    or (ancestry_distance is not None and ancestry_distance != distance)):
+                raise Denied('Resumed CI snapshot proof mismatch')
+        elif ancestry_distance is not None:
+            snapshot = store.snapshots.verify_descendant_distance(
+                wait["snapshot_id"], observed_snapshot["snapshot_id"], ancestry_distance)
+            distance = ancestry_distance
+        elif wait_distance is None:
+            snapshot, distance = store.snapshots.require_descendant_proof(
                 wait["snapshot_id"], observed_snapshot["snapshot_id"])
         else:
-            wait_distance(observed_snapshot["snapshot_id"])
+            distance = wait_distance(observed_snapshot["snapshot_id"])
             snapshot = store.snapshots.get(observed_snapshot["snapshot_id"])
         if snapshot["code_digest"] != observed_snapshot["code_digest"]:
             raise Denied("Observed CI snapshot digest mismatch")
-        target = {**wait, **observed_snapshot}
+        target = {**wait, **observed_snapshot, "ancestry_distance": distance}
+    elif ancestry_distance is not None or resumed is not None:
+        raise Denied("Ancestry proof has no observed CI snapshot")
     # Reconciliation and polling may supply call-local caches. Other callers,
     # including evidence validation and transitions, list afresh by default.
     key = (wait["branch"], target["code_digest"])
@@ -113,9 +126,13 @@ def _resolved(store, wait, observed_snapshot=None, *, receipt_cache=None, wait_d
         publication_id = Publication.receipt_for_key(
             store.root, wait["branch"], target["code_digest"],
             policy=store.publication_evidence)
+    if resumed is not None and publication_id != exact_receipt:
+        return None
     if publication_id is not None:
         receipt = Publication.read_receipt(store.root, publication_id)
-        if receipt["code_digest"] != target["code_digest"] or receipt["branch"] != wait["branch"]:
+        if (receipt["code_digest"] != target["code_digest"] or receipt["branch"] != wait["branch"]
+                or receipt.get("snapshot_id", target["snapshot_id"]) != target["snapshot_id"]
+                or (resumed is not None and "snapshot_id" not in receipt)):
             return None
     if receipt_cache is not None and len(receipt_cache) < store.snapshots.history_index:
         receipt_cache[key] = publication_id
@@ -123,7 +140,10 @@ def _resolved(store, wait, observed_snapshot=None, *, receipt_cache=None, wait_d
         return None
     return {**wait, "publication_id": receipt["publication_id"], "sha": receipt["published_sha"],
             "snapshot_relation": "strict_descendant" if observed_snapshot is not None else "exact",
-            **({"observed_snapshot": observed_snapshot} if observed_snapshot is not None else {})}
+            **({"observed_snapshot": observed_snapshot,
+                "ancestry_distance": target["ancestry_distance"]}
+               if observed_snapshot is not None else {}),
+            **({"ancestry_prefix": proof} if resumed is not None else {})}
 
 
 def _complete_status(wait, data):
@@ -475,7 +495,17 @@ def _evidence(store, item, *, sync=True):
         return outcome
     if outcome is not None:
         raise Denied("Conflicting publication terminal evidence")
-    wait = _resolved(store, item["wait"], record.get("observed_snapshot"))
+    resumed = None
+    if "ancestry_prefix" in record:
+        observed = record.get("observed_snapshot")
+        if (item["wait"]["kind"] != "publication_ci" or not isinstance(observed, dict)
+                or type(record.get("ancestry_distance")) is not int):
+            raise Denied("Invalid resumed CI wait evidence")
+        receipt_id = record.get("publication_id")
+        resumed = (*ci_ancestry.verify(store, item, receipt_id, observed.get("snapshot_id"),
+                                      record["ancestry_prefix"]), receipt_id)
+    wait = _resolved(store, item["wait"], record.get("observed_snapshot"),
+                     ancestry_distance=record.get("ancestry_distance"), resumed=resumed)
     if wait is None:
         raise Denied("CI evidence has no unique matching publication")
     binding = ("publication_id", "branch", "sha")
@@ -493,6 +523,11 @@ def _evidence(store, item, *, sync=True):
     if "observed_snapshot" in wait:
         fields.add("observed_snapshot")
         binding += ("observed_snapshot",)
+        if "ancestry_distance" in record:
+            fields.add("ancestry_distance")
+            binding += ("ancestry_distance",)
+    if resumed is not None:
+        fields.add("ancestry_prefix")
     if (set(record) != fields or record["kind"] != "ci"
             or record["trust"] != "external-untrusted"
             or record["work_item"] != item["id"] or record["rev"] != item["rev"]
@@ -508,7 +543,7 @@ def _evidence(store, item, *, sync=True):
     # Recover a previous post-rename directory-sync failure before delivery.
     if sync:
         sync_dir(_path(store, item).parent)
-    event = {**record}
+    event = {key: value for key, value in record.items() if key != "ancestry_prefix"}
     if wait["kind"] == "publication_ci":
         event["snapshot_relation"] = wait["snapshot_relation"]
     return {**event, "evidence_digest": digest(canonical(record))}
@@ -708,6 +743,8 @@ def _envelope(item, event):
     identity = f"ci-wait:{item['id']}:{item['rev']}"
     if event.get("kind") == "publication_recorded":
         identity += ":publication-delivered-v1"
+    elif "ancestry_distance" in event:
+        identity += ":snapshot-proof-v2"
     elif "snapshot_relation" in event:
         identity += ":snapshot-relation-v1"
     return {"schema": 1, "id": identity,
@@ -720,22 +757,37 @@ _LEGACY_ACKNOWLEDGED = object()
 
 
 def _legacy_acknowledged(shared, envelope):
-    """Do not redeliver a receipted snapshot result under its versioned identity."""
+    """Do not redeliver a receipted result under an older snapshot identity."""
     event = envelope["payload"]
     if "snapshot_relation" not in event:
         return False
-    identity = envelope["id"].removesuffix(":snapshot-relation-v1")
-    legacy = {**envelope, "id": identity,
-              "payload": {key: value for key, value in event.items()
-                          if key != "snapshot_relation"}}
-    if shared._read(shared.record_name(identity), RECORD_BYTES) is not None:
-        _, computed = shared.get(identity)
-        if computed != digest(canonical(legacy)):
-            raise Denied("Legacy shared CI evidence differs from its source")
-        return shared.received(envelope["subject"]["holder"], identity, computed)
-    if shared._read(shared._receipt_name(envelope["subject"]["holder"], identity),
-                    RECEIPT_BYTES) is not None:
-        raise Denied("Legacy shared CI receipt has no record")
+    subject = envelope["subject"]
+    base = f"ci-wait:{subject['work_item']}:{subject['rev']}"
+    current = {key: value for key, value in event.items()
+               if key not in {"evidence_digest", "ancestry_distance"}}
+    if "ancestry_distance" in event:
+        prior = {**current, "evidence_digest": digest(canonical(current))}
+        variants = [({**envelope, "id": base + ":snapshot-relation-v1", "payload": prior},
+                     "Snapshot-proof shared CI evidence differs from its prior version")]
+        current = {key: value for key, value in current.items() if key != "snapshot_relation"}
+        variants.append(({**envelope, "id": base,
+                          "payload": {**current, "evidence_digest": digest(canonical(current))}},
+                         "Legacy shared CI evidence differs from its source"))
+    else:
+        current = {key: value for key, value in current.items() if key != "snapshot_relation"}
+        variants = [({**envelope, "id": base,
+                      "payload": {**current, "evidence_digest": digest(canonical(current))}},
+                     "Legacy shared CI evidence differs from its source")]
+    for legacy, error in variants:
+        identity = legacy["id"]
+        if shared._read(shared.record_name(identity), RECORD_BYTES) is not None:
+            _, computed = shared.get(identity)
+            if computed != digest(canonical(legacy)):
+                raise Denied(error)
+            return shared.received(subject["holder"], identity, computed)
+        if shared._read(shared._receipt_name(subject["holder"], identity),
+                        RECEIPT_BYTES) is not None:
+            raise Denied("Legacy shared CI receipt has no record")
     return False
 
 
@@ -929,8 +981,9 @@ def complete(context, finished):
                            manifest=context.ci_wait_manifest)
 
 
-def _candidates(store, item, descendants, *, newest_first=False, wait_distance=None):
-    """Discover bounded descendants; a supplied checker requires exact negatives."""
+def _candidates(store, item, descendants, *, newest_first=False, wait_distance=None,
+                receipt_keys=None, resume=None):
+    """Merge rolling history and exact receipt snapshots; strict discovery needs exact negatives."""
     wait = item["wait"]
     if wait["kind"] == "ci":
         yield "", None
@@ -948,7 +1001,21 @@ def _candidates(store, item, descendants, *, newest_first=False, wait_distance=N
             distance = wait_distance
         seen = {wait["snapshot_id"]}
         history = store.snapshots._history_ids()[-store.snapshots.history_index:]
-        for sid in reversed(history) if newest_first else history:
+        keys = receipt_keys if receipt_keys is not None else _receipt_keys(store)
+        try:
+            receipts = keys.snapshot_receipts(wait["branch"], store.snapshots,
+                                              strict=wait_distance is not None)
+        except (Denied, LimitExceeded, OSError, ValueError):
+            if wait_distance is not None:
+                raise
+            receipts = ()
+        # Keep legacy history ordering. Exact receipts extend the window in
+        # deterministic order and may resume a bounded proof.
+        history_set = set(history)
+        exact_receipts = {receipt["snapshot_id"]: receipt for receipt in receipts}
+        exact = [sid for sid in exact_receipts if sid not in history_set]
+        ordered = exact + history
+        for sid in reversed(ordered) if newest_first else ordered:
             if sid in seen:
                 continue
             seen.add(sid)
@@ -957,6 +1024,10 @@ def _candidates(store, item, descendants, *, newest_first=False, wait_distance=N
             except (Denied, LimitExceeded, OSError, ValueError) as exc:
                 # Reconciliation must stop on unknown ancestry, not fall back
                 # to an older receipt. Ordinary polling keeps its skip policy.
+                if isinstance(exc, SnapshotProofWindow) and resume is not None and sid in exact_receipts:
+                    candidate = resume(item, exact_receipts[sid])
+                    if candidate is not None:
+                        yield sid, candidate
                 if wait_distance is not None and not isinstance(exc, SnapshotNotDescendant):
                     raise
                 continue
@@ -964,12 +1035,16 @@ def _candidates(store, item, descendants, *, newest_first=False, wait_distance=N
 
 
 def _candidate_wait(store, wait, candidate, *, receipt_cache=None, wait_distance=None,
-                     receipt_keys=None):
-    observed = None
-    if candidate is not None:
+                     receipt_keys=None, item=None, proofs=None):
+    observed = resumed = None
+    if isinstance(candidate, tuple):
+        snapshot, distance, proof = proofs.resolve(item, candidate)
+        resumed = snapshot, distance, proof, candidate[1]
+    elif candidate is not None:
         snapshot = store.snapshots.get(candidate)
+    if candidate is not None:
         observed = {"snapshot_id": snapshot["id"], "code_digest": snapshot["code_digest"]}
-    return _resolved(store, wait, observed, receipt_cache=receipt_cache,
+    return _resolved(store, wait, observed, receipt_cache=receipt_cache, resumed=resumed,
                      wait_distance=wait_distance, receipt_keys=receipt_keys)
 
 
@@ -985,8 +1060,9 @@ def _poll_error_code(exc):
 
 
 def _poll_candidates(store, descendants, errors, limit, *, receipt_cache=None, distances=None,
-                      receipt_keys=None):
+                      receipt_keys=None, proofs=None, advance=False):
     """Stream eligible receipt-resolved candidates, retaining no waiter list."""
+    resume = (lambda item, receipt: proofs.candidate(item, receipt, advance=advance)) if proofs else None
     for item in _items(store):
         try:
             if _evidence(store, item) is not None:
@@ -996,10 +1072,10 @@ def _poll_candidates(store, descendants, errors, limit, *, receipt_cache=None, d
             if len(errors) < limit:
                 errors.append(_poll_error_code(exc))
             continue
-        for _, candidate in _candidates(store, item, descendants):
+        for _, candidate in _candidates(store, item, descendants, receipt_keys=receipt_keys, resume=resume):
             try:
                 wait_distance = None
-                if candidate is not None and distances is not None:
+                if isinstance(candidate, str) and distances is not None:
                     sid = item["wait"]["snapshot_id"]
                     # Bind resolution to this wait, across candidates and both
                     # passes. Discovery above keeps its ordinary skip policy.
@@ -1008,9 +1084,11 @@ def _poll_candidates(store, descendants, errors, limit, *, receipt_cache=None, d
                     wait_distance = distances[sid]
                 wait = _candidate_wait(store, item["wait"], candidate,
                                        receipt_cache=receipt_cache, wait_distance=wait_distance,
-                                       receipt_keys=receipt_keys)
+                                       receipt_keys=receipt_keys, item=item, proofs=proofs)
                 if wait is not None:
                     yield item, candidate, wait
+            except SnapshotNotDescendant:
+                continue
             except (Denied, LimitExceeded, OSError, ValueError) as exc:
                 if len(errors) < limit:
                     errors.append(_poll_error_code(exc))
@@ -1050,7 +1128,7 @@ class _Enrollment:
     The polling writer prunes revisions, vanished candidates and settled items.
     Absence means enrollment/retry is needed, including after interrupted writes.
     """
-    def __init__(self, store, epoch, *, receipt_cache=None, receipt_keys=None):
+    def __init__(self, store, epoch, *, receipt_cache=None, receipt_keys=None, proofs=None):
         self.store, self.epoch = store, epoch
         self.cached_item, self.cached_keys = None, set()
         self.directory = store.root / "ci-wait-observations"
@@ -1058,6 +1136,7 @@ class _Enrollment:
         mkdir(self.directory)
         if _read_retry_generation(store) is None:
             _rotate_retry_generation(store, epoch)
+        resume = (lambda item, receipt: proofs.candidate(item, receipt, advance=False)) if proofs else None
         for path in self.directory.iterdir():
             if path.name == _RETRY_GENERATION_FILE:
                 continue
@@ -1073,9 +1152,12 @@ class _Enrollment:
                 path.unlink()
                 continue
             keys = set()
-            for _, candidate in _candidates(store, item, True):
-                wait = _candidate_wait(store, item["wait"], candidate,
-                                       receipt_cache=receipt_cache, receipt_keys=receipt_keys)
+            for _, candidate in _candidates(store, item, True, receipt_keys=receipt_keys, resume=resume):
+                try:
+                    wait = _candidate_wait(store, item["wait"], candidate, receipt_cache=receipt_cache,
+                                           receipt_keys=receipt_keys, item=item, proofs=proofs)
+                except SnapshotNotDescendant:
+                    continue
                 if wait is not None:
                     keys.add(self.key(candidate, wait))
             old = self._read(item)
@@ -1210,7 +1292,7 @@ def _change_page(config, state, limit, changes_reader):
             "branches": sorted(branches), "after": []}
 
 
-def _invalidation_fingerprint(store, epoch, receipt_keys, quiet):
+def _invalidation_fingerprint(store, epoch, receipt_keys, quiet, proofs, descendants):
     """Cheap heads of every source that can change a waiter scan."""
     try:
         token, seq = store.ci_invalidation_head()
@@ -1218,7 +1300,7 @@ def _invalidation_fingerprint(store, epoch, receipt_keys, quiet):
         if retry is None:
             return None
         heads = [token, seq, store.snapshots.history_head(),
-                 receipt_keys.generation(), retry, epoch, quiet]
+                 receipt_keys.generation(), retry, epoch, quiet, proofs.generation(), descendants]
         return digest(canonical(heads))
     except (Denied, LimitExceeded, OSError, ValueError, TypeError, KeyError, AttributeError):
         return None
@@ -1248,6 +1330,7 @@ def poll(config, project, state, *, now, interval, reader=None, changes_reader=N
     receipt_keys = Publication.key_observation(
         store.root, policy=store.publication_evidence)
     descendants = config.vcs.get("ci_wait_descendants", True)
+    proofs = ci_ancestry.PollProofs(store)
     try:
         enrollment = None
         page = None
@@ -1265,14 +1348,14 @@ def poll(config, project, state, *, now, interval, reader=None, changes_reader=N
                 quiet = (page is not None and not page["branches"]
                          and not page.get("subjects")
                          and state.get("ci_changes_pending") is None)
-                fingerprint = _invalidation_fingerprint(store, epoch, receipt_keys, quiet)
-                if quiet and fingerprint is not None and fingerprint == state.get("ci_wait_invalidation"):
+                fingerprint = _invalidation_fingerprint(store, epoch, receipt_keys, quiet, proofs, descendants)
+                if quiet and not errors and fingerprint is not None and fingerprint == state.get("ci_wait_invalidation"):
                     # The change page was already fetched. No waiter can have
                     # changed and no retry is queued, so no scan or status read.
                     return {"event": "ci_wait_poll", "ok": True, "polled": 0,
                             "observed": 0, "errors": []}
                 enrollment = _Enrollment(store, epoch, receipt_cache=receipt_cache,
-                                         receipt_keys=receipt_keys)
+                                         receipt_keys=receipt_keys, proofs=proofs)
             except (Denied, LimitExceeded, OSError, ValueError, TypeError, KeyError) as exc:
                 errors.append(_poll_error_code(exc))
                 # Forget untrustworthy progress, not authoritative evidence.
@@ -1288,7 +1371,8 @@ def poll(config, project, state, *, now, interval, reader=None, changes_reader=N
         scan_errors = []
         for item, candidate, wait in _poll_candidates(
                 store, descendants, scan_errors, limit,
-                receipt_cache=receipt_cache, distances=distances, receipt_keys=receipt_keys):
+                receipt_cache=receipt_cache, distances=distances, receipt_keys=receipt_keys,
+                proofs=proofs, advance=True):
             target = (wait["branch"], wait["sha"])
             invalidated = (page is not None and wait["branch"] in page["branches"]
                            and target > page_after)
@@ -1308,6 +1392,7 @@ def poll(config, project, state, *, now, interval, reader=None, changes_reader=N
                 bucket.add(target)
                 if len(bucket) > limit:
                     bucket.remove(max(bucket))
+        proofs.prune()
         targets = (sorted(after) + sorted(before))[:limit]
         frontier = page_after
         if page is not None:
@@ -1347,7 +1432,7 @@ def poll(config, project, state, *, now, interval, reader=None, changes_reader=N
         # collected by the first pass over the same unchanged store.
         candidates = (_poll_candidates(store, descendants, scan_errors, limit,
                                        receipt_cache=receipt_cache, distances=distances,
-                                       receipt_keys=receipt_keys)
+                                       receipt_keys=receipt_keys, proofs=proofs)
                       if targets else ())
         for item, candidate, wait in candidates:
             target = (wait["branch"], wait["sha"])
@@ -1385,7 +1470,8 @@ def poll(config, project, state, *, now, interval, reader=None, changes_reader=N
                         continue
                     # The adapter call may have raced a new publication;
                     # revalidate uncached before writing authoritative evidence.
-                    if _candidate_wait(project.work_items, current["wait"], candidate) != wait:
+                    if _candidate_wait(project.work_items, current["wait"], candidate,
+                                       item=current, proofs=proofs) != wait:
                         continue
                     if rows is None:
                         if exact_empty:
@@ -1399,7 +1485,9 @@ def poll(config, project, state, *, now, interval, reader=None, changes_reader=N
                     if wait["kind"] == "publication_ci":
                         binding += ("snapshot_id", "code_digest", "snapshot_relation")
                     if "observed_snapshot" in wait:
-                        binding += ("observed_snapshot",)
+                        binding += ("observed_snapshot", "ancestry_distance")
+                    if "ancestry_prefix" in wait:
+                        binding += ("ancestry_prefix",)
                     record = {"kind": "ci", "trust": "external-untrusted",
                               "work_item": item["id"], "rev": item["rev"],
                               "holder": item["holder"],
@@ -1415,6 +1503,7 @@ def poll(config, project, state, *, now, interval, reader=None, changes_reader=N
                     sync_dir(project.root)
                     write_json(path, record, exclusive=True)
                     observed += 1
+                    proofs.prune(item)
                     absences.forget(item)
                     if enrollment is not None:
                         enrollment.set(item, candidate, wait, False)
@@ -1435,7 +1524,7 @@ def poll(config, project, state, *, now, interval, reader=None, changes_reader=N
             # A fingerprint is reusable only after a clean full pass. Any
             # observation write or retry inside this tick advanced its head.
             state["ci_wait_invalidation"] = (
-                fingerprint if fingerprint is not None and not errors else None)
+                fingerprint if fingerprint is not None and not errors and not proofs.pending else None)
         if page is not None:
             if scan_errors:
                 # Unknown eligibility cannot be treated as covered. Replay the

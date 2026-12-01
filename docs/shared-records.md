@@ -43,9 +43,11 @@ and nonblank text character bounds are explicit, positive integers at most
 comfortably within the existing 1 MiB prompt frame. `newer_snapshot` is an exact
 `{snapshot_id, code_digest}` reference, like the subject, not a head or prefix.
 It proves strict descent from the subject using immutable snapshot ancestry
-facts, bounded per response by the configured `limits.history_index`; snapshots
-without the fact use a bounded parent walk. An absent or incomplete reference
-refuses the record write; it is never proof of supersession. Only the exact
+facts, bounded per response by the configured `limits.history_index`. A new
+child of a legacy snapshot without an ancestry fact anchors its new proof segment
+to that exact parent ID; it does not rewrite the legacy record. Missing or
+malformed facts otherwise use only a bounded parent walk. An absent or incomplete
+reference refuses the record write; it is never proof of supersession. Only the exact
 `refused`/`reason` and `superseded`/`replacement` variants shown above are
 accepted for this route; unsupported or incomplete variants fail configuration
 validation rather than recording an outcome the waiter cannot consume.
@@ -133,6 +135,29 @@ daemon's fingerprint and wakes admission; admission independently rechecks exact
 Request-only and push-triggered hosts use the same notice route: no CI request or absence
 witness is needed to learn that the pinned snapshot was published, and publication alone
 still cannot close the wait.
+
+## Resumed descendant CI proofs
+
+For exact snapshot-bearing receipts beyond one lift window, the poll writer
+keeps one host-only, checksummed checkpoint per item revision and receipt under
+`ci-wait-proofs/`. Its binding covers the item, revision, holder, normalized
+wait (including the pin), receipt ID and candidate snapshot ID. It records the
+last lift's source and frontier plus the traversed and remaining edge counts.
+These are local host records, not facts accepted from role input or adapter
+output. The writer advances only after checking the actual immutable lift and
+its target; a missing or damaged record either restarts from the candidate or
+leaves the proof pending. Reads are no-follow and bounded to 1 KiB per
+checkpoint. Only a due poll advances it; delivery and acknowledgement are
+read-only with respect to ancestry state.
+
+The create-only CI result preserves a completed proof's checkpoint in its
+private `ancestry_prefix` field. Replay verifies the last lift and bounded
+suffix to the exact pin; the event exposes the exact observed snapshot,
+receipt and distance, not the checkpoint. The event digest still binds the
+complete source record. The poll writer removes temporary checkpoints after
+writing terminal evidence and sweeps those no longer referenced by a live
+revision or eligible receipt on a subsequent scan. No change to legacy
+receipt formats or the declared host publisher outcome route is required.
 
 ## Scope and invariants
 
@@ -286,14 +311,17 @@ interface. The obsolete `ci_wait_shared_records` configuration key is rejected
 and must be removed from older host configurations.
 
 The route uses immutable `ci-wait:<item>:<blocked-rev>` identities in the
-existing shared store for receipt-pinned CI results. Snapshot-bound results with
-a host-verified `snapshot_relation` use the versioned identity
-`ci-wait:<item>:<blocked-rev>:snapshot-relation-v1`; an already receipted
-legacy snapshot event is not delivered again under the new identity. Both use
-writer `host.ci`, subject `{work_item, rev, holder}` and blocked-revision
+existing shared store for receipt-pinned CI results. Snapshot-bound results
+with a host-verified `snapshot_relation` use the versioned identity
+`ci-wait:<item>:<blocked-rev>:snapshot-relation-v1`; strict-descendant results
+also carrying a durable verified `ancestry_distance` use
+`ci-wait:<item>:<blocked-rev>:snapshot-proof-v2`. Prior receipted identities
+are checked so an already acknowledged event is not delivered again under a
+new identity. Both use writer `host.ci`, subject `{work_item, rev, holder}` and blocked-revision
 `updated_at` event time. The payload is exactly the validated external-untrusted
 terminal source event including its evidence digest and, for snapshot-bound
-results, the exact/strict-descendant relation. Only
+results, the exact/strict-descendant relation and any ancestry-distance proof.
+Only
 current eligible sources without an exact explicit generic receipt enter the
 oldest-first bounded page (ten rows or the existing generic 1 MiB frame measured
 against the actual serialized `wait_events` prompt contribution). Full payloads

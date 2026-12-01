@@ -319,8 +319,11 @@ run retention never prunes it.
 snapshot GC only). At the same due boundary, without pause, GC keeps `current.json`,
 its active bounded history window, continuations/fences and all durable citations
 (runs, artifact evidence, queued/claimed editor
-submissions, every historical work-item delivery/done binding, and exact
-snapshot citations in declared host publisher-outcome records). Superseded
+submissions, historical work-item delivery, wait and done bindings, declared
+host publisher outcomes, and retained snapshot-bearing publication receipts).
+The receipt index must prove the inventory complete; ambiguous receipts still
+retain their snapshots. GC also keeps the ancestry reads needed by those
+receipts for waits and recorded supersession proofs. Superseded
 history generations use immutable file mtime; manifests use timezone-aware
 `created_at`. Only strictly older, unreferenced entries expire. Objects are removed
 only if no retained manifest uses them. A regular single-link `.new-*` atomic-write staging file
@@ -884,6 +887,7 @@ mizu publication record demo \
   --branch mizu \
   --published-sha 0123456789abcdef0123456789abcdef01234567 \
   --code-digest 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef \
+  --snapshot-id 89abcdef0123456789abcdef0123456789abcdef0123456789abcdef01234567 \
   --projection-schema 1 \
   --projection-algorithm mizu-public-source-v1 \
   --projection-digest fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210 \
@@ -894,8 +898,23 @@ mizu publication record demo \
 All three `--projection-*` flags are required: obtain them from the approved
 export's `public_source.json` and independently compare the Git tree's curated
 source manifest to that projection before recording. These example digests
-are placeholders. A schema-3 receipt binds both identities; historical
-schema-1/2 receipts remain read-only and are never rewritten.
+are placeholders. `--snapshot-id` is optional. Supply it when you know the
+exact stored snapshot whose whole capture was published. Mizu verifies that
+its manifest exists and matches `--code-digest`, even if it has aged out of
+rolling history. This creates a schema-5 receipt whose ID also binds the
+snapshot ID; do not re-record an already recorded publication simply to add
+an ID, since both receipts would then be ambiguous for CI. Without the flag,
+new external receipts use schema 3 (schema 4 with lineage), as before. The
+local command can wake the bound snapshot's author with a `published` held
+fact after recording the receipt. This is best effort, and repeating the
+command does not duplicate a retained fact. Without a snapshot binding, the
+command does not infer the current snapshot or its author, even if the code
+digest matches. This wake is independent of CI and does not establish CI
+acceptance.
+
+Older receipts stay readable and are not rewritten. Mizu's own VCS writer records
+its exact opening snapshot when that is the captured tree, without changing
+its dispatch ID or rebinding an existing receipt on replay.
 
 `--source-commit` and `--run` are optional references to the published tree and
 the publisher run. The record is create-only and idempotent: repeating the same
@@ -931,8 +950,9 @@ bound.
 
 Receipt writes enforce `[publication_evidence]` bounds on their writer-owned
 index. Every write collects receipts that no retained snapshot, pending CI
-request, pending work-item CI, publication CI or proposal merge wait, bound
-promotion lineage or newer same-branch receipt references; retirement is
+request, pending work-item CI, publication CI or proposal merge wait, recorded
+supersession proof using an exact receipt, bound promotion lineage or newer
+same-branch receipt references; retirement is
 driven by references, not by index occupancy. Uncertain discovery pins
 candidates and commits no removal. A write refuses only when its name scan
 exceeds `name_processing_limit` or the index exceeds the fixed `KEY_INDEX_BYTES`

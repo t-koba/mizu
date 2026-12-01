@@ -12,7 +12,7 @@ def _digest(value):
     return isinstance(value, str) and DIGEST.fullmatch(value) is not None
 
 
-def observe(store, item, *, receipt_cache=None):
+def observe(store, item, *, receipt_cache=None, receipt_keys=None):
     """Return exact local proof, or no resolution; never request CI.
 
     Candidate and receipt discovery reuse the existing bounded CI mechanisms.
@@ -32,12 +32,13 @@ def observe(store, item, *, receipt_cache=None):
             'snapshot_id': snapshot['id'], 'code_digest': snapshot['code_digest']}}
     if wait['kind'] != 'publication_ci' or not item.get('delivery'):
         return None
-    from .ci_waits import _candidates, _resolved
+    from .ci_waits import _candidates, _receipt_keys, _resolved
     from .publication import Publication
     wait_distance = store.snapshots._descendant_distance_from(wait['snapshot_id'])
     delivery_distance = store.snapshots._descendant_distance_from(item['delivery']['snapshot_id'])
+    receipt_keys = _receipt_keys(store) if receipt_keys is None else receipt_keys
     for sid, candidate in _candidates(store, item, True, newest_first=True,
-                                     wait_distance=wait_distance):
+                                     wait_distance=wait_distance, receipt_keys=receipt_keys):
         if candidate is None:
             continue
         try:
@@ -51,7 +52,7 @@ def observe(store, item, *, receipt_cache=None):
             continue
         evidence = {'snapshot_id': sid, 'code_digest': snapshot['code_digest']}
         resolved = _resolved(store, wait, evidence, receipt_cache=receipt_cache,
-                             wait_distance=wait_distance)
+                             wait_distance=wait_distance, receipt_keys=receipt_keys)
         if resolved is not None:
             receipt = Publication.read_receipt(store.root, resolved['publication_id'])
             return {'kind': 'superseded', 'evidence': {
@@ -117,6 +118,7 @@ def validate(store, previous, record):
         from .publication import Publication
         receipt = Publication.read_receipt(store.root, evidence['publication_id'])
         if (receipt['branch'] != wait['branch'] or receipt['code_digest'] != snapshot['code_digest']
+                or receipt.get('snapshot_id', snapshot['id']) != snapshot['id']
                 or digest(canonical(receipt)) != evidence['receipt_digest']):
             raise Denied('Wait resolution publication mismatch')
     else:
@@ -149,7 +151,9 @@ def reconcile(project, role_name, *, limit, on_resolution=None):
         raise Denied('Invalid wait reconciliation limit')
     store = project.work_items
     resolved = 0
+    from .ci_waits import _receipt_keys
     receipt_cache = {}  # Call-local advisory reuse, capped by snapshot history_index.
+    receipt_keys = _receipt_keys(store)
 
     def resolve(item):
         nonlocal resolved
@@ -158,7 +162,7 @@ def reconcile(project, role_name, *, limit, on_resolution=None):
                 or (item.get('wait') or {}).get('kind') not in ('code_change', 'publication_ci', 'object_resolved')):
             return item
         try:
-            proof = observe(store, item, receipt_cache=receipt_cache)
+            proof = observe(store, item, receipt_cache=receipt_cache, receipt_keys=receipt_keys)
         except (Busy, ConfigError, Denied, LimitExceeded, OSError, ValueError, TypeError, KeyError, RecursionError):
             # Missing/corrupt/ambiguous evidence confers no transition authority.
             return item
