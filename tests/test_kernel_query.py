@@ -1,6 +1,7 @@
 """Declarative queries over typed relations: grammar, bounds and row visibility."""
 import copy
 import datetime as dt
+import functools
 import json
 import unittest
 
@@ -8,7 +9,7 @@ import support  # noqa: F401 -- puts src on sys.path for the standalone unittest
 
 from mizu.errors import Denied, LimitExceeded
 from mizu.kernel.query import (
-    MAX_ARGS, MAX_DEPTH, MAX_IN_VALUES, MAX_PATTERN_CHARS,
+    MAX_ARGS, MAX_DEPTH, MAX_IN_VALUES, MAX_ORDER, MAX_PATTERN_CHARS,
     MAX_VALUE_CHARS, Relation, evaluate,
 )
 
@@ -56,6 +57,61 @@ def all_fields(name, row):
     return dict(row)
 
 
+class MemoryKeysetSource:
+    """Immutable ordered fixture; a real source owns a maintained index."""
+
+    relation = "r"
+    key = "id"
+    order = (("rank", False), ("id", False))
+    revision = "fixture-v1"
+    visibility_id = "reader-1"
+
+    def __init__(self, rows, revision="fixture-v1", order=None):
+        self.revision = revision
+        if order is not None:
+            self.order = order
+        self._rows = tuple(sorted((dict(row) for row in rows),
+                                  key=functools.cmp_to_key(self._compare_rows)))
+        self._keys = tuple(self._order_key(row) for row in self._rows)
+        if len(set(row[self.key] for row in self._rows)) != len(self._rows):
+            raise ValueError("fixture key must be unique")
+        self.calls = []
+
+    def _order_key(self, row):
+        return tuple(row[field] for field, _ in self.order)
+
+    def _compare_values(self, left, right):
+        for (field, desc), a, b in zip(self.order, left, right, strict=True):
+            if a != b:
+                return (-1 if a > b else 1) if desc else (-1 if a < b else 1)
+        return 0
+
+    def _compare_rows(self, left, right):
+        return self._compare_values(self._order_key(left), self._order_key(right))
+
+    def _upper_bound(self, key):
+        low, high = 0, len(self._keys)
+        while low < high:
+            middle = (low + high) // 2
+            if self._compare_values(self._keys[middle], key) <= 0:
+                low = middle + 1
+            else:
+                high = middle
+        return low
+
+    def iter_after(self, key):
+        start = 0 if key is None else self._upper_bound(key)
+        call = {"after": key, "visited": []}
+        self.calls.append(call)
+        for index in range(start, len(self._rows)):
+            row = self._rows[index]
+            call["visited"].append(self._order_key(row))
+            yield dict(row)
+
+    def has_after(self, key):
+        return bool(self._keys) if key is None else self._upper_bound(key) < len(self._keys)
+
+
 class KernelQueryTests(unittest.TestCase):
     def setUp(self):
         self.relations = {"m": copy.deepcopy(MESSAGES), "r": copy.deepcopy(REFS),
@@ -72,6 +128,149 @@ class KernelQueryTests(unittest.TestCase):
                  "order": [{"field": "seq", "desc": False}], "limit": 20}
         result = self.run_query(query, **kwargs)
         return [row["id"] for row in result["rows"]]
+
+    def test_keyset_source_pages_unindexed_filter_in_global_key_order(self):
+        schema = Relation("r", {"id": "str", "rank": "int", "kind": "str"}, key="id")
+        source = MemoryKeysetSource([
+            {"id": "m30", "rank": 30, "kind": "miss"},
+            {"id": "m20", "rank": 20, "kind": "match"},
+            {"id": "m10", "rank": 10, "kind": "match"},
+        ])
+        query = {"relation": "r", "where": {"op": "eq", "field": "kind",
+                                                "value": "match"},
+                 "select": ["rank"], "order": [{"field": "rank", "desc": False}],
+                 "limit": 1}
+
+        def page(cursor=0, *, current_query=query, visibility="reader-1", max_rows=2,
+                 current_source=source, visible=all_fields):
+            return evaluate({"r": current_source}, {"r": schema}, current_query,
+                            visible=visible, max_rows=max_rows, max_bytes=1024,
+                            cursor=cursor, visibility_id=visibility)
+
+        first = page()
+        self.assertEqual(first["rows"], [{"rank": 10}])
+        self.assertTrue(first["pending"])
+        self.assertIsNone(first["more"])
+        self.assertEqual(first["next"]["after"], [10, "m10"])
+        self.assertEqual(source.calls[0]["visited"], [(10, "m10")])
+
+        second = page(first["next"])
+        self.assertEqual(second["rows"], [{"rank": 20}])
+        self.assertTrue(second["pending"])
+        self.assertEqual(source.calls[1]["visited"], [(20, "m20")])
+        replay = page(first["next"])
+        self.assertEqual(replay, second)
+        self.assertEqual(source.calls[2]["visited"], [(20, "m20")])
+
+        final = page(second["next"])
+        self.assertEqual(final["rows"], [])
+        self.assertFalse(final["pending"])
+        self.assertFalse(final["more"])
+        self.assertEqual([row["rank"] for row in first["rows"] + second["rows"]],
+                         [10, 20])
+        self.assertTrue(all(len(call["visited"]) <= 2 for call in source.calls))
+
+        with self.assertRaises(Denied):
+            page(first["next"], current_query={**query, "limit": 2})
+        with self.assertRaises(Denied):
+            page(first["next"], visibility="reader-2")
+        with self.assertRaises(Denied):
+            page(first["next"], max_rows=1)
+        with self.assertRaises(Denied):
+            page(first["next"], current_query={**query, "count": True})
+        changed_source = MemoryKeysetSource(
+            [{"id": "m10", "rank": 10, "kind": "match"},
+             {"id": "m20", "rank": 20, "kind": "match"}],
+            revision="fixture-v2")
+        with self.assertRaises(Denied):
+            page(first["next"], current_source=changed_source)
+        with self.assertRaises(Denied):
+            page(first["next"], visible=lambda name, row: None)
+        with self.assertRaises(Denied):
+            page(first["next"], visible=lambda name, row: {})
+
+    def test_keyset_source_advances_over_sparse_unindexed_predicate(self):
+        schema = Relation("r", {"id": "str", "rank": "int", "kind": "str"}, key="id")
+        source = MemoryKeysetSource([
+            {"id": "m1", "rank": 1, "kind": "miss"},
+            {"id": "m2", "rank": 2, "kind": "miss"},
+            {"id": "m3", "rank": 3, "kind": "match"},
+        ])
+        query = {"relation": "r", "where": {"op": "eq", "field": "kind",
+                                                "value": "match"},
+                 "select": ["rank"], "order": [{"field": "rank", "desc": False}],
+                 "limit": 1}
+        first = evaluate({"r": source}, {"r": schema}, query, visible=all_fields,
+                         max_rows=2, max_bytes=1024, visibility_id="reader-1")
+        self.assertEqual(first["rows"], [])
+        self.assertTrue(first["pending"])
+        self.assertEqual(first["next"]["after"], [2, "m2"])
+
+        second = evaluate({"r": source}, {"r": schema}, query, visible=all_fields,
+                          max_rows=2, max_bytes=1024, cursor=first["next"],
+                          visibility_id="reader-1")
+        self.assertEqual(second["rows"], [{"rank": 3}])
+        self.assertFalse(second["pending"])
+        self.assertEqual(source.calls[0]["visited"], [(1, "m1"), (2, "m2")])
+        self.assertEqual(source.calls[1]["visited"], [(3, "m3")])
+
+    def test_keyset_source_allows_unique_tie_beyond_explicit_order_limit(self):
+        ordered = [f"f{index}" for index in range(MAX_ORDER)]
+        fields = {"id": "str", **{field: "int" for field in ordered}}
+        schema = Relation("r", fields, key="id")
+        rows = [
+            {"id": "b", **{field: 1 for field in ordered}},
+            {"id": "a", **{field: 1 for field in ordered}},
+        ]
+        source_order = tuple((field, False) for field in ordered) + (("id", False),)
+        source = MemoryKeysetSource(rows, order=source_order)
+        query = {"relation": "r", "select": ["id"],
+                 "order": [{"field": field, "desc": False} for field in ordered],
+                 "limit": 1}
+
+        plain_first = evaluate({"r": rows}, {"r": schema}, query, visible=all_fields,
+                               max_rows=2, max_bytes=1024, cursor=0)
+        plain_second = evaluate({"r": rows}, {"r": schema}, query, visible=all_fields,
+                                max_rows=2, max_bytes=1024, cursor=plain_first["next"])
+        keyed_first = evaluate({"r": source}, {"r": schema}, query, visible=all_fields,
+                               max_rows=2, max_bytes=1024, visibility_id="reader-1")
+        keyed_second = evaluate({"r": source}, {"r": schema}, query, visible=all_fields,
+                                max_rows=2, max_bytes=1024, cursor=keyed_first["next"],
+                                visibility_id="reader-1")
+
+        self.assertEqual(plain_first["rows"], [{"id": "a"}])
+        self.assertEqual(keyed_first["rows"], plain_first["rows"])
+        self.assertEqual(keyed_second["rows"], plain_second["rows"])
+        self.assertFalse(keyed_second["pending"])
+        self.assertEqual(keyed_first["next"]["after"], [1] * MAX_ORDER + ["a"])
+
+    def test_keyset_source_preserves_descending_order_and_unique_ties(self):
+        schema = Relation("r", {"id": "str", "rank": "int", "kind": "str"}, key="id")
+        source = MemoryKeysetSource([
+            {"id": "b", "rank": 2, "kind": "match"},
+            {"id": "a", "rank": 2, "kind": "match"},
+            {"id": "c", "rank": 1, "kind": "match"},
+        ], order=(("rank", True), ("id", False)))
+        query = {"relation": "r", "select": ["id"],
+                 "order": [{"field": "rank", "desc": True}], "limit": 1}
+
+        first = evaluate({"r": source}, {"r": schema}, query, visible=all_fields,
+                         max_rows=3, max_bytes=1024, visibility_id="reader-1")
+        second = evaluate({"r": source}, {"r": schema}, query, visible=all_fields,
+                          max_rows=3, max_bytes=1024, cursor=first["next"],
+                          visibility_id="reader-1")
+        third = evaluate({"r": source}, {"r": schema}, query, visible=all_fields,
+                         max_rows=3, max_bytes=1024, cursor=second["next"],
+                         visibility_id="reader-1")
+
+        self.assertEqual(first["rows"], [{"id": "a"}])
+        self.assertEqual(second["rows"], [{"id": "b"}])
+        self.assertEqual(third["rows"], [{"id": "c"}])
+        self.assertFalse(third["pending"])
+        self.assertEqual([first["next"]["after"], second["next"]["after"]],
+                         [[2, "a"], [2, "b"]])
+        self.assertEqual([key for call in source.calls for key in call["visited"]],
+                         [(2, "a"), (2, "b"), (1, "c")])
 
     def test_anti_join_excludes_authored_references_and_counts(self):
         where = {"op": "and", "args": [

@@ -3,22 +3,28 @@
 A schema names each relation and its typed fields. A query is plain data in a
 fixed grammar: field comparisons, boolean combinations and nested existence
 checks that join rows on equal field values. Evaluation is pure over the rows
-supplied by the caller. A caller-supplied visibility function selects the rows
-and fields available to that caller; it runs before any comparison, ordering
-or output shaping, so a value that was not exposed cannot affect a result.
-Caller-named ordering requires visible fields; automatic tiebreakers use only
-fields present in a row's visible view and skip the rest.
+supplied by the caller. For plain sequences, a caller-supplied visibility
+function selects rows and fields before comparisons and ordering. A keyset
+source is instead a trusted, immutable authorized view indexed by the query's
+complete order, ending in its visible unique key; the evaluator verifies every
+order field before applying predicates or shaping output. Caller-named
+ordering requires visible fields; automatic tiebreakers use only fields present
+in a row's visible view and skip the rest.
 
 ``max_rows`` is an internal mechanism limit on authorized rows examined per
 call, including rows examined by nested checks; a row denied by ``visible``
-consumes none of it. The bound limits work, not caller-visible data: the
-response holds only rows, the next cursor, whether more rows follow and the
-matching count when requested. Relation sequences are bounded in-memory
-candidates supplied by the caller; the eventual kernel supplies only
-authorized candidates, with index slices making that pre-filter bounded.
-Each call also emits at most ``max_bytes`` of serialized rows. Exhausting the
-authorized-row bound raises; exhausting the byte bound yields a continuation
-cursor so caller-driven paging never truncates a result silently.
+consumes none of it. The bound limits work, not caller-visible data. Plain
+relation sequences are bounded candidates supplied by the caller and must fit
+the row bound for a complete sort. A trusted ``KeysetSource`` may provide a
+caller-authorized immutable view indexed by the complete query order, ending
+in the relation's unique key; that path resumes by key without rescanning the
+prefix and returns ``pending`` when the work bound leaves candidates unexamined. Exact counts and joins still require a supporting index/aggregate. Each
+call emits at most
+``max_bytes`` of serialized rows. Keyset results use ``next=None`` when done;
+while ``pending`` is true they carry a JSON-safe cursor and ``more=None`` (an
+empty page may still be pending). The cursor binds the normalized query and
+schema, visibility identity, source revision and both call limits. Replaying it
+on the same immutable view returns the same page; a changed binding is refused.
 
 A regex pattern is compiled to a linear-time grammar: at most one repetition,
 anchored at the start and unconditional. Python's backtracking engine can
@@ -29,11 +35,12 @@ from __future__ import annotations
 
 import dataclasses
 import datetime as dt
+import hashlib
 import json
 import re
 import unicodedata
 from types import MappingProxyType
-from typing import Any, Callable, Mapping, Sequence
+from typing import Any, Callable, Iterator, Mapping, Protocol, Sequence, runtime_checkable
 
 from ..errors import Denied, LimitExceeded
 
@@ -50,6 +57,8 @@ MAX_DEPTH = 8
 MAX_PATTERN_CHARS = 128
 MAX_QUANTIFIERS = 1
 MAX_ORDER = 8
+# A keyed source may add its unique key as one automatic tie slot.
+MAX_KEYSET_ORDER = MAX_ORDER + 1
 # Deterministic prefix when a keyless relation has neither seq nor id.
 MAX_FALLBACK_TIE = 4
 MAX_SELECT = 64
@@ -179,6 +188,35 @@ def _visible_field(row: Mapping[str, Any], field: str) -> Any:
     if field not in row:
         raise Denied(f"Field {field!r} is not visible")
     return row[field]
+
+
+@runtime_checkable
+class KeysetSource(Protocol):
+    """Trusted immutable authorized view with an index on its complete order.
+
+    ``relation`` and ``key`` identify the declared relation and its unique key;
+    ``order`` is the full ascending/descending index key, including that unique
+    key as a tie-breaker. It may have one slot beyond the caller's explicit
+    order bound. ``revision`` identifies an immutable data/authorization
+    view and changes if either changes; ``visibility_id`` identifies the caller's
+    granted view. ``iter_after(key)`` lazily seeks strictly after a tuple of
+    typed order values and yields authorized rows in that order; ``has_after``
+    checks whether any remain without scanning them. Both methods are repeatable
+    and read-only for one revision. The source owns index creation, persistence
+    and record lifetime; the evaluator checks each row and each visible key.
+    Dropping the cursor cancels paging; resuming against another revision or
+    view is refused.
+    """
+
+    relation: str
+    key: str
+    order: tuple[tuple[str, bool], ...]
+    revision: str
+    visibility_id: str
+
+    def iter_after(self, key: Any | None) -> Iterator[dict]: ...
+
+    def has_after(self, key: Any | None) -> bool: ...
 
 
 class _Budget:
@@ -356,19 +394,24 @@ def _compile_query(query: Any, schemas: Mapping[str, Relation]) -> dict:
     count = query.get("count", False)
     if type(count) is not bool:
         raise Denied("count must be a boolean")
-    candidates = ([relation.key] if relation.key is not None
-                  else [field for field in ("seq", "id") if field in relation.fields])
-    if not candidates:
-        candidates = sorted(relation.fields)[:MAX_FALLBACK_TIE]
     tie: list[str] = []
-    for field in candidates:
-        if field in seen:
-            continue
-        # Explicit, automatic and position slots share one key bound.
-        if len(order) + len(tie) + 1 >= MAX_ORDER:
-            break
-        tie.append(field)
-        seen.add(field)
+    if relation.key is not None:
+        # The caller's order limit does not consume the one key slot needed to
+        # make every keyed relation's order total.
+        if relation.key not in seen:
+            tie.append(relation.key)
+    else:
+        candidates = [field for field in ("seq", "id") if field in relation.fields]
+        if not candidates:
+            candidates = sorted(relation.fields)[:MAX_FALLBACK_TIE]
+        for field in candidates:
+            if field in seen:
+                continue
+            # Keyless automatic fields and the stable position share the bound.
+            if len(order) + len(tie) + 1 >= MAX_ORDER:
+                break
+            tie.append(field)
+            seen.add(field)
     return {"relation": name, "where": where, "select": tuple(select),
             "order": tuple(order), "tie": tuple(tie),
             "limit": limit, "count": count}
@@ -397,6 +440,185 @@ def _rows(relations: Mapping[str, Sequence[dict]], name: str) -> Sequence[dict]:
     if not isinstance(rows, Sequence) or isinstance(rows, (str, bytes, bytearray)):
         raise Denied(f"Relation {name!r} has no row sequence")
     return rows
+
+
+def _has_join(node: tuple | None) -> bool:
+    if node is None:
+        return False
+    if node[0] in _JOINS:
+        return True
+    if node[0] in _BOOLEANS:
+        return any(_has_join(child) for child in node[1])
+    if node[0] == "not":
+        return _has_join(node[1])
+    return False
+
+
+def _keyset_binding(query: dict, schemas: Mapping[str, Relation],
+                    max_rows: int, max_bytes: int, visibility_id: str) -> str:
+    declared = {name: {"fields": dict(schema.fields), "key": schema.key}
+                for name, schema in schemas.items()}
+    payload = {"query": query, "schemas": declared, "max_rows": max_rows,
+               "max_bytes": max_bytes, "visibility_id": visibility_id}
+    try:
+        raw = json.dumps(payload, ensure_ascii=False, sort_keys=True,
+                         separators=(",", ":"), allow_nan=False, default=_dump).encode("utf-8")
+    except (TypeError, ValueError, UnicodeError, RecursionError) as exc:
+        raise Denied("Query continuation cannot be bound") from exc
+    return hashlib.sha256(raw).hexdigest()
+
+
+def _source_has_after(source: KeysetSource, key: Any | None) -> bool:
+    try:
+        pending = source.has_after(key)
+    except Denied:
+        raise
+    except Exception as exc:
+        raise Denied("Ordered query source continuation is unreadable") from exc
+    if type(pending) is not bool:
+        raise Denied("Ordered query source returned an invalid continuation state")
+    return pending
+
+
+def _cursor_scalar(value: Any) -> Any:
+    if isinstance(value, dt.datetime):
+        return value.astimezone(dt.timezone.utc).isoformat()
+    return value
+
+
+def _effective_order(plan: dict, relation: Relation) -> tuple[tuple[str, bool], ...]:
+    order = list(plan["order"])
+    if relation.key is not None and relation.key not in {field for field, _ in order}:
+        order.append((relation.key, False))
+    return tuple(order)
+
+
+def _ordered_after(current: tuple, previous: tuple,
+                   order: tuple[tuple[str, bool], ...], relation: Relation) -> bool:
+    for (field, desc), value, before in zip(order, current, previous, strict=True):
+        value = _sort_value(value, relation.fields[field])
+        before = _sort_value(before, relation.fields[field])
+        if value != before:
+            return value < before if desc else value > before
+    return False
+
+
+def _evaluate_keyset(source: KeysetSource, relation: Relation, plan: dict,
+                     schemas: Mapping[str, Relation], relations: Mapping[str, Sequence[dict]],
+                     query: dict, *, visible: Callable[[str, dict], dict | None],
+                     visibility_id: str | None, max_rows: int, max_bytes: int,
+                     cursor: Any) -> dict:
+    """Evaluate scalar predicates over a source-owned total-order index.
+
+    This path deliberately does not claim exact ``more`` or ``count`` before
+    exhausting its candidates: while work remains, ``pending`` is true and
+    ``more`` is unknown. Empty pending pages are valid for sparse predicates.
+    """
+    try:
+        source_relation, source_key = source.relation, source.key
+        source_order = tuple(source.order)
+        revision = _text(source.revision, "ordered source revision", 256)
+        source_visibility = _text(source.visibility_id, "ordered source visibility", 256)
+    except Denied:
+        raise
+    except Exception as exc:
+        raise Denied("Ordered query source metadata is unreadable") from exc
+    if (not revision or not source_visibility or source_relation != relation.name
+            or relation.key is None or source_key != relation.key):
+        raise Denied("Ordered query source does not match its declared unique key")
+    if (len(source_order) > MAX_KEYSET_ORDER
+            or any(not isinstance(item, (tuple, list)) or len(item) != 2
+                   for item in source_order)):
+        raise Denied("Ordered query source has an invalid index order")
+    source_order = tuple(tuple(item) for item in source_order)
+    fields = tuple(field for field, _ in source_order)
+    if (any(not isinstance(field, str) or field not in relation.fields for field in fields)
+            or any(type(desc) is not bool for _, desc in source_order)
+            or len(set(fields)) != len(fields)):
+        raise Denied("Ordered query source has an invalid index order")
+    order = _effective_order(plan, relation)
+    if (not order or len(order) > MAX_KEYSET_ORDER or source_order != order
+            or relation.key not in fields):
+        raise Denied("Ordered query source does not match the query's total order")
+    if plan["count"] or _has_join(plan["where"]):
+        raise Denied("Ordered query source requires count-free scalar predicates")
+    visibility_id = _text(visibility_id, "ordered query visibility", 256)
+    if not visibility_id:
+        raise Denied("Ordered query requires a bounded visibility identity")
+    if source_visibility != visibility_id:
+        raise Denied("Ordered query source is stale or belongs to another visibility view")
+    binding = _keyset_binding(query, schemas, max_rows, max_bytes, visibility_id)
+    if cursor is None or (type(cursor) is int and cursor == 0):
+        after = None
+    elif (isinstance(cursor, dict)
+          and set(cursor) == {"kind", "revision", "binding", "after"}
+          and cursor.get("kind") == "keyset-v1"
+          and cursor.get("revision") == revision
+          and cursor.get("binding") == binding):
+        raw_after = cursor["after"]
+        if not isinstance(raw_after, list) or len(raw_after) != len(order):
+            raise Denied("Ordered query continuation key is invalid")
+        after = tuple(_literal(value, relation.fields[field], "continuation key")
+                      for value, (field, _) in zip(raw_after, order, strict=True))
+    else:
+        raise Denied("Ordered query continuation is invalid or stale")
+    last_key = after
+    budget = _Budget(max_rows)
+    rows: list[dict] = []
+    used = 0
+    pending = False
+    try:
+        iterator = source.iter_after(after)
+        for raw in iterator:
+            row = _authorized(raw, relation.name, relation, visible, budget)
+            if row is None:
+                # An ordered source is already an authorized view. Skipping a
+                # denied row here could make hidden data affect continuation.
+                raise Denied("Ordered query source contains an unauthorized row")
+            raw_key = tuple(_visible_field(raw, field) for field, _ in order)
+            view_key = tuple(_visible_field(row, field) for field, _ in order)
+            if raw_key != view_key:
+                raise Denied("Ordered query source key is not visible")
+            if after is not None and not _ordered_after(view_key, after, order, relation):
+                raise Denied("Ordered query source did not seek strictly after its cursor")
+            if last_key is not None and not _ordered_after(view_key, last_key, order, relation):
+                raise Denied("Ordered query source returned a repeated or reversed key")
+            matches = (plan["where"] is None or _eval(
+                plan["where"], row, schemas, relations, visible, budget))
+            if matches:
+                projected = ({field: _visible_field(row, field) for field in plan["select"]}
+                             if plan["select"] else dict(row))
+                size = len(_serialize(projected))
+                if used + size > max_bytes:
+                    if not rows:
+                        raise LimitExceeded("Query byte bound cannot hold one row")
+                    pending = _source_has_after(source, last_key)
+                    if not pending:
+                        raise Denied("Ordered query source ended before its current row")
+                    break
+                rows.append(projected)
+                used += size
+            last_key = view_key
+            if len(rows) >= plan["limit"] or budget.examined >= max_rows:
+                pending = _source_has_after(source, last_key)
+                break
+        else:
+            pending = _source_has_after(source, last_key)
+            if pending:
+                raise Denied("Ordered query source omitted indexed candidates")
+    except (Denied, LimitExceeded):
+        raise
+    except Exception as exc:
+        raise Denied("Ordered query source failed") from exc
+
+    if pending and last_key == after:
+        raise Denied("Ordered query source did not advance its continuation")
+    next_cursor = ({"kind": "keyset-v1", "revision": revision,
+                    "binding": binding,
+                    "after": [_cursor_scalar(value) for value in last_key]}
+                   if pending else None)
+    return {"rows": rows, "next": next_cursor, "more": None if pending else False,
+            "pending": pending, "count": None}
 
 
 def _eval(node: tuple, row: dict, schemas: Mapping[str, Relation],
@@ -444,15 +666,21 @@ def _eval(node: tuple, row: dict, schemas: Mapping[str, Relation],
 
 def evaluate(relations: Mapping[str, Sequence[dict]], schemas: Mapping[str, Relation],
              query: dict, *, visible: Callable[[str, dict], dict | None],
-             max_rows: int, max_bytes: int, cursor: int = 0) -> dict:
+             max_rows: int, max_bytes: int, cursor: Any = 0,
+             visibility_id: str | None = None) -> dict:
     """Evaluate one bounded page of a query over caller-supplied relations.
 
-    ``visible`` is applied to every row examined, at every nesting level,
-    before that row takes part in a check. It returns the permitted fields or
-    ``None`` when the row itself is not permitted. ``max_rows`` bounds
-    authorized rows examined in this call, never a response field. The result
-    holds ``rows``, the next ``cursor``, whether ``more`` rows follow and the
-    matching ``count`` when requested.
+    ``visible`` is applied before comparisons and output shaping. Caller order
+    is bounded by ``MAX_ORDER``; a keyed relation adds its unique key as one
+    automatic tie-breaker. Plain sequences use an integer result offset and
+    must fit the row bound for a complete sort. A trusted keyset source instead
+    supplies an immutable authorized view indexed by the query's total order,
+    ending in the visible unique key. Its cursor binds source revision, query,
+    visibility and page limits. Keyset pages return ``pending`` with
+    ``more=None`` while candidates remain unexamined; empty pending pages are
+    valid. This slice supports scalar predicates, not joins or exact counts.
+    Dropping the cursor cancels paging; replay on the same source revision is
+    read-only and deterministic.
     """
     checked = _schemas(schemas)
     plan = _compile_query(query, checked)
@@ -464,11 +692,19 @@ def evaluate(relations: Mapping[str, Sequence[dict]], schemas: Mapping[str, Rela
         raise Denied("max_rows must be a positive bounded integer")
     if type(max_bytes) is not int or not 1 <= max_bytes <= MAX_CALL_BYTES:
         raise Denied("max_bytes must be a positive bounded integer")
+    name = plan["relation"]
+    relation = checked[name]
+    try:
+        source = relations.get(name)
+    except Exception as exc:
+        raise Denied("Relation table is unreadable") from exc
+    if isinstance(source, KeysetSource):
+        return _evaluate_keyset(source, relation, plan, checked, relations, query,
+                                visible=visible, visibility_id=visibility_id,
+                                max_rows=max_rows, max_bytes=max_bytes, cursor=cursor)
     if type(cursor) is not int or not 0 <= cursor <= INTEGER_LIMIT:
         raise Denied("cursor must be a nonnegative bounded integer")
 
-    name = plan["relation"]
-    relation = checked[name]
     budget = _Budget(max_rows)
     matched: list[dict] = []
     for raw in _rows(relations, name):
@@ -479,14 +715,17 @@ def evaluate(relations: Mapping[str, Sequence[dict]], schemas: Mapping[str, Rela
             matched.append(row)
 
     keyed = []
+    has_unique_order = (relation.key is not None
+                        and (relation.key in {field for field, _ in plan["order"]}
+                             or relation.key in plan["tie"]))
     for position, row in enumerate(matched):
         slots = tuple(_sort_value(_visible_field(row, field), relation.fields[field])
                       for field, _ in plan["order"])
         slots += tuple(_tie_slot(row, field, relation.fields[field])
                        for field in plan["tie"])
-        # A full explicit key leaves no room for a position slot; the stable
-        # sort passes already preserve input order for rows that tie on it.
-        if len(slots) < MAX_ORDER:
+        # Keyed relations already have a total order; otherwise keep one stable
+        # position slot when the bounded tuple leaves room for it.
+        if len(slots) < MAX_ORDER and not has_unique_order:
             slots += (position,)
         keyed.append(slots)
     ordered = sorted(zip(keyed, matched, strict=True), key=lambda item: item[0])
