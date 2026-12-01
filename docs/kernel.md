@@ -349,8 +349,10 @@ evaluation; their nested filters are scalar only:
 * `deliveries` lists the requesting actor's own delivery facts, read only via
   `_delivery(queue, seq, actor)` without creating facts. Join with
   `{"op":"not_exists","relation":"deliveries","on":{"id":"msg_id"}}` (or
-  `{"seq":"seq"}`) to find undelivered messages. Fields are `msg_id`, `queue`,
-  `seq`, `principal`, `unit` and `at`; no other principal's records appear.
+  `{"seq":"seq"}`) to find undelivered messages. A delivery join must include
+  one of these root-key anchors; additional `on` equalities filter the indexed
+  delivery fact. Fields are `msg_id`, `queue`, `seq`, `principal`, `unit` and
+  `at`; no other principal's records appear.
 
 Joined pages never write delivery facts, even for already-due base rows, and
 the whole lookup plan is validated before retention housekeeping runs.

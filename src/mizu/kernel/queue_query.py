@@ -21,8 +21,10 @@ delivery fact (deliveries); nested filters are scalar only::
      "where": {"op": "eq", "field": "author", "value": "role:worker"}}
     {"op": "not_exists", "relation": "deliveries", "on": {"id": "msg_id"}}
 
-``seq``-to-``seq`` is also accepted for deliveries. Joined pages never write
-delivery facts, even for already-due base rows. Opt-in ``count: true`` carries
+``seq``-to-``seq`` is also accepted for deliveries. A delivery join must
+include one of those root-key anchors; additional ``on`` pairs are checked as
+equalities on the retrieved fact. Joined pages never write delivery facts,
+even for already-due base rows. Opt-in ``count: true`` carries
 a running match total in the opaque cursor and returns the exact count only on
 the exhausted page; every page stays within the row and byte bounds.
 """
@@ -427,12 +429,13 @@ def _validate_join_plan(where: object, *, nested: bool = False) -> bool:
             raise Denied(f"Joined relation {relation!r} is not supported")
         if not isinstance(on, Mapping) or not on:
             raise Denied("Join requires field equalities")
-        values = tuple(on.values())
         if relation == REFERENCES:
-            if not any(value == "to_id" for value in values):
+            if not any(value == "to_id" for value in on.values()):
                 raise Denied("Reference join must map to references.to_id")
-        elif not any(value == "msg_id" or value == "seq" for value in values):
-            raise Denied("Delivery join must map to deliveries.msg_id or deliveries.seq")
+        elif not any((left, right) in (("id", "msg_id"), ("seq", "seq"))
+                     for left, right in on.items()):
+            raise Denied("Delivery join must map messages.id to deliveries.msg_id "
+                          "or messages.seq to deliveries.seq")
         nested_where = where.get("where")
         if isinstance(nested_where, dict):
             _validate_join_plan(nested_where, nested=True)

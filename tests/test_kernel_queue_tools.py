@@ -1023,6 +1023,47 @@ class QueueTools(Fixture):
         with self.assertRaisesRegex(Denied, "stale"):
             ctx.handle("queue_query", {**del_args, "cursor": delivered_page["next"]})
 
+    def test_delivery_join_rejects_unindexed_outer_fields_before_housekeeping(self):
+        """Body values are not delivery indexes; reject before reading storage."""
+        ctx, store = self.granted(), self.project.kernel_queues
+        before = "2026-01-01T00:00:00+00:00"
+        query_at = "2026-01-02T00:00:00+00:00"
+        first = store.append("notes", {"title": "first", "seq": 99}, "operator", now=before)
+        second = store.append("notes", {"title": "second", "seq": first["seq"]},
+                              "operator", now=before)
+        store.record_delivery("notes", first["seq"], "role:worker", "test-unit", now=query_at)
+
+        unsupported = {"op": "exists", "relation": "deliveries",
+                       "on": {"body.seq": "seq"}}
+        for op in ("exists", "not_exists"):
+            where = {**unsupported, "op": op}
+            with self.subTest(op=op), patch.object(store, "_locked") as acquire:
+                with self.assertRaisesRegex(Denied, "must map messages.id"):
+                    ctx.handle("queue_query", {"queue": "notes", "query": {
+                        "where": where, "select": ["seq"]}})
+                acquire.assert_not_called()
+
+        # The documented root-sequence index remains supported and finds the
+        # delivered first row, not message two's body value of 1.
+        with patch("mizu.kernel.queue_query.now", return_value=query_at):
+            with patch("mizu.kernel.queues.clock", return_value=query_at):
+                result = ctx.handle("queue_query", {"queue": "notes", "query": {
+                    "where": {"op": "exists", "relation": "deliveries",
+                              "on": {"seq": "seq"}},
+                    "select": ["seq"]}})
+        self.assertEqual(result["rows"], [{"seq": first["seq"]}])
+        self.assertEqual(second["body"]["seq"], first["seq"])
+
+        # With a root-key anchor, body.seq is an additional equality filter,
+        # not a second delivery lookup. Neither row satisfies it here.
+        constrained = {"op": "exists", "relation": "deliveries",
+                       "on": {"id": "msg_id", "body.seq": "seq"}}
+        with patch("mizu.kernel.queue_query.now", return_value=query_at):
+            with patch("mizu.kernel.queues.clock", return_value=query_at):
+                filtered = ctx.handle("queue_query", {"queue": "notes", "query": {
+                    "where": constrained, "select": ["seq"]}})
+        self.assertEqual(filtered["rows"], [])
+
     def test_query_cursor_stales_after_referrer_grant_changes(self):
         """Joined visibility binds read grants of referrer queues."""
         ctx, store = self.granted(), self.project.kernel_queues
