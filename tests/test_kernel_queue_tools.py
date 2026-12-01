@@ -811,6 +811,330 @@ class QueueTools(Fixture):
             with self.subTest(id=bad), self.assertRaises(Denied):
                 validate(bad, schema)
 
+    def test_query_unanswered_anti_join_pages_including_delivered(self):
+        """An author-filtered anti-join pages delivered rows without crediting."""
+        ctx, store = self.granted(), self.project.kernel_queues
+        old_at = "2026-01-01T00:00:00+00:00"
+        query_at = "2026-01-02T00:00:00+00:00"
+        with patch("mizu.kernel.queues.clock", return_value=old_at):
+            asked = [store.append("notes", {"title": f"q{i}"}, "operator", now=old_at)
+                     for i in range(3)]
+            answered = store.append("notes", {"title": "worker-reply"}, "role:worker",
+                                    now=old_at, refs=[asked[0]["id"]])
+            notes = store.queues["notes"]
+            with patch.dict(store.queues, notes=dataclasses.replace(
+                    notes, read=(*notes.read, "operator"))):
+                other_author = store.append("notes", {"title": "operator-reply"}, "operator",
+                                            now=old_at, refs=[asked[1]["id"]])
+        # Deliver the target rows before observing them. The query must include
+        # already-delivered rows and distinguish the requested author from
+        # other readable authors' references.
+        with patch("mizu.kernel.queues.clock", return_value=query_at):
+            ctx.handle("queue_read", {"queue": "notes", "limit": 10})
+        self.assertTrue(all(store.delivered("notes", row["seq"], "role:worker")
+                            for row in asked))
+        refs_by_worker = {
+            "op": "not_exists", "relation": "references", "on": {"id": "to_id"},
+            "where": {"op": "eq", "field": "author", "value": "role:worker"},
+        }
+        targets_only = {"op": "in", "field": "id", "values": [row["id"] for row in asked]}
+        args = {"queue": "notes", "query": {
+            "where": {"op": "and", "args": [targets_only, refs_by_worker]},
+            "select": ["seq"], "limit": 1}}
+        with patch("mizu.kernel.queue_query.now", return_value=query_at):
+            with patch("mizu.kernel.queues.clock", return_value=query_at):
+                first = ctx.handle("queue_query", args)
+        # Descending target order: q2 is first; q1 remains unanswered by the
+        # worker despite an operator referrer; q0 is answered by the worker.
+        self.assertEqual([row["seq"] for row in first["rows"]], [asked[2]["seq"]])
+        self.assertTrue(first["pending"])
+        self.assertIsNone(first["more"])
+        with patch("mizu.kernel.queue_query.now", return_value=query_at):
+            with patch("mizu.kernel.queues.clock", return_value=query_at):
+                second = ctx.handle("queue_query", {**args, "cursor": first["next"]})
+        self.assertEqual([row["seq"] for row in second["rows"]], [asked[1]["seq"]])
+        self.assertTrue(second["pending"])
+        with patch("mizu.kernel.queue_query.now", return_value=query_at):
+            with patch("mizu.kernel.queues.clock", return_value=query_at):
+                last = ctx.handle("queue_query", {**args, "cursor": second["next"]})
+        self.assertEqual(last["rows"], [])
+        self.assertFalse(last["pending"])
+        self.assertFalse(last["more"])
+        self.assertIsNone(last["next"])
+        seen = [row["seq"] for row in first["rows"] + second["rows"] + last["rows"]]
+        self.assertNotIn(asked[0]["seq"], seen)
+        self.assertNotIn(answered["seq"], seen)
+        self.assertNotIn(other_author["seq"], seen)
+        # Replaying the same continuation deterministically returns page two.
+        with patch("mizu.kernel.queue_query.now", return_value=query_at):
+            with patch("mizu.kernel.queues.clock", return_value=query_at):
+                self.assertEqual(ctx.handle("queue_query", {**args, "cursor": first["next"]}),
+                                 second)
+
+    def test_query_excludes_unreadable_referrers(self):
+        """A referrer the caller may not read does not answer a message."""
+        ctx, store = self.granted(), self.project.kernel_queues
+        stamp = "2026-01-01T00:00:00+00:00"
+        query_at = "2026-01-02T00:00:00+00:00"
+        with patch("mizu.kernel.queues.clock", return_value=stamp):
+            target = store.append("notes", {"title": "target"}, "operator", now=stamp)
+            hidden = store.append("sealed", {"title": "hidden"}, "operator", now=stamp)
+            # Bypass the append-time read check to model a grant that changed
+            # after the pointer was written; the lookup must still filter it.
+            store._add_ref(target["id"], hidden)
+        where = {"op": "exists", "relation": "references", "on": {"id": "to_id"}}
+        args = {"queue": "notes", "query": {"where": where, "select": ["seq"]}}
+        with patch("mizu.kernel.queue_query.now", return_value=query_at):
+            with patch("mizu.kernel.queues.clock", return_value=query_at):
+                self.assertEqual(ctx.handle("queue_query", args)["rows"], [])
+                anti = {"op": "not_exists", "relation": "references", "on": {"id": "to_id"}}
+                unanswered = ctx.handle(
+                    "queue_query", {"queue": "notes",
+                                    "query": {"where": anti, "select": ["seq"]}})["rows"]
+        self.assertEqual([row["seq"] for row in unanswered], [target["seq"]])
+        # A reader of the hidden queue does see the answer.
+        searcher = self.granted("searcher")
+        with patch("mizu.kernel.queue_query.now", return_value=query_at):
+            with patch("mizu.kernel.queues.clock", return_value=query_at):
+                self.assertEqual(
+                    [row["seq"] for row in searcher.handle("queue_query", args)["rows"]],
+                    [target["seq"]])
+
+    def test_query_recovers_legacy_pointers_without_history_scan(self):
+        """Legacy pointers resolve author from one exact readable referrer."""
+        ctx, store = self.granted("searcher"), self.project.kernel_queues
+        stamp = "2026-01-01T00:00:00+00:00"
+        query_at = "2026-01-02T00:00:00+00:00"
+        with patch("mizu.kernel.queues.clock", return_value=stamp):
+            target = store.append("notes", {"title": "target"}, "operator", now=stamp)
+            notes = store.queues["notes"]
+            with patch.dict(store.queues, notes=dataclasses.replace(
+                    notes, read=(*notes.read, "operator"))):
+                referrer = store.append("sealed", {"title": "reply"}, "operator",
+                                        now=stamp, refs=[target["id"]])
+            path = (self.project.root / "queues" / "refs" / target["id"] / "to.json")
+            entries = read_json(path)
+            self.assertEqual(len(entries), 1)
+            self.assertIn("author", entries[0])
+            del entries[0]["author"]
+            atomic_write(path, canonical(entries))
+        where = {"op": "exists", "relation": "references", "on": {"id": "to_id"},
+                 "where": {"op": "eq", "field": "author", "value": "operator"}}
+        args = {"queue": "notes", "query": {"where": where, "select": ["seq"]}}
+        with patch("mizu.kernel.queue_query.now", return_value=query_at):
+            with patch("mizu.kernel.queues.clock", return_value=query_at):
+                with patch.object(store, "_message", wraps=store._message) as counted:
+                    rows = ctx.handle("queue_query", args)["rows"]
+                    exact_reads = [call for call in counted.call_args_list
+                                   if call.args[:2] == ("sealed", referrer["seq"])]
+                    self.assertEqual(len(exact_reads), 1)
+        self.assertEqual([row["seq"] for row in rows], [target["seq"]])
+        # Query observation recovers metadata without mutating the legacy file.
+        self.assertNotIn("author", read_json(path)[0])
+        # Corrupt authorized pointers fail closed.
+        atomic_write(path, canonical([{"id": referrer["id"], "queue": "sealed",
+                                       "seq": "oops", "author": "operator"}]))
+        with patch("mizu.kernel.queue_query.now", return_value=query_at):
+            with patch("mizu.kernel.queues.clock", return_value=query_at):
+                with self.assertRaisesRegex(Denied, "Corrupt reference pointer"):
+                    ctx.handle("queue_query", args)
+        atomic_write(path, canonical([{"id": referrer["id"], "queue": "sealed",
+                                       "seq": referrer["seq"], "author": "operator",
+                                       "extra": "unexpected"}]))
+        with patch("mizu.kernel.queue_query.now", return_value=query_at):
+            with patch("mizu.kernel.queues.clock", return_value=query_at):
+                with self.assertRaisesRegex(Denied, "Corrupt reference pointer"):
+                    ctx.handle("queue_query", args)
+        atomic_write(path, canonical([{"id": referrer["id"], "queue": "sealed",
+                                       "seq": referrer["seq"], "author": "operator"},
+                                      {"id": referrer["id"], "queue": "sealed",
+                                       "seq": 999, "author": "operator"}]))
+        with patch("mizu.kernel.queue_query.now", return_value=query_at):
+            with patch("mizu.kernel.queues.clock", return_value=query_at):
+                with self.assertRaisesRegex(Denied, "Conflicting reference pointer"):
+                    ctx.handle("queue_query", args)
+
+    def test_query_filters_indexed_authors_before_the_shared_row_budget(self):
+        """A bounded target index may exceed the result budget without a false denial."""
+        ctx, store = self.granted("searcher"), self.project.kernel_queues
+        stamp = "2026-01-01T00:00:00+00:00"
+        query_at = "2026-01-02T00:00:00+00:00"
+        with patch("mizu.kernel.queues.clock", return_value=stamp):
+            target = store.append("notes", {"title": "target"}, "operator", now=stamp)
+            notes = store.queues["notes"]
+            with patch.dict(store.queues, notes=dataclasses.replace(
+                    notes, read=(*notes.read, "operator"))):
+                for index in range(MAX_ROWS + 1):
+                    store.append("sealed", {"title": f"other-{index}"}, "operator",
+                                 now=stamp, refs=[target["id"]])
+        unanswered = {
+            "op": "not_exists", "relation": "references", "on": {"id": "to_id"},
+            "where": {"op": "eq", "field": "author", "value": "role:worker"},
+        }
+        args = {"queue": "notes", "query": {
+            "where": {"op": "and", "args": [
+                {"op": "eq", "field": "id", "value": target["id"]}, unanswered]},
+            "select": ["seq"]}}
+        with patch("mizu.kernel.queue_query.now", return_value=query_at):
+            with patch("mizu.kernel.queues.clock", return_value=query_at):
+                self.assertEqual(ctx.handle("queue_query", args)["rows"],
+                                 [{"seq": target["seq"]}])
+
+    def test_query_cursor_stales_after_reference_and_delivery_changes(self):
+        """Reference and delivery mutations retire the joined revision."""
+        ctx, store = self.granted("searcher"), self.project.kernel_queues
+        stamp = "2026-01-01T00:00:00+00:00"
+        query_at = "2026-01-02T00:00:00+00:00"
+        with patch("mizu.kernel.queues.clock", return_value=stamp):
+            first = store.append("notes", {"title": "first"}, "operator", now=stamp)
+            second = store.append("notes", {"title": "second"}, "operator", now=stamp)
+        ref_where = {"op": "not_exists", "relation": "references", "on": {"id": "to_id"}}
+        ref_args = {"queue": "notes", "query": {"where": ref_where, "select": ["seq"], "limit": 1}}
+        with patch("mizu.kernel.queue_query.now", return_value=query_at):
+            with patch("mizu.kernel.queues.clock", return_value=query_at):
+                page = ctx.handle("queue_query", ref_args)
+        self.assertTrue(page["pending"])
+        # Add a cross-queue referrer so the root head and retention view stay
+        # unchanged; only the joined relation's data revision can stale this.
+        with patch("mizu.kernel.queues.clock", return_value=query_at):
+            notes = store.queues["notes"]
+            with patch.dict(store.queues, notes=dataclasses.replace(
+                    notes, read=(*notes.read, "operator"))):
+                store.append("sealed", {"title": "reply"}, "operator", now=query_at,
+                             refs=[second["id"]])
+        self.assertEqual(store._head("notes"), 2)
+        with self.assertRaisesRegex(Denied, "stale"):
+            ctx.handle("queue_query", {**ref_args, "cursor": page["next"]})
+
+        del_where = {"op": "not_exists", "relation": "deliveries", "on": {"id": "msg_id"}}
+        del_args = {"queue": "notes", "query": {"where": del_where, "select": ["seq"], "limit": 1}}
+        with patch("mizu.kernel.queue_query.now", return_value=query_at):
+            with patch("mizu.kernel.queues.clock", return_value=query_at):
+                delivered_page = ctx.handle("queue_query", del_args)
+        self.assertTrue(delivered_page["pending"])
+        with patch("mizu.kernel.queues.clock", return_value=query_at):
+            store.record_delivery("notes", first["seq"], "role:searcher", "test-unit", now=query_at)
+        with self.assertRaisesRegex(Denied, "stale"):
+            ctx.handle("queue_query", {**del_args, "cursor": delivered_page["next"]})
+
+    def test_query_cursor_stales_after_referrer_grant_changes(self):
+        """Joined visibility binds read grants of referrer queues."""
+        ctx, store = self.granted(), self.project.kernel_queues
+        stamp = "2026-01-01T00:00:00+00:00"
+        query_at = "2026-01-02T00:00:00+00:00"
+        with patch("mizu.kernel.queues.clock", return_value=stamp):
+            target = store.append("notes", {"title": "target"}, "operator", now=stamp)
+            store.append("notes", {"title": "later"}, "operator", now=stamp)
+            notes = store.queues["notes"]
+            with patch.dict(store.queues, notes=dataclasses.replace(
+                    notes, read=(*notes.read, "operator"))):
+                store.append("sealed", {"title": "hidden"}, "operator", now=stamp,
+                             refs=[target["id"]])
+        args = {"queue": "notes", "query": {
+            "where": {"op": "not_exists", "relation": "references", "on": {"id": "to_id"}},
+            "select": ["seq"], "limit": 1}}
+        with patch("mizu.kernel.queue_query.now", return_value=query_at):
+            with patch("mizu.kernel.queues.clock", return_value=query_at):
+                page = ctx.handle("queue_query", args)
+        self.assertTrue(page["pending"])
+        sealed = store.queues["sealed"]
+        changed = dataclasses.replace(sealed, read=(*sealed.read, "role:worker"))
+        with patch.dict(store.queues, sealed=changed):
+            with self.assertRaisesRegex(Denied, "stale"):
+                ctx.handle("queue_query", {**args, "cursor": page["next"]})
+
+    def test_query_with_joins_writes_no_delivery_facts(self):
+        """Delivery lookups are actor-scoped and joined reads are observational."""
+        ctx, store = self.granted(), self.project.kernel_queues
+        stamp = "2026-01-01T00:00:00+00:00"
+        query_at = "2026-01-02T00:00:00+00:00"
+        with patch("mizu.kernel.queues.clock", return_value=stamp):
+            delivered = store.append("notes", {"title": "delivered"}, "operator", now=stamp)
+            other_reader = store.append("notes", {"title": "other-reader"}, "operator", now=stamp)
+            unread = store.append("notes", {"title": "unread"}, "operator", now=stamp)
+            pending = store.append("notes", {"title": "pending"}, "operator", now=stamp,
+                                  deliver_at="2026-01-03T00:00:00+00:00")
+        with patch("mizu.kernel.queues.clock", return_value=query_at):
+            store.record_delivery("notes", delivered["seq"], "role:worker", "test-unit", now=query_at)
+            store.record_delivery("notes", other_reader["seq"], "role:searcher", "test-unit", now=query_at)
+        ids = [row["id"] for row in (delivered, other_reader, unread, pending)]
+        id_filter = {"op": "in", "field": "id", "values": ids}
+        exists = {"op": "exists", "relation": "deliveries", "on": {"id": "msg_id"}}
+        missing = {"op": "not_exists", "relation": "deliveries", "on": {"id": "msg_id"}}
+        exists_args = {"queue": "notes", "query": {
+            "where": {"op": "and", "args": [id_filter, exists]}, "select": ["seq"]}}
+        missing_args = {"queue": "notes", "query": {
+            "where": {"op": "and", "args": [id_filter, missing]}, "select": ["seq"]}}
+        delivery_dir = self.project.root / "queues" / "notes" / "delivery"
+        before = {path.relative_to(delivery_dir): path.read_bytes()
+                  for path in delivery_dir.rglob("*.json")}
+        with patch("mizu.kernel.queue_query.now", return_value=query_at):
+            with patch("mizu.kernel.queues.clock", return_value=query_at):
+                delivered_rows = ctx.handle("queue_query", exists_args)["rows"]
+                missing_rows = ctx.handle("queue_query", missing_args)["rows"]
+        self.assertEqual([row["seq"] for row in delivered_rows], [delivered["seq"]])
+        self.assertEqual({row["seq"] for row in missing_rows},
+                         {other_reader["seq"], unread["seq"], pending["seq"]})
+        after = {path.relative_to(delivery_dir): path.read_bytes()
+                 for path in delivery_dir.rglob("*.json")}
+        self.assertEqual(before, after)
+        self.assertFalse(store.delivered("notes", unread["seq"], "role:worker"))
+        self.assertFalse(store.delivered("notes", pending["seq"], "role:worker"))
+        self.assertTrue(store.delivered("notes", other_reader["seq"], "role:searcher"))
+        self.assertFalse(store.delivered("notes", other_reader["seq"], "role:worker"))
+
+        # A future referrer remains discoverable as metadata, without exposing
+        # its body or recording a delivery for it.
+        with patch("mizu.kernel.queues.clock", return_value=stamp):
+            target = store.append("notes", {"title": "target"}, "operator", now=stamp)
+            notes = store.queues["notes"]
+            with patch.dict(store.queues, notes=dataclasses.replace(
+                    notes, read=(*notes.read, "operator"))):
+                future_referrer = store.append(
+                    "notes", {"title": "future reply"}, "operator", now=stamp,
+                    deliver_at="2026-01-03T00:00:00+00:00", refs=[target["id"]])
+        target_only = {"op": "eq", "field": "id", "value": target["id"]}
+        has_ref = {"op": "exists", "relation": "references", "on": {"id": "to_id"},
+                   "where": {"op": "eq", "field": "author", "value": "operator"}}
+        args = {"queue": "notes", "query": {
+            "where": {"op": "and", "args": [target_only, has_ref]}, "select": ["seq"]}}
+        with patch("mizu.kernel.queue_query.now", return_value=query_at):
+            with patch("mizu.kernel.queues.clock", return_value=query_at):
+                self.assertEqual(ctx.handle("queue_query", args)["rows"], [{"seq": target["seq"]}])
+        self.assertFalse(store.delivered("notes", future_referrer["seq"], "role:worker"))
+
+    def test_query_rejects_unsupported_joins_before_housekeeping(self):
+        """Unsupported lookup shapes fail without running retention."""
+        ctx, store = self.granted(), self.project.kernel_queues
+        with patch.object(store, "_locked") as acquire:
+            with self.assertRaisesRegex(Denied, "must map to references"):
+                ctx.handle("queue_query", {
+                    "queue": "notes",
+                    "query": {"where": {"op": "exists", "relation": "references",
+                                        "on": {"id": "from_id"}}}})
+            acquire.assert_not_called()
+        with patch.object(store, "_locked") as acquire:
+            with self.assertRaisesRegex(Denied, "not supported"):
+                ctx.handle("queue_query", {
+                    "queue": "notes",
+                    "query": {"where": {"op": "exists", "relation": "nope",
+                                        "on": {"id": "to_id"}}}})
+            acquire.assert_not_called()
+        with patch.object(store, "_locked") as acquire:
+            with self.assertRaisesRegex(Denied, "must be 'messages'"):
+                ctx.handle("queue_query", {"queue": "notes", "query": {"relation": "references"}})
+            acquire.assert_not_called()
+        nested = {"op": "and", "args": [
+            {"op": "exists", "relation": "references", "on": {"id": "to_id"}},
+            {"op": "exists", "relation": "deliveries", "on": {"id": "msg_id"},
+             "where": {"op": "exists", "relation": "references",
+                       "on": {"msg_id": "to_id"}}},
+        ]}
+        with patch.object(store, "_locked") as acquire:
+            with self.assertRaisesRegex(Denied, "Nested queue-query joins"):
+                ctx.handle("queue_query", {"queue": "notes", "query": {"where": nested}})
+            acquire.assert_not_called()
+
     def test_definitions_grants_and_observational_classification(self):
         for name in ("queue_write", "queue_read", "queue_query", "message_read", "message_refs"):
             self.assertIn(name, DEFINITIONS)

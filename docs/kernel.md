@@ -328,10 +328,32 @@ delivery or wakes. It runs the same bounded retention and retirement
 housekeeping as an append or read, so idle expired facts do not stay visible;
 like the delivery readers it never recovers an interrupted append or removal,
 returning busy until ordinary recovery completes instead of recording delivery
-itself. It queries one relation (`messages`) whose only order
+itself. It queries the root relation (`messages`) whose only order
 is `[{"field":"seq","desc":true}]`. Both are defaults. A late append gets a
-higher sequence regardless of its `at` timestamp. Joins, exact counts and other
-orders are refused rather than scanning or sorting the whole queue.
+higher sequence regardless of its `at` timestamp. Other orders and exact
+counts are refused rather than scanning or sorting the whole queue. Top-level
+existence checks over `references` and `deliveries` are allowed with the same
+bounded keyset evaluation; their nested filters are scalar only:
+
+* `references` lists incoming referrers from the bounded `refs/<to_id>/to.json`
+  target-id index (at most 512 per target). Join with
+  `{"op":"not_exists","relation":"references","on":{"id":"to_id"},"where":{"op":"eq","field":"author","value":"role:worker"}}`
+  to find messages with no referrer by that author (or use `exists` for
+  answered). Fields are `to_id`,
+  `from_id`, `from_queue`, `from_seq` and `author`. Only referrers whose queue
+  read grant allows the caller are included; pending referrers stay
+  discoverable but expose no body and credit no delivery. Legacy pointers
+  missing `author` are recovered by one exact `(queue, seq)` referrer read
+  (no queue-history scan); unreadable entries are skipped before any read and
+  corrupt or ambiguous authorized entries fail closed.
+* `deliveries` lists the requesting actor's own delivery facts, read only via
+  `_delivery(queue, seq, actor)` without creating facts. Join with
+  `{"op":"not_exists","relation":"deliveries","on":{"id":"msg_id"}}` (or
+  `{"seq":"seq"}`) to find undelivered messages. Fields are `msg_id`, `queue`,
+  `seq`, `principal`, `unit` and `at`; no other principal's records appear.
+
+Joined pages never write delivery facts, even for already-due base rows, and
+the whole lookup plan is validated before retention housekeeping runs.
 
 For example, select recent matching ids and sequence numbers:
 
@@ -374,13 +396,19 @@ shared examined-row budget returns the accumulated page (possibly empty) with
 a cursor after the last fully evaluated root; the unfinished root is retried
 on the next page. A first root that cannot fit a fresh budget is refused.
 
-The cursor pins the query, schema, actor's view, time and queue revision. It is
-replayable deterministically on the unchanged view; drop it to cancel or start
-a fresh view. Appends (including replacements), removals and retention changes
-refuse old cursors, including a retention sweep that prunes a hole or advances
-the prefix and drops its covered proof. Only a query that needs a continuation
-creates signing state; append publication does not consult it, and actual
-removal invalidates it before unlinking the message. If a queue operation is
+The cursor pins the query, schema, actor's view, time and queue revision,
+including joined-source revisions. It is replayable deterministically on the
+unchanged view; drop it to cancel or start a fresh view. Appends (including
+replacements), removals, retention changes, incoming-reference changes,
+changes to the caller's read access to referrer queues, and the caller's own
+delivery changes refuse old cursors, including a retention sweep
+that prunes a hole or advances the prefix and drops its covered proof. The
+per-queue continuation key doubles as the joined-source revision token: it is
+retired before incoming-ref or delivery-fact mutations, generated before
+evaluation for a first-page joined query and persisted only when that page
+returns a continuation. Only a query that needs a continuation creates signing
+state; append publication does not consult it, and actual removal invalidates
+it before unlinking the message. If a queue operation is
 interrupted, queries return busy until ordinary queue recovery completes,
 instead of recovering and possibly recording delivery themselves.
 

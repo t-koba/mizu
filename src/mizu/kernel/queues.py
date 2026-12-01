@@ -11,7 +11,8 @@ Layout under the project root:
                                            live rows behind a pinned prefix
   queues/<queue>/replaced/<seq:020d>.json  derived: the id of the message that replaced <seq>
   queues/<queue>/removed/<seq:020d>.json   derived: who removed <seq> and when
-  queues/<queue>/query-key.json           lazy continuation key, retired on removal
+  queues/<queue>/query-key.json           lazy continuation key, retired before message,
+                                           incoming-reference or delivery-view changes
   queues/ids/<id>.json                     global id -> (queue, seq); a generated id retires
                                          with its message, a caller id stays a tombstone
   queues/refs/<id>/to.json                 bounded {id, queue, seq, author} pointers to referrers;
@@ -379,6 +380,24 @@ class QueueStore:
     def _query_key_path(self, queue: str) -> Path:
         return self.root / self._relative(queue, "query-key.json")
 
+    def _invalidate_query_key(self, queue: str) -> None:
+        """Retire issued continuations before changing joined views.
+
+        The per-queue continuation key doubles as the joined-source revision
+        token for ``queue_query`` (see ``kernel.queue_query``). Any mutation
+        to that queue's incoming-reference index or to its delivery facts
+        must retire the key first, so a later page cannot replay on a changed
+        view. Missing keys are normal; a crash between invalidation and the
+        mutation stays stale-safe.
+        """
+        path = self._query_key_path(queue)
+        try:
+            path.unlink()
+        except FileNotFoundError:
+            pass
+        else:
+            sync_dir(path.parent)
+
     def _body(self, declaration: Queue, body: Any) -> dict:
         if not isinstance(body, Mapping) or any(not isinstance(key, str) for key in body):
             raise Denied("body must be a JSON object")
@@ -688,6 +707,11 @@ class QueueStore:
     def _add_ref(self, target: str, message: dict) -> None:
         entries = self._updated_refs(target, message)
         if entries is not None:
+            pointer = self._id_pointer(target)
+            if (not isinstance(pointer, Mapping)
+                    or not isinstance(pointer.get("queue"), str)):
+                raise Denied("Corrupt reference target pointer")
+            self._invalidate_query_key(pointer["queue"])
             path = self.root / self._relative("refs", target, "to.json")
             atomic_write(path, canonical(entries))
 
@@ -1017,6 +1041,8 @@ class QueueStore:
         existing = self._delivery(queue, seq, actor)
         if existing is not None:
             return existing
+        # Retire joined continuations before the new fact becomes visible.
+        self._invalidate_query_key(queue)
         record = {"unit": unit, "at": at}
         atomic_write(self._delivery_path(queue, seq, actor), canonical(record), exclusive=True)
         # Every fact write extends the derived runs; callers hold the queue
@@ -1569,6 +1595,9 @@ class QueueStore:
         for entry in entries:
             if entry.is_symlink() or not entry.is_file() or not entry.name.endswith(".json"):
                 raise Denied("Corrupt delivery record")
+        if entries:
+            self._invalidate_query_key(queue)
+        for entry in entries:
             entry.unlink()
         directory.rmdir()
 
@@ -1769,13 +1798,7 @@ class QueueStore:
         self._write_retire_intent(message_id, queue, seq, generated, list(refs))
         # Invalidate issued queries before changing the row, including when
         # a retention sweep removes an interior row without moving its prefix.
-        query_key = self._query_key_path(queue)
-        try:
-            query_key.unlink()
-        except FileNotFoundError:
-            pass
-        else:
-            sync_dir(query_key.parent)
+        self._invalidate_query_key(queue)
         (self.root / self._relative(queue, "messages", f"{seq:020d}.json")).unlink(missing_ok=True)
         self._remove_delivery(queue, seq)
         self._remove_skip(queue, seq)
@@ -1790,7 +1813,14 @@ class QueueStore:
         entries = self._refs_to(target)
         remaining = [entry for entry in entries
                      if not (isinstance(entry, dict) and entry.get("id") == message_id)]
+        removed = len(remaining) != len(entries)
+        if not removed and entries:
+            return
         path = self.root / self._relative("refs", target, "to.json")
+        if removed:
+            pointer = self._id_pointer(target)
+            if isinstance(pointer, Mapping) and isinstance(pointer.get("queue"), str):
+                self._invalidate_query_key(pointer["queue"])
         if remaining:
             atomic_write(path, canonical(remaining))
             return
@@ -1798,7 +1828,9 @@ class QueueStore:
         # A count-retained message kept only for this referrer is past its
         # queue's scan prefix, so nothing will reconsider it. Its last
         # referrer is gone: remove it here, where the ref was written, rather
-        # than leave a file nothing can reach by sequence or by ref.
+        # than leave a file nothing can reach by sequence or by ref. The empty
+        # index is also a valid replay state after a crash between unlink and
+        # pruning, so continue cleanup even when this edge was already absent.
         try:
             message = self._message_by_id(target)
         except Denied:

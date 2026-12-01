@@ -732,8 +732,16 @@ DEFINITIONS = {
                     "order without recording delivery. Example query: "
                     '{"where":{"op":"eq","field":"body.topic","value":"build"},"select":["id","seq"]}. '
                     f"Optional limit is 1–{QUEUE_QUERY_ROWS}. Declared scalar body fields are null until "
-                    "due at view_at. Pass next unchanged with the same query, even on empty "
-                    "pending pages; a changed view or queue refuses continuation.",
+                    "due at view_at. Joined existence checks over 'references' "
+                    "(incoming referrers: on {id: to_id}, optionally filter nested author == A; fields "
+                    "to_id/from_id/from_queue/from_seq/author, metadata only, pending referrers "
+                    "discoverable with no body and no delivery credit) "
+                    "and 'deliveries' (your own facts: on {id: msg_id} or {seq: seq}; fields "
+                    "msg_id/queue/seq/principal/unit/at, read-only) support unanswered/undelivered "
+                    "anti-joins with scalar-only nested filters; other relations, orders, nested joins and "
+                    "exact counts are refused. Pass the returned next cursor verbatim "
+                    "with the same query, even on empty pending pages; a changed view, queue, reference "
+                    "or delivery refuses continuation.",
                     obj({"queue": KERNEL_NAME_SCHEMA,
                          "query": {"type": "object", "maxProperties": 6, "additionalProperties": True},
                          "cursor": text(QUEUE_QUERY_CURSOR_CHARS)}, ("queue",))),

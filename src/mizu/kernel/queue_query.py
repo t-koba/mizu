@@ -1,17 +1,44 @@
-"""Bounded, delivery-independent queries over one authorized queue's sequence files."""
+"""Bounded, delivery-independent queries over one authorized queue's sequence files.
+
+The root relation is ``messages`` (one row per retained sequence, descending).
+Two joined relations expose authorized lookup indexes without recording
+delivery:
+
+* ``references`` -- incoming pointers ``refs/<to_id>/to.json``: one row per
+  referrer whose queue read grant allows the caller. Fields are ``to_id``
+  (target), ``from_id``/``from_queue``/``from_seq`` (referrer) and ``author``.
+  Only metadata is exposed: a pending referrer is discoverable but its body
+  is never returned and no delivery is credited.
+* ``deliveries`` -- the requesting actor's own delivery facts: one row per
+  delivered message, read only via ``_delivery(queue, seq, actor)``. Fields
+  are ``msg_id``/``queue``/``seq``/``principal``/``unit``/``at``. No other
+  principal's records are returned and no fact is created.
+
+Supported root joins use the target-id index (references) or the actor's
+delivery fact (deliveries); nested filters are scalar only::
+
+    {"op": "not_exists", "relation": "references", "on": {"id": "to_id"},
+     "where": {"op": "eq", "field": "author", "value": "role:worker"}}
+    {"op": "not_exists", "relation": "deliveries", "on": {"id": "msg_id"}}
+
+``seq``-to-``seq`` is also accepted for deliveries. Joined pages never write
+delivery facts, even for already-due base rows. Exact counts are not
+supported; ``count`` is refused on the keyset path as before.
+"""
 from __future__ import annotations
 
 import base64
 import dataclasses
 import datetime as dt
 import hmac
+import re
 import secrets
-from typing import Iterator
+from typing import Iterator, Mapping
 
 from ..errors import Denied
 from ..fs import atomic_write, canonical, digest, loads_finite, now, safe_read
 from . import query as engine
-from .queues import MAX_MESSAGE_BYTES, QueueStore, _instant
+from .queues import MAX_MESSAGE_BYTES, MAX_REFS, QueueStore, _instant, allows
 
 #: Fixed work bounds; only the result limit can be lowered by the caller.
 MAX_ROWS = 64
@@ -20,12 +47,19 @@ MAX_QUERY_BYTES = 16 * 1024
 MAX_CURSOR_CHARS = 512
 ORDER = (("seq", True),)
 RELATION = "messages"
+REFERENCES = "references"
+DELIVERIES = "deliveries"
 _META = {"seq": "int", "queue": "str", "id": "str", "author": "str",
          "at": "datetime", "deliver_at": "datetime", "replaces": "str",
          "replaced_by": "str", "removed": "bool", "removed_by": "str",
          "removed_at": "datetime", "pruned": "bool"}
+_REFERENCE_FIELDS = {"to_id": "str", "from_id": "str", "from_queue": "str",
+                     "from_seq": "int", "author": "str"}
+_DELIVERY_FIELDS = {"msg_id": "str", "queue": "str", "seq": "int",
+                    "principal": "str", "unit": "str", "at": "datetime"}
 _SCALAR = {"string": "text", "integer": "int", "boolean": "bool", "instant": "datetime",
            "digest": "str", "id": "str", "principal": "str"}
+_HEX32 = re.compile(r"[0-9a-f]{32}\Z")
 
 
 def _state(store: QueueStore, path: str):
@@ -93,6 +127,18 @@ class _PreflightSource:
 
     def has_after(self, _after: tuple | None) -> bool:
         return False
+
+
+@dataclasses.dataclass(frozen=True)
+class _PreflightLookupSource:
+    """Empty lookup index used to validate join shapes before queue I/O."""
+
+    relation: str
+    revision: str = "preflight"
+    visibility_id: str = "preflight"
+
+    def lookup(self, _pairs, _outer, _predicate) -> Iterator[dict]:
+        return iter(())
 
 
 def _removal_fact(store: QueueStore, queue: str, seq: int) -> dict | None:
@@ -174,6 +220,149 @@ class _SequenceSource:
         return row
 
 
+@dataclasses.dataclass(frozen=True)
+class _ReferencesSource:
+    """Authorized incoming-reference index for one queue-query view."""
+
+    store: QueueStore
+    actor: str
+    revision: str
+    visibility_id: str
+    relation: str = REFERENCES
+
+    def lookup(self, pairs, outer: Mapping, predicate) -> Iterator[dict]:
+        try:
+            target = next(outer[left] for left, right in pairs if right == "to_id")
+        except (KeyError, StopIteration) as exc:
+            raise Denied("Reference join must map to references.to_id") from exc
+        if not isinstance(target, str) or _HEX32.fullmatch(target) is None:
+            raise Denied("Reference join target must be a message id")
+        try:
+            entries = self.store._refs_to(target)
+        except Denied:
+            raise
+        except Exception as exc:
+            raise Denied("Corrupt reference index") from exc
+        if not isinstance(entries, list) or len(entries) > MAX_REFS:
+            raise Denied("Corrupt reference index")
+
+        rows = []
+        seen_ids: dict[str, tuple[str, int]] = {}
+        seen_slots: dict[tuple[str, int], str] = {}
+        for entry in entries:
+            if not isinstance(entry, Mapping):
+                raise Denied("Corrupt reference pointer")
+            queue = entry.get("queue")
+            if not isinstance(queue, str) or queue not in self.store.queues:
+                raise Denied("Corrupt reference pointer")
+            declaration = self.store._decl(queue)
+            if not allows(declaration.read, self.actor):
+                continue
+            if set(entry) not in ({"id", "queue", "seq"},
+                                  {"id", "queue", "seq", "author"}):
+                raise Denied("Corrupt reference pointer")
+            message_id, seq = entry.get("id"), entry.get("seq")
+            author = entry.get("author")
+            if (not isinstance(message_id, str) or _HEX32.fullmatch(message_id) is None
+                    or type(seq) is not int or not 1 <= seq <= engine.INTEGER_LIMIT):
+                raise Denied("Corrupt reference pointer")
+            if author is not None:
+                try:
+                    author = self.store._actor(author)
+                except Denied as exc:
+                    raise Denied("Corrupt reference pointer") from exc
+            slot = (queue, seq)
+            if message_id in seen_ids or slot in seen_slots:
+                if seen_ids.get(message_id) == slot and seen_slots.get(slot) == message_id:
+                    raise Denied("Duplicate reference pointer")
+                raise Denied("Conflicting reference pointer")
+            seen_ids[message_id], seen_slots[slot] = slot, message_id
+            if author is None:
+                try:
+                    message = self.store._message(queue, seq)
+                except Denied:
+                    raise
+                except Exception as exc:
+                    raise Denied("Corrupt reference target") from exc
+                if (message is None or message.get("id") != message_id
+                        or message.get("queue") != queue or message.get("seq") != seq):
+                    raise Denied("Corrupt reference pointer")
+                try:
+                    author = self.store._actor(message.get("author"))
+                except Denied as exc:
+                    raise Denied("Corrupt reference pointer") from exc
+            row = {"to_id": target, "from_id": message_id, "from_queue": queue,
+                   "from_seq": seq, "author": author}
+            if engine.lookup_predicate_matches(predicate, row):
+                rows.append(row)
+        return iter(rows)
+
+
+@dataclasses.dataclass(frozen=True)
+class _DeliveriesSource:
+    """The requesting actor's own delivery facts, read-only.
+
+    Reads only ``_delivery(queue, seq, actor)`` for the requesting actor and
+    returns no other principal's records. Never creates facts.
+    """
+
+    store: QueueStore
+    actor: str
+    revision: str
+    visibility_id: str
+    relation: str = DELIVERIES
+
+    def lookup(self, pairs, outer: Mapping, predicate) -> Iterator[dict]:
+        peer_fields = {right for _, right in pairs}
+        if "msg_id" not in peer_fields and "seq" not in peer_fields:
+            raise Denied("Delivery join must map to deliveries.msg_id or deliveries.seq")
+        if not all(field in outer for field in ("queue", "seq", "id")):
+            raise Denied("Unsupported delivery join outer")
+        queue, seq, msg_id = outer["queue"], outer["seq"], outer["id"]
+        if queue is None or seq is None or msg_id is None:
+            return iter(())
+        if not isinstance(queue, str) or queue not in self.store.queues:
+            raise Denied("Corrupt delivery lookup")
+        if type(seq) is not int or not 1 <= seq <= engine.INTEGER_LIMIT:
+            raise Denied("Corrupt delivery lookup")
+        if not isinstance(msg_id, str) or _HEX32.fullmatch(msg_id) is None:
+            raise Denied("Corrupt delivery lookup")
+        try:
+            declaration = self.store._decl(queue)
+        except Denied:
+            raise Denied("Corrupt delivery lookup")
+        if not allows(declaration.read, self.actor):
+            return iter(())
+        try:
+            pointer = self.store._id_pointer(msg_id)
+        except Denied:
+            raise Denied("Corrupt delivery lookup")
+        if pointer is None:
+            return iter(())
+        if pointer.get("queue") != queue or pointer.get("seq") != seq:
+            raise Denied("Corrupt delivery lookup")
+        try:
+            fact = self.store._delivery(queue, seq, self.actor)
+        except Denied:
+            raise
+        except Exception as exc:
+            raise Denied("Corrupt delivery record") from exc
+        if fact is None:
+            return iter(())
+        try:
+            at = _instant(fact["at"], "delivery time")
+        except Denied:
+            raise
+        except Exception as exc:
+            raise Denied("Corrupt delivery record") from exc
+        unit = fact.get("unit")
+        if not isinstance(unit, str):
+            raise Denied("Corrupt delivery record")
+        row = {"msg_id": msg_id, "queue": queue, "seq": seq,
+               "principal": self.actor, "unit": unit, "at": at}
+        return iter((row,)) if engine.lookup_predicate_matches(predicate, row) else iter(())
+
+
 def _mac(key: bytes, raw: bytes) -> bytes:
     return hmac.digest(key, b"queue-query-v1\0" + raw, "sha256")
 
@@ -223,6 +412,57 @@ def _mentions_pruned(value: object) -> bool:
     return False
 
 
+def _validate_join_plan(where: object, *, nested: bool = False) -> bool:
+    """Reject unsupported lookup shapes before queue I/O; return whether used."""
+    if not isinstance(where, dict):
+        return False
+    op = where.get("op")
+    if op in ("exists", "not_exists"):
+        if nested:
+            raise Denied("Nested queue-query joins are not supported")
+        relation = where.get("relation")
+        on = where.get("on")
+        if relation not in (REFERENCES, DELIVERIES):
+            raise Denied(f"Joined relation {relation!r} is not supported")
+        if not isinstance(on, Mapping) or not on:
+            raise Denied("Join requires field equalities")
+        values = tuple(on.values())
+        if relation == REFERENCES:
+            if not any(value == "to_id" for value in values):
+                raise Denied("Reference join must map to references.to_id")
+        elif not any(value == "msg_id" or value == "seq" for value in values):
+            raise Denied("Delivery join must map to deliveries.msg_id or deliveries.seq")
+        nested_where = where.get("where")
+        if isinstance(nested_where, dict):
+            _validate_join_plan(nested_where, nested=True)
+        return True
+    if op in ("and", "or"):
+        args = where.get("args")
+        if not isinstance(args, list):
+            return False
+        joined = False
+        for item in args:
+            joined = _validate_join_plan(item, nested=nested) or joined
+        return joined
+    if op == "not":
+        return _validate_join_plan(where.get("arg"), nested=nested)
+    return False
+
+
+def _schemas_for(body_fields: dict[str, str]) -> dict[str, engine.Relation]:
+    fields = {**_META, **{f"body.{name}": kind for name, kind in body_fields.items()}}
+    messages = engine.Relation(RELATION, fields, key="seq",
+                               nullable=frozenset(fields) - {"seq", "queue", "removed", "pruned"},
+                               row_bytes=MAX_MESSAGE_BYTES)
+    references = engine.Relation(REFERENCES, dict(_REFERENCE_FIELDS), key="from_id",
+                                 nullable=frozenset(),
+                                 row_bytes=MAX_MESSAGE_BYTES)
+    deliveries = engine.Relation(DELIVERIES, dict(_DELIVERY_FIELDS), key="msg_id",
+                                 nullable=frozenset(),
+                                 row_bytes=MAX_MESSAGE_BYTES)
+    return {RELATION: messages, REFERENCES: references, DELIVERIES: deliveries}
+
+
 def query_queue(store: QueueStore, queue: str, actor: str, *, query: dict,
                 cursor: str | None = None) -> dict:
     declaration = store._grant(queue, actor, write=False)
@@ -233,6 +473,8 @@ def query_queue(store: QueueStore, queue: str, actor: str, *, query: dict,
         raise Denied("Queue query must be bounded JSON") from exc
     query = {"relation": RELATION, "order": [{"field": f, "desc": d} for f, d in ORDER],
              "limit": MAX_ROWS, **query}
+    if query.get("relation") != RELATION:
+        raise Denied("Queue query relation must be 'messages'")
     if type(query["limit"]) is not int or not 1 <= query["limit"] <= MAX_ROWS:
         raise Denied(f"Queue query limit must be from 1 to {MAX_ROWS}")
     if _mentions_pruned(query):
@@ -240,10 +482,7 @@ def query_queue(store: QueueStore, queue: str, actor: str, *, query: dict,
     if cursor is not None and (not isinstance(cursor, str) or len(cursor) > MAX_CURSOR_CHARS):
         raise Denied("Queue query continuation is invalid or stale")
     body_fields = {name: _SCALAR[f.type] for name, f in declaration.fields.items() if f.type in _SCALAR}
-    fields = {**_META, **{f"body.{name}": kind for name, kind in body_fields.items()}}
-    schema = engine.Relation(RELATION, fields, key="seq",
-                             nullable=frozenset(fields) - {"seq", "queue", "removed", "pruned"},
-                             row_bytes=MAX_MESSAGE_BYTES)
+    schemas = _schemas_for(body_fields)
     # Hide intentionally retention-pruned positions from every query while
     # counting them as examined candidates: they advance the continuation
     # without rescanning and without unbounded per-message state.
@@ -258,10 +497,15 @@ def query_queue(store: QueueStore, queue: str, actor: str, *, query: dict,
     else:
         query = {**query, "where": {"op": "and", "args": [pruned_guard, user_where]}}
 
-    # Compile and validate the entire supported query plan before taking the
-    # queue lock or running retention housekeeping. Invalid filters, fields,
-    # orders and joins must not cause storage mutation.
-    engine.evaluate({RELATION: _PreflightSource()}, {RELATION: schema}, query,
+    # Validate supported lookup shapes before any queue I/O, then compile the
+    # whole plan with empty sources. Invalid filters, fields, orders and
+    # joins must not cause storage mutation.
+    joined = _validate_join_plan(query.get("where"))
+    preflight_relations: dict = {RELATION: _PreflightSource()}
+    if joined:
+        preflight_relations[REFERENCES] = _PreflightLookupSource(REFERENCES)
+        preflight_relations[DELIVERIES] = _PreflightLookupSource(DELIVERIES)
+    engine.evaluate(preflight_relations, schemas, query,
                     visible=lambda _name, row: row, visibility_id="preflight",
                     max_rows=MAX_ROWS, max_bytes=MAX_BYTES)
 
@@ -292,6 +536,7 @@ def query_queue(store: QueueStore, queue: str, actor: str, *, query: dict,
             raise Denied("Queue contains a message beyond its published head")
         stamp = query_now
         position = key = None
+        key_ephemeral = False
         if cursor is not None:
             key = _read_key(store, queue)
             view_time, position = _open_cursor(key, cursor)
@@ -299,15 +544,41 @@ def query_queue(store: QueueStore, queue: str, actor: str, *, query: dict,
                 raise Denied("Queue query continuation has a future view time")
             stamp = view_time
         view_at = stamp.isoformat()
-        visibility = digest(canonical([queue, actor, declaration.read, view_at]))
+        visibility_view = [queue, actor, list(declaration.read), view_at]
+        if joined:
+            # A reference join can depend on read grants in any queue named
+            # by an incoming pointer. Bind the complete configured read view
+            # so an ACL change cannot silently alter later pages.
+            visibility_view.append(sorted(name for name, item in store.queues.items()
+                                          if allows(item.read, actor)))
+        visibility = digest(canonical(visibility_view))
+        if joined and key is None:
+            # Bind joined-source revisions before evaluation: reuse the
+            # per-queue continuation key when present, else generate one now
+            # and persist it only if this page returns a continuation.
+            key = _read_key(store, queue)
+            if key is None:
+                key = secrets.token_bytes(32)
+                key_ephemeral = True
+        lookup_revision = key.hex() if (joined and key is not None) else "preflight"
         source = _SequenceSource(store, queue, body_fields, stamp, visibility, head, retained, scanned)
-        page = engine.evaluate({RELATION: source}, {RELATION: schema}, query,
+        relations: dict = {RELATION: source}
+        if joined:
+            relations[REFERENCES] = _ReferencesSource(store, actor, lookup_revision, visibility)
+            relations[DELIVERIES] = _DeliveriesSource(store, actor, lookup_revision, visibility)
+        # Joined queries are read-only: they never write delivery facts, even
+        # for already-due base rows. Only retention housekeeping above may
+        # have run, which records no delivery or wake.
+        page = engine.evaluate(relations, schemas, query,
                                visible=lambda _name, row: row, visibility_id=visibility,
                                max_rows=MAX_ROWS, max_bytes=MAX_BYTES, cursor=position)
         if page["next"] is not None:
-            key = key or _read_key(store, queue)
+            if not joined:
+                key = key or _read_key(store, queue)
             if key is None:
                 key = secrets.token_bytes(32)
+                atomic_write(store._query_key_path(queue), canonical(key.hex()))
+            elif key_ephemeral:
                 atomic_write(store._query_key_path(queue), canonical(key.hex()))
             raw = canonical([view_at, page["next"]])
             page["next"] = base64.urlsafe_b64encode(raw + _mac(key, raw)).decode("ascii")

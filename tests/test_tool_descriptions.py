@@ -70,6 +70,7 @@ PURPOSE_PREFIXES = {
     "result_read": "Retrieve the next page of a truncated tool result without rerunning the tool.",
     "queue_write": "Append a message to a declared queue.",
     "queue_read": "Read undelivered due messages from a declared queue, recording what you read",
+    "queue_query": "Query one readable queue's retained message facts in descending sequence order without recording delivery.",
     "message_read": "Read one message by its 32-hex id if your role may read its queue.",
     "message_refs": "List messages referring to id, or that id refers to, in either direction",
     "queue_remove": "Remove one message by its 32-hex id.",
@@ -85,7 +86,7 @@ HISTORY_WORDING = re.compile(
 
 class ToolDescriptionTests(unittest.TestCase):
     def test_definition_inventory(self):
-        self.assertEqual(len(DEFINITIONS), 42)
+        self.assertEqual(len(DEFINITIONS), 43)
         for retired in ("work_items_legacy_read", "work_items_reconcile"):
             self.assertNotIn(retired, DEFINITIONS)
         for tool, (description, _) in DEFINITIONS.items():

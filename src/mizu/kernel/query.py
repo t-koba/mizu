@@ -798,6 +798,21 @@ def _eval(node: tuple, row: dict, peers: _PeerReader) -> bool:
     return op == "not_exists"
 
 
+def lookup_predicate_matches(predicate: tuple | None, row: dict) -> bool:
+    """Whether a declared lookup row matches its compiled scalar predicate.
+
+    Trusted lookup sources may use this before yielding candidates so rows
+    proven irrelevant by visible scalar values do not consume the shared
+    result-row budget. Joined predicates are passed as ``None`` by the
+    evaluator; refusing one here protects this optimization's contract.
+    """
+    if predicate is None:
+        return True
+    if next(_joined_relations(predicate), None) is not None:
+        raise Denied("Lookup candidate filtering requires a scalar predicate")
+    return _eval(predicate, row, lambda *_: iter(()))
+
+
 def evaluate(relations: Mapping[str, _RelationInput], schemas: Mapping[str, Relation],
              query: dict, *, visible: Callable[[str, dict], dict | None],
              max_rows: int, max_bytes: int, cursor: Any = 0,
