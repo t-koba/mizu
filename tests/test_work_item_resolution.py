@@ -78,10 +78,15 @@ class WaitResolutionTests(Fixture):
             for i in range(8):
                 self.snapshot(f'unreceipted-{i}')
             self.assertNotIn(target['id'], snapshots._history_ids())
-            receipt = Publication.record_external(
-                self.project.root, branch='published', published_sha='b' * 40, approval='operator',
-                code_digest=target['code_digest'], snapshot_id=target['id'], snapshots=snapshots,
-                projection=public_source_identity(target['files']))
+            # Retention uses whole-second recorded_at values before the ID
+            # tie-break, so make the older receipt unambiguously older.
+            with patch('mizu.publication.now',
+                       return_value='2000-01-01T00:00:00+00:00'):
+                receipt = Publication.record_external(
+                    self.project.root, branch='published', published_sha='b' * 40,
+                    approval='operator', code_digest=target['code_digest'],
+                    snapshot_id=target['id'], snapshots=snapshots,
+                    projection=public_source_identity(target['files']))
             self.reconcile()
             opened = self.store.get(item['id'])
             self.assertEqual(opened['status'], 'open')
@@ -89,11 +94,13 @@ class WaitResolutionTests(Fixture):
             self.assertEqual(evidence['snapshot_id'], target['id'])
             self.assertEqual(evidence['publication_id'], receipt['publication_id'])
             later = self.snapshot('later publication')
-            newer = Publication.record_external(
-                self.project.root, branch='published', published_sha='c' * 40,
-                approval='operator', code_digest=later['code_digest'],
-                snapshot_id=later['id'], snapshots=snapshots,
-                projection=public_source_identity(later['files']))
+            with patch('mizu.publication.now',
+                       return_value='2000-01-01T00:00:01+00:00'):
+                newer = Publication.record_external(
+                    self.project.root, branch='published', published_sha='c' * 40,
+                    approval='operator', code_digest=later['code_digest'],
+                    snapshot_id=later['id'], snapshots=snapshots,
+                    projection=public_source_identity(later['files']))
             self.assertNotEqual(newer['publication_id'], receipt['publication_id'])
             self.assertEqual(Publication.read_receipt(
                 self.project.root, receipt['publication_id']), receipt)
