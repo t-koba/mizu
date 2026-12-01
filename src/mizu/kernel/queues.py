@@ -1598,13 +1598,14 @@ class QueueStore:
     def _reconcile_retirements(self) -> None:
         """Finish a bounded number of outstanding removals.
 
-        Retention starts each pass with this: a body that is still present
-        stays with retention, a removed body has its delivery facts, skip
-        entries and outgoing refs finished and its own ref index unlinked,
-        and a generated pointer is unlinked only when it still matches the
-        intent; its removal fact is unlinked only once that pointer is gone.
-        Malformed or unsafe intents license no deletion and remain for a
-        later pass.
+        Retention starts each pass with this. A body that is still present
+        stays with retention; for an absent body, delivery facts, skip entries,
+        replacement records and ref indexes are cleaned. A generated id pointer
+        is removed only when it still matches the intent, while a caller-supplied
+        id tombstone is retained. The retirement intent is removed after that
+        cleanup and pointer check; explicit removal facts remain, and retention
+        itself creates none. Malformed or unsafe intents license no deletion
+        and remain for a later pass.
         """
         directory = self.root / self._relative("retire")
         if not directory.exists():
