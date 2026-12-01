@@ -44,7 +44,6 @@ def _exclude_matcher(excludes):
 #: Signals a new progress record states. A stored record keeps the signal
 #: names it was written with; validation checks their shape, not the names.
 PROGRESS_SIGNALS = ("tool", "code", "state", "message", "input")
-WRITER_HANDOFF_PROGRESS_SIGNALS = ("tool", "code", "message")
 MAX_PROGRESS_SIGNALS = 16
 _WAIT_TRANSITION_TOKEN = re.compile(r"wi_[0-9a-f]{32}:[1-9][0-9]{0,2}\Z")
 # The two opening pages are each bounded to at most 100 rows.
@@ -287,35 +286,26 @@ def progress_projection(value: dict | None) -> dict | None:
 
 def progress_disposition(value: dict | None, outcome: str, config=None,
                          role_name: str | None = None, current_time: float | None = None) -> str:
-    """Bounded explanation of progress-based continuation eligibility."""
+    """Describe progress-based self-admission, not overall run readiness.
+
+    Writer handoffs are validated independently of progress.
+    """
     if value is None:
         return "legacy_behavior"
     try:
         validate_progress(value)
         limits = config.limits
         roles = getattr(config, "roles", None)
-        _role_name = value["role"] if role_name is None else role_name
-        _role_config = roles.get(_role_name) if isinstance(roles, dict) else None
-        try:
-            selected = tuple(role_progress_signals(config, _role_config))
-        except Exception:
-            selected = tuple(limits.progress_signals)
-        role = _role_name
-        role_config = _role_config
+        role = value["role"] if role_name is None else role_name
+        role_config = roles.get(role) if isinstance(roles, dict) else None
+        selected = role_progress_signals(config, role_config)
         if set(value["selected"]) != set(selected) or value["role"] != role:
             return "reevaluate"
+        if getattr(role_config, "workspace", None) == "write":
+            return "not_applicable"
         effects = outcome_effects(config, role_config)
-        if outcome not in effects.no_progress:
+        if outcome not in effects.no_progress or outcome not in effects.continuation:
             return "not_applicable"
-        writer = getattr(role_config, "workspace", None) == "write"
-        if not writer and outcome not in effects.continuation:
-            # Allowance and backoff are a read-only continuation policy.
-            return "not_applicable"
-        if writer:
-            if any(name in value["selected"] and value["signals"].get(name)
-                   for name in WRITER_HANDOFF_PROGRESS_SIGNALS):
-                return "progress_requires_next"
-            return "writer_requires_work_signal" if value["has_progress"] else "parked_no_progress"
         allowance = limits.no_progress_continuations
         # Effective per-role timer: roles.<name>.no_progress_backoff_seconds
         # when set, else the read-only project limit.

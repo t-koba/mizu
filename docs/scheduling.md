@@ -316,12 +316,16 @@ the exact step as the first `task` field. Persistent session identity, stable
 system context and cache remain unchanged. Independent events keep precedence;
 `--event` probes still require their existing subscribed event, not `next_step` alone.
 
-Progress records and their allowance/backoff disposition remain bounded
-evidence. Read-only roles use that policy for on-change dispatch as described
-below. For writers, allowance and elapsed no-progress backoff do not authorize
-ready-work-only admission; an immediate handoff or independent wake is required. No-progress recovery rotation
-on an already admitted run and missing-finish nudges remain defect backstops,
-not general scheduling sources.
+`mizu status` (`progress.disposition`) and `mizu explain`
+(`project_facts.snapshot.record.progress_disposition`) report a progress-only
+diagnostic, not live eligibility. A valid, matching writer progress record
+reports `not_applicable` regardless of which signals fired: writer handoffs
+are not progress-gated, and no allowance or elapsed backoff authorizes a writer
+run. `should_run` checks the actual handoff and independent wake sources; a
+malformed step or unbound parent cannot admit a handoff. Read-only roles use
+the progress allowance/backoff policy for on-change dispatch as described
+below. No-progress session rotation on an already admitted run and missing-finish
+nudges remain recovery mechanisms, not general scheduling sources.
 
 Daemon readiness follows the explicit per-role `daemon_policy` in
 `src/mizu/daemon_runtime.py`, never `workspace`: `signals` (the default for `write`

@@ -228,21 +228,29 @@ class ProgressAdmissionTests(Fixture):
         self.assertEqual(_writer_next_task(self.project, snapshot, "worker"), "Add the test.")
         self.assertTrue(should_run(self.project, snapshot, role_name="worker"))
 
-    def test_finish_only_unchanged_run_is_recorded_and_handoff_remains_actionable(self):
+    def test_no_signal_writer_progress_diagnostic_does_not_determine_handoff_readiness(self):
         snapshot = self._recorded_run()
         self.assertEqual(snapshot["outcome"], "continue")
         self.assertEqual(snapshot["progress"]["selected"], list(DEFAULT_PROGRESS_SIGNALS))
         self.assertEqual(snapshot["progress"]["signals"], {name: False for name in PROGRESS_SIGNALS})
         self.assertFalse(snapshot["progress"]["has_progress"])
         self.assertEqual(snapshot["progress"]["no_progress_count"], 1)
-        self.assertTrue(should_run(self.project, snapshot, role_name="worker"))
-
-    def test_continue_without_progress_still_declares_handoff(self):
-        snapshot = self._recorded_run()
-        self.assertEqual(progress_disposition(snapshot["progress"], "continue", self.config, "worker"),
-                         "parked_no_progress")
         self.assertIsNone(snapshot["wake_at"])
         self.assertTrue(should_run(self.project, snapshot, role_name="worker"))
+        for overrides in ({"next_step": "none"}, {"parent": "0" * 64}):
+            with self.subTest(overrides=overrides):
+                self.assertFalse(should_run(self.project, {**snapshot, **overrides},
+                                            role_name="worker"))
+
+        status = self.project.status()
+        self.assertEqual(status["progress"]["disposition"], "not_applicable")
+        self.assertEqual(status["progress"]["record"]["no_progress_count"], 1)
+        report = explain(self.config, self.project, "worker")
+        projected = report["project_facts"]["snapshot"]["record"]
+        self.assertEqual(projected["progress_disposition"], "not_applicable")
+        self.assertEqual(projected["progress"], status["progress"]["record"])
+        self.assertEqual(projected["progress"]["role"], "worker")
+        self.assertEqual(projected["progress"]["signals"], snapshot["progress"]["signals"])
 
     def test_operator_wake_offered_to_run_counts_as_input(self):
         base = self._baseline()
@@ -289,14 +297,12 @@ class ProgressAdmissionTests(Fixture):
         def native_only(ctx, base):
             ctx.handle("_engine_tool", {"name": "native", "invocation_id": "read-only"})
 
-        parked = self._recorded_run(native_only, custom_config=config)
-        self.assertFalse(parked["progress"]["has_progress"])
-        self.assertEqual(progress_disposition(parked["progress"], "continue", config, "worker"),
-                         "parked_no_progress")
-        self.assertTrue(should_run(self.project, parked, role_name="worker"))
+        snapshot = self._recorded_run(native_only, custom_config=config)
+        self.assertFalse(snapshot["progress"]["has_progress"])
+        self.assertTrue(should_run(self.project, snapshot, role_name="worker"))
         # Repeated read-only native units advance the same streak to the
         # configured recovery threshold; no signal ever resets it.
-        record = parked["progress"]
+        record = snapshot["progress"]
         for count in (2, 3):
             record = _progress_record(
                 {"progress": record}, "worker", tuple(config.limits.progress_signals),
@@ -450,30 +456,17 @@ class ProgressAdmissionTests(Fixture):
         self.assertEqual(status["progress"]["recovery"]["status"], "conditional")
         self.assertTrue(status["progress"]["recovery"]["threshold_due"])
 
-    def test_malformed_progress_fails_closed_and_visibility_is_bounded(self):
+    def test_malformed_progress_fails_validation_and_is_not_qualified(self):
         parked = self._parked_snapshot(count=1)
-        invalid = dict(parked)
-        invalid["progress"] = {**parked["progress"], "has_progress": True}
+        invalid = {**parked, "progress": {**parked["progress"], "has_progress": True}}
+        self.assertEqual(progress_disposition(invalid["progress"], "continue", self.config, "worker"),
+                         "reevaluate")
         body = {key: value for key, value in invalid.items() if key != "id"}
         invalid_id = digest(canonical(body))
         invalid["id"] = invalid_id
         write_json(self.project.root / "snapshots" / f"{invalid_id}.json", invalid, exclusive=True)
         with self.assertRaises(Denied):
             self.project.snapshots.get(invalid_id)
-        self.assertEqual(progress_disposition(parked["progress"], "continue", self.config, "worker"),
-                         "parked_no_progress")
-        malformed = {**parked, "progress": {**parked["progress"], "has_progress": True}}
-        self.assertFalse(should_run(self.project, malformed, role_name="worker"))
-
-        status = self.project.status()
-        self.assertEqual(status["progress"]["disposition"], "parked_no_progress")
-        self.assertEqual(status["progress"]["record"]["no_progress_count"], 1)
-        report = explain(self.config, self.project, "worker")
-        projected = report["project_facts"]["snapshot"]["record"]
-        self.assertEqual(projected["progress_disposition"], "parked_no_progress")
-        self.assertEqual(projected["progress"]["role"], "worker")
-        self.assertEqual(set(projected["progress"]["signals"]), set(PROGRESS_SIGNALS))
-
 
     def test_per_role_backoff_default_inherits_project_limit(self):
         self.assertEqual(self.config.limits.no_progress_backoff_seconds, 0)
@@ -515,21 +508,17 @@ class ProgressAdmissionTests(Fixture):
         searcher_record = self._record(role="searcher", count=1, stamp=stamp)
         limits = dataclasses.replace(self.config.limits, no_progress_backoff_seconds=3600)
         config = dataclasses.replace(self.config, limits=limits)
-        # Writer timers no longer admit no-progress continuations; the read-only
-        # inheriting role uses its configured delay.
-        self.assertEqual(progress_disposition(worker_record, "continue", config, "worker", epoch + 61),
-                         "parked_no_progress")
+        # Only the read-only role uses the configured delay for self-admission.
+        for elapsed in (61, 7200):
+            self.assertEqual(progress_disposition(worker_record, "continue", config, "worker", epoch + elapsed),
+                             "not_applicable")
         self.assertEqual(progress_disposition(searcher_record, "continue", config, "searcher", epoch + 61),
                          "parked_no_progress")
         self.assertEqual(progress_disposition(searcher_record, "continue", config, "searcher", epoch + 3601),
                          "self_admit_backoff")
         parked = self._parked_snapshot(count=1, stamp=stamp)
-        self.assertFalse(should_run(self.project, parked, current_time=epoch + 61,
-                                   role_name="worker", config=config))
-        # The writer no-progress disposition remains separate from read-only timer policy.
-        disabled = dataclasses.replace(self.config, limits=limits)
-        self.assertEqual(progress_disposition(worker_record, "continue", disabled, "worker", epoch + 7200),
-                         "parked_no_progress")
+        self.assertFalse(should_run(self.project, parked, current_time=epoch + 7200,
+                                    role_name="worker", config=config))
 
 
 class PerRoleProgressSignalsTests(Fixture):
@@ -597,13 +586,9 @@ class PerRoleProgressSignalsTests(Fixture):
         tool_only = self._record(role="worker", selected=("state",),
                                  signals={**{n: False for n in PROGRESS_SIGNALS}, "tool": True})
         self.assertFalse(tool_only["has_progress"])
-        self.assertEqual(progress_disposition(state_only, "continue", config, "worker"),
-                         "writer_requires_work_signal")
-        parked = self._record(role="worker", selected=("state",), count=1,
-                              signals={**{n: False for n in PROGRESS_SIGNALS}, "tool": True})
-        self.assertFalse(parked["has_progress"])
-        self.assertEqual(progress_disposition(parked, "continue", config, "worker"),
-                         "parked_no_progress")
+        for record in (state_only, tool_only):
+            self.assertEqual(progress_disposition(record, "continue", config, "worker"),
+                             "not_applicable")
 
     def test_empty_override_disables_qualification(self):
         config = self._with_role_signals("worker", ())
@@ -612,7 +597,7 @@ class PerRoleProgressSignalsTests(Fixture):
                                signals={n: True for n in PROGRESS_SIGNALS})
         self.assertFalse(crowded["has_progress"])
         self.assertEqual(progress_disposition(crowded, "continue", config, "worker"),
-                         "parked_no_progress")
+                         "not_applicable")
         mismatched_empty = self._record(role="worker", selected=(), count=2)
         self.assertFalse(no_progress_recovery_due(mismatched_empty, "continue", self.config))
         due = validate_progress({**self._record(role="worker", selected=(), count=2),
@@ -641,15 +626,13 @@ class PerRoleProgressSignalsTests(Fixture):
 
     def test_disposition_and_recovery_follow_effective_list(self):
         config = self._with_role_signals("worker", ("state",))
-        # Same record content parks under the override but progresses by default.
-        tool_only_override = self._record(role="worker", selected=("state",),
-                                          signals={**{n: False for n in PROGRESS_SIGNALS}, "tool": True})
-        self.assertEqual(progress_disposition(tool_only_override, "continue", config, "worker"),
-                         "parked_no_progress")
-        tool_only_default = self._record(role="worker", selected=list(DEFAULT_PROGRESS_SIGNALS), count=0,
-                                         signals={**{n: False for n in PROGRESS_SIGNALS}, "tool": True})
-        self.assertEqual(progress_disposition(tool_only_default, "continue", self.config, "worker"),
-                         "progress_requires_next")
+        tool_only = self._record(count=0, signals={**dict.fromkeys(PROGRESS_SIGNALS, False), "tool": True})
+        self.assertEqual(progress_disposition(tool_only, "continue", self.config, "worker"),
+                         "not_applicable")
+        self.assertEqual(progress_disposition(tool_only, "continue", config, "worker"),
+                         "reevaluate")
+        self.assertEqual(progress_disposition(tool_only, "continue", self.config, "searcher"),
+                         "reevaluate")
         # Recovery requires the stored selection to match the effective list.
         mismatched = self._record(role="worker", selected=list(DEFAULT_PROGRESS_SIGNALS), count=2)
         self.assertFalse(no_progress_recovery_due(mismatched, "continue", config))

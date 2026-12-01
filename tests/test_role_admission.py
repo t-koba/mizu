@@ -46,8 +46,7 @@ class RoleAdmissionOwnerTests(unittest.TestCase):
         record = {'outcome': 'continue', 'progress': _progress('writer')}
         # Any evidence-gap or non-self-admitting disposition must fail closed:
         # a reevaluate is an evidence gap, never proof of progress.
-        for disposition in ('reevaluate', 'not_applicable', 'writer_requires_work_signal',
-                            'progress_requires_next', 'parked_no_progress'):
+        for disposition in ('reevaluate', 'not_applicable', 'parked_no_progress'):
             with self.subTest(disposition=disposition):
                 with patch.object(role_admission, 'progress_disposition',
                                   return_value=disposition):
