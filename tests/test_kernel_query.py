@@ -169,6 +169,7 @@ class KernelQueryTests(unittest.TestCase):
         self.assertTrue(first["pending"])
         self.assertIsNone(first["more"])
         self.assertEqual(first["next"]["after"], [10, "m10"])
+        self.assertEqual(set(first["next"]), {"kind", "revision", "binding", "after"})
         self.assertEqual(source.calls[0]["visited"], [(10, "m10")])
 
         second = page(first["next"])
@@ -193,6 +194,8 @@ class KernelQueryTests(unittest.TestCase):
             page(first["next"], visibility="reader-2")
         with self.assertRaises(Denied):
             page(first["next"], max_rows=1)
+        # A count-enabled query has its own cursor state and cannot resume a
+        # continuation created without count.
         with self.assertRaises(Denied):
             page(first["next"], current_query={**query, "count": True})
         changed_source = MemoryKeysetSource(
@@ -205,6 +208,77 @@ class KernelQueryTests(unittest.TestCase):
             page(first["next"], visible=lambda name, row: None)
         with self.assertRaises(Denied):
             page(first["next"], visible=lambda name, row: {})
+
+
+    def test_keyset_count_accumulates_across_sparse_pages_and_replays(self):
+        schema = Relation("r", {"id": "str", "rank": "int", "kind": "str"}, key="id")
+        rows = [
+            {"id": "m1", "rank": 1, "kind": "miss"},
+            {"id": "m2", "rank": 2, "kind": "miss"},
+            {"id": "m3", "rank": 3, "kind": "match"},
+            {"id": "m4", "rank": 4, "kind": "match"},
+        ]
+        source = MemoryKeysetSource(rows)
+        query = {"relation": "r", "where": {"op": "eq", "field": "kind",
+                                                "value": "match"},
+                 "select": ["id"], "order": [{"field": "rank", "desc": False}],
+                 "limit": 1, "count": True}
+
+        def page(cursor=0, current_source=source):
+            return evaluate({"r": current_source}, {"r": schema}, query,
+                            visible=all_fields, max_rows=2, max_bytes=1024,
+                            cursor=cursor, visibility_id="reader-1")
+
+        first = page()
+        self.assertEqual(first["rows"], [])
+        self.assertTrue(first["pending"])
+        self.assertIsNone(first["count"])
+        self.assertEqual(first["next"]["after"], [2, "m2"])
+        self.assertEqual(first["next"]["count"], 0)
+
+        second = page(first["next"])
+        self.assertEqual(second["rows"], [{"id": "m3"}])
+        self.assertTrue(second["pending"])
+        self.assertIsNone(second["count"])
+        self.assertEqual(second["next"]["count"], 1)
+        self.assertEqual(page(first["next"]), second)
+
+        final = page(second["next"])
+        self.assertEqual(final["rows"], [{"id": "m4"}])
+        self.assertFalse(final["pending"])
+        self.assertIsNone(final["next"])
+        self.assertEqual(final["count"], 2)
+
+        changed = MemoryKeysetSource(rows, revision="fixture-v2")
+        with self.assertRaises(Denied):
+            page(first["next"], current_source=changed)
+
+    def test_keyset_count_retries_byte_limited_root_without_double_counting(self):
+        schema = Relation("r", {"id": "str", "rank": "int", "kind": "str"}, key="id")
+        source = MemoryKeysetSource([
+            {"id": "m1", "rank": 1, "kind": "match"},
+            {"id": "m2", "rank": 2, "kind": "match"},
+        ])
+        query = {"relation": "r", "where": {"op": "eq", "field": "kind",
+                                                "value": "match"},
+                 "select": ["id"], "order": [{"field": "rank", "desc": False}],
+                 "limit": 10, "count": True}
+        def page(cursor=0):
+            return evaluate({"r": source}, {"r": schema}, query, visible=all_fields,
+                            max_rows=10, max_bytes=len('{"id":"m1"}'), cursor=cursor,
+                            visibility_id="reader-1")
+
+        first = page()
+        self.assertEqual(first["rows"], [{"id": "m1"}])
+        self.assertTrue(first["pending"])
+        self.assertIsNone(first["count"])
+        self.assertEqual(first["next"]["after"], [1, "m1"])
+        self.assertEqual(first["next"]["count"], 1)
+
+        final = page(first["next"])
+        self.assertEqual(final["rows"], [{"id": "m2"}])
+        self.assertFalse(final["pending"])
+        self.assertEqual(final["count"], 2)
 
     def test_keyset_source_advances_over_sparse_unindexed_predicate(self):
         schema = Relation("r", {"id": "str", "rank": "int", "kind": "str"}, key="id")
@@ -290,9 +364,11 @@ class KernelQueryTests(unittest.TestCase):
                          [(2, "a"), (2, "b"), (1, "c")])
 
     def keyset_join_page(self, where, sources, *, cursor=0, limit=20, max_rows=100,
-                         visible=all_fields):
+                         visible=all_fields, count=False):
         query = {"relation": "m", "where": where, "select": ["id"], "limit": limit,
                  "order": [{"field": "seq", "desc": False}]}
+        if count:
+            query["count"] = True
         return evaluate(sources, SCHEMAS, query, visible=visible, visibility_id="reader-1",
                         max_rows=max_rows, max_bytes=1024, cursor=cursor)
 
@@ -315,6 +391,42 @@ class KernelQueryTests(unittest.TestCase):
                 self.assertFalse(result["pending"])
                 self.assertEqual(refs.calls, [((("id", "to_id"),), (row["id"],),
                                                ("eq", "ref_author", "alice")) for row in MESSAGES])
+
+
+    def test_keyset_joined_anti_join_count_is_resumable(self):
+        where = {"op": "not_exists", "relation": "r", "on": {"id": "to_id"},
+                 "where": {"op": "eq", "field": "ref_author", "value": "alice"}}
+        refs = MemoryLookupSource("r", {
+            ("m1",): [{"from_id": "r1", "to_id": "m1", "ref_author": "alice"}],
+            ("m3",): [{"from_id": "r3", "to_id": "m3", "ref_author": "bob"}],
+        })
+        sources = {"m": self.message_index(MESSAGES[:3]), "r": refs}
+
+        first = self.keyset_join_page(where, sources, limit=1, max_rows=2, count=True)
+        self.assertEqual(first["rows"], [])
+        self.assertTrue(first["pending"])
+        self.assertIsNone(first["count"])
+        self.assertEqual(first["next"]["count"], 0)
+
+        second = self.keyset_join_page(where, sources, cursor=first["next"],
+                                       limit=1, max_rows=2, count=True)
+        self.assertEqual(second["rows"], [{"id": "m2"}])
+        self.assertTrue(second["pending"])
+        self.assertIsNone(second["count"])
+        self.assertEqual(second["next"]["count"], 1)
+        self.assertEqual(self.keyset_join_page(where, sources, cursor=first["next"],
+                                               limit=1, max_rows=2, count=True), second)
+
+        changed_refs = MemoryLookupSource("r", refs.buckets, revision="fixture-v2")
+        with self.assertRaises(Denied):
+            self.keyset_join_page(where, {"m": sources["m"], "r": changed_refs},
+                                  cursor=first["next"], limit=1, max_rows=2, count=True)
+
+        final = self.keyset_join_page(where, sources, cursor=second["next"],
+                                      limit=1, max_rows=2, count=True)
+        self.assertEqual(final["rows"], [{"id": "m3"}])
+        self.assertFalse(final["pending"])
+        self.assertEqual(final["count"], 2)
 
     def test_keyset_null_join_key_skips_lookup_and_does_not_spend_peer_budget(self):
         outer_schema = Relation("m", {"id": "str", "maybe": "str"},

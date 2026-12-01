@@ -330,10 +330,10 @@ like the delivery readers it never recovers an interrupted append or removal,
 returning busy until ordinary recovery completes instead of recording delivery
 itself. It queries the root relation (`messages`) whose only order
 is `[{"field":"seq","desc":true}]`. Both are defaults. A late append gets a
-higher sequence regardless of its `at` timestamp. Other orders and exact
-counts are refused rather than scanning or sorting the whole queue. Top-level
-existence checks over `references` and `deliveries` are allowed with the same
-bounded keyset evaluation; their nested filters are scalar only:
+higher sequence regardless of its `at` timestamp. Other orders are refused
+rather than sorting the whole queue. Top-level existence checks over
+`references` and `deliveries` are allowed with the same bounded keyset
+evaluation; their nested filters are scalar only:
 
 * `references` lists incoming referrers from the bounded `refs/<to_id>/to.json`
   target-id index (at most 512 per target). Join with
@@ -387,9 +387,12 @@ Each page examines at most 64 sequence positions and returns at most 256 KiB
 of serialized rows. Input queries are capped at 16 KiB; `limit` can lower the
 64-row result cap but cannot raise the work bound. If one projected row would
 not fit, narrow `select`. Results include `rows`, `view_at`, `next`, `pending`,
-`more` and `count` (`null`). A page can have no matches and still be `pending`
-with `more: null`; continue using the opaque `next` cursor unchanged with the
-same query. When exhausted, `next` is null and `more` and `pending` are false.
+`more` and `count` (`null` by default). Set `count: true` to stream an exact
+match count through the opaque continuation: `count` remains null while
+`pending` is true and is the exact cumulative total only on the exhausted page.
+A page can have no matches and still be `pending` with `more: null`; continue
+using the `next` cursor unchanged with the same query. When exhausted, `next`
+is null and `more` and `pending` are false.
 If the configured tool response cap is smaller, use `result_read` first to
 retrieve the complete query page. A later root that cannot fit the remaining
 shared examined-row budget returns the accumulated page (possibly empty) with

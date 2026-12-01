@@ -156,12 +156,15 @@ class QueueTools(Fixture):
             acquire.assert_not_called()
         with patch.object(store, "_message") as read:
             for query in ({"limit": MAX_ROWS + 1}, {"order": [{"field": "seq", "desc": False}]},
-                          {"order": [{"field": "body.title", "desc": True}]}, {"count": True},
+                          {"order": [{"field": "body.title", "desc": True}]},
                           {"where": None}):
                 with self.subTest(query=query), patch.object(store, "_locked") as acquire:
                     with self.assertRaises(Denied):
                         ctx.handle("queue_query", {"queue": "notes", "query": query})
                     acquire.assert_not_called()
+            count_result = ctx.handle("queue_query", {"queue": "notes",
+                                                       "query": {"count": True}})
+            self.assertEqual(count_result["count"], 0)
             read.assert_not_called()
 
     def test_query_withholds_body_at_cursor_time_without_delivering(self):
@@ -840,7 +843,7 @@ class QueueTools(Fixture):
         targets_only = {"op": "in", "field": "id", "values": [row["id"] for row in asked]}
         args = {"queue": "notes", "query": {
             "where": {"op": "and", "args": [targets_only, refs_by_worker]},
-            "select": ["seq"], "limit": 1}}
+            "select": ["seq"], "limit": 1, "count": True}}
         with patch("mizu.kernel.queue_query.now", return_value=query_at):
             with patch("mizu.kernel.queues.clock", return_value=query_at):
                 first = ctx.handle("queue_query", args)
@@ -849,11 +852,13 @@ class QueueTools(Fixture):
         self.assertEqual([row["seq"] for row in first["rows"]], [asked[2]["seq"]])
         self.assertTrue(first["pending"])
         self.assertIsNone(first["more"])
+        self.assertIsNone(first["count"])
         with patch("mizu.kernel.queue_query.now", return_value=query_at):
             with patch("mizu.kernel.queues.clock", return_value=query_at):
                 second = ctx.handle("queue_query", {**args, "cursor": first["next"]})
         self.assertEqual([row["seq"] for row in second["rows"]], [asked[1]["seq"]])
         self.assertTrue(second["pending"])
+        self.assertIsNone(second["count"])
         with patch("mizu.kernel.queue_query.now", return_value=query_at):
             with patch("mizu.kernel.queues.clock", return_value=query_at):
                 last = ctx.handle("queue_query", {**args, "cursor": second["next"]})
@@ -861,6 +866,7 @@ class QueueTools(Fixture):
         self.assertFalse(last["pending"])
         self.assertFalse(last["more"])
         self.assertIsNone(last["next"])
+        self.assertEqual(last["count"], 2)
         seen = [row["seq"] for row in first["rows"] + second["rows"] + last["rows"]]
         self.assertNotIn(asked[0]["seq"], seen)
         self.assertNotIn(answered["seq"], seen)

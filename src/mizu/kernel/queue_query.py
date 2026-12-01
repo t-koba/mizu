@@ -22,8 +22,9 @@ delivery fact (deliveries); nested filters are scalar only::
     {"op": "not_exists", "relation": "deliveries", "on": {"id": "msg_id"}}
 
 ``seq``-to-``seq`` is also accepted for deliveries. Joined pages never write
-delivery facts, even for already-due base rows. Exact counts are not
-supported; ``count`` is refused on the keyset path as before.
+delivery facts, even for already-due base rows. Opt-in ``count: true`` carries
+a running match total in the opaque cursor and returns the exact count only on
+the exhausted page; every page stays within the row and byte bounds.
 """
 from __future__ import annotations
 

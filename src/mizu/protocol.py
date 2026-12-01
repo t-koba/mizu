@@ -738,8 +738,9 @@ DEFINITIONS = {
                     "discoverable with no body and no delivery credit) "
                     "and 'deliveries' (your own facts: on {id: msg_id} or {seq: seq}; fields "
                     "msg_id/queue/seq/principal/unit/at, read-only) support unanswered/undelivered "
-                    "anti-joins with scalar-only nested filters; other relations, orders, nested joins and "
-                    "exact counts are refused. Pass the returned next cursor verbatim "
+                    "anti-joins with scalar-only nested filters; other relations, orders and nested joins "
+                    "are refused. Set count=true to accumulate an exact total across bounded pages; "
+                    "count is null until the final page. Pass the returned next cursor verbatim "
                     "with the same query, even on empty pending pages; a changed view, queue, reference "
                     "or delivery refuses continuation.",
                     obj({"queue": KERNEL_NAME_SCHEMA,

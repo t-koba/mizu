@@ -18,8 +18,10 @@ relation sequences are bounded candidates supplied by the caller and must fit
 the row bound for a complete sort. Keyset evaluation resumes by key without
 rescanning the prefix and returns ``pending`` when the work bound leaves root
 candidates unexamined. Joined relations on that path require trusted lookup
-indexes; exact counts are not supported. Each call emits at most
-``max_bytes`` of serialized rows. Keyset results use ``next=None`` when done;
+indexes. With ``count=True``, keyset cursors carry the running number of
+matching roots and expose the exact total only when the source is exhausted.
+Each call emits at most ``max_bytes`` of serialized rows. Keyset results use
+``next=None`` when done;
 while ``pending`` is true they carry a JSON-safe cursor and ``more=None`` (an
 empty page may still be pending). The cursor binds the normalized query and
 schema, visibility identity, all used source revisions and both call limits.
@@ -672,17 +674,18 @@ def _evaluate_keyset(source: KeysetSource, relation: Relation, plan: dict,
     if (not order or len(order) > MAX_KEYSET_ORDER or source_order != order
             or relation.key not in fields):
         raise Denied("Ordered query source does not match the query's total order")
-    if plan["count"]:
-        raise Denied("Ordered query source does not support exact counts")
     visibility_id = _source_token(visibility_id, "ordered query visibility")
     if source_visibility != visibility_id:
         raise Denied("Ordered query source is stale or belongs to another visibility view")
     lookups, lookup_views = _lookup_sources(relations, plan, visibility_id)
     binding = _keyset_binding(query, schemas, max_rows, max_bytes, visibility_id, lookup_views)
+    cursor_fields = {"kind", "revision", "binding", "after"}
+    if plan["count"]:
+        cursor_fields.add("count")
+    count_so_far = 0
     if cursor is None or (type(cursor) is int and cursor == 0):
         after = None
-    elif (isinstance(cursor, dict)
-          and set(cursor) == {"kind", "revision", "binding", "after"}
+    elif (isinstance(cursor, dict) and set(cursor) == cursor_fields
           and cursor.get("kind") == "keyset-v1"
           and cursor.get("revision") == revision
           and cursor.get("binding") == binding):
@@ -691,6 +694,10 @@ def _evaluate_keyset(source: KeysetSource, relation: Relation, plan: dict,
             raise Denied("Ordered query continuation key is invalid")
         after = tuple(_predicate_literal(value, relation, field, "continuation key")
                       for value, (field, _) in zip(raw_after, order, strict=True))
+        if plan["count"]:
+            count_so_far = cursor["count"]
+            if type(count_so_far) is not int or not 0 <= count_so_far <= INTEGER_LIMIT:
+                raise Denied("Ordered query continuation count is invalid")
     else:
         raise Denied("Ordered query continuation is invalid or stale")
     last_key = after
@@ -735,8 +742,12 @@ def _evaluate_keyset(source: KeysetSource, relation: Relation, plan: dict,
                     if not pending:
                         raise Denied("Ordered query source ended before its current row")
                     break
+                if plan["count"] and count_so_far == INTEGER_LIMIT:
+                    raise LimitExceeded("Query count exceeds the bounded integer range")
                 rows.append(projected)
                 used += size
+                if plan["count"]:
+                    count_so_far += 1
             last_key = view_key
             if len(rows) >= plan["limit"] or budget.examined >= max_rows:
                 pending = _source_has_after(source, last_key)
@@ -752,12 +763,16 @@ def _evaluate_keyset(source: KeysetSource, relation: Relation, plan: dict,
 
     if pending and last_key == after:
         raise Denied("Ordered query source did not advance its continuation")
-    next_cursor = ({"kind": "keyset-v1", "revision": revision,
-                    "binding": binding,
-                    "after": [_cursor_scalar(value) for value in last_key]}
-                   if pending else None)
+    next_cursor = None
+    if pending:
+        next_cursor = {"kind": "keyset-v1", "revision": revision,
+                       "binding": binding,
+                       "after": [_cursor_scalar(value) for value in last_key]}
+        if plan["count"]:
+            next_cursor["count"] = count_so_far
     return {"rows": rows, "next": next_cursor, "more": None if pending else False,
-            "pending": pending, "count": None}
+            "pending": pending,
+            "count": count_so_far if plan["count"] and not pending else None}
 
 
 def _eval(node: tuple, row: dict, peers: _PeerReader) -> bool:
@@ -826,11 +841,12 @@ def evaluate(relations: Mapping[str, _RelationInput], schemas: Mapping[str, Rela
     supplies an immutable authorized view indexed by the query's total order,
     ending in the visible unique key. Each joined relation in a keyset query
     must supply a lookup source with the same visibility identity. The cursor
-    binds all used source revisions, query, visibility and page limits. Keyset
-    queries do not support exact counts; pages return ``pending`` with
-    ``more=None`` while candidates remain unexamined; empty pending pages are
-    valid. Dropping the cursor cancels paging; replay on the same source views is
-    read-only and deterministic.
+    binds all used source revisions, query, visibility and page limits. With
+    ``count=True``, keyset pages carry the cumulative match count in the cursor
+    and return the exact count only when exhausted. Pages return ``pending``
+    with ``more=None`` while candidates remain unexamined; empty pending pages
+    are valid. Dropping the cursor cancels paging; replay on the same source
+    views is read-only and deterministic.
     """
     checked = _schemas(schemas)
     plan = _compile_query(query, checked)
