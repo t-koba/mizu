@@ -14,7 +14,8 @@ Layout under the project root:
   queues/<queue>/query-key.json           lazy continuation key, retired on removal
   queues/ids/<id>.json                     global id -> (queue, seq); a generated id retires
                                          with its message, a caller id stays a tombstone
-  queues/refs/<id>/to.json                 bounded pointers to messages referring to <id>
+  queues/refs/<id>/to.json                 bounded {id, queue, seq, author} pointers to referrers;
+                                           legacy pointers may omit author, which is unknown
   queues/intent.json                       one in-flight append/removal (crash recovery)
   queues/retire/<id>.json                  durable retirement intent naming a removed
                                            message's outgoing refs and generated-id
@@ -656,24 +657,44 @@ class QueueStore:
             raise Denied("Corrupt reference index")
         return entries
 
-    def _add_ref(self, target: str, message: dict) -> None:
+    def _updated_refs(self, target: str, message: Mapping) -> list[dict] | None:
+        """Plan one pointer write, or return None if already up to date."""
         entries = self._refs_to(target)
-        if any(entry.get("id") == message["id"] for entry in entries if isinstance(entry, dict)):
-            return
-        if len(entries) >= MAX_REFS:
-            raise Denied("Reference index is full")
-        entries.append({"id": message["id"], "queue": message["queue"], "seq": message["seq"]})
-        path = self.root / self._relative("refs", target, "to.json")
-        atomic_write(path, canonical(entries))
+        message_id, queue, seq = message["id"], message["queue"], message["seq"]
+        author = self._actor(message.get("author"))
+        matched = None
+        for entry in entries:
+            if not isinstance(entry, dict):
+                continue
+            same_id = entry.get("id") == message_id
+            same_slot = entry.get("queue") == queue and entry.get("seq") == seq
+            if not (same_id or same_slot):
+                continue
+            if (matched is not None or not (same_id and same_slot)
+                    or type(entry["seq"]) is not int
+                    or ("author" in entry and entry["author"] != author)):
+                raise Denied("Conflicting reference pointer")
+            matched = entry
+        if matched is not None:
+            if "author" in matched:
+                return None
+            matched["author"] = author
+        else:
+            if len(entries) >= MAX_REFS:
+                raise Denied("Reference index is full")
+            entries.append({"id": message_id, "queue": queue, "seq": seq, "author": author})
+        return entries
+
+    def _add_ref(self, target: str, message: dict) -> None:
+        entries = self._updated_refs(target, message)
+        if entries is not None:
+            path = self.root / self._relative("refs", target, "to.json")
+            atomic_write(path, canonical(entries))
 
     def _prepare_publish(self, message: Mapping) -> None:
         """Refuse deterministic publish failures before recording an intent."""
         for ref in message["refs"]:
-            entries = self._refs_to(ref)
-            if (len(entries) >= MAX_REFS
-                    and not any(isinstance(entry, Mapping) and entry.get("id") == message["id"]
-                                for entry in entries)):
-                raise Denied("Reference index is full")
+            self._updated_refs(ref, message)
 
     def _due(self, message: Mapping, stamp: dt.datetime) -> bool:
         value = message.get("deliver_at")

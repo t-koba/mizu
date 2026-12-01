@@ -923,10 +923,18 @@ class QueueStoreTests(unittest.TestCase):
             durable.read("notes", "role:alpha", limit=PAGE_MAX + 1, now=NOW)
     def test_references_in_both_directions(self):
         target = self.store.append("checks", {}, "host")
-        referring = self.store.append("tasks", BODY, "role:alpha", refs=[target["id"]])
+        referring = self.store.append("tasks", BODY, "role:alpha",
+                                      refs=[target["id"], target["id"]])
         other = self.store.append("checks", {}, "host", refs=[target["id"]])
+        index = self.root / "queues" / "refs" / target["id"] / "to.json"
+        entries = json.loads(index.read_bytes())
+        self.assertEqual(entries, [{key: row[key] for key in ("id", "queue", "seq", "author")}
+                                   for row in (referring, other)])
+        del entries[1]["author"]  # readers accept mixed new and legacy pointers
+        atomic_write(index, canonical(entries))
         self.assertEqual(self.store.message(target["id"], "role:alpha"), target)
         to = self.store.refs(target["id"], "to", "role:alpha")
+        self.assertEqual(index.read_bytes(), canonical(entries))
         self.assertEqual([m["id"] for m in to["messages"]],
                          sorted([referring["id"], other["id"]]))
         self.assertEqual([m["id"] for m in self.store.refs(referring["id"], "from", "role:alpha")["messages"]],
@@ -1168,15 +1176,42 @@ class QueueStoreTests(unittest.TestCase):
         first = self.store.append("notes", {}, "role:alpha")
         message = dict(first)
         message["seq"], message["id"] = 2, "e" * 32
-        atomic = self.root / "queues" / "intent.json"
-        atomic_write(atomic, canonical({"message": message}))
+        message["refs"] = [first["id"]]
+        intent = self.root / "queues" / "intent.json"
+        index = self.root / "queues" / "refs" / first["id"] / "to.json"
+        body = self.root / "queues" / "notes" / "messages" / f"{message['seq']:020d}.json"
+        # An older writer persisted the message and the legacy pointer before stopping.
+        atomic_write(intent, canonical({"message": message}))
+        atomic_write(body, canonical(message))
+        legacy = {key: message[key] for key in ("id", "queue", "seq")}
+        atomic_write(index, canonical([legacy]))
         resumed = QueueStore(self.root, self.queues)
         page = resumed.read("notes", "role:alpha", cursor=0)
         self.assertEqual(page["head"], 2)
-        self.assertEqual([m["id"] for m in page["messages"]],
-                         [first["id"], "e" * 32])
-        self.assertFalse(atomic.exists())
+        self.assertEqual([m["id"] for m in page["messages"]], [first["id"], message["id"]])
+        self.assertFalse(intent.exists())
+        expected = [{**legacy, "author": "role:alpha"}]
+        self.assertEqual(json.loads(index.read_bytes()), expected)
+        self.assertEqual(resumed.append("notes", {}, "role:alpha", id=message["id"],
+                                        refs=[first["id"]]), message)
+        self.assertEqual(json.loads(index.read_bytes()), expected)
         self.assertEqual(resumed.append("notes", {}, "role:alpha")["seq"], 3)
+
+    def test_conflicting_reference_pointer_refuses_before_publishing(self):
+        target = self.store.append("checks", {}, "host", now=NOW)
+        index = self.root / "queues" / "refs" / target["id"] / "to.json"
+        pointer = {"id": "e" * 32, "queue": "tasks", "seq": 1, "author": "role:alpha"}
+        for conflict in ({"id": "f" * 32}, {"queue": "notes"}, {"seq": 2}, {"seq": True},
+                         {"author": "role:beta"}, {"author": None}):
+            with self.subTest(conflict=conflict):
+                data = canonical([{**pointer, **conflict}])
+                atomic_write(index, data)
+                with self.assertRaisesRegex(Denied, "Conflicting reference pointer"):
+                    self.store.append("tasks", BODY, "role:alpha", id=pointer["id"],
+                                      refs=[target["id"]], now=NOW)
+                self.assertEqual(index.read_bytes(), data)
+                self.assertFalse((self.root / "queues" / "intent.json").exists())
+                self.assertEqual(self.store.read("tasks", "role:alpha", now=NOW)["head"], 0)
 
     def test_append_credits_due_author_only(self):
         own = self.store.append("tasks", BODY, "role:alpha", now=NOW)
@@ -1345,6 +1380,7 @@ class QueueStoreTests(unittest.TestCase):
         self.assertFalse((root / "queues" / "events" / "messages"
                           / f"{target['seq']:020d}.json").exists())
         self.assertFalse(pointer.exists())  # now no live referrer: pointer retires
+        self.assertFalse((root / "queues" / "refs" / target["id"] / "to.json").exists())
 
     def test_generated_id_marker_survives_crash_recovery(self):
         """A recovered generated-id message still retires its pointer."""
@@ -2032,7 +2068,10 @@ class QueueAuthorityTests(unittest.TestCase):
         self.assertFalse(self.store.delivered("waking", message["seq"], "role:alpha"))
 
     def test_interrupted_remove_after_body_unlink_recovers_retirement(self):
-        message = self.store.append("erased", BODY, "operator", now=NOW)
+        target = self.store.append("checks", {}, "host", now=NOW)
+        message = self.store.append("erased", BODY, "operator", now=NOW, refs=[target["id"]])
+        survivor = self.store.append("erased", BODY, "operator", now=NOW, refs=[target["id"]])
+        index = self.root / "queues" / "refs" / target["id"] / "to.json"
         intent = self.root / "queues" / "intent.json"
         retirement = self.root / "queues" / "retire" / f"{message['id']}.json"
         body = (self.root / "queues" / "erased" / "messages"
@@ -2056,6 +2095,8 @@ class QueueAuthorityTests(unittest.TestCase):
         self.assertFalse(intent.exists())
         self.assertFalse(retirement.exists())
         self.assertNotIn("id_generated", self.store._id_pointer(message["id"]))
+        self.assertEqual(json.loads(index.read_bytes()),
+                         [{key: survivor[key] for key in ("id", "queue", "seq", "author")}])
 
     def test_removal_authority_is_the_original_author(self):
         mine = self.store.append("owned", BODY, "operator", now=NOW)
