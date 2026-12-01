@@ -8,6 +8,7 @@ no-spend refusals, without repeating the full CI request suites.
 import unittest
 from unittest.mock import Mock, patch
 
+from mizu.ci_requests import request_id
 from mizu.context_vcs_request_tools import (MAX_COVERED_BYTES,
                                             ContextVcsRequestToolsMixin)
 from mizu.errors import Denied
@@ -137,33 +138,71 @@ class CoverageCannotTakeWaitTests(unittest.TestCase):
 
 
 class RetryGateTests(unittest.TestCase):
-    def _retry(self, store, previous_probe=None):
+    def _retry(self, store, fail_workflow="lint"):
+        # The handler authorizes each workflow through every preceding exact
+        # attempt; a refusal must precede any adapter call or reservation.
         context = Mock()
+        context._covered_waits.return_value = []
+        def require(publication_id, sha, workflow, attempt):
+            if workflow == fail_workflow:
+                raise Denied(
+                    f"CI workflow {workflow!r} requires its preceding attempt's "
+                    "durable no-dispatch outcome")
+            return None
+        store.require_all_prior_not_dispatched.side_effect = require
+        store.dispatched.return_value = None
+        store._reserve_read.return_value = (None, False)
         with patch(f"{OWNER}.Publication") as publication, \
                 patch(f"{OWNER}.CiRequests", return_value=store) as requests_cls, \
                 patch(f"{OWNER}._vcs.request_runs_via") as dispatch:
             publication.read_receipt.return_value = RECEIPT
-            if previous_probe is None:
-                store.outcome.side_effect = [None, None]
-            else:
-                store.outcome.side_effect = [None, previous_probe]
-            store.dispatched.return_value = None
-            with self.assertRaisesRegex(
-                    Denied, "A new CI attempt requires the preceding attempt's durable "
-                            "no-dispatch outcome"):
+            with self.assertRaisesRegex(Denied, "'lint'.*preceding attempt's durable no-dispatch"):
                 HANDLER(context, {"publication_id": PUB, "workflows": ["ci", "lint"],
                                   "attempt": 2})
             publication.read_receipt.assert_called_once_with(context.project.root, PUB)
+            store.require_all_prior_not_dispatched.assert_any_call(PUB, SHA, "lint", 2)
             requests_cls.assert_called_once()
             dispatch.assert_not_called()
-            store.mark_dispatch.assert_not_called()
+            store.mark_workflows.assert_not_called()
             store.resolve.assert_not_called()
 
     def test_retry_without_a_preceding_attempt_is_refused(self):
         self._retry(Mock())
 
     def test_retry_after_a_spent_preceding_attempt_is_refused(self):
-        self._retry(Mock(), {"outcome": "resolved", "runs": []})
+        self._retry(Mock())
+
+    def test_retry_at_attempt_three_checks_every_prior_without_dispatch(self):
+        # Attempt 3 with a corrupt first attempt and a clean second attempt must
+        # still refuse without invoking the adapter; the gate checks all priors,
+        # never just the immediate predecessor and never risk metadata.
+        for problem in ("missing", "corrupt"):
+            with self.subTest(problem=problem):
+                context = Mock()
+                context._covered_waits.return_value = []
+                store = Mock()
+                store.dispatched.return_value = None
+                store._reserve_read.return_value = (None, False)
+                def require(publication_id, sha, workflow, attempt):
+                    assert (publication_id, sha, workflow, attempt) == (PUB, SHA, "ci", 3)
+                    raise Denied(
+                        f"CI workflow {workflow!r} requires its preceding attempt's "
+                        "durable no-dispatch outcome")
+                store.require_all_prior_not_dispatched.side_effect = require
+                with patch(f"{OWNER}.Publication") as publication, \
+                        patch(f"{OWNER}.CiRequests", return_value=store), \
+                        patch(f"{OWNER}._vcs.request_runs_via") as dispatch, \
+                        patch(f"{OWNER}._vcs.reconcile_runs_via") as reconcile:
+                    publication.read_receipt.return_value = RECEIPT
+                    with self.assertRaisesRegex(Denied, "preceding attempt's durable no-dispatch"):
+                        HANDLER(context, {"publication_id": PUB, "workflows": ["ci"],
+                                          "attempt": 3})
+                    store.require_all_prior_not_dispatched.assert_called_once_with(
+                        PUB, SHA, "ci", 3)
+                    dispatch.assert_not_called()
+                    reconcile.assert_not_called()
+                    store.mark_workflows.assert_not_called()
+                    store.resolve.assert_not_called()
 
 
 if __name__ == "__main__":

@@ -326,16 +326,14 @@ CI starts from a push, so every publication spends a run whether or not the
 work needs one, and a writer cannot ask for evidence about the exact commit it
 published. `vcs_request` asks the provider for one run per workflow at one exact published
 commit: the target is a completed publication receipt, never a branch head,
-and the product verifies every returned run's SHA against that commit. The
-request ID binds the receipt, SHA, workflow set and explicit attempt. A
-dispatch marker is durable before the adapter is called; an unresolved attempt
-is never retried blindly. Only an exact typed `not_dispatched` result, echoed
-with the same request ID and attempt and a bounded reason code, establishes
-that no run could have been created and permits a caller to explicitly advance
-the attempt. Missing, malformed, timed-out and otherwise uncertain outcomes
-remain unresolved without age-based expiry. The role capability and
-`request_grant` are both off by default. Ref handling stays provider policy:
-the product never creates or deletes a ref to target a commit.
+and the product verifies every returned run's workflow and SHA. Each workflow
+attempt binds the receipt, SHA, workflow name and attempt number, independently
+of the adapter batch. Markers precede dispatch; validated outcomes settle
+independently, and only the exact workflow's typed `not_dispatched` permits its
+next attempt. Unknown or omitted results stay unresolved and are reconciled only
+by observation. The role capability and `request_grant` are off by default.
+Ref handling stays provider policy: the product never creates or deletes a ref
+to target a commit.
 
 ## ADR-036 — A drain is recorded as a drain, and a drained unit keeps its finish
 A drain that reached a running `pi` unit was recorded as if the unit had run out

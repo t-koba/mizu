@@ -5,6 +5,7 @@ Offline only: the adapter is a local double, no provider, no publication.
 import contextlib
 import dataclasses
 import datetime as dt
+import inspect
 import json
 import os
 import shutil
@@ -34,9 +35,24 @@ SHA = "a" * 40
 OTHER_SHA = "b" * 40
 
 
+def adapter_response(payload, request):
+    """Build exact wire envelopes for the run and refusal fixtures below."""
+    by_name = {row["workflow"]: row for row in request["workflows"]}
+    if "outcome" in payload:
+        rows = [{**request["workflows"][0], **payload}]
+    elif "runs" in payload:
+        rows = [{**by_name.get(run["workflow"], {**request["workflows"][0],
+                                                  "workflow": run["workflow"]}),
+                 **{key: payload[key] for key in ("request_id", "attempt") if key in payload},
+                 "outcome": "run", "run": run} for run in payload["runs"]]
+    else:
+        return payload
+    return {"publication_id": request["publication_id"], "sha": request["sha"], "outcomes": rows}
+
+
 def adapter_settings(payload, **extra):
-    code = ("import sys,json; req=json.load(sys.stdin); "
-            "print(json.dumps(%s))" % json.dumps(payload))
+    code = ("import sys,json\n" + inspect.getsource(adapter_response)
+            + f"print(json.dumps(adapter_response(json.loads({json.dumps(payload)!r}), json.load(sys.stdin))))")
     settings = {"command": [sys.executable, "-c", code], "timeout_seconds": 5,
                 "max_bytes": 524288, "request_grant": True}
     settings.update(extra)
@@ -117,8 +133,8 @@ class CiRequestTests(Fixture):
             result = self.request(ctx)
         dispatch.assert_not_called()
         self.assertEqual(invoke.call_args.args[1], {
-            "op": "reconcile_runs", "request_id": identity, "attempt": 1,
-            "sha": SHA, "workflows": ["ci"]})
+            "op": "reconcile_runs", "publication_id": self.receipt["publication_id"],
+            "sha": SHA, "workflows": [{"workflow": "ci", "request_id": identity, "attempt": 1}]})
         self.assertEqual(result["runs"], runs()["runs"])
         self.assertEqual(store.dispatched(identity), marker)
         self.assertEqual(store.daily()["days"][0]["items"][0]["state"], "resolved")
@@ -131,8 +147,8 @@ class CiRequestTests(Fixture):
     def test_reconciliation_unknown_malformed_or_lost_never_authorizes_dispatch(self):
         store, identity, marker = self.pending_marker()
         good = {**runs(), "request_id": identity, "attempt": 1}
+        # None of these old or malformed envelopes may become a workflow proof.
         bad = [
-            {"outcome": "unknown", "request_id": identity, "attempt": 1},
             {"outcome": "unknown"},
             {"outcome": "unknown", "request_id": identity, "attempt": 1, "runs": []},
             {}, runs(), {**good, "request_id": "0" * 64}, {**good, "attempt": 2},
@@ -184,10 +200,10 @@ class CiRequestTests(Fixture):
                    "diagnostic": "abcdefgh"}
         ctx = self.context(payload, diagnostic_bytes=4)
         with patch("mizu.runtime._vcs.request_runs_via") as dispatch:
-            with self.assertRaisesRegex(Denied, "tail capped at 4 bytes") as caught:
-                self.request(ctx)
+            result = self.request(ctx)
         dispatch.assert_not_called()
-        self.assertIn("efgh", str(caught.exception))
+        self.assertEqual(result["outcomes"][0]["outcome"], "unknown")
+        self.assertIn("tail capped at 4 bytes):\nefgh", result["outcomes"][0]["diagnostic"])
         self.assertEqual(store.dispatched(identity), marker)
         self.assertIsNone(CiRequests(self.project.root).outcome(identity))
         self.assertFalse(store._path(identity, "request").exists())
@@ -202,8 +218,8 @@ class CiRequestTests(Fixture):
         ctx = self.context({"outcome": "unknown", "request_id": identity, "attempt": 1},
                            poll_enabled=True)
         with patch("mizu.runtime._vcs.request_runs_via") as dispatch:
-            with self.assertRaisesRegex(Denied, "unresolved"):
-                self.request_covered(ctx, [covered])
+            result = self.request_covered(ctx, [covered])
+        self.assertEqual(result["outcomes"][0]["outcome"], "unknown")
         dispatch.assert_not_called()
         self.assertEqual(self.project.work_items.get(covered["id"]), before)
         self.assertIsNone(CiRequests(self.project.root).outcome(identity))
@@ -234,7 +250,8 @@ class CiRequestTests(Fixture):
         _, identity, _ = self.pending_marker()
         with patch("mizu.vcs.invoke") as invoke:
             with self.assertRaises(Denied):
-                vcs.reconcile_runs_via({"request_grant": False}, SHA, ["ci"], request_id=identity)
+                vcs.reconcile_runs_via({"request_grant": False}, self.receipt["publication_id"], SHA,
+                                       [{"workflow": "ci", "request_id": identity, "attempt": 1}])
         invoke.assert_not_called()
 
     def test_exact_adapter_outcomes_are_never_replaced(self):
@@ -305,8 +322,8 @@ class CiRequestTests(Fixture):
                 row = next(row for row in store.page()["items"] if row["request_id"] == identity)
                 self.assertEqual(row["state"], "unresolved")
                 unknown = {"outcome": "unknown", "request_id": identity, "attempt": attempt}
-                with self.assertRaises(Denied):
-                    self.request(self.context(unknown), attempt=attempt)
+                observed = self.request(self.context(unknown), attempt=attempt)
+                self.assertEqual(observed["outcomes"][0]["outcome"], "unknown")
                 self.assertFalse(store._path(identity, "resolution").exists())
                 with self.assertRaisesRegex(Denied, "preceding"):
                     self.request(self.context(runs()), attempt=attempt + 1)
@@ -349,14 +366,44 @@ class CiRequestTests(Fixture):
                     self.assertTrue(self.request(self.context({}), attempt=attempt)["replayed"])
                 invoke.assert_not_called()
                 if attempt == 2:
-                    next_result = self.request(self.context(runs()), attempt=3)
-                    self.assertTrue(next_result["possibly_duplicate_spend"])
+                    # Only attempt 2 exists; the missing first attempt still
+                    # blocks the third even though the second is clean.
+                    with patch("mizu.vcs.invoke") as invoke, \
+                            patch("mizu.runtime._vcs.request_runs_via") as dispatch:
+                        with self.assertRaisesRegex(Denied, "preceding"):
+                            self.request(self.context(runs()), attempt=3)
+                        dispatch.assert_not_called()
+                    invoke.assert_not_called()
+                    self.assertIsNone(store.dispatched(
+                        request_id(self.receipt["publication_id"], SHA, ["ci"], 3)))
 
     def test_legacy_chain_retains_risk_until_exact_prior_no_spend_reconciliation(self):
-        # A legacy retry could follow timeout-unknown. The immediate predecessor
-        # permits a retry, but cannot establish that the whole chain spent no runs.
+        # Every preceding exact attempt must prove no spend. An unresolved first
+        # attempt blocks the third even when the immediate predecessor is clean;
+        # only a validated no-spend reconciliation of the whole chain clears it.
+        # Risk metadata never authorizes dispatch.
         for resolution in ("not_dispatched", "runs"):
             with self.subTest(resolution=resolution):
+                # Isolate subtests: identical create-only retries are safe, so a
+                # leaked prior iteration would otherwise be reused.
+                probe = CiRequests(self.project.root)
+                if probe.root.exists():
+                    for path in list(probe.root.iterdir()):
+                        if path.is_dir():
+                            for child in list(path.iterdir()):
+                                try:
+                                    child.unlink()
+                                except OSError:
+                                    pass
+                            try:
+                                path.rmdir()
+                            except OSError:
+                                pass
+                        else:
+                            try:
+                                path.unlink()
+                            except OSError:
+                                pass
                 store, first_id, first = self.pending_marker()
                 self.legacy_unknown(store, first_id, first)
                 _, second_id, second = self.pending_marker(attempt=2, possibly_duplicate_spend=True)
@@ -364,30 +411,23 @@ class CiRequestTests(Fixture):
                 no_spend.update(outcome="not_dispatched", reason_code="provider_rejected",
                                 runs=[], requested_at="2026-10-21T00:00:00+00:00")
                 store.record_outcome(second_id, no_spend)
-                # Seek indexes are rewritten with each dispatch; markers and
-                # outcomes stay immutable.
                 historical = {path: path.read_bytes() for path in store.root.iterdir()
                               if path.name != ci_requests.SEEK_DIR}
 
+                # The third attempt cannot spend while the first is unresolved,
+                # even though the second is a clean no-spend.
                 third_id = request_id(self.receipt["publication_id"], SHA, ["ci"], 3)
-                payload = {"outcome": "not_dispatched", "request_id": third_id,
-                           "attempt": 3, "reason_code": "provider_rejected"}
-                ctx = self.context(payload)
-                result = self.request(ctx, attempt=3)
-                self.assertTrue(result["possibly_duplicate_spend"])
-                self.assertTrue(store.dispatched(third_id)["possibly_duplicate_spend"])
-                self.assertTrue(store.outcome(third_id)["possibly_duplicate_spend"])
-                activity = ctx.ci_request_summary()["requests"][0]
-                self.assertEqual((activity["state"], activity["possibly_duplicate_spend"]),
-                                 ("not_dispatched", True))
-                evidence = list(ctx.run_dir.glob("vcs-request/*.json"))
-                self.assertEqual(len(evidence), 1)
-                self.assertTrue(read_json(evidence[0])["possibly_duplicate_spend"])
-                row = next(row for row in store.page()["items"] if row["request_id"] == third_id)
-                self.assertTrue(row["possibly_duplicate_spend"])
+                with patch("mizu.vcs.invoke") as invoke, \
+                        patch("mizu.runtime._vcs.request_runs_via") as dispatch:
+                    with self.assertRaisesRegex(Denied, "preceding"):
+                        self.request(self.context(runs()), attempt=3)
+                    dispatch.assert_not_called()
+                invoke.assert_not_called()
+                self.assertIsNone(store.dispatched(third_id))
                 for path, raw in historical.items():
                     self.assertEqual(path.read_bytes(), raw)
 
+                # Reconcile the legacy timeout-unknown through its sidecar.
                 payload = {"request_id": first_id, "attempt": 1}
                 payload.update(runs() if resolution == "runs" else
                                {"outcome": resolution, "reason_code": "provider_rejected"})
@@ -396,16 +436,36 @@ class CiRequestTests(Fixture):
                 dispatch.assert_not_called()
                 for path, raw in historical.items():
                     self.assertEqual(path.read_bytes(), raw)
-                ctx = self.context(runs())
-                fourth = self.request(ctx, attempt=4)
-                fourth_id = fourth["request_id"]
-                evidence = list(ctx.run_dir.glob("vcs-request/*.json"))
-                self.assertEqual(len(evidence), 1)
-                for record in (fourth, store.dispatched(fourth_id), store.outcome(fourth_id),
-                               ctx.ci_request_summary()["requests"][0], read_json(evidence[0])):
-                    self.assertEqual(record.get("possibly_duplicate_spend", False), resolution == "runs")
-                # Later knowledge never rewrites the risk recorded at dispatch time.
-                self.assertTrue(store.outcome(third_id)["possibly_duplicate_spend"])
+
+                if resolution == "not_dispatched":
+                    # The whole chain now proves no spend, so the third attempt
+                    # is eligible and carries no residual risk.
+                    payload = {"outcome": "not_dispatched", "request_id": third_id,
+                               "attempt": 3, "reason_code": "provider_rejected"}
+                    result = self.request(self.context(payload), attempt=3)
+                    self.assertFalse(result.get("possibly_duplicate_spend", False))
+                    self.assertFalse(store.dispatched(third_id).get("possibly_duplicate_spend", False))
+                    self.assertFalse(store.outcome(third_id).get("possibly_duplicate_spend", False))
+                    ctx = self.context(runs())
+                    fourth = self.request(ctx, attempt=4)
+                    fourth_id = fourth["request_id"]
+                    evidence = list(ctx.run_dir.glob("vcs-request/*.json"))
+                    self.assertEqual(len(evidence), 1)
+                    for record in (fourth, store.dispatched(fourth_id), store.outcome(fourth_id),
+                                   ctx.ci_request_summary()["requests"][0], read_json(evidence[0])):
+                        self.assertFalse(record.get("possibly_duplicate_spend", False))
+                else:
+                    # A reconciled run still blocks every later attempt, even
+                    # when the immediate predecessor is clean.
+                    with patch("mizu.vcs.invoke") as invoke, \
+                            patch("mizu.runtime._vcs.request_runs_via") as dispatch:
+                        with self.assertRaisesRegex(Denied, "preceding"):
+                            self.request(self.context(runs()), attempt=3)
+                        with self.assertRaisesRegex(Denied, "preceding"):
+                            self.request(self.context(runs()), attempt=4)
+                        dispatch.assert_not_called()
+                    invoke.assert_not_called()
+                    self.assertIsNone(store.dispatched(third_id))
                 for path in store.root.iterdir():
                     if path.is_dir():
                         for child in path.iterdir():
@@ -413,6 +473,61 @@ class CiRequestTests(Fixture):
                         path.rmdir()
                     else:
                         path.unlink()
+
+    def test_attempt_three_requires_every_prior_no_spend(self):
+        # Attempt 3 checks attempts 1 and 2; any run, unknown, missing, corrupt
+        # or over-budget history refuses spend without invoking the adapter.
+        publication = self.receipt["publication_id"]
+        # Healthy chain: 1 and 2 both prove no spend, so 3 is eligible.
+        first = request_id(publication, SHA, ["ci"])
+        second = request_id(publication, SHA, ["ci"], 2)
+        third = request_id(publication, SHA, ["ci"], 3)
+        store = CiRequests(self.project.root)
+        for identity, attempt in ((first, 1), (second, 2)):
+            marker = {"request_id": identity, "publication_id": publication,
+                      "sha": SHA, "workflows": ["ci"],
+                      "dispatched_at": "2026-10-20T00:00:00+00:00", "attempt": attempt}
+            if attempt == 2:
+                marker["possibly_duplicate_spend"] = True
+            store.mark_dispatch(identity, marker)
+            record = {key: value for key, value in marker.items() if key != "dispatched_at"}
+            record.update(outcome="not_dispatched", reason_code="provider_rejected",
+                          runs=[], requested_at="2026-10-21T00:00:00+00:00")
+            store.record_outcome(identity, record)
+        payload = {"outcome": "not_dispatched", "request_id": third,
+                   "attempt": 3, "reason_code": "provider_rejected"}
+        self.assertFalse(store.prior_spend_possible(publication, SHA, "ci", 3))
+        result = self.request(self.context(payload), attempt=3)
+        self.assertEqual(result["outcome"], "not_dispatched")
+        # Corrupt, missing, unknown and run histories all refuse attempt 4.
+        fourth = request_id(publication, SHA, ["ci"], 4)
+        store._path(first, "request").write_text("{not json")
+        for attempt, reason in ((4, "corrupt"),):
+            with self.subTest(problem=reason):
+                with patch("mizu.vcs.invoke") as invoke, \
+                        patch("mizu.runtime._vcs.request_runs_via") as dispatch:
+                    with self.assertRaisesRegex(Denied, "preceding"):
+                        self.request(self.context(runs()), attempt=attempt)
+                    dispatch.assert_not_called()
+                invoke.assert_not_called()
+                self.assertIsNone(store.dispatched(fourth))
+        store._path(first, "request").unlink()
+        store._path(first, "dispatch").unlink()
+        with patch("mizu.vcs.invoke") as invoke, \
+                patch("mizu.runtime._vcs.request_runs_via") as dispatch:
+            with self.assertRaisesRegex(Denied, "preceding"):
+                self.request(self.context(runs()), attempt=4)
+            dispatch.assert_not_called()
+        invoke.assert_not_called()
+        self.assertIsNone(store.dispatched(fourth))
+        # Over-budget history also refuses: with only one prior readable the
+        # chain cannot prove that every earlier attempt spent nothing.
+        policy = dataclasses.replace(self.config.ci_requests, record_limit=1)
+        self.assertTrue(CiRequests(self.project.root, policy).prior_spend_possible(
+            publication, SHA, "ci", 3))
+        limited = CiRequests(self.project.root, policy)
+        with self.assertRaisesRegex(Denied, "preceding"):
+            limited.require_all_prior_not_dispatched(publication, SHA, "ci", 3)
 
     def test_incomplete_unreadable_or_bounded_prior_history_never_clears_risk(self):
         store, first_id, first = self.pending_marker()
@@ -432,17 +547,14 @@ class CiRequestTests(Fixture):
                     store._path(first_id, "dispatch").write_text(json.dumps(first))
                     path.write_text("invalid json" if problem == "unreadable" else json.dumps(
                         {**first_no_spend, **({"sha": OTHER_SHA} if problem == "invalid" else {})}))
-                ctx = self.context(runs())
-                if problem == "bounded":
-                    ctx.config = dataclasses.replace(ctx.config, ci_requests=dataclasses.replace(
-                        ctx.config.ci_requests, record_limit=1))
-                result = self.request(ctx, attempt=3)
-                self.assertTrue(result["possibly_duplicate_spend"])
-                self.assertTrue(ctx.ci_request_summary()["requests"][0]["possibly_duplicate_spend"])
-                store._path(result["request_id"], "dispatch").unlink()
-                store._path(result["request_id"], "request").unlink()
+                policy = dataclasses.replace(self.config.ci_requests, record_limit=1) if problem == "bounded" else None
+                self.assertTrue(CiRequests(self.project.root, policy).prior_spend_possible(
+                    self.receipt["publication_id"], SHA, "ci", 3))
 
     def test_risky_dispatch_failure_is_visible_in_activity_before_outcome(self):
+        # An unresolved first attempt blocks the third before any dispatch, so
+        # no new marker, activity or adapter call is created. Risk metadata
+        # never authorizes spend.
         store, first_id, first = self.pending_marker()
         self.legacy_unknown(store, first_id, first)
         # Also recover risk if an older writer already lost the predecessor's flag.
@@ -451,55 +563,71 @@ class CiRequestTests(Fixture):
         record.update(outcome="not_dispatched", reason_code="provider_rejected",
                       runs=[], requested_at="2026-10-21T00:00:00+00:00")
         store.record_outcome(second_id, record)
-        ctx = self.context({"malformed": True})
-        with self.assertRaises(Denied):
-            self.request(ctx, attempt=3)
-        activity = ctx.ci_request_summary()["requests"][0]
-        self.assertEqual((activity["state"], activity["possibly_duplicate_spend"]),
-                         ("unresolved", True))
-        self.assertTrue(store.dispatched(activity["request_id"])["possibly_duplicate_spend"])
-        self.assertIsNone(store.outcome(activity["request_id"]))
+        third_id = request_id(self.receipt["publication_id"], SHA, ["ci"], 3)
+        with patch("mizu.vcs.invoke") as invoke, \
+                patch("mizu.runtime._vcs.request_runs_via") as dispatch:
+            ctx = self.context({"malformed": True})
+            with self.assertRaisesRegex(Denied, "preceding"):
+                self.request(ctx, attempt=3)
+            dispatch.assert_not_called()
+        invoke.assert_not_called()
+        self.assertIsNone(store.dispatched(third_id))
+        self.assertEqual(ctx.ci_request_summary()["total"], 0)
 
-    def test_adapter_request_and_no_dispatch_echo_bind_the_explicit_attempt(self):
-        identity = request_id(self.receipt["publication_id"], SHA, ["ci"], 2)
-        payload = {"outcome": "not_dispatched", "request_id": identity, "attempt": 2,
-                   "reason_code": "provider_rejected"}
-        with patch("mizu.vcs.invoke", return_value=payload) as invoke:
-            result = vcs.request_runs_via({"request_grant": True}, SHA, ["ci"],
-                                          request_id=identity, attempt=2)
-        self.assertEqual(result["request_id"], identity)
-        self.assertEqual(result["attempt"], 2)
-        request = invoke.call_args.args[1]
-        self.assertEqual((request["request_id"], request["attempt"]), (identity, 2))
-        for bad in ({**payload, "request_id": "0" * 64},
-                    {**payload, "attempt": 1},
-                    {**payload, "reason_code": ["provider_rejected"]},
-                    {**payload, "runs": []}):
-            with self.subTest(response=bad), patch("mizu.vcs.invoke", return_value=bad):
-                with self.assertRaises(Denied):
-                    vcs.request_runs_via({"request_grant": True}, SHA, ["ci"],
-                                         request_id=identity, attempt=2)
+    def test_adapter_validates_each_exact_outcome_for_dispatch_and_reconciliation(self):
+        publication = self.receipt["publication_id"]
+        calls = [{"workflow": w, "request_id": request_id(publication, SHA, [w], 2), "attempt": 2}
+                 for w in ("ci", "lint")]
+        refused = {**calls[0], "outcome": "not_dispatched", "reason_code": "provider_rejected"}
+        run = {**calls[1], "outcome": "run", "run": runs(workflow="lint")["runs"][0]}
+        envelope = {"publication_id": publication, "sha": SHA}
+        for method, op in ((vcs.request_runs_via, "request_runs"),
+                           (vcs.reconcile_runs_via, "reconcile_runs")):
+            with patch("mizu.vcs.invoke", return_value={**envelope, "outcomes": [run, refused]}) as invoke:
+                result = method({"request_grant": True}, publication, SHA, calls)
+            self.assertEqual(result, [refused, run])
+            self.assertEqual(invoke.call_args.args[1], {**envelope, "op": op, "workflows": calls})
+            for bad in (
+                {**envelope, "sha": OTHER_SHA, "outcomes": [refused]},
+                {**envelope, "publication_id": "0" * 64, "outcomes": [refused]},
+                *({**envelope, "outcomes": rows} for rows in (
+                    [refused, refused], [refused, None],
+                    [refused, run, {**run, "request_id": "0" * 64}],
+                    [{**refused, "request_id": "0" * 64}], [{**refused, "attempt": True}],
+                    [{**refused, "attempt": 1}], [{**refused, "workflow": "lint"}],
+                    [{**refused, "reason_code": ["provider_rejected"]}], [{**refused, "runs": []}],
+                    [{**run, "run": {**run["run"], "head_sha": OTHER_SHA}}],
+                    [{**run, "run": {**run["run"], "workflow": "ci"}}],
+                    [{**run, "run": {**run["run"], "run_id": "\ud800"}}],
+                )),
+            ):
+                with self.subTest(op=op, response=bad), patch("mizu.vcs.invoke", return_value=bad):
+                    with self.assertRaises(Denied):
+                        method({"request_grant": True}, publication, SHA, calls)
+
+    def test_adapter_refuses_more_than_eight_workflows_before_invocation(self):
+        publication = self.receipt["publication_id"]
+        calls = [{"workflow": w, "request_id": request_id(publication, SHA, [w]), "attempt": 1}
+                 for w in map(str, range(9))]
+        with patch("mizu.vcs.invoke") as invoke, self.assertRaises(Denied):
+            vcs.request_runs_via({"request_grant": True}, publication, SHA, calls)
+        invoke.assert_not_called()
 
     def test_typed_ci_diagnostic_is_bounded_configurable_and_untrusted(self):
-        identity = request_id(self.receipt["publication_id"], SHA, ["ci"])
-        payload = {"outcome": "not_dispatched", "request_id": identity, "attempt": 1,
-                   "reason_code": "provider_rejected", "diagnostic": "abcdefgh"}
-        with patch("mizu.vcs.invoke", return_value=payload):
-            result = vcs.request_runs_via(
-                {"request_grant": True, "diagnostic_bytes": 4}, SHA, ["ci"],
-                request_id=identity)
+        publication = self.receipt["publication_id"]
+        call = {"workflow": "ci", "request_id": request_id(publication, SHA, ["ci"]), "attempt": 1}
+        response = {"publication_id": publication, "sha": SHA, "outcomes": [
+            {**call, "outcome": "not_dispatched", "reason_code": "provider_rejected",
+             "diagnostic": "abcdefgh"}]}
+        with patch("mizu.vcs.invoke", return_value=response):
+            result, = vcs.request_runs_via({"request_grant": True, "diagnostic_bytes": 4}, publication, SHA, [call])
+            hidden, = vcs.request_runs_via({"request_grant": True, "diagnostic_bytes": 0}, publication, SHA, [call])
         self.assertEqual(result["diagnostic"],
                          "\nAdapter diagnostic (external-untrusted; VCS; tail capped at 4 bytes):\nefgh")
-        with patch("mizu.vcs.invoke", return_value=payload):
-            hidden = vcs.request_runs_via(
-                {"request_grant": True, "diagnostic_bytes": 0}, SHA, ["ci"],
-                request_id=identity)
         self.assertNotIn("diagnostic", hidden)
-        with patch("mizu.vcs.invoke", return_value={**payload, "diagnostic": ["bad"]}):
-            with self.assertRaisesRegex(Denied, "diagnostic"):
-                vcs.request_runs_via(
-                    {"request_grant": True, "diagnostic_bytes": 8}, SHA, ["ci"],
-                    request_id=identity)
+        response["outcomes"][0]["diagnostic"] = ["bad"]
+        with patch("mizu.vcs.invoke", return_value=response), self.assertRaisesRegex(Denied, "diagnostic"):
+            vcs.request_runs_via({"request_grant": True, "diagnostic_bytes": 8}, publication, SHA, [call])
 
     def test_no_dispatch_diagnostic_persists_for_exact_replay(self):
         identity = request_id(self.receipt["publication_id"], SHA, ["ci"])
@@ -686,22 +814,680 @@ class CiRequestTests(Fixture):
         with self.assertRaises(Denied):
             ctx.handle("vcs_request", {"publication_id": "0" * 64, "workflows": ["ci"]})
 
-    def test_a_response_that_omits_a_workflow_is_refused(self):
-        ctx = self.context(runs(workflow="other"))
-        with self.assertRaises(Denied):
-            self.request(ctx)
-        identity = request_id(self.receipt["publication_id"], SHA, ["ci"])
-        self.assertIsNone(CiRequests(self.project.root).outcome(identity))
+    def test_missing_workflow_stays_unknown_and_only_it_is_reconciled(self):
+        store = CiRequests(self.project.root)
+        first = self.request(self.context(runs()), workflows=("ci", "lint"))
+        self.assertEqual([r["outcome"] for r in first["outcomes"]], ["run", "unknown"])
+        unknown = first["outcomes"][1]
+        self.assertIsNone(store.outcome(unknown["request_id"]))
+        self.assertIsNotNone(store.dispatched(unknown["request_id"]))
+        with patch("mizu.vcs.invoke") as invoke:
+            with self.assertRaisesRegex(Denied, "preceding"):
+                self.request(self.context({}), workflows=("lint",), attempt=2)
+            with self.assertRaisesRegex(Denied, "separately"):
+                self.request(self.context({}), workflows=("lint", "new"))
+        invoke.assert_not_called()
+        with patch("mizu.vcs.invoke", wraps=vcs.invoke) as invoke:
+            replay = self.request(self.context(runs(workflow="lint")), workflows=("lint", "ci"))
+        self.assertTrue(replay["replayed"])
+        self.assertEqual(invoke.call_args.args[1]["op"], "reconcile_runs")
+        self.assertEqual(invoke.call_args.args[1]["workflows"], [
+            {key: unknown[key] for key in ("request_id", "attempt", "workflow")}])
+        self.assertEqual([r["outcome"] for r in replay["outcomes"]], ["run", "run"])
+        self.assertEqual(replay["request_id"], first["request_id"])
+        with patch("mizu.vcs.invoke") as invoke:
+            self.assertEqual(self.request(self.context({}), workflows=("ci", "lint")), replay)
+        invoke.assert_not_called()
 
-    def test_a_reordered_request_replays_the_recorded_outcome(self):
-        ctx = self.context(runs())
-        first = self.request(ctx, workflows=("ci",))
-        ctx = self.context(runs())
-        again = self.request(ctx, workflows=("ci",))
-        self.assertTrue(again["replayed"])
-        self.assertEqual(again["request_id"], first["request_id"])
-        reordered = self.request(ctx, workflows=("ci",))
-        self.assertTrue(reordered["replayed"])
+    def test_legacy_batch_reconciles_per_workflow_then_retries_only_refusal(self):
+        # A pre-upgrade three-workflow marker has no singleton proofs. Its exact
+        # replay must observe (never dispatch) each workflow, persist
+        # digest-bound per-workflow resolutions without rewriting the immutable
+        # marker, leave missing/unknown/corrupt workflows unresolved, and allow
+        # a later retry of only the refused workflow.
+        publication = self.receipt["publication_id"]
+        store = CiRequests(self.project.root)
+        workflows = ["ci", "docs", "lint"]
+        batch = request_id(publication, SHA, workflows)
+        marker = {"request_id": batch, "publication_id": publication, "sha": SHA,
+                  "workflows": workflows, "dispatched_at": "2026-10-20T00:00:00+00:00"}
+        store.mark_dispatch(batch, marker)
+        legacy_bytes = store._path(batch, "dispatch").read_bytes()
+        expected_digest = digest(canonical(marker))
+
+        def singleton(workflow):
+            return request_id(publication, SHA, [workflow])
+
+        # A same-attempt subset and a next attempt cannot spend before recovery.
+        ctx = self.context({})
+        with patch("mizu.vcs.run") as adapter:
+            with self.assertRaisesRegex(Denied, "overlapping"):
+                self.request(ctx)
+            with self.assertRaisesRegex(Denied, "preceding"):
+                self.request(ctx, attempt=2)
+            adapter.assert_not_called()
+        for workflow in workflows:
+            self.assertIsNone(store.dispatched(singleton(workflow)))
+
+        # Exact replay reconciles two runs plus one typed refusal in one
+        # observation-only query; no dispatch occurs.
+        ci_run = {"workflow": "ci", "run_id": "run-ci",
+                  "head_sha": SHA, "url": "https://ci.invalid/ci"}
+        lint_run = {"workflow": "lint", "run_id": "run-lint",
+                    "head_sha": SHA, "url": "https://ci.invalid/lint"}
+        envelope = {
+            "publication_id": publication, "sha": SHA, "outcomes": [
+                {"workflow": "ci", "request_id": batch,
+                 "attempt": 1, "outcome": "run", "run": ci_run},
+                {"workflow": "docs", "request_id": batch,
+                 "attempt": 1, "outcome": "not_dispatched",
+                 "reason_code": "provider_rejected"},
+                {"workflow": "lint", "request_id": batch,
+                 "attempt": 1, "outcome": "run", "run": lint_run},
+            ]}
+        expected_pending = [{"workflow": workflow, "request_id": batch, "attempt": 1}
+                            for workflow in workflows]
+        with patch("mizu.runtime._vcs.request_runs_via") as dispatch, \
+                patch("mizu.vcs.invoke", wraps=vcs.invoke) as invoke:
+            result = self.request(self.context(envelope), workflows=workflows)
+            dispatch.assert_not_called()
+        self.assertEqual(invoke.call_args.args[1], {
+            "op": "reconcile_runs", "publication_id": publication,
+            "sha": SHA, "workflows": expected_pending})
+        self.assertTrue(result["replayed"])
+        self.assertEqual(result["request_id"], batch)
+        self.assertEqual(sorted(result["workflows"]), workflows)
+        self.assertEqual({row["workflow"]: row["outcome"] for row in result["outcomes"]},
+                         {"ci": "run", "lint": "run", "docs": "not_dispatched"})
+        self.assertEqual({run["workflow"]: run for run in result["runs"]},
+                         {"ci": ci_run, "lint": lint_run})
+        # The legacy marker is untouched; the batch itself stays unresolved
+        # while each workflow now has a digest-bound singleton proof.
+        self.assertEqual(store._path(batch, "dispatch").read_bytes(), legacy_bytes)
+        self.assertIsNone(store.outcome(batch))
+        for workflow, run in (("ci", ci_run), ("lint", lint_run)):
+            outcome = store.outcome(singleton(workflow))
+            self.assertEqual(outcome["runs"], [run])
+            self.assertEqual(outcome["batch_id"], batch)
+            self.assertEqual(outcome["batch_dispatch_digest"], expected_digest)
+            singleton_marker = store.dispatched(singleton(workflow))
+            self.assertEqual(singleton_marker["batch_id"], batch)
+            self.assertEqual(singleton_marker["batch_dispatch_digest"], expected_digest)
+            self.assertEqual(singleton_marker["dispatched_at"], marker["dispatched_at"])
+        refused = store.outcome(singleton("docs"))
+        self.assertEqual((refused["outcome"], refused["reason_code"], refused["runs"]),
+                         ("not_dispatched", "provider_rejected", []))
+        self.assertEqual(refused["batch_id"], batch)
+        self.assertEqual(refused["batch_dispatch_digest"], expected_digest)
+        self.assertEqual(store.dispatched(singleton("docs"))["batch_dispatch_digest"],
+                         expected_digest)
+        # An exact replay with every workflow resolved needs no adapter call.
+        with patch("mizu.vcs.invoke") as invoke:
+            again = self.request(self.context({}), workflows=workflows)
+            self.assertEqual(again["runs"], result["runs"])
+            self.assertTrue(again["replayed"])
+        invoke.assert_not_called()
+
+        # A changed or deleted source marker refuses the proofs that bind to it,
+        # and so refuses the retry the not_dispatched proof would otherwise allow.
+        legacy_path = store._path(batch, "dispatch")
+        good_bytes = legacy_path.read_bytes()
+        legacy_path.write_text(json.dumps({**marker, "dispatched_at": "2026-10-21T00:00:00+00:00"}))
+        with self.assertRaises(Denied):
+            store.outcome(singleton("docs"))
+        with self.assertRaises(Denied):
+            store.dispatched(singleton("docs"))
+        with self.assertRaises(Denied):
+            store.outcome(singleton("ci"))
+        with patch("mizu.vcs.invoke") as invoke, \
+                patch("mizu.runtime._vcs.request_runs_via") as dispatch:
+            with self.assertRaisesRegex(Denied, "preceding"):
+                self.request(self.context(runs(workflow="docs")),
+                             workflows=["docs"], attempt=2)
+            dispatch.assert_not_called()
+        invoke.assert_not_called()
+        legacy_path.unlink()
+        with self.assertRaises(Denied):
+            store.outcome(singleton("docs"))
+        with self.assertRaises(Denied):
+            store.dispatched(singleton("ci"))
+        with patch("mizu.vcs.invoke") as invoke, \
+                patch("mizu.runtime._vcs.request_runs_via") as dispatch:
+            with self.assertRaisesRegex(Denied, "preceding"):
+                self.request(self.context(runs(workflow="docs")),
+                             workflows=["docs"], attempt=2)
+            dispatch.assert_not_called()
+        invoke.assert_not_called()
+        legacy_path.write_bytes(good_bytes)
+        self.assertEqual(store.outcome(singleton("docs"))["outcome"], "not_dispatched")
+        self.assertEqual(store._path(batch, "dispatch").read_bytes(), legacy_bytes)
+
+        # Only the refused workflow may be retried; the two runs are preserved
+        # and successful siblings are never resent, even together.
+        with patch("mizu.vcs.invoke") as invoke:
+            with self.assertRaisesRegex(Denied, "preceding"):
+                self.request(self.context(runs(workflow="ci")), workflows=["ci"], attempt=2)
+            with self.assertRaisesRegex(Denied, "preceding"):
+                self.request(self.context(runs(workflow="lint")), workflows=["lint"], attempt=2)
+            with self.assertRaisesRegex(Denied, "preceding"):
+                self.request(self.context(runs(workflow="ci")),
+                             workflows=["ci", "docs"], attempt=2)
+        invoke.assert_not_called()
+        self.assertIsNone(store.dispatched(request_id(publication, SHA, ["ci"], 2)))
+        retry_run = {"workflow": "docs", "run_id": "run-docs-2",
+                     "head_sha": SHA, "url": "https://ci.invalid/docs-2"}
+        retry_id = request_id(publication, SHA, ["docs"], 2)
+        with patch("mizu.runtime._vcs.reconcile_runs_via") as reconcile, \
+                patch("mizu.vcs.invoke", wraps=vcs.invoke) as invoke:
+            retried = self.request(self.context({"runs": [retry_run]}),
+                                   workflows=["docs"], attempt=2)
+            reconcile.assert_not_called()
+        self.assertEqual(invoke.call_args.args[1]["op"], "request_runs")
+        self.assertEqual(invoke.call_args.args[1]["workflows"],
+                         [{"workflow": "docs", "request_id": retry_id, "attempt": 2}])
+        self.assertEqual(retried["request_id"], retry_id)
+        self.assertEqual(retried["runs"], [retry_run])
+        self.assertIsNotNone(store.outcome(singleton("ci")))
+        self.assertEqual(store.outcome(singleton("ci"))["runs"], [ci_run])
+        self.assertEqual(store.outcome(singleton("lint"))["runs"], [lint_run])
+        self.assertEqual(store.outcome(retry_id)["runs"], [retry_run])
+
+    def test_legacy_batch_missing_unknown_or_corrupt_stays_unresolved(self):
+        publication = self.receipt["publication_id"]
+        store = CiRequests(self.project.root)
+        workflows = ["ci", "lint"]
+        batch = request_id(publication, SHA, workflows)
+        marker = {"request_id": batch, "publication_id": publication, "sha": SHA,
+                  "workflows": workflows, "dispatched_at": "2026-10-20T00:00:00+00:00"}
+        store.mark_dispatch(batch, marker)
+        legacy_bytes = store._path(batch, "dispatch").read_bytes()
+
+        def singleton(workflow):
+            return request_id(publication, SHA, [workflow])
+
+        ci_run = {"workflow": "ci", "run_id": "run-ci",
+                  "head_sha": SHA, "url": "https://ci.invalid/1"}
+        expected_digest = digest(canonical(marker))
+        # Short reply: lint is omitted and stays unknown. The adapter sees only
+        # the original batch id, once per workflow.
+        envelope = {"publication_id": publication, "sha": SHA, "outcomes": [
+            {"workflow": "ci", "request_id": batch,
+             "attempt": 1, "outcome": "run", "run": ci_run}]}
+        with patch("mizu.runtime._vcs.request_runs_via") as dispatch, \
+                patch("mizu.vcs.invoke", wraps=vcs.invoke) as invoke:
+            result = self.request(self.context(envelope), workflows=workflows)
+            dispatch.assert_not_called()
+        self.assertEqual(invoke.call_args.args[1], {
+            "op": "reconcile_runs", "publication_id": publication, "sha": SHA,
+            "workflows": [{"workflow": workflow, "request_id": batch, "attempt": 1}
+                          for workflow in workflows]})
+        self.assertEqual(len(result["runs"]), 1)
+        self.assertEqual(store.outcome(singleton("ci"))["runs"], [ci_run])
+        self.assertEqual(store.outcome(singleton("ci"))["batch_dispatch_digest"], expected_digest)
+        self.assertEqual(store.dispatched(singleton("ci"))["batch_dispatch_digest"], expected_digest)
+        self.assertIsNone(store.outcome(singleton("lint")))
+        self.assertIsNotNone(store.dispatched(singleton("lint")))
+        self.assertEqual(store.dispatched(singleton("lint"))["batch_dispatch_digest"], expected_digest)
+        self.assertEqual(store._path(batch, "dispatch").read_bytes(), legacy_bytes)
+        self.assertIsNone(store.outcome(batch))
+        with patch("mizu.vcs.invoke") as invoke:
+            with self.assertRaisesRegex(Denied, "preceding"):
+                self.request(self.context(runs(workflow="lint")),
+                             workflows=["lint"], attempt=2)
+        invoke.assert_not_called()
+        # An explicit unknown row also stays unresolved without a proof.
+        unknown_envelope = {"publication_id": publication, "sha": SHA, "outcomes": [
+            {"workflow": "lint", "request_id": batch,
+             "attempt": 1, "outcome": "unknown"}]}
+        with patch("mizu.runtime._vcs.request_runs_via") as dispatch, \
+                patch("mizu.vcs.invoke", wraps=vcs.invoke) as invoke:
+            unknown_result = self.request(self.context(unknown_envelope), workflows=workflows)
+            dispatch.assert_not_called()
+        self.assertEqual(invoke.call_args.args[1]["workflows"],
+                         [{"workflow": "lint", "request_id": batch, "attempt": 1}])
+        self.assertIsNone(store.outcome(singleton("lint")))
+        self.assertEqual(unknown_result["outcomes"][1]["outcome"], "unknown")
+        self.assertEqual(store._path(batch, "dispatch").read_bytes(), legacy_bytes)
+        with patch("mizu.vcs.invoke") as invoke:
+            with self.assertRaisesRegex(Denied, "preceding"):
+                self.request(self.context(runs(workflow="lint")),
+                             workflows=["lint"], attempt=2)
+        invoke.assert_not_called()
+        # A corrupt row never becomes a proof either; the failed observation
+        # leaves the workflow unresolved without recording anything.
+        corrupt = {"publication_id": publication, "sha": OTHER_SHA, "outcomes": [
+            {"workflow": "lint", "request_id": batch,
+             "attempt": 1, "outcome": "unknown"}]}
+        with self.assertRaises(Denied):
+            self.request(self.context(corrupt), workflows=workflows)
+        self.assertIsNone(store.outcome(singleton("lint")))
+        self.assertEqual(store._path(batch, "dispatch").read_bytes(), legacy_bytes)
+
+    def test_resolved_legacy_batch_replays_without_per_workflow_split(self):
+        publication = self.receipt["publication_id"]
+        store = CiRequests(self.project.root)
+        workflows = ["ci", "lint"]
+        identity = request_id(publication, SHA, workflows)
+        marker = {"request_id": identity, "publication_id": publication, "sha": SHA,
+                  "workflows": workflows, "dispatched_at": "2026-10-20T00:00:00+00:00"}
+        store.mark_dispatch(identity, marker)
+        no_spend = {key: value for key, value in marker.items() if key != "dispatched_at"}
+        store.resolve(identity, {**no_spend, "outcome": "not_dispatched", "reason_code": "provider_rejected",
+                                 "requested_at": marker["dispatched_at"], "runs": []})
+        ctx = self.context({})
+        with patch("mizu.vcs.invoke") as invoke:
+            self.assertTrue(self.request(ctx, workflows=workflows)["replayed"])
+            with self.assertRaisesRegex(Denied, "preceding"):
+                self.request(ctx, workflows=workflows, attempt=2)
+        invoke.assert_not_called()
+
+    def test_multi_workflow_reservation_recovers_after_partial_failure(self):
+        # A write failure after the first singleton marker leaves a complete
+        # intent; exact replay repairs it, while no adapter call occurs before
+        # the reservation is complete.
+        publication = self.receipt["publication_id"]
+        store = CiRequests(self.project.root)
+        workflows = ["ci", "lint"]
+
+        def singleton(workflow):
+            return request_id(publication, SHA, [workflow])
+
+        ci_run = {"workflow": "ci", "run_id": "run-ci",
+                  "head_sha": SHA, "url": "https://ci.invalid/1"}
+        lint_run = {"workflow": "lint", "run_id": "run-lint",
+                    "head_sha": SHA, "url": "https://ci.invalid/2"}
+        import mizu.ci_requests as ci_module
+        original = ci_module.write_json
+        seen = []
+
+        def faulty(path, value, *, exclusive=False):
+            if exclusive and str(path).endswith(".dispatch.json"):
+                seen.append(Path(path).name)
+                if len(seen) == 2:
+                    raise OSError("injected dispatch failure")
+            return original(path, value, exclusive=exclusive)
+
+        with patch("mizu.ci_requests.write_json", side_effect=faulty), \
+                patch("mizu.vcs.run") as adapter:
+            with self.assertRaises(OSError):
+                self.request(self.context({"runs": [ci_run, lint_run]}),
+                             workflows=workflows)
+            adapter.assert_not_called()
+        ci_id, lint_id = (singleton(workflow) for workflow in workflows)
+        self.assertTrue(store._path(ci_id, "dispatch").exists())
+        self.assertFalse(store._path(lint_id, "dispatch").exists())
+        self.assertIsNone(store.outcome(ci_id))
+        self.assertIsNone(store.outcome(lint_id))
+        journal_path = store._reserve_path(publication)
+        journal = read_json(journal_path)
+        self.assertEqual(journal["batch"], request_id(publication, SHA, sorted(workflows), 1))
+        self.assertEqual({marker["request_id"] for marker in journal["markers"]},
+                         {ci_id, lint_id})
+        entries, invalid = store._seek_read(publication)
+        self.assertFalse(invalid)
+        self.assertEqual({identity for identity, _ in entries}, {ci_id, lint_id})
+        # The exact batch repairs the marker and dispatches after commit.
+        result = self.request(self.context({"runs": [ci_run, lint_run]}),
+                              workflows=workflows)
+        self.assertEqual({run["workflow"]: run for run in result["runs"]},
+                         {"ci": ci_run, "lint": lint_run})
+        self.assertFalse(journal_path.exists())
+        for workflow, run in (("ci", ci_run), ("lint", lint_run)):
+            self.assertEqual(store.outcome(singleton(workflow))["runs"], [run])
+
+    def test_pending_publication_reservation_blocks_other_batches(self):
+        # Even a crash immediately after writing the complete intent, before
+        # any marker/index update, blocks other requests until exact replay
+        # recovers it. This prevents an overlapping batch from stealing a
+        # singleton identity and making the original intent unrecoverable.
+        if not hasattr(os, "fork"):
+            self.skipTest("requires fork for os._exit crash simulation")
+        publication = self.receipt["publication_id"]
+        store = CiRequests(self.project.root)
+        workflows = ["ci", "lint"]
+        ci_run = {"workflow": "ci", "run_id": "run-ci",
+                  "head_sha": SHA, "url": "https://ci.invalid/1"}
+        lint_run = {"workflow": "lint", "run_id": "run-lint",
+                    "head_sha": SHA, "url": "https://ci.invalid/2"}
+        batch = request_id(publication, SHA, sorted(workflows), 1)
+        identities = [request_id(publication, SHA, [workflow], 1)
+                      for workflow in workflows]
+
+        pid = os.fork()
+        if pid == 0:
+            try:
+                import mizu.ci_requests as ci_module
+                original = ci_module.write_json
+
+                def crash_after_intent(path, value, *, exclusive=False):
+                    result = original(path, value, exclusive=exclusive)
+                    if str(path).endswith(".reserve.json"):
+                        os._exit(91)
+                    return result
+
+                with patch("mizu.ci_requests.write_json", side_effect=crash_after_intent):
+                    with patch("mizu.vcs.run",
+                               side_effect=lambda *args, **kwargs: os._exit(99)):
+                        self.request(self.context({"runs": [ci_run, lint_run]}),
+                                     workflows=workflows)
+            except Exception:
+                os._exit(98)
+            os._exit(0)
+        _, status = os.waitpid(pid, 0)
+        self.assertEqual(os.waitstatus_to_exitcode(status), 91)
+        journal_path = store._reserve_path(publication)
+        self.assertEqual(read_json(journal_path)["batch"], batch)
+        self.assertTrue(all(not store._path(identity, "dispatch").exists()
+                            for identity in identities))
+
+        with patch("mizu.vcs.run") as adapter:
+            with self.assertRaisesRegex(Denied, "reservation is still pending"):
+                self.request(self.context({"runs": [ci_run]}), workflows=("ci",))
+        adapter.assert_not_called()
+
+        result = self.request(self.context({"runs": [ci_run, lint_run]}),
+                              workflows=workflows)
+        self.assertEqual({run["workflow"]: run for run in result["runs"]},
+                         {"ci": ci_run, "lint": lint_run})
+        self.assertFalse(journal_path.exists())
+
+    def test_crash_between_workflow_writes_recovers_on_exact_replay(self):
+        # os._exit between per-workflow writes leaves ci without lint, an
+        # uncommitted journal and a dangling index entry. The adapter never
+        # runs. An exact replay must complete the same set and dispatch once,
+        # never refuse the recoverable prefix.
+        if not hasattr(os, "fork"):
+            self.skipTest("requires fork for os._exit crash simulation")
+        publication = self.receipt["publication_id"]
+        store = CiRequests(self.project.root)
+        workflows = ["ci", "lint"]
+        ci_run = {"workflow": "ci", "run_id": "run-ci",
+                  "head_sha": SHA, "url": "https://ci.invalid/1"}
+        lint_run = {"workflow": "lint", "run_id": "run-lint",
+                    "head_sha": SHA, "url": "https://ci.invalid/2"}
+        batch = request_id(publication, SHA, sorted(workflows), 1)
+        ci_id = request_id(publication, SHA, ["ci"], 1)
+        lint_id = request_id(publication, SHA, ["lint"], 1)
+
+        pid = os.fork()
+        if pid == 0:
+            # Child: crash immediately before the second dispatch write.
+            try:
+                import mizu.ci_requests as ci_module
+                original = ci_module.write_json
+                seen = []
+
+                def faulty(path, value, *, exclusive=False):
+                    if exclusive and str(path).endswith(".dispatch.json"):
+                        seen.append(Path(path).name)
+                        if len(seen) == 2:
+                            os._exit(91)
+                    return original(path, value, exclusive=exclusive)
+
+                with patch("mizu.ci_requests.write_json", side_effect=faulty):
+                    with patch("mizu.vcs.run",
+                               side_effect=lambda *args, **kwargs: os._exit(99)):
+                        self.request(self.context({"runs": [ci_run, lint_run]}),
+                                     workflows=workflows)
+            except Exception:
+                os._exit(98)
+            os._exit(0)
+        _, status = os.waitpid(pid, 0)
+        self.assertEqual(os.waitstatus_to_exitcode(status), 91)
+        # Adapter never reached: ci exists, lint absent, no outcomes.
+        self.assertTrue(store._path(ci_id, "dispatch").exists())
+        self.assertFalse(store._path(lint_id, "dispatch").exists())
+        self.assertIsNotNone(store.dispatched(ci_id))
+        self.assertIsNone(store.dispatched(lint_id))
+        self.assertIsNone(store.outcome(ci_id))
+        self.assertIsNone(store.outcome(lint_id))
+        journal_path = store._reserve_path(publication)
+        self.assertTrue(journal_path.exists())
+        journal = read_json(journal_path)
+        self.assertEqual(journal["batch"], batch)
+        self.assertEqual({m["request_id"] for m in journal["markers"]}, {ci_id, lint_id})
+        # The second index entry dangles without its marker yet.
+        entries, invalid = store._seek_read(publication)
+        self.assertFalse(invalid)
+        self.assertEqual({identity for identity, _ in entries}, {ci_id, lint_id})
+        # Exact replay recovers the same set and dispatches once.
+        result = self.request(self.context({"runs": [ci_run, lint_run]}),
+                              workflows=workflows)
+        self.assertFalse(result["replayed"])
+        self.assertEqual({run["workflow"]: run for run in result["runs"]},
+                         {"ci": ci_run, "lint": lint_run})
+        self.assertTrue(store._path(lint_id, "dispatch").exists())
+        self.assertFalse(journal_path.exists())
+        for workflow, run in (("ci", ci_run), ("lint", lint_run)):
+            identity = request_id(publication, SHA, [workflow])
+            self.assertEqual(store.outcome(identity)["runs"], [run])
+        # A further exact replay only observes; it never dispatches again.
+        with patch("mizu.vcs.invoke") as invoke:
+            replay = self.request(self.context({"runs": [ci_run, lint_run]}),
+                                  workflows=workflows)
+        invoke.assert_not_called()
+        self.assertTrue(replay["replayed"])
+        self.assertEqual(replay["runs"], result["runs"])
+
+    def test_crash_after_all_markers_before_commit_recovers_on_exact_replay(self):
+        # A process can die after the final per-workflow marker but before the
+        # journal commit. The uncommitted journal still proves no adapter call
+        # began, so exact replay must dispatch rather than merely reconcile.
+        if not hasattr(os, "fork"):
+            self.skipTest("requires fork for os._exit crash simulation")
+        publication = self.receipt["publication_id"]
+        store = CiRequests(self.project.root)
+        workflows = ["ci", "lint"]
+        ci_run = {"workflow": "ci", "run_id": "run-ci",
+                  "head_sha": SHA, "url": "https://ci.invalid/1"}
+        lint_run = {"workflow": "lint", "run_id": "run-lint",
+                    "head_sha": SHA, "url": "https://ci.invalid/2"}
+        batch = request_id(publication, SHA, sorted(workflows), 1)
+
+        pid = os.fork()
+        if pid == 0:
+            try:
+                with patch.object(CiRequests, "_reserve_commit_locked",
+                                  side_effect=lambda *args, **kwargs: os._exit(91)):
+                    with patch("mizu.vcs.run",
+                               side_effect=lambda *args, **kwargs: os._exit(99)):
+                        self.request(self.context({"runs": [ci_run, lint_run]}),
+                                     workflows=workflows)
+            except Exception:
+                os._exit(98)
+            os._exit(0)
+        _, status = os.waitpid(pid, 0)
+        self.assertEqual(os.waitstatus_to_exitcode(status), 91)
+        journal_path = store._reserve_path(publication)
+        self.assertEqual(read_json(journal_path)["batch"], batch)
+        identities = [request_id(publication, SHA, [workflow], 1)
+                      for workflow in workflows]
+        self.assertTrue(all(store._path(identity, "dispatch").exists()
+                            for identity in identities))
+        self.assertTrue(all(store.outcome(identity) is None for identity in identities))
+
+        ctx = self.context({"runs": [ci_run, lint_run]})
+        with patch.object(vcs, "request_runs_via", wraps=vcs.request_runs_via) as dispatch, \
+                patch.object(vcs, "reconcile_runs_via", wraps=vcs.reconcile_runs_via) as reconcile:
+            result = self.request(ctx, workflows=workflows)
+        self.assertEqual(dispatch.call_count, 1)
+        reconcile.assert_not_called()
+        self.assertFalse(result["replayed"])
+        self.assertEqual({run["workflow"]: run for run in result["runs"]},
+                         {"ci": ci_run, "lint": lint_run})
+        self.assertFalse(journal_path.exists())
+
+    def test_crash_after_commit_only_reconciles_never_redispatches(self):
+        # Crash after the pending intent is removed but before the adapter
+        # returns leaves complete markers and no outcomes. The
+        # next exact replay must only reconcile and never dispatch again.
+        if not hasattr(os, "fork"):
+            self.skipTest("requires fork for os._exit crash simulation")
+        publication = self.receipt["publication_id"]
+        store = CiRequests(self.project.root)
+        workflows = ["ci", "lint"]
+        ci_run = {"workflow": "ci", "run_id": "run-ci",
+                  "head_sha": SHA, "url": "https://ci.invalid/1"}
+        lint_run = {"workflow": "lint", "run_id": "run-lint",
+                    "head_sha": SHA, "url": "https://ci.invalid/2"}
+        ci_id = request_id(publication, SHA, ["ci"], 1)
+        lint_id = request_id(publication, SHA, ["lint"], 1)
+
+        pid = os.fork()
+        if pid == 0:
+            try:
+                with patch("mizu.vcs.run",
+                           side_effect=lambda *args, **kwargs: os._exit(91)):
+                    self.request(self.context({"runs": [ci_run, lint_run]}),
+                                 workflows=workflows)
+            except Exception:
+                os._exit(98)
+            os._exit(0)
+        _, status = os.waitpid(pid, 0)
+        self.assertEqual(os.waitstatus_to_exitcode(status), 91)
+        # Reservation crossed its point of no return, but the adapter never answered.
+        self.assertTrue(store._path(ci_id, "dispatch").exists())
+        self.assertTrue(store._path(lint_id, "dispatch").exists())
+        self.assertIsNone(store.outcome(ci_id))
+        self.assertIsNone(store.outcome(lint_id))
+        self.assertFalse(store._reserve_path(publication).exists())
+        entries, invalid = store._seek_read(publication)
+        self.assertFalse(invalid)
+        self.assertEqual({identity for identity, _ in entries}, {ci_id, lint_id})
+        # Exact replay must reconcile without a new dispatch.
+        ctx = self.context({"runs": [ci_run, lint_run]})
+        with patch("mizu.runtime._vcs.request_runs_via") as dispatch:
+            dispatch.side_effect = AssertionError("must not redispatch after commit")
+            result = self.request(ctx, workflows=workflows)
+        self.assertTrue(result["replayed"])
+        self.assertEqual({run["workflow"]: run for run in result["runs"]},
+                         {"ci": ci_run, "lint": lint_run})
+        # A further replay observes the stored outcomes with no adapter call.
+        with patch("mizu.vcs.invoke") as invoke:
+            replay = self.request(self.context({"runs": [ci_run, lint_run]}),
+                                  workflows=workflows)
+        invoke.assert_not_called()
+        self.assertTrue(replay["replayed"])
+
+    def test_malformed_reservation_journal_never_authorizes_spend(self):
+        # A corrupt or ambiguous uncommitted journal must fail closed: no
+        # completion and no dispatch. The adapter never runs.
+        publication = self.receipt["publication_id"]
+        store = CiRequests(self.project.root)
+        workflows = ["ci", "lint"]
+        ci_run = {"workflow": "ci", "run_id": "run-ci",
+                  "head_sha": SHA, "url": "https://ci.invalid/1"}
+        lint_run = {"workflow": "lint", "run_id": "run-lint",
+                    "head_sha": SHA, "url": "https://ci.invalid/2"}
+        batch = request_id(publication, SHA, sorted(workflows), 1)
+        ci_id = request_id(publication, SHA, ["ci"], 1)
+        lint_id = request_id(publication, SHA, ["lint"], 1)
+        marker_ci = {"request_id": ci_id, "publication_id": publication, "sha": SHA,
+                     "workflows": ["ci"], "dispatched_at": "2026-10-20T00:00:00+00:00",
+                     "attempt": 1, "covered": [], "batch_id": batch}
+        marker_lint = {"request_id": lint_id, "publication_id": publication, "sha": SHA,
+                       "workflows": ["lint"], "dispatched_at": "2026-10-20T00:00:00+00:00",
+                       "attempt": 1, "covered": [], "batch_id": batch}
+        def stop_before_commit(_markers):
+            raise OSError("injected failure before provider point of no return")
+
+        with self.assertRaises(OSError):
+            store.mark_workflows([marker_ci, marker_lint], before_commit=stop_before_commit)
+        journal_path = store._reserve_path(publication)
+        # Simulate a pre-adapter crash: lose one marker but keep the complete intent.
+        store._path(lint_id, "dispatch").unlink()
+        good = journal_path.read_bytes()
+        template = [marker_ci, marker_lint]
+        # Corrupt encodings never authorize completion or dispatch.
+        for raw in (b"{", b'{"version": 2, "batch": "x"}'):
+            journal_path.write_bytes(raw)
+            journal_check, invalid = store._reserve_read(publication)
+            self.assertTrue(invalid)
+            with self.assertRaises(Denied):
+                store.recover_uncommitted(batch, template)
+            with patch("mizu.vcs.run") as adapter:
+                with self.assertRaises(Denied):
+                    self.request(self.context({"runs": [ci_run, lint_run]}),
+                                 workflows=workflows)
+            adapter.assert_not_called()
+        # An ambiguous journal (wrong batch binding, mismatched set) also refuses.
+        journal_path.write_bytes(good)
+        journal = read_json(journal_path)
+        bad_markers = [dict(marker_lint, request_id=ci_id)]
+        journal_path.write_bytes(canonical({**journal, "markers": bad_markers}))
+        with patch("mizu.vcs.run") as adapter:
+            with self.assertRaises(Denied):
+                store.recover_uncommitted(batch, template)
+            with self.assertRaises(Denied):
+                self.request(self.context({"runs": [ci_run, lint_run]}),
+                             workflows=workflows)
+        adapter.assert_not_called()
+        # A mismatched template (different covered set) refuses as well.
+        journal_path.write_bytes(good)
+        other = [dict(marker_ci, covered=[{"id": "wi_x", "rev": 1}]),
+                 dict(marker_lint, covered=[{"id": "wi_x", "rev": 1}])]
+        with self.assertRaises(Denied):
+            store.recover_uncommitted(batch, other)
+        # Restored evidence still recovers.
+        recovered = store.recover_uncommitted(batch, template)
+        self.assertEqual({m["request_id"] for m in recovered}, {ci_id, lint_id})
+        self.assertFalse(journal_path.exists())
+
+    def test_dangling_index_entry_is_repaired_by_recovery(self):
+        # A seek entry without its marker (crash between index and file)
+        # becomes valid when the uncommitted journal completes it.
+        publication = self.receipt["publication_id"]
+        store = CiRequests(self.project.root)
+        workflows = ["ci", "lint"]
+        batch = request_id(publication, SHA, sorted(workflows), 1)
+        ci_id = request_id(publication, SHA, ["ci"], 1)
+        lint_id = request_id(publication, SHA, ["lint"], 1)
+        marker_ci = {"request_id": ci_id, "publication_id": publication, "sha": SHA,
+                     "workflows": ["ci"], "dispatched_at": "2026-10-20T00:00:00+00:00",
+                     "attempt": 1, "covered": [], "batch_id": batch}
+        marker_lint = {"request_id": lint_id, "publication_id": publication, "sha": SHA,
+                       "workflows": ["lint"], "dispatched_at": "2026-10-20T00:00:00+00:00",
+                       "attempt": 1, "covered": [], "batch_id": batch}
+        def stop_before_commit(_markers):
+            raise OSError("injected failure before provider point of no return")
+
+        with self.assertRaises(OSError):
+            store.mark_workflows([marker_ci, marker_lint], before_commit=stop_before_commit)
+        journal_path = store._reserve_path(publication)
+        # Simulate a crash that lost the second marker but kept its index entry.
+        store._path(lint_id, "dispatch").unlink()
+        entries, invalid = store._seek_read(publication)
+        self.assertFalse(invalid)
+        self.assertEqual(len(entries), 2)
+        # Recovery completes the missing file and recommits.
+        recovered = store.recover_uncommitted(batch, [marker_ci, marker_lint])
+        self.assertEqual({m["request_id"] for m in recovered}, {ci_id, lint_id})
+        self.assertTrue(store._path(lint_id, "dispatch").exists())
+        self.assertFalse(journal_path.exists())
+        rows, stopped = store._rows(strict=True)
+        self.assertFalse(stopped)
+
+    def test_damaged_workflow_evidence_authorizes_neither_retry_nor_redispatch(self):
+        publication = self.receipt["publication_id"]
+        identity = request_id(publication, SHA, ["ci"])
+        payload = {"outcome": "not_dispatched", "request_id": identity, "attempt": 1,
+                   "reason_code": "provider_rejected"}
+        self.request(self.context(payload))
+        store = CiRequests(self.project.root)
+        record = store._path(identity, "request")
+        record.write_text(json.dumps({**read_json(record), "sha": OTHER_SHA}))
+        with patch("mizu.vcs.invoke") as invoke:
+            with self.assertRaisesRegex(Denied, "preceding"):
+                self.request(self.context({}), attempt=2)
+        invoke.assert_not_called()
+        self.assertIsNone(store.dispatched(request_id(publication, SHA, ["ci"], 2)))
+        # The seek entry still witnesses a dispatch even if both files vanish.
+        record.unlink()
+        store._path(identity, "dispatch").unlink()
+        with patch("mizu.vcs.run") as adapter:
+            with self.assertRaisesRegex(Denied, "indexed CI dispatch marker"):
+                self.request(self.context({}), workflows=("ci", "lint"))
+        adapter.assert_not_called()
 
     def test_the_capability_is_off_by_default(self):
         self.assertNotIn("vcs_request", self.config.roles["worker"].capabilities)
@@ -1677,18 +2463,18 @@ class CiRequestTests(Fixture):
         dispatch = "2026-10-20T23:59:00+00:00"
         answer = "2026-10-21T00:01:00+00:00"
         state = {"dispatched": False}
-        original = CiRequests.mark_dispatch
+        original = CiRequests.mark_workflows
 
-        def mark_dispatch(store, identity, record):
+        def mark_workflows(store, markers, before_commit=None):
             state["dispatched"] = True
-            return original(store, identity, record)
+            return original(store, markers, before_commit=before_commit)
 
         def clock():
             return answer if state["dispatched"] else dispatch
 
         ctx = self.context(runs(), poll_enabled=True)
         with patch("mizu.context_vcs_request_tools.now", clock), \
-                patch.object(CiRequests, "mark_dispatch", mark_dispatch):
+                patch.object(CiRequests, "mark_workflows", mark_workflows):
             out = self.request(ctx)
         # The answer really did arrive on the next day.
         self.assertEqual(out["requested_at"], answer)

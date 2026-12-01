@@ -1940,40 +1940,26 @@ MAX_CI_WORKFLOWS = 8
 MAX_CI_REQUEST_ATTEMPT = (1 << 63) - 1
 #: A reported check cannot have run for longer than a week.
 MAX_CI_JOB_SECONDS = 7 * 86400
+#: Typed positive evidence that a workflow attempt did not create a run.
+CI_NO_DISPATCH_REASONS = ("pre_dispatch_refusal", "provider_rejected")
 
 
-def request_runs_via(settings: dict, sha: str, workflows, *, request_id: str, attempt: int = 1,
-                     cancel=lambda: False, before_invoke=None) -> list[dict] | dict:
-    """Ask for CI at an exact commit, or accept an adapter-confirmed no-spend result.
+def request_runs_via(settings: dict, publication_id: str, sha: str, requests: list[dict], *,
+                     cancel=lambda: False, before_invoke=None) -> list[dict]:
+    """Dispatch exact workflow attempts after the caller durably marks them."""
+    return _ci_runs_via(settings, "request_runs", publication_id, sha, requests,
+                        cancel=cancel, before_invoke=before_invoke)
 
-    The request carries ``sha``, the 1-8 workflow set, durable ``request_id``
-    and signed-64-bit ``attempt``. Success returns runs whose head SHA is
-    validated locally; success does not separately attest provider-side request
-    identity. A no-spend result has exactly ``outcome``, echoed ``request_id``
-    and ``attempt``, and reason code ``pre_dispatch_refusal`` or
-    ``provider_rejected``. Only the operator-owned adapter may assert no run
-    could have been created. Missing/malformed output, process failure, timeout
-    and lost calls leave the prewritten marker unresolved. Results remain
-    external-untrusted; ``before_invoke`` retains ``invoke``'s point-of-no-return
-    contract.
+
+def reconcile_runs_via(settings: dict, publication_id: str, sha: str, requests: list[dict], *,
+                       cancel=lambda: False) -> list[dict]:
+    """Observe exact workflow attempts without dispatching.
+
+    Outcomes stay keyed by ``(request_id, workflow, attempt)`` so an
+    unresolved legacy batch replay may repeat its original batch
+    ``request_id`` once per original workflow without ambiguity.
     """
-    return _ci_runs_via(settings, "request_runs", sha, workflows,
-                        request_id=request_id, attempt=attempt, cancel=cancel,
-                        before_invoke=before_invoke)
-
-
-def reconcile_runs_via(settings: dict, sha: str, workflows, *, request_id: str,
-                       attempt: int = 1, cancel=lambda: False) -> list[dict] | dict:
-    """Query one existing attempt, never dispatch. Exact identity echoes required.
-
-    Runs and typed no-dispatch use the dispatch response schema, with mandatory
-    request/attempt echoes also for runs. Typed no-dispatch and unknown answers
-    may include a bounded informational ``diagnostic``. Unknown, malformed or
-    lost answers leave evidence unresolved.
-    The configured adapter timeout/output bounds and cancellation apply as usual.
-    """
-    return _ci_runs_via(settings, "reconcile_runs", sha, workflows,
-                        request_id=request_id, attempt=attempt, cancel=cancel)
+    return _ci_runs_via(settings, "reconcile_runs", publication_id, sha, requests, cancel=cancel)
 
 
 def _typed_ci_diagnostic(data: dict, settings: dict) -> str | None:
@@ -1994,48 +1980,70 @@ def _typed_ci_diagnostic(data: dict, settings: dict) -> str | None:
     return formatted or None
 
 
-def _ci_runs_via(settings, op, sha, workflows, *, request_id, attempt,
-                 cancel, before_invoke=None):
+def _ci_runs_via(settings, op, publication_id, sha, requests, *, cancel, before_invoke=None):
     if not isinstance(settings, dict) or settings.get("request_grant") is not True:
         raise Denied("CI requests are not granted in VCS configuration")
-    validate_ci_request(sha, workflows)
-    if (not isinstance(request_id, str) or not re.fullmatch(r"[0-9a-f]{64}", request_id)
-            or type(attempt) is not int or not 1 <= attempt <= MAX_CI_REQUEST_ATTEMPT):
-        raise Denied("Invalid CI request attempt identity")
-    data = invoke(settings, {"op": op, "sha": sha,
-                             "workflows": list(workflows), "request_id": request_id,
-                             "attempt": attempt},
+    if not isinstance(publication_id, str) or not re.fullmatch(r"[0-9a-f]{64}", publication_id):
+        raise Denied("Invalid CI request publication identity")
+    fields = {"workflow", "request_id", "attempt"}
+    if (not isinstance(requests, list) or not 1 <= len(requests) <= MAX_CI_WORKFLOWS
+            or any(not isinstance(row, dict) or set(row) != fields
+                   or not isinstance(row["request_id"], str)
+                   or not re.fullmatch(r"[0-9a-f]{64}", row["request_id"])
+                   or type(row["attempt"]) is not int or not 1 <= row["attempt"] <= MAX_CI_REQUEST_ATTEMPT
+                   for row in requests)
+            or len({(row["request_id"], row["workflow"], row["attempt"])
+                    for row in requests}) != len(requests)):
+        raise Denied("Invalid CI workflow attempt identity")
+    validate_ci_request(sha, [row["workflow"] for row in requests])
+    data = invoke(settings, {"op": op, "publication_id": publication_id,
+                             "sha": sha, "workflows": requests},
                   cancel=cancel, before_invoke=before_invoke)
-    if op == "reconcile_runs":
-        if (data.get("request_id") != request_id or type(data.get("attempt")) is not int
-                or data["attempt"] != attempt):
-            raise Denied("Invalid CI reconciliation identity")
-        if data.get("outcome") == "unknown":
-            fields = {"outcome", "request_id", "attempt"}
-            if set(data) not in (fields, fields | {"diagnostic"}):
-                raise Denied("Invalid CI reconciliation outcome")
-            diagnostic = _typed_ci_diagnostic(data, settings)
-            suffix = "" if diagnostic is None else "\n" + diagnostic
-            raise Denied("CI request remains unresolved" + suffix)
-        if "outcome" not in data and set(data) != {"request_id", "attempt", "runs"}:
-            raise Denied("Invalid CI reconciliation runs")
-    if data.get("outcome") == "not_dispatched":
-        fields = {"outcome", "request_id", "attempt", "reason_code"}
-        if (set(data) not in (fields, fields | {"diagnostic"})
-                or data["request_id"] != request_id or type(data["attempt"]) is not int
-                or data["attempt"] != attempt
-                or not isinstance(data["reason_code"], str)
-                or data["reason_code"] not in {"pre_dispatch_refusal", "provider_rejected"}):
-            raise Denied("Invalid CI no-dispatch response")
-        response = {"outcome": "not_dispatched", "request_id": request_id,
-                    "attempt": attempt, "reason_code": data["reason_code"]}
-        diagnostic = _typed_ci_diagnostic(data, settings)
+    outcomes = data.get("outcomes")
+    if (set(data) != {"publication_id", "sha", "outcomes"}
+            or data["publication_id"] != publication_id or data["sha"] != sha
+            or not isinstance(outcomes, list) or len(outcomes) > len(requests)):
+        raise Denied("Invalid CI workflow response")
+    pending = {(row["request_id"], row["workflow"], row["attempt"]): row
+               for row in requests}
+    results = {}
+    for row in outcomes:
+        if not isinstance(row, dict) or not isinstance(row.get("request_id"), str):
+            raise Denied("Invalid CI workflow outcome")
+        key = (row.get("request_id"), row.get("workflow"), row.get("attempt"))
+        expected = pending.pop(key, None)
+        if (expected is None or type(row.get("attempt")) is not int
+                or any(row.get(field) != expected[field] for field in fields)):
+            raise Denied("Invalid or repeated CI workflow outcome identity")
+        kind = row.get("outcome")
+        common = fields | {"outcome"}
+        result = {**expected, "outcome": kind}
+        if kind == "run" and set(row) == common | {"run"}:
+            result["run"], = validate_ci_runs([row["run"]], sha, [expected["workflow"]])
+        elif (kind == "not_dispatched" and common | {"reason_code"} <= set(row)
+              and set(row) <= common | {"reason_code", "diagnostic"}
+              and row["reason_code"] in CI_NO_DISPATCH_REASONS):
+            result["reason_code"] = row["reason_code"]
+        elif not (kind == "unknown" and set(row) <= common | {"diagnostic"}):
+            raise Denied("Invalid CI workflow outcome")
+        diagnostic = _typed_ci_diagnostic(row, settings)
         if diagnostic is not None:
-            response["diagnostic"] = diagnostic
-        return response
-    if "outcome" in data:
-        raise Denied("Invalid CI request outcome")
-    return validate_ci_runs(data.get("runs"), sha, workflows)
+            result["diagnostic"] = diagnostic
+        results[key] = result
+    # A short but otherwise valid response retains its known outcomes. Missing
+    # rows have exactly the same spend semantics as an explicit unknown.
+    # Outcomes stay keyed by (request_id, workflow, attempt) so a repeated
+    # legacy batch request_id remains unambiguous per workflow.
+    return [results.get((row["request_id"], row["workflow"], row["attempt"]),
+                        {**row, "outcome": "unknown"}) for row in requests]
+
+
+def _validate_ci_utf8(*values: str) -> None:
+    try:
+        for value in values:
+            value.encode("utf-8")
+    except UnicodeEncodeError as exc:
+        raise Denied("Invalid UTF-8 in CI workflow evidence") from exc
 
 
 def validate_ci_request(sha, workflows) -> None:
@@ -2048,6 +2056,7 @@ def validate_ci_request(sha, workflows) -> None:
                    or "\n" in name or "\x00" in name for name in workflows)
             or len(set(workflows)) != len(workflows)):
         raise Denied("Invalid CI workflow list")
+    _validate_ci_utf8(*workflows)
 
 
 def validate_ci_runs(runs, sha, workflows) -> list[dict]:
@@ -2076,6 +2085,7 @@ def validate_ci_runs(runs, sha, workflows) -> list[dict]:
             raise Denied("CI run is not bound to the requested published commit")
         if not isinstance(url, str) or len(url) > 4096:
             raise Denied("Invalid CI run URL")
+        _validate_ci_utf8(workflow, run, url)
         out.append({"workflow": workflow, "run_id": run, "head_sha": head_sha, "url": url})
     reported = {entry["workflow"] for entry in out}
     if reported != set(workflows) or len(out) != len(workflows):

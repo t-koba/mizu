@@ -8,62 +8,79 @@ CI waits, mutate another project's ledger, or satisfy a smoke/promotion gate.
 
 ## CI dispatch uncertainty (independent of acceptance)
 
-CI requests remain grant-controlled and pinned to a publication receipt, exact
-commit and workflow set. Before the adapter call, Mizu writes an immutable
-`*.dispatch.json` marker; its `*.request.json` outcome is also create-only.
-An adapter response with validated run bindings yields `resolved`; a typed,
-request/attempt-bound no-run attestation yields `not_dispatched` with reason
-`pre_dispatch_refusal` or `provider_rejected`. Neither status absence nor a green
-status proves whether a dispatch occurred.
+A CI workflow attempt is keyed by publication receipt, exact SHA, workflow
+name and attempt number, independent of the other workflows in the call. The
+ledger records one immutable `*.dispatch.json` marker per workflow before the
+adapter starts and one create-only `*.request.json` for each validated terminal
+outcome. Runs bind to the exact workflow and SHA; typed `not_dispatched` proves
+that no run could have been created and retains its bounded reason. A marker
+without validated terminal evidence means `unknown`, not no-spend. A partial
+response retains the known outcomes independently of omitted or unknown siblings.
 
-An adapter timeout, interruption or unusable response leaves the marker
-unresolved. Repeating `vcs_request` for that exact attempt explicitly queries the
-configured adapter with `op: "reconcile_runs"`, never `request_runs`. The query
-carries the exact `request_id`, `attempt`, `sha` and workflow set. Both runs and
-no-dispatch answers require exact request/attempt echoes. Runs must cover every
-workflow at the marker SHA; no-dispatch preserves the bounded reason above.
-A typed `unknown`, malformed, failed or lost answer leaves the attempt unresolved
-and writes no terminal outcome. Typed `not_dispatched` and `unknown` responses may
-carry an optional bounded `diagnostic`; it is labelled external-untrusted, is
-informational only, and never changes outcome validation or retry permission.
-A no-dispatch diagnostic is retained with its immutable outcome for replay; an
-unknown diagnostic is returned with the unresolved error and does not settle it.
-Adapter timeout/output bounds and cancellation apply. There is no background
-query, automatic retry, provider-absence inference
-or elapsed-time settlement. Only a durable `not_dispatched` result permits an
-explicit next numbered attempt; a query never authorizes redispatch by itself.
+Repeating the same attempt observes only its unresolved workflows via
+`reconcile_runs`; it cannot dispatch. Both operations use the [same adapter
+schema](configuration.md#vcs-ci-requests-exact-publication). An informational
+`diagnostic` is labelled `external-untrusted`; a no-dispatch diagnostic is
+retained for replay, while an unknown diagnostic is returned for the current
+observation. Read-only listings and status polling do not reconcile outcomes.
+Neither status absence, a green status nor elapsed time proves no-spend.
 
-Legacy `outcome: "unknown"`, reason `dispatch_outcome_timeout`, remains validated
-against its original marker digest, recorded elapsed bound and timestamp, but is
-now unresolved/reconcilable. Neither the marker nor its `*.request.json` is
-replaced or deleted. A successful query writes a create-only `*.resolution.json`
-sidecar with `dispatch_digest`, `legacy_outcome_digest` (SHA-256 of canonical
-marker and legacy outcome JSON respectively), and `outcome` (the validated new
-provider result record). Readers validate both digests and the effective outcome
-against the marker. Missing/invalid resolution stays unresolved; corrupt evidence
-fails closed.
+An explicit attempt N+1 requires every earlier exact attempt's durable
+`not_dispatched` result for that workflow. Any run, unknown, missing, corrupt
+or over-budget history refuses spend. Under the ledger lock Mizu checks for
+existing markers and same-attempt overlaps using the bounded publication index
+or a conservative scan; if that check cannot establish safety, no adapter
+dispatch occurs. A later numbered attempt is therefore governed by that retry
+gate, not by the presence of an old multi-workflow marker. The multi-workflow
+reservation first writes one complete per-publication journal
+(`seek/<publication>.reserve.json`) naming the exact batch and all workflows.
+While it exists, another batch for that publication cannot reserve an
+overlapping or unrelated workflow set. Per-workflow markers, index entries and
+run-activity facts are written while the journal remains present. Process
+termination or an I/O failure before commit leaves that intent and any partial
+prefix for exact replay to complete; it does not make a partial marker look
+like a provider dispatch. Once the complete set is ready, the writer removes
+the journal and synchronizes its directory where supported immediately before
+the adapter call. That removal is the durable point of no return: an exact
+replay with complete markers and no journal only reconciles, never
+redispatches. A corrupt, over-bound or ambiguous journal never authorizes
+spend.
 
-A new dispatch records `possibly_duplicate_spend: true` whenever any earlier
-exact attempt in the same publication/SHA/workflow chain is unresolved or has
-validated runs. Retry authorization still requires the immediate predecessor's
-validated `not_dispatched` outcome; the risk flag neither grants nor denies it.
-Only validated `not_dispatched` outcomes for **all** earlier attempts establish
-no prior spend and allow future dispatches to omit the flag. Thus exact later
-no-spend reconciliation can clear future risk, while reconciliation to runs
-retains it, regardless of the older flags. Missing, unreadable or invalid history
-retains risk, as does history exceeding `ci_requests.record_limit` (default
-1000 prior attempts). The check reads exact attempt identities, not a truncated
-daily listing or unrelated evidence. Markers, outcomes, invocation evidence and
-per-run activity summaries agree on the risk at dispatch time; reconciliation
-never rewrites historical flags.
+A resolved old multi-workflow record remains readable as a batch. Its exact
+unresolved replay observes each original workflow through the original batch
+`request_id` (repeated once per workflow, keyed by `(request_id, workflow,
+attempt)`) via observation-only `reconcile_runs`; the adapter sees only the
+old batch id and no dispatch occurs. Only after validating each answer against
+that exact legacy marker does the writer materialize per-workflow singleton
+proofs, each bound to the SHA-256 of the immutable legacy dispatch bytes (plus
+any legacy outcome/resolution digests that existed when cut). The old marker is
+never rewritten and the batch stays unresolved as an aggregate. Singleton reads
+validate the binding on every access; a changed or deleted source refuses the
+proof and any retry it would allow. Missing, unknown or corrupt results stay
+unresolved. Only a workflow whose singleton proof is `not_dispatched` may be
+retried, alone, at the next attempt; run, unknown, missing or corrupt siblings
+are never resent.
 
-Read-only daily/cost views and status polling never settle markers or contact the
-reconciliation operation. Evidence is retained, without TTL or deletion. Daily
-rows show `unresolved`, `not_dispatched` or `resolved`, dated by the original
-UTC dispatch day, using a validated resolution when present. Uncertainty never
-registers/completes covered CI waits or satisfies acceptance. Validated runs can
-reconcile the originally recorded coverage; no-spend leaves it unchanged. The
-request grant, work-item wait lifecycle and acceptance rules below are unchanged.
+A legacy singleton timeout-unknown remains unresolved. An exact provider answer
+may settle it without rewriting history: a create-only `*.resolution.json`
+sidecar carries `dispatch_digest`, `legacy_outcome_digest` (SHA-256 of the
+canonical JSON records) and the validated `outcome`. Readers validate both
+digests and the effective outcome against the original marker.
+
+`possibly_duplicate_spend` records risk at dispatch time, not permission to
+retry. Only validated no-spend outcomes for every earlier exact attempt clear
+known risk, regardless of historical flags. Missing, unreadable, invalid or
+over-budget history retains risk (`ci_requests.record_limit`, default 1000 prior
+attempts). Later reconciliation never changes the risk recorded at dispatch.
+Daily and per-run activity records expose workflow attempts as `unresolved`,
+`not_dispatched` or `resolved`, dated by the original UTC dispatch day. A replay
+or observation is not a new dispatch. Uncertainty never satisfies acceptance
+or registers a covered wait without a validated run; a covered wait still
+requires terminal check evidence for its entire check set.
+
+A passing retained acceptance may emit `ci_passed`. The separate
+[`ci_succeeded` / `ci_failed` held facts](kernel.md#held-snapshot-facts) are
+terminal observations of a work item's check set, not acceptance evidence.
 
 ## Project policy
 

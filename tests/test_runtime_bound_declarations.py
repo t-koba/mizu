@@ -550,6 +550,9 @@ DECLARATIONS = {
         'CI_DIAGNOSTIC_RECORD_BYTES': (
             '65536', 'safety',
             'CI requests / bounded JSON-escaped no-dispatch diagnostic and resolution-sidecar read'),
+        'RESERVE_BYTES': (
+            '131072', 'safety',
+            'CI requests / complete reservation journal for at most eight 8 KiB workflow markers'),
     },
     'reviews.py': {
         'RECORD_BYTES': ('4096', 'safety', 'typed review / bounded cursor and immutable run receipt reads'),
@@ -2013,6 +2016,9 @@ RANGE_ARGUMENTS = {
     ('ci_requests.py', 'CiRequests.prior_spend_possible', 0, 0): (
         '1', 'format',
         'CI request attempts / attempt identities start at one; inspect only prior attempts'),
+    ('ci_requests.py', 'CiRequests.require_all_prior_not_dispatched', 0, 0): (
+        '1', 'format',
+        'CI workflow retries / attempt identities start at one; inspect prior attempts only'),
     ('fs.py', '_safe_write_openat', 0, 0): (
         '8', 'safety',
         'fs / bounded UUID temporary-name collision attempts; fail closed if all eight collide'),
@@ -2092,6 +2098,9 @@ SYMBOLIC_RANGE_ARGUMENTS = {
     ('ci_requests.py', 'CiRequests.prior_spend_possible', 1, 0): (
         'attempt', 'configured policy',
         'CI requests / prior-attempt scan is limited by the validated record_limit'),
+    ('ci_requests.py', 'CiRequests.require_all_prior_not_dispatched', 1, 0): (
+        'attempt', 'configured policy',
+        'CI workflow retries / every-prior proof scan is limited by the validated record_limit'),
     ('ci_polling.py', 'poll_ci', 0, 0): (
         'max_branches', 'configured policy',
         'CI polling / rotating branch batch bounded by vcs.poll_max_branches'),

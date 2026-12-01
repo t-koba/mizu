@@ -1140,7 +1140,7 @@ detected bound without declaring it:
 | **Pipe idle polling** | `PIPE_POLL_INTERVAL_MS` (`platform.py`), execution-local policy captured by reader threads | 100 ms default | Configured host/load policy: `[limits].pipe_poll_interval_ms` (1–500 ms) trades wake frequency against idle cancellation latency while readiness stays immediate. Standalone waits retain the default or accept an explicit seconds timeout. |
 | **Completion** | `done` requires passing acceptance commands on the exact code digest (`unit_finish.py`) | always | Publication integrity floor: a goal cannot be declared done without binding proof to the final unchanged tree; never weakened to pass |
 | **Publication** | `vcs_publish` and merge in `vcs_dispose` require a recorded human `GO <branch>` approval | always | No autonomous external publication: pushes, PRs, and merges never run without recorded human approval behind the exact digest; standing grants never substitute |
-| **CI request** | `vcs_request` requires the role capability and `[vcs] request_grant` | always | A request targets a completed publication receipt, never a branch head, and returned runs must bind to that commit. An explicit same-attempt request reconciles an unresolved dispatch through a non-dispatch adapter query; only durable `not_dispatched` permits a new attempt. Time never settles uncertainty. Read-only status/listing never settle it, and there is no automatic retry. The run's own record names each attempt, day, outcome and covered items, so CI activity is visible per unit |
+| **CI request** | `vcs_request` requires the role capability and `[vcs] request_grant` | always | A request targets a completed publication receipt, never a branch head, and returned runs must bind to that commit. Same-attempt replay reconciles only unresolved workflows through an observation-only adapter query; only a workflow’s own durable `not_dispatched` outcome permits its next attempt. Time never settles uncertainty. Read-only status/listing never settle it, and there is no automatic retry. The run's own record names each attempt, day, outcome and covered items, so CI activity is visible per unit |
 
 `on_change` is orthogonal to scheduling. Roles skip execution when the published
 `code_digest` is unchanged, so state-only republications do not reschedule them.
@@ -2157,7 +2157,7 @@ summary (`injected`, `prefix`, `trust`, `upstream` for the configured
 `[vcs] default_branch`, sorted `refs` names); completion still binds to
 `code_digest` via `verify`. Failure: `ConfigError` on unknown keys, bad argv, or
 out-of-range bounds; `Denied` on unconfigured adapter, oversize request,
-timeout, oversize response, nonzero exit, or malformed/non-object JSON. A normally exited nonzero command may include the configured final stderr tail in its error; typed `not_dispatched` and reconciliation `unknown` responses may also include an optional `diagnostic` string. Both are clipped to `[vcs].diagnostic_bytes`, labelled `external-untrusted`, and may contain private host data; setting it to `0` suppresses both. Typed diagnostics are informational only and never establish identity, spend, settlement, or retry permission.
+timeout, oversize response, nonzero exit, or malformed/non-object JSON. A normally exited nonzero command may include the configured final stderr tail in its error; typed `not_dispatched` and `unknown` workflow outcomes may also include an optional `diagnostic` string. Both are clipped to `[vcs].diagnostic_bytes`, labelled `external-untrusted`, and may contain private host data; setting it to `0` suppresses both. Typed diagnostics are informational only and never establish identity, spend, settlement, or retry permission.
 
 Defaults apply when `[vcs]` is absent so existing configs keep loading. `retire_grant` (default `false`) is the explicit operator grant for branch retirement; `owned_prefixes` (default `[]`, e.g. `["mizu/"]`) names the temporary integration namespaces; `protected_refs` (default `[]`, e.g. `["main"]`) names exact long-lived refs that always win over owned prefixes. Prefixes and protected refs are at most 256 characters; protected refs must be nonempty and contain no whitespace. Mizu `close_grant` (default `false`) is required for routine proposal close and conditional close; the separate operator-owned host adapter `[vcs] close_adopted` gate must also allow conditional close. Mizu does not configure or verify that adapter setting. `merge_grant` (default `false`) is the separate explicit grant for proposal merge; merges additionally require a recorded human `GO <branch>` approval for the integrated tree. No project, bot, or provider names are hardcoded: an empty policy classifies nothing as owned, so nothing retires. `request_grant` (default `false`) is the explicit operator grant for asking the provider to run CI at an exact published commit; without it the `vcs_request` capability stays unusable even for a role that holds it.
 
@@ -2927,9 +2927,62 @@ External publication requires recorded human approval (AGENTS.md: "no external p
 
 `classify_branch` sorts every ref into `owned` (temporary integration branches under configured `owned_prefixes`), `protected` (exact `protected_refs`, always wins), `external` (pull/fork namespaces outside local heads), `tracking` (`refs/remotes/*`), or `other` (active work of unknown ownership). Prefixes match on component boundaries (`mizu` owns `mizu/x` but not `mizu-x`). `vcs_retire` serves only `{"branch", "expected_sha"}`: it refuses without `retire_grant = true`, refuses every non-owned class (protected/external/tracking/other are preserved, and a failed call implies nothing about the remote ref), refuses early while a recorded proposal observation still openly references the branch at head or base (naming the blocking proposal ids), then sends `{"op": "retire", "branch", "expected_sha"}`. The adapter must delete only when its current head still equals `expected_sha` AND no live (non-terminal) proposal still references the branch — one atomic provider step, never a separate observe-then-delete round trip — and echo `branch`/`sha` with `deleted: true` plus `live_refs` naming the blocking proposal ids it checked (empty on success), else the call is `Denied`. Recorded observations may be stale, so the provider affirmation is the fresh authoritative check; a provider that cannot enforce the atomic check must answer `deleted: false` instead of pretending, and the limitation surfaces as a refusal, never as an unchecked delete. Tombstoned (deleted) endpoints reference nothing live, and CI records never block. The lifecycle order is integrate, then `GO`-approve, then `vcs_dispose`, then re-observe `proposals` until the terminal state is recorded, and only then `vcs_retire`; a closed-unmerged proposal is not proof its commits are disposable. Evidence lands in a per-invocation `vcs-retire/<uuid>.json` file named in the response `evidence` path, with the classification.
 
-## VCS dispose (final disposition after approved integration)
+## VCS CI requests (exact publication)
 
-`vcs_request` sends `{"op": "request_runs", "sha", "workflows", "request_id", "attempt"}`: `sha` is the published commit of a completed publication receipt, `workflows` names 1–8 distinct workflows, and `attempt` defaults to 1. The durable request ID binds the receipt, SHA, workflow set and attempt. Successful adapter output contains `{"runs": [{workflow, run_id, head_sha, url}]}`; every `head_sha` must equal the requested commit, and a response without a run identity is refused. The product writes an immutable dispatch marker before the adapter call. An unresolved marker is never retried blindly. Repeating the same attempt sends `{"op":"reconcile_runs","sha":...,"workflows":[...],"request_id":...,"attempt":...}` to the configured adapter instead of dispatching. Reconciliation responses must exactly echo `request_id` and integer `attempt`: runs have exactly those fields plus `runs`; typed no-dispatch carries `reason_code`, and unknown has `{"outcome":"unknown","request_id":...,"attempt":...}`. Either typed response may include an optional `diagnostic` string. Run SHA/workflow validation is unchanged. Unknown, malformed, failed or lost queries leave the request unresolved and write no terminal state. The adapter must implement this operation as observation only, never dispatch. Existing timeout-unknown request files remain immutable; a validated provider answer is retained in a separate digest-bound resolution sidecar, described in [CI dispatch uncertainty](ci-acceptance.md#ci-dispatch-uncertainty-independent-of-acceptance). A terminal no-spend result carries `{"outcome":"not_dispatched","request_id":...,"attempt":...,"reason_code":...}`, where the echoed identity must match and the code is `pre_dispatch_refusal` or `provider_rejected`; an optional `diagnostic` is informational only. The operator-owned adapter may emit it only when it knows no run could have been created. Missing, malformed, timed-out, nonzero-exit and otherwise uncertain outcomes remain unresolved. Exact retries replay; a caller may explicitly use attempt N+1 only after attempt N's durable `not_dispatched` outcome. No age or empty status observation expires an attempt. Returned run SHAs bind to the exact published commit; a branch-head lookup is never a substitute. A `status` response may omit its run identity: the wake then stays keyed to the commit. `covered` names at most 16 work items, each with the revision and checks it depends on; covered items are validated before the adapter call. Receipt-pinned waits are registered only after successful dispatch. A `not_dispatched` attempt leaves those items unchanged and reports them as not applied. A replay returns its recorded outcome without new dispatch; successful records can complete/reconcile their recorded coverage, while no-spend records never register a wait. The capability is granted per role and off by default; both the role capability and `[vcs].request_grant` are required.
+`vcs_request` takes `publication_id`, 1–8 distinct workflow names, and an
+optional integer `attempt` (default 1). The role needs `vcs_request` and the
+operator must enable `[vcs].request_grant`. The adapter receives:
+
+```json
+{"op":"request_runs","publication_id":"…","sha":"…","workflows":[{"workflow":"unit","request_id":"…","attempt":1}]}
+```
+
+The SHA comes from the publication receipt, never a branch head. Each
+`request_id` binds the publication, exact SHA, workflow name and attempt; it is
+unchanged if that workflow is sent alone or in a batch. An unresolved legacy
+multi-workflow batch is the exception: its exact replay repeats the original
+batch `request_id` once per original workflow, so outcomes stay keyed by
+`(request_id, workflow, attempt)` to keep the repeated id unambiguous. Mizu
+writes a create-only marker for each workflow before invoking the adapter
+(except for that legacy observation, which sees only the old batch id and
+materializes digest-bound singleton markers only afterwards). `reconcile_runs` uses the
+same request shape for already-marked unresolved workflows and must only
+observe, never dispatch. Both operations return `{"publication_id":…, "sha":…,
+"outcomes":[…]}` with exact publication and SHA echoes. Each outcome row echoes
+`workflow`, `request_id` and integer `attempt` and adds one of:
+
+- `"outcome":"run"` and `"run": {"workflow", "run_id", "head_sha", "url"}`;
+  `url` is optional, `run_id` is required, and the workflow and SHA must match.
+- `"outcome":"not_dispatched"` and `"reason_code":"pre_dispatch_refusal"` or
+  `"provider_rejected"`. Emit this only with positive evidence that no run could
+  have been created for this attempt; absence from a provider listing is not proof.
+- `"outcome":"unknown"` when the provider outcome is not established.
+
+The last two variants may include an informational `diagnostic` string. Extra,
+duplicate or malformed rows invalidate the response. A well-formed short reply
+preserves validated outcomes and reports omitted workflows as `unknown`. Missing,
+failed, oversized or timed-out calls leave markers unresolved. Adapter bounds
+and cancellation still apply. A call with any requested workflow lacking every
+earlier exact attempt's durable `not_dispatched` proof cannot start a new
+numbered attempt. Request just the eligible subset; other workflows are not
+resent. Replay never sends a dispatch and does not combine recorded and new
+workflows. A complete per-publication reservation stays present while markers,
+index entries and run activity are written; another batch is refused until the
+exact intent is recovered or committed. A crash or write failure before commit
+leaves that intent for exact replay to complete. Removing it after all evidence
+is ready is the durable point of no return immediately before the provider call;
+complete markers without an intent therefore replay by reconciliation only.
+See [CI dispatch uncertainty](ci-acceptance.md#ci-dispatch-uncertainty-independent-of-acceptance)
+for ledger, legacy and risk handling.
+
+The tool returns `outcomes` (one row per requested workflow), the known `runs`,
+and a deterministic aggregate `request_id` for the submitted set. `covered`
+accepts at most 16 work items with their revisions and check names. Coverage is
+validated before dispatch and is applied only after at least one validated run
+from the request is recorded. The receipt-pinned wait still requires all listed
+checks, including checks from a retried workflow.
+
+## VCS dispose (final disposition after approved integration)
 
 `vcs_dispose` serves `close`/`merge` (`{"op", "id", "sha", "base", "target", "branch"}`): `branch` names the integration branch holding the approved tree, `id` names the proposal, `sha` is the exact assessed head, `base` the exact assessed base, and `target` the assessed target branch. Close is routine terminal reconciliation behind `close_grant = true` alone. Merge promotes the tree behind `merge_grant = true` plus a recorded human `GO <branch>` approval for the current `code_digest` (checked before the adapter spawns), so main/release promotion without a matching approval is refused. The merge approval must additionally bind the assessed destination and proposal endpoints with body lines `target: <branch>`, `proposal: <id>`, `sha: <head>`, and `base: <base>` naming exactly the merge arguments: a digest-only approval, or one bound to another target or other proposal content, never authorizes the merge (a moved head, moved base, or retarget refuses until the operator re-observes and re-approves). Either op then sends `{"op", "id", "sha", "base", "target"}`. The adapter must act only while the proposal is still open at all three assessed endpoints (compare-and-dispose immediately before action: a moved head, a moved base, a retargeted proposal, or an externally superseded proposal refuses) and echo `id`/`sha`/`base`/`target` with the terminal state (`close` ends `closed`, `merge` ends `merged`), else the call is `Denied`. Tree-content approval stays local to the `GO` gate: the adapter contract binds endpoint identity only, never pretended content atomicity. Disposition is explicit per action: no automatic merges, no bot rules, and the main promotion flow is untouched. A failed call implies nothing about the remote proposal; reconcile by re-observing `proposals`, which revises the recorded observation on state change. Evidence lands in a per-invocation `vcs-dispose/<uuid>.json` file named in the response `evidence` path (with the approval for merges). Safe mutation stays blocked when required evidence is unavailable: tombstoned heads carry no sha to dispose, and an incomplete enumeration never implies terminal disposition.
 
