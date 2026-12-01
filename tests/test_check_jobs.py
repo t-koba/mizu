@@ -3473,9 +3473,11 @@ class TerminalResultWakeTests(Fixture):
 
     def park(self):
         from mizu.runtime import Engine, should_run
+        # Block without a handoff so only an independent wake can resume
+        # the writer.
         def finish(ctx, *_):
-            ctx.handle('finish', {'outcome': 'continue', 'summary': 'No change',
-                                  "next_step": 'Inspect the check result', 'state': 'Now: No change\nNext: Inspect the check result'})
+            ctx.handle('finish', {'outcome': 'blocked', 'summary': 'No change',
+                                  'state': 'Now: No change\nNext: Inspect the check result'})
         driver = ScriptDriver(finish)
         engine = Engine(self.config, driver=driver)
         # Consume initial goal/operator inputs, then publish a no-progress finish.
@@ -3504,8 +3506,8 @@ class TerminalResultWakeTests(Fixture):
                     ctx.handle('files', {})
                     self.assertFalse(ctx.progress_tool)
                     self.assertFalse(getattr(ctx, "check_results_read", set()))
-                    ctx.handle('finish', {'outcome': 'continue', 'summary': 'Still pending',
-                        "next_step": 'Inspect pending result for ' + status, 'state': 'Now: observed only.\nNext: Inspect pending result for ' + status})
+                    ctx.handle('finish', {'outcome': 'blocked', 'summary': 'Still pending',
+                        'state': 'Now: observed only.\nNext: Inspect pending result for ' + status})
                 engine = Engine(self.config, driver=ScriptDriver(poll))
                 self.assertEqual(engine.run(self.project, 'worker')['status'], 'completed')
                 snapshot = self.project.snapshots.get()
@@ -3520,7 +3522,7 @@ class TerminalResultWakeTests(Fixture):
         self.project.set_control(wake_generation='new-operator-input')
         self.assertTrue(should_run(self.project, self.project.snapshots.get(), role_name='worker'))
 
-    def test_no_progress_continue_wakes_once_without_acknowledging_unread_output(self):
+    def test_blocked_writer_wakes_once_without_acknowledging_unread_output(self):
         import json
         from mizu.runtime import should_run
         engine, driver = self.park()
@@ -3532,7 +3534,7 @@ class TerminalResultWakeTests(Fixture):
             self.assertTrue(should_run(self.project, self.project.snapshots.get(), role_name='worker'))
             self.assertFalse(check_jobs.wake_ready(self.project, 'reviewer'))
         status = self.project.status()
-        self.assertEqual(status['progress']['disposition'], 'parked_no_progress')
+        self.assertEqual(status['progress']['disposition'], 'not_applicable')
         self.assertTrue(status['check_results']['worker'][0]['automatic_wake_pending'])
         self.assertEqual(engine.run(self.project, 'worker', event_trigger=True)['status'], 'completed')
         self.assertEqual(json.loads(driver.calls[-1][1])['check_jobs'][0]['id'], job['id'])
