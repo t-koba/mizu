@@ -20,7 +20,7 @@ ADVICE = ("Use outcome=", "ordinary finish", "naming a new proposed follow-up",
 DEPLOYMENT_WORDS = ("project", "role", "CI", "VCS", "policy", "branch", "publication")
 DONE_WAKE_FACT = (
     "done closes this objective: a continuation, changed goal, operator wake, "
-    "changed ready work, check result or receipt-pinned wait, or pending queue "
+    "observer ready-work change, check result or receipt-pinned wait, or pending queue "
     "message can still admit another unit; otherwise it ignores ordinary routed "
     "events, general checks, wait deadlines and progress.")
 
@@ -90,15 +90,14 @@ class FinishOutcomeContractTests(Fixture):
         role = replace(self.config.roles["consult"], workspace="write")
         contract = _writer_continuation_contract(role.finish_outcomes, self.config, role)
         base = dict(armed=True, outcome="done", continuation_ready=False,
-                    goal_changed=False, operator_woke=False, ready_work_changed=False,
-                    ci_wait_due=False, messages_due=False)
+                    goal_changed=False, operator_woke=False, wait_fact_due=False,
+                    ready_work_changed=False, ci_wait_due=False, messages_due=False)
         closed = evaluate_daemon(DaemonFacts(**base))
         self.assertIs(closed.ready, False)
         self.assertEqual(closed.reason, "done")
         for field, phrase in (("continuation_ready", "continuation"),
                               ("goal_changed", "changed goal"),
                               ("operator_woke", "operator wake"),
-                              ("ready_work_changed", "changed ready work"),
                               ("ci_wait_due", "receipt-pinned wait"),
                               ("messages_due", "pending queue message")):
             with self.subTest(field=field):

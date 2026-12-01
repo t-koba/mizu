@@ -34,7 +34,9 @@ class DaemonFacts:
     # evaluator returns which fact to collect, preserving short-circuit I/O.
     goal_changed: bool | None = None
     operator_woke: bool | None = None
-    # Full role-eligible ID set differs from the last delivered unit input.
+    # Newly observed exact wait proof or due item-deadline fact.
+    wait_fact_due: bool | None = None
+    # Ready-set change is an admission fact only for observer roles.
     ready_work_changed: bool | None = None
     ci_wait_due: bool | None = None
     # Due unacknowledged messages in a queue that wakes this role.
@@ -76,9 +78,10 @@ class DispatchFacts:
     has_code_event: bool = False
     has_message: bool = False
     has_work_item: bool = False
+    # A read-only role's configured readiness admission; writers mask it.
+    ready_work_changed: bool = False
     has_unit_failure: bool = False
     has_held_fact: bool = False
-    ready_work_changed: bool = False
     has_wait: bool = False
     has_ci: bool = False
     # Runtime normalizes role-consumable wakes. A role-cursored operator
@@ -99,8 +102,9 @@ class DispatchDecision:
 
 
 def _has_event(facts: DispatchFacts) -> bool:
-    return bool(facts.has_message or facts.has_work_item or facts.has_unit_failure
-                or facts.has_held_fact or facts.has_wait or facts.has_ci or facts.ready_work_changed
+    return bool(facts.has_message or facts.has_work_item or facts.ready_work_changed
+                or facts.has_unit_failure
+                or facts.has_held_fact or facts.has_wait or facts.has_ci
                 or (facts.event_trigger and facts.operator_woke))
 
 
@@ -109,6 +113,8 @@ def _event_label(facts: DispatchFacts) -> str:
         return "queue"
     if facts.has_work_item:
         return "work_item"
+    if facts.ready_work_changed:
+        return "ready_work"
     if facts.has_unit_failure:
         return "unit_failure"
     if facts.has_held_fact:
@@ -119,7 +125,7 @@ def _event_label(facts: DispatchFacts) -> str:
         return "ci"
     if facts.event_trigger and facts.operator_woke:
         return "operator"
-    return "ready_work"
+    return "schedule"
 
 
 def evaluate_daemon(facts: DaemonFacts) -> DaemonDecision:
@@ -136,6 +142,10 @@ def evaluate_daemon(facts: DaemonFacts) -> DaemonDecision:
         return DaemonDecision(ready=None, reason="collecting", needed="operator_woke")
     if facts.operator_woke:
         return DaemonDecision(ready=True, reason="operator")
+    if facts.wait_fact_due is None:
+        return DaemonDecision(ready=None, reason="collecting", needed="wait_fact_due")
+    if facts.wait_fact_due:
+        return DaemonDecision(ready=True, reason="wait")
     if facts.ready_work_changed is None:
         return DaemonDecision(ready=None, reason="collecting", needed="ready_work_changed")
     if facts.ready_work_changed:
@@ -151,7 +161,7 @@ def evaluate_daemon(facts: DaemonFacts) -> DaemonDecision:
     if facts.outcome is None:
         return DaemonDecision(ready=None, reason="collecting", needed="outcome")
     if facts.outcome == "done":
-        # Without changed ready work, a completed objective ignores events/CI/wait/progress.
+        # A completed objective ignores ordinary events/CI/wait/progress.
         return DaemonDecision(ready=False, reason="done")
     if facts.routed_events_due is None:
         return DaemonDecision(ready=None, reason="collecting", needed="routed_events_due")

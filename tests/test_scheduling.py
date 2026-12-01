@@ -18,7 +18,8 @@ from mizu.scheduling import (
 def _daemon(**overrides):
     base = {
         "armed": True, "paused": False, "draining": False,
-        "goal_changed": False, "operator_woke": False, "ready_work_changed": False, "ci_wait_due": False, "outcome": "continue",
+        "goal_changed": False, "operator_woke": False, "wait_fact_due": False,
+        "ready_work_changed": False, "ci_wait_due": False, "outcome": "continue",
         "messages_due": False, "routed_events_due": False, "ci_due": False,
         "wait_expired": False, "progress_admits": True,
     }
@@ -71,6 +72,9 @@ class DaemonEvaluatorTests(unittest.TestCase):
         decision = evaluate_daemon(facts)
         self.assertEqual((decision.ready, decision.needed), (None, "operator_woke"))
         facts = dataclasses.replace(facts, operator_woke=False)
+        decision = evaluate_daemon(facts)
+        self.assertEqual((decision.ready, decision.needed), (None, "wait_fact_due"))
+        facts = dataclasses.replace(facts, wait_fact_due=False)
         decision = evaluate_daemon(facts)
         self.assertEqual((decision.ready, decision.needed), (None, "ready_work_changed"))
         facts = dataclasses.replace(facts, ready_work_changed=False)
@@ -143,7 +147,7 @@ class DispatchEvaluatorTests(unittest.TestCase):
         decision = evaluate(_dispatch(event_trigger=True, explicit_wake=True,
                                       progress_self_admits=True))
         self.assertEqual((decision.admitted, decision.skipped), (False, "no-event"))
-        for flag in ("has_message", "has_work_item", "has_wait", "has_ci"):
+        for flag in ("has_message", "has_work_item", "ready_work_changed", "has_wait", "has_ci"):
             with self.subTest(flag=flag):
                 decision = evaluate(_dispatch(event_trigger=True, **{flag: True}))
                 self.assertTrue(decision.admitted)
@@ -151,8 +155,9 @@ class DispatchEvaluatorTests(unittest.TestCase):
 
     def test_label_precedence(self):
         cases = [
-            ("queue-first", {"has_message": True, "has_work_item": True, "has_wait": True, "has_ci": True}, "queue"),
-            ("work-item", {"has_work_item": True, "has_wait": True, "has_ci": True}, "work_item"),
+            ("queue-first", {"has_message": True, "has_work_item": True, "ready_work_changed": True, "has_wait": True, "has_ci": True}, "queue"),
+            ("work-item", {"has_work_item": True, "ready_work_changed": True, "has_wait": True, "has_ci": True}, "work_item"),
+            ("ready-work", {"ready_work_changed": True, "has_wait": True, "has_ci": True}, "ready_work"),
             ("wait", {"has_wait": True, "has_ci": True}, "wait"),
             ("ci", {"has_ci": True}, "ci"),
         ]

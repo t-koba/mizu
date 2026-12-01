@@ -474,6 +474,9 @@ class EngineRunMixin:
                                                           opening_results, run_id)
                     except (Denied, OSError, ValueError, TypeError):
                         pass
+                    if "ready_work" in decoded:
+                        context.deadline_wait_delivery = getattr(
+                            context, "_opening_deadline_wait_delivery", _READY_WORK_UNSET)
                     context._opening_handoff_credited = True
 
                 context._opening_handoff_credited = False

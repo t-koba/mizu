@@ -9,7 +9,10 @@ from mizu.snapshot import PROGRESS_SIGNALS
 class FakeRole:
     def __init__(self, name='worker', capabilities=('work_items_transition',)):
         self.name = name
+        self.workspace = 'read'
         self.capabilities = frozenset(capabilities)
+        self.context_include = ()
+        self.context_exclude = ()
 
 
 class FakeStore:
@@ -67,14 +70,14 @@ class WorkReadinessOwnerTests(unittest.TestCase):
             project, {'progress': {'schema': 3}}, FakeRole()), (False, False, False))
         self.assertEqual(project.work_items.calls, [])
 
-    def test_observation_fails_closed_on_a_mismatched_progress_role(self):
+    def test_observation_scopes_prior_receipts_to_the_current_role(self):
         progress = _progress(
             'reporter', schema=4, ready_work=False, ready_work_signature='1' * 64,
             wait_resolution_tokens=['wi_' + 'a' * 32 + ':1'])
         project = FakeProject({'signature': 'b' * 64, 'total': 1,
                                '_wait_resolution_pending': False})
         self.assertEqual(work_readiness._ready_work_observation(
-            project, {'progress': progress}, FakeRole()), (False, False, False))
+            project, {'progress': progress}, FakeRole()), (True, True, False))
         self.assertEqual(project.work_items.calls,
                          [{'limit': 1, 'role_name': 'worker',
                            '_delivered_wait_resolution_tokens': []}])

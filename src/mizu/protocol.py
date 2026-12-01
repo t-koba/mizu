@@ -108,7 +108,7 @@ def _writer_continuation_contract(outcomes: tuple[str, ...], config: Config | No
                                if name in used) + ".")
     if "done" in selected:
         parts.append("done closes this objective: a continuation, changed goal, operator wake, "
-                     "changed ready work, check result or receipt-pinned wait, or pending queue "
+                     "observer ready-work change, check result or receipt-pinned wait, or pending queue "
                      "message can still admit another unit; otherwise it ignores ordinary routed "
                      "events, general checks, wait deadlines and progress.")
         if writer:

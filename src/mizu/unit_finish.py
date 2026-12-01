@@ -27,7 +27,7 @@ _READY_WORK_UNSET: object = object()
 
 def _progress_input_unchanged(previous: dict, signals: dict,
                               ready_work, ready_work_signature, wait_resolution_tokens,
-                              wait_resolution_high_water) -> bool:
+                              wait_resolution_high_water, deadline_wait_delivery) -> bool:
     """Whether a finish observes the same bounded input facts as ``previous``.
 
     Outcome is deliberately absent: a wait or blocked finish carries the same
@@ -53,6 +53,9 @@ def _progress_input_unchanged(previous: dict, signals: dict,
             and wait_resolution_high_water is not _READY_WORK_UNSET
             and previous["wait_resolution_high_water"] != dict(wait_resolution_high_water)):
         return False
+    if (deadline_wait_delivery is not _READY_WORK_UNSET
+            and previous.get("deadline_wait_delivery") != deadline_wait_delivery):
+        return False
     return True
 
 
@@ -62,6 +65,7 @@ def _progress_record(snapshot: dict, role_name: str, selected: tuple[str, ...],
                     ready_work_signature: str | None | object = _READY_WORK_UNSET,
                     wait_resolution_tokens: list[str] | object = _READY_WORK_UNSET,
                     wait_resolution_high_water: dict | object = _READY_WORK_UNSET,
+                    deadline_wait_delivery: dict | object = _READY_WORK_UNSET,
                     ready_inventory: dict | object = _READY_WORK_UNSET,
                     parked_with_undelivered_facts: int | None | object = _READY_WORK_UNSET) -> dict:
     """Build compact unit evidence and its bounded consecutive no-progress count.
@@ -80,7 +84,8 @@ def _progress_record(snapshot: dict, role_name: str, selected: tuple[str, ...],
     trigger a redundant wake. Schemas 4–5 add exact wait-resolution delivery
     receipts. Schema 8 adds the bounded finish inventory and pending held-fact
     count to a current schema-2–5 base. Historical schemas 6–7 remain readable;
-    new finish records do not carry wait-conversion diagnostics.
+    new finish records do not carry wait-conversion diagnostics. Schema 9
+    adds the separate deadline delivery receipts to schema 8.
     """
     obligations_digest = _NO_OBLIGATIONS_DIGEST
     has_progress = any(signals.get(name, False) for name in selected)
@@ -92,8 +97,12 @@ def _progress_record(snapshot: dict, role_name: str, selected: tuple[str, ...],
             if (previous["role"] == role_name and set(previous["selected"]) == set(selected)
                     and _progress_input_unchanged(
                         previous, signals, ready_work, ready_work_signature,
-                        wait_resolution_tokens, wait_resolution_high_water)):
+                        wait_resolution_tokens, wait_resolution_high_water, deadline_wait_delivery)):
                 previous_count = previous["no_progress_count"]
+            if (deadline_wait_delivery is _READY_WORK_UNSET and ready_work_signature is not _READY_WORK_UNSET
+                    and previous["role"] == role_name and "deadline_wait_delivery" in previous):
+                # An opening without the ready-work section delivers no new receipts.
+                deadline_wait_delivery = previous["deadline_wait_delivery"]
         except Denied:
             # Snapshot loading validates persisted records; direct callers with
             # malformed records rebase rather than trusting their counter.
@@ -107,7 +116,10 @@ def _progress_record(snapshot: dict, role_name: str, selected: tuple[str, ...],
     if (wait_resolution_tokens is not _READY_WORK_UNSET
             and ready_work_signature is _READY_WORK_UNSET):
         raise Denied("Wait-resolution delivery requires a ready-work observation")
-    has_finish_facts = (ready_inventory is not _READY_WORK_UNSET
+    if deadline_wait_delivery is not _READY_WORK_UNSET and ready_work_signature is _READY_WORK_UNSET:
+        raise Denied("Deadline delivery requires a ready-work observation")
+    has_finish_facts = (deadline_wait_delivery is not _READY_WORK_UNSET
+                        or ready_inventory is not _READY_WORK_UNSET
                         or parked_with_undelivered_facts is not _READY_WORK_UNSET)
     if ((ready_work_signature is not _READY_WORK_UNSET or has_finish_facts)
             and ready_work is _READY_WORK_UNSET):
@@ -135,8 +147,7 @@ def _progress_record(snapshot: dict, role_name: str, selected: tuple[str, ...],
         record.update(schema=4, wait_resolution_tokens=wait_resolution_tokens)
     if wait_resolution_high_water is not _READY_WORK_UNSET:
         record.update(schema=5, wait_resolution_high_water=wait_resolution_high_water)
-    if (ready_inventory is not _READY_WORK_UNSET
-            or parked_with_undelivered_facts is not _READY_WORK_UNSET):
+    if has_finish_facts:
         record.update(
             schema=8,
             ready_inventory=(dict(ready_inventory) if ready_inventory is not _READY_WORK_UNSET
@@ -144,6 +155,8 @@ def _progress_record(snapshot: dict, role_name: str, selected: tuple[str, ...],
             parked_with_undelivered_facts=(parked_with_undelivered_facts
                                            if parked_with_undelivered_facts is not _READY_WORK_UNSET
                                            else 0))
+    if deadline_wait_delivery is not _READY_WORK_UNSET:
+        record.update(schema=9, deadline_wait_delivery=deadline_wait_delivery)
     return validate_progress(record)
 
 
@@ -223,6 +236,7 @@ class ContextFinishMixin:
             ready_work_signature=getattr(self, "ready_work_signature", None),
             wait_resolution_tokens=getattr(self, "wait_resolution_tokens", _READY_WORK_UNSET),
             wait_resolution_high_water=getattr(self, "wait_resolution_high_water", _READY_WORK_UNSET),
+            deadline_wait_delivery=getattr(self, "deadline_wait_delivery", _READY_WORK_UNSET),
             ready_inventory=getattr(self, "finish_ready_inventory", _READY_WORK_UNSET),
             parked_with_undelivered_facts=getattr(self, "parked_with_undelivered_facts", _READY_WORK_UNSET))
 

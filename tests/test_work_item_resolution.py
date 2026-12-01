@@ -136,7 +136,7 @@ class WaitResolutionTests(Fixture):
                 self.project, 'worker', context.role, event_trigger=False)
             opening = json.loads(prompt_for(context))
             prompt_for(context)
-        self.assertTrue(dispatch['_resolved_wait'])
+        self.assertTrue(dispatch['_wait_fact_due'])
         self.assertEqual(transition.call_count, 1)
         self.assertEqual(opening['open_work_items']['items'][0]['status'], 'open')
         self.assertEqual(opening['ready_work']['items'][0]['id'], item['id'])
@@ -150,7 +150,7 @@ class WaitResolutionTests(Fixture):
         prompt_for(context)
         self.assertEqual(self.store.get(second['id'])['status'], 'blocked')
 
-    def parked(self, signature):
+    def parked(self, signature, *, outcome='done'):
         from mizu.fs import now
         from mizu.snapshot import PROGRESS_SIGNALS
         current = self.project.snapshots.get()
@@ -161,7 +161,7 @@ class WaitResolutionTests(Fixture):
                     "ready_work": True, "ready_work_signature": signature}
         snapshot = self.project.snapshots.create(
             self.project.snapshots.capture_files(self.project.workspace),
-            goal=self.project.goal, state="Now: Parked", run=None, outcome="done",
+            goal=self.project.goal, state="Now: Parked", run=None, outcome=outcome,
             summary="Inputs already delivered", progress=progress,
             wake_generation=self.project.control()["wake_generation"], parent=current['id'])
         self.project.snapshots.publish(snapshot)
@@ -187,11 +187,19 @@ class WaitResolutionTests(Fixture):
     def test_daemon_unproven_wait_and_reconciliation_failure_preserve_other_wakes(self):
         from mizu.runtime import should_run
         item = self.block(kind='publication_ci')
-        parked = self.parked(self.store.page_ready(role_name='worker')['signature'])
+        self.config.roles['worker'] = dataclasses.replace(
+            self.config.roles['worker'], work_item_events=('dropped',))
+        parked = self.parked(self.store.page_ready(role_name='worker')['signature'],
+                             outcome='wait')
         self.assertFalse(should_run(self.project, parked, role_name='worker'))
         self.assertEqual(self.store.get(item['id']), item)
         self.store.create(actor='worker', idempotency_key='unrelated', title='Unrelated work')
         with patch('mizu.work_item_resolution.reconcile', side_effect=Denied('Unavailable proof')):
+            self.assertFalse(should_run(self.project, parked, role_name='worker'))
+            event = self.store.create(actor='worker', idempotency_key='event', title='Event work')[
+                'record']['work_item']
+            self.store.transition(event['id'], expected_rev=event['rev'], actor='worker',
+                                  status='dropped', reason='Create an authorized wake')
             self.assertTrue(should_run(self.project, parked, role_name='worker'))
         self.assertEqual(self.store.get(item['id']), item)
 

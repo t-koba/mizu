@@ -6,7 +6,7 @@ Runtime re-exports these helpers to preserve its established call seam.
 """
 from __future__ import annotations
 
-from . import ci_waits
+from . import ci_waits, prompt_sections
 from .ci_requests import CiRequests
 from .config import wait_writer_roles
 from .errors import Busy, Denied, LimitExceeded
@@ -25,18 +25,23 @@ def _has_ready_work(project, role=None) -> bool:
         return False
 
 
-def _ready_work_observation(project, record, role=None, *, work_items=None) -> tuple[bool, bool, bool]:
-    """Return ready-set change, presence and a resolution-qualified change.
+def delivers_deadline_waits(role) -> bool:
+    """Only writers that receive the ready-work page can consume deadline wakes."""
+    return (getattr(role, "workspace", None) == "write"
+            and "work_items_transition" in role.capabilities
+            and "ready_work" in prompt_sections.included(role))
 
-    Current store/read or malformed progress errors close all three facts. The
-    full signature reports ready-set change; schema-4–6 writer progress separately
-    qualifies resolution wakes by exact item/revision tokens actually shown in
-    the opening pages. Legacy progress retains its conservative changed-set
-    fallback because it has no delivery tokens. A deadline is released by the
-    clock, not by its holder: while pending it stays blocked and outside the
-    ready set, so the due transition is a ready-set change that grants a wake.
-    The progress role and fingerprint scope prevent an observer from
-    consuming another role's ready-work signal.
+
+def _ready_work_observation(project, record, role=None, *, work_items=None) -> tuple[bool, bool, bool]:
+    """Return ready-set change, presence and a new underlying wait fact.
+
+    Current store/read or malformed progress errors close all three facts.
+    The full signature is an observation only. Resolution wakes require an
+    exact holder-owned proof token not recorded as delivered in prior progress;
+    legacy progress starts with an empty receipt set, so an extant proof is
+    surfaced once and then recorded by the next successful delivery. Deadline
+    wakes use independent receipts for the current revision of each due item.
+    An aggregate ready-set change neither authorizes nor renews either wake.
     """
     if role is not None and "work_items_transition" not in role.capabilities:
         return False, False, False
@@ -45,17 +50,19 @@ def _ready_work_observation(project, record, role=None, *, work_items=None) -> t
         if previous is not None:
             validate_progress(previous)
         store = project.work_items if work_items is None else work_items
-        delivered_tokens = None
-        if (role is not None and isinstance(previous, dict)
-                and "wait_resolution_tokens" in previous):
-            delivered_tokens = (previous["wait_resolution_tokens"]
-                                if previous["role"] == role.name else [])
-        ready_args = {"limit": 1, **({"role_name": role.name} if role is not None else {})}
-        if delivered_tokens is not None:
-            ready_args["_delivered_wait_resolution_tokens"] = delivered_tokens
-            if ("wait_resolution_high_water" in previous
-                    and previous["role"] == role.name):
-                ready_args["_wait_resolution_high_water"] = previous["wait_resolution_high_water"]
+        ready_args = {"limit": 1}
+        deadline_delivery = delivers_deadline_waits(role)
+        resolution_delivery = (role is not None and getattr(role, "workspace", None) == "write"
+                              and {"work_order", "work_items_transition"} <= set(role.capabilities))
+        if role is not None:
+            scoped = previous if previous is not None and previous["role"] == role.name else {}
+            ready_args.update(role_name=role.name,
+                              _delivered_wait_resolution_tokens=scoped.get(
+                                  "wait_resolution_tokens", []))
+            if resolution_delivery and "wait_resolution_high_water" in scoped:
+                ready_args["_wait_resolution_high_water"] = scoped["wait_resolution_high_water"]
+            if deadline_delivery:
+                ready_args["_delivered_deadline_waits"] = scoped.get("deadline_wait_delivery", {})
         page = store.page_ready(**ready_args)
         signature = page.get("signature")
         total = page.get("total")
@@ -71,15 +78,12 @@ def _ready_work_observation(project, record, role=None, *, work_items=None) -> t
             changed = present
         else:
             changed = signature != previous["ready_work_signature"]
-        if delivered_tokens is not None:
-            resolution_changed = page.get("_wait_resolution_undelivered")
-            if type(resolution_changed) is not bool:
-                return False, False, False
-        else:
-            # Older progress records do not identify which resolution proofs
-            # their prompt actually delivered; retain their conservative wake.
-            resolution_changed = changed and pending
-        return changed, present, resolution_changed
+        resolution_changed = (page.get("_wait_resolution_undelivered", False)
+                              if resolution_delivery else False)
+        deadline_changed = page.get("_deadline_wait_undelivered") if deadline_delivery else False
+        if type(resolution_changed) is not bool or type(deadline_changed) is not bool:
+            return False, False, False
+        return changed, present, resolution_changed or deadline_changed
     except Exception:
         return False, False, False
 

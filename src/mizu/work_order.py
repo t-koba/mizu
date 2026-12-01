@@ -271,22 +271,23 @@ def _capture_opening(context) -> dict:
         records_resolution_delivery = (
             context.role.workspace == "write"
             and {"work_order", "work_items_transition"} <= caps)
+        from .work_readiness import delivers_deadline_waits
+        deadline_delivery = delivers_deadline_waits(context.role)
         ready_args = {"limit": limit_open, "role_name": context.role.name}
-        if records_resolution_delivery:
-            from .snapshot import MAX_WAIT_RESOLUTION_TOKENS, validate_progress
-            from .work_items import wait_resolution_tokens
+        scoped = {}
+        if records_resolution_delivery or deadline_delivery:
+            from .snapshot import validate_progress
             previous_progress = context.snapshot.get("progress")
             if previous_progress is not None:
                 validate_progress(previous_progress)
-            previous_tokens = (
-                previous_progress["wait_resolution_tokens"]
-                if isinstance(previous_progress, dict)
-                and "wait_resolution_tokens" in previous_progress
-                and previous_progress["role"] == context.role.name else [])
-            if (isinstance(previous_progress, dict)
-                    and "wait_resolution_high_water" in previous_progress
-                    and previous_progress["role"] == context.role.name):
-                ready_args["_wait_resolution_high_water"] = previous_progress["wait_resolution_high_water"]
+            scoped = (previous_progress if previous_progress is not None
+                      and previous_progress["role"] == context.role.name else {})
+        if records_resolution_delivery:
+            from .snapshot import MAX_WAIT_DELIVERY_TOKENS
+            from .work_items import wait_resolution_tokens
+            previous_tokens = scoped.get("wait_resolution_tokens", [])
+            if "wait_resolution_high_water" in scoped:
+                ready_args["_wait_resolution_high_water"] = scoped["wait_resolution_high_water"]
             # The open-work page has already shown these proof rows. Prefer
             # other unseen proofs in the bounded ready-work page so overflow
             # advances within this same prompt instead of repeating a no-op.
@@ -294,6 +295,8 @@ def _capture_opening(context) -> dict:
                 open_work_items, role_name=context.role.name)
             ready_args["_delivered_wait_resolution_tokens"] = sorted(
                 set(previous_tokens) | set(opening_tokens))
+        if deadline_delivery:
+            ready_args["_delivered_deadline_waits"] = scoped.get("deadline_wait_delivery", {})
         raw_ready = project.work_items.page_ready(**ready_args)
         if (not isinstance(raw_ready, dict)
                 or not isinstance(raw_ready.get("signature"), str)
@@ -310,8 +313,12 @@ def _capture_opening(context) -> dict:
             # may replay a shown proof after a set change, never skip an unseen one.
             context.wait_resolution_tokens = sorted(
                 set(raw_ready["_wait_resolution_delivered_current"]) | set(shown_tokens)
-            )[:MAX_WAIT_RESOLUTION_TOKENS]
+            )[:MAX_WAIT_DELIVERY_TOKENS]
             context.wait_resolution_high_water = raw_ready["_wait_resolution_high_water"]
+        if deadline_delivery:
+            receipts = raw_ready["_deadline_wait_delivery"]
+            if receipts["high_water"]["token"] is not None or "deadline_wait_delivery" in scoped:
+                context._opening_deadline_wait_delivery = receipts
         from .ci_observation import wake_ci_facts
         ci_current_summary = wake_ci_facts(project, context.config)
         queues = list(getattr(context, "queues", []) or [])

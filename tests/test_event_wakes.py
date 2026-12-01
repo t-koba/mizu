@@ -75,8 +75,8 @@ class EventWakesGateTests(Fixture):
                                                  return_value={"events": [{"x": 1}]})]),
             "held_fact": ("worker", [patch("mizu.engine_dispatch.held_fact_events.delivery",
                                            return_value={"events": [{"x": 1}]})]),
-            "ready_work": ("worker", [patch("mizu.engine_dispatch._ready_work_observation",
-                                            return_value=(True, True, False))]),
+            "ready_work": ("reviewer", [patch("mizu.engine_dispatch._ready_work_observation",
+                                               return_value=(True, True, False))]),
         }
 
     def _state(self, role_name, **kw):
@@ -88,26 +88,30 @@ class EventWakesGateTests(Fixture):
         self._role("worker", daemon=False, interval_seconds=0, calendar="", on_change=False,
                    work_item_events=("done",))
 
-    def test_real_ready_set_change_wakes_only_on_configured_event_path(self):
+    def test_writer_ready_set_change_does_not_wake_but_terminal_event_does(self):
         self._role("worker", on_change=True, event_wakes=())
         engine = Engine(self.config, driver=ScriptDriver())
         engine.run(self.project, "worker")
         item = self.project.work_items.create(actor="worker", idempotency_key="event-ready",
                                                title="Ready event")["record"]["work_item"]
-        self.assertEqual(engine.run(self.project, "worker", event_trigger=True)["skipped"], "no-event")
         self._role("worker", event_wakes=("ready_work",))
-        def dispose(ctx, *_):
-            self.project.work_items.transition(item["id"], expected_rev=1, actor="worker",
-                                               status="dropped", reason="Handled the ready event")
-            ctx.handle("finish", {"outcome": "wait", "summary": "Handled the ready event",
-                                  "state": "Now: waiting for another event"})
-        engine.driver = ScriptDriver(dispose)
+        # Even an explicit ready_work subscription cannot admit a writer from
+        # the derived ready-set change alone.
+        self.assertEqual(engine.run(self.project, "worker", event_trigger=True)["skipped"], "no-event")
+
+        # A subscribed terminal work-item event remains an authorized wake.
+        self._role("worker", event_wakes=("work_item",), work_item_events=("dropped",))
+        self.project.work_items.transition(item["id"], expected_rev=1, actor="worker",
+                                           status="dropped", reason="Handled the ready event")
+        def finish_wait(ctx, *_):
+            ctx.handle("finish", {"outcome": "wait", "summary": "Handled the item event",
+                                  "state": "Now: waiting for another event",
+                                  "ack_events": [row["ack_token"] for row in ctx.work_item_events]})
+        engine.driver = ScriptDriver(finish_wait)
         self.assertEqual(engine.run(self.project, "worker", event_trigger=True)["status"], "completed")
         ctx = engine.driver.calls[-1][0]
         from mizu.fs import read_json
-        self.assertEqual(read_json(ctx.run_dir / "started.json")["admission"], "ready_work")
-        # Disposition of the admitted item establishes the empty ready baseline;
-        # it does not immediately wake the writer again for its own change.
+        self.assertEqual(read_json(ctx.run_dir / "started.json")["admission"], "work_item")
         self.assertEqual(engine.run(self.project, "worker", event_trigger=True)["skipped"], "no-event")
 
     def test_each_kind_is_gated_individually(self):
@@ -118,7 +122,11 @@ class EventWakesGateTests(Fixture):
                                          (tuple(k for k in EVENT_WAKE_KINDS if k != kind), True),
                                          (EVENT_WAKE_KINDS, False)):
                 with self.subTest(kind=kind, allowed=allowed):
-                    self._role(role, event_wakes=allowed)
+                    if role == "reviewer":
+                        self._role(role, workspace="read", work_item_events=("done",),
+                                   event_wakes=allowed)
+                    else:
+                        self._role(role, event_wakes=allowed)
                     with contextlib.ExitStack() as stack:
                         for item in patches:
                             stack.enter_context(item)

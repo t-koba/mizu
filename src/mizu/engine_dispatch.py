@@ -20,7 +20,7 @@ from .role_admission import (_on_change_observed, _progress_self_admits,
                              _reconcile_work_item_waits)
 from .unit_finish import _writer_next_task
 from .wake_evidence import _operator_woke, _role_cursor
-from .work_readiness import _ready_work_observation
+from .work_readiness import _ready_work_observation, delivers_deadline_waits
 
 if TYPE_CHECKING:
     from .runtime import Project
@@ -128,21 +128,25 @@ class EngineDispatchMixin:
                           or role.work_item_events)
         unscheduled = not bool(role.daemon or role.interval_seconds or role.calendar)
         has_code_event = bool(role.on_change and unscheduled and not code_unchanged)
-        ready_work_changed, ready_work_present, resolved_wait = (False, False, False)
+        wait_fact_due = False
+        ready_work_changed = False
         if not event_trigger or autonomous:
-            ready_work_changed, ready_work_present, resolved_wait = _ready_work_observation(
+            ready_work_changed, _, wait_fact_due = _ready_work_observation(
                 project, snapshot if role.workspace == "write" else cursor, role,
                 work_items=work_items)
-        elif (pending_resolution is not False and role.workspace == "write"
-              and {"work_order", "work_items_transition"} <= set(role.capabilities)):
-            # Explicit-only event roles do not self-admit generic ready work.
-            # Reconciliation scans the durable ledger on every fresh attempt;
-            # only a pending proof justifies a ready-set comparison here.
-            _, _, resolved_wait = _ready_work_observation(
+        elif (role.workspace == "write" and "work_items_transition" in role.capabilities
+              and (pending_resolution is not False or delivers_deadline_waits(role))):
+            # Explicit-only event roles do not self-admit from ready-set
+            # changes. Reconciliation may expose an exact undelivered
+            # wait-resolution; the delivered ready-work section may expose a
+            # due deadline even when this role lacks work_order.
+            _, _, wait_fact_due = _ready_work_observation(
                 project, snapshot, role, work_items=work_items)
-        resolved_wait = bool(resolved_wait and role.workspace == "write"
-                             and {"work_order", "work_items_transition"} <= set(role.capabilities))
-        has_wait = has_wait or resolved_wait
+        ready_work_changed = bool(ready_work_changed and role.workspace != "write")
+        wait_fact_due = bool(
+            wait_fact_due and role.workspace == "write"
+            and "work_items_transition" in role.capabilities)
+        has_wait = has_wait or wait_fact_due
         # Only publishers consume snapshot-wide generations. Observers consume
         # operator wakes independently, even when no new code is published.
         wake_base = snapshot if role.workspace == "write" else cursor
@@ -153,9 +157,9 @@ class EngineDispatchMixin:
         def wakes(kind):
             return not event_trigger or kind in role.event_wakes
         has_code_event = has_code_event and wakes("code")
-        ready_work_changed = ready_work_changed and wakes("ready_work")
         operator_woke = operator_woke and wakes("operator")
         has_wait = has_wait and wakes("wait")
+        ready_work_wake = ready_work_changed and wakes("ready_work")
         ci_failures_wake = bool(ci_failures) and wakes("ci")
         message_wake = message_due and wakes("queue")
         work_item_wake = bool(terminal_events) and wakes("work_item")
@@ -170,9 +174,9 @@ class EngineDispatchMixin:
                 has_code_event=bool(has_code_event),
                 operator_woke=operator_woke and role.workspace != "write",
                 explicit_wake=operator_woke and role.workspace != "write",
-                ready_work_changed=ready_work_changed,
                 has_message=message_wake,
                 has_work_item=work_item_wake,
+                ready_work_changed=ready_work_wake,
                 has_unit_failure=unit_failure_wake,
                 has_held_fact=held_fact_wake,
                 has_wait=has_wait,
@@ -191,9 +195,9 @@ class EngineDispatchMixin:
         if role.workspace == "write":
             # Writers never self-admit on bare progress here: a consumed
             # continue/progress record must not re-dispatch without a new
-            # handoff. The durable handoff arrives via ``has_next_task`` and
-            # holder-only readiness via ``ready_work_changed``; the removed
-            # self-wait backoff timer has no successor.
+            # handoff. The durable handoff arrives via ``has_next_task``;
+            # exact wait and subscribed event facts use their own gates.
+            # Derived ready-work observations never admit a writer.
             progress_self_admits = False
         else:
             progress_self_admits = _progress_self_admits(cursor, self.config, role_name)
@@ -206,9 +210,9 @@ class EngineDispatchMixin:
             code_unchanged=bool(code_unchanged),
             has_code_event=bool(has_code_event),
             explicit_wake=bool(explicit_wake),
-            ready_work_changed=ready_work_changed,
             has_message=message_wake,
             has_work_item=work_item_wake,
+            ready_work_changed=ready_work_wake,
             has_unit_failure=unit_failure_wake,
             has_held_fact=held_fact_wake,
             has_wait=has_wait,
@@ -225,7 +229,7 @@ class EngineDispatchMixin:
                 'failure_events': failure_events_rows, 'failure_page': failure_page,
                 'held_fact_events': held_fact_rows, 'held_fact_page': held_page,
                 'held_fact_unavailable': held_fact_unavailable,
-                'wait_events': wait_events, 'ci_present': ci_present, 'ci_failures': ci_failures, 'prior_wait_expired': prior_wait_expired, '_resolved_wait': resolved_wait,
+                'wait_events': wait_events, 'ci_present': ci_present, 'ci_failures': ci_failures, 'prior_wait_expired': prior_wait_expired, '_wait_fact_due': wait_fact_due,
                 'external_check_wake_facts': external_check_wake_facts,
                 '_pending_wait_resolution': pending_resolution,
                 '_waits_reconciled': waits_reconciled, '_dispatch': _dispatch}

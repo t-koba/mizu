@@ -192,8 +192,8 @@ def should_run(project: Project, snapshot: dict, current_time: float | None = No
     """Collect daemon signals lazily, following the pure due evaluator's order.
 
     The evaluator names one next fact at a time. This preserves the
-    short-circuit contract: absent ready work or receipt-pinned CI wait evidence,
-    done does not read events/general CI/progress. Due messages in a queue
+    short-circuit contract: absent exact wait-resolution and receipt-pinned CI
+    evidence, done does not read events/general CI/progress. Due messages in a queue
     that wakes the role are checked before done. A higher-priority wake does
     not probe lower-priority stores. Named roles only see role-eligible ready work;
     observers use their own completion cursor, never the writer's progress.
@@ -223,21 +223,25 @@ def should_run(project: Project, snapshot: dict, current_time: float | None = No
             facts = dataclasses.replace(facts, continuation_ready=True)
             decision = _scheduling.evaluate(facts)
     completed_wait_probes = None
-    ready_work_observed = False
-    ready_work_present = False
     while decision.ready is None:
         needed = decision.needed
         if needed == "goal_changed":
             value = not observer and digest(project.goal.encode()) != snapshot["goal_digest"]
         elif needed == "operator_woke":
             value = _operator_woke(control, role_record, observer=observer)
-        elif needed == "ready_work_changed":
-            if role_name is None or role is not None:
-                _reconcile_work_item_waits(project, role, effective)
-                value, ready_work_present, _ = _ready_work_observation(project, role_record, role)
-                ready_work_observed = True
-            else:
-                value = False
+        elif needed == "wait_fact_due":
+            changed = False
+            value = False
+            if role_name is not None and role is not None:
+                capabilities = set(role.capabilities)
+                if {"work_order", "work_items_transition"} <= capabilities:
+                    _reconcile_work_item_waits(project, role, effective)
+                if "work_items_transition" in capabilities:
+                    changed, _, value = _ready_work_observation(project, role_record, role)
+            # Read-only observers retain their configured readiness policy;
+            # writers are admitted only by an underlying wait or subscribed fact.
+            facts = dataclasses.replace(
+                facts, ready_work_changed=bool(changed and observer))
         elif needed == "ci_wait_due":
             names = [role_name] if role_name in project.roles else [
                 name for name in project.roles

@@ -54,7 +54,7 @@ class ReadyWorkTests(Fixture):
         self.project.snapshots.publish(snapshot)
         return snapshot
 
-    def test_open_and_doing_wake_done_wait_and_no_progress(self):
+    def test_open_and_doing_ready_work_does_not_wake_done_wait_or_no_progress(self):
         for outcome in ("done", "wait", "continue", "bounded"):
             snapshot = self.parked(outcome)
             self.assertFalse(should_run(self.project, snapshot, role_name="worker"))
@@ -63,13 +63,11 @@ class ReadyWorkTests(Fixture):
                 if status == "doing":
                     self.project.work_items.transition(item["id"], expected_rev=1,
                                                        status=status, actor="worker")
-                self.assertTrue(should_run(self.project, snapshot, role_name="worker"))
-                for control in ({"armed": False}, {"paused": True}, {"draining": True}):
-                    self.project.set_control(**control)
-                    self.assertFalse(should_run(self.project, snapshot, role_name="worker"))
-                    self.project.set_control(armed=True, paused=False, draining=False)
-            self.project.work_items.transition(item["id"], expected_rev=rev,
-                                               status="dropped", actor="worker", reason="Test candidate settled")
+                self.assertFalse(should_run(self.project, snapshot, role_name="worker"))
+            future = "2099-01-01T00:00:00+00:00"
+            self.project.work_items.transition(
+                item["id"], expected_rev=rev, status="blocked", actor="worker",
+                wait={"kind": "deadline", "at": future})
 
     def test_drain_bounded_finish_preserves_ready_work_for_next_independent_wake(self):
         item = self.item("drain-bound")
@@ -104,7 +102,7 @@ class ReadyWorkTests(Fixture):
                                     role_name="worker"))
         self.assertEqual(self.project.work_items.page_ready(limit=1)["items"][0]["id"], item["id"])
 
-    def test_blocked_rows_cannot_hide_ready_work_or_wake_on_their_own(self):
+    def test_blocked_rows_cannot_hide_ready_work_and_new_work_is_not_a_writer_wake(self):
         for key in range(3):
             self.item(str(key), "blocked", wait=_external_wait(self.project))
         snapshot = self.parked("done")
@@ -116,7 +114,7 @@ class ReadyWorkTests(Fixture):
         self.assertNotIn(ready["id"], [row["id"] for row in general["items"]])
         page = self.project.work_items.page_ready(limit=1)
         self.assertEqual([row["id"] for row in page["items"]], [ready["id"]])
-        self.assertTrue(should_run(self.project, snapshot, role_name="worker"))
+        self.assertFalse(should_run(self.project, snapshot, role_name="worker"))
         self.project.work_items.transition(ready["id"], expected_rev=1, actor="worker",
             status="blocked", wait=_external_wait(self.project))
         self.assertFalse(should_run(self.project, snapshot, role_name="worker"))
@@ -147,24 +145,16 @@ class ReadyWorkTests(Fixture):
             self.project.set_control(armed=False)
             self.assertFalse(should_run(self.project, snapshot, role_name="worker"))
 
-    def test_dispatch_unchanged_and_event_gates_do_not_suppress_ready_work(self):
+    def test_writer_ready_work_does_not_bypass_unchanged_or_event_gates(self):
         self.config.roles["worker"] = dataclasses.replace(self.config.roles["worker"], on_change=True)
-        def dispose(ctx, *_):
-            for row in self.project.work_items.page_ready(role_name="worker")["items"]:
-                self.project.work_items.transition(row["id"], expected_rev=row["rev"], actor="worker",
-                                                   status="dropped", reason="Handled test candidate")
-        driver = ScriptDriver(dispose)
-        engine = Engine(self.config, driver=driver)
+        engine = Engine(self.config, driver=ScriptDriver())
         engine.run(self.project, "worker")  # Mark code observed, then keep it unchanged.
         for outcome in ("done", "wait", "continue"):
             for event_trigger in (False, True):
                 self.parked(outcome)
                 self.item(f"dispatch-{outcome}-{event_trigger}")
                 result = engine.run(self.project, "worker", event_trigger=event_trigger)
-                self.assertEqual(result["status"], "completed")
-                context = driver.calls[-1][0]
-                self.assertEqual(read_json(context.run_dir / "started.json")["admission"], "ready_work")
-                self.assertEqual(json.loads(driver.calls[-1][1])["ready_work"]["total"], 1)
+                self.assertEqual(result["skipped"], "no-event" if event_trigger else "unchanged")
 
     def test_read_only_admission_is_unchanged(self):
         self.item("writer-work")
@@ -264,7 +254,7 @@ class ReadyWorkTests(Fixture):
             with self.subTest(updated_at=updated_at, clock=clock):
                 self.assertEqual(_ready_work_age(updated_at, clock), expected)
 
-    def test_ready_work_preserves_configured_daemon_cooldown(self):
+    def test_writer_daemon_sleeps_on_wait_deadline_with_only_ready_work(self):
         self.item("always-ready")
         self.parked("wait")
         event = Event()
@@ -274,7 +264,7 @@ class ReadyWorkTests(Fixture):
         def wait(seconds):
             waits.append(seconds)
             ticks[0] += seconds
-            if len(waits) >= 12:
+            if len(waits) >= 1:
                 event.set()
         event.wait = wait
         def run(*args, **kwargs):
@@ -291,11 +281,9 @@ class ReadyWorkTests(Fixture):
              patch("mizu.probes.next_deadline", return_value=None), patch("builtins.print"), \
              patch.object(Engine, "run", side_effect=run):
             daemon(config, "sample", "worker")
-        # With no idle re-evaluation, each pass waits to the exact configured
-        # cooldown and dispatches: spacing stays at 100s, never faster.
-        self.assertEqual(starts, [1000 + 100 * i for i in range(12)])
-        self.assertEqual(waits, [100] * 12)
-
+        self.assertEqual(starts, [])
+        self.assertEqual(len(waits), 1)
+        self.assertGreater(waits[0], 100)
     def test_wait_accepts_ready_work_by_default(self):
         self.item("default-ready")
         ctx = self.context()
@@ -505,7 +493,9 @@ class ReadySetChangeTests(Fixture):
         self.project.config = self.config
         items = [self.item(f'offscreen-{i}') for i in range(3)]
         engine = self.engine()
-        self.delivered_ready_base()
+        snapshot = self.delivered_ready_base()
+        write_json(self.project.root / 'observed' / 'worker.json',
+                   {'code_digest': snapshot['code_digest']})
         original = self.project.work_items.page_ready(limit=1, role_name='worker')
         old_signature = self.signature()
         self.project.work_items.transition(items[-1]['id'], expected_rev=1, actor='worker',
@@ -515,35 +505,35 @@ class ReadySetChangeTests(Fixture):
         self.assertEqual(page['total'], original['total'])
         self.assertEqual(page['items'][0]['id'], original['items'][0]['id'])
         self.assertNotEqual(self.signature(), old_signature)
-        self.assertTrue(should_run(self.project, self.project.snapshots.get(), role_name='worker'))
-        self.assertNotIn('skip', engine._dispatch_state(
-            self.project, 'worker', self.config.roles['worker'], event_trigger=True))
+        self.assertFalse(should_run(self.project, self.project.snapshots.get(), role_name='worker'))
+        self.assertEqual(engine._dispatch_state(
+            self.project, 'worker', self.config.roles['worker'], event_trigger=True)
+            ['skip']['skipped'], 'no-event')
         self.delivered_ready_base()
         extra = self.item('addition')
-        self.assertTrue(should_run(self.project, self.project.snapshots.get(), role_name='worker'))
-        self.assertNotIn('skip', engine._dispatch_state(
-            self.project, 'worker', self.config.roles['worker'], event_trigger=False))
+        self.assertFalse(should_run(self.project, self.project.snapshots.get(), role_name='worker'))
         self.delivered_ready_base()
         self.project.work_items.transition(extra['id'], expected_rev=1, actor='worker',
                                            status='dropped', reason='Removed candidate')
-        self.assertTrue(should_run(self.project, self.project.snapshots.get(), role_name='worker'))
-        self.assertNotIn('skip', engine._dispatch_state(
-            self.project, 'worker', self.config.roles['worker'], event_trigger=True))
+        self.assertFalse(should_run(self.project, self.project.snapshots.get(), role_name='worker'))
+        self.assertEqual(engine._dispatch_state(
+            self.project, 'worker', self.config.roles['worker'], event_trigger=True)
+            ['skip']['skipped'], 'no-event')
         self.delivered_ready_base()
         self.assertFalse(should_run(self.project, self.project.snapshots.get(), role_name='worker'))
-
-    def test_removal_to_empty_wakes_once(self):
+    def test_removal_to_empty_is_not_a_writer_wake(self):
         item = self.item('last')
         engine = self.engine()
-        self.delivered_ready_base()
+        snapshot = self.delivered_ready_base()
+        before = self.signature()
         self.project.work_items.transition(item['id'], expected_rev=1, actor='worker',
                                            status='blocked', reason='Needs reassessment',
                                            wait=_external_wait(self.project))
-        self.assertTrue(should_run(self.project, self.project.snapshots.get(), role_name='worker'))
-        engine.run(self.project, 'worker', event_trigger=True)
-        self.assertFalse(should_run(self.project, self.project.snapshots.get(), role_name='worker'))
-        self.assertEqual(engine.run(self.project, 'worker', event_trigger=True)['skipped'], 'no-event')
-
+        self.assertNotEqual(self.signature(), before)
+        self.assertFalse(should_run(self.project, snapshot, role_name='worker'))
+        self.assertEqual(engine._dispatch_state(
+            self.project, 'worker', self.config.roles['worker'], event_trigger=True)
+            ['skip']['skipped'], 'no-event')
     def test_new_ready_item_during_unit_is_not_consumed_at_finish(self):
         self.item('offered')
         before = self.signature()
@@ -551,35 +541,39 @@ class ReadySetChangeTests(Fixture):
             self.item('arrived-during-run')
             (ctx.workspace / 'progress.py').write_text('VALUE = 1\n')
             ctx.handle('finish', {'outcome': 'continue', 'summary': 'New work arrived',
-                                  "next_step": 'Handle newly arrived work', 'state': 'Now: changed code.\nNext: Handle newly arrived work'})
+                                  "next_step": 'Handle newly arrived work',
+                                  'state': 'Now: changed code.\nNext: Handle newly arrived work'})
         engine = self.engine(arrive_and_handoff)
         engine.run(self.project, 'worker')
         snapshot = self.project.snapshots.get()
         self.assertEqual(snapshot['progress']['ready_work_signature'], before)
         self.assertNotEqual(before, self.signature())
         self.assertTrue(snapshot['progress']['ready_work'])
+        # The declared handoff, not ready-set membership, is the timed admission.
         self.assertTrue(should_run(self.project, snapshot, role_name='worker'))
-        self.assertNotIn('skip', engine._dispatch_state(
-            self.project, 'worker', self.config.roles['worker'], event_trigger=True))
+        self.assertEqual(engine._dispatch_state(
+            self.project, 'worker', self.config.roles['worker'], event_trigger=True)
+            ['skip']['skipped'], 'no-event')
         self.delivered_ready_base()
         self.assertFalse(should_run(self.project, self.project.snapshots.get(), role_name='worker'))
-
-    def test_blocked_wait_satisfaction_changes_membership_without_transition(self):
+    def test_blocked_wait_satisfaction_admits_from_exact_resolution_proof(self):
         blocked = self.item('waiting', 'blocked', _external_wait(self.project))
         engine = self.engine()
-        engine.run(self.project, 'worker')
+        self.assertEqual(engine.run(self.project, 'worker')['status'], 'completed')
         snapshot = self.project.snapshots.get()
         self.assertFalse(should_run(self.project, snapshot, role_name='worker'))
-        # Controlled wait fact, no clock sleeps or ledger transition.
-        with patch('mizu.work_items.liveness', return_value={
-                'state': 'due', 'reason': 'condition_met', 'wait_kind': 'deadline'}):
-            self.assertTrue(should_run(self.project, snapshot, role_name='worker'))
-            self.assertNotIn('skip', engine._dispatch_state(
-                self.project, 'worker', self.config.roles['worker'], event_trigger=True))
-            self.delivered_ready_base()
-            self.assertFalse(should_run(self.project, self.project.snapshots.get(), role_name='worker'))
-        self.assertEqual(self.project.work_items.get(blocked['id'])['rev'], 2)
-
+        waiter = self.project.work_items.get(blocked['id'])
+        target_id = waiter['wait']['subject']['id']
+        target = self.project.work_items.get(target_id)
+        self.project.work_items.transition(target_id, expected_rev=target['rev'], actor='maintainer',
+                                           status='dropped', reason='Resolved the waited-on object')
+        self.assertTrue(should_run(self.project, snapshot, role_name='worker'))
+        delivered = engine.run(self.project, 'worker', event_trigger=True)
+        self.assertEqual(delivered['status'], 'completed')
+        resolved = self.project.work_items.get(blocked['id'])
+        self.assertEqual(resolved['status'], 'open')
+        self.assertIn('wait_resolution', resolved)
+        self.assertFalse(should_run(self.project, self.project.snapshots.get(), role_name='worker'))
     def test_full_and_delta_inputs_capture_same_role_scoped_signature(self):
         self.item('other-held', 'doing')
         own = self.item('claimable')

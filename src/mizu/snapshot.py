@@ -46,9 +46,9 @@ def _exclude_matcher(excludes):
 PROGRESS_SIGNALS = ("tool", "code", "state", "message", "input")
 WRITER_HANDOFF_PROGRESS_SIGNALS = ("tool", "code", "message")
 MAX_PROGRESS_SIGNALS = 16
-_WAIT_RESOLUTION_TOKEN = re.compile(r"wi_[0-9a-f]{32}:[1-9][0-9]{0,2}\Z")
+_WAIT_TRANSITION_TOKEN = re.compile(r"wi_[0-9a-f]{32}:[1-9][0-9]{0,2}\Z")
 # The two opening pages are each bounded to at most 100 rows.
-MAX_WAIT_RESOLUTION_TOKENS = 200
+MAX_WAIT_DELIVERY_TOKENS = 200
 _PROGRESS_TIMESTAMP = re.compile(
     r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})\Z")
 #: Finish-time ready inventory facts mirror one bounded role-scoped ready page.
@@ -69,16 +69,33 @@ def validate_next_step(value) -> str:
     return value
 
 
-def validate_wait_resolution_high_water(value: dict) -> dict:
-    """Validate the bounded resolution-only prefix receipt (not a ready cursor)."""
+def _wait_transition_token(value) -> bool:
+    return (isinstance(value, str) and _WAIT_TRANSITION_TOKEN.fullmatch(value) is not None
+            and int(value.rsplit(":", 1)[1]) <= 256)
+
+
+def _validate_wait_delivery_tokens(tokens):
+    if (not isinstance(tokens, list) or len(tokens) > MAX_WAIT_DELIVERY_TOKENS
+            or any(not _wait_transition_token(token) for token in tokens)
+            or len(tokens) != len(set(tokens))):
+        raise Denied("Invalid snapshot wait delivery tokens")
+
+
+def validate_wait_high_water(value: dict) -> dict:
+    """Validate the bounded wait-specific prefix receipt (not a ready cursor)."""
     if (not isinstance(value, dict) or set(value) != {"signature", "token"}
             or not isinstance(value["signature"], str)
             or not DIGEST.fullmatch(value["signature"])
-            or value["token"] is not None and (
-                not isinstance(value["token"], str)
-                or not _WAIT_RESOLUTION_TOKEN.fullmatch(value["token"])
-                or int(value["token"].rsplit(":", 1)[1]) > 256)):
-        raise Denied("Invalid snapshot wait-resolution high water")
+            or value["token"] is not None and not _wait_transition_token(value["token"])):
+        raise Denied("Invalid snapshot wait high water")
+    return value
+
+
+def validate_deadline_wait_delivery(value: dict) -> dict:
+    if not isinstance(value, dict) or set(value) != {"tokens", "high_water"}:
+        raise Denied("Invalid snapshot deadline delivery")
+    _validate_wait_delivery_tokens(value["tokens"])
+    validate_wait_high_water(value["high_water"])
     return value
 
 
@@ -92,7 +109,8 @@ def validate_progress(value: dict) -> dict:
     ready work without a proven held structured wait, independently of liveness.
     Schema 8 adds bounded finish facts to the current schema-2–5 base: the
     ready inventory (observed or unknown) and pending held-fact count (or
-    unknown). These are observations, never a verdict on the outcome.
+    unknown). Schema 9 adds separate deadline delivery receipts to schema 8
+    with a ready signature. These are observations, never an outcome verdict.
     """
     fields_v1 = {"schema", "signals", "selected", "role", "has_progress",
                  "no_progress_count", "obligations_digest", "recorded_at"}
@@ -104,16 +122,21 @@ def validate_progress(value: dict) -> dict:
     if not isinstance(value, dict):
         raise Denied("Invalid snapshot progress record")
     schema = value.get("schema")
-    if type(schema) is not int or schema not in (1, 2, 3, 4, 5, 6, 7, 8):
+    if type(schema) is not int or schema not in (1, 2, 3, 4, 5, 6, 7, 8, 9):
         raise Denied("Invalid snapshot progress schema")
     fact_fields = set(value) & _PROGRESS_FACT_KEYS
     base_keys = set(value) - fact_fields
-    if schema == 8:
+    if schema in (8, 9):
+        if schema == 9:
+            if "deadline_wait_delivery" not in value:
+                raise Denied("Missing snapshot deadline delivery")
+            validate_deadline_wait_delivery(value["deadline_wait_delivery"])
+            base_keys.remove("deadline_wait_delivery")
         if fact_fields != _PROGRESS_FACT_KEYS:
             raise Denied("Invalid snapshot progress facts")
         base_schema = next((version for version, fields in base_fields.items()
                             if frozenset(fields) == frozenset(base_keys)), None)
-        if base_schema is None or base_schema < 2:
+        if base_schema is None or base_schema < (3 if schema == 9 else 2):
             raise Denied("Invalid snapshot progress record")
     elif schema in (6, 7):
         if fact_fields or "wait_conversion" not in value:
@@ -138,15 +161,9 @@ def validate_progress(value: dict) -> dict:
         if signature is not None and (not isinstance(signature, str) or not DIGEST.fullmatch(signature)):
             raise Denied("Invalid snapshot ready-work signature")
     if "wait_resolution_tokens" in value:
-        tokens = value["wait_resolution_tokens"]
-        if (not isinstance(tokens, list) or len(tokens) > MAX_WAIT_RESOLUTION_TOKENS
-                or any(not isinstance(token, str)
-                       or _WAIT_RESOLUTION_TOKEN.fullmatch(token) is None
-                       or int(token.rsplit(":", 1)[1]) > 256 for token in tokens)
-                or len(tokens) != len(set(tokens))):
-            raise Denied("Invalid snapshot wait-resolution delivery")
+        _validate_wait_delivery_tokens(value["wait_resolution_tokens"])
     if "wait_resolution_high_water" in value:
-        validate_wait_resolution_high_water(value["wait_resolution_high_water"])
+        validate_wait_high_water(value["wait_resolution_high_water"])
     if "ready_inventory" in value:
         inventory = value["ready_inventory"]
         if (not isinstance(inventory, dict)
@@ -258,6 +275,8 @@ def progress_projection(value: dict | None) -> dict | None:
         projected["wait_resolution_tokens"] = list(value["wait_resolution_tokens"])
     if "wait_resolution_high_water" in value:
         projected["wait_resolution_high_water"] = dict(value["wait_resolution_high_water"])
+    if "deadline_wait_delivery" in value:
+        projected["deadline_wait_delivery"] = deepcopy(value["deadline_wait_delivery"])
     if "wait_conversion" in value:
         projected["wait_conversion"] = dict(value["wait_conversion"])
     for name in sorted(_PROGRESS_FACT_KEYS):
