@@ -388,6 +388,11 @@ DECLARATIONS = {
             '3 * MAX_INCLUDE_BYTES', 'safety',
             'web worker / bounded canonical request frame derived from the fixed include-byte ceiling'),
     },
+    'ci_ancestry.py': {
+        '_CURSOR_BYTES': (
+            '1024', 'format',
+            'publication CI ancestry / fixed host checkpoint record with four digests and two edge counts'),
+    },
     'ci_waits.py': {
         'MAX_CHECK_SET_BYTES': (
             '2048', 'mechanism',
@@ -1187,7 +1192,7 @@ DECLARATIONS = {
             'smoke refs / fixed per-item reference count'),
     },
     'snapshot.py': {
-        'MAX_WAIT_RESOLUTION_TOKENS': (
+        'MAX_WAIT_DELIVERY_TOKENS': (
             '200', 'mechanism',
             'snapshot progress / one token per row across the two public 100-row work-item pages'),
         'MAX_READY_INVENTORY_ROWS': (
@@ -2013,6 +2018,9 @@ RANGE_ARGUMENTS = {
     ('kernel/queues.py', 'QueueStore._migrate_cursors', 0, 0): (
         '1', 'format',
         'kernel queues / cursor migration starts at the first sequence'),
+    ('kernel/queue_query.py', '_SequenceSource.iter_after', 2, 0): (
+        '-1', 'mechanism',
+        'kernel queue query / walk message sequences from head toward the retained prefix'),
     ('ci_requests.py', 'CiRequests.prior_spend_possible', 0, 0): (
         '1', 'format',
         'CI request attempts / attempt identities start at one; inspect only prior attempts'),
@@ -2057,17 +2065,35 @@ SYMBOLIC_RANGE_ARGUMENTS = {
         "len(plan['order']) - 1", 'mechanism',
         'query ordering / reverse stable-sort pass begins at the last declared order key'),
     ('kernel/queues.py', 'QueueStore._retain', 0, 0): (
-        'cursor + 1', 'mechanism',
-        'kernel queues / retention resumes after the durable retain cursor'),
+        'prefix + 1', 'mechanism',
+        'kernel queues / retention resumes after the durable retained prefix'),
     ('kernel/queues.py', 'QueueStore._retain', 1, 0): (
-        'stop + 1', 'mechanism',
-        'kernel queues / retention window ends at the bounded derived stop sequence'),
+        'min(scanned, prefix + prefix_budget) + 1', 'mechanism',
+        'kernel queues / prefix reconsideration ends at its bounded examined high-water'),
+    ('kernel/queues.py', 'QueueStore._retain', 0, 1): (
+        'sweep_cursor', 'mechanism',
+        'kernel queues / bounded sweep resumes after its durable cursor'),
+    ('kernel/queues.py', 'QueueStore._retain', 1, 1): (
+        'middle_end + 1', 'mechanism',
+        'kernel queues / bounded sweep ends at the derived middle interval'),
+    ('kernel/queues.py', 'QueueStore._retain', 0, 2): (
+        'scanned + 1', 'mechanism',
+        'kernel queues / new retention scan resumes after the durable high-water'),
+    ('kernel/queues.py', 'QueueStore._retain', 1, 2): (
+        'tail_end + 1', 'mechanism',
+        'kernel queues / new retention scan ends at its bounded tail'),
     ('kernel/queues.py', 'QueueStore._retain_last', 0, 0): (
-        'cursor + 1', 'mechanism',
+        'prefix + 1', 'mechanism',
         'kernel queues / count retention resumes after the durable retained prefix'),
     ('kernel/queues.py', 'QueueStore._retain_last', 1, 0): (
         'stop + 1', 'mechanism',
         'kernel queues / count retention window ends at the bounded derived stop sequence'),
+    ('kernel/queue_query.py', '_SequenceSource.iter_after', 0, 0): (
+        'self._start(after)', 'mechanism',
+        'kernel queue query / resume sequence iteration from the authenticated continuation'),
+    ('kernel/queue_query.py', '_SequenceSource.iter_after', 1, 0): (
+        'self.retained', 'mechanism',
+        'kernel queue query / stop before the durable retained-prefix boundary'),
     ('kernel/queues.py', 'QueueStore._migrate_cursors', 1, 0): (
         'min(seq, self._head(queue)) + 1', 'mechanism',
         'kernel queues / cursor migration replays up to the cursor without passing the head'),
@@ -2116,6 +2142,12 @@ SYMBOLIC_RANGE_ARGUMENTS = {
     ('snapshot.py', 'Snapshots._descendant_distance_from.distance', 0, 0): (
         'steps.bit_length()', 'configured policy',
         'snapshot ancestry / one bit per distance doubling, bounded by limits.history_index'),
+    ('snapshot.py', 'Snapshots.verify_descendant_distance', 0, 0): (
+        'distance.bit_length()', 'configured policy',
+        'snapshot ancestry proof / lift bits bounded by limits.history_index'),
+    ('snapshot.py', 'Snapshots.verify_descendant_distance', 0, 1): (
+        'distance', 'configured policy',
+        'snapshot ancestry proof / parent walk runs only for distances within limits.history_index'),
     ('snapshot.py', 'Snapshots.merge', 0, 0): (
         'self.history_index', 'configured policy',
         'snapshot merge / ancestry walk bounded by limits.history_index parent edges'),
@@ -2154,7 +2186,7 @@ COMPARISON_BOUND_ARGUMENTS = {
     ('role_state.py', 'RoleStateStore.read', 1, 0): (
         '1', 'format',
         'role-state envelope / persisted generations are positive exact revision numbers'),
-    ('snapshot.py', 'validate_wait_resolution_high_water', 1, 0): (
+    ('snapshot.py', '_wait_transition_token', 1, 0): (
         '256', 'format',
         'snapshot progress / wait-resolution token revisions share the 256-revision work-item chain ceiling'),
     ('snapshot.py', 'validate_progress', 1, 0): (
