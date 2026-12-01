@@ -88,8 +88,13 @@ class WaitResolutionTests(Fixture):
             evidence = opened['wait_resolution']['evidence']
             self.assertEqual(evidence['snapshot_id'], target['id'])
             self.assertEqual(evidence['publication_id'], receipt['publication_id'])
-            self.snapshot('later publication')
-            self.receipt(snapshots.get())  # Ordinary writer collection runs.
+            later = self.snapshot('later publication')
+            newer = Publication.record_external(
+                self.project.root, branch='published', published_sha='c' * 40,
+                approval='operator', code_digest=later['code_digest'],
+                snapshot_id=later['id'], snapshots=snapshots,
+                projection=public_source_identity(later['files']))
+            self.assertNotEqual(newer['publication_id'], receipt['publication_id'])
             self.assertEqual(Publication.read_receipt(
                 self.project.root, receipt['publication_id']), receipt)
             self.reconcile()  # The durable supersession proof remains replayable.
