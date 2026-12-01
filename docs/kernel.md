@@ -188,9 +188,30 @@ replacement fact is its end of life, not an undelivered reader's veto. A
 `role:*` grant names no concrete reader and fails closed: it never makes a
 message removable on its own. Delivery facts and replacement facts go with
 their messages, so removal deletes them too. Removal is done by the kernel
-when it next appends to or reads that queue; it never runs on a timer of its
-own. Retention is per-queue configuration with the default above; there is no
-total cap.
+when it next appends to, reads, or queries that queue; it never runs on a timer
+of its own. Retention is per-queue configuration with the default above; there
+is no total cap. When an older referenced message holds the retained prefix back,
+retention continues past it and later removals leave holes above the prefix.
+Each window records durable bounded progress in `queues/<queue>/retain.json`
+as `{seq, scanned}` before unlinking: `seq` is the contiguous retained
+prefix, `scanned` is the high-water of examined sequences. When a referenced
+message holds that prefix, an optional `sweep` cursor cycles through the
+already-scanned interval in bounded chunks; new work proceeds after `scanned`
+while the sweep revisits live rows that may become removable after a ref is
+released or a deletion was interrupted. The default sweep position is derived
+from `seq`, so the field is stored only when it has advanced beyond the
+prefix. Holes in `(seq, scanned]` without a removal tombstone are intentional
+retention holes, proven without per-message state; they count against the
+64-candidate query budget but never match. `scanned` is advanced durably before
+any unlink so a crash never leaves a valid hole unexplained. The sweep cursor
+is persisted after the pass's scheduled removals, so an interrupted cleanup
+replays its prior bounded window. An unexplained gap, a young or undelivered message, or a `role:*` grant
+holds forward scanning so a later query still fails closed. A live referrer holds
+`seq` but not `scanned`. A queue with the older `{seq}` format is migrated
+within one bounded retention window: its previous retention semantics treated
+missing slots as removed, so those gaps are recorded in `scanned`; later gaps
+outside that proven window fail closed. Work per pass is bounded by one scan
+window and state by one small file; no per-message proof files are created.
 
 A queue may instead declare `retain_last = N` (1..64) for writer-owned count
 retention: only the newest N messages are kept, regardless of delivery facts.
@@ -284,13 +305,75 @@ does not change verdict, receipt or acceptance semantics.
 |---|---|
 | `queue_write(queue, body, refs?, deliver_at?, id?, replaces?)` | Append a message if the role may write to the queue; `replaces` rewrites or withdraws the role's own latest message there |
 | `queue_read(queue, cursor?, limit?)` | Read the oldest due messages undelivered to the role, bounded, recording delivery; `cursor` only sets the page start (returned rows are still delivered); returns `next`, `head`, `more`, `delayed` |
+| `queue_query(queue, query?, cursor?)` | Query retained message facts in descending sequence order without recording delivery |
 | `message_read(id)` | Read one due message the role may read, recording delivery |
 | `message_refs(id, direction)` | List readable references bounded and paged; pending bodies are withheld, due bodies are recorded as delivered |
 
 Grants: the `queues` capability in the role's capability list, and the
 per-queue `write` and `read` principals. No role holds either by default. The
-host binds the acting principal; tools carry no actor or role argument. Pages
-default to 64 messages and are capped at 512.
+host binds the acting principal; tools carry no actor or role argument. The
+fixed traversal tools default to 64 messages per page and are capped at 512.
+
+### Queue query
+
+`queue_query` checks the `queues` capability and the specified queue's read ACL
+before accessing queue facts. It does not consume messages and writes no
+delivery or wakes. It runs the same bounded retention and retirement
+housekeeping as an append or read, so idle expired facts do not stay visible;
+like the delivery readers it never recovers an interrupted append or removal,
+returning busy until ordinary recovery completes instead of recording delivery
+itself. It queries one relation (`messages`) whose only order
+is `[{"field":"seq","desc":true}]`. Both are defaults. A late append gets a
+higher sequence regardless of its `at` timestamp. Joins, exact counts and other
+orders are refused rather than scanning or sorting the whole queue.
+
+For example, select recent matching ids and sequence numbers:
+
+```json
+{"queue":"notes","query":{"where":{"op":"eq","field":"body.topic","value":"build"},"select":["id","seq"],"limit":10}}
+```
+
+Selectable metadata: `seq`, `queue`, `id`, `author`, `at`, `deliver_at`,
+`replaces`, `replaced_by`, `removed`, `removed_by`, `removed_at`. Declared
+scalar fields are named `body.<field>`; lists and undeclared fields are not
+queryable, and the internal `pruned` marker is reserved rather than selectable.
+Instants use timezone-aware ISO strings. Without `select`, all
+queryable fields are returned. Replacement does not remove a row; both links
+are available where recorded. The view stops above the processed retention
+boundary. An explicit removal inside that view contributes only its recorded
+id (if present), sequence, queue, remover and removal time; other values are
+null. A retention-pruned hole with durable proof is skipped: it counts as an
+examined candidate and advances the continuation without rescanning, so sparse
+pages stay bounded and stable. A gap without a recorded tombstone or pruned
+proof above the boundary is refused, not silently skipped.
+
+The `where` expression supports `eq`, `lt`, `le`, `gt`, `ge` (`field`, `value`),
+`between` (`field`, `low`, `high`, inclusive), `in` (`field`, `values`), and
+`regex` (`field`, `pattern`, bounded linear-time syntax). Combine them with
+`and`/`or` (`args`) or `not` (`arg`). `eq` and `in` can match an explicit null on
+nullable fields. Range and regex predicates never match null; `not` negates
+that result normally. Body values are null until due at `view_at`, or if absent
+or removed. Neither predicates nor projections see a not-yet-due body.
+
+Each page examines at most 64 sequence positions and returns at most 256 KiB
+of serialized rows. Input queries are capped at 16 KiB; `limit` can lower the
+64-row result cap but cannot raise the work bound. If one projected row would
+not fit, narrow `select`. Results include `rows`, `view_at`, `next`, `pending`,
+`more` and `count` (`null`). A page can have no matches and still be `pending`
+with `more: null`; continue using the opaque `next` cursor unchanged with the
+same query. When exhausted, `next` is null and `more` and `pending` are false.
+If the configured tool response cap is smaller, use `result_read` first to
+retrieve the complete query page.
+
+The cursor pins the query, schema, actor's view, time and queue revision. It is
+replayable deterministically on the unchanged view; drop it to cancel or start
+a fresh view. Appends (including replacements), removals and retention changes
+refuse old cursors, including a retention sweep that prunes a hole or advances
+the prefix and drops its covered proof. Only a query that needs a continuation
+creates signing state; append publication does not consult it, and actual
+removal invalidates it before unlinking the message. If a queue operation is
+interrupted, queries return busy until ordinary queue recovery completes,
+instead of recovering and possibly recording delivery themselves.
 
 ## Drivers
 

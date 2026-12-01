@@ -159,7 +159,7 @@ WRAP_UP_TOOLS = 5
 OBSERVATIONAL_OPS = frozenset({
     "files", "read", "diff", "research_read", "vcs_read",
     "command_evidence_read", "experiment_evidence_read", "work_items_read",
-    "queue_read", "message_read", "message_refs",
+    "queue_read", "queue_query", "message_read", "message_refs",
     "result_read", "ready_work_read", "work_order_read", "report_read",
     "snapshot_note_read",
 })
@@ -604,6 +604,7 @@ class Context(ContextFinishMixin, ContextDriverMixin, ContextLifecycleMixin,
         "work_order": ContextRoleToolsMixin._op_work_order,
         "queue_write": ContextKernelToolsMixin._op_queue_write,
         "queue_read": ContextKernelToolsMixin._op_queue_read,
+        "queue_query": ContextKernelToolsMixin._op_queue_query,
         "message_read": ContextKernelToolsMixin._op_message_read,
         "message_refs": ContextKernelToolsMixin._op_message_refs,
         "queue_remove": ContextKernelToolsMixin._op_queue_remove,

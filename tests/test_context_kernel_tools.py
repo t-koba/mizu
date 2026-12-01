@@ -1,6 +1,6 @@
 """Context queue/message tool dispatch is owned by an extracted mixin.
 
-The five live queue/message wrappers keep their dispatch keys and reach the
+The live queue/message wrappers keep their dispatch keys and reach the
 kernel queue tool module with the trusted Context as first argument. The
 object/event kernel and its dispatch keys were deleted; no test subject remains
 for them here.
@@ -16,6 +16,7 @@ from mizu.runtime import Context
 _OPS = (
     ("queue_write", "queue_write"),
     ("queue_read", "queue_read"),
+    ("queue_query", "queue_query"),
     ("message_read", "message_read"),
     ("message_refs", "message_refs"),
     ("queue_remove", "queue_remove"),

@@ -47,7 +47,7 @@ from ..errors import Denied, LimitExceeded
 #: Mechanism bounds; none is an operator setting.
 MAX_NAME_CHARS = 64
 MAX_RELATIONS = 64
-MAX_FIELDS = 64
+MAX_FIELDS = 128
 MAX_VALUE_CHARS = 65536
 MAX_ROW_BYTES = 256 * 1024
 MAX_IN_VALUES = 64
@@ -67,12 +67,13 @@ MAX_CALL_BYTES = 64 * 1024 * 1024
 DEFAULT_LIMIT = 256
 INTEGER_LIMIT = (1 << 63) - 1
 
-_TYPES = frozenset({"str", "int", "bool", "datetime"})
+_TYPES = frozenset({"str", "text", "int", "bool", "datetime"})
 _COMPARISONS = frozenset({"eq", "lt", "le", "gt", "ge"})
 _BOOLEANS = frozenset({"and", "or"})
 _JOINS = frozenset({"exists", "not_exists"})
 _QUERY_KEYS = frozenset({"relation", "where", "select", "order", "limit", "count"})
 _IDENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\Z")
+_QUALIFIED_FIELD = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\.[a-z][a-z0-9_-]*\Z")
 _BACKREF = re.compile(r"\\[1-9]")
 
 
@@ -83,6 +84,13 @@ def _identifier(value: Any, where: str) -> str:
     return value
 
 
+def _field_name(value: Any, where: str) -> str:
+    if (isinstance(value, str) and len(value) <= MAX_NAME_CHARS + 4
+            and _QUALIFIED_FIELD.fullmatch(value)):
+        return value
+    return _identifier(value, where)
+
+
 def _text(value: Any, where: str, maximum: int = MAX_VALUE_CHARS) -> str:
     if (not isinstance(value, str) or len(value) > maximum
             or any(unicodedata.category(char) == "Cc" for char in value)):
@@ -90,9 +98,13 @@ def _text(value: Any, where: str, maximum: int = MAX_VALUE_CHARS) -> str:
     return value
 
 
-def _check_value(value: Any, type_name: str, where: str) -> None:
+def _check_value(value: Any, type_name: str, where: str,
+                 *, max_chars: int = MAX_VALUE_CHARS) -> None:
     if type_name == "str":
         _text(value, where)
+    elif type_name == "text":
+        if not isinstance(value, str) or len(value) > max_chars:
+            raise Denied(f"{where} must be a string of at most {max_chars} characters")
     elif type_name == "int":
         if type(value) is not int or not -INTEGER_LIMIT <= value <= INTEGER_LIMIT:
             raise Denied(f"{where} must be a bounded integer")
@@ -139,23 +151,36 @@ def _serialize(row: Mapping[str, Any]) -> bytes:
 
 @dataclasses.dataclass(frozen=True)
 class Relation:
-    """One declared relation: field names to type names, with an optional key field."""
+    """Typed fields, an optional non-null unique key, and a stored row byte bound.
+
+    A nullable value matches an explicit ``eq``/``in`` null literal; ranges,
+    regex and join equality do not match null. Null sorts first ascending.
+    ``text`` accepts multiline stored strings within the row byte bound.
+    """
     name: str
     fields: Mapping[str, str]
     key: str | None = None
+    nullable: frozenset[str] = frozenset()
+    row_bytes: int = MAX_ROW_BYTES
 
     def __post_init__(self) -> None:
         _identifier(self.name, "relation name")
         if not isinstance(self.fields, Mapping) or not 0 < len(self.fields) <= MAX_FIELDS:
             raise Denied("Relation fields must be a bounded table")
         for field, type_name in self.fields.items():
-            _identifier(field, "field name")
+            _field_name(field, "field name")
             if not isinstance(type_name, str) or type_name not in _TYPES:
                 raise Denied(f"Field {field!r} has an unknown type")
+        nullable = frozenset(self.nullable)
+        if nullable - self.fields.keys() or self.key in nullable:
+            raise Denied("Nullable fields must be declared non-key fields")
+        if type(self.row_bytes) is not int or not 1 <= self.row_bytes <= MAX_CALL_BYTES:
+            raise Denied("Relation row byte bound is invalid")
         if self.key is not None:
-            _identifier(self.key, "key field")
+            _field_name(self.key, "key field")
             if self.key not in self.fields:
                 raise Denied("Key field is not declared")
+        object.__setattr__(self, "nullable", nullable)
         object.__setattr__(self, "fields", MappingProxyType(dict(self.fields)))
 
 
@@ -178,8 +203,10 @@ def _row(raw: Any, relation: Relation, where: str, *, subset: bool = False) -> d
     if not valid:
         raise Denied(f"{where} fields do not match the declaration")
     for field, value in raw.items():
-        _check_value(value, relation.fields[field], f"{where}.{field}")
-    if len(_serialize(raw)) > MAX_ROW_BYTES:
+        if value is not None or field not in relation.nullable:
+            _check_value(value, relation.fields[field], f"{where}.{field}",
+                         max_chars=relation.row_bytes)
+    if len(_serialize(raw)) > relation.row_bytes:
         raise Denied(f"{where} exceeds its byte bound")
     return raw
 
@@ -276,6 +303,11 @@ def _pattern(raw: Any) -> re.Pattern[str]:
         raise Denied("Regex pattern is invalid") from exc
 
 
+def _predicate_literal(value: Any, relation: Relation, field: str, where: str) -> Any:
+    return (None if value is None and field in relation.nullable
+            else _literal(value, relation.fields[field], where))
+
+
 def _compile(expr: Any, schemas: Mapping[str, Relation], name: str, depth: int) -> tuple:
     if depth >= MAX_DEPTH:
         raise Denied("Expression nesting exceeds the bound")
@@ -288,14 +320,16 @@ def _compile(expr: Any, schemas: Mapping[str, Relation], name: str, depth: int) 
     if op in _COMPARISONS:
         if set(expr) != {"op", "field", "value"}:
             raise Denied(f"Operation {op!r} has unexpected keys")
-        field = _identifier(expr["field"], "predicate field")
+        field = _field_name(expr["field"], "predicate field")
         if field not in relation.fields:
             raise Denied(f"Field {field!r} is not declared")
-        return (op, field, _literal(expr["value"], relation.fields[field], f"{op} value"))
+        value = (_predicate_literal(expr["value"], relation, field, "eq value") if op == "eq"
+                 else _literal(expr["value"], relation.fields[field], f"{op} value"))
+        return (op, field, value)
     if op == "between":
         if set(expr) != {"op", "field", "low", "high"}:
             raise Denied("between has unexpected keys")
-        field = _identifier(expr["field"], "predicate field")
+        field = _field_name(expr["field"], "predicate field")
         if field not in relation.fields:
             raise Denied(f"Field {field!r} is not declared")
         kind = relation.fields[field]
@@ -307,19 +341,19 @@ def _compile(expr: Any, schemas: Mapping[str, Relation], name: str, depth: int) 
     if op == "in":
         if set(expr) != {"op", "field", "values"}:
             raise Denied("in has unexpected keys")
-        field = _identifier(expr["field"], "predicate field")
+        field = _field_name(expr["field"], "predicate field")
         if field not in relation.fields:
             raise Denied(f"Field {field!r} is not declared")
         values = expr["values"]
         if not isinstance(values, list) or not 1 <= len(values) <= MAX_IN_VALUES:
             raise Denied(f"in values must be a list of at most {MAX_IN_VALUES} items")
-        kind = relation.fields[field]
-        return (op, field, frozenset(_literal(item, kind, "in value") for item in values))
+        return (op, field, frozenset(_predicate_literal(item, relation, field, "in value")
+                                     for item in values))
     if op == "regex":
         if set(expr) != {"op", "field", "pattern"}:
             raise Denied("regex has unexpected keys")
-        field = _identifier(expr["field"], "predicate field")
-        if field not in relation.fields or relation.fields[field] != "str":
+        field = _field_name(expr["field"], "predicate field")
+        if relation.fields.get(field) not in ("str", "text"):
             raise Denied("regex requires a declared string field")
         return (op, field, _pattern(expr["pattern"]))
     if op in _BOOLEANS:
@@ -345,8 +379,8 @@ def _compile(expr: Any, schemas: Mapping[str, Relation], name: str, depth: int) 
             raise Denied(f"{op} on must be a table of at most {MAX_ON} equalities")
         pairs = []
         for left, right in on.items():
-            left = _identifier(left, "left join field")
-            right = _identifier(right, "right join field")
+            left = _field_name(left, "left join field")
+            right = _field_name(right, "right join field")
             if left not in relation.fields or right not in schemas[other].fields:
                 raise Denied("Join names an undeclared field")
             pairs.append((left, right))
@@ -370,7 +404,7 @@ def _compile_query(query: Any, schemas: Mapping[str, Relation]) -> dict:
         if not isinstance(raw, list) or not 1 <= len(raw) <= MAX_SELECT:
             raise Denied(f"select must be a list of at most {MAX_SELECT} fields")
         for item in raw:
-            field = _identifier(item, "select field")
+            field = _field_name(item, "select field")
             if field not in relation.fields or field in select:
                 raise Denied("select names an undeclared or repeated field")
             select.append(field)
@@ -383,7 +417,7 @@ def _compile_query(query: Any, schemas: Mapping[str, Relation]) -> dict:
         for item in raw:
             if not isinstance(item, dict) or set(item) != {"field", "desc"}:
                 raise Denied("order items name a field and a direction")
-            field = _identifier(item["field"], "order field")
+            field = _field_name(item["field"], "order field")
             if field not in relation.fields or field in seen or type(item["desc"]) is not bool:
                 raise Denied("order names an undeclared or repeated field")
             seen.add(field)
@@ -417,19 +451,19 @@ def _compile_query(query: Any, schemas: Mapping[str, Relation]) -> dict:
             "limit": limit, "count": count}
 
 
-def _sort_value(value: Any, type_name: str) -> Any:
-    if type_name == "datetime":
-        return value.astimezone(dt.timezone.utc).isoformat()
-    if type_name == "bool":
-        return int(value)
-    return value
+def _sort_value(value: Any, field: str, relation: Relation) -> tuple:
+    if value is None:
+        return (False,)
+    if relation.fields[field] == "datetime":
+        value = value.astimezone(dt.timezone.utc).isoformat()
+    return (True, value)
 
 
-def _tie_slot(row: Mapping[str, Any], field: str, type_name: str) -> tuple[int, Any]:
+def _tie_slot(row: Mapping[str, Any], field: str, relation: Relation) -> tuple[int, Any]:
     """A comparable slot for an automatic tie field, using only visible values."""
     if field not in row:
         return (0, "")
-    return (1, _sort_value(row[field], type_name))
+    return (1, _sort_value(row[field], field, relation))
 
 
 def _rows(relations: Mapping[str, Sequence[dict]], name: str) -> Sequence[dict]:
@@ -456,7 +490,8 @@ def _has_join(node: tuple | None) -> bool:
 
 def _keyset_binding(query: dict, schemas: Mapping[str, Relation],
                     max_rows: int, max_bytes: int, visibility_id: str) -> str:
-    declared = {name: {"fields": dict(schema.fields), "key": schema.key}
+    declared = {name: {"fields": dict(schema.fields), "key": schema.key,
+                       "nullable": sorted(schema.nullable), "row_bytes": schema.row_bytes}
                 for name, schema in schemas.items()}
     payload = {"query": query, "schemas": declared, "max_rows": max_rows,
                "max_bytes": max_bytes, "visibility_id": visibility_id}
@@ -496,8 +531,8 @@ def _effective_order(plan: dict, relation: Relation) -> tuple[tuple[str, bool], 
 def _ordered_after(current: tuple, previous: tuple,
                    order: tuple[tuple[str, bool], ...], relation: Relation) -> bool:
     for (field, desc), value, before in zip(order, current, previous, strict=True):
-        value = _sort_value(value, relation.fields[field])
-        before = _sort_value(before, relation.fields[field])
+        value = _sort_value(value, field, relation)
+        before = _sort_value(before, field, relation)
         if value != before:
             return value < before if desc else value > before
     return False
@@ -558,7 +593,7 @@ def _evaluate_keyset(source: KeysetSource, relation: Relation, plan: dict,
         raw_after = cursor["after"]
         if not isinstance(raw_after, list) or len(raw_after) != len(order):
             raise Denied("Ordered query continuation key is invalid")
-        after = tuple(_literal(value, relation.fields[field], "continuation key")
+        after = tuple(_predicate_literal(value, relation, field, "continuation key")
                       for value, (field, _) in zip(raw_after, order, strict=True))
     else:
         raise Denied("Ordered query continuation is invalid or stale")
@@ -629,6 +664,8 @@ def _eval(node: tuple, row: dict, schemas: Mapping[str, Relation],
         return _visible_field(row, node[1]) == node[2]
     if op in ("lt", "le", "gt", "ge"):
         left, right = _visible_field(row, node[1]), node[2]
+        if left is None:
+            return False
         if op == "lt":
             return left < right
         if op == "le":
@@ -637,12 +674,13 @@ def _eval(node: tuple, row: dict, schemas: Mapping[str, Relation],
             return left > right
         return left >= right
     if op == "between":
-        return node[2] <= _visible_field(row, node[1]) <= node[3]
+        value = _visible_field(row, node[1])
+        return value is not None and node[2] <= value <= node[3]
     if op == "in":
         return _visible_field(row, node[1]) in node[2]
     if op == "regex":
         value = _visible_field(row, node[1])
-        return node[2].search(value) is not None
+        return value is not None and node[2].search(value) is not None
     if op == "and":
         return all(_eval(item, row, schemas, relations, visible, budget) for item in node[1])
     if op == "or":
@@ -656,8 +694,8 @@ def _eval(node: tuple, row: dict, schemas: Mapping[str, Relation],
         peer = _authorized(raw, other, schemas[other], visible, budget)
         if peer is None:
             continue
-        if (all(_visible_field(row, left) == _visible_field(peer, right)
-                for left, right in pairs)
+        if (all((value := _visible_field(row, left)) is not None
+                and value == _visible_field(peer, right) for left, right in pairs)
                 and (nested is None or _eval(nested, peer, schemas, relations, visible, budget))):
             found = True
             break
@@ -719,9 +757,9 @@ def evaluate(relations: Mapping[str, Sequence[dict]], schemas: Mapping[str, Rela
                         and (relation.key in {field for field, _ in plan["order"]}
                              or relation.key in plan["tie"]))
     for position, row in enumerate(matched):
-        slots = tuple(_sort_value(_visible_field(row, field), relation.fields[field])
+        slots = tuple(_sort_value(_visible_field(row, field), field, relation)
                       for field, _ in plan["order"])
-        slots += tuple(_tie_slot(row, field, relation.fields[field])
+        slots += tuple(_tie_slot(row, field, relation)
                        for field in plan["tie"])
         # Keyed relations already have a total order; otherwise keep one stable
         # position slot when the bounded tuple leaves room for it.

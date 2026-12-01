@@ -11,6 +11,7 @@ from .fs import READ_PAGE_CHARS, SCRIPT_MAX
 from .prompt_sections import WORK_CAPABILITIES
 from .work_item_seed import MAX_ORIGIN_CHARS
 from .work_items import MAX_OPEN_CURSOR_CHARS, MAX_OPEN_PAGE_ROWS, MAX_REVISIONS, STATUSES
+from .kernel.queue_query import MAX_CURSOR_CHARS as QUEUE_QUERY_CURSOR_CHARS, MAX_ROWS as QUEUE_QUERY_ROWS
 from .kernel.queues import PAGE_MAX as QUEUE_PAGE_MAX
 
 
@@ -727,6 +728,15 @@ DEFINITIONS = {
                         "cursor": KERNEL_CURSOR_SCHEMA,
                         "limit": {"type": "integer", "minimum": 1, "maximum": QUEUE_PAGE_MAX}},
                        ("queue",))),
+    "queue_query": ("Query one readable queue's retained message facts in descending sequence "
+                    "order without recording delivery. Example query: "
+                    '{"where":{"op":"eq","field":"body.topic","value":"build"},"select":["id","seq"]}. '
+                    f"Optional limit is 1–{QUEUE_QUERY_ROWS}. Declared scalar body fields are null until "
+                    "due at view_at. Pass next unchanged with the same query, even on empty "
+                    "pending pages; a changed view or queue refuses continuation.",
+                    obj({"queue": KERNEL_NAME_SCHEMA,
+                         "query": {"type": "object", "maxProperties": 6, "additionalProperties": True},
+                         "cursor": text(QUEUE_QUERY_CURSOR_CHARS)}, ("queue",))),
     "message_read": ("Read one message by its 32-hex id if your role may read its queue. The host "
                      "binds the role; no author or queue argument is accepted.",
                      obj({"id": KERNEL_ID_SCHEMA}, ("id",))),
@@ -770,6 +780,7 @@ STATE_READ_CAPABILITIES = {
 KERNEL_CAPABILITIES = {
     "queue_write": frozenset({"queues"}),
     "queue_read": frozenset({"queues"}),
+    "queue_query": frozenset({"queues"}),
     "message_read": frozenset({"queues"}),
     "message_refs": frozenset({"queues"}),
     "queue_remove": frozenset({"queues"}),

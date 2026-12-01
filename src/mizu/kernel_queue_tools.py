@@ -10,6 +10,7 @@ them.
 from __future__ import annotations
 
 from .errors import Denied
+from .kernel.queue_query import query_queue
 from .protocol import DEFINITIONS, operation_allowed, validate
 
 
@@ -39,6 +40,12 @@ def queue_read(context, args: dict) -> dict:
     if "limit" in args:
         options["limit"] = args["limit"]
     return context.project.kernel_queues.read(args["queue"], _actor(context), **options)
+
+
+def queue_query(context, args: dict) -> dict:
+    _gate(context, "queue_query", args)
+    return query_queue(context.project.kernel_queues, args["queue"], _actor(context),
+                       query=args.get("query", {}), cursor=args.get("cursor"))
 
 
 def message_read(context, args: dict) -> dict:
