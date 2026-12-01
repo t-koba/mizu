@@ -369,7 +369,10 @@ not fit, narrow `select`. Results include `rows`, `view_at`, `next`, `pending`,
 with `more: null`; continue using the opaque `next` cursor unchanged with the
 same query. When exhausted, `next` is null and `more` and `pending` are false.
 If the configured tool response cap is smaller, use `result_read` first to
-retrieve the complete query page.
+retrieve the complete query page. A later root that cannot fit the remaining
+shared examined-row budget returns the accumulated page (possibly empty) with
+a cursor after the last fully evaluated root; the unfinished root is retried
+on the next page. A first root that cannot fit a fresh budget is refused.
 
 The cursor pins the query, schema, actor's view, time and queue revision. It is
 replayable deterministically on the unchanged view; drop it to cancel or start

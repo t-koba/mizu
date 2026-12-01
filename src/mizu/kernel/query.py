@@ -278,6 +278,10 @@ _RelationInput = Sequence[dict] | KeysetSource | LookupSource
 _PeerReader = Callable[[str, _JoinPairs, dict, tuple | None], Iterator[dict]]
 
 
+class _RowBudgetExceeded(LimitExceeded):
+    """Internal signal separating shared row exhaustion from source failures."""
+
+
 class _Budget:
     """Per-call count of authorized rows examined, including nested relations."""
     __slots__ = ("max_rows", "examined")
@@ -288,7 +292,8 @@ class _Budget:
 
     def take(self) -> None:
         if self.examined >= self.max_rows:
-            raise LimitExceeded(f"Query exceeded the bound of {self.max_rows} examined rows")
+            raise _RowBudgetExceeded(
+                f"Query exceeded the bound of {self.max_rows} examined rows")
         self.examined += 1
 
 
@@ -697,20 +702,28 @@ def _evaluate_keyset(source: KeysetSource, relation: Relation, plan: dict,
     try:
         iterator = source.iter_after(after)
         for raw in iterator:
-            row = _authorized(raw, relation.name, relation, visible, budget)
-            if row is None:
-                # An ordered source is already an authorized view. Skipping a
-                # denied row here could make hidden data affect continuation.
-                raise Denied("Ordered query source contains an unauthorized row")
-            raw_key = tuple(_visible_field(raw, field) for field, _ in order)
-            view_key = tuple(_visible_field(row, field) for field, _ in order)
-            if raw_key != view_key:
-                raise Denied("Ordered query source key is not visible")
-            if after is not None and not _ordered_after(view_key, after, order, relation):
-                raise Denied("Ordered query source did not seek strictly after its cursor")
-            if last_key is not None and not _ordered_after(view_key, last_key, order, relation):
-                raise Denied("Ordered query source returned a repeated or reversed key")
-            matches = plan["where"] is None or _eval(plan["where"], row, peers)
+            try:
+                row = _authorized(raw, relation.name, relation, visible, budget)
+                if row is None:
+                    # An ordered source is already an authorized view. Skipping a
+                    # denied row here could make hidden data affect continuation.
+                    raise Denied("Ordered query source contains an unauthorized row")
+                raw_key = tuple(_visible_field(raw, field) for field, _ in order)
+                view_key = tuple(_visible_field(row, field) for field, _ in order)
+                if raw_key != view_key:
+                    raise Denied("Ordered query source key is not visible")
+                if after is not None and not _ordered_after(view_key, after, order, relation):
+                    raise Denied("Ordered query source did not seek strictly after its cursor")
+                if last_key is not None and not _ordered_after(view_key, last_key, order, relation):
+                    raise Denied("Ordered query source returned a repeated or reversed key")
+                matches = plan["where"] is None or _eval(plan["where"], row, peers)
+            except _RowBudgetExceeded as exc:
+                if last_key == after:
+                    raise LimitExceeded(str(exc)) from None
+                pending = _source_has_after(source, last_key)
+                if not pending:
+                    raise Denied("Ordered query source ended before its current row")
+                break
             if matches:
                 projected = ({field: _visible_field(row, field) for field in plan["select"]}
                              if plan["select"] else dict(row))

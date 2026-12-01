@@ -361,6 +361,56 @@ class KernelQueryTests(unittest.TestCase):
         self.assertEqual(last["rows"], [{"id": "m2"}])
         self.assertFalse(last["pending"])
 
+    def test_keyset_later_join_budget_exhaustion_preserves_progress(self):
+        where = {"op": "not_exists", "relation": "r", "on": {"id": "to_id"},
+                 "where": {"op": "eq", "field": "ref_author", "value": "alice"}}
+        nonmatching = [
+            {"from_id": "r2", "to_id": "m2", "ref_author": "bob"},
+            {"from_id": "r3", "to_id": "m2", "ref_author": "carol"},
+        ]
+
+        # m1 consumes its root and one matching peer but emits nothing. m2
+        # cannot fit in the remaining budget, so return an empty continuation
+        # after m1 and retry m2 on the next page.
+        refs = MemoryLookupSource("r", {
+            ("m1",): [{"from_id": "r1", "to_id": "m1", "ref_author": "alice"}],
+            ("m2",): nonmatching,
+        })
+        sources = {"m": self.message_index(MESSAGES[:2]), "r": refs}
+        first = self.keyset_join_page(where, sources, limit=1, max_rows=3)
+        self.assertEqual(first["rows"], [])
+        self.assertTrue(first["pending"])
+        self.assertEqual(first["next"]["after"], [1, "m1"])
+        second = self.keyset_join_page(where, sources, limit=1, max_rows=3,
+                                       cursor=first["next"])
+        self.assertEqual(second["rows"], [{"id": "m2"}])
+        self.assertFalse(second["pending"])
+
+        # With a larger output limit, retain an earlier result if a later
+        # root's peers exhaust the page budget.
+        refs = MemoryLookupSource("r", {("m2",): nonmatching})
+        sources = {"m": self.message_index(MESSAGES[:2]), "r": refs}
+        first = self.keyset_join_page(where, sources, limit=2, max_rows=3)
+        self.assertEqual(first["rows"], [{"id": "m1"}])
+        self.assertTrue(first["pending"])
+        self.assertEqual(first["next"]["after"], [1, "m1"])
+        second = self.keyset_join_page(where, sources, limit=2, max_rows=3,
+                                       cursor=first["next"])
+        self.assertEqual(second["rows"], [{"id": "m2"}])
+        self.assertFalse(second["pending"])
+
+    def test_keyset_lookup_limit_errors_are_not_mistaken_for_budget_boundaries(self):
+        class FailingLookup(MemoryLookupSource):
+            def lookup(self, pairs, outer, predicate):
+                if outer["id"] == "m1":
+                    return iter(())
+                raise LimitExceeded("lookup source failure")
+
+        where = {"op": "not_exists", "relation": "r", "on": {"id": "to_id"}}
+        sources = {"m": self.message_index(MESSAGES[:2]), "r": FailingLookup("r", {})}
+        with self.assertRaisesRegex(LimitExceeded, "lookup source failure"):
+            self.keyset_join_page(where, sources, limit=2, max_rows=3)
+
     def test_keyset_cursor_binds_each_lookup_in_recursive_existence(self):
         where = {"op": "exists", "relation": "r", "on": {"id": "to_id"}, "where": {
             "op": "not_exists", "relation": "d", "on": {"from_id": "msg_id"},
