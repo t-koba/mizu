@@ -1215,8 +1215,10 @@ top of `ci_wake`, `check_result_wake`, queue wake declarations and
 (default `true`, must be a boolean) separately enables or refuses the held
 snapshot-fact route for that role; setting it to `false` means the role never
 receives those facts even when `held_fact` is listed. System-created snapshots
-have no author. An external publication emits `published` only when its receipt
-binds the exact retained snapshot; an unbound receipt does not wake an author.
+have no author and do not wake a role. `mizu publication record` records a
+`published` held fact only when `--snapshot-id` binds the receipt to the exact
+retained snapshot and its code digest. Unbound, unavailable or mismatched
+snapshots create no fact; `event_wakes` and `held_fact_wake` still gate delivery.
 
 A role subscribing to `unit_failure` sees at most one row per other configured
 source role: the latest fact under `health/events/<source>.json` whose
