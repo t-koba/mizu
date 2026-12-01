@@ -913,17 +913,22 @@ create-only record under `evidence/ci-waits/<item>.<rev>.result.json` (128 KiB,
 bounded no-follow reads). It binds the item ID, blocked revision, holder,
 publication ID, branch, SHA, normalized wait digest, declared check states and
 available run IDs; `publication_ci` results also bind the snapshot ID and code
-digest of the original pinned wait. Every snapshot-bound result carries the
-host-derived `snapshot_relation`: `exact` when the receipt is for the pinned
-snapshot itself, or `strict_descendant` only after the complete retained parent
-chain has been verified. Descendant results also carry
-`observed_snapshot:{snapshot_id,code_digest}` for the exact observed
-descendant; the publication ID, branch and SHA name that descendant's unique
-receipt. The relation is part of the immutable `ci.wait` payload and its digest,
-so the worker can interpret the result from the event without consulting this
-document. Delivery and explicit acknowledgement revalidate this **frozen**
-manifest, relation, ancestry, receipt uniqueness and exact-SHA check binding,
-never reselecting a later descendant or querying a moving head.
+digest of the original pinned wait. Every snapshot-bound result carries the host-derived `snapshot_relation`:
+`exact` when the receipt is for the pinned snapshot itself, or
+`strict_descendant` only after strict ancestry has been verified. Descendant
+results also bind the exact `observed_snapshot:{snapshot_id,code_digest}` and a
+positive `ancestry_distance` measured in parent edges; the publication ID,
+branch and SHA name that descendant's unique receipt. The distance is not
+trusted by itself: delivery, acknowledgement and later evidence reads verify it
+against immutable lifting facts or a bounded parent walk for short chains. For
+a resumed proof, the terminal record retains the exact host checkpoint and
+replays its last hop and bounded suffix. Both forms must reach the exact pin
+and need not reopen its manifest. Missing or corrupt proof inputs remain
+unreadable, never success or proof of non-ancestry. The relation and distance are part of the
+immutable `ci.wait` payload and its digest. Delivery and explicit
+acknowledgement revalidate this **frozen** binding, ancestry proof, receipt
+uniqueness and exact-SHA check binding, never reselecting a later descendant or
+querying a moving head.
 Already retained evidence remains readable after history rolls forward or the
 policy is disabled. The result retains `kind:"ci"` and the same shared event/ack
 route. It includes conclusion and observation time. When the provider reports
