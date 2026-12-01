@@ -806,30 +806,17 @@ There is no deadline, automatic retry/CI dispatch, promotion, or item transition
 The existing daemon's configured observation cadence is used, not a writer
 polling deadline. Unrelated work remains schedulable.
 
-The recorded requests are visible per day. `vcs_read` with the `ci_requests` op
-lists the project's recorded CI requests from local durable evidence, grouped
-by UTC day: each day row counts the requests made on that day and names the
-work items they covered, next to the request's own identity, workflows and
-provider run identities. An attempt is dated by its dispatch marker: the day the adapter was called,
-and a later answer never moves it, whether or not the provider created a run. Each row also names its explicit attempt number. A dispatch with no outcome is
-listed as `unresolved` until an explicit same-attempt request obtains validated
-runs or typed `not_dispatched` from the adapter's non-dispatch `reconcile_runs`
-query. Unknown/malformed/lost answers leave it unresolved. Time never settles
-an attempt or authorizes another dispatch; only durable `not_dispatched` permits
-an explicit next numbered attempt. Legacy timeout-unknown records stay immutable
-and unresolved until a digest-bound resolution sidecar supplies a validated
-provider answer (see [CI dispatch uncertainty](ci-acceptance.md#ci-dispatch-uncertainty-independent-of-acceptance)).
-`possibly_duplicate_spend` records risk at dispatch time: a new attempt sets it
-if any earlier exact attempt is unresolved or has validated runs. Only validated
-no-spend outcomes for every earlier attempt clear future risk; missing, unreadable
-or over-budget history retains it (`ci_requests.record_limit`, default 1000 prior
-attempts). Later reconciliation never rewrites historical flags. Retry permission
-remains tied solely to the immediate predecessor's validated `not_dispatched`.
-Read-only listings and status polling never settle markers, and no request is
-retried automatically. An unreadable or invalid outcome stays unresolved,
-never inferred from absent provider status. The listing is bounded (`total`, `truncated` and `scan_stopped`);
-invalid records are not returned unvalidated, a dispatch whose marker cannot be
-validated is not listed, and no provider is contacted.
+`vcs_read` with the `ci_requests` op lists local workflow attempts by UTC
+marker day, with covered-item associations and known provider run identities.
+One new batch may add several rows; historical batch rows remain grouped as
+recorded. Each row is `resolved`, `not_dispatched` or `unresolved`. Validated
+partial outcomes survive unknown or omitted siblings. Only the exact workflow's
+durable `not_dispatched` permits its next numbered attempt. Same-attempt replay
+can observe unresolved workflows without dispatching; read-only listings and
+status polling cannot settle them. Invalid outcome evidence stays unresolved,
+and an invalid marker is not listed. Pagination and scan bounds are reported
+as `total`, `truncated` and `scan_stopped`. See [CI dispatch uncertainty](ci-acceptance.md#ci-dispatch-uncertainty-independent-of-acceptance)
+for exact identity, legacy evidence and `possibly_duplicate_spend`.
 
 Runner wall time is separate from this local count view. `vcs_read` with
 `ci_costs` derives an explicitly partial observed subtotal for a page of
@@ -853,23 +840,15 @@ subtotals are page-local, not additive across pages or polls. No enumeration
 completeness is proven; `observed_wall_seconds` is null without timed execution
 evidence, and all coverage remains `partial`. The measure is runner wall time,
 not billing or savings. See ADR-037 and the configuration protocol for the
-exact schema, bounds, repository attestation and failure behavior. Existing
-`ci_requests` counts and CI scheduling policy are unchanged.
+exact schema, bounds, repository attestation and failure behavior. CI scheduling
+policy is unchanged.
 
-A run's own record names the CI requests that run made. The run record
-carries `ci_requests`: the entries for the requests, each with the request
-identity, the UTC day it was made, its workflows, the work items it covered
-and whether it is `resolved`, `not_dispatched` or `unresolved` (legacy run
-records may still say `unknown`),
-plus the attempt number, bounded reason code, and `possibly_duplicate_spend`
-flag. An attempt is named before the adapter call, because a CI run may have
-been spent from there on; terminal outcomes update its state without erasing
-the attempt. The day it was made is the day it was dispatched, and the answer that
-arrives later does not move it. The list holds at
-most 16 entries and the total is reported beside it, so a truncated list is
-visible rather than silent. A replay of an already recorded request made no
-new run, so it adds nothing to the list. An explicit unresolved-attempt query
-records its validated resolution as an observation, not a new dispatch.
+A run's `ci_requests` lists the workflow attempts it began, with their IDs,
+workflow names, UTC dispatch day, attempt number, covered items, state, bounded
+reason code and `possibly_duplicate_spend` flag. Entries are named before the
+adapter starts, then updated as terminal outcomes are recorded. The list holds
+at most 16 entries and reports the total. An exact replay or observation-only
+reconciliation adds no new dispatch entry.
 
 A CI request may cover work items. `vcs_request` takes an optional `covered`
 list of at most 16 entries, each naming a work item, the revision it is
@@ -878,20 +857,16 @@ validated before the provider is called, so an unknown item, a stale
 revision, or an item that cannot take the wait never spends a run, and the
 request's durable record keeps the covered set, so the request's wall time is
 attributable to what it covered.
-After successful dispatch is recorded, the product registers the same
-receipt-pinned CI wait on each covered item: the item becomes `blocked` with
-that wait, and its holder keeps the completion decision, green or red. A
-`not_dispatched` attempt registers no waits and leaves the covered items
-unchanged; its response marks all requested coverage `not_applied`. A replay never spends
-a second run: successful outcomes return the recorded result and can complete
-a coverage whose registration was interrupted. An unresolved-attempt query can
-also reconcile this recorded coverage after validating runs; uncertainty cannot
-register or complete waits. Only durable no-spend permits a new dispatch attempt. Coverage never applies to no-spend outcomes. A replay reports the requested items the recorded request does not
-cover as not applied, and the recorded request's coverage governs the rest:
-the comparison is by item identity, so the same items in another order are
-the same coverage. Covering work items needs the
-work-item capability and automatic CI polling, because a wait that nothing
-observes would never resolve.
+After at least one validated run is recorded, the product registers the same
+receipt-pinned CI wait on each covered item. The item becomes `blocked`, and
+its holder keeps the completion decision, green or red. All listed checks must
+have terminal evidence at the exact SHA; a provider refusal does not settle a
+check, and a subsequent retry does not change the wait's check set. Without
+any validated run, the call leaves coverage unchanged and reports it as
+`not_applied`. Replaying or reconciling known runs can complete the original
+coverage registration without new dispatch. Requested items outside the recorded
+coverage are reported as not applied. Covering work items requires the work-item
+capability and automatic CI polling.
 
 Registration requires `[vcs].poll_enabled = true` and a configured trusted
 adapter, otherwise it fails closed. An active polling daemon is needed to

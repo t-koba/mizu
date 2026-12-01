@@ -1192,6 +1192,66 @@ class PublicationCiWaitTests(CiWaitFixture):
         self.assertEqual(self.author_facts(), retained)
         self.assertFalse((self.project.root / ci_waits._AUTHOR_PENDING).exists())
 
+    def test_partial_workflow_dispatch_retry_preserves_all_publication_ci_checks(self):
+        workflows = ["lint", "package", "unit"]
+        item = self.block(wait={**self.wait, "checks": workflows})
+        receipt = self.receipt_for()
+        publication = receipt["publication_id"]
+        self.config = dataclasses.replace(self.config, vcs={**self.config.vcs, "request_grant": True})
+        context = self.reader(capabilities=("vcs_request",))
+        ledger = ci_requests.CiRequests(self.project.root)
+        invocations = []
+
+        def provider(settings, request, *, cancel, before_invoke):
+            self.assertEqual(request["op"], "request_runs")
+            self.assertEqual((request["publication_id"], request["sha"]), (publication, SHA))
+            invocations.append([(row["workflow"], row["attempt"]) for row in request["workflows"]])
+            before_invoke()
+            outcomes = []
+            for row in request["workflows"]:
+                workflow, attempt = row["workflow"], row["attempt"]
+                self.assertEqual(row["request_id"], ci_requests.request_id(publication, SHA, [workflow], attempt))
+                self.assertIsNotNone(ledger.dispatched(row["request_id"]))
+                self.assertIsNone(ledger.outcome(row["request_id"]))
+                if workflow == "package" and attempt == 1:
+                    outcomes.append({**row, "outcome": "not_dispatched", "reason_code": "provider_rejected"})
+                else:
+                    outcomes.append({**row, "outcome": "run", "run": {
+                        "workflow": workflow, "run_id": "run-" + workflow, "head_sha": SHA}})
+            return {"publication_id": publication, "sha": SHA, "outcomes": outcomes}
+
+        def request(names, attempt=1):
+            return context.handle("vcs_request", {"publication_id": publication,
+                                                 "workflows": names, "attempt": attempt})
+
+        def check(workflow, state="success"):
+            return {"check": workflow, "sha": SHA, "state": state, "run": "run-" + workflow}
+
+        checks = [check("lint"), check("unit")]
+        with patch("mizu.vcs.invoke", side_effect=provider):
+            initial = request(workflows)
+            self.assertEqual([(row["workflow"], row["outcome"]) for row in initial["outcomes"]],
+                             [("lint", "run"), ("package", "not_dispatched"), ("unit", "run")])
+            self.assertEqual(initial["outcomes"][1]["reason_code"], "provider_rejected")
+            self.assertEqual({tuple(row["workflows"]): row["state"] for row in ledger.page()["items"]},
+                             {("lint",): "resolved", ("package",): "not_dispatched", ("unit",): "resolved"})
+            self.poll(checks)
+            self.assertIsNone(ci_waits.terminal_evidence(self.store, item))
+            with self.assertRaisesRegex(Denied, "preceding"):
+                request(workflows, attempt=2)
+            retry = request(["package"], attempt=2)
+            self.assertEqual(retry["runs"][0]["run_id"], "run-package")
+            self.assertTrue(request(list(reversed(workflows)))["replayed"])
+        self.assertEqual(invocations, [[("lint", 1), ("package", 1), ("unit", 1)], [("package", 2)]])
+        self.assertEqual(context.ci_request_summary()["total"], 4)
+        self.poll(checks + [check("package", "pending")])
+        self.assertIsNone(ci_waits.terminal_evidence(self.store, item))
+        self.poll(checks + [check("package")])
+        terminal, _ = ci_waits.terminal_evidence(self.store, item)
+        self.assertEqual(terminal["payload"]["publication_id"], publication)
+        self.assertEqual(terminal["payload"]["conclusion"], "success")
+
+
     def test_publication_rebinding_preserves_age_without_releasing_pending_or_unknown_waits(self):
         from test_blocked_wait_age import clock
         with clock(0) as start:
