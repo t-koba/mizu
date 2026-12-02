@@ -2397,13 +2397,16 @@ class QueueStore:
             return 0
         if directory.is_symlink() or not directory.is_dir():
             raise Denied("Corrupt retirement directory")
-        with os.scandir(directory) as entries:
-            names = [entry.name for entry in itertools.islice(
-                entries, MAX_RETIRE_RECONCILE if limit is None else limit)]
+        names = self._batch(directory, MAX_RETIRE_RECONCILE if limit is None else limit)
         for name in names:
-            if not name.endswith(".json"):
-                continue
             path = directory / name
+            if name.startswith(ATOMIC_WRITE_TEMP_PREFIX):
+                if path.is_symlink() or not path.is_file():
+                    raise Denied("Corrupt retirement staging entry")
+                self._unlink_synced(path)
+                continue
+            if not name.endswith(".json"):
+                raise Denied("Corrupt retirement directory entry")
             intent = self._read_retire_intent(path)
             if intent is None:
                 continue

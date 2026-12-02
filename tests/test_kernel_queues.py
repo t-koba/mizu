@@ -1549,6 +1549,57 @@ class QueueStoreTests(unittest.TestCase):
                          / f"{live['seq']:020d}.json").exists())
         self.assertEqual(reopened.message(live["id"], "role:alpha"), live)
 
+    def test_retirement_reconciliation_cleans_staging_names_before_bounded_intents(self):
+        root = self.root / "retire-staging"
+        store = QueueStore(root, self.queues)
+        message = store.append("notes", {}, "host", now=NOW)
+        finish = store._finish_retirement
+        with patch.object(store, "_finish_retirement", side_effect=OSError("interrupt cleanup")):
+            with self.assertRaisesRegex(OSError, "interrupt cleanup"):
+                store._remove_message("notes", message["seq"], message)
+        retire = root / "queues" / "retire"
+        intent = retire / (message["id"] + ".json")
+        self.assertTrue(intent.exists())
+        staging = [retire / f"{queue_module.ATOMIC_WRITE_TEMP_PREFIX}{number:04d}"
+                   for number in range(128)]
+        for path in staging:
+            path.write_bytes(b"abandoned staging file")
+
+        class Entries:
+            def __init__(self, names):
+                from types import SimpleNamespace
+                self.entries = iter(SimpleNamespace(name=name) for name in names)
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_):
+                return False
+
+            def __iter__(self):
+                return self.entries
+
+        scandir = queue_module.os.scandir
+
+        def staging_first(path):
+            if Path(path) != retire:
+                return scandir(path)
+            with scandir(path) as entries:
+                names = [entry.name for entry in entries]
+            names.sort(key=lambda name: (not name.startswith(queue_module.ATOMIC_WRITE_TEMP_PREFIX), name))
+            return Entries(names)
+
+        with (patch.object(queue_module.os, "scandir", side_effect=staging_first),
+              patch.object(store, "_finish_retirement", wraps=finish) as reconcile):
+            # Each pass sees the same stable enumeration order; the bounded
+            # batch deletes staging artifacts, then reaches the real intent.
+            for _ in range(64):
+                self.assertEqual(store._reconcile_retirements(limit=2), 2)
+            self.assertEqual(store._reconcile_retirements(limit=2), 1)
+            reconcile.assert_called_once()
+        self.assertFalse(intent.exists())
+        self.assertTrue(all(not path.exists() for path in staging))
+
     def test_retirement_reconciliation_is_bounded_and_idempotent(self):
         root = self.root / "retire-bounded"
         store = QueueStore(root, self.queues)
