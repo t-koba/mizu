@@ -66,6 +66,9 @@ event for each later message. Never link a live event to the seal. This forms a
 single linear descendant chain; a fork, unlinked same-item event, duplicate seed
 or event interleaved with a conversion generation makes replay fail closed.
 Deterministic inventory/v1 rows remain archival, not live descendants.
+An inventory row is already a complete current-state projection, so its revision
+may be greater than one; replay loads it as the fallback view rather than as a
+revision-1 lifecycle seed.
 
 In this example, an outside-fact wait is an immediately delivered `kind=wait`
 message whose `body` is a string containing JSON text for an object describing

@@ -343,6 +343,12 @@ def project(messages, schema=None) -> list[dict]:
             continue
         kind, item, rev = body["kind"], body["item"], body["rev"]
         current = states.get(item)
+        if row["id"] in inventory_ids:
+            # Inventory rows are complete snapshots, not revision-1 lifecycle seeds.
+            if current is not None:
+                raise ConversionError("inventory projection conflicts with replayed events")
+            states[item] = dict(body)
+            continue
         if kind == "item":
             if current is not None:
                 raise ConversionError("duplicate work item seed")

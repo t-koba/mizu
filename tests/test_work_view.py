@@ -470,6 +470,28 @@ class WorkView(Fixture):
 
 
 class ReplayRules(unittest.TestCase):
+    def test_noninitial_inventory_is_a_complete_current_view(self):
+        inventory = row("item", ITEM_A, 3, 1, status="blocked", body="current view")
+        inventory["id"] = VIEW.inventory_message_id(ITEM_A, 3, "blocked")
+
+        state = VIEW.project([inventory], SCHEMA)
+
+        self.assertEqual(len(state), 1)
+        self.assertEqual((state[0]["rev"], state[0]["status"], state[0]["body"]),
+                         (3, "blocked", "current view"))
+
+    def test_noninitial_inventory_survives_an_unsealed_v2_seed(self):
+        inventory = row("item", ITEM_A, 3, 1, status="doing", body="current view")
+        inventory["id"] = VIEW.inventory_message_id(ITEM_A, 3, "doing")
+        seed = row("item", ITEM_A, 1, 2, body="partial conversion")
+        seed["id"] = VIEW.chain_message_id(ITEM_A, 1, "item")
+
+        state = VIEW.project([inventory, seed], SCHEMA)
+
+        self.assertEqual(len(state), 1)
+        self.assertEqual((state[0]["rev"], state[0]["status"], state[0]["body"]),
+                         (3, "doing", "current view"))
+
     def test_replay_keeps_declared_fields_and_sorts_items(self):
         seed_b = row("item", ITEM_B, 1, 1, title="B", status="open", body="B body",
                      origin=canonical("b-origin").decode().rstrip("\n"),
