@@ -39,8 +39,9 @@ absent wait.
 ``item`` seeds revision 1; a ``transition`` advances exactly one revision and
 replaces the declared field set; a ``wait`` must name the current revision and
 adds the parsed wait object under ``wait``; a ``completion`` must name the
-current terminal revision. Immutable seed ``origin`` is carried forward, and
-declared ``holder`` principals are kept verbatim. A completion's ``proof``
+current terminal revision. A done item reopens only through an audited
+challenge; dropped work can only be corrected to done. The seed's ``origin``
+and declared ``holder`` principals are carried forward. A completion's ``proof``
 must come with a canonical ``proof_bundle`` string; replay parses and rehashes
 that bundle to bind the digest before accepting the completion, so the attested
 evidence stays inspectable after the dedicated store is retired. Its byte bound
@@ -344,6 +345,8 @@ def replay_item(events: list[tuple[dict, dict]], schema: dict,
                 raise ConversionError("work transition revision gap")
             previous_status = current["status"]
             reopening = previous_status == "done" and body["status"] == "open"
+            if previous_status == "dropped" and body["status"] != "done":
+                raise ConversionError("dropped work can only be corrected to done")
             if previous_status == "done" and not reopening:
                 raise ConversionError("completed work requires an audited reopen transition")
             marker = reopen_markers.get(row["id"])

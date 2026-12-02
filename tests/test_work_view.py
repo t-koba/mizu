@@ -622,6 +622,25 @@ class WorkView(Fixture):
         with self.assertRaisesRegex(VIEW.ConversionError, "revision headroom"):
             VIEW.project(high_chain, SCHEMA)
 
+    def test_dropped_work_is_terminal_except_for_done_correction(self):
+        seed = row("item", ITEM_A, 1, 1, author="role:worker", status="open")
+        dropped = row("transition", ITEM_A, 2, 2, author="role:worker", status="dropped",
+                      reason="Superseded")
+        dropped_proof = row("completion", ITEM_A, 2, 3, author="role:worker",
+                            status="dropped", **proof_fields({}))
+        invalid = row("transition", ITEM_A, 3, 4, author="role:worker", status="open")
+        with self.assertRaisesRegex(
+                VIEW.ConversionError, "dropped work can only be corrected to done"):
+            VIEW.project([seed, dropped, dropped_proof, invalid], SCHEMA)
+
+        corrected = row("transition", ITEM_A, 3, 4, author="role:worker", status="done",
+                        reason="Correct the disposition")
+        correction_proof = row("completion", ITEM_A, 3, 5, author="role:worker",
+                               status="done", **proof_fields({}))
+        view = VIEW.project([seed, dropped, dropped_proof, corrected, correction_proof], SCHEMA)[0]
+        self.assertEqual(view["status"], "done")
+        self.assertEqual(view["reason"], "Correct the disposition")
+
     def test_declared_revision_bound_rejects_unrepresentable_queue_event(self):
         seed = row("item", ITEM_A, 1, 1, author="role:worker", status="open")
         beyond_limit = row("transition", ITEM_A, 257, 2, author="role:worker", status="doing")

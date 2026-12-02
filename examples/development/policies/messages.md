@@ -45,13 +45,14 @@ authoritative; legacy wait objects are preserved without being reinterpreted.
 A work item is a message. The declared `rev` range is 1-256, preserving the
 current store ceiling; both shipped queue schemas enforce it before replay.
 Native live threads, even before cutover when they are present, use a linear
-reference chain: the seed has no work predecessor,
-and each transition, wait or completion refers to exactly the immediately
-preceding work message whose state it changes. Replay verifies these links so
+reference chain. The seed has no work predecessor; each transition, wait or
+completion refers to exactly the immediately preceding work message whose
+state it changes. Replay verifies these links so
 unlinked events and forks are refused rather than creating a view a fact reader
-cannot traverse. Once `work` is authoritative, preserve these direct links
-throughout the thread. A wait is visible work context, not a kernel wait state
-or a gate that hides the item.
+cannot traverse. Replay permits a done-to-open edge only with an audited
+challenge and allows a dropped item to be corrected only to done. Once `work` is
+authoritative, preserve these direct links throughout the thread. A wait is
+visible work context, not a kernel wait state or a gate that hides the item.
 
 Before cutover, the host converter appends conversion evidence; any native
 live thread remains non-authoritative. At cutover, `role:worker` is the sole
