@@ -22,9 +22,9 @@ Layout under the project root:
   queues/refs/<id>/to.json                 bounded {id, queue, seq, author} pointers to referrers;
                                            legacy pointers may omit author, which is unknown
   queues/intent.json                       one in-flight append/removal (crash recovery)
-  queues/retire/<id>.json                  durable retirement intent naming a removed
-                                           message's outgoing refs and generated-id
-                                           fact, finished by a bounded retention pass
+  queues/{retire,retire-next.d}/<id>.json  durable retirement intents in rotating buckets
+  queues/retire-phase.bin                 empty file selects retire/; absent selects retire-next.d/
+  queues/retire-conflicts.d/               quarantined duplicates, never cleanup evidence
   locks/queues.lock                        serialises writes
   wake/<role>                              touched on a due append or a declared
                                            removal wake for a reader of the message
@@ -50,13 +50,14 @@ import itertools
 import os
 import re
 import secrets
+import stat
 from pathlib import Path
 from types import MappingProxyType
 from typing import Any, Iterator, Mapping, Sequence
 
-from ..errors import Busy, ConfigError, Denied
+from ..errors import Busy, ConfigError, Denied, LimitExceeded
 from ..fs import (ATOMIC_WRITE_TEMP_PREFIX, atomic_write, canonical, digest, identifier,
-                  loads_finite, lock, mkdir, now as clock, safe_read, sync_dir)
+                  loads_finite, lock, mkdir, now as clock, rename_exclusive, safe_read, sync_dir)
 
 #: Mechanism bounds: one MiB body (docs/kernel.md), pages of 64 capped at 512,
 #: bounded reference indexes and retention work per append/read.
@@ -88,6 +89,7 @@ _REMOVED_KEYS = frozenset({"by", "at", "id"})
 _LEGACY_REMOVED_KEYS = frozenset({"by", "at"})
 _SKIP_KEYS = frozenset({"runs", "gates"})
 _SKIP_UNTIL_KEYS = frozenset({"runs", "gates", "until"})
+_RETIRE_BUCKETS = ("retire-next.d", "retire")
 _RETIRE_KEYS = frozenset({"id", "queue", "seq", "id_generated", "refs", "pruned", "replaces"})
 _RETENTION_KEYS = frozenset({"seq", "scanned", "sweep", "revision", "legacy_scanned",
                              "legacy_next", "compact_from"})
@@ -882,7 +884,8 @@ class QueueStore:
         if pointer is None or (pointer["queue"], pointer["seq"]) != (queue, seq):
             return True  # replay after pointer unlink, possibly after id reuse
         if (self._present(self._body_path(queue, seq))
-                or self._present(self._retire_path(message_id)) or self._refs_to(message_id) or self._replacement_holds(message_id)
+                or self._retire_pending(message_id) or self._refs_to(message_id)
+                or self._replacement_holds(message_id)
                 or ("legacy_at" not in pointer and not {"operation", "removal"} & pointer.keys())
                 or ("legacy_at" in pointer and stamp - _instant(pointer["legacy_at"], "legacy id time") < age)
                 or any(self._pointer_operation(message_id, pointer, key, state) is not None
@@ -1556,8 +1559,8 @@ class QueueStore:
                                  "replace the latest version")
             id_generated = id is None
             message_id = id or secrets.token_hex(16)
-            while (self._id_pointer(message_id) is not None or self._replacement_holds(message_id)
-                   or self._refs_to(message_id)):
+            while (self._id_pointer(message_id) is not None or self._retire_pending(message_id)
+                   or self._replacement_holds(message_id) or self._refs_to(message_id)):
                 if id is not None:
                     raise Denied(f"Message id {id} already exists")
                 message_id = secrets.token_hex(16)
@@ -2315,38 +2318,101 @@ class QueueStore:
             else:
                 path.unlink(missing_ok=True)
 
+    @staticmethod
+    def _retire_directory(path: Path) -> bool:
+        try:
+            entry = path.lstat()
+        except FileNotFoundError:
+            return False
+        if (not stat.S_ISDIR(entry.st_mode)
+                or getattr(entry, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT):
+            raise Denied("Unsafe retirement directory")
+        return True
+
+    def _retire_directories(self) -> tuple[Path, Path, Path]:
+        base = self.root / self._relative()
+        self._retire_directory(base)
+        first, second, conflicts = (base / name for name in (*_RETIRE_BUCKETS, "retire-conflicts.d"))
+        for directory in (first, second, conflicts):
+            self._retire_directory(directory)
+        return first, second, conflicts
+
+    def _retire_phase(self) -> bool:
+        # An empty record needs no staged write: create/unlink changes the
+        # phase atomically, and either phase still searches both buckets.
+        name = self._relative("retire-phase.bin")
+        if not self._present(self.root / name):
+            return False
+        try:
+            if safe_read(self.root, name, 0) == b"":
+                return True
+        except (Denied, LimitExceeded):
+            pass
+        raise Denied("Corrupt retirement phase")
+
+    def _retire_pending(self, message_id: str) -> bool:
+        return any(self._present(directory / f"{message_id}.json")
+                   for directory in self._retire_directories())
+
     def _retire_path(self, message_id: str) -> Path:
-        """Durable intent licensing the retirement of one removed message."""
-        return self.root / self._relative("retire", f"{message_id}.json")
+        first, second, conflict = (directory / f"{message_id}.json"
+                                   for directory in self._retire_directories())
+        existing = [path for path in (first, second) if self._present(path)]
+        if len(existing) > 1 or self._present(conflict):
+            raise Denied("Conflicting retirement intents")
+        # New arrivals cannot extend the bucket being drained. With no
+        # phase record, writes still use the legacy retire/ directory.
+        if existing:
+            return existing[0]
+        return first if self._retire_phase() else second
 
     def _write_retire_intent(self, message_id: str, queue: str, seq: int,
-                             id_generated: bool, refs: list, *, pruned: bool, replaces: str | None) -> None:
+                             id_generated: bool, refs: list, *, pruned: bool, replaces: str | None) -> dict:
         """Record refs and the generated-id fact before any body unlink."""
         _id(message_id, "message id")
-        if queue not in self.queues:
-            raise Denied("Corrupt queue message")
-        if type(seq) is not int or seq < 1:
+        if queue not in self.queues or type(seq) is not int or not 1 <= seq <= INTEGER_LIMIT:
             raise Denied("Corrupt queue message")
         if type(id_generated) is not bool or type(pruned) is not bool:
             raise Denied("Corrupt retirement intent")
         if (not isinstance(refs, list) or len(refs) > MAX_REFS
-                or any(not isinstance(ref, str) or not _ID.fullmatch(ref)
-                       for ref in refs)):
+                or any(not isinstance(ref, str) or not _ID.fullmatch(ref) for ref in refs)):
             raise Denied("Corrupt message refs")
         path = self._retire_path(message_id)
-        atomic_write(path, canonical({"id": message_id, "queue": queue, "seq": seq,
-                                      "id_generated": id_generated, "refs": refs, "pruned": pruned,
-                                      **({"replaces": replaces} if replaces is not None else {})}))
-        sync_dir(path.parent.parent)
+        value = {"id": message_id, "queue": queue, "seq": seq, "id_generated": id_generated,
+                 "refs": refs, "pruned": pruned, **({"replaces": replaces} if replaces is not None else {})}
+        if not self._present(path):
+            self._write_once(path, value)
+        else:
+            stored = self._read_retire_intent(path)
+            if stored != value:
+                if stored is None:
+                    raise Denied("Corrupt retirement intent")
+                legacy = "pruned" not in stored and {**stored, "pruned": pruned} == value
+                # A committed explicit remove supersedes an interrupted prune
+                # of the same live body, converting its pointer to a tombstone.
+                explicit = (not pruned and stored.get("pruned", True)
+                            and {**stored, "pruned": False, "id_generated": False} == value
+                            and self._present(self._body_path(queue, seq))
+                            and (self._removed(queue, seq) or {}).get("id") == message_id)
+                if not (legacy or explicit):
+                    raise Denied("Conflicting retirement intent")
+                atomic_write(path, canonical(value))
+            # A previous pass can stop after publishing or moving the intent.
+            for bucket in _RETIRE_BUCKETS:
+                directory = path.parent.parent / bucket
+                if directory.exists():
+                    sync_dir(directory)
+            sync_dir(path.parent.parent)
+        return value
 
     def _read_retire_intent(self, path: Path) -> dict | None:
         """Validate one intent strictly; malformed or unsafe ones license nothing."""
-        if path.is_symlink() or not path.is_file() or not _ID.fullmatch(path.stem):
+        if path.suffix != ".json" or not _ID.fullmatch(path.stem):
             return None
         try:
-            raw = safe_read(self.root, self._relative("retire", path.name), MAX_MESSAGE_BYTES)
+            raw = safe_read(self.root, path.relative_to(self.root).as_posix(), MAX_MESSAGE_BYTES)
             stored = loads_finite(raw, object_pairs_hook=_unique_retention_keys)
-        except (Denied, ValueError, RecursionError):
+        except (Denied, LimitExceeded, ValueError, RecursionError):
             return None
         if (not isinstance(stored, Mapping)
                 or set(stored) not in (_RETIRE_KEYS, _RETIRE_KEYS - {"replaces"},
@@ -2355,7 +2421,7 @@ class QueueStore:
                     and (not isinstance(stored["replaces"], str) or not _ID.fullmatch(stored["replaces"])))
                 or stored["id"] != path.stem or not isinstance(stored["queue"], str)
                 or stored["queue"] not in self.queues
-                or type(stored["seq"]) is not int or stored["seq"] < 1
+                or type(stored["seq"]) is not int or not 1 <= stored["seq"] <= INTEGER_LIMIT
                 or type(stored["id_generated"]) is not bool
                 or type(stored.get("pruned", False)) is not bool):
             return None
@@ -2364,7 +2430,9 @@ class QueueStore:
                 or any(not isinstance(ref, str) or not _ID.fullmatch(ref)
                        for ref in refs)):
             return None
-        return {**stored, "refs": list(refs)}
+        if stored.get("replaces") is None:
+            stored.pop("replaces", None)
+        return {**stored, "refs": refs}
 
     @staticmethod
     def _matches_retire_intent(pointer: Mapping, intent: Mapping) -> bool:
@@ -2372,7 +2440,7 @@ class QueueStore:
         return ((pointer["queue"], pointer["seq"]) == (intent["queue"], intent["seq"])
                 and (pointer.get("id_generated") is True) == intent["id_generated"])
 
-    def _retire_pointer(self, intent: Mapping) -> None:
+    def _retire_pointer(self, intent: Mapping, path: Path) -> None:
         """Unlink a dependency-free generated id or enqueue a reserved identity."""
         message_id = intent["id"]
         try:
@@ -2388,58 +2456,134 @@ class QueueStore:
             elif ("legacy_at" in pointer or 0 < self._last_operation(pointer)
                   <= self._operation_state(intent["queue"])["floor"]):
                 self._queue_tombstone(intent["queue"], intent["seq"], message_id)
-        self._unlink_synced(self._retire_path(message_id))
+        self._unlink_synced(path)
+
+    def _replay_retirement(self, path: Path) -> None:
+        if path.name.startswith(ATOMIC_WRITE_TEMP_PREFIX):
+            entry = path.lstat()
+            if stat.S_ISREG(entry.st_mode) and entry.st_nlink == 1:
+                self._unlink_synced(path)
+            return
+        if (intent := self._read_retire_intent(path)) is None:
+            return
+        queue, seq, message_id = intent["queue"], intent["seq"], intent["id"]
+        bodies = self._body_path(queue, seq).parent
+        self._retire_directory(bodies.parent)
+        bodies_exist = self._retire_directory(bodies)
+        message = self._message(queue, seq)
+        for directory in ("ids", "ids-legacy"):
+            self._retire_directory(self.root / self._relative(directory))
+        pointer = self._id_pointer(message_id)
+        if pointer is not None and not self._matches_retire_intent(pointer, intent):
+            return  # a changed pointer licenses nothing
+        pruned = intent.get("pruned", False)
+        if message is not None:
+            if pruned and message.get("id") == message_id and self._pruned(queue, seq):
+                # An unfinished prune can be rolled back, never completed
+                # against a live body. Normal retention decides anew.
+                self._clear_pruned(queue, seq)
+                self._unlink_synced(path)
+            return
+        if bodies_exist:
+            sync_dir(bodies)
+        if pruned:
+            state = self._retention(queue)
+            if seq > self._stored_head(queue):
+                return
+            if seq <= state.seq or self._removed(queue, seq) is not None:
+                self._clear_pruned(queue, seq)
+            elif not self._removed_record_present(queue, seq):
+                self._record_pruned(queue, seq)
+            else:
+                return
+        self._finish_retirement(intent)
 
     def _reconcile_retirements(self, limit: int | None = None) -> int:
-        """Replay cleanup for absent bodies; never unlink a live body here."""
-        directory = self.root / self._relative("retire")
-        if not directory.exists():
+        """Drain one bounded batch; blocked entries cannot hold the scan head."""
+        if limit is None:
+            budget = MAX_RETIRE_RECONCILE
+        elif type(limit) is not int or limit < 0:
+            raise Denied("Invalid retirement scan budget")
+        else:
+            budget = min(MAX_RETIRE_RECONCILE, limit)
+        if not budget:
             return 0
-        if directory.is_symlink() or not directory.is_dir():
-            raise Denied("Corrupt retirement directory")
-        names = self._batch(directory, MAX_RETIRE_RECONCILE if limit is None else limit)
-        for name in names:
-            path = directory / name
-            if name.startswith(ATOMIC_WRITE_TEMP_PREFIX):
-                if path.is_symlink() or not path.is_file():
-                    raise Denied("Corrupt retirement staging entry")
-                self._unlink_synced(path)
-                continue
-            if not name.endswith(".json"):
-                raise Denied("Corrupt retirement directory entry")
-            intent = self._read_retire_intent(path)
-            if intent is None:
-                continue
-            queue, seq, message_id = intent["queue"], intent["seq"], intent["id"]
+        first, second, conflicts = self._retire_directories()
+        marker = first.parent / "retire-phase.bin"
+        phase = self._retire_phase()
+        active, deferred = (second, first) if phase else (first, second)
+        names = self._batch(active, budget)
+        if not names:
+            active, deferred = deferred, active
+            names = self._batch(active, budget)
+            if not names:
+                if phase:
+                    self._unlink_synced(marker)
+                return 0
+            # A previous pass may have stopped after rename but before sync.
+            for directory in (active, deferred):
+                if directory.exists():
+                    sync_dir(directory)
+            if phase:
+                self._unlink_synced(marker)
+            else:
+                fd = os.open(marker, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+                try:
+                    os.fsync(fd)
+                finally:
+                    os.close(fd)
+                sync_dir(marker.parent)
+
+        def rotate(path: Path, destination: Path) -> None:
+            """Move one unresolved entry without replacing any stored evidence."""
+            def evidence_copy() -> Path:
+                token = secrets.token_hex(16)
+                if path.suffix == ".json" and _ID.fullmatch(path.stem):
+                    return conflicts / (path.stem + ".evidence-" + token + ".json")
+                return conflicts / (digest(path.name.encode()) + ".evidence-" + token)
+
+            if self._present(destination):
+                if not self._present(conflict):
+                    destination = conflict
+                else:
+                    destination = evidence_copy()
+            mkdir(destination.parent)
+            sync_dir(destination.parent.parent)
             try:
-                message = self._message(queue, seq)
-                pointer = self._id_pointer(message_id)
-                if pointer is not None and not self._matches_retire_intent(pointer, intent):
-                    continue  # a changed pointer licenses nothing
-                if message is not None:
-                    if intent.get("pruned") and message["id"] == message_id:
-                        # The prune did not happen. Cancel its evidence; normal
-                        # retention must decide anew whether this body may go.
-                        self._clear_pruned(queue, seq)
-                        path.unlink()
-                        sync_dir(directory)
-                    continue
-                if intent.get("pruned"):
-                    state = self._retention(queue)
-                    if seq > self._stored_head(queue):
-                        continue
-                    bodies = self.root / self._relative(queue, "messages")
-                    if bodies.exists():
-                        sync_dir(bodies)
-                    if seq <= state.seq or self._removed(queue, seq) is not None:
-                        self._clear_pruned(queue, seq)
-                    elif not self._removed_record_present(queue, seq):
-                        self._record_pruned(queue, seq)
-                    else:
-                        continue
-                self._finish_retirement(intent)
-            except Denied:
-                continue  # unsafe state licenses no deletion; leave the intent
+                rename_exclusive(path, destination)
+            except FileExistsError:
+                # Another durable copy appeared after the presence check.
+                # Preserve this copy under a fresh name instead of replacing
+                # either one or pinning the bounded scan head.
+                if not self._present(conflict):
+                    destination = conflict
+                else:
+                    destination = evidence_copy()
+                rename_exclusive(path, destination)
+            sync_dir(destination.parent)
+            sync_dir(path.parent)
+
+        for name in names:
+            if (active == second and second.name in self.queues
+                    and not (_ID.fullmatch(Path(name).stem) and name.endswith(".json")
+                             or name.startswith(ATOMIC_WRITE_TEMP_PREFIX))):
+                raise Denied("Retirement directory overlaps a declared queue")
+            path, other, conflict = (directory / name for directory in (active, deferred, conflicts))
+            staging = name.startswith(ATOMIC_WRITE_TEMP_PREFIX)
+            if not staging and (self._present(other) or self._present(conflict)):
+                # Conflicting copies cannot license cleanup. Preserve each
+                # unresolved copy outside both scan buckets so they never
+                # starve independent intents; the canonical conflict path
+                # keeps the ID reserved for point lookups and future writes.
+                rotate(path, conflict)
+                continue
+            try:
+                self._replay_retirement(path)
+            except (Denied, LimitExceeded, ValueError, RecursionError):
+                pass  # unsafe state licenses no further cleanup
+            if not self._present(path):
+                continue
+            rotate(path, other)
         return len(names)
 
     def _clear_pruned(self, queue: str, seq: int) -> None:
@@ -2453,6 +2597,7 @@ class QueueStore:
                 sync_dir(directory)
 
     def _finish_retirement(self, intent: Mapping) -> None:
+        path = self._retire_path(intent["id"])
         queue, seq = intent["queue"], intent["seq"]
         self._remove_delivery(queue, seq)
         self._remove_skip(queue, seq)
@@ -2464,7 +2609,7 @@ class QueueStore:
             self._unlink_replacement(intent["replaces"], "next", intent)
         for ref in intent["refs"]:
             self._remove_ref(ref, intent["id"])
-        self._retire_pointer(intent)
+        self._retire_pointer(intent, path)
 
     def _remove_message(self, queue: str, seq: int, message: Mapping, *,
                         pruned: bool = True) -> None:
@@ -2488,8 +2633,8 @@ class QueueStore:
         replaces = message.get("replaces")
         if replaces is not None:
             _id(replaces, "replaced message id")
-        self._write_retire_intent(message_id, queue, seq, generated, refs, pruned=pruned,
-                                  replaces=replaces)
+        intent = self._write_retire_intent(message_id, queue, seq, generated, refs,
+                                           pruned=pruned, replaces=replaces)
         covered = False
         if pruned:
             if self._removed_record_present(queue, seq):
@@ -2504,8 +2649,7 @@ class QueueStore:
         if covered:
             # Count retention can leave a referenced body below the prefix.
             self._clear_pruned(queue, seq)
-        self._finish_retirement({"id": message_id, "queue": queue, "seq": seq,
-                                 "id_generated": generated, "refs": refs, "replaces": replaces})
+        self._finish_retirement(intent)
 
     def _remove_ref(self, target: str, message_id: str) -> None:
         entries = self._refs_to(target)

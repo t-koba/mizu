@@ -257,8 +257,17 @@ lock, with no timer. Total work for one access never exceeds `MAX_RETENTION_SCAN
 (256): operation maintenance (identity drain and message high-water discovery,
 operation expiry, tombstone sweep) shares its remaining budget with body
 retention, which also reconciles retirements within the same bound. Retry of a
-live exact request need not do housekeeping. Held identities rotate behind
-unexamined work so a pinned id cannot starve others. Expiry and id release may
+live exact request need not do housekeeping. Held identities and blocked retirement
+intents rotate behind unexamined work, so neither can starve later cleanup. The
+retirement pass examines at most its `limit` entries and returns that bounded
+work count; blocked entries rotate out of the active bucket, and copies of an
+already-quarantined ID move to unique evidence in `retire-conflicts.d/` outside
+the scan buckets without overwriting any copy, keeping the ID reserved via the
+stable marker. The retirement pass drains one bucket at a time; new intents
+enter the other bucket, and replay accepts existing `queues/retire/` entries
+without a bulk migration. Only validated intent and queue state license
+cleanup. Conflicting copies hold the id for repair rather than overriding one
+another. Expiry and id release may
 lag until enough accesses have driven those passes.
 
 On upgrade, a frozen legacy id index is drained in bounded, replayable batches
