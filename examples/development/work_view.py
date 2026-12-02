@@ -29,8 +29,10 @@ interleaving with an incomplete generation fail closed.
 ``project_query_pages(pages, item, schema)`` replays role-authorized
 ``queue_query`` results for one item without CLI or configuration access. Pass
 ``(cursor_used, result)`` pairs for one unchanged query from start to exhaustion
-and supply the declared work schema. An exhausted query with no rows yields no
-view, not evidence of an absent wait.
+and supply the declared work schema. It ignores visible rows for other items,
+but fails closed on any removed row or null message whose attribution is
+unavailable. An exhausted query with no rows yields no view, not evidence of an
+absent wait.
 
 ``project(messages)`` replays kernel rows in queue order. An
 ``item`` seeds revision 1; a ``transition`` advances exactly one revision and
@@ -505,8 +507,11 @@ def project_query_pages(pages: Iterable[tuple[str | None, dict]], item: str,
             ):
                 raise ConversionError("malformed work query message refs")
             row = check_row({"seq": raw.get("seq"), "id": raw.get("id"), **message}, len(rows))
-            if row["body"].get("item") != item:
-                raise ConversionError("work query row does not match the requested item")
+            candidate = row["body"].get("item")
+            if not isinstance(candidate, str) or not ITEM_ID.fullmatch(candidate):
+                raise ConversionError("malformed work query item id")
+            if candidate != item:
+                continue  # Other visible scheduled messages are not this thread.
             if row["seq"] in rows:
                 raise ConversionError("duplicate work query sequence")
             rows[row["seq"]] = row

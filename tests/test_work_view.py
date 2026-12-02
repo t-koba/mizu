@@ -381,6 +381,50 @@ class WorkView(Fixture):
                          [{**events[1]["body"], "wait": wait}])
         self.assertEqual(set(delivery.rglob("*.json")), before)
 
+    def test_worker_query_includes_pending_messages_and_fails_closed_until_due(self):
+        ctx = self.context("worker")
+        queue = self.project.kernel_queues
+        created = "2029-12-31T00:00:00+00:00"
+        seed = queue.append(
+            "work", {"kind": "item", "item": ITEM_A, "rev": 1,
+                    "title": "Pending thread", "status": "open"},
+            "operator", now=created)
+        delayed = queue.append(
+            "work", {"kind": "transition", "item": ITEM_A, "rev": 2,
+                    "title": "Pending thread", "status": "doing"},
+            "operator", refs=[seed["id"]],
+            deliver_at="2030-01-02T00:00:00+00:00", now=created)
+        # A due scheduled row for another thread is visible and can be ignored.
+        queue.append(
+            "work", {"kind": "item", "item": ITEM_B, "rev": 1,
+                    "title": "Other thread", "status": "open"},
+            "operator", deliver_at="2030-01-01T00:00:00+00:00", now=created)
+        args = {"queue": "work", "query": {
+            "where": {"op": "or", "args": [
+                {"op": "eq", "field": "body.item", "value": ITEM_A},
+                {"op": "eq", "field": "removed", "value": True},
+                {"op": "not", "arg": {"op": "eq", "field": "deliver_at", "value": None}},
+            ]},
+            "select": ["seq", "id", "removed", "message"], "limit": 10,
+        }}
+        delivery = self.project.root / "queues" / "work" / "delivery"
+        before = set(delivery.rglob("*.json"))
+
+        with patch("mizu.kernel.queue_query.now", return_value="2030-01-01T12:00:00+00:00"):
+            pending = ctx.handle("queue_query", args)
+            delayed_row = next(row for row in pending["rows"] if row["id"] == delayed["id"])
+            self.assertIsNone(delayed_row["message"])
+            self.assertFalse(delayed_row["removed"])
+            with self.assertRaisesRegex(VIEW.ConversionError, "removed, null"):
+                VIEW.project_query_pages([(None, pending)], ITEM_A, SCHEMA)
+
+        with patch("mizu.kernel.queue_query.now", return_value="2030-01-03T00:00:00+00:00"):
+            due = ctx.handle("queue_query", args)
+            replayed = VIEW.project_query_pages([(None, due)], ITEM_A, SCHEMA)
+        self.assertEqual(replayed, [{"kind": "transition", "item": ITEM_A, "rev": 2,
+                                     "title": "Pending thread", "status": "doing"}])
+        self.assertEqual(set(delivery.rglob("*.json")), before)
+
     def test_fact_traversal_cannot_hide_disconnected_work_from_full_replay(self):
         queue = self.project.kernel_queues
         item = "wi_" + "d" * 32
@@ -1040,12 +1084,15 @@ class QueryPageRules(unittest.TestCase):
             ({**seed, "message": {"body": message["body"]}}, "malformed.*message"),
             ({**seed, "message": {**message, "refs": ["not an id"]}}, "malformed.*refs"),
             ({**seed, "message": {**message, "body": []}}, "non-object body"),
-            ({**seed, "message": {**message, "body": {**message["body"], "item": ITEM_B}}}, "requested item"),
             ({**seed, "id": None}, "invalid message id"),
             ({**seed, "seq": True}, "invalid sequence"),
         ):
             with self.subTest(row=raw), self.assertRaisesRegex(VIEW.ConversionError, error):
                 VIEW.project_query_pages([(None, self.final_page(raw))], ITEM_A, SCHEMA)
+        unrelated = {**seed, "message": {**message,
+                     "body": {**message["body"], "item": ITEM_B}}}
+        self.assertEqual(VIEW.project_query_pages(
+            [(None, self.final_page(unrelated))], ITEM_A, SCHEMA), [])
         with self.assertRaisesRegex(VIEW.ConversionError, "duplicate.*sequence"):
             VIEW.project_query_pages(
                 [(None, self.final_page(seed, {**seed, "id": "b" * 32}))], ITEM_A, SCHEMA)

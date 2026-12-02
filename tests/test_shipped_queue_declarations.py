@@ -86,6 +86,7 @@ class ShippedQueueDeclarations(unittest.TestCase):
             "where": {"op": "or", "args": [
                 {"op": "eq", "field": "body.item", "value": "ITEM_ID"},
                 {"op": "eq", "field": "removed", "value": True},
+                {"op": "not", "arg": {"op": "eq", "field": "deliver_at", "value": None}},
             ]},
             "select": ["seq", "id", "removed", "message"],
         })

@@ -107,17 +107,22 @@ plus removed rows. Pass this `query`, replacing `ITEM_ID` with the item id:
 {
   "where": {"op": "or", "args": [
     {"op": "eq", "field": "body.item", "value": "ITEM_ID"},
-    {"op": "eq", "field": "removed", "value": true}
+    {"op": "eq", "field": "removed", "value": true},
+    {"op": "not", "arg": {"op": "eq", "field": "deliver_at", "value": null}}
   ]},
   "select": ["seq", "id", "removed", "message"]
 }
 ```
 
-A removed row has no body to match against the item id, so include all removed
-rows; any such tombstone makes this item-specific replay unknown because its
-id cannot establish which item it belonged to. The raw `message` projection
-gives the complete `body` and `refs` of a visible message, including
-list-valued fields, and creates no delivery fact.
+A future-delivered message has no visible body and `removed` is false.
+The non-null `deliver_at` clause keeps scheduled messages in the proof query;
+replay refuses any null `message` rather than treating that page as complete.
+Due scheduled rows for other items can also match and are ignored after their
+visible item id is validated. A removed row has no body to match against the
+item id, so include all removed rows; any such tombstone makes this item-specific
+replay unknown because its id cannot establish which item it belonged to. The
+raw `message` projection gives the complete `body` and `refs` of a visible
+message, including list-valued fields, and creates no delivery fact.
 Start without a cursor. Keep the exact same query and pass each returned `next`
 as the following cursor, even if a page is empty or pending. Require the same
 `view_at` throughout and continue until `next` is null and `pending` and `more`
