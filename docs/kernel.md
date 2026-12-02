@@ -226,17 +226,24 @@ message sequence, and never reused; its time is nondecreasing even if the clock
 moves back. The record holds bounded metadata and a SHA-256 fingerprint of the
 canonical authenticated request, not a copy of the body. Append fingerprints
 include the queue, actor, resolved id, body, ordered refs, exact `deliver_at`
-string and `replaces` id; JSON object key order is immaterial. The shared intent
-replays the same record and message, index, delivery and wake effects under the
-queue lock. Wake files are repeatable hints, not additional events.
+string and `replaces` id; JSON object key order is immaterial. Version-1
+replacement facts also store the predecessor's exact `predecessor_id` and
+`predecessor_seq`; commit and replay match these to the request and resolved
+message. Versionless replacement facts from older stores remain readable but
+their predecessor is unknown: readers never infer it from a body or relationship
+index, and a partial version-1 target is corrupt. The shared intent replays the
+same record and message, index, delivery and wake effects under the queue lock.
+Wake files are repeatable hints, not additional events.
 
 An exact caller-id retry does not append or revalidate old reference or
 replacement targets. It returns the full message (including `replaced_by` if
 set) while the body exists. If only the original operation is retained, it
 returns `{id, queue, seq, operation, kind, at}`: `seq` is the original message
 sequence, `operation` is its operation sequence, `kind` is `append` or
-`replace`, and `at` is the recorded operation time. This receipt contains no
-body and supplies no delivery or query row. Different requests for a reserved
+`replace`, and `at` is the recorded operation time. A version-1 replacement
+receipt also includes `predecessor_id` and `predecessor_seq`; a legacy receipt
+omits them because its target is unknown. This receipt contains no body and
+supplies no delivery or query row. Different requests for a reserved
 id are refused; if neither body nor operation proves a match, retries also
 fail closed while the identity remains reserved. Once released, reuse is a
 new append with a new sequence; do not rely on indefinite deduplication.

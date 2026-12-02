@@ -14,7 +14,7 @@ Layout under the project root:
   queues/<queue>/removed/<seq:020d>.json   derived: who removed <seq> and when
   queues/<queue>/query-key.json           lazy continuation key, retired before message,
                                            incoming-reference or delivery-view changes
-  queues/<queue>/operations/<op:020d>.json  immutable request metadata and fingerprint
+  queues/<queue>/operations/<op:020d>.json  immutable versioned request facts and fingerprint
   queues/<queue>/operation.json            operation head, clock and bounded expiry range
   queues/<queue>/dead-{0,1}/<seq>.json      dead identities rotating via dead.json
   queues/ids/<id>.json                     global id -> (queue, seq, operation pointers)
@@ -89,6 +89,11 @@ _DELIVERY_KEYS = frozenset({"unit", "at"})
 _REMOVED_KEYS = frozenset({"by", "at", "id"})
 #: Facts written before the id was carried inline; pointer lookup is a fallback.
 _LEGACY_REMOVED_KEYS = frozenset({"by", "at"})
+_LEGACY_OPERATION_KEYS = frozenset({
+    "operation", "kind", "queue", "seq", "id", "author", "at", "fingerprint", "caller",
+})
+_OPERATION_TARGET_KEYS = frozenset({"predecessor_id", "predecessor_seq"})
+_OPERATION_VERSION = 1
 _SKIP_KEYS = frozenset({"runs", "gates"})
 _SKIP_UNTIL_KEYS = frozenset({"runs", "gates", "until"})
 _RETIRE_BUCKETS = ("retire-next.d", "retire.d")
@@ -541,17 +546,32 @@ class QueueStore:
         return state
 
     def _validate_operation(self, fact: Any, queue: str) -> dict:
-        if (not isinstance(fact, dict) or set(fact) !=
-                {"operation", "kind", "queue", "seq", "id", "author", "at", "fingerprint", "caller"}
-                or fact["queue"] != queue or fact["kind"] not in ("append", "replace", "remove")
+        error = "Corrupt queue operation record"
+        if not isinstance(fact, dict):
+            raise Denied(error)
+        version = fact.get("version")
+        kind = fact.get("kind")
+        versioned_replace = kind == "replace" and "version" in fact
+        expected = (_LEGACY_OPERATION_KEYS | {"version"} | _OPERATION_TARGET_KEYS
+                    if versioned_replace else _LEGACY_OPERATION_KEYS)
+        if (set(fact) != expected
+                or (versioned_replace and (type(version) is not int or version != _OPERATION_VERSION))
+                or fact.get("queue") != queue or kind not in ("append", "replace", "remove")
                 or any(type(fact[k]) is not int or not 1 <= fact[k] <= INTEGER_LIMIT
                        for k in ("operation", "seq"))
-                or not isinstance(fact["fingerprint"], str) or not _DIGEST.fullmatch(fact["fingerprint"])
+                or not isinstance(fact["fingerprint"], str)
+                or not _DIGEST.fullmatch(fact["fingerprint"])
                 or type(fact["caller"]) is not bool):
-            raise Denied("Corrupt queue operation record")
+            raise Denied(error)
         _id(fact["id"], "operation id")
         self._actor(fact["author"])
         _instant(fact["at"], "operation time")
+        if versioned_replace:
+            _id(fact["predecessor_id"], "replacement predecessor id")
+            if (fact["predecessor_id"] == fact["id"]
+                    or type(fact["predecessor_seq"]) is not int
+                    or not 1 <= fact["predecessor_seq"] < fact["seq"]):
+                raise Denied(error)
         return fact
 
     def _operation_name(self, queue: str, number: int) -> str:
@@ -565,21 +585,46 @@ class QueueStore:
         return fact
 
     def _new_operation(self, message: Mapping, stamp: dt.datetime, removed: Mapping | None = None,
-                       *, caller: bool = False) -> dict:
+                       *, caller: bool = False, predecessor: Mapping | None = None) -> dict:
         queue = message["queue"]
         state = self._operation_state(queue)
         if state["at"] is not None:
             stamp = max(stamp, _instant(state["at"], "operation head time"))
+        target = None
+        if removed is None and message.get("replaces") is not None:
+            target = (predecessor if predecessor is not None else
+                      self._message_by_id(message["replaces"]))
+            if (target is None or target.get("id") != message["replaces"]
+                    or target.get("queue") != queue or type(target.get("seq")) is not int
+                    or not 1 <= target["seq"] < message["seq"]):
+                raise Denied("Replacement operation does not match its predecessor")
+        elif predecessor is not None:
+            raise Denied("Replacement operation has an unexpected predecessor")
+        kind = self._operation_kind(message, removed is not None)
         return self._validate_operation({
+            **({"version": _OPERATION_VERSION} if kind == "replace" else {}),
             "queue": queue, "seq": message["seq"], "id": message["id"],
             "operation": state["head"] + 1, "at": stamp.isoformat(timespec="seconds"),
-            "kind": self._operation_kind(message, removed is not None),
+            "kind": kind,
             "author": message["author"] if removed is None else removed["by"],
             "fingerprint": self._fingerprint(message, removed), "caller": caller,
+            **({"predecessor_id": target["id"], "predecessor_seq": target["seq"]}
+               if target is not None else {}),
         }, queue)
 
-    def _commit_operation(self, fact: dict) -> None:
+    def _commit_operation(self, fact: dict, message: Mapping | None = None) -> None:
         queue, number = fact["queue"], fact["operation"]
+        fact = self._validate_operation(fact, queue)
+        if fact.get("version") == _OPERATION_VERSION and fact["kind"] == "replace":
+            if (message is None or message.get("queue") != queue
+                    or message.get("seq") != fact["seq"] or message.get("id") != fact["id"]
+                    or message.get("replaces") != fact["predecessor_id"]):
+                raise Denied("Replacement operation does not match its request")
+            target = self._message_by_id(fact["predecessor_id"])
+            if (target is None or target.get("queue") != queue
+                    or target.get("seq") != fact["predecessor_seq"]
+                    or self._replaced_by(queue, fact["predecessor_seq"]) not in (None, fact["id"])):
+                raise Denied("Replacement operation does not match its predecessor")
         state = self._operation_state(queue)
         if (number not in (state["head"], state["head"] + 1) or number <= state["floor"]
                 or (state["at"] is not None and _instant(fact["at"], "operation time")
@@ -607,9 +652,15 @@ class QueueStore:
             raise Denied("Queue operation record does not match its body")
         if fingerprint != self._fingerprint(request):
             raise Denied(f"Message id {message_id} already carries different content")
+        if (fact is not None and "predecessor_id" in fact
+                and request.get("replaces") != fact["predecessor_id"]):
+            raise Denied("Queue operation record does not match its request")
         if message is not None:
             return self._view(message)
-        return {key: fact[key] for key in ("id", "queue", "seq", "operation", "kind", "at")}
+        receipt = {key: fact[key] for key in ("id", "queue", "seq", "operation", "kind", "at")}
+        if "predecessor_id" in fact:
+            receipt.update({key: fact[key] for key in ("predecessor_id", "predecessor_seq")})
+        return receipt
 
     def _pointer_operation(self, message_id: str, pointer: dict, key: str, state: dict) -> dict | None:
         number = pointer.get(key)
@@ -1530,7 +1581,7 @@ class QueueStore:
             self._recover_remove(intent)
         else:
             self._prepare_publish(message)
-            self._commit_operation(operation)
+            self._commit_operation(operation, message)
             self._publish(message, _instant(clock(), "now"), operation,
                           id_generated=not caller, legacy=intent.get("legacy", False))
         self._unlink_synced(path)
@@ -1569,6 +1620,7 @@ class QueueStore:
                 raise Denied(f"Queue {declaration.name} with retain_last does not accept "
                              "refs or delayed messages")
             self._check_refs(ref_ids, actor)
+            target = None
             if replaces is not None:
                 if declaration.retain_last is not None:
                     raise Denied(f"Queue {declaration.name} with retain_last does not accept "
@@ -1598,7 +1650,8 @@ class QueueStore:
             if replaces is not None:
                 message["replaces"] = replaces
             self._prepare_publish(message)
-            operation = self._new_operation(message, stamp, caller=not id_generated)
+            operation = self._new_operation(message, stamp, caller=not id_generated,
+                                            predecessor=target)
             atomic_write(self.root / self._relative("intent.json"), canonical({
                 "message": message, "id_generated": id_generated, "operation": operation,
             }))

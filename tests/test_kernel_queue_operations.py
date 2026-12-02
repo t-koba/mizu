@@ -90,9 +90,103 @@ class QueueOperations(unittest.TestCase):
         self.remove(3)
         receipt = self.append(3, **request)
         self.assertEqual((receipt["operation"], receipt["kind"], receipt["seq"]), (3, "replace", 3))
+        self.assertEqual((receipt["predecessor_id"], receipt["predecessor_seq"]),
+                         (ident(1), 1))
         with self.assertRaisesRegex(Denied, "different content"):
             self.append(3, replaces=ident(2), refs=[ident(1)])
         self.assertEqual(self.store._operation_state("notes")["head"], 6)
+
+    def test_replacement_operation_retains_predecessor_after_body_and_index_cleanup(self):
+        marker = "operation-target-body-marker"
+        predecessor = self.append(1, body={"payload": marker})
+        replacement = self.append(2, replaces=predecessor["id"])
+        operation = self.store._id_pointer(replacement["id"])["operation"]
+        self.remove(1)
+        self.remove(2)
+
+        fact = self.store._operation_fact("notes", operation)
+        self.assertEqual((fact["version"], fact["kind"], fact["predecessor_id"],
+                          fact["predecessor_seq"]),
+                         (1, "replace", predecessor["id"], predecessor["seq"]))
+        self.assertIsNone(self.store._message_by_id(predecessor["id"]))
+        self.assertIsNone(self.store._message_by_id(replacement["id"]))
+        self.assertIsNone(self.store._message("notes", predecessor["seq"]))
+        self.assertIsNone(self.store._message("notes", replacement["seq"]))
+        self.assertIsNone(self.store._replaced_by("notes", predecessor["seq"]))
+        self.assertFalse(self.store._replacement_holds(predecessor["id"]))
+        self.assertFalse(self.store._replacement_holds(replacement["id"]))
+        self.assertNotIn("body", fact)
+        self.assertNotIn(marker, repr(fact))
+        receipt = self.append(2, replaces=predecessor["id"])
+        self.assertEqual((receipt["predecessor_id"], receipt["predecessor_seq"]),
+                         (predecessor["id"], predecessor["seq"]))
+        self.assertFalse(any(marker.encode() in path.read_bytes()
+                             for path in self.root.rglob("*") if path.is_file()))
+
+    def test_legacy_replacement_operation_does_not_infer_missing_predecessor(self):
+        predecessor = self.append(1)
+        replacement = self.append(2, replaces=predecessor["id"])
+        path = self.path("notes", "operations", f"{replacement['seq']:020d}.json")
+        fact = json.loads(path.read_text(encoding="utf-8"))
+        for key in ("version", "predecessor_id", "predecessor_seq"):
+            fact.pop(key, None)
+        atomic_write(path, canonical(fact))
+
+        self.remove(1)
+        self.remove(2)
+        retained = self.store._operation_fact("notes", replacement["seq"])
+        self.assertNotIn("predecessor_id", retained)
+        self.assertNotIn("predecessor_seq", retained)
+        self.assertNotIn("version", retained)
+        self.assertIsNone(self.store._message_by_id(predecessor["id"]))
+        self.assertFalse(self.store._replacement_holds(predecessor["id"]))
+        receipt = self.append(2, replaces=predecessor["id"])
+        self.assertNotIn("predecessor_id", receipt)
+        self.assertNotIn("predecessor_seq", receipt)
+
+    def test_retained_retry_rejects_predecessor_identity_not_matching_request(self):
+        predecessor = self.append(1)
+        replacement = self.append(2, replaces=predecessor["id"])
+        self.remove(1)
+        self.remove(2)
+        path = self.path("notes", "operations", f"{replacement['seq']:020d}.json")
+        fact = json.loads(path.read_text(encoding="utf-8"))
+        fact["predecessor_id"] = ident(9)
+        atomic_write(path, canonical(fact))
+
+        with self.assertRaisesRegex(Denied, "does not match its request"):
+            self.append(2, replaces=predecessor["id"])
+
+    def test_replacement_operation_rejects_partial_predecessor_metadata(self):
+        predecessor = self.append(1)
+        replacement = self.append(2, replaces=predecessor["id"])
+        path = self.path("notes", "operations", f"{replacement['seq']:020d}.json")
+        fact = json.loads(path.read_text(encoding="utf-8"))
+        fact.pop("predecessor_seq")
+        atomic_write(path, canonical(fact))
+        with self.assertRaisesRegex(Denied, "Corrupt queue operation record"):
+            self.store._operation_fact("notes", replacement["seq"])
+
+    def test_replacement_replay_rejects_a_different_predecessor_sequence(self):
+        self.append(0)
+        predecessor = self.append(1)
+        write = kernel.atomic_write
+
+        def interrupt(path, *args, **kwargs):
+            write(path, *args, **kwargs)
+            if path.parent.name == "operations":
+                raise OSError("after operation record")
+
+        with (patch.object(kernel, "atomic_write", side_effect=interrupt),
+              self.assertRaisesRegex(OSError, "after operation record")):
+            self.append(2, replaces=predecessor["id"])
+        intent_path = self.path("intent.json")
+        intent = json.loads(intent_path.read_text(encoding="utf-8"))
+        intent["operation"]["predecessor_seq"] = 1
+        atomic_write(intent_path, canonical(intent))
+        self.reopen()
+        with self.assertRaisesRegex(Denied, "does not match its predecessor"):
+            self.read(1)
 
     def test_ref_and_replacement_dependencies_hold_both_ends_until_body_goes(self):
         self.append(1)
