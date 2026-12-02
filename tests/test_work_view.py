@@ -887,6 +887,19 @@ class PageRules(unittest.TestCase):
                   "--limit", "512"]),
         ])
 
+    def test_bad_row_reports_its_absolute_zero_based_position(self):
+        first = row("item", ITEM_A, 1, 1)
+        second = row("transition", ITEM_A, 2, 2)
+        bad = {"seq": True, "id": "b" * 32, "body": {}}
+        pages = [
+            json.dumps({"messages": [first], "more": True, "next": 1, "head": 3}),
+            json.dumps({"messages": [second, bad], "more": False, "next": 3, "head": 3}),
+        ]
+        with patch.object(VIEW, "cli", side_effect=pages):
+            with self.assertRaisesRegex(
+                    VIEW.ConversionError, "queue row 2 has an invalid sequence"):
+                VIEW.read_messages("sample", 2)
+
     def test_unfinished_final_page_and_bad_pages_fail_closed(self):
         unfinished = [json.dumps({"messages": [], "more": True, "next": 1, "head": 3}),
                       json.dumps({"messages": [], "more": True, "next": 2, "head": 3})]

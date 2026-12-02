@@ -120,8 +120,8 @@ def read_messages(project: str, pages: int = MAX_PAGES) -> list[dict]:
     cursor, collected = 0, []
     for _ in range(pages):
         rows, more, following = read_page(project, cursor)
-        for index, row in enumerate(rows):
-            collected.append(check_row(row, len(collected) + index))
+        for row in rows:
+            collected.append(check_row(row, len(collected)))
         if not more:
             return collected
         if following <= cursor:
