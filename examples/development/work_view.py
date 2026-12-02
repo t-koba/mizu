@@ -77,7 +77,6 @@ QUEUE = "work"
 PAGE_LIMIT = 512
 MAX_PAGES = 64
 MESSAGE_ID = re.compile(r"[0-9a-f]{32}\Z")
-ROLE = re.compile(r"[a-z][a-z0-9_-]{0,62}\Z")
 EVENT_KINDS = frozenset({"item", "transition", "wait", "completion"})
 KINDS = EVENT_KINDS
 TERMINAL = frozenset({"done", "dropped"})
@@ -206,7 +205,7 @@ def checked_seal(row: dict, body: dict) -> dict:
                     or type(event_rev) is not int or not 2 <= event_rev <= MAX_REVISIONS
                     or event_rev <= previous_rev or challenged_rev != event_rev - 1
                     or type(challenged_rev) is not int or not isinstance(challenger, str)
-                    or not ROLE.fullmatch(challenger) or not isinstance(reason_digest, str)
+                    or not IDENTIFIER.fullmatch(challenger) or not isinstance(reason_digest, str)
                     or not re.fullmatch(r"[0-9a-f]{64}", reason_digest)
                     or identifier != chain_message_id(body["item"], event_rev, "transition")
                     or identifier in seen):
@@ -378,7 +377,7 @@ def replay_item(events: list[tuple[dict, dict]], schema: dict,
                         or type(marker["challenged_rev"]) is not int
                         or marker["challenged_rev"] != current["rev"]
                         or not isinstance(marker["challenger"], str)
-                        or not ROLE.fullmatch(marker["challenger"])
+                        or not IDENTIFIER.fullmatch(marker["challenger"])
                         or marker["reason_digest"] != reason_digest):
                     raise ConversionError("completion reopen marker does not match its event")
                 if row["id"] in reopen_markers:

@@ -767,7 +767,7 @@ def validate_revision(record: dict, previous: dict, item: str, rev: int) -> None
                 or type(marker["challenged_rev"]) is not int
                 or marker["challenged_rev"] != previous["rev"]
                 or not isinstance(marker["challenger"], str)
-                or not ROLE.fullmatch(marker["challenger"])
+                or not IDENTIFIER.fullmatch(marker["challenger"])
                 or marker["challenger"] != record["actor"]
                 or not isinstance(reason, str) or not reason.strip() or len(reason) > MAX_TEXT
                 or record.get("scope") != previous.get("scope")

@@ -264,7 +264,8 @@ class WorkConversion(Fixture):
         self.store.transition(item, expected_rev=3, status="done", actor="worker",
                               reason="Completed", snapshot_id=snapshot["id"])
         reopened = self.store.reopen(item, expected_rev=4, reason="Challenge 日本語",
-                                     actor="worker")
+                                     actor="1reviewer")
+        self.assertEqual(reopened["reopen"]["challenger"], "1reviewer")
 
         converter = load_script()
         planned = converter.chain_plan(self.project.root, item, SCHEMA)[1]

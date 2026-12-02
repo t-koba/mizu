@@ -79,6 +79,13 @@ class CompletionReopenTests(Fixture):
         self.assertEqual(opened['actor'], 'worker')
         self.assertEqual(opened['status'], 'open')
 
+    def test_digit_leading_configured_role_can_be_allowlisted(self):
+        name = "1reviewer"
+        roles = dict(self.config.roles)
+        roles[name] = dataclasses.replace(roles["worker"], name=name)
+        policy = completion_evidence_policy({"reopen_roles": [name]}, roles)
+        self.assertEqual(policy.reopen_roles, (name,))
+
     def test_config_and_schema_fail_closed(self):
         roles = self.config.roles
         self.assertEqual(completion_evidence_policy({'reopen_roles': ['worker']}, roles).reopen_roles,
