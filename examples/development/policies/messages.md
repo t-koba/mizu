@@ -53,10 +53,14 @@ cannot traverse. Replay permits a done-to-open edge only with an audited
 challenge and allows a dropped item to be corrected only to done. Seed title,
 origin and optional description are immutable: transitions and completions must
 preserve the title and description, and any repeated origin must match the seed.
-A wait message's `body` is its wait object, not a new item description. Once
-`work` is authoritative, preserve these direct links throughout the thread. A
-wait is visible work context, not a kernel wait state or a gate that hides the
-item.
+A wait message's `body` is its wait object, not a new item description. Scope
+is optional for legacy seeds and, when present, is nonblank UTF-8 text of at
+most 4,000 characters. Transitions carry the scope in force after each change;
+clearing it is invalid, and a scope change requires a nonempty reason. A `done` transition or
+reopen cannot change scope; a wait or completion that supplies scope must match
+current state. Once `work` is authoritative, preserve these direct links
+throughout the thread. A wait is visible work context, not a kernel wait state
+or a gate that hides the item.
 
 Before cutover, the host converter appends conversion evidence; any native
 live thread remains non-authoritative. At cutover, `role:worker` is the sole

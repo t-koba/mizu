@@ -127,6 +127,7 @@ REVISION_FILE = re.compile(r"(?:[2-9]|[1-9][0-9]{1,2})\.json\Z")
 TEMP_FILE = re.compile(r"\.new-[A-Za-z0-9_]{8}\Z")
 STATUSES = frozenset({"open", "doing", "blocked", "done", "dropped"})
 MAX_ORIGIN_MESSAGE_CHARS = 4096
+MAX_SCOPE_CHARS = 4000
 PREVIEW_KEYS = frozenset({"description_preview", "scope_preview", "reason_preview"})
 
 if str(SOURCE) not in sys.path:
@@ -381,6 +382,8 @@ def message(row: object, schema: dict) -> dict:
         validate(row["checks"], declared(schema, "checks"), "checks")
         body["checks"] = row["checks"]
 
+    if "scope" in body:
+        scope_field(body["scope"])
     unknown = set(body) - set(schema)
     if unknown:
         raise ConversionError("undeclared work fields: " + ", ".join(sorted(unknown)))
@@ -622,6 +625,17 @@ def timestamp(value: object, where: str) -> None:
         raise ConversionError(f"{where} is not a timestamp") from None
     if moment.tzinfo is None:
         raise ConversionError(f"{where} is not an aware timestamp")
+
+
+def scope_field(value: object) -> None:
+    """Validate one source-compatible work-item scope string."""
+    if (not isinstance(value, str) or not 1 <= len(value) <= MAX_SCOPE_CHARS
+            or not value.strip() or "\x00" in value):
+        raise ConversionError("work-item scope is malformed")
+    try:
+        value.encode("utf-8")
+    except UnicodeEncodeError:
+        raise ConversionError("work-item scope is malformed") from None
 
 
 def origin_field(value: object) -> None:
@@ -887,6 +901,8 @@ def chain_body(record: dict, item: str, rev: int, kind: str, schema: dict,
             body["proof"] = hashlib.sha256(encoded).hexdigest()
             body["proof_bundle"] = encoded.decode("utf-8")
 
+    if "scope" in body:
+        scope_field(body["scope"])
     unknown = set(body) - set(schema)
     if unknown:
         raise ConversionError("undeclared work fields: " + ", ".join(sorted(unknown)))

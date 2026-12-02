@@ -696,6 +696,79 @@ class WorkView(Fixture):
             with self.subTest(name=name), self.assertRaisesRegex(VIEW.ConversionError, expected):
                 VIEW.project([row("item", ITEM_A, 1, 1, origin=origin)], SCHEMA)
 
+    def test_scope_replay_matches_source_transition_rules(self):
+        old_scope, new_scope = "Accepted scope", "Revised scope"
+
+        def seed(scope=None):
+            return row("item", ITEM_A, 1, 1,
+                       **({} if scope is None else {"scope": scope}))
+        invalid_cases = [
+            ("clears existing scope", [seed(old_scope),
+                                       row("transition", ITEM_A, 2, 2, status="doing")],
+             "clears accepted scope"),
+            ("changes scope without reason", [seed(old_scope),
+                                               row("transition", ITEM_A, 2, 2, status="doing",
+                                                   scope=new_scope)],
+             "scope change requires a nonempty reason"),
+            ("done adds scope", [seed(None),
+                                 row("transition", ITEM_A, 2, 2, status="done",
+                                     scope=new_scope, reason="Revise scope")],
+             "done transition or reopen cannot change accepted scope"),
+            ("done changes scope", [seed(old_scope),
+                                    row("transition", ITEM_A, 2, 2, status="done",
+                                        scope=new_scope, reason="Revise scope")],
+             "done transition or reopen cannot change accepted scope"),
+            ("wait changes scope", [seed(old_scope),
+                                    row("transition", ITEM_A, 2, 2, status="blocked",
+                                        scope=old_scope),
+                                    row("wait", ITEM_A, 2, 3, status="blocked",
+                                        scope=new_scope,
+                                        body='{"kind":"deadline",'
+                                             '"at":"2035-01-01T00:00:00+00:00"}')],
+             "work wait changes accepted scope"),
+            ("completion changes scope", [seed(old_scope),
+                                          row("completion", ITEM_A, 1, 2, status="done",
+                                              scope=new_scope, **proof_fields({}))],
+             "work completion changes accepted scope"),
+        ]
+        for name, events, expected in invalid_cases:
+            with self.subTest(name=name), self.assertRaisesRegex(VIEW.ConversionError, expected):
+                VIEW.project(events, SCHEMA)
+
+        completed = row("transition", ITEM_A, 2, 2, status="done", scope=old_scope)
+        completion = row("completion", ITEM_A, 2, 3, status="done", scope=old_scope,
+                         **proof_fields({}))
+        reopen = row("transition", ITEM_A, 3, 4, status="open", scope=new_scope,
+                     reason="Reopen with changed scope")
+        with self.assertRaisesRegex(VIEW.ConversionError,
+                                    "done transition or reopen cannot change accepted scope"):
+            VIEW.project([seed(old_scope), completed, completion, reopen], SCHEMA)
+
+        changed = row("transition", ITEM_A, 2, 2, status="doing", scope=new_scope,
+                      reason="Replace the accepted scope")
+        view = VIEW.project([seed(old_scope), changed], SCHEMA)[0]
+        self.assertEqual(view["scope"], new_scope)
+
+        dropped = row("transition", ITEM_A, 2, 2, status="dropped", scope=new_scope,
+                      reason="Close under the revised scope")
+        dropped_completion = row("completion", ITEM_A, 2, 3, status="dropped",
+                                 scope=new_scope, **proof_fields({}))
+        view = VIEW.project([seed(old_scope), dropped, dropped_completion], SCHEMA)[0]
+        self.assertEqual((view["status"], view["scope"]), ("dropped", new_scope))
+
+        blocked = row("transition", ITEM_A, 2, 2, status="blocked", scope=old_scope)
+        wait = row("wait", ITEM_A, 2, 3, status="blocked",
+                   body='{"kind":"deadline","at":"2035-01-01T00:00:00+00:00"}')
+        view = VIEW.project([seed(old_scope), blocked, wait], SCHEMA)[0]
+        self.assertEqual(view["scope"], old_scope)
+
+    def test_scope_replay_enforces_source_value_bounds(self):
+        for name, scope in (("blank", ""), ("whitespace", "  "), ("nul", "bad\x00scope"),
+                            ("too long", "x" * 4001), ("invalid utf8", "\ud800")):
+            with self.subTest(name=name), self.assertRaisesRegex(
+                    VIEW.ConversionError, "work-item scope is malformed"):
+                VIEW.project([row("item", ITEM_A, 1, 1, scope=scope)], SCHEMA)
+
     def test_dropped_work_is_terminal_except_for_done_correction(self):
         seed = row("item", ITEM_A, 1, 1, author="role:worker", status="open")
         dropped = row("transition", ITEM_A, 2, 2, author="role:worker", status="dropped",

@@ -41,9 +41,11 @@ replaces the declared field set; a ``wait`` must name the current revision and
 adds the parsed wait object under ``wait``; a ``completion`` must name the
 current terminal revision. A done item reopens only through an audited
 challenge; dropped work can only be corrected to done. Seed ``title``,
-``origin`` and an optional description are immutable. The seed's ``origin``
-is carried forward, and declared ``holder`` principals are kept verbatim. A completion's ``proof``
-must come with a canonical ``proof_bundle`` string; replay parses and rehashes
+``origin`` and an optional description are immutable. Scope is optional for
+legacy seeds; an existing value cannot be cleared, changes require a reason,
+and done/reopen transitions cannot change it. The seed's ``origin`` is carried
+forward, and declared ``holder`` principals are kept verbatim. A completion's
+``proof`` must come with a canonical ``proof_bundle`` string; replay parses and rehashes
 that bundle to bind the digest before accepting the completion, so the attested
 evidence stays inspectable after the dedicated store is retired. Its byte bound
 is the durable work-item event ceiling, not the evidence-object ceiling.
@@ -72,7 +74,7 @@ from convert_work import (
     chain_manifest, chain_message_id, chain_seal_id, cli,
     declaration, declared,
     integer, legacy_chain_message_id, message_id as inventory_message_id,
-    origin_field, reject_constant, validate,
+    origin_field, reject_constant, scope_field, validate,
 )
 
 QUEUE = "work"
@@ -150,6 +152,27 @@ def read_messages(project: str, pages: int = MAX_PAGES) -> list[dict]:
     raise ConversionError(f"work queue exceeds {pages} pages")
 
 
+def check_transition_scope(current: dict, body: dict) -> None:
+    """Match inherited, changing and terminal scope rules from the store."""
+    previous = current.get("scope")
+    following = body.get("scope")
+    if previous is not None and following is None:
+        raise ConversionError("work transition clears accepted scope")
+    if previous == following:
+        return
+    if body["status"] == "done" or current["status"] == "done":
+        raise ConversionError("done transition or reopen cannot change accepted scope")
+    reason = body.get("reason")
+    if not isinstance(reason, str) or not reason.strip():
+        raise ConversionError("work scope change requires a nonempty reason")
+
+
+def check_event_scope(current: dict, body: dict, kind: str) -> None:
+    """A wait overlay or completion cannot rewrite the accepted scope."""
+    if "scope" in body and body["scope"] != current.get("scope"):
+        raise ConversionError(f"work {kind} changes accepted scope")
+
+
 def check_immutable_fields(current: dict, body: dict, *, has_description: bool) -> None:
     """Require each non-seed event to preserve immutable seed fields."""
     if body["title"] != current["title"]:
@@ -185,6 +208,8 @@ def checked_body(row: dict, schema: dict) -> dict:
     for name in sorted(body):
         validate(body[name], declared(schema, name), name)
     check_origin_field(body)
+    if "scope" in body:
+        scope_field(body["scope"])
     if body.get("kind") not in KINDS:
         raise ConversionError("unknown work message kind")
     item = body.get("item")
@@ -372,6 +397,7 @@ def replay_item(events: list[tuple[dict, dict]], schema: dict,
             if rev != current["rev"] + 1:
                 raise ConversionError("work transition revision gap")
             check_immutable_fields(current, body, has_description=True)
+            check_transition_scope(current, body)
             previous_status = current["status"]
             reopening = previous_status == "done" and body["status"] == "open"
             if previous_status == "dropped" and body["status"] != "done":
@@ -426,6 +452,7 @@ def replay_item(events: list[tuple[dict, dict]], schema: dict,
             if current is None:
                 raise ConversionError("work wait has no state")
             check_immutable_fields(current, body, has_description=False)
+            check_event_scope(current, body, "wait")
             if rev != current["rev"]:
                 raise ConversionError("work wait revision mismatch")
             if body["status"] != current["status"]:
@@ -435,6 +462,7 @@ def replay_item(events: list[tuple[dict, dict]], schema: dict,
             if current is None:
                 raise ConversionError("work completion has no state")
             check_immutable_fields(current, body, has_description=True)
+            check_event_scope(current, body, "completion")
             if rev != current["rev"]:
                 raise ConversionError("work completion revision mismatch")
             if body["status"] not in TERMINAL:
