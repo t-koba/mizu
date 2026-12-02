@@ -53,9 +53,13 @@ cannot traverse. Replay permits a done-to-open edge only with an audited
 challenge and allows a dropped item to be corrected only to done. Seed title,
 origin and optional description are immutable: transitions and completions must
 preserve the title and description, and any repeated origin must match the seed.
-A wait message's `body` is its wait object, not a new item description. A
-completion records evidence for the current terminal status and must repeat
-it; outside retirement it cannot create or change the terminal state. The sole
+A wait message's `body` is its wait object, not a new item description. It is
+valid only while the current status is `blocked` or `doing`, at most once per
+revision. Every blocked seed or transition must be followed by its same-revision
+wait before another event in that thread or its end; a doing wait is optional.
+The reader refuses missing, duplicate or out-of-state waits. A completion
+records evidence for the current terminal status and must repeat it; outside
+retirement it cannot create or change the terminal state. The sole
 exception is a dropped completion with a normalized reason at the exhausted
 revision bound, which records retirement. Scope is optional for legacy seeds
 and, when present, is nonblank UTF-8 text of at most 4,000 characters.

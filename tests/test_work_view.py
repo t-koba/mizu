@@ -1010,6 +1010,55 @@ class ReplayRules(unittest.TestCase):
                                             "native work event refs do not follow"):
                     VIEW.project([seed, transition, broken_wait], SCHEMA)
 
+    def test_waits_match_blocked_and_doing_source_rules(self):
+        wait_body = '{"kind":"code_change"}'
+        seed = row("item", ITEM_A, 1, 1)
+        with self.assertRaisesRegex(VIEW.ConversionError, "neither blocked nor doing"):
+            VIEW.project([seed, row("wait", ITEM_A, 1, 2, status="open", body=wait_body)], SCHEMA)
+
+        done = row("transition", ITEM_A, 2, 2, status="done")
+        with self.assertRaisesRegex(VIEW.ConversionError, "neither blocked nor doing"):
+            VIEW.project([seed, done,
+                          row("wait", ITEM_A, 2, 3, status="done", body=wait_body)], SCHEMA)
+
+        blocked_seed = row("item", ITEM_A, 1, 1, status="blocked")
+        with self.assertRaisesRegex(VIEW.ConversionError, "missing its same-revision wait"):
+            VIEW.project([blocked_seed], SCHEMA)
+
+        blocked = row("transition", ITEM_A, 2, 2, status="blocked")
+        with self.assertRaisesRegex(VIEW.ConversionError, "missing its same-revision wait"):
+            VIEW.project([seed, blocked], SCHEMA)
+        wrong_revision = row("wait", ITEM_A, 3, 3, status="blocked", body=wait_body)
+        with self.assertRaisesRegex(VIEW.ConversionError, "work wait revision mismatch"):
+            VIEW.project([seed, blocked, wrong_revision], SCHEMA)
+        following = row("transition", ITEM_A, 3, 3, status="doing", refs=[blocked["id"]])
+        with self.assertRaisesRegex(VIEW.ConversionError, "missing its same-revision wait"):
+            VIEW.project([seed, blocked, following], SCHEMA)
+
+        wait = row("wait", ITEM_A, 2, 3, status="blocked", body=wait_body)
+        duplicate = row("wait", ITEM_A, 2, 4, status="blocked", body=wait_body)
+        with self.assertRaisesRegex(VIEW.ConversionError, "duplicate work wait"):
+            VIEW.project([seed, blocked, wait, duplicate], SCHEMA)
+
+        # A blocked imported seed carries its wait as the next same-revision event.
+        seed_wait = row("wait", ITEM_A, 1, 2, status="blocked", body=wait_body)
+        blocked_view = VIEW.project([blocked_seed, seed_wait], SCHEMA)[0]
+        self.assertEqual(blocked_view["wait"], {"kind": "code_change"})
+
+        # A partial inventory projection is not a lifecycle seed and has no wait event.
+        inventory = row("item", ITEM_A, 3, 1, status="blocked")
+        inventory["id"] = VIEW.inventory_message_id(ITEM_A, 3, "blocked")
+        inventory_view = VIEW.project([inventory], SCHEMA)[0]
+        self.assertEqual(inventory_view["status"], "blocked")
+        self.assertNotIn("wait", inventory_view)
+
+        doing = row("transition", ITEM_A, 2, 2, status="doing")
+        doing_view = VIEW.project([seed, doing], SCHEMA)[0]
+        self.assertNotIn("wait", doing_view)
+        doing_wait = row("wait", ITEM_A, 2, 3, status="doing", body=wait_body)
+        doing_view = VIEW.project([seed, doing, doing_wait], SCHEMA)[0]
+        self.assertEqual(doing_view["wait"], {"kind": "code_change"})
+
     def test_native_thread_forks_fail_closed(self):
         seed = row("item", ITEM_A, 1, 1)
         transition = row("transition", ITEM_A, 2, 2, refs=[seed["id"]])
@@ -1241,9 +1290,10 @@ class ReplayRules(unittest.TestCase):
         seed = row("item", ITEM_A, 1, 1, body="Body", holder="role:worker",
                    snapshot="a" * 64, checks=["a"], **proof_fields({"statement": "Seed"}),
                    origin=canonical("origin").decode())
-        wait = row("wait", ITEM_A, 1, 2, status="open", body="{\"kind\": \"ci\"}")
-        transition = row("transition", ITEM_A, 2, 3, status="doing", body="Body")
-        items = VIEW.project([seed, wait, transition], SCHEMA)
+        transition = row("transition", ITEM_A, 2, 2, status="doing", body="Body")
+        wait = row("wait", ITEM_A, 2, 3, status="doing", body="{\"kind\": \"ci\"}")
+        following = row("transition", ITEM_A, 3, 4, status="doing", body="Body")
+        items = VIEW.project([seed, transition, wait, following], SCHEMA)
         self.assertNotIn("wait", items[0])
         self.assertNotIn("holder", items[0])
         self.assertNotIn("snapshot", items[0])
@@ -1327,7 +1377,7 @@ class ReplayRules(unittest.TestCase):
 
     def test_refuses_malformed_and_out_of_order_messages(self):
         seed = row("item", ITEM_A, 1, 1)
-        transition = row("transition", ITEM_A, 2, 2)
+        transition = row("transition", ITEM_A, 2, 2, status="doing")
         chain = [seed, transition]
         terminal_transition = row("transition", ITEM_A, 2, 2, status="done")
         terminal_chain = [seed, terminal_transition]
@@ -1344,19 +1394,19 @@ class ReplayRules(unittest.TestCase):
              "revision gap"),
             ([transition], "has no seed"),
             ([*chain, row("wait", ITEM_A, 3, 5, refs=[transition["id"]],
-                         status="open", body="{}")],
+                         status="doing", body="{}")],
              "revision mismatch"),
             ([*chain, row("wait", ITEM_A, 2, 5, refs=[transition["id"]],
-                         status="open", body="{")],
+                         status="doing", body="{")],
              "malformed work wait"),
             ([*chain, row("wait", ITEM_A, 2, 5, refs=[transition["id"]],
-                         status="open", body="[]")],
+                         status="doing", body="[]")],
              "not an object"),
             ([*chain, row("wait", ITEM_A, 2, 5, refs=[transition["id"]],
-                         status="open", body='{"n": NaN}')],
+                         status="doing", body='{"n": NaN}')],
              "malformed work wait"),
             ([*chain, row("wait", ITEM_A, 2, 5, refs=[transition["id"]],
-                         status="doing", body="{}")],
+                         status="blocked", body="{}")],
              "disagrees"),
             ([*chain, row("completion", ITEM_A, 3, 5, refs=[transition["id"]],
                                status="dropped")],

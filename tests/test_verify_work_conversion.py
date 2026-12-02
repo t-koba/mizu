@@ -374,17 +374,18 @@ class GateRules(unittest.TestCase):
 
     def test_missing_or_changed_completion_proof_is_refused(self):
         seed = row("item", ITEM_A, 1, 1, body="Body", status="open")
-        completion = row("completion", ITEM_A, 1, 2, body="Body", status="done",
+        terminal = row("transition", ITEM_A, 2, 2, body="Body", status="done")
+        completion = row("completion", ITEM_A, 2, 3, body="Body", status="done",
                          **proof_fields({"statement": "Stored"}))
-        store_view = GATE.project([seed, completion], SCHEMA)
+        store_view = GATE.project([seed, terminal, completion], SCHEMA)
         changed = (
-            row("completion", ITEM_A, 1, 2, body="Body", status="done"),
-            row("completion", ITEM_A, 1, 2, body="Body", status="done",
+            row("completion", ITEM_A, 2, 3, body="Body", status="done"),
+            row("completion", ITEM_A, 2, 3, body="Body", status="done",
                 **proof_fields({"statement": "Changed"})),
         )
         for other in changed:
             with self.subTest(body=other["body"]):
-                queue_view = GATE.project([seed, other], SCHEMA)
+                queue_view = GATE.project([seed, terminal, other], SCHEMA)
                 with self.assertRaisesRegex(GATE.ConversionError, "does not reproduce"):
                     GATE.compare_views(store_view, queue_view, [ITEM_A])
 
@@ -427,10 +428,11 @@ class GateRules(unittest.TestCase):
 
     def test_matching_completion_proof_compares_equal(self):
         seed = row("item", ITEM_A, 1, 1, body="Body", status="open")
-        completion = row("completion", ITEM_A, 1, 2, body="Body", status="done",
+        terminal = row("transition", ITEM_A, 2, 2, body="Body", status="done")
+        completion = row("completion", ITEM_A, 2, 3, body="Body", status="done",
                          **proof_fields({"statement": "Stored"}))
-        store_view = GATE.project([seed, completion], SCHEMA)
-        queue_view = GATE.project([seed, completion], SCHEMA)
+        store_view = GATE.project([seed, terminal, completion], SCHEMA)
+        queue_view = GATE.project([seed, terminal, completion], SCHEMA)
         GATE.compare_views(store_view, queue_view, [ITEM_A])
 
     def test_extra_and_missing_queue_items_are_refused(self):

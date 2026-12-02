@@ -63,7 +63,11 @@ nothing here specially.
   cursors of 512 rows, validates each kernel row, authenticated author and
   declared body, then replays them into deterministic JSON sorted by item id.
   It accepts host-authored deterministic conversion rows and worker-authored
-  live rows; scoped role queries must select `author`. Explicit cursors include
+  live rows; scoped role queries must select `author`. In lifecycle chains,
+  waits are allowed only on blocked or doing revisions and at most once per
+  revision; each blocked seed or transition requires its same-revision wait
+  before another event in that thread or end of history; a doing wait is
+  optional. Explicit cursors include
   rows already delivered to the host: reads record delivery facts but do not
   change work-item authority. A final page still reporting `more` is refused.
 - `verify_work_conversion.py` is the operator-run pre-cutover gate:

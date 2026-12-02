@@ -35,11 +35,16 @@ but fails closed on any removed row or null message whose attribution is
 unavailable. An exhausted query with no rows yields no view, not evidence of an
 absent wait.
 
-``project(messages)`` replays kernel rows in queue order. An
-``item`` seeds revision 1; a ``transition`` advances exactly one revision and
-replaces the declared field set; a ``wait`` must name the current revision and
-adds the parsed wait object under ``wait``; a ``completion`` records evidence for, but never changes, the current terminal
-revision or status. The sole state-changing exception is exhausted retirement:
+``project(messages)`` replays kernel rows in queue order. In lifecycle chains,
+``item`` seeds revision 1 and a ``transition`` advances exactly one revision
+and replaces the declared field set; partial inventory projections remain a
+separate fallback. A ``wait`` is valid only for ``blocked`` or
+``doing`` state and appears at most once per revision; each blocked seed or
+transition must be followed by its same-revision wait before any later event or
+end of thread, while a doing wait is optional. A valid wait adds its parsed
+object under ``wait``. A ``completion`` records evidence for, but never changes,
+the current terminal revision or status. The sole state-changing exception is
+exhausted retirement:
 a dropped completion with a reason at ``MAX_REVISIONS`` and no proof fields.
 A done item reopens only through an audited challenge; that transition cannot
 retain holder/snapshot state, while all transitions omit completion-only proof
@@ -387,20 +392,29 @@ def replay_item(events: list[tuple[dict, dict]], schema: dict,
     reopen_markers = {} if reopen_markers is None else reopen_markers
     used_reopens = set()
     legacy_done_scope_pending = False
+    blocked_wait_pending = False
+    wait_seen = False
     for row, body in events:
         kind, rev = body["kind"], body["rev"]
         if legacy_done_scope_pending and kind != "completion":
             raise ConversionError("legacy done scope introduction requires completion metadata")
+        if blocked_wait_pending and kind != "wait":
+            raise ConversionError("blocked work state is missing its same-revision wait")
         if row["id"] in inventory_ids:
             if current is not None:
                 raise ConversionError("inventory projection conflicts with replayed events")
             current = dict(body)
+            # Inventory projections do not carry lifecycle events such as waits.
+            blocked_wait_pending = False
+            wait_seen = False
         elif kind == "item":
             if current is not None:
                 raise ConversionError("duplicate work item seed")
             if rev != 1:
                 raise ConversionError("work item seed is not at revision 1")
             current = dict(body)
+            blocked_wait_pending = current["status"] == "blocked"
+            wait_seen = False
         elif kind == "transition":
             if current is None:
                 raise ConversionError("work transition has no seed")
@@ -467,9 +481,15 @@ def replay_item(events: list[tuple[dict, dict]], schema: dict,
                 and body.get("scope") is not None
             )
             current = replacement
+            blocked_wait_pending = current["status"] == "blocked"
+            wait_seen = False
         elif kind == "wait":
             if current is None:
                 raise ConversionError("work wait has no state")
+            if current["status"] not in {"blocked", "doing"}:
+                raise ConversionError("work wait state is neither blocked nor doing")
+            if wait_seen:
+                raise ConversionError("duplicate work wait for revision")
             check_immutable_fields(current, body, has_description=False)
             check_event_scope(current, body, "wait")
             if rev != current["rev"]:
@@ -477,6 +497,8 @@ def replay_item(events: list[tuple[dict, dict]], schema: dict,
             if body["status"] != current["status"]:
                 raise ConversionError("work wait disagrees with the current status")
             current = {**current, "wait": parsed_wait(body.get("body"), schema)}
+            blocked_wait_pending = False
+            wait_seen = True
         else:
             if current is None:
                 raise ConversionError("work completion has no state")
@@ -526,6 +548,8 @@ def replay_item(events: list[tuple[dict, dict]], schema: dict,
             current = updated
     if legacy_done_scope_pending:
         raise ConversionError("legacy done scope introduction requires completion metadata")
+    if blocked_wait_pending:
+        raise ConversionError("blocked work state is missing its same-revision wait")
     if set(reopen_markers) != used_reopens:
         raise ConversionError("chain-seal contains an unmatched completion reopen marker")
     if current is None:
