@@ -56,14 +56,15 @@ preserve the title and description, and any repeated origin must match the seed.
 A wait message's `body` is its wait object, not a new item description. A
 completion records evidence for the current terminal status and must repeat
 it; outside retirement it cannot create or change the terminal state. The sole
-exception is a
-dropped completion with a normalized reason at the exhausted revision bound,
-which records retirement. Scope
-is optional for legacy seeds and, when present, is nonblank UTF-8 text of at
-most 4,000 characters. Transitions carry the scope in force after each change;
-clearing it is invalid, and a scope change requires a nonempty reason. A `done` transition or
-reopen cannot change scope; a wait or completion that supplies scope must match
-current state. Once `work` is authoritative, preserve these direct links
+exception is a dropped completion with a normalized reason at the exhausted
+revision bound, which records retirement. Scope is optional for legacy seeds
+and, when present, is nonblank UTF-8 text of at most 4,000 characters.
+Transitions carry the scope in force after each change; clearing it is invalid,
+and a scope change requires a nonempty reason. A `done` transition or reopen
+cannot change an accepted scope; a legacy done transition may introduce its
+first scope only when the completion proof bundle lacks `delivery_schema`. A
+wait or completion that supplies scope must match current state.
+Once `work` is authoritative, preserve these direct links
 throughout the thread. A wait is visible work context, not a kernel wait state
 or a gate that hides the item.
 

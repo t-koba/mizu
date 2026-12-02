@@ -679,10 +679,6 @@ class WorkView(Fixture):
                                                row("transition", ITEM_A, 2, 2, status="doing",
                                                    scope=new_scope)],
              "scope change requires a nonempty reason"),
-            ("done adds scope", [seed(None),
-                                 row("transition", ITEM_A, 2, 2, status="done",
-                                     scope=new_scope, reason="Revise scope")],
-             "done transition or reopen cannot change accepted scope"),
             ("done changes scope", [seed(old_scope),
                                     row("transition", ITEM_A, 2, 2, status="done",
                                         scope=new_scope, reason="Revise scope")],
@@ -703,6 +699,25 @@ class WorkView(Fixture):
         for name, events, expected in invalid_cases:
             with self.subTest(name=name), self.assertRaisesRegex(VIEW.ConversionError, expected):
                 VIEW.project(events, SCHEMA)
+
+        legacy_done = row("transition", ITEM_A, 2, 2, status="done", scope=new_scope,
+                          reason="Original scope")
+        legacy_bundle = {"verification": {"passed": True, "code_digest": "a" * 64},
+                         "delivered_tree": "a" * 64}
+        legacy_completion = row("completion", ITEM_A, 2, 3, status="done", scope=new_scope,
+                                reason="Original scope", **proof_fields(legacy_bundle))
+        view = VIEW.project([seed(), legacy_done, legacy_completion], SCHEMA)[0]
+        self.assertEqual((view["status"], view["scope"]), ("done", new_scope))
+
+        delivery_bundle = {**legacy_bundle, "delivery_schema": 1}
+        delivery_completion = row("completion", ITEM_A, 2, 3, status="done", scope=new_scope,
+                                  reason="Original scope", **proof_fields(delivery_bundle))
+        with self.assertRaisesRegex(VIEW.ConversionError,
+                                    "delivery-schema completion cannot introduce accepted scope"):
+            VIEW.project([seed(), legacy_done, delivery_completion], SCHEMA)
+        with self.assertRaisesRegex(VIEW.ConversionError,
+                                    "legacy done scope introduction requires completion metadata"):
+            VIEW.project([seed(), legacy_done], SCHEMA)
 
         completed = row("transition", ITEM_A, 2, 2, status="done", scope=old_scope)
         completion = row("completion", ITEM_A, 2, 3, status="done", scope=old_scope,

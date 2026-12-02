@@ -45,7 +45,9 @@ reopens only through an audited
 challenge; dropped work can only be corrected to done. Seed ``title``,
 ``origin`` and an optional description are immutable. Scope is optional for
 legacy seeds; an existing value cannot be cleared, changes require a reason,
-and done/reopen transitions cannot change it. The seed's ``origin`` is carried
+and done/reopen transitions cannot change an accepted value. A legacy done
+transition may introduce its first scope only when its completion lacks
+``delivery_schema``. The seed's ``origin`` is carried
 forward, and declared ``holder`` principals are kept verbatim. A completion's
 ``proof`` must come with a canonical ``proof_bundle`` string; replay parses and rehashes
 that bundle to bind the digest before accepting the completion, so the attested
@@ -162,7 +164,7 @@ def check_transition_scope(current: dict, body: dict) -> None:
         raise ConversionError("work transition clears accepted scope")
     if previous == following:
         return
-    if body["status"] == "done" or current["status"] == "done":
+    if current["status"] == "done" or (body["status"] == "done" and previous is not None):
         raise ConversionError("done transition or reopen cannot change accepted scope")
     reason = body.get("reason")
     if not isinstance(reason, str) or not reason.strip():
@@ -348,7 +350,7 @@ def parsed_wait(payload: object, schema: dict) -> dict:
     return wait
 
 
-def checked_completion_proof(body: dict) -> None:
+def checked_completion_proof(body: dict) -> dict | None:
     """Bind a completion's digest to the exact canonical bundle it carries."""
     has_proof, has_bundle = "proof" in body, "proof_bundle" in body
     if has_proof and not has_bundle:
@@ -356,7 +358,7 @@ def checked_completion_proof(body: dict) -> None:
     if has_bundle and not has_proof:
         raise ConversionError("orphan completion proof bundle without a proof digest")
     if not has_proof:
-        return
+        return None
     payload = body["proof_bundle"]
     if not isinstance(payload, str):
         raise ConversionError("completion proof bundle is not a string")
@@ -372,6 +374,7 @@ def checked_completion_proof(body: dict) -> None:
         raise ConversionError("completion proof bundle is not canonical JSON")
     if hashlib.sha256(encoded).hexdigest() != body["proof"]:
         raise ConversionError("completion proof bundle does not match its digest")
+    return bundle
 
 
 def replay_item(events: list[tuple[dict, dict]], schema: dict,
@@ -381,8 +384,11 @@ def replay_item(events: list[tuple[dict, dict]], schema: dict,
     current = None
     reopen_markers = {} if reopen_markers is None else reopen_markers
     used_reopens = set()
+    legacy_done_scope_pending = False
     for row, body in events:
         kind, rev = body["kind"], body["rev"]
+        if legacy_done_scope_pending and kind != "completion":
+            raise ConversionError("legacy done scope introduction requires completion metadata")
         if row["id"] in inventory_ids:
             if current is not None:
                 raise ConversionError("inventory projection conflicts with replayed events")
@@ -449,6 +455,11 @@ def replay_item(events: list[tuple[dict, dict]], schema: dict,
                 replacement["origin"] = current["origin"]
             if reopening:
                 replacement["reopen"] = marker
+            legacy_done_scope_pending = (
+                body["status"] == "done"
+                and current.get("scope") is None
+                and body.get("scope") is not None
+            )
             current = replacement
         elif kind == "wait":
             if current is None:
@@ -487,7 +498,13 @@ def replay_item(events: list[tuple[dict, dict]], schema: dict,
                 )
                 if not retirement:
                     raise ConversionError("work completion has no terminal state transition")
-            checked_completion_proof(body)
+            proof_bundle = checked_completion_proof(body)
+            if legacy_done_scope_pending:
+                if proof_bundle is None:
+                    raise ConversionError("legacy done scope introduction lacks completion metadata")
+                if "delivery_schema" in proof_bundle:
+                    raise ConversionError("delivery-schema completion cannot introduce accepted scope")
+                legacy_done_scope_pending = False
             updated = dict(current)
             updated["kind"] = kind
             updated["status"] = body["status"]
@@ -501,6 +518,8 @@ def replay_item(events: list[tuple[dict, dict]], schema: dict,
                     updated.pop(name, None)
             updated.pop("wait", None)
             current = updated
+    if legacy_done_scope_pending:
+        raise ConversionError("legacy done scope introduction requires completion metadata")
     if set(reopen_markers) != used_reopens:
         raise ConversionError("chain-seal contains an unmatched completion reopen marker")
     if current is None:
