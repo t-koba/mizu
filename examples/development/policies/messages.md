@@ -175,9 +175,10 @@ reminder to re-read; it is never the outside fact or a reason to hide existing
 work. This example defines no reminder requirement.
 
 A transition or completion carries the evidence a reader needs to judge the
-result. The item's `origin` is the canonical JSON of the stored provenance: a
-quoted string for a message id or free text, or an object for a legacy
-structured reference. Decode it before using it as a reference; never treat
-the encoded field itself as an id. The kernel assigns no state or meaning to
-these messages: it stores, delivers and references them; their meaning is this
-policy.
+result. The item's `origin`, when present, is exactly the canonical JSON
+encoding of the stored provenance: a quoted string for a message id or free
+text, or an object for a legacy structured reference. Replay validates this
+encoding and source bounds. Decode it before using it as a reference; never
+treat the encoded field itself as an id. The kernel assigns no state or
+meaning to these messages: it stores, delivers and references them; their
+meaning is this policy.

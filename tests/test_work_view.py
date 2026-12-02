@@ -623,7 +623,7 @@ class WorkView(Fixture):
             VIEW.project(high_chain, SCHEMA)
 
     def test_replay_rejects_mutation_of_immutable_seed_fields(self):
-        origin = canonical("source-message").decode("utf-8").rstrip("\n")
+        origin = canonical("source-message").decode("utf-8")
         description = "Original description"
 
         def seed(item=ITEM_A, *, with_description=True):
@@ -637,7 +637,7 @@ class WorkView(Fixture):
                                                status="doing", title="Renamed",
                                                body=description)], "immutable title"),
             ("transition origin", [seed(), row("transition", ITEM_A, 2, 2,
-                                                status="doing", origin=canonical("other").decode().rstrip("\n"),
+                                                status="doing", origin=canonical("other").decode(),
                                                 body=description)], "immutable origin"),
             ("transition description", [seed(), row("transition", ITEM_A, 2, 2,
                                                      status="doing", body="Changed")],
@@ -650,7 +650,7 @@ class WorkView(Fixture):
                                                body=description, **proof_fields({}))],
              "immutable title"),
             ("completion origin", [seed(), row("completion", ITEM_A, 1, 2,
-                                                status="done", origin=canonical("other").decode().rstrip("\n"),
+                                                status="done", origin=canonical("other").decode(),
                                                 body=description, **proof_fields({}))],
              "immutable origin"),
             ("completion description", [seed(), row("completion", ITEM_A, 1, 2,
@@ -675,6 +675,26 @@ class WorkView(Fixture):
         self.assertEqual(view["title"], "Title")
         self.assertEqual(view["origin"], origin)
         self.assertEqual(view["body"], description)
+
+    def test_origin_requires_canonical_bounded_source_value(self):
+        good_string = canonical("source message").decode("utf-8")
+        good_object = canonical({"message": "a" * 32}).decode("utf-8")
+        for item, origin in ((ITEM_A, good_string), (ITEM_B, good_object)):
+            with self.subTest(origin=origin[:20]):
+                view = VIEW.project([row("item", item, 1, 1, origin=origin)], SCHEMA)[0]
+                self.assertEqual(view["origin"], origin)
+
+        invalid = [
+            ("raw text", "source message", "not canonical JSON"),
+            ("noncanonical JSON", '"source message"', "not canonical JSON"),
+            ("null", canonical(None).decode("utf-8"), "not canonical JSON"),
+            ("array", canonical(["source"]).decode("utf-8"), "malformed"),
+            ("oversized string", canonical("x" * 513).decode("utf-8"), "malformed"),
+            ("oversized object", canonical({"x": "y" * 510}).decode("utf-8"), "malformed"),
+        ]
+        for name, origin, expected in invalid:
+            with self.subTest(name=name), self.assertRaisesRegex(VIEW.ConversionError, expected):
+                VIEW.project([row("item", ITEM_A, 1, 1, origin=origin)], SCHEMA)
 
     def test_dropped_work_is_terminal_except_for_done_correction(self):
         seed = row("item", ITEM_A, 1, 1, author="role:worker", status="open")
@@ -1062,7 +1082,7 @@ class ReplayRules(unittest.TestCase):
 
     def test_replay_keeps_declared_fields_and_sorts_items(self):
         seed_b = row("item", ITEM_B, 1, 1, title="B", status="open", body="B body",
-                     origin=canonical("b-origin").decode().rstrip("\n"),
+                     origin=canonical("b-origin").decode(),
                      holder="role:worker")
         seed_a = row("item", ITEM_A, 1, 2, title="A", status="open", body="A body")
         transition_a = row("transition", ITEM_A, 2, 3, title="A", status="blocked",
@@ -1090,7 +1110,7 @@ class ReplayRules(unittest.TestCase):
     def test_transition_replaces_state_clearing_wait_and_proof_fields(self):
         seed = row("item", ITEM_A, 1, 1, body="Body", holder="role:worker",
                    snapshot="a" * 64, checks=["a"], **proof_fields({"statement": "Seed"}),
-                   origin=canonical("origin").decode().rstrip("\n"))
+                   origin=canonical("origin").decode())
         wait = row("wait", ITEM_A, 1, 2, status="open", body="{\"kind\": \"ci\"}")
         transition = row("transition", ITEM_A, 2, 3, status="doing", body="Body")
         items = VIEW.project([seed, wait, transition], SCHEMA)

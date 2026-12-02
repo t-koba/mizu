@@ -72,7 +72,7 @@ from convert_work import (
     chain_manifest, chain_message_id, chain_seal_id, cli,
     declaration, declared,
     integer, legacy_chain_message_id, message_id as inventory_message_id,
-    reject_constant, validate,
+    origin_field, reject_constant, validate,
 )
 
 QUEUE = "work"
@@ -161,6 +161,21 @@ def check_immutable_fields(current: dict, body: dict, *, has_description: bool) 
         raise ConversionError("work message changes the immutable description")
 
 
+def check_origin_field(body: dict) -> None:
+    """Validate the canonical queue encoding of one optional source origin."""
+    if "origin" not in body:
+        return
+    payload = body["origin"]
+    try:
+        value = json.loads(payload, parse_constant=reject_constant)
+        encoded = canonical(value).decode("utf-8")
+    except (ValueError, TypeError, RecursionError, UnicodeError) as exc:
+        raise ConversionError("work-item origin is not canonical JSON: " + bounded(exc)) from exc
+    if value is None or encoded != payload:
+        raise ConversionError("work-item origin is not canonical JSON")
+    origin_field(value)
+
+
 def checked_body(row: dict, schema: dict) -> dict:
     """Validate a declared body; the schema owns every value bound."""
     body = row["body"]
@@ -169,6 +184,7 @@ def checked_body(row: dict, schema: dict) -> dict:
         raise ConversionError("undeclared work fields: " + ", ".join(sorted(unknown)))
     for name in sorted(body):
         validate(body[name], declared(schema, name), name)
+    check_origin_field(body)
     if body.get("kind") not in KINDS:
         raise ConversionError("unknown work message kind")
     item = body.get("item")
