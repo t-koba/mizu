@@ -103,12 +103,17 @@ def seed_messages(root, queue, first, count, *, author, body, refs=()):
                     continue
         heads[queue] = first + count
         for name in list(heads):
-            if name in ("ids", "ids-legacy", "refs", "retire"):
+            if name in ("ids", "ids-legacy", "refs", "retire-conflicts.d",
+                        *queue_module._RETIRE_BUCKETS):
                 del heads[name]
         atomic_write(root / "queues" / "identity-migration.json",
                      canonical({"at": NOW, "done": True, "scan": heads}))
     except Exception:
         pass
+
+
+def retirement_bucket(root, phase=1):
+    return root / "queues" / queue_module._RETIRE_BUCKETS[phase]
 
 
 def seed_deliveries(root, queue, actor, count):
@@ -124,7 +129,8 @@ def seed_deliveries(root, queue, actor, count):
 
 def stable_retirement_entries(root, examined=None):
     """Make a restart see the same leading names without changing the batch code."""
-    buckets = {root / "queues" / name for name in ("retire", "retire-next.d")}
+    buckets = {root / "queues" / name
+               for name in (*queue_module._RETIRE_BUCKETS, queue_module._LEGACY_RETIRE_BUCKET)}
     scandir = queue_module.os.scandir
 
     @contextlib.contextmanager
@@ -1464,7 +1470,7 @@ class QueueStoreTests(unittest.TestCase):
         root = self.root / "retire-recovery"
         store = QueueStore(root, self.queues)
         ids = root / "queues" / "ids"
-        retire = root / "queues" / "retire"
+        retire = retirement_bucket(root)
 
         # Old enough for body retention, but still inside the operation window.
         caller = store.append("notes", {}, "host", id="c" * 32, now="2025-12-30T00:00:00Z")
@@ -1574,6 +1580,61 @@ class QueueStoreTests(unittest.TestCase):
                          / f"{live['seq']:020d}.json").exists())
         self.assertEqual(reopened.message(live["id"], "role:alpha"), live)
 
+    def test_retirement_buckets_avoid_queue_names_and_replay_legacy_intents(self):
+        root = self.root / "retire-queue-name"
+        declarations = {**DECLARATIONS, "retire": {"write": ["host"], "read": ["host"]}}
+        store = QueueStore(root, parse_queues(declarations))
+        for bucket in queue_module._RETIRE_BUCKETS:
+            with self.subTest(bucket=bucket), self.assertRaises(ConfigError):
+                parse_queues({bucket: {"write": ["host"], "read": ["host"]}})
+        retire_message = store.append("retire", {}, "host", now=NOW)
+        note = store.append("notes", {}, "host", now=NOW)
+        unrelated = store.append("notes", {}, "host", now=NOW)
+        self.assertEqual(store.message(retire_message["id"], "host"), retire_message)
+        self.assertEqual(store.message(note["id"], "role:alpha"), note)
+        self.assertEqual(store.message(unrelated["id"], "role:alpha"), unrelated)
+
+        with (patch.object(store, "_finish_retirement", side_effect=OSError("interrupt retirement")),
+              self.assertRaisesRegex(OSError, "interrupt retirement")):
+            store._remove_message("notes", note["seq"], note)
+        intent = store._retire_path(note["id"])
+        legacy = root / "queues" / "retire" / f"{note['id']}.json"
+        if intent != legacy:
+            legacy.write_bytes(intent.read_bytes())
+            intent.unlink()
+        self.assertTrue(legacy.exists())
+
+        self.assertEqual(store._reconcile_retirements(limit=1), 1)
+        self.assertFalse(store._retire_pending(note["id"]))
+        self.assertEqual(store.message(retire_message["id"], "host"), retire_message)
+        self.assertEqual(store.message(unrelated["id"], "role:alpha"), unrelated)
+        self.assertFalse((root / "queues" / "notes" / "messages"
+                          / f"{note['seq']:020d}.json").exists())
+        self.assertTrue((root / "queues" / "retire" / "messages"
+                         / f"{retire_message['seq']:020d}.json").exists())
+
+        unresolved = "f" * 32
+        atomic_write(root / "queues" / "ids" / f"{unresolved}.json", canonical({
+            "queue": "notes", "seq": 99, "id_generated": True,
+        }))
+        old_intent = legacy.parent / f"{unresolved}.json"
+        atomic_write(old_intent, canonical({
+            "id": unresolved, "queue": "notes", "seq": 98,
+            "id_generated": True, "refs": [],
+        }))
+        self.assertEqual(store._reconcile_retirements(limit=1), 1)
+        self.assertFalse(old_intent.exists())
+        copies = [retirement_bucket(root, phase) / old_intent.name for phase in (0, 1)
+                  if (retirement_bucket(root, phase) / old_intent.name).exists()]
+        self.assertEqual(len(copies), 1)
+        self.assertEqual(copies[0].read_bytes(), canonical({
+            "id": unresolved, "queue": "notes", "seq": 98,
+            "id_generated": True, "refs": [],
+        }))
+        self.assertTrue(store._retire_pending(unresolved))
+        self.assertEqual(store.message(retire_message["id"], "host"), retire_message)
+        self.assertEqual(store.message(unrelated["id"], "role:alpha"), unrelated)
+
     def test_retirement_reconciliation_cleans_staging_names_before_bounded_intents(self):
         root = self.root / "retire-staging"
         store = QueueStore(root, self.queues)
@@ -1582,7 +1643,7 @@ class QueueStoreTests(unittest.TestCase):
         with patch.object(store, "_finish_retirement", side_effect=OSError("interrupt cleanup")):
             with self.assertRaisesRegex(OSError, "interrupt cleanup"):
                 store._remove_message("notes", message["seq"], message)
-        retire = root / "queues" / "retire"
+        retire = retirement_bucket(root)
         intent = retire / (message["id"] + ".json")
         self.assertTrue(intent.exists())
         staging = [retire / f"{queue_module.ATOMIC_WRITE_TEMP_PREFIX}{number:04d}"
@@ -1609,7 +1670,7 @@ class QueueStoreTests(unittest.TestCase):
         message = store.append("notes", {}, "host", id=live, now=NOW)
         ids = (live, mismatch, corrupt, eligible, last)
         for seq, message_id in enumerate(ids, 1):
-            atomic_write(queues / "retire" / f"{message_id}.json", canonical({
+            atomic_write(retirement_bucket(root) / f"{message_id}.json", canonical({
                 "id": message_id, "queue": "notes", "seq": seq, "refs": [],
                 "id_generated": message_id != live, "pruned": message_id == live,
             }))
@@ -1641,7 +1702,7 @@ class QueueStoreTests(unittest.TestCase):
                                  message_id in (mismatch, corrupt))
             self.assertEqual(store._message("notes", message["seq"]), message)
             for message_id in (live, mismatch, corrupt):
-                self.assertEqual(store._retire_path(message_id).parent.name, "retire-next.d")
+                self.assertEqual(store._retire_path(message_id).parent.name, queue_module._RETIRE_BUCKETS[0])
             self.assertFalse(store._retire_pending(eligible))
             self.assertFalse(store._retire_pending(last))
 
@@ -1669,12 +1730,12 @@ class QueueStoreTests(unittest.TestCase):
             atomic_write(queues / "ids" / f"{message_id}.json", canonical({
                 "queue": "notes", "seq": seq, "id_generated": True,
             }))
-            atomic_write(queues / "retire" / f"{message_id}.json", canonical({
+            atomic_write(retirement_bucket(root) / f"{message_id}.json", canonical({
                 "id": message_id, "queue": "notes", "seq": seq, "id_generated": True, "refs": [],
             }))
-        legacy = queues / "retire" / f"{duplicate}.json"
+        legacy = retirement_bucket(root) / f"{duplicate}.json"
         original = legacy.read_bytes()
-        alternate = queues / "retire-next.d" / legacy.name
+        alternate = retirement_bucket(root, 0) / legacy.name
         atomic_write(alternate, original)
         atomic_write(phase, b"invalid")
         with self.assertRaisesRegex(Denied, "Corrupt retirement phase"):
@@ -1696,8 +1757,8 @@ class QueueStoreTests(unittest.TestCase):
         self.assertTrue((queues / "ids" / f"{duplicate}.json").exists())
         # Both scan buckets are drained; the stable marker plus unique
         # evidence preserve every frozen copy without overwriting.
-        self.assertFalse((queues / "retire" / f"{duplicate}.json").exists())
-        self.assertFalse((queues / "retire-next.d" / f"{duplicate}.json").exists())
+        self.assertFalse((retirement_bucket(root) / f"{duplicate}.json").exists())
+        self.assertFalse((retirement_bucket(root, 0) / f"{duplicate}.json").exists())
         conflicts = queues / "retire-conflicts.d"
         self.assertEqual((conflicts / f"{duplicate}.json").read_bytes(), original)
         evidence = sorted(conflicts.glob(f"{duplicate}.evidence-*.json"))
@@ -1731,10 +1792,10 @@ class QueueStoreTests(unittest.TestCase):
                 "id": message_id, "queue": "notes", "seq": seq,
                 "id_generated": True, "refs": [],
             })
-            atomic_write(queues / "retire" / f"{message_id}.json", body)
+            atomic_write(retirement_bucket(root) / f"{message_id}.json", body)
             if message_id in frozen:
                 original[message_id] = body
-                atomic_write(queues / "retire-next.d" / f"{message_id}.json", body)
+                atomic_write(retirement_bucket(root, 0) / f"{message_id}.json", body)
                 atomic_write(queues / "retire-conflicts.d" / f"{message_id}.json", body)
         atomic_write(phase, b"")
         examined = []
@@ -1770,7 +1831,7 @@ class QueueStoreTests(unittest.TestCase):
               self.assertRaisesRegex(OSError, "before marker")):
             store._remove_message("notes", seq, message)
         self.assertEqual(store._reconcile_retirements(limit=1), 1)
-        self.assertEqual(store._retire_path(message_id).parent.name, "retire-next.d")
+        self.assertEqual(store._retire_path(message_id).parent.name, queue_module._RETIRE_BUCKETS[0])
         store = QueueStore(self.root, queues)
         store.remove(message_id, "host", now=NOW)
         self.assertFalse(store._retire_pending(message_id))
@@ -1780,7 +1841,7 @@ class QueueStoreTests(unittest.TestCase):
     def test_retirement_reconciliation_is_bounded_and_idempotent(self):
         root = self.root / "retire-bounded"
         store = QueueStore(root, self.queues)
-        pointers, retire = root / "queues" / "ids", root / "queues" / "retire"
+        pointers, retire = root / "queues" / "ids", retirement_bucket(root)
         ids = ("a" * 32, "b" * 32)
         for message_id, seq in zip(ids, (1, 2)):
             atomic_write(pointers / (message_id + ".json"),
@@ -1830,7 +1891,7 @@ class QueueStoreTests(unittest.TestCase):
         """An intent written before outgoing refs were recorded survives an upgrade."""
         root = self.root / "retire-legacy"
         store = QueueStore(root, self.queues)
-        pointers, retire = root / "queues" / "ids", root / "queues" / "retire"
+        pointers, retire = root / "queues" / "ids", retirement_bucket(root)
         legacy_id = "a" * 32
         pointer = pointers / (legacy_id + ".json")
         intent = retire / (legacy_id + ".json")
@@ -1851,7 +1912,7 @@ class QueueStoreTests(unittest.TestCase):
         atomic_write(retire / f"{live_id}.json", canonical({"id": live_id, "queue": "notes",
                                                            "seq": seq, "id_generated": True}))
         self.assertEqual(store._reconcile_retirements(limit=1), 1)
-        self.assertEqual(store._retire_path(live_id).parent.name, "retire-next.d")
+        self.assertEqual(store._retire_path(live_id).parent.name, queue_module._RETIRE_BUCKETS[0])
         store._remove_message("notes", seq, message)
         self.assertIsNone(store._message("notes", seq))
         self.assertFalse(store._retire_pending(live_id))
@@ -1859,7 +1920,7 @@ class QueueStoreTests(unittest.TestCase):
     def test_malformed_retire_intent_licenses_no_deletion(self):
         root = self.root / "retire-unsafe"
         store = QueueStore(root, self.queues)
-        pointers, retire = root / "queues" / "ids", root / "queues" / "retire"
+        pointers, retire = root / "queues" / "ids", retirement_bucket(root)
         atomic_write(root / "queues" / "notes" / "head.json", canonical({"seq": 1}))
         live = store.append("notes", {}, "host", now=NOW)
         cases = [
@@ -2221,7 +2282,7 @@ class QueueAuthorityTests(unittest.TestCase):
         target = self.store.append("erased", BODY, "operator", now=NOW)
         target_id = target["id"]
         reply = self.store.append("erased", BODY, "operator", now=NOW, refs=[target_id])
-        retirement = self.root / "queues" / "retire" / f"{target_id}.json"
+        retirement = retirement_bucket(self.root) / f"{target_id}.json"
         index = self.root / "queues" / "refs" / target_id / "to.json"
 
         # Leave the retirement intent for the next bounded pass to replay.
@@ -2371,7 +2432,7 @@ class QueueAuthorityTests(unittest.TestCase):
         survivor = self.store.append("erased", BODY, "operator", now=NOW, refs=[target["id"]])
         index = self.root / "queues" / "refs" / target["id"] / "to.json"
         intent = self.root / "queues" / "intent.json"
-        retirement = self.root / "queues" / "retire" / f"{message['id']}.json"
+        retirement = retirement_bucket(self.root) / f"{message['id']}.json"
         body = (self.root / "queues" / "erased" / "messages"
                 / f"{message['seq']:020d}.json")
 

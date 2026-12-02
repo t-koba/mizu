@@ -22,9 +22,10 @@ Layout under the project root:
   queues/refs/<id>/to.json                 bounded {id, queue, seq, author} pointers to referrers;
                                            legacy pointers may omit author, which is unknown
   queues/intent.json                       one in-flight append/removal (crash recovery)
-  queues/{retire,retire-next.d}/<id>.json  durable retirement intents in rotating buckets
-  queues/retire-phase.bin                 empty file selects retire/; absent selects retire-next.d/
+  queues/{retire-next.d,retire.d}/<id>.json durable retirement intents in reserved rotating buckets
+  queues/retire-phase.bin                 empty selects retire.d; absent selects retire-next.d
   queues/retire-conflicts.d/               quarantined duplicates, never cleanup evidence
+  queues/retire/                            legacy intent source; only validated intents migrate
   locks/queues.lock                        serialises writes
   wake/<role>                              touched on a due append or a declared
                                            removal wake for a reader of the message
@@ -89,7 +90,8 @@ _REMOVED_KEYS = frozenset({"by", "at", "id"})
 _LEGACY_REMOVED_KEYS = frozenset({"by", "at"})
 _SKIP_KEYS = frozenset({"runs", "gates"})
 _SKIP_UNTIL_KEYS = frozenset({"runs", "gates", "until"})
-_RETIRE_BUCKETS = ("retire-next.d", "retire")
+_RETIRE_BUCKETS = ("retire-next.d", "retire.d")
+_LEGACY_RETIRE_BUCKET = "retire"
 _RETIRE_KEYS = frozenset({"id", "queue", "seq", "id_generated", "refs", "pruned", "replaces"})
 _RETENTION_KEYS = frozenset({"seq", "scanned", "sweep", "revision", "legacy_scanned",
                              "legacy_next", "compact_from"})
@@ -2358,9 +2360,45 @@ class QueueStore:
             pass
         raise Denied("Corrupt retirement phase")
 
+    def _legacy_retire_directory(self) -> Path | None:
+        """Locate the former bucket without treating a declared queue as metadata."""
+        path = self.root / self._relative(_LEGACY_RETIRE_BUCKET)
+        try:
+            entry = path.lstat()
+        except FileNotFoundError:
+            return None
+        if (not stat.S_ISDIR(entry.st_mode)
+                or getattr(entry, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT):
+            return None
+        return path
+
+    def _legacy_retire_names(self, limit: int) -> list[str]:
+        directory = self._legacy_retire_directory()
+        if directory is None or limit <= 0:
+            return []
+        names = []
+        try:
+            with os.scandir(directory) as entries:
+                for entry in entries:
+                    if (not entry.name.endswith(".json")
+                            or not _ID.fullmatch(entry.name[:-5])
+                            or not entry.is_file(follow_symlinks=False)):
+                        continue
+                    if self._read_retire_intent(directory / entry.name) is None:
+                        continue
+                    names.append(entry.name)
+                    if len(names) == limit:
+                        break
+        except OSError:
+            return []  # an ordinary queue directory is not retirement authority
+        return names
+
     def _retire_pending(self, message_id: str) -> bool:
-        return any(self._present(directory / f"{message_id}.json")
-                   for directory in self._retire_directories())
+        if any(self._present(directory / f"{message_id}.json")
+               for directory in self._retire_directories()):
+            return True
+        legacy = self._legacy_retire_directory()
+        return legacy is not None and self._present(legacy / f"{message_id}.json")
 
     def _retire_path(self, message_id: str) -> Path:
         first, second, conflict = (directory / f"{message_id}.json"
@@ -2368,10 +2406,15 @@ class QueueStore:
         existing = [path for path in (first, second) if self._present(path)]
         if len(existing) > 1 or self._present(conflict):
             raise Denied("Conflicting retirement intents")
-        # New arrivals cannot extend the bucket being drained. With no
-        # phase record, writes still use the legacy retire/ directory.
         if existing:
             return existing[0]
+        legacy = self._legacy_retire_directory()
+        legacy_path = legacy / f"{message_id}.json" if legacy is not None else None
+        if (legacy_path is not None and self._present(legacy_path)
+                and self._read_retire_intent(legacy_path) is not None):
+            return legacy_path
+        # Unknown files at the former location are not overwritten; new
+        # arrivals never enter the former queue-name collision.
         return first if self._retire_phase() else second
 
     def _write_retire_intent(self, message_id: str, queue: str, seq: int,
@@ -2507,7 +2550,7 @@ class QueueStore:
         self._finish_retirement(intent)
 
     def _reconcile_retirements(self, limit: int | None = None) -> int:
-        """Drain one bounded batch; blocked entries cannot hold the scan head."""
+        """Drain bounded active buckets and migrate only valid legacy intents."""
         if limit is None:
             budget = MAX_RETIRE_RECONCILE
         elif type(limit) is not int or limit < 0:
@@ -2516,34 +2559,43 @@ class QueueStore:
             budget = min(MAX_RETIRE_RECONCILE, limit)
         if not budget:
             return 0
+        legacy_budget = min(budget, max(1, budget // 8))
+        legacy_names = self._legacy_retire_names(legacy_budget)
+        active_budget = budget - len(legacy_names)
         first, second, conflicts = self._retire_directories()
         marker = first.parent / "retire-phase.bin"
         phase = self._retire_phase()
         active, deferred = (second, first) if phase else (first, second)
-        names = self._batch(active, budget)
-        if not names:
-            active, deferred = deferred, active
-            names = self._batch(active, budget)
+        names = []
+        if active_budget:
+            names = self._batch(active, active_budget)
             if not names:
-                if phase:
-                    self._unlink_synced(marker)
-                return 0
-            # A previous pass may have stopped after rename but before sync.
-            for directory in (active, deferred):
-                if directory.exists():
-                    sync_dir(directory)
-            if phase:
-                self._unlink_synced(marker)
-            else:
-                fd = os.open(marker, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-                try:
-                    os.fsync(fd)
-                finally:
-                    os.close(fd)
-                sync_dir(marker.parent)
+                active, deferred = deferred, active
+                names = self._batch(active, active_budget)
+                if not names:
+                    if phase:
+                        self._unlink_synced(marker)
+                        phase = False
+                else:
+                    # A previous pass may have stopped after rename but before sync.
+                    phase = 1 - phase
+                    for directory in (active, deferred):
+                        if directory.exists():
+                            sync_dir(directory)
+                    if phase:
+                        fd = os.open(marker, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+                        try:
+                            os.fsync(fd)
+                        finally:
+                            os.close(fd)
+                        sync_dir(marker.parent)
+                    else:
+                        self._unlink_synced(marker)
 
         def rotate(path: Path, destination: Path) -> None:
             """Move one unresolved entry without replacing any stored evidence."""
+            conflict_path = conflicts / path.name
+
             def evidence_copy() -> Path:
                 token = secrets.token_hex(16)
                 if path.suffix == ".json" and _ID.fullmatch(path.stem):
@@ -2551,8 +2603,8 @@ class QueueStore:
                 return conflicts / (digest(path.name.encode()) + ".evidence-" + token)
 
             if self._present(destination):
-                if not self._present(conflict):
-                    destination = conflict
+                if not self._present(conflict_path):
+                    destination = conflict_path
                 else:
                     destination = evidence_copy()
             mkdir(destination.parent)
@@ -2563,19 +2615,34 @@ class QueueStore:
                 # Another durable copy appeared after the presence check.
                 # Preserve this copy under a fresh name instead of replacing
                 # either one or pinning the bounded scan head.
-                if not self._present(conflict):
-                    destination = conflict
+                if not self._present(conflict_path):
+                    destination = conflict_path
                 else:
                     destination = evidence_copy()
                 rename_exclusive(path, destination)
             sync_dir(destination.parent)
             sync_dir(path.parent)
 
+        legacy_directory = self._legacy_retire_directory()
+        for name in legacy_names:
+            if legacy_directory is None:
+                break
+            path = legacy_directory / name
+            if self._read_retire_intent(path) is None:
+                continue
+            if any(self._present(directory / name) for directory in (first, second, conflicts)):
+                rotate(path, conflicts / name)
+                continue
+            try:
+                self._replay_retirement(path)
+            except (Denied, LimitExceeded, ValueError, RecursionError):
+                pass  # unsafe state licenses no further cleanup
+            if self._present(path):
+                # The old path may be the root of a declared queue. Move only
+                # the validated intent into the reserved work namespace.
+                rotate(path, (first if phase else second) / name)
+
         for name in names:
-            if (active == second and second.name in self.queues
-                    and not (_ID.fullmatch(Path(name).stem) and name.endswith(".json")
-                             or name.startswith(ATOMIC_WRITE_TEMP_PREFIX))):
-                raise Denied("Retirement directory overlaps a declared queue")
             path, other, conflict = (directory / name for directory in (active, deferred, conflicts))
             staging = name.startswith(ATOMIC_WRITE_TEMP_PREFIX)
             if not staging and (self._present(other) or self._present(conflict)):
@@ -2592,7 +2659,7 @@ class QueueStore:
             if not self._present(path):
                 continue
             rotate(path, other)
-        return len(names)
+        return len(legacy_names) + len(names)
 
     def _clear_pruned(self, queue: str, seq: int) -> None:
         if self._pruned(queue, seq):

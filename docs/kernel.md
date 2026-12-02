@@ -263,9 +263,12 @@ retirement pass examines at most its `limit` entries and returns that bounded
 work count; blocked entries rotate out of the active bucket, and copies of an
 already-quarantined ID move to unique evidence in `retire-conflicts.d/` outside
 the scan buckets without overwriting any copy, keeping the ID reserved via the
-stable marker. The retirement pass drains one bucket at a time; new intents
-enter the other bucket, and replay accepts existing `queues/retire/` entries
-without a bulk migration. Only validated intent and queue state license
+stable marker. The active buckets are `queues/retire-next.d/` and
+`queues/retire.d/`, names that cannot overlap configured queue directories.
+New intents enter the other bucket. Upgrade replay recognizes only validated
+ID-named intents in the former `queues/retire/` bucket, moving unresolved
+intents into the reserved buckets while leaving ordinary entries in a declared
+`retire` queue untouched. Only validated intent and queue state license
 cleanup. Conflicting copies hold the id for repair rather than overriding one
 another. Expiry and id release may
 lag until enough accesses have driven those passes.
