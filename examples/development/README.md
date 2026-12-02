@@ -27,11 +27,15 @@ nothing here specially.
   freeze membership. Inventory fields are previews, so the result is a
   projection, not a lossless conversion. Chain mode (`--project-root DIR
   --item wi_<32hex>`) replays one stored item's creation record, numbered
-  revisions and optional retirement sidecar into declared `item`, `transition`, `wait` and `completion` messages,
+  revisions and optional retirement sidecar into declared `item`, `transition`,
+  `wait` and `completion` messages,
   carrying full text with no previews or skipped declared fields, including the
-  item's provenance as a canonical-JSON `origin`. Full-chain events use
-  versioned v2 ids and link each event to its predecessor. Only after every
-  event is appended, the converter adds a deterministic `chain-seal` whose
+  item's provenance as a canonical-JSON `origin`. Before reading the chain or
+  writing queue messages, it requires DIR to resolve to the project selected
+  by `MIZU_CONFIG` (or the platform default), preventing same-name config
+  mismatches. Full-chain events use versioned v2 ids and link each event to its
+  predecessor. Only after every event is appended, the converter adds a
+  deterministic `chain-seal` whose
   canonical manifest commits to the ordered event ids, bodies, refs, count and
   final id. The reader validates that manifest before preferring the sealed
   chain over older inventory/v1 projections; an unsealed prefix leaves the
@@ -60,8 +64,10 @@ nothing here specially.
   change work-item authority. A final page still reporting `more` is refused.
 - `verify_work_conversion.py` is the operator-run pre-cutover gate:
   `python3 examples/development/verify_work_conversion.py --project-root DIR [--pages N]`
-  (`--pages` bounds queue reads to 1–64 pages, default 64). It uses the
-  converter’s read-only inventory helper to exhaust both open and closed
+  (`--pages` bounds queue reads to 1–64 pages, default 64). Before audit or
+  replay, it requires DIR to resolve to the same managed project selected by
+  the CLI configuration. It uses the converter’s read-only inventory helper
+  to exhaust both open and closed
   cursors, at most 100 rows per page, on the quiesced source. It replays each
   stored chain into the same declared current view as the queue, requires
   every deterministic event and final seal with matching ids, bodies and

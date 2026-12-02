@@ -19,8 +19,10 @@ from pathlib import Path
 from unittest.mock import call, patch
 
 import support  # noqa: F401  (puts src on the path)
-from support import Fixture, bind_delivery
+from support import Fixture, bind_delivery, configure
+from mizu.config import load
 from mizu.fs import canonical
+from mizu.project import initialize
 
 ROOT = Path(__file__).resolve().parents[1]
 GATE_SCRIPT = ROOT / "examples" / "development" / "verify_work_conversion.py"
@@ -170,6 +172,50 @@ class CutoverGate(Fixture):
         self.assertEqual(self.fingerprint(), before_files)
         self.assertEqual(self.store.current_items(), before_records)
 
+
+    def test_gate_refuses_a_same_named_project_from_another_config(self):
+        dropped = self.make_item("gate-wrong-root", "Unconverted", "Source A")
+        self.store.transition(dropped, expected_rev=1, status="dropped", actor="worker",
+                              reason="Not converted")
+        before = self.fingerprint()
+
+        other_config_file = self.root / "other-config" / "config.toml"
+        configure(other_config_file, None)
+        other_data = self.root / "other-data"
+        text = other_config_file.read_text(encoding="utf-8").replace(
+            'data_dir = "~/.local/state/mizu"',
+            "data_dir = " + json.dumps(str(other_data)), 1)
+        other_config_file.write_text(text, encoding="utf-8")
+        other_config = load(other_config_file)
+        other_source = self.root / "other-source"
+        other_source.mkdir()
+        other_goal = self.root / "other-GOAL.md"
+        other_goal.write_text("Empty independent project.\n", encoding="utf-8")
+        other_project = initialize(
+            other_config, "sample", other_source, other_goal,
+            ["worker", "searcher", "reviewer", "reporter", "consult"],
+            ["python3 -m unittest"])
+        self.assertNotEqual(other_project.root.resolve(), self.project.root.resolve())
+        self.assertEqual(other_project.work_items.current_items(), [])
+
+        env = self.env()
+        env["MIZU_CONFIG"] = str(other_config_file)
+        gate = subprocess.run([sys.executable, str(GATE_SCRIPT), "--project-root",
+                               str(self.project.root)], capture_output=True, text=True,
+                              env=env, check=False)
+        self.assertEqual(gate.returncode, 1, gate.stdout)
+        self.assertEqual(gate.stdout, "")
+        self.assertIn("does not match configured project root", gate.stderr)
+
+        converted = subprocess.run(
+            [sys.executable, str(CONVERT_SCRIPT), "--project-root", str(self.project.root),
+             "--item", dropped], capture_output=True, text=True, env=env, check=False)
+        self.assertEqual(converted.returncode, 1, converted.stdout)
+        self.assertEqual(converted.stdout, "")
+        self.assertIn("does not match configured project root", converted.stderr)
+        self.assertEqual(other_project.kernel_queues._head("work"), 0)
+        self.assertEqual(self.fingerprint(), before)
+        self.assertEqual(self.store.current_items()[0]["id"], dropped)
 
     def test_empty_store_without_an_index_is_a_complete_empty_inventory(self):
         gate = self.run_script(GATE_SCRIPT, "--project-root", str(self.project.root))
@@ -396,6 +442,7 @@ class GateRules(unittest.TestCase):
                                    (CONVERTER.main, ["sample", "--limit", "100", "--closed", "100"])):
                     with self.subTest(section=section, page=page, main=main.__module__), \
                             patch.object(CONVERTER, "cli", side_effect=[audit, json.dumps(first), later_output]) as cli, \
+                            patch.object(GATE, "bind_project_root", side_effect=lambda root, _name: root) as bind, \
                             patch.object(GATE, "chain_rows") as replay, contextlib.redirect_stderr(io.StringIO()) as err:
                         self.assertEqual(main(args), 1)
                         self.assertIn(diagnostic, err.getvalue())

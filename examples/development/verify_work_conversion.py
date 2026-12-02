@@ -5,9 +5,11 @@ Operator-run userland example, not a product command and not a runtime path::
     python3 examples/development/verify_work_conversion.py --project-root DIR [--pages N]
 
 DIR is the managed project root; its directory name is the project name used
-for the public queue CLI. ``--pages`` is 1-64 (default 64). The gate refuses a
-cutover unless the declared work queue reproduces the dedicated work-item
-store: it first requires a read-only ``mizu work-items PROJECT --audit``
+for the public queue CLI. ``--pages`` is 1-64 (default 64). The gate first
+verifies that DIR resolves to the same managed project root selected by the
+CLI's private config (``MIZU_CONFIG`` or the platform default).
+It refuses a cutover unless the declared work queue reproduces the dedicated
+work-item store: it first requires a read-only ``mizu work-items PROJECT --audit``
 with a complete index and no divergent entries (or a proven empty source),
 then reads the complete open and closed inventories through ``mizu work-items``
 with up to 100 rows per page and matches their count to the audit. It replays
@@ -22,8 +24,9 @@ The gate writes no work items, switches no authority and adds no runtime
 migration command. Lost or inconsistent pages, duplicate or malformed ids,
 a missing chain, a malformed row, a mismatch and any extra item
 are bounded refusals with exit 1. Success prints only
-``{"project": name, "checked": N, "matched": true}``. ``MIZU_CONFIG`` and
-``PYTHONPATH`` are handled by the CLI helper in ``convert_work.py``.
+``{"project": name, "checked": N, "matched": true}``. ``MIZU_CONFIG`` selects
+both the root check and CLI configuration; ``PYTHONPATH`` is handled by the
+CLI helper in ``convert_work.py``.
 """
 from __future__ import annotations
 
@@ -37,7 +40,7 @@ if _EXAMPLE_DIR not in sys.path:
 
 from convert_work import (  # noqa: E402
     ITEM_ID, IDENTIFIER, ConversionError, bounded, canonical, chain_plan,
-    declaration, integer, read_inventory,
+    bind_project_root, declaration, integer, read_inventory,
 )
 from work_view import MAX_PAGES, Parser, project, read_messages  # noqa: E402
 
@@ -129,12 +132,13 @@ def compare_views(store_view: list[dict], queue_view: list[dict], items: list[st
 def main(argv: list[str] | None = None) -> int:
     try:
         args = parser().parse_args(argv)
-        root = Path(args.project_root)
-        name = root.name
+        supplied = Path(args.project_root)
+        name = supplied.name
         if not IDENTIFIER.fullmatch(name):
             raise ConversionError("invalid project name")
         pages = integer(args.pages if args.pages is not None else MAX_PAGES,
                         1, MAX_PAGES, "--pages")
+        root = bind_project_root(supplied, name)
         schema = declaration()
         items = [row["id"] for row in read_inventory(name)]
         source_rows = chain_rows(root, items, schema)

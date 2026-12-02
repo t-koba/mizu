@@ -41,8 +41,10 @@ creation record and a retirement sidecar if one exists::
         --project-root DIR --item wi_<32hex> [--dry-run]
 
 DIR is the managed project's root (``data/projects/<name>`` under the selected
-config); its directory name is the project name passed to the public queue CLI.
-A creation record becomes a ``kind=item`` message, each numbered revision a
+config); it must resolve to the same root selected by ``MIZU_CONFIG`` (or the
+platform default) before chain reads or queue writes. Its directory name is the
+project name passed to the public queue CLI. A creation record becomes a
+``kind=item`` message, each numbered revision a
 ``kind=transition``, every revision that carries a wait also a ``kind=wait``
 (the wait object is the message's declared ``body`` string), and each
 done/dropped revision plus a retirement sidecar a ``kind=completion``. All
@@ -97,7 +99,8 @@ ERROR_CHARS = 600
 INVENTORY_PAGE_ROWS = 100
 INVENTORY_CURSOR_CHARS = 128
 
-# Store bounds, restated here so this example needs no product imports.
+# Store bounds are restated so conversion validation does not depend on
+# product internals; config loading below binds the explicit root to the CLI.
 MAX_FILE_BYTES = 131072
 MAX_EVENT_BYTES = 131593
 MAX_REVISIONS = 256
@@ -116,6 +119,12 @@ TEMP_FILE = re.compile(r"\.new-[A-Za-z0-9_]{8}\Z")
 STATUSES = frozenset({"open", "doing", "blocked", "done", "dropped"})
 MAX_ORIGIN_MESSAGE_CHARS = 4096
 PREVIEW_KEYS = frozenset({"description_preview", "scope_preview", "reason_preview"})
+
+if str(SOURCE) not in sys.path:
+    sys.path.insert(0, str(SOURCE))
+from mizu import platform as _platform  # noqa: E402
+from mizu.config import load as _load_config  # noqa: E402
+from mizu.errors import MizuError  # noqa: E402
 
 SEED_KEYS = frozenset({"id", "title", "origin", "status", "rev", "holder",
                        "created_at", "updated_at"})
@@ -142,6 +151,38 @@ class ConversionError(Exception):
 def bounded(text: str) -> str:
     text = " ".join(str(text).split())
     return text if len(text) <= ERROR_CHARS else text[:ERROR_CHARS] + "..."
+
+
+def configured_project_root(name: str) -> Path:
+    """Resolve the same managed root used by this module's public CLI helper."""
+    config_path = os.environ.get("MIZU_CONFIG")
+    try:
+        config = _load_config(Path(config_path) if config_path
+                              else _platform.default_config_file())
+        root = (config.data / "projects" / name).resolve(strict=True)
+        if not root.is_dir():
+            raise OSError("configured project root is not a directory")
+        return root
+    except (MizuError, OSError, RuntimeError, ValueError, TypeError,
+            KeyError, AttributeError):
+        raise ConversionError("cannot resolve the configured project root") from None
+
+
+def bind_project_root(supplied: Path, name: str) -> Path:
+    """Require direct store reads and public CLI operations to address one root."""
+    if not isinstance(name, str) or not IDENTIFIER.fullmatch(name):
+        raise ConversionError("invalid project name")
+    try:
+        if supplied.is_symlink():
+            raise OSError("supplied project root is a symlink")
+        root = supplied.resolve(strict=True)
+        if not root.is_dir():
+            raise OSError("supplied project root is not a directory")
+    except (OSError, RuntimeError):
+        raise ConversionError("cannot resolve the supplied project root") from None
+    if root != configured_project_root(name):
+        raise ConversionError("supplied project root does not match configured project root")
+    return root
 
 
 def canonical(value: object) -> bytes:
@@ -916,7 +957,10 @@ def main(argv: list[str] | None = None) -> int:
                 raise ConversionError("chain options cannot be mixed with inventory options")
             if args.project_root is None or args.item is None:
                 raise ConversionError("--project-root and --item must be given together")
-            project, messages = chain_plan(Path(args.project_root), args.item, schema)
+            root = Path(args.project_root)
+            project = root.name
+            root = bind_project_root(root, project)
+            project, messages = chain_plan(root, args.item, schema)
         else:
             if args.project is None:
                 raise ConversionError("a project name or --project-root is required")

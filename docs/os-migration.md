@@ -97,8 +97,11 @@ authoritative. Bounded pages, schema-checked bodies and fail-closed replay keep
 a partial view from being presented as current.
 A separate read-only pre-cutover gate,
 `examples/development/verify_work_conversion.py`, checks that the declared
-queue reproduces that store view before the stage-3 authority cutover. It
-exhausts the open and closed inventories of a quiesced source in pages of
+queue reproduces that store view before the stage-3 authority cutover. Before
+audit or replay, it verifies that DIR resolves to the same managed root selected
+by the CLI configuration. Chain conversion enforces the same binding before
+reading a source chain or writing queue messages. It exhausts the open and
+closed inventories of a quiesced source in pages of
 at most 100 rows each. It converts each stored chain with the same userland
 procedure, requires every deterministic event and final seal with matching
 ids, bodies and refs in the queue, and compares both current views as exact
