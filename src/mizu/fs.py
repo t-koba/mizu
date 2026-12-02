@@ -438,9 +438,10 @@ def read_json(path: Path, default: Any = None, *, max_bytes: int | None = None) 
         return default
 
 
-# The local guard coordinates threads separately from kernel acquisition. Both
-# reservations and waiters keep the entry alive; only successful acquisitions
-# count as owners. Each condition wakes waiters for its own path only.
+# The local guard coordinates threads separately from kernel acquisition.
+# Reservations and waiters keep the entry alive; queued writers block new local
+# readers. Only successful acquisitions count as owners, and each condition
+# wakes waiters for its own path only.
 _LOCAL_GUARD = threading.Lock()
 
 
@@ -448,6 +449,7 @@ class _LocalLock:
     def __init__(self):
         self.changed = threading.Condition(_LOCAL_GUARD)
         self.users = self.readers = self.owned_readers = 0
+        self.waiting_writers = 0
         self.writer_reserved = False
         self.owned_writer: int | None = None
 
@@ -500,9 +502,14 @@ def _acquire_local(key: str, *, shared: bool, blocking: bool, timeout: float) ->
         if local is None:
             _LOCAL_LOCKS[key] = local = _LocalLock()
         local.users += 1
+        if not shared:
+            local.waiting_writers += 1
+            local.changed.notify_all()
 
         def ready():
-            return not local.writer_reserved and (shared or not local.readers)
+            if local.writer_reserved:
+                return False
+            return (local.waiting_writers == 0) if shared else not local.readers
 
         try:
             if not ready():
@@ -511,8 +518,12 @@ def _acquire_local(key: str, *, shared: bool, blocking: bool, timeout: float) ->
             if shared:
                 local.readers += 1
             else:
+                local.waiting_writers -= 1
                 local.writer_reserved = True
         except BaseException:
+            if not shared:
+                local.waiting_writers -= 1
+                local.changed.notify_all()
             local.leave(key)
             raise
         return local
@@ -536,6 +547,7 @@ def lock(path: Path, *, blocking: bool = True, create: bool = True) -> contextli
     """Hold the advisory lock exclusively until context exit or process death.
 
     All callers must use the same stable lock file; never unlink or replace it.
+    New local readers wait behind queued writers to prevent reader barging.
     Each half (local, then kernel) uses the execution's lock timeout policy
     (default 30 s). Contention raises Busy; nonblocking acquires do not wait.
     With create=False, a missing lock raises FileNotFoundError without writes.
@@ -548,8 +560,11 @@ def shared_lock(path: Path, *, blocking: bool = True,
     """Hold the same lock as :func:`lock`, but allow other shared holders.
 
     Opens the lock file read-only and uses the same creation, timeout and Busy
-    contract as :func:`lock`. An exclusive holder excludes all other holders.
-    Diagnostics use the same lock name and stages for both modes.
+    contract as :func:`lock`. An exclusive holder excludes all other holders;
+    new local readers wait once a writer queues. This admission rule prevents
+    local reader barging, but does not promise cross-process FIFO fairness from
+    the operating system. Diagnostics use the same lock name and stages for
+    both modes.
     """
     return _observed_lock(path, shared=True, blocking=blocking, create=create)
 

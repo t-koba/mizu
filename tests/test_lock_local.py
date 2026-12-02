@@ -149,6 +149,43 @@ class LocalLockTests(unittest.TestCase):
             with fs.lock(self.path, blocking=False, create=False):
                 self.assertTrue(fs.held(self.path))
 
+    def test_waiting_writer_blocks_new_readers_and_proceeds(self):
+        writer_entered = threading.Event()
+        release_writer = threading.Event()
+        outcome = []
+
+        def writer():
+            try:
+                with fs.lock(self.path):
+                    writer_entered.set()
+                    if not release_writer.wait(timeout=10):
+                        raise TimeoutError("writer was not released")
+            except BaseException as exc:
+                outcome.append(exc)
+
+        with patch.object(fs._platform, "lock_fd"), \
+                patch.object(fs._platform, "unlock_fd"):
+            with fs.shared_lock(self.path):
+                other = threading.Thread(target=writer)
+                other.start()
+                key = fs._local_key(self.path)
+                with fs._LOCAL_GUARD:
+                    local = fs._LOCAL_LOCKS[key]
+                    self.assertTrue(local.changed.wait_for(
+                        lambda: local.waiting_writers == 1, timeout=10))
+                with self.assertRaises(Busy), fs.shared_lock(self.path, blocking=False):
+                    self.fail("new reader barged ahead of a queued writer")
+            try:
+                self.assertTrue(writer_entered.wait(timeout=10))
+                self.assertEqual(outcome, [])
+            finally:
+                release_writer.set()
+                other.join(timeout=10)
+            self.assertFalse(other.is_alive())
+            self.assertEqual(outcome, [])
+            with fs.shared_lock(self.path, blocking=False):
+                pass
+
     def test_failed_shared_acquire_does_not_drop_another_reader(self):
         with fs.shared_lock(self.path):
             with patch.object(fs._platform, "lock_fd", side_effect=BlockingIOError()), \
@@ -252,6 +289,12 @@ class LocalLockTests(unittest.TestCase):
                         with lock(self.path, blocking=True):
                             pass
                     self.assertLess(time.monotonic() - start, 10)
+                # A timed-out writer releases its admission reservation.
+                with fs._LOCAL_GUARD:
+                    local = fs._LOCAL_LOCKS[fs._local_key(self.path)]
+                    self.assertEqual(local.waiting_writers, 0)
+                with fs.shared_lock(self.path, blocking=False):
+                    pass
 
 
 if __name__ == "__main__":
