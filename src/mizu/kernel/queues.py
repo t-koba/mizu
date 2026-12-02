@@ -2381,6 +2381,7 @@ class QueueStore:
         return path
 
     def _legacy_retire_names(self, limit: int) -> list[str]:
+        """Select a bounded batch of ID-named entries for strict validation."""
         directory = self._legacy_retire_directory()
         if directory is None or limit <= 0:
             return []
@@ -2389,10 +2390,7 @@ class QueueStore:
             with os.scandir(directory) as entries:
                 for entry in entries:
                     if (not entry.name.endswith(".json")
-                            or not _ID.fullmatch(entry.name[:-5])
-                            or not entry.is_file(follow_symlinks=False)):
-                        continue
-                    if self._read_retire_intent(directory / entry.name) is None:
+                            or not _ID.fullmatch(entry.name[:-5])):
                         continue
                     names.append(entry.name)
                     if len(names) == limit:
@@ -2464,8 +2462,8 @@ class QueueStore:
             sync_dir(path.parent.parent)
         return value
 
-    def _read_retire_intent(self, path: Path) -> dict | None:
-        """Validate one intent strictly; malformed or unsafe ones license nothing."""
+    def _read_retire_intent(self, path: Path, *, allow_undeclared: bool = False) -> dict | None:
+        """Validate one intent; undeclared targets are parsed only for preservation."""
         if path.suffix != ".json" or not _ID.fullmatch(path.stem):
             return None
         try:
@@ -2479,7 +2477,8 @@ class QueueStore:
                 or ("replaces" in stored and stored["replaces"] is not None
                     and (not isinstance(stored["replaces"], str) or not _ID.fullmatch(stored["replaces"])))
                 or stored["id"] != path.stem or not isinstance(stored["queue"], str)
-                or stored["queue"] not in self.queues
+                or not NAME.fullmatch(stored["queue"])
+                or (not allow_undeclared and stored["queue"] not in self.queues)
                 or type(stored["seq"]) is not int or not 1 <= stored["seq"] <= INTEGER_LIMIT
                 or type(stored["id_generated"]) is not bool
                 or type(stored.get("pruned", False)) is not bool):
@@ -2636,10 +2635,16 @@ class QueueStore:
             if legacy_directory is None:
                 break
             path = legacy_directory / name
-            if self._read_retire_intent(path) is None:
+            intent = self._read_retire_intent(path, allow_undeclared=True)
+            if intent is None:
                 continue
             if any(self._present(directory / name) for directory in (first, second, conflicts)):
                 rotate(path, conflicts / name)
+                continue
+            if intent["queue"] not in self.queues:
+                # Preserve a valid intent whose queue is not currently
+                # configured without granting it cleanup authority.
+                rotate(path, (first if phase else second) / name)
                 continue
             try:
                 self._replay_retirement(path)

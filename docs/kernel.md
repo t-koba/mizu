@@ -265,12 +265,13 @@ already-quarantined ID move to unique evidence in `retire-conflicts.d/` outside
 the scan buckets without overwriting any copy, keeping the ID reserved via the
 stable marker. The active buckets are `queues/retire-next.d/` and
 `queues/retire.d/`, names that cannot overlap configured queue directories.
-New intents enter the other bucket. Upgrade replay recognizes only validated
-ID-named intents in the former `queues/retire/` bucket, moving unresolved
-intents into the reserved buckets while leaving ordinary entries in a declared
-`retire` queue untouched. Only validated intent and queue state license
-cleanup. Conflicting copies hold the id for repair rather than overriding one
-another. Expiry and id release may
+New intents enter the other bucket. Upgrade replay examines a bounded number
+of ID-named files in the former `queues/retire/` bucket, moving structurally
+valid intents into the reserved buckets while leaving ordinary entries in a
+declared `retire` queue untouched. An intent for an undeclared queue is moved intact into a reserved bucket
+but not replayed until that queue is declared. Only a validated intent for a declared queue licenses cleanup. Conflicting
+copies hold the id
+for repair rather than overriding one another. Expiry and id release may
 lag until enough accesses have driven those passes.
 
 On upgrade, a frozen legacy id index is drained in bounded, replayable batches

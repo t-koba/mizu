@@ -300,6 +300,75 @@ class QueueOperations(unittest.TestCase):
             reopened.append("active", {"n": 4}, "host", id=ident(4), refs=[ident(1)], now=at(1))
         self.assertEqual(reopened._head("active"), 2)
 
+    def test_legacy_retirement_bounds_undeclared_intents_per_pass(self):
+        root = self.root / "legacy-retirement"
+        spec = {"write": ["host"], "read": ["host"]}
+        original = QueueStore(root, parse_queues({"notes": spec, "removed": spec}))
+        note = original.append("notes", {"n": 1}, "host", id=ident(1), now=at(1))
+        target = original.append("removed", {"n": 2}, "host", id=ident(2), now=at(1))
+        target_pointer = original._id_pointer(target["id"])
+        store = QueueStore(root, parse_queues({"notes": spec}))
+        legacy = root / "queues" / "retire"
+        legacy.mkdir(parents=True)
+        ordinary = legacy / "head.json"
+        ordinary.write_bytes(b"ordinary queue data")
+        expected = {}
+        for number in range(100):
+            message_id = target["id"] if number == 0 else ident(1000 + number)
+            seq = target["seq"] if number == 0 else number + 1
+            record = {"id": message_id, "queue": "removed", "seq": seq,
+                      "id_generated": number != 0, "refs": [], "pruned": False}
+            raw = canonical(record)
+            (legacy / f"{message_id}.json").write_bytes(raw)
+            expected[f"{message_id}.json"] = raw
+
+        for remaining in range(100, 0, -1):
+            with patch.object(store, "_read_retire_intent",
+                              wraps=store._read_retire_intent) as read:
+                self.assertEqual(store._reconcile_retirements(limit=1), 1)
+                self.assertEqual(read.call_count, 1)
+            candidates = [path for path in legacy.iterdir()
+                          if path.suffix == ".json" and path.stem != "head"]
+            self.assertEqual(len(candidates), remaining - 1)
+
+        self.assertEqual(ordinary.read_bytes(), b"ordinary queue data")
+        first, second, _ = store._retire_directories()
+        moved = {path.name: path.read_bytes() for directory in (first, second) if directory.exists()
+                 for path in directory.iterdir() if path.is_file()}
+        self.assertEqual(moved, expected)
+        self.assertEqual(store._message("notes", note["seq"])["id"], ident(1))
+        self.assertEqual(store._message("removed", target["seq"])["id"], target["id"])
+        self.assertEqual(store._id_pointer(target["id"]), target_pointer)
+        self.assertTrue(store._retire_pending(target["id"]))
+        with patch.object(store, "_read_retire_intent",
+                          wraps=store._read_retire_intent) as read:
+            self.assertEqual(store._reconcile_retirements(limit=1), 1)
+            self.assertEqual(read.call_count, 1)
+        self.assertEqual(ordinary.read_bytes(), b"ordinary queue data")
+        self.assertEqual(store._message("notes", note["seq"])["id"], ident(1))
+        self.assertEqual(store._message("removed", target["seq"])["id"], target["id"])
+
+    def test_malformed_legacy_retirement_is_preserved_without_cleanup(self):
+        root = self.root / "malformed-legacy-retirement"
+        spec = {"write": ["host"], "read": ["host"]}
+        original = QueueStore(root, parse_queues({"notes": spec, "removed": spec}))
+        target = original.append("removed", {"n": 1}, "host", id=ident(1), now=at(1))
+        pointer = original._id_pointer(target["id"])
+        store = QueueStore(root, parse_queues({"notes": spec}))
+        legacy = root / "queues" / "retire"
+        legacy.mkdir(parents=True)
+        intent_path = legacy / f"{target['id']}.json"
+        raw = canonical({"id": target["id"], "queue": "removed", "seq": target["seq"],
+                         "id_generated": False, "refs": ["not-an-id"], "pruned": False})
+        intent_path.write_bytes(raw)
+
+        self.assertEqual(store._reconcile_retirements(limit=1), 1)
+        self.assertEqual(intent_path.read_bytes(), raw)
+        self.assertEqual(store._message("removed", target["seq"])["id"], target["id"])
+        self.assertEqual(store._id_pointer(target["id"]), pointer)
+        self.assertFalse(any((root / "queues" / bucket / intent_path.name).exists()
+                             for bucket in kernel._RETIRE_BUCKETS))
+
     def test_legacy_migration_grace_and_missing_replacement_pointer(self):
         self.legacy()
         unlink = self.store._unlink_synced
