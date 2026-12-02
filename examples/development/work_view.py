@@ -42,10 +42,13 @@ separate fallback. A ``wait`` is valid only for ``blocked`` or
 ``doing`` state and appears at most once per revision; each blocked seed or
 transition must be followed by its same-revision wait before any later event or
 end of thread, while a doing wait is optional. A valid wait adds its parsed
-object under ``wait``. A ``completion`` records evidence for, but never changes,
-the current terminal revision or status. The sole state-changing exception is
-exhausted retirement:
-a dropped completion with a reason at ``MAX_REVISIONS`` and no proof fields.
+object under ``wait``. A terminal transition requires an immediate
+same-revision ``completion`` receipt. Done receipts require a digest-bound proof
+bundle; dropped receipts may be reason-only. A receipt cannot rewrite existing
+terminal state, though it may add snapshot/check evidence where the transition
+left those fields absent. The sole state-changing exception is exhausted
+retirement: a dropped completion with a reason at ``MAX_REVISIONS`` and no
+proof fields.
 A done item reopens only through an audited challenge; that transition cannot
 retain holder/snapshot state, while transitions omit completion proof
 fields except for an evidenced ``mizu:wait-resolution-v1`` event. Dropped work can
@@ -470,9 +473,12 @@ def replay_item(events: list[tuple[dict, dict]], schema: dict,
     used_reopens = set()
     legacy_done_scope_pending = False
     blocked_wait_pending = False
+    terminal_completion_pending = False
     wait_seen = False
     for row, body in events:
         kind, rev = body["kind"], body["rev"]
+        if terminal_completion_pending and kind != "completion":
+            raise ConversionError("terminal transition is missing its immediate completion")
         if legacy_done_scope_pending and kind != "completion":
             raise ConversionError("legacy done scope introduction requires completion metadata")
         if blocked_wait_pending and kind != "wait":
@@ -566,6 +572,7 @@ def replay_item(events: list[tuple[dict, dict]], schema: dict,
             )
             current = replacement
             blocked_wait_pending = current["status"] == "blocked"
+            terminal_completion_pending = current["status"] in TERMINAL
             wait_seen = False
         elif kind == "wait":
             if current is None:
@@ -600,6 +607,12 @@ def replay_item(events: list[tuple[dict, dict]], schema: dict,
             if current["status"] in TERMINAL:
                 if body["status"] != current["status"]:
                     raise ConversionError("work completion disagrees with terminal state")
+                for name in ("title", "body", "scope", "reason", "holder"):
+                    if name in body and body[name] != current.get(name):
+                        raise ConversionError("work completion rewrites terminal transition state")
+                for name in ("snapshot", "checks"):
+                    if (name in body and name in current and body[name] != current[name]):
+                        raise ConversionError("work completion rewrites terminal transition state")
             else:
                 retirement_fields = {"holder", "snapshot", "checks", "proof", "proof_bundle"}
                 reason = body.get("reason")
@@ -614,6 +627,8 @@ def replay_item(events: list[tuple[dict, dict]], schema: dict,
                 if not retirement:
                     raise ConversionError("work completion has no terminal state transition")
             proof_bundle = checked_proof_bundle(body)
+            if body["status"] == "done" and proof_bundle is None:
+                raise ConversionError("done completion has no digest-bound proof bundle")
             if legacy_done_scope_pending:
                 if proof_bundle is None:
                     raise ConversionError("legacy done scope introduction lacks completion metadata")
@@ -633,10 +648,13 @@ def replay_item(events: list[tuple[dict, dict]], schema: dict,
                     updated.pop(name, None)
             updated.pop("wait", None)
             current = updated
+            terminal_completion_pending = False
     if legacy_done_scope_pending:
         raise ConversionError("legacy done scope introduction requires completion metadata")
     if blocked_wait_pending:
         raise ConversionError("blocked work state is missing its same-revision wait")
+    if terminal_completion_pending:
+        raise ConversionError("terminal transition is missing its immediate completion")
     if set(reopen_markers) != used_reopens:
         raise ConversionError("chain-seal contains an unmatched completion reopen marker")
     if current is None:

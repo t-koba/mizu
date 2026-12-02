@@ -57,11 +57,15 @@ A wait message's `body` is its wait object, not a new item description. It is
 valid only while the current status is `blocked` or `doing`, at most once per
 revision. Every blocked seed or transition must be followed by its same-revision
 wait before another event in that thread or its end; a doing wait is optional.
-The reader refuses missing, duplicate or out-of-state waits. A completion
-records evidence for the current terminal status and must repeat it; outside
-retirement it cannot create or change the terminal state. The sole
-exception is a dropped completion with a normalized reason at the exhausted
-revision bound, which records retirement. Scope is optional for legacy seeds
+The reader refuses missing, duplicate or out-of-state waits. Every terminal
+transition must be followed immediately by one `completion` receipt at the same
+revision; a done receipt must carry a canonical digest-bound proof bundle and
+cannot rewrite the transition's status, reason, scope, holder, title or
+description. A receipt may add snapshot/checks evidence if the transition left
+those fields absent, but cannot replace an existing value. Dropped receipts need
+no proof bundle. Outside exhausted retirement, a completion cannot create or
+change terminal state. Retirement is the sole exception: a dropped completion
+with a normalized reason at the exhausted revision bound. Scope is optional for legacy seeds
 and, when present, is nonblank UTF-8 text of at most 4,000 characters.
 Transitions carry the scope in force after each change; clearing it is invalid,
 and a scope change requires a nonempty reason. A `done` transition or reopen

@@ -640,7 +640,7 @@ class WorkView(Fixture):
             VIEW.project(unauthorized, SCHEMA)
 
         unproved = row("completion", ITEM_A, 2, 3, author="role:worker", status="done")
-        with self.assertRaisesRegex(VIEW.ConversionError, "no proved prior completion"):
+        with self.assertRaisesRegex(VIEW.ConversionError, "no digest-bound proof bundle"):
             VIEW.project([seed, done, unproved, reopen], SCHEMA)
 
         terminal = {**reopen, "body": {**reopen["body"], "status": "dropped"}}
@@ -1170,7 +1170,7 @@ class ReplayRules(unittest.TestCase):
             VIEW.project([seed, row("wait", ITEM_A, 1, 2, status="open", body=wait_body)], SCHEMA)
 
         done = row("transition", ITEM_A, 2, 2, status="done")
-        with self.assertRaisesRegex(VIEW.ConversionError, "neither blocked nor doing"):
+        with self.assertRaisesRegex(VIEW.ConversionError, "missing its immediate completion"):
             VIEW.project([seed, done,
                           row("wait", ITEM_A, 2, 3, status="done", body=wait_body)], SCHEMA)
 
@@ -1397,6 +1397,54 @@ class ReplayRules(unittest.TestCase):
         self.assertEqual((state[0]["rev"], state[0]["status"], state[0]["body"]),
                          (3, "blocked", "current view"))
 
+    def test_terminal_transition_requires_an_immediate_nonmutating_receipt(self):
+        seed = row("item", ITEM_A, 1, 1)
+        done = row("transition", ITEM_A, 2, 2, status="done", reason="Accepted",
+                   snapshot="a" * 64, checks=["unit"])
+        with self.assertRaisesRegex(VIEW.ConversionError, "missing its immediate completion"):
+            VIEW.project([seed, done], SCHEMA)
+
+        completion_fields = {"status": "done", "reason": "Accepted",
+                             "snapshot": "a" * 64, "checks": ["unit"]}
+        receipt = row("completion", ITEM_A, 2, 3, **completion_fields,
+                       **proof_fields({"contract": "test"}))
+        view = VIEW.project([seed, done, receipt], SCHEMA)[0]
+        self.assertEqual((view["kind"], view["status"], view["reason"], view["snapshot"]),
+                         ("completion", "done", "Accepted", "a" * 64))
+
+        unproved = row("completion", ITEM_A, 2, 3, **completion_fields)
+        with self.assertRaisesRegex(VIEW.ConversionError, "no digest-bound proof bundle"):
+            VIEW.project([seed, done, unproved], SCHEMA)
+
+        for name, value in (("reason", "Rewritten"), ("snapshot", "b" * 64),
+                            ("checks", ["other"]), ("holder", "role:worker")):
+            fields = {**completion_fields, name: value}
+            rewritten = row("completion", ITEM_A, 2, 3, **fields,
+                            **proof_fields({"contract": "test"}))
+            with self.subTest(field=name), self.assertRaisesRegex(
+                    VIEW.ConversionError, "rewrites terminal transition state"):
+                VIEW.project([seed, done, rewritten], SCHEMA)
+
+        delayed = row("transition", ITEM_A, 3, 3, status="open")
+        with self.assertRaisesRegex(VIEW.ConversionError, "missing its immediate completion"):
+            VIEW.project([seed, done, delayed], SCHEMA)
+        duplicate = row("completion", ITEM_A, 2, 4, **completion_fields,
+                        **proof_fields({"contract": "test"}))
+        with self.assertRaisesRegex(VIEW.ConversionError, "duplicate work completion"):
+            VIEW.project([seed, done, receipt, duplicate], SCHEMA)
+
+        dropped = row("transition", ITEM_B, 2, 2, status="dropped", reason="Abandoned")
+        with self.assertRaisesRegex(VIEW.ConversionError, "missing its immediate completion"):
+            VIEW.project([row("item", ITEM_B, 1, 1), dropped], SCHEMA)
+        dropped_receipt = row("completion", ITEM_B, 2, 3, status="dropped",
+                              reason="Abandoned")
+        self.assertEqual(VIEW.project([row("item", ITEM_B, 1, 1), dropped,
+                                       dropped_receipt], SCHEMA)[0]["status"], "dropped")
+
+        inventory = row("item", ITEM_B, 4, 4, status="done")
+        inventory["id"] = VIEW.inventory_message_id(ITEM_B, 4, "done")
+        self.assertEqual(VIEW.project([inventory], SCHEMA)[0]["status"], "done")
+
     def test_noninitial_inventory_survives_an_unsealed_v2_seed(self):
         inventory = row("item", ITEM_A, 3, 1, status="doing", body="current view")
         inventory["id"] = VIEW.inventory_message_id(ITEM_A, 3, "doing")
@@ -1568,7 +1616,8 @@ class ReplayRules(unittest.TestCase):
                                status="open")],
              "status is not terminal"),
             ([*terminal_chain,
-              row("completion", ITEM_A, 2, 3, refs=[terminal_transition["id"]], status="done"),
+              row("completion", ITEM_A, 2, 3, refs=[terminal_transition["id"]],
+                  status="done", **proof_fields({})),
               row("completion", ITEM_A, 2, 4, refs=[f"{3:032x}"], status="dropped")],
              "duplicate work completion"),
             ([{**seed, "body": {**seed["body"], "extra": 1}}], "undeclared work fields"),
@@ -1586,7 +1635,7 @@ class ReplayRules(unittest.TestCase):
         self.assertEqual(len(VIEW.project([*terminal_chain,
                                            row("completion", ITEM_A, 2, 3,
                                                refs=[terminal_transition["id"]],
-                                               status="done")], SCHEMA)), 1)
+                                               status="done", **proof_fields({}))], SCHEMA)), 1)
 
 
 class PageRules(unittest.TestCase):
