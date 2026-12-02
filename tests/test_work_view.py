@@ -450,6 +450,59 @@ class WorkView(Fixture):
             VIEW.project_query_pages(removed_pages, ITEM_B, SCHEMA)
         self.assertEqual(set(delivery.rglob("*.json")), before)
 
+    def test_worker_query_keeps_aged_removed_tail_unknown_until_thread_is_gone(self):
+        ctx = self.context("worker")
+        queue = self.project.kernel_queues
+        created = "2020-01-01T00:00:00+00:00"
+        seed_body = {"kind": "item", "item": ITEM_A, "rev": 1,
+                     "title": "Active thread", "status": "open"}
+        seed_id = "1" * 32
+        seed = queue.append("work", seed_body, "role:worker", id=seed_id, now=created)
+        tail_body = {"kind": "transition", "item": ITEM_A, "rev": 2,
+                     "title": "Active thread", "status": "doing"}
+        tail_id = "2" * 32
+        tail = queue.append("work", tail_body, "role:worker", id=tail_id,
+                            refs=[seed_id], now=created)
+        unrelated_body = {"kind": "item", "item": ITEM_B, "rev": 1,
+                          "title": "Other thread", "status": "open"}
+        unrelated_id = "3" * 32
+        unrelated = queue.append("work", unrelated_body, "role:worker",
+                                 id=unrelated_id, now=created)
+        args = item_query(ITEM_A, limit=1)
+        self.assertEqual(VIEW.project_query_pages(query_pages(ctx, args), ITEM_A, SCHEMA),
+                         [tail_body])
+
+        queue.remove(tail_id, "operator", now=created)
+        with patch("mizu.kernel.queue_query.now", return_value=created):
+            recent = query_pages(ctx, args)
+            with self.assertRaisesRegex(VIEW.ConversionError, "removed, null"):
+                VIEW.project_query_pages(recent, ITEM_A, SCHEMA)
+
+        aged = "2020-03-01T00:00:00+00:00"
+        with patch("mizu.kernel.queue_query.now", return_value=aged):
+            aged_pages = query_pages(ctx, args)
+            with self.assertRaisesRegex(VIEW.ConversionError, "removed, null"):
+                VIEW.project_query_pages(aged_pages, ITEM_A, SCHEMA)
+            other = query_pages(ctx, item_query(ITEM_B))
+            self.assertEqual(VIEW.project_query_pages(other, ITEM_B, SCHEMA),
+                             [unrelated["body"]])
+        self.assertIsNotNone(queue._id_pointer(tail_id))
+        self.assertEqual(queue._id_pointer(tail_id)["retained_refs"],
+                         [[seed_id, "work", seed["seq"]]])
+
+        queue.remove(seed_id, "operator", now=aged)
+        end_of_life = "2020-05-01T00:00:00+00:00"
+        for _ in range(4):
+            with patch("mizu.kernel.queue_query.now", return_value=end_of_life):
+                final_pages = query_pages(ctx, args)
+            if not any(page["rows"] for _, page in final_pages):
+                break
+        self.assertEqual(VIEW.project_query_pages(final_pages, ITEM_A, SCHEMA), [])
+        self.assertIsNone(queue._id_pointer(seed_id))
+        self.assertIsNone(queue._id_pointer(tail_id))
+        self.assertIsNone(queue._removed("work", seed["seq"]))
+        self.assertIsNone(queue._removed("work", tail["seq"]))
+
     def test_fact_traversal_cannot_hide_disconnected_work_from_full_replay(self):
         queue = self.project.kernel_queues
         item = "wi_" + "d" * 32

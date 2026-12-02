@@ -1,4 +1,5 @@
 """Operation facts, identity lifetimes, and bounded replay independent of bodies."""
+import datetime as dt
 import json
 from pathlib import Path
 import tempfile
@@ -233,6 +234,35 @@ class QueueOperations(unittest.TestCase):
         self.assertEqual(self.store._refs_to(referrer["refs"][0]), [])
         self.read(3)  # retire the old body and thus its exact replaced_by dependency
         self.assertEqual(self.store.append("notes", {}, "host", id=child["id"], now=at(3))["seq"], 3)
+
+    def test_removed_reference_pin_does_not_follow_reused_message_id(self):
+        target = self.append(1)
+        removed = self.append(2, refs=[target["id"]])
+        self.remove(2)
+        self.remove(1)
+        pointer = self.store._id_pointer(removed["id"])
+        self.assertEqual(pointer["retained_refs"], [[target["id"], "notes", target["seq"]]])
+
+        state = self.store._operation_state("notes")
+        state["floor"] = state["head"]  # Model elapsed operation retention.
+        stamp = dt.datetime.fromisoformat(at(5))
+        age = dt.timedelta(days=2)
+        self.assertTrue(self.store._retire_tombstone(
+            "notes", target["seq"], target["id"], state, stamp, age))
+        self.assertIsNone(self.store._id_pointer(target["id"]))
+
+        # A new queue slot reuses the id. The old removal pin names the prior
+        # slot, so it cannot keep the removed message or its fact alive.
+        replacement_seq = target["seq"] + 2
+        atomic_write(self.path("ids", target["id"] + ".json"), canonical({
+            "queue": "notes", "seq": replacement_seq,
+        }))
+        self.assertTrue(self.store._retire_tombstone(
+            "notes", removed["seq"], removed["id"], state, stamp, age))
+        self.assertIsNone(self.store._removed("notes", removed["seq"]))
+        self.assertEqual(self.store._id_pointer(target["id"]), {
+            "queue": "notes", "seq": replacement_seq,
+        })
 
     def test_tombstone_sweep_is_bounded_and_visits_eligible_ids_behind_holds(self):
         for number in range(1, 5):

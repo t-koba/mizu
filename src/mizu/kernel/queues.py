@@ -18,7 +18,7 @@ Layout under the project root:
   queues/<queue>/operations/<op:020d>.json  immutable versioned request facts and fingerprint
   queues/<queue>/operation.json            operation head, clock and bounded expiry range
   queues/<queue>/dead-{0,1}/<seq>.json      dead identities rotating via dead.json
-  queues/ids/<id>.json                     global id -> (queue, seq, operation pointers)
+  queues/ids/<id>.json                     global id -> (queue, seq, operation and retired-ref pins)
   queues/ids-legacy/                       frozen index drained during identity migration
   queues/replacement-{previous,next}/      id reservations backed by the other live body
   queues/refs/<id>/to.json                 bounded {id, queue, seq, author} pointers to referrers;
@@ -70,6 +70,8 @@ MAX_MESSAGE_BYTES = 1024 * 1024 + 65536
 PAGE_MAX = 512
 PAGE_DEFAULT = 64
 MAX_REFS = 512
+#: Fits MAX_REFS exact (id, queue, seq) retired-ref pins plus pointer fields.
+MAX_ID_POINTER_BYTES = MAX_REFS * 128 + 512
 MAX_RETENTION_SCAN = 256
 #: Sequence positions backfilled per scoped query while holding the queue lock.
 MAX_QUERY_INDEX_SCAN = 64
@@ -1195,8 +1197,15 @@ class QueueStore:
         pointer = self._id_pointer(message_id)
         if pointer is None or (pointer["queue"], pointer["seq"]) != (queue, seq):
             return True  # replay after pointer unlink, possibly after id reuse
+        # A removed tail has no incoming referrer. Keep its tombstone while
+        # any exact outgoing target identity remains, so scoped readers cannot
+        # mistake the surviving prefix for a complete thread. Queue/seq pins
+        # keep later reuse of the same message id from extending this hold.
         if (self._present(self._body_path(queue, seq))
                 or self._retire_pending(message_id) or self._refs_to(message_id)
+                or any((target := self._id_pointer(ref)) is not None
+                       and (target["queue"], target["seq"]) == (ref_queue, ref_seq)
+                       for ref, ref_queue, ref_seq in pointer.get("retained_refs", ()))
                 or self._replacement_holds(message_id)
                 or ("legacy_at" not in pointer and not {"operation", "removal"} & pointer.keys())
                 or ("legacy_at" in pointer and stamp - _instant(pointer["legacy_at"], "legacy id time") < age)
@@ -1308,19 +1317,31 @@ class QueueStore:
 
     def _pointer_at(self, directory: str, message_id: str) -> dict | None:
         pointer = self._retention_json(self._relative(directory, message_id + ".json"),
-                                       "Corrupt message id index")
+                                       "Corrupt message id index", MAX_ID_POINTER_BYTES)
         if pointer is None:
             return None
         queue, seq = pointer.get("queue"), pointer.get("seq")
         if (not isinstance(queue, str) or not NAME.fullmatch(queue)
                 or type(seq) is not int or not 1 <= seq <= INTEGER_LIMIT
-                or set(pointer) - {"queue", "seq", "id_generated", "operation", "removal", "legacy_at"}
+                or set(pointer) - {"queue", "seq", "id_generated", "operation", "removal",
+                                   "legacy_at", "retained_refs"}
                 or ("id_generated" in pointer and type(pointer["id_generated"]) is not bool)
                 or any(type(pointer[key]) is not int or not 1 <= pointer[key] <= INTEGER_LIMIT
                        for key in ("operation", "removal") if key in pointer)
                 or ("operation" in pointer and "removal" in pointer
                     and pointer["operation"] >= pointer["removal"])):
             raise Denied("Corrupt message id index")
+        if "retained_refs" in pointer:
+            refs = pointer["retained_refs"]
+            if not isinstance(refs, list) or len(refs) > MAX_REFS:
+                raise Denied("Corrupt message id retention references")
+            for target in refs:
+                if (not isinstance(target, list) or len(target) != 3
+                        or not isinstance(target[0], str) or not _ID.fullmatch(target[0])
+                        or target[0] == message_id
+                        or not isinstance(target[1], str) or not NAME.fullmatch(target[1])
+                        or type(target[2]) is not int or not 1 <= target[2] <= INTEGER_LIMIT):
+                    raise Denied("Corrupt message id retention references")
         if "legacy_at" in pointer:
             _instant(pointer["legacy_at"], "legacy id time")
         return pointer
@@ -1383,13 +1404,13 @@ class QueueStore:
         except Denied:
             return None
 
-    def _retention_json(self, name: str, error: str) -> dict | None:
+    def _retention_json(self, name: str, error: str, limit: int = 512) -> dict | None:
         try:
             (self.root / name).lstat()
         except FileNotFoundError:
             return None
         try:
-            stored = loads_finite(safe_read(self.root, name, 512), object_pairs_hook=_unique_retention_keys)
+            stored = loads_finite(safe_read(self.root, name, limit), object_pairs_hook=_unique_retention_keys)
             if isinstance(stored, dict):
                 return stored
         except (Denied, ValueError, RecursionError):
@@ -2798,7 +2819,7 @@ class QueueStore:
                 and (pointer.get("id_generated") is True) == intent["id_generated"])
 
     def _retire_pointer(self, intent: Mapping, path: Path) -> None:
-        """Unlink a dependency-free generated id or enqueue a reserved identity."""
+        """Reconcile identity retention after retiring a message."""
         message_id = intent["id"]
         try:
             pointer = self._id_pointer(message_id)
@@ -2807,8 +2828,25 @@ class QueueStore:
         if pointer is not None:
             if not self._matches_retire_intent(pointer, intent):
                 return
+            if not intent.get("pruned", False):
+                refs = []
+                for ref in self._refs(intent.get("refs", [])):
+                    target = self._id_pointer(ref)
+                    if target is not None:
+                        refs.append([ref, target["queue"], target["seq"]])
+                if refs:
+                    retained = pointer.get("retained_refs")
+                    if retained is not None and retained != refs:
+                        raise Denied("Conflicting message id retention references")
+                    if retained is None:
+                        pointer = {**pointer, "retained_refs": refs}
+                        directory = ("ids" if self._pointer_at("ids", message_id) is not None
+                                     else "ids-legacy")
+                        atomic_write(self.root / self._relative(directory, message_id + ".json"),
+                                     canonical(pointer))
             if (intent["id_generated"] and not (self.root / self._relative("ids-legacy")).exists()
-                    and not self._refs_to(message_id) and not self._replacement_holds(message_id)):
+                    and not self._refs_to(message_id) and not self._replacement_holds(message_id)
+                    and not pointer.get("retained_refs")):
                 self._unlink_synced(self.root / self._relative("ids", message_id + ".json"))
             elif ("legacy_at" in pointer or 0 < self._last_operation(pointer)
                   <= self._operation_state(intent["queue"])["floor"]):

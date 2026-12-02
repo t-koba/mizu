@@ -126,9 +126,13 @@ body = {type = "string", max = 65536}
 - Removal reach: the kernel removes message files, delivery facts, skip
   entries, obsolete replacement records, outgoing refs, and eligible id pointers
   under its root. Explicit removals keep their tombstones for operation retention
-  and while a live dependency needs them.
-  `message_refs(id, direction="to")` still lists readable referrers to an
-  explicitly removed target; its incoming index is removed with the last ref.
+  and while a live dependency needs them. A removed message's bounded id pointer
+  also retains exact `(id, queue, seq)` targets from its outgoing refs; this keeps
+  a removed tail visible to scoped history queries while any preceding identity
+  survives. The pins expire with those identities, and sequence matching prevents
+  later id reuse from extending the hold. `message_refs(id, direction="to")` still
+  lists readable referrers to an explicitly removed target; its incoming index
+  is removed with the last ref.
   The retirement intent makes interrupted cleanup resumable. A body already
   handed to a model session, a stored unit opening, a run record, an external
   system or a backup is outside the kernel's reach and must be handled by its
