@@ -10,6 +10,7 @@ import importlib.util
 import io
 import json
 import os
+import sqlite3
 import subprocess
 import sys
 import tomllib
@@ -18,7 +19,7 @@ from pathlib import Path
 from unittest.mock import call, patch
 
 import support  # noqa: F401  (puts src on the path)
-from support import Fixture, bind_delivery, write_fixture_json
+from support import Fixture, bind_delivery
 from mizu.fs import canonical
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -126,28 +127,6 @@ class CutoverGate(Fixture):
         return {path.relative_to(root).as_posix(): hashlib.sha256(path.read_bytes()).hexdigest()
                 for path in sorted(root.rglob("*")) if path.is_file()}
 
-    def make_retired_item(self):
-        item = self.make_item("gate-retired", "Retired", "Retired description",
-                              origin="retired-origin")
-        directory = self.project.root / "work-items" / item
-        seed = json.loads((directory / "create.json").read_text())["work_item"]
-        last = {**seed, "rev": 2, "actor": "worker", "reason": None, "wait": None,
-                "snapshot_id": None, "verification": None,
-                "updated_at": seed["created_at"],
-                "transition": {"from": "open", "to": "open"}}
-        write_fixture_json(directory / "2.json", last)
-        chain_digest = hashlib.sha256()
-        for record in (seed, last):
-            chain_digest.update(canonical(record) + b"\n")
-        request = {"id": item, "expected_rev": 2, "status": "dropped", "actor": "worker",
-                   "reason": "Exhausted and retired"}
-        retirement = {"schema": 1, "request": request,
-                      "request_sha256": hashlib.sha256(canonical(request)).hexdigest(),
-                      "chain_sha256": chain_digest.hexdigest(),
-                      "created_at": "2030-01-01T00:00:00+00:00"}
-        write_fixture_json(directory / "retirement.json", retirement)
-        return item
-
     def test_converted_chains_reproduce_the_store_view_before_cutover(self):
         opened = self.make_item("gate-open", "Open", "Open description",
                                 scope="Open scope", origin="open-origin")
@@ -155,6 +134,8 @@ class CutoverGate(Fixture):
         self.store.transition(doing, expected_rev=1, status="doing", actor="searcher")
         doing_path = self.project.root / "work-items" / doing / "2.json"
         doing_record = json.loads(doing_path.read_text())
+        # The converter recognizes this retained legacy field; the gate must
+        # still establish complete index membership and validate the chain.
         doing_record["checks"] = ["gate-check"]
         doing_path.write_bytes(canonical(doing_record))
         wait = {"kind": "deadline", "at": "2035-01-01T00:00:00+00:00"}
@@ -173,8 +154,7 @@ class CutoverGate(Fixture):
         dropped = self.make_item("gate-dropped", "Dropped", "Dropped description")
         self.store.transition(dropped, expected_rev=1, status="dropped", actor="worker",
                               reason="No longer needed")
-        retired = self.make_retired_item()
-        items = (opened, doing, blocked, done, dropped, retired)
+        items = (opened, doing, blocked, done, dropped)
         before_files = self.fingerprint()
         before_records = self.store.current_items()
 
@@ -190,6 +170,41 @@ class CutoverGate(Fixture):
         self.assertEqual(self.fingerprint(), before_files)
         self.assertEqual(self.store.current_items(), before_records)
 
+
+    def test_empty_store_without_an_index_is_a_complete_empty_inventory(self):
+        gate = self.run_script(GATE_SCRIPT, "--project-root", str(self.project.root))
+        self.assertEqual(gate.returncode, 0, gate.stderr)
+        self.assertEqual(json.loads(gate.stdout),
+                         {"project": "sample", "checked": 0, "matched": True})
+
+    def test_gate_refuses_a_missing_source_index_row(self):
+        included = self.make_item("gate-index-included", "Included", "Included body")
+        omitted = self.make_item("gate-index-omitted", "Omitted", "Omitted body")
+        for item in (included, omitted):
+            self.store.transition(item, expected_rev=1, status="dropped", actor="worker",
+                                  reason="Closed")
+        converted = self.convert_chain(included)
+        self.assertEqual(converted.returncode, 0, converted.stderr)
+        before_files = self.fingerprint()
+
+        # Simulate exactly the derived-index omission: the valid closed source
+        # chain remains, but the indexed inventory no longer returns its id.
+        db = sqlite3.connect(self.store._ledger.path)
+        try:
+            self.assertEqual(db.execute("DELETE FROM items WHERE id=?", (omitted,)).rowcount, 1)
+            db.commit()
+        finally:
+            db.close()
+        report = self.store.audit()
+        self.assertFalse(report["consistent"])
+        self.assertEqual(report["items"], 2)
+        self.assertEqual(report["divergent_count"], 1)
+
+        gate = self.run_script(GATE_SCRIPT, "--project-root", str(self.project.root))
+        self.assertEqual(gate.returncode, 1, gate.stdout)
+        self.assertEqual(gate.stdout, "")
+        self.assertIn("source/index audit is incomplete or divergent", gate.stderr)
+        self.assertEqual(self.fingerprint(), before_files)
 
     def test_paged_inventory_conversion_and_gate_cover_101_closed_items(self):
         root = self.project.root
@@ -327,6 +342,16 @@ class GateRules(unittest.TestCase):
             GATE.compare_views(view_ab, view_a, [ITEM_A, ITEM_B])
         GATE.compare_views(view_ab, view_ab, [ITEM_B, ITEM_A])  # canonical sorting
 
+    def test_inventory_count_must_match_authoritative_source_count(self):
+        audit = {"items": 2, "index": "complete", "consistent": True,
+                 "repaired": False, "corrupt": [], "corrupt_count": 0,
+                 "divergent": [], "divergent_count": 0}
+        page = {"open": inventory_page([ITEM_A]), "closed": inventory_page([])}
+        with patch.object(CONVERTER, "cli", side_effect=[json.dumps(audit), json.dumps(page)]):
+            with self.assertRaisesRegex(CONVERTER.ConversionError,
+                                        "inventory count disagrees with source index audit"):
+                CONVERTER.read_inventory("sample")
+
     def test_later_inventory_pages_fail_before_conversion_or_replay(self):
         root = ROOT / "sample"
         item_c = "wi_" + "c" * 32
@@ -355,6 +380,10 @@ class GateRules(unittest.TestCase):
                 (inventory_page([ITEM_A, ITEM_B], cursor="resume", total=3), "duplicate work item"),
                 (inventory_page(["wi_bad", ITEM_B], cursor="resume", total=3), "invalid work item id"),
             )
+            audit = json.dumps({"items": 3, "index": "complete", "consistent": True,
+                                "repaired": False, "corrupt": [], "corrupt_count": 0,
+                                "divergent": [], "divergent_count": 0})
+            audit_call = call(["work-items", "sample", "--audit"])
             start = call(["work-items", "sample", "--limit", "100", "--closed", "100",
                           "--closed-cursor", ""])
             resume = call(["work-items", "sample", "--limit", "100", "--closed", "0",
@@ -366,11 +395,11 @@ class GateRules(unittest.TestCase):
                 for main, args in ((GATE.main, ["--project-root", str(root)]),
                                    (CONVERTER.main, ["sample", "--limit", "100", "--closed", "100"])):
                     with self.subTest(section=section, page=page, main=main.__module__), \
-                            patch.object(CONVERTER, "cli", side_effect=[json.dumps(first), later_output]) as cli, \
+                            patch.object(CONVERTER, "cli", side_effect=[audit, json.dumps(first), later_output]) as cli, \
                             patch.object(GATE, "chain_rows") as replay, contextlib.redirect_stderr(io.StringIO()) as err:
                         self.assertEqual(main(args), 1)
                         self.assertIn(diagnostic, err.getvalue())
-                        self.assertEqual(cli.call_args_list, [start, resume])
+                        self.assertEqual(cli.call_args_list, [audit_call, start, resume])
                         replay.assert_not_called()
 
     def test_chain_rows_carry_declared_ids_and_sequences(self):

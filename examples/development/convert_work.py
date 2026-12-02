@@ -9,13 +9,16 @@ Inventory mode::
         [--limit N] [--closed N] [--dry-run]
 
 ``--limit`` and ``--closed`` set open and closed page sizes (1-100, defaults
-25 and 10), not inventory caps. Keep the source quiesced: the CLI cursors page
-live inventory, not a frozen snapshot. ``MIZU_CONFIG`` selects a non-default
-private config; otherwise the CLI's platform default applies.
+25 and 10), not inventory caps. The CLI cursors page live inventory, not a
+frozen snapshot, so keep the source quiesced throughout. ``MIZU_CONFIG`` selects
+a non-default private config; otherwise the CLI's platform default applies.
 
-Both sets are read to exact coverage through ``python3 -m mizu work-items``.
-The converter rejects missing or inconsistent pages before any append. Each
-current row is appended through ``python3 -m mizu queue PROJECT write work --body -``
+Before paging, a read-only ``mizu work-items PROJECT --audit`` must report a
+complete index with no divergence (or a provably empty source). Both sets
+are then read to exact coverage through ``python3 -m mizu work-items``. The
+converter checks the page count against the audited source count and rejects
+missing or inconsistent pages before any append.
+Each current row is appended through ``python3 -m mizu queue PROJECT write work --body -``
 with a caller id and the host principal. The message id is the first 32 hex
 characters of SHA-256 over compact JSON ``[tag, item id, rev, status]``, so a
 retry with an unchanged row is idempotent under the kernel's caller-id rule.
@@ -329,6 +332,37 @@ def message(row: object, schema: dict) -> dict:
     return {"id": message_id(item, rev, status), "body": body}
 
 
+def _source_index_count(project: str) -> int:
+    """Require a complete source-count and index-divergence audit."""
+    try:
+        audit = json.loads(cli(["work-items", project, "--audit"]),
+                           parse_constant=reject_constant)
+    except (ValueError, TypeError, RecursionError) as exc:
+        raise ConversionError("invalid source index audit: " + bounded(exc)) from exc
+    if not isinstance(audit, dict):
+        raise ConversionError("malformed source index audit: not an object")
+    count = audit.get("items")
+    # ``consistent`` also covers optional check-job state and strict store
+    # replay. The source count plus zero divergence establish ID coverage;
+    # chain mode separately validates every indexed chain in its legacy shape.
+    corrupt_count = audit.get("corrupt_count")
+    corrupt = audit.get("corrupt")
+    divergent_count = audit.get("divergent_count")
+    divergent = audit.get("divergent")
+    empty_missing_index = (count == 0 and audit.get("index") == "missing"
+                           and corrupt_count == 0 and corrupt == [])
+    if (type(count) is not int or count < 0
+            or (audit.get("index") != "complete" and not empty_missing_index)
+            or type(audit.get("consistent")) is not bool
+            or audit.get("repaired") is not False
+            or type(corrupt_count) is not int or not 0 <= corrupt_count <= count
+            or not isinstance(corrupt, list)
+            or type(divergent_count) is not int or divergent_count != 0
+            or not isinstance(divergent, list) or divergent != []):
+        raise ConversionError("work-item source/index audit is incomplete or divergent")
+    return count
+
+
 def _inventory_page(project: str, *, limit: int, closed: int,
                     cursor: str | None = None, closed_cursor: str | None = None) -> dict:
     args = ["work-items", project, "--limit", str(limit), "--closed", str(closed)]
@@ -347,9 +381,10 @@ def _inventory_page(project: str, *, limit: int, closed: int,
 
 def read_inventory(project: str, *, limit: int = INVENTORY_PAGE_ROWS,
                    closed: int = INVENTORY_PAGE_ROWS) -> list[dict]:
-    """Read all open and closed rows of a quiesced source via exact CLI cursors."""
+    """Read exact CLI pages after a quiesced source-count/index preflight."""
     limit = integer(limit, 1, INVENTORY_PAGE_ROWS, "--limit")
     closed = integer(closed, 1, INVENTORY_PAGE_ROWS, "--closed")
+    source_count = _source_index_count(project)
     first = _inventory_page(project, limit=limit, closed=closed, closed_cursor="")
     result, seen = [], set()
     for section, size in (("open", limit), ("closed", closed)):
@@ -401,6 +436,8 @@ def read_inventory(project: str, *, limit: int = INVENTORY_PAGE_ROWS,
                 page = _inventory_page(project, limit=size, closed=0, cursor=cursor).get(section)
             else:
                 page = _inventory_page(project, limit=1, closed=size, closed_cursor=cursor).get(section)
+    if len(result) != source_count:
+        raise ConversionError("complete inventory count disagrees with source index audit")
     return result
 
 

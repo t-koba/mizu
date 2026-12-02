@@ -180,19 +180,23 @@ class WorkConversion(Fixture):
         bad_row = {"open": {**empty, "total": 1, "items": [
                        {"id": "wi_" + "a" * 32, "rev": 1, "title": "x", "status": None}]},
                    "closed": {**empty, "coverage_complete": True}}
+        clean_audit = json.dumps({"items": 1, "index": "complete", "consistent": True,
+                                  "repaired": False, "corrupt": [], "corrupt_count": 0,
+                                  "divergent": [], "divergent_count": 0})
         cases = (
             ("{", "invalid inventory JSON"),
             (json.dumps(bad_row), "malformed inventory row"),
         )
         for raw, expected in cases:
-            with self.subTest(expected=expected), patch.object(module, "cli", return_value=raw) as call:
+            with self.subTest(expected=expected), patch.object(
+                    module, "cli", side_effect=[clean_audit, raw]) as call:
                 stderr = io.StringIO()
                 with contextlib.redirect_stderr(stderr):
                     code = module.main(["sample"])
                 self.assertEqual(code, 1)
                 self.assertIn(expected, stderr.getvalue())
                 self.assertLessEqual(len(stderr.getvalue()), 1024)
-                self.assertEqual(call.call_count, 1)  # inventory only; no append
+                self.assertEqual(call.call_count, 2)  # audit and inventory; no append
 
         with patch.object(module, "cli", side_effect=module.ConversionError("CLI failed: boom")) as call:
             stderr = io.StringIO()

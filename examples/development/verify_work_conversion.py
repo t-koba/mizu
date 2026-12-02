@@ -7,14 +7,17 @@ Operator-run userland example, not a product command and not a runtime path::
 DIR is the managed project root; its directory name is the project name used
 for the public queue CLI. ``--pages`` is 1-64 (default 64). The gate refuses a
 cutover unless the declared work queue reproduces the dedicated work-item
-store: it reads the complete open and closed inventories through ``mizu
-work-items``, with up to 100 rows per page, and replays each stored item's full
-chain through the same declared replay as the queue. It requires every deterministic converted event and final seal
-with matching body and predecessor refs in queue history, then compares both
-current views as exact canonical JSON restricted to the inventoried item ids,
-also refusing queue items absent from the store.
+store: it first requires a read-only ``mizu work-items PROJECT --audit``
+with a complete index and no divergent entries (or a proven empty source),
+then reads the complete open and closed inventories through ``mizu work-items``
+with up to 100 rows per page and matches their count to the audit. It replays
+each stored item's full chain through the declared conversion and queue replay.
+Every deterministic converted event and final seal must have matching body
+and predecessor refs in queue history. It then compares both current views as
+exact canonical JSON
+restricted to inventoried ids, refusing queue items absent from the store.
 
-Keep the source quiesced while paging: cursors do not freeze the inventory.
+Keep the source quiesced for audit and paging: cursors do not freeze inventory.
 The gate writes no work items, switches no authority and adds no runtime
 migration command. Lost or inconsistent pages, duplicate or malformed ids,
 a missing chain, a malformed row, a mismatch and any extra item
