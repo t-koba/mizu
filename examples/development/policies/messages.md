@@ -50,9 +50,13 @@ completion refers to exactly the immediately preceding work message whose
 state it changes. Replay verifies these links so
 unlinked events and forks are refused rather than creating a view a fact reader
 cannot traverse. Replay permits a done-to-open edge only with an audited
-challenge and allows a dropped item to be corrected only to done. Once `work` is
-authoritative, preserve these direct links throughout the thread. A wait is
-visible work context, not a kernel wait state or a gate that hides the item.
+challenge and allows a dropped item to be corrected only to done. Seed title,
+origin and optional description are immutable: transitions and completions must
+preserve the title and description, and any repeated origin must match the seed.
+A wait message's `body` is its wait object, not a new item description. Once
+`work` is authoritative, preserve these direct links throughout the thread. A
+wait is visible work context, not a kernel wait state or a gate that hides the
+item.
 
 Before cutover, the host converter appends conversion evidence; any native
 live thread remains non-authoritative. At cutover, `role:worker` is the sole

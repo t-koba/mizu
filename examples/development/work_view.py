@@ -40,8 +40,9 @@ absent wait.
 replaces the declared field set; a ``wait`` must name the current revision and
 adds the parsed wait object under ``wait``; a ``completion`` must name the
 current terminal revision. A done item reopens only through an audited
-challenge; dropped work can only be corrected to done. The seed's ``origin``
-and declared ``holder`` principals are carried forward. A completion's ``proof``
+challenge; dropped work can only be corrected to done. Seed ``title``,
+``origin`` and an optional description are immutable. The seed's ``origin``
+is carried forward, and declared ``holder`` principals are kept verbatim. A completion's ``proof``
 must come with a canonical ``proof_bundle`` string; replay parses and rehashes
 that bundle to bind the digest before accepting the completion, so the attested
 evidence stays inspectable after the dedicated store is retired. Its byte bound
@@ -147,6 +148,17 @@ def read_messages(project: str, pages: int = MAX_PAGES) -> list[dict]:
             raise ConversionError("queue page continuation did not advance")
         cursor = following
     raise ConversionError(f"work queue exceeds {pages} pages")
+
+
+def check_immutable_fields(current: dict, body: dict, *, has_description: bool) -> None:
+    """Require each non-seed event to preserve immutable seed fields."""
+    if body["title"] != current["title"]:
+        raise ConversionError("work message changes the immutable title")
+    if "origin" in body and ("origin" not in current or body["origin"] != current["origin"]):
+        raise ConversionError("work message changes the immutable origin")
+    if has_description and (("body" in current) != ("body" in body)
+                            or body.get("body") != current.get("body")):
+        raise ConversionError("work message changes the immutable description")
 
 
 def checked_body(row: dict, schema: dict) -> dict:
@@ -343,6 +355,7 @@ def replay_item(events: list[tuple[dict, dict]], schema: dict,
                 raise ConversionError("work transition has no seed")
             if rev != current["rev"] + 1:
                 raise ConversionError("work transition revision gap")
+            check_immutable_fields(current, body, has_description=True)
             previous_status = current["status"]
             reopening = previous_status == "done" and body["status"] == "open"
             if previous_status == "dropped" and body["status"] != "done":
@@ -396,6 +409,7 @@ def replay_item(events: list[tuple[dict, dict]], schema: dict,
         elif kind == "wait":
             if current is None:
                 raise ConversionError("work wait has no state")
+            check_immutable_fields(current, body, has_description=False)
             if rev != current["rev"]:
                 raise ConversionError("work wait revision mismatch")
             if body["status"] != current["status"]:
@@ -404,6 +418,7 @@ def replay_item(events: list[tuple[dict, dict]], schema: dict,
         else:
             if current is None:
                 raise ConversionError("work completion has no state")
+            check_immutable_fields(current, body, has_description=True)
             if rev != current["rev"]:
                 raise ConversionError("work completion revision mismatch")
             if body["status"] not in TERMINAL:

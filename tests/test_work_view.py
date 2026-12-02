@@ -622,6 +622,60 @@ class WorkView(Fixture):
         with self.assertRaisesRegex(VIEW.ConversionError, "revision headroom"):
             VIEW.project(high_chain, SCHEMA)
 
+    def test_replay_rejects_mutation_of_immutable_seed_fields(self):
+        origin = canonical("source-message").decode("utf-8").rstrip("\n")
+        description = "Original description"
+
+        def seed(item=ITEM_A, *, with_description=True):
+            fields = {"origin": origin}
+            if with_description:
+                fields["body"] = description
+            return row("item", item, 1, 1, **fields)
+
+        invalid_cases = [
+            ("transition title", [seed(), row("transition", ITEM_A, 2, 2,
+                                               status="doing", title="Renamed",
+                                               body=description)], "immutable title"),
+            ("transition origin", [seed(), row("transition", ITEM_A, 2, 2,
+                                                status="doing", origin=canonical("other").decode().rstrip("\n"),
+                                                body=description)], "immutable origin"),
+            ("transition description", [seed(), row("transition", ITEM_A, 2, 2,
+                                                     status="doing", body="Changed")],
+             "immutable description"),
+            ("transition removes description", [seed(), row("transition", ITEM_A, 2, 2,
+                                                              status="doing")],
+             "immutable description"),
+            ("completion title", [seed(), row("completion", ITEM_A, 1, 2,
+                                               status="done", title="Renamed",
+                                               body=description, **proof_fields({}))],
+             "immutable title"),
+            ("completion origin", [seed(), row("completion", ITEM_A, 1, 2,
+                                                status="done", origin=canonical("other").decode().rstrip("\n"),
+                                                body=description, **proof_fields({}))],
+             "immutable origin"),
+            ("completion description", [seed(), row("completion", ITEM_A, 1, 2,
+                                                     status="done", body="Changed",
+                                                     **proof_fields({}))],
+             "immutable description"),
+        ]
+        for name, events, expected in invalid_cases:
+            with self.subTest(name=name), self.assertRaisesRegex(VIEW.ConversionError, expected):
+                VIEW.project(events, SCHEMA)
+
+        no_description = seed(ITEM_B, with_description=False)
+        added_description = row("transition", ITEM_B, 2, 2, status="doing", body=description)
+        with self.assertRaisesRegex(VIEW.ConversionError, "immutable description"):
+            VIEW.project([no_description, added_description], SCHEMA)
+
+        transition = row("transition", ITEM_A, 2, 2, status="doing", body=description)
+        wait = row("wait", ITEM_A, 2, 3, status="doing", body='{"kind":"code_change"}')
+        completion = row("completion", ITEM_A, 2, 4, status="done", body=description,
+                         **proof_fields({}))
+        view = VIEW.project([seed(), transition, wait, completion], SCHEMA)[0]
+        self.assertEqual(view["title"], "Title")
+        self.assertEqual(view["origin"], origin)
+        self.assertEqual(view["body"], description)
+
     def test_dropped_work_is_terminal_except_for_done_correction(self):
         seed = row("item", ITEM_A, 1, 1, author="role:worker", status="open")
         dropped = row("transition", ITEM_A, 2, 2, author="role:worker", status="dropped",
@@ -688,7 +742,7 @@ class WorkView(Fixture):
                          "body": VIEW.canonical(manifest).decode("utf-8").rstrip("\n")},
                 "refs": [converted["id"]], "queue": "work"}
         live_transition = row("transition", ITEM_A, 3, 4, status="blocked",
-                              body="live description")
+                              body="description")
         live_transition["refs"] = [converted["id"]]
         wait = {"kind": "deadline", "at": "2035-01-01T00:00:00+00:00"}
         live_wait = row("wait", ITEM_A, 3, 5, status="blocked",
@@ -697,7 +751,7 @@ class WorkView(Fixture):
 
         state = VIEW.project([seed, converted, seal, live_transition, live_wait], SCHEMA)
         self.assertEqual((state[0]["rev"], state[0]["status"], state[0]["body"]),
-                         (3, "blocked", "live description"))
+                         (3, "blocked", "description"))
         self.assertEqual(state[0]["wait"], wait)
 
     def test_live_forks_and_bad_predecessors_fail_closed(self):
@@ -713,9 +767,9 @@ class WorkView(Fixture):
                          "title": "Title", "status": "doing", "reason": "chain-seal-v1",
                          "body": VIEW.canonical(manifest).decode("utf-8").rstrip("\n")},
                 "refs": [converted["id"]], "queue": "work"}
-        first = row("transition", ITEM_A, 3, 4, status="doing", body="live")
+        first = row("transition", ITEM_A, 3, 4, status="doing", body="description")
         first["refs"] = [converted["id"]]
-        fork = row("transition", ITEM_A, 3, 5, status="doing", body="fork")
+        fork = row("transition", ITEM_A, 3, 5, status="doing", body="description")
         fork["refs"] = [converted["id"]]
         with self.assertRaisesRegex(VIEW.ConversionError, "refs do not extend"):
             VIEW.project([seed, converted, seal, first, fork], SCHEMA)
@@ -744,7 +798,7 @@ class WorkView(Fixture):
         self.assertEqual((state[0]["rev"], state[0]["status"], state[0]["body"]),
                          (2, "doing", "old full description"))
 
-        live = row("transition", ITEM_A, 2, 4, status="blocked", body="live")
+        live = row("transition", ITEM_A, 2, 4, status="blocked", body="old full description")
         live["refs"] = [seed_v2["id"]]
         with self.assertRaisesRegex(VIEW.ConversionError, "require a complete sealed"):
             VIEW.project([seed_v1, transition_v1, seed_v2, live], SCHEMA)
