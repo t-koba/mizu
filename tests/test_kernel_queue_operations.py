@@ -280,6 +280,86 @@ class QueueOperations(unittest.TestCase):
         self.remove(1, day=3)
         self.assertEqual(self.append(3, day=3)["seq"], 4)
 
+    def test_inline_legacy_removal_tombstone_enrollment_replays_across_crashes(self):
+        message_id = ident(1)
+        sequence = f"{1:020d}.json"
+
+        def seed(label):
+            root = self.root / label
+            store = QueueStore(root, self.store.queues)
+            atomic_write(root / "queues" / "notes" / "head.json", canonical({"seq": 1}))
+            atomic_write(root / "queues" / "notes" / "removed" / sequence, canonical({
+                "by": "host", "at": at(1), "id": message_id,
+            }))
+            return root, store
+
+        def tombstones(store):
+            return [store._dead_directory("notes", slot) / sequence for slot in (0, 1)
+                    if (store._dead_directory("notes", slot) / sequence).exists()]
+
+        def read(store, day):
+            return store.read("notes", "host", cursor=0, now=at(day))["messages"]
+
+        _, control = seed("legacy-remove-control")
+        removed_view = [{"id": message_id, "seq": 1, "queue": "notes", "removed": {
+            "by": "host", "at": at(1), "id": message_id,
+        }}]
+        self.assertEqual(read(control, 1), removed_view)
+        self.assertEqual(len(tombstones(control)), 1)
+        self.assertEqual(read(control, 2), removed_view)
+        control_pointer = control._id_pointer(message_id)
+        self.assertEqual(control_pointer, {"queue": "notes", "seq": 1, "legacy_at": at(1)})
+        with self.assertRaisesRegex(Denied, "reserved"):
+            control.append("notes", {"n": 1}, "host", id=message_id, now=at(2))
+        self.assertEqual(read(control, 4), [])
+        self.assertIsNone(control._id_pointer(message_id))
+        self.assertIsNone(control._removed("notes", 1))
+        self.assertEqual(control._retention("notes").seq, 1)
+        self.assertEqual(control._head("notes"), 1)
+        control_reused = control.append("notes", {"n": 1}, "host", id=message_id, now=at(4))
+        self.assertEqual(control_reused["seq"], 2)
+
+        for stage in ("before", "after"):
+            with self.subTest(interruption=stage):
+                root, store = seed(f"legacy-remove-{stage}")
+                queue_tombstone = store._queue_tombstone
+
+                def interrupt(*args):
+                    if stage == "after":
+                        queue_tombstone(*args)
+                    raise OSError("interrupted legacy tombstone enrollment")
+
+                with (patch.object(store, "_queue_tombstone", side_effect=interrupt),
+                      self.assertRaisesRegex(OSError, "interrupted legacy tombstone")):
+                    read(store, 1)
+                pointer_path = root / "queues" / "ids" / f"{message_id}.json"
+                self.assertTrue(pointer_path.exists())
+                self.assertEqual(store._id_pointer(message_id), control_pointer)
+                self.assertEqual(len(tombstones(store)), 1 if stage == "after" else 0)
+
+                reopened = QueueStore(root, self.store.queues)
+                self.assertEqual(read(reopened, 2), removed_view)
+                self.assertFalse(reopened._is_migration_pending())
+                self.assertEqual(reopened._id_pointer(message_id), control_pointer)
+                self.assertEqual(len(tombstones(reopened)), 1)
+                self.assertEqual({path.read_bytes() for path in tombstones(reopened)},
+                                 {canonical({"id": message_id})})
+                self.assertEqual(reopened._removed("notes", 1), {
+                    "by": "host", "at": at(1), "id": message_id,
+                })
+                with self.assertRaisesRegex(Denied, "reserved"):
+                    reopened.append("notes", {"n": 1}, "host", id=message_id, now=at(2))
+
+                self.assertEqual(read(reopened, 4), [])
+                self.assertIsNone(reopened._id_pointer(message_id))
+                self.assertIsNone(reopened._removed("notes", 1))
+                self.assertEqual(reopened._retention("notes").seq, 1)
+                self.assertEqual(reopened._head("notes"), 1)
+                self.assertEqual(tombstones(reopened), [])
+                reused = reopened.append("notes", {"n": 1}, "host", id=message_id, now=at(4))
+                self.assertEqual(reused["seq"], 2)
+                self.assertEqual(reused, control_reused)
+
     def test_old_pending_remove_recovers_without_returning_a_body(self):
         self.legacy()
         live = self.store._message("notes", 1)

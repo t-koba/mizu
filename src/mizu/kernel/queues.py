@@ -827,15 +827,23 @@ class QueueStore:
                         if fact is None:
                             raise Denied("Corrupt queue removal fact")
                         if "id" in fact:
-                            pointer = self._id_pointer(fact["id"])
+                            message_id = fact["id"]
+                            pointer = self._id_pointer(message_id)
                             if pointer is None:
                                 if current.is_symlink():
                                     raise Denied("Unsafe queue identity directory")
-                                self._write_once(self.root / self._relative("ids", fact["id"] + ".json"),
+                                self._write_once(self.root / self._relative("ids", message_id + ".json"),
                                                  {"queue": queue, "seq": nxt, "legacy_at": state["at"]})
-                                self._queue_tombstone(queue, nxt, fact["id"])
-                            elif (pointer["queue"], pointer["seq"]) != (queue, nxt):
-                                raise Denied("Conflicting legacy queue identity")
+                                enroll = True
+                            else:
+                                if (pointer["queue"], pointer["seq"]) != (queue, nxt):
+                                    raise Denied("Conflicting legacy queue identity")
+                                enroll = "legacy_at" in pointer
+                            # Re-enrol after a crash between the pointer write
+                            # and tombstone write, and accept an existing exact
+                            # tombstone after a crash before migration advances.
+                            if enroll:
+                                self._queue_tombstone(queue, nxt, message_id)
                 scan[queue] = nxt + 1
                 nxt += 1
                 scan_budget -= 1
