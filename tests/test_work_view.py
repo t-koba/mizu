@@ -395,10 +395,13 @@ class WorkView(Fixture):
         unrelated = {"kind": "item", "item": ITEM_B, "rev": 1,
                      "title": "Other thread", "status": "open"}
         due_at = "2030-01-02T00:00:00+00:00"
-        queue.append("work", unrelated, "operator", deliver_at=due_at, now=created)
+        for _ in range(67):
+            queue.append("work", unrelated, "operator", deliver_at=due_at, now=created)
         args = item_query(ITEM_A, limit=1)
         with patch("mizu.kernel.queue_query.now", return_value="2030-01-01T00:00:00+00:00"):
-            before = query_pages(ctx, args)
+            with patch.object(queue, "_message", wraps=queue._message) as reads:
+                before = query_pages(ctx, args)
+                self.assertEqual(reads.call_args_list, [call("work", seed["seq"])])
             self.assertEqual(VIEW.project_query_pages(before, ITEM_A, SCHEMA), [seed["body"]])
             self.assertEqual(len(before), 1)
             delayed = queue.append(
