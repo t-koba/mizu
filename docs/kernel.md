@@ -572,23 +572,64 @@ or purpose. Choose exactly one identity source: a nonempty `identity_from` list
 whose facts are digested using `fs.canonical` and `fs.digest`, or an explicit
 `identity_value` literal used only where facts cannot be established. Combining
 the two is refused so a literal cannot silently override a declared manifest.
-Facts outside `identity_from` cannot change a fact-derived identity. Mount rules
-are ordered equalities over named facts: the first rule whose equalities all
-match grants its `ro` or `rw` mode, and no match grants no mount. The caller
-that mounts a writable directory is
-responsible for serializing its use; this declarative slice only selects the
-mode and adds no caller that mounts anything.
+`identity_from` must name every fact that affects compatibility. Facts outside
+that list cannot change the identity. No timestamp is added implicitly: mtime
+is included only when an explicit configured fact carries it and is selected
+by `identity_from`. Missing or invalid selected facts deny access. The format
+allows up to 64 declarations, 32 identity facts, and 64 rules per declaration
+with up to 32 equalities each. Fact strings and literal identities are bounded
+to 255 characters.
+
+Mount rules are ordered equalities over execution facts: the first rule whose
+equalities all match grants its `ro` or `rw` mode. The kernel API is
+`with access_persistent(root, declaration, facts, execution_facts) as access:`.
+No match yields `None` without evaluating identity facts or touching storage.
+A match yields a `PersistentAccess` with `path`, `identity`, `mode`, and
+`was_complete`, or fails closed:
+
+- `ro` holds a shared lock for the whole context. It requires an existing real
+  data directory and a matching `complete` record. Missing, incomplete,
+  mismatched, oversized, or corrupt state is refused without creating files.
+- `rw` holds the same lock exclusively. It validates or creates the data
+  directory, records whether the previous directory was complete in
+  `was_complete`, and atomically installs an `incomplete` record before
+  exposing the directory. If the data directory needs to be created, the
+  record is invalidated first so a crash cannot revive stale completion.
+  Call `access.commit()` after successful use; it only signals intent.
+  Only normal exit after that signal publishes `complete` under the lock.
+  An exception in the context or exit without the signal leaves it incomplete.
+  A later writer can recover the existing data with `was_complete=False`;
+  the kernel does not delete or reset it.
+
+The caller supplies a host-owned root with an existing trusted parent and
+stable ancestors. The kernel rejects symlinks, reparse points (including
+junctions), and non-directories in the managed path. The caller gives commands
+only the `data/` path in the selected mode and ends their access before leaving
+the context. Never expose the root, ancestors, or sidecars to commands. The
+stable lock at `state-<name>/access.lock` is outside all identity directories
+and must not be replaced or unlinked. It is a control anchor retained for the
+lifetime of the supplied root; removing its inode while a process may have
+opened it could split waiters across different locks. Each instance lives at
+`state-<name>/<sha256-of-utf8-identity>/`, with `data/` and a sibling
+`status.json`. The marker is canonical JSON with `identity` and `status`
+(`incomplete` or `complete`); reads are bounded by the encoded size of the
+expected `incomplete` record. The marker proves completion of the access
+protocol, not the contents of the directory. The protocol protects against
+process death, not power-loss durability for arbitrary mounted writes.
+
+Lock waits use the existing `fs` timeout policy; `blocking=False` opts out of
+waiting. Contention raises `Busy`. Unsafe or unproven read-only state raises
+`Denied`; storage failures can also propagate as I/O errors. There is no
+implicit retry or recovery, and cancellation that exits the body with an
+exception does not publish completion. The atomic replacement is the commit
+point; as with `fs.safe_write`, an I/O error after replacement does not undo it.
 
 An instance is a `(name, identity)` pair. Liveness is referential:
-`unreferenced(instances, referenced)` returns only instances that no
-declaration or execution still references, so a shared identity stays alive
-while any referrer remains. Liveness is answered for any number of instances:
-the caller passes the iterables it already holds, so per-call work is bounded
-by what the caller can list, and removal keeps making progress however much
-state exists. Declarations, identity keys and runtime facts/strings stay
-bounded and fail closed; the count of instances is not a cap. Routing the
-existing check cache through this mechanism is a later userland slice; no
-current flow consumes these declarations yet.
+`unreferenced(instances, referenced)` returns only instances that no declaration
+or execution still references. The caller passes the iterables it already
+holds, so work is bounded by what the caller lists, not an instance-count cap.
+Status metadata has the same lifetime as its instance and belongs to later
+liveness cleanup. No cleanup pass or production routing uses this API yet.
 
 ## Bounds
 

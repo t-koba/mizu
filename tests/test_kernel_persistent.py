@@ -1,16 +1,22 @@
-"""Declared persistent directories: identity facts, mounts, liveness and config."""
+"""Declared persistent directories: identity facts, access, liveness and config."""
 import copy
 import dataclasses
+import os
+import subprocess
+import sys
+import tempfile
 import tomllib
 import unittest
+from contextlib import nullcontext
+from pathlib import Path
+from unittest.mock import patch
 
-import support  # noqa: F401  (puts src on the path)
-from support import Fixture
+from support import Fixture, ROOT
 from mizu.config import load
-from mizu.errors import ConfigError, Denied
+from mizu.errors import Busy, ConfigError, Denied
 from mizu.fs import canonical, digest
-from mizu.kernel import (MountRule, PersistentDirectory, identity_for,
-                         mount_mode, parse_persistent, unreferenced)
+from mizu.kernel import (MountRule, PersistentAccess, PersistentDirectory, access_persistent,
+                         identity_for, mount_mode, parse_persistent, unreferenced)
 
 DECLARATIONS = tomllib.loads('''
 [persistent.artifact]
@@ -110,6 +116,14 @@ class IdentityFacts(unittest.TestCase):
                                          {**self.facts, "stage": "idle"}), self.expected)
         self.assertEqual(len(self.expected), 64)
 
+    def test_mtime_changes_identity_only_when_selected(self):
+        before, after = ({**self.facts, "input_mtime_ns": stamp}
+                         for stamp in ("1700000000000000000", "1700000060000000000"))
+        self.assertEqual(identity_for(self.declaration, before), identity_for(self.declaration, after))
+        selected = dataclasses.replace(
+            self.declaration, identity_from=(*self.declaration.identity_from, "input_mtime_ns"))
+        self.assertNotEqual(identity_for(selected, before), identity_for(selected, after))
+
     def test_override_returns_configured_literal(self):
         declaration = parse_persistent(DECLARATIONS)["fixed"]
         self.assertEqual(identity_for(declaration, None), "fixed-identity")
@@ -129,8 +143,9 @@ class IdentityFacts(unittest.TestCase):
     def test_missing_or_malformed_facts_fail_closed(self):
         with self.assertRaisesRegex(Denied, "stage"):
             identity_for(self.declaration, {"tier": "shared"})
-        with self.assertRaisesRegex(Denied, "stage"):
-            identity_for(self.declaration, {"tier": "shared", "stage": "line\nbreak"})
+        for invalid in ("line\nbreak", "\ud800"):
+            with self.assertRaisesRegex(Denied, "stage"):
+                identity_for(self.declaration, {"tier": "shared", "stage": invalid})
         with self.assertRaisesRegex(Denied, "facts must be a table"):
             identity_for(self.declaration, None)
 
@@ -152,6 +167,171 @@ class MountRules(unittest.TestCase):
     def test_non_mapping_facts_fail_closed(self):
         with self.assertRaisesRegex(Denied, "facts must be a table"):
             mount_mode(self.declaration, ["tier"])
+
+
+class Access(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory(prefix="mizu-persistent-")
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name) / "state"
+        self.declaration = PersistentDirectory("example", (), "../literal/雪", (
+            MountRule("ro", {"use": "ro"}), MountRule("rw", {"use": "rw"})))
+
+    def access(self, mode, *, declaration=None):
+        return access_persistent(self.root, declaration or self.declaration, {}, {"use": mode},
+                                 blocking=False)
+
+    def complete(self):
+        with self.access("rw") as writer:
+            writer.commit()
+        return writer.path
+
+    def assert_read_denied(self):
+        with self.assertRaises(Denied), self.access("ro"):
+            self.fail("read-only access should not yield")
+
+    def test_no_match_does_not_require_identity_facts_or_touch_storage(self):
+        declaration = parse_persistent(DECLARATIONS)["artifact"]
+        with self.access("none", declaration=declaration) as access:
+            self.assertIsNone(access)
+        self.assertFalse(self.root.exists())
+
+    def test_commit_is_published_only_on_normal_exit(self):
+        with self.access("rw") as writer:
+            self.assertIsInstance(writer, PersistentAccess)
+            self.assertEqual((writer.identity, writer.mode, writer.was_complete),
+                             (self.declaration.identity_value, "rw", False))
+            key = digest(writer.identity.encode("utf-8"))
+            self.assertEqual(writer.path, self.root / "state-example" / key / "data")
+            marker = writer.path.parent / "status.json"
+            self.assertEqual(list(writer.path.iterdir()), [])
+            (writer.path / "payload").write_text("result")
+            writer.commit()
+            self.assertEqual(marker.read_bytes(),
+                             canonical({"identity": writer.identity, "status": "incomplete"}))
+        with self.access("ro") as reader:
+            self.assertEqual((reader.path, reader.identity, reader.mode, reader.was_complete),
+                             (writer.path, writer.identity, "ro", True))
+            self.assertEqual((reader.path / "payload").read_text(), "result")
+            with self.assertRaises(Denied):
+                reader.commit()
+        with self.assertRaisesRegex(Denied, "no longer active"):
+            writer.commit()
+
+    def test_uncommitted_exit_and_exception_after_commit_leave_incomplete_data(self):
+        for interrupted in (False, True):
+            with self.subTest(interrupted=interrupted):
+                self.complete()
+                outcome = self.assertRaisesRegex(RuntimeError, "writer failed") if interrupted else nullcontext()
+                with outcome, self.access("rw") as writer:
+                    self.assertTrue(writer.was_complete)
+                    (writer.path / "payload").write_text("partial")
+                    if interrupted:
+                        writer.commit()
+                        raise RuntimeError("writer failed")
+                self.assert_read_denied()
+                with self.access("rw") as recovery:
+                    self.assertFalse(recovery.was_complete)
+                    self.assertEqual((recovery.path / "payload").read_text(), "partial")
+
+    def test_read_only_refuses_missing_or_unproven_state(self):
+        self.assert_read_denied()
+        self.assertFalse(self.root.exists())
+        path = self.complete()
+        marker = path.parent / "status.json"
+        complete = marker.read_bytes()
+        marker.unlink()
+        # Command data cannot substitute for the host-owned marker.
+        forged = path / marker.name
+        forged.write_bytes(complete)
+        self.assert_read_denied()
+        self.assertFalse(marker.exists())
+        forged.unlink()
+        for record in (canonical({"identity": "another", "status": "complete"}),
+                       b"broken JSON", complete + b" " * 4096):
+            with self.subTest(record_size=len(record)):
+                marker.write_bytes(record)
+                self.assert_read_denied()
+        marker.write_bytes(complete)
+        path.rmdir()
+        self.assert_read_denied()
+        self.assertFalse(path.exists())
+
+    def test_missing_data_is_not_recreated_before_stale_marker_is_invalidated(self):
+        path = self.complete()
+        path.rmdir()
+        with patch("mizu.fs.safe_write", side_effect=OSError("write failed")):
+            with self.assertRaisesRegex(OSError, "write failed"), self.access("rw"):
+                self.fail("writer admitted without invalidating the old marker")
+        self.assert_read_denied()
+        self.assertFalse(path.exists())
+        with self.access("rw") as writer:
+            self.assertFalse(writer.was_complete)
+            self.assertTrue(writer.path.is_dir())
+
+    def test_regular_file_cannot_be_used_as_data_directory(self):
+        path = self.complete()
+        path.rmdir()
+        path.touch()
+        self.assert_read_denied()
+        with self.assertRaises(Denied), self.access("rw"):
+            self.fail("writer admitted into a non-directory")
+
+    def test_symlink_cannot_be_used_as_data_directory(self):
+        path = self.complete()
+        path.rmdir()
+        target = self.root.parent / "elsewhere"
+        target.mkdir()
+        try:
+            path.symlink_to(target, target_is_directory=True)
+        except (NotImplementedError, OSError) as exc:
+            self.skipTest(f"directory symlinks unavailable: {exc}")
+        self.assert_read_denied()
+        with self.assertRaises(Denied), self.access("rw"):
+            self.fail("writer admitted into a symlinked directory")
+
+    def test_readers_share_and_exclude_writers_across_identities(self):
+        self.complete()
+        other = dataclasses.replace(self.declaration, identity_value="other")
+        with self.access("ro") as first, self.access("ro") as second:
+            self.assertEqual(first.path, second.path)
+            with self.assertRaises(Busy), self.access("rw", declaration=other):
+                self.fail("writer bypassed the declaration-wide lock")
+        with self.access("rw", declaration=other) as writer:
+            self.assertNotEqual(first.path, writer.path)
+            with self.assertRaises(Busy), self.access("ro"):
+                self.fail("reader bypassed the declaration-wide lock")
+            writer.commit()
+        with self.access("ro", declaration=other) as reader:
+            self.assertEqual(reader.path, writer.path)
+
+    def test_process_exit_without_cleanup_leaves_recoverable_incomplete_data(self):
+        path = self.complete()
+        script = """
+import os
+import sys
+from pathlib import Path
+from mizu.kernel import MountRule, PersistentDirectory, access_persistent
+
+declaration = PersistentDirectory("example", (), sys.argv[2], (MountRule("rw", {}),))
+with access_persistent(Path(sys.argv[1]), declaration, {}, {}, blocking=False) as writer:
+    assert writer.was_complete
+    (writer.path / "payload").write_text("interrupted")
+    writer.commit()
+    os._exit(23)
+"""
+        child = subprocess.run(
+            [sys.executable, "-c", script, str(self.root), self.declaration.identity_value],
+            env={**os.environ, "PYTHONPATH": str(ROOT / "src")}, capture_output=True, timeout=10)
+        self.assertEqual(child.returncode, 23, child.stderr.decode(errors="replace"))
+        self.assert_read_denied()
+        with self.access("rw") as recovery:
+            self.assertEqual(recovery.path, path)
+            self.assertFalse(recovery.was_complete)
+            self.assertEqual((path / "payload").read_text(), "interrupted")
+            recovery.commit()
+        with self.access("ro") as reader:
+            self.assertTrue(reader.was_complete)
 
 
 class Liveness(unittest.TestCase):

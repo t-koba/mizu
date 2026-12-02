@@ -1,11 +1,11 @@
-"""Declared persistent directories: identities from facts, mounts and liveness.
+"""Declared persistent directories: identities, access and liveness.
 
 A declaration names a directory and the facts that form its identity. The
 identity is either a digest of exactly those established facts or an explicit
 configured literal used only where facts cannot be established. Mount rules
 are ordered, generic equalities over facts; a rule grants read-only or
-writable use. Writable use is serialized at mount time by the caller's lock;
-this module only decides which mode matches.
+writable use. Access holds a declaration-wide lock and keeps completion
+records outside the directories callers expose to commands.
 
 An instance is a (declaration name, identity) pair. Liveness is referential:
 an instance remains while a declaration or execution references its identity
@@ -17,13 +17,17 @@ Runtime facts and references are bounded and fail closed.
 """
 from __future__ import annotations
 
+import contextlib
 import dataclasses
+import stat
 import unicodedata
+from os import stat_result
+from pathlib import Path
 from types import MappingProxyType
-from typing import Any, Iterable, Mapping
+from typing import Any, Iterable, Iterator, Mapping
 
-from ..errors import ConfigError, Denied
-from ..fs import canonical, digest
+from .. import fs
+from ..errors import ConfigError, Denied, LimitExceeded
 from .queues import NAME, _name
 
 #: Mechanism bounds, following kernel/queues.py: declarations, the fact names
@@ -35,11 +39,12 @@ MAX_MOUNT_RULES = 64
 MODES = ("ro", "rw")
 _DECLARATION_KEYS = frozenset({"identity_from", "identity_value", "mounts"})
 _MOUNT_KEYS = frozenset({"mode", "when"})
+_STATUS = "status.json"
 
 
 def _string(value: Any, where: str, error: type[Exception]) -> str:
     if (not isinstance(value, str) or not value or len(value) > MAX_STRING
-            or any(unicodedata.category(char) == "Cc" for char in value)):
+            or any(unicodedata.category(char) in ("Cc", "Cs") for char in value)):
         raise error(f"{where} must be a nonempty single-line string of at most "
                     f"{MAX_STRING} characters")
     return value
@@ -75,6 +80,26 @@ class PersistentDirectory:
     identity_from: tuple[str, ...]
     identity_value: str | None
     mounts: tuple[MountRule, ...]
+
+
+@dataclasses.dataclass(frozen=True)
+class PersistentAccess:
+    """A context-scoped data path and its state at admission."""
+
+    path: Path
+    identity: str
+    mode: str
+    was_complete: bool
+    _committed: bool = dataclasses.field(default=False, init=False, repr=False, compare=False)
+    _active: bool = dataclasses.field(default=True, init=False, repr=False, compare=False)
+
+    def commit(self) -> None:
+        """Signal successful writable use; publication waits for normal context exit."""
+        if not self._active:
+            raise Denied("Persistent access is no longer active")
+        if self.mode != "rw":
+            raise Denied("Read-only persistent access cannot commit")
+        object.__setattr__(self, "_committed", True)
 
 
 def _mount(raw: Any, where: str) -> MountRule:
@@ -151,7 +176,7 @@ def identity_for(declaration: PersistentDirectory, facts: Mapping[str, str]) -> 
         if key not in facts:
             raise Denied(f"identity fact {key!r} is missing")
         selected[key] = _runtime_string(facts[key], f"identity fact {key!r}")
-    return digest(canonical(selected))
+    return fs.digest(fs.canonical(selected))
 
 
 def mount_mode(declaration: PersistentDirectory, execution_facts: Mapping[str, str]) -> str | None:
@@ -180,13 +205,96 @@ def mount_mode(declaration: PersistentDirectory, execution_facts: Mapping[str, s
     return None
 
 
+def _runtime_name(name: Any, where: str) -> str:
+    if not isinstance(name, str) or not NAME.fullmatch(name):
+        raise Denied(f"{where} name must be a lowercase identifier")
+    return name
+
+
+def _path_info(path: Path, kind: int, *, missing_ok: bool = False) -> stat_result | None:
+    try:
+        info = path.lstat()
+    except FileNotFoundError as exc:
+        if missing_ok:
+            return None
+        raise Denied(f"Missing persistent path: {path.name}") from exc
+    if (stat.S_IFMT(info.st_mode) != kind
+            or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT):
+        raise Denied(f"Unsafe persistent path: {path.name}")
+    return info
+
+
+def _directory(path: Path, *, create: bool) -> None:
+    if create:
+        with contextlib.suppress(FileExistsError):
+            path.mkdir(mode=0o700)
+    _path_info(path, stat.S_IFDIR)
+
+
+def _is_complete(instance: Path, complete: bytes, maximum: int) -> bool:
+    # Compare exact canonical bytes: malformed or noncanonical records, stale
+    # identities, and incomplete records are not proof of completion.
+    try:
+        return fs.safe_read(instance, _STATUS, maximum) == complete
+    except (OSError, Denied, LimitExceeded):
+        return False
+
+
+@contextlib.contextmanager
+def access_persistent(root: Path, declaration: PersistentDirectory, facts: Mapping[str, str],
+                      execution_facts: Mapping[str, str], *,
+                      blocking: bool = True) -> Iterator[PersistentAccess | None]:
+    """Access a declared instance under a trusted, host-only storage root.
+
+    Expose only the yielded path in the selected mode and only for the context
+    lifetime. No match touches no storage. Writable access invalidates prior
+    completion before yielding and leaves recovery of the data to the caller.
+    """
+    mode = mount_mode(declaration, execution_facts)
+    if mode is None:
+        yield None
+        return
+    identity = identity_for(declaration, facts)
+    name = _runtime_name(declaration.name, "persistent directory")
+    # The prefix also avoids reserved platform names such as CON and NUL.
+    base = root / f"state-{name}"
+    writable = mode == "rw"
+    _directory(root, create=writable)
+    _directory(base, create=writable)
+    guard = base / "access.lock"
+    info = _path_info(guard, stat.S_IFREG, missing_ok=writable)
+    if info is not None and info.st_nlink != 1:
+        raise Denied("Persistent lock must not be hardlinked")
+    acquire = fs.lock if writable else fs.shared_lock
+    with acquire(guard, blocking=blocking, create=writable):
+        instance = base / fs.digest(identity.encode("utf-8"))
+        _directory(instance, create=writable)
+        path = instance / "data"
+        existed = _path_info(path, stat.S_IFDIR, missing_ok=writable) is not None
+        complete = fs.canonical({"identity": identity, "status": "complete"})
+        incomplete = fs.canonical({"identity": identity, "status": "incomplete"})
+        was_complete = existed and _is_complete(instance, complete, len(incomplete))
+        if writable:
+            fs.safe_write(instance, _STATUS, incomplete)
+            if not existed:
+                # Do not let a crash while recreating data make stale evidence valid.
+                _directory(path, create=True)
+        elif not was_complete:
+            raise Denied("Persistent instance is not complete for its identity")
+        access = PersistentAccess(path, identity, mode, was_complete)
+        try:
+            yield access
+            if access._committed:
+                _directory(path, create=False)
+                fs.safe_write(instance, _STATUS, complete)
+        finally:
+            object.__setattr__(access, "_active", False)
+
+
 def _pair(item: Any, where: str) -> tuple[str, str]:
     if not isinstance(item, (tuple, list)) or len(item) != 2:
         raise Denied(f"{where} must be a (name, identity) pair")
-    name = _runtime_string(item[0], f"{where} name")
-    if not NAME.fullmatch(name):
-        raise Denied(f"{where} name must be a lowercase identifier")
-    return (name, _runtime_string(item[1], f"{where} identity"))
+    return (_runtime_name(item[0], where), _runtime_string(item[1], f"{where} identity"))
 
 
 def _pairs(items: Iterable[Any], where: str) -> set[tuple[str, str]]:
