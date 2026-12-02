@@ -48,10 +48,12 @@ is the durable work-item event ceiling, not the evidence-object ceiling.
 Duplicate message ids, unknown kinds, duplicate seeds, gaps, conflicts and
 malformed or unbounded values fail closed. A v2 chain is selected only after a
 matching post-chain seal validates; an unsealed prefix leaves the prior
-inventory/v1 view selected. Explicitly linked live descendants extend a sealed
-chain; forks and unlinked events fail closed. The result is one current view
-per item, sorted by id, with the fields of its latest declared body plus
-``wait`` when present.
+inventory/v1 view selected. Version-2 seals restore audited reopen markers for
+archival done-to-open transitions. Live challenges require a proof-bearing prior
+completion, authenticated worker author and bounded reason. Explicitly linked
+live descendants extend a sealed chain; forks and unlinked events fail closed.
+The result is one current view per item, sorted by id, with the fields of its
+latest declared body plus parsed ``wait`` and verified ``reopen`` when present.
 """
 from __future__ import annotations
 
@@ -64,7 +66,8 @@ from collections.abc import Iterable
 
 from convert_work import (
     CHAIN_SEAL_REASON, ConversionError, IDENTIFIER, ITEM_ID, MAX_EVENT_BYTES,
-    bounded, canonical, chain_manifest, chain_message_id, chain_seal_id, cli,
+    MAX_REOPEN_EVENTS, MAX_REOPEN_REV, MAX_REVISIONS, MAX_TEXT, bounded, canonical,
+    chain_manifest, chain_message_id, chain_seal_id, cli,
     declaration, declared,
     integer, legacy_chain_message_id, message_id as inventory_message_id,
     reject_constant, validate,
@@ -74,6 +77,7 @@ QUEUE = "work"
 PAGE_LIMIT = 512
 MAX_PAGES = 64
 MESSAGE_ID = re.compile(r"[0-9a-f]{32}\Z")
+ROLE = re.compile(r"[a-z][a-z0-9_-]{0,62}\Z")
 EVENT_KINDS = frozenset({"item", "transition", "wait", "completion"})
 KINDS = EVENT_KINDS
 TERMINAL = frozenset({"done", "dropped"})
@@ -173,15 +177,42 @@ def checked_seal(row: dict, body: dict) -> dict:
         encoded = canonical(manifest).decode("utf-8").rstrip("\n")
     except (ValueError, TypeError, RecursionError, UnicodeError) as exc:
         raise ConversionError("malformed chain-seal manifest: " + bounded(exc)) from exc
-    if not isinstance(manifest, dict) or set(manifest) != {"version", "count", "last", "digest"}:
+    if not isinstance(manifest, dict):
         raise ConversionError("malformed chain-seal manifest fields")
-    if (type(manifest["version"]) is not int or manifest["version"] != 1
+    version = manifest.get("version")
+    fields = {"version", "count", "last", "digest"}
+    if type(version) is int and version == 2:
+        fields.add("reopens")
+    if set(manifest) != fields:
+        raise ConversionError("malformed chain-seal manifest fields")
+    if (type(version) is not int or version not in (1, 2)
             or type(manifest["count"]) is not int
             or manifest["count"] < 1 or not isinstance(manifest["last"], str)
             or not MESSAGE_ID.fullmatch(manifest["last"])
             or not isinstance(manifest["digest"], str)
             or not re.fullmatch(r"[0-9a-f]{64}", manifest["digest"])):
         raise ConversionError("malformed chain-seal manifest values")
+    if version == 2:
+        reopens = manifest["reopens"]
+        if not isinstance(reopens, list) or not reopens or len(reopens) > MAX_REOPEN_EVENTS:
+            raise ConversionError("malformed chain-seal reopen entries")
+        previous_rev = 1
+        seen = set()
+        for entry in reopens:
+            if not isinstance(entry, list) or len(entry) != 5:
+                raise ConversionError("malformed chain-seal reopen entry")
+            identifier, event_rev, challenged_rev, challenger, reason_digest = entry
+            if (not isinstance(identifier, str) or not MESSAGE_ID.fullmatch(identifier)
+                    or type(event_rev) is not int or not 2 <= event_rev <= MAX_REVISIONS
+                    or event_rev <= previous_rev or challenged_rev != event_rev - 1
+                    or type(challenged_rev) is not int or not isinstance(challenger, str)
+                    or not ROLE.fullmatch(challenger) or not isinstance(reason_digest, str)
+                    or not re.fullmatch(r"[0-9a-f]{64}", reason_digest)
+                    or identifier != chain_message_id(body["item"], event_rev, "transition")
+                    or identifier in seen):
+                raise ConversionError("malformed chain-seal reopen values")
+            previous_rev = event_rev
+            seen.add(identifier)
     if payload != encoded:
         raise ConversionError("chain-seal manifest is not canonical JSON")
     if (body["kind"] != "transition" or body.get("reason") != CHAIN_SEAL_REASON):
@@ -193,7 +224,15 @@ def checked_seal(row: dict, body: dict) -> dict:
     return manifest
 
 
-def validate_sealed_events(seal: tuple[dict, dict, dict], events: list[tuple[dict, dict]]) -> None:
+def reopen_map(manifest: dict) -> dict[str, dict]:
+    """Recover the exact source markers committed by a version-2 seal."""
+    return {entry[0]: {"challenged_rev": entry[2], "challenger": entry[3],
+                       "reason_digest": entry[4]}
+            for entry in manifest.get("reopens", [])}
+
+
+def validate_sealed_events(
+        seal: tuple[dict, dict, dict], events: list[tuple[dict, dict]]) -> dict[str, dict]:
     """Check a seal against every earlier v2 event for its item."""
     row, body, manifest = seal
     ordered = sorted(events, key=lambda entry: entry[0]["seq"])
@@ -214,8 +253,10 @@ def validate_sealed_events(seal: tuple[dict, dict, dict], events: list[tuple[dic
         raise ConversionError("chain-seal does not match the final event")
     material = [{"id": event_row["id"], "body": event_body,
                  "refs": event_row.get("refs", [])} for event_row, event_body in ordered]
-    if chain_manifest(material) != manifest:
+    expected_manifest = chain_manifest(material, manifest.get("reopens"))
+    if expected_manifest != manifest:
         raise ConversionError("chain-seal digest does not match its events")
+    return reopen_map(manifest)
 
 
 def validate_native_events(events: list[tuple[dict, dict]]) -> None:
@@ -279,9 +320,12 @@ def checked_completion_proof(body: dict) -> None:
 
 
 def replay_item(events: list[tuple[dict, dict]], schema: dict,
-                inventory_ids: set[str]) -> dict:
-    """Replay one candidate in queue order and return its validated current view."""
+                inventory_ids: set[str],
+                reopen_markers: dict[str, dict] | None = None) -> dict:
+    """Replay one candidate and verify every completion challenge marker."""
     current = None
+    reopen_markers = {} if reopen_markers is None else reopen_markers
+    used_reopens = set()
     for row, body in events:
         kind, rev = body["kind"], body["rev"]
         if row["id"] in inventory_ids:
@@ -299,9 +343,53 @@ def replay_item(events: list[tuple[dict, dict]], schema: dict,
                 raise ConversionError("work transition has no seed")
             if rev != current["rev"] + 1:
                 raise ConversionError("work transition revision gap")
+            previous_status = current["status"]
+            reopening = previous_status == "done" and body["status"] == "open"
+            if previous_status == "done" and not reopening:
+                raise ConversionError("completed work requires an audited reopen transition")
+            marker = reopen_markers.get(row["id"])
+            if reopening:
+                if current["rev"] > MAX_REOPEN_REV:
+                    raise ConversionError("completion reopen exceeds revision headroom")
+                if (current.get("kind") != "completion"
+                        or not isinstance(current.get("proof"), str)
+                        or not isinstance(current.get("proof_bundle"), str)):
+                    raise ConversionError("completion reopen has no proved prior completion")
+                reason = body.get("reason")
+                if (not isinstance(reason, str) or not 1 <= len(reason) <= MAX_TEXT
+                        or not reason.strip() or "\x00" in reason):
+                    raise ConversionError("completion reopen reason is invalid")
+                try:
+                    reason_digest = hashlib.sha256(canonical(reason)).hexdigest()
+                except (ValueError, TypeError, RecursionError, UnicodeError) as exc:
+                    raise ConversionError("completion reopen reason cannot be encoded: "
+                                          + bounded(exc)) from exc
+                if marker is None:
+                    author = row.get("author")
+                    if author != "role:worker":
+                        raise ConversionError(
+                            "completion reopen lacks a marker or live worker author")
+                    marker = {"challenged_rev": current["rev"],
+                              "challenger": "worker", "reason_digest": reason_digest}
+                elif row.get("author") not in (None, "host"):
+                    raise ConversionError("archived completion reopen has a non-host author")
+                if (not isinstance(marker, dict)
+                        or set(marker) != {"challenged_rev", "challenger", "reason_digest"}
+                        or type(marker["challenged_rev"]) is not int
+                        or marker["challenged_rev"] != current["rev"]
+                        or not isinstance(marker["challenger"], str)
+                        or not ROLE.fullmatch(marker["challenger"])
+                        or marker["reason_digest"] != reason_digest):
+                    raise ConversionError("completion reopen marker does not match its event")
+                if row["id"] in reopen_markers:
+                    used_reopens.add(row["id"])
+            elif marker is not None:
+                raise ConversionError("chain-seal reopen marker does not name a challenge")
             replacement = dict(body)
             if "origin" in current:
                 replacement["origin"] = current["origin"]
+            if reopening:
+                replacement["reopen"] = marker
             current = replacement
         elif kind == "wait":
             if current is None:
@@ -334,6 +422,8 @@ def replay_item(events: list[tuple[dict, dict]], schema: dict,
                     updated.pop(name, None)
             updated.pop("wait", None)
             current = updated
+    if set(reopen_markers) != used_reopens:
+        raise ConversionError("chain-seal contains an unmatched completion reopen marker")
     if current is None:
         raise ConversionError("work candidate has no state")
     return current
@@ -342,7 +432,8 @@ def replay_item(events: list[tuple[dict, dict]], schema: dict,
 def prior_complete_view(legacy: list[tuple[dict, dict]],
                         inventories: list[tuple[dict, dict]],
                         schema: dict, inventory_ids: set[str],
-                        sealed: list[tuple[dict, dict]] | None = None) -> dict | None:
+                        sealed: list[tuple[dict, dict]] | None = None,
+                        reopen_markers: dict[str, dict] | None = None) -> dict | None:
     """Rank only candidates whose full lifecycle replay has succeeded."""
     candidates = []
     archival_error = None
@@ -361,7 +452,7 @@ def prior_complete_view(legacy: list[tuple[dict, dict]],
         view = replay_item([snapshot], schema, inventory_ids)
         candidates.append((view["rev"], 0, snapshot[0]["seq"], view))
     if sealed:
-        view = replay_item(sealed, schema, inventory_ids)
+        view = replay_item(sealed, schema, inventory_ids, reopen_markers)
         candidates.append((view["rev"], 2, sealed[-1][0]["seq"], view))
     if candidates:
         return max(candidates, key=lambda candidate: candidate[:3])[3]
@@ -431,8 +522,8 @@ def project(messages, schema=None) -> list[dict]:
         complete = []
         for seal in seals.get(item, []):
             before = [(row, body) for row, body in events if row["seq"] < seal[0]["seq"]]
-            validate_sealed_events(seal, before)
-            complete.append(seal)
+            markers = validate_sealed_events(seal, before)
+            complete.append((seal, markers))
         item_rows = all_items.get(item, [])
         live_rows = [(row, body) for row, body in item_rows
                      if body["kind"] in EVENT_KINDS
@@ -440,13 +531,13 @@ def project(messages, schema=None) -> list[dict]:
         legacy = legacy_events.get(item, [])
         inventory = inventories.get(item, [])
         if complete:
-            latest = max(complete, key=lambda value: value[0]["seq"])
-            chain = [(row, body) for row, body in events
-                     if row["seq"] < latest[0]["seq"]]
-            unsealed_v2 = [row for row, _ in events if row["seq"] > latest[0]["seq"]]
+            latest, markers = max(complete, key=lambda value: value[0][0]["seq"])
+            seal_row = latest[0]
+            chain = [(row, body) for row, body in events if row["seq"] < seal_row["seq"]]
+            unsealed_v2 = [row for row, _ in events if row["seq"] > seal_row["seq"]]
             if live_rows and unsealed_v2:
                 raise ConversionError("live work events intersect an incomplete v2 generation")
-            if any(row["seq"] <= latest[0]["seq"] for row, _ in live_rows):
+            if any(row["seq"] <= seal_row["seq"] for row, _ in live_rows):
                 raise ConversionError("live work event precedes the sealed boundary")
             tail = chain[-1][0]["id"]
             for live_row, live_body in sorted(live_rows, key=lambda value: value[0]["seq"]):
@@ -459,7 +550,8 @@ def project(messages, schema=None) -> list[dict]:
             candidate_ids.update(row["id"] for row, _ in live_rows)
             candidate = [(row, body) for row, body in item_rows
                          if row["id"] in candidate_ids]
-            view = prior_complete_view(legacy, inventory, schema, inventory_ids, candidate)
+            view = prior_complete_view(legacy, inventory, schema, inventory_ids,
+                                       candidate, markers)
         elif events:
             if live_rows:
                 raise ConversionError("live work events require a complete sealed v2 chain")

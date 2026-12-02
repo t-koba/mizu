@@ -539,6 +539,89 @@ class WorkView(Fixture):
         self.assertNotEqual(full_replay.returncode, 0)
         self.assertIn("native work event refs do not follow", full_replay.stderr)
 
+    def test_sealed_reopen_requires_and_preserves_challenge_manifest(self):
+        reason = "Challenge 日本語"
+        seed = row("item", ITEM_A, 1, 1, author="host", title="Title", status="open")
+        done = row("transition", ITEM_A, 2, 2, author="host", title="Title",
+                   status="done", reason="Completed")
+        completion = row("completion", ITEM_A, 2, 3, author="host", title="Title",
+                         status="done", reason="Completed", **proof_fields({}))
+        reopen = row("transition", ITEM_A, 3, 4, author="host", title="Title",
+                      status="open", reason=reason)
+        events = [seed, done, completion, reopen]
+        previous = None
+        for event in events:
+            body = event["body"]
+            event["id"] = VIEW.chain_message_id(ITEM_A, body["rev"], body["kind"])
+            event["refs"] = [] if previous is None else [previous]
+            previous = event["id"]
+        marker = {"challenged_rev": 2, "challenger": "reviewer",
+                  "reason_digest": hashlib.sha256(canonical(reason)).hexdigest()}
+        entries = [[reopen["id"], 3, 2, "reviewer", marker["reason_digest"]]]
+        manifest = VIEW.chain_manifest(events, entries)
+        seal = row("transition", ITEM_A, 3, 5, author="host", title="Title",
+                   status="open", reason=VIEW.CHAIN_SEAL_REASON,
+                   body=canonical(manifest).decode("utf-8").rstrip("\n"),
+                   refs=[reopen["id"]])
+        seal["id"] = VIEW.chain_seal_id(ITEM_A, manifest["count"], manifest["digest"])
+
+        view = VIEW.project([*events, seal], SCHEMA)[0]
+        self.assertEqual(view["status"], "open")
+        self.assertEqual(view["reason"], reason)
+        self.assertEqual(view["reopen"], marker)
+
+        old_manifest = VIEW.chain_manifest(events)
+        old_seal = row("transition", ITEM_A, 3, 5, author="host", title="Title",
+                       status="open", reason=VIEW.CHAIN_SEAL_REASON,
+                       body=canonical(old_manifest).decode("utf-8").rstrip("\n"),
+                       refs=[reopen["id"]])
+        old_seal["id"] = VIEW.chain_seal_id(
+            ITEM_A, old_manifest["count"], old_manifest["digest"])
+        with self.assertRaisesRegex(VIEW.ConversionError, "completion reopen"):
+            VIEW.project([*events, old_seal], SCHEMA)
+
+    def test_live_reopen_uses_authenticated_worker_and_refuses_other_authors(self):
+        reason = "Review the result"
+        seed = row("item", ITEM_A, 1, 1, author="role:worker", status="open")
+        done = row("transition", ITEM_A, 2, 2, author="role:worker", status="done")
+        completion = row("completion", ITEM_A, 2, 3, author="role:worker", status="done",
+                         **proof_fields({}))
+        reopen = row("transition", ITEM_A, 3, 4, author="role:worker", status="open",
+                      reason=reason)
+        view = VIEW.project([seed, done, completion, reopen], SCHEMA)[0]
+        self.assertEqual(view["reopen"], {
+            "challenged_rev": 2, "challenger": "worker",
+            "reason_digest": hashlib.sha256(canonical(reason)).hexdigest()})
+
+        unauthorized = [seed, done, completion, {**reopen, "author": "role:reviewer"}]
+        with self.assertRaisesRegex(VIEW.ConversionError, "author does not match"):
+            VIEW.project(unauthorized, SCHEMA)
+
+        unproved = row("completion", ITEM_A, 2, 3, author="role:worker", status="done")
+        with self.assertRaisesRegex(VIEW.ConversionError, "no proved prior completion"):
+            VIEW.project([seed, done, unproved, reopen], SCHEMA)
+
+        terminal = {**reopen, "body": {**reopen["body"], "status": "dropped"}}
+        with self.assertRaisesRegex(VIEW.ConversionError, "completed work requires"):
+            VIEW.project([seed, done, completion, terminal], SCHEMA)
+        nul_reason = {**reopen, "body": {**reopen["body"], "reason": "Challenge\x00"}}
+        with self.assertRaisesRegex(VIEW.ConversionError, "reopen reason is invalid"):
+            VIEW.project([seed, done, completion, nul_reason], SCHEMA)
+
+        high_chain = [row("item", ITEM_A, 1, 1, author="role:worker", status="open")]
+        for rev in range(2, VIEW.MAX_REOPEN_REV + 2):
+            status = "done" if rev == VIEW.MAX_REOPEN_REV + 1 else "doing"
+            high_chain.append(row("transition", ITEM_A, rev, rev,
+                                  author="role:worker", status=status))
+        high_chain.append(row("completion", ITEM_A, VIEW.MAX_REOPEN_REV + 1,
+                              VIEW.MAX_REOPEN_REV + 2, author="role:worker", status="done",
+                              **proof_fields({})))
+        high_chain.append(row("transition", ITEM_A, VIEW.MAX_REOPEN_REV + 2,
+                              VIEW.MAX_REOPEN_REV + 3, author="role:worker", status="open",
+                              reason=reason))
+        with self.assertRaisesRegex(VIEW.ConversionError, "revision headroom"):
+            VIEW.project(high_chain, SCHEMA)
+
     def test_projection_prefers_sealed_v2_chain_and_checks_direct_predecessor_refs(self):
         legacy = row("item", ITEM_A, 1, 1, body="old projection")
         legacy["id"] = VIEW.inventory_message_id(ITEM_A, 1, "open")

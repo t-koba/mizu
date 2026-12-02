@@ -60,13 +60,19 @@ ids, so adding references does not change any existing v1 retry fingerprint.
 Each event after the seed directly references the preceding v2 event, making
 transitions, waits and completions discoverable with ``message_refs``. The
 userland ``work_view.py`` selects this v2 chain for an item when present and
-ignores its older inventory/v1 projections without deleting them. After a
+ignores its older inventory/v1 projections without deleting them. Version-2
+seal manifests bind each audited completion reopen's event id, revision,
+challenger and reason digest; the reopen event body and id stay unchanged, so
+retrying an already-emitted chain remains safe. Older version-1 seals remain
+readable, but a markerless done-to-open history cannot pass replay. After a
 cutover, new facts must reference the v2 seed message id; existing facts are
-not rewritten. Store bookkeeping with no declared counterpart (timestamps,
-origin, actor, delivery and verification proofs) is not renamed or invented
-here; this is a message conversion, not an authority migration. A completion
-carries both the canonical SHA-256 digest of its seven-field
-completion-proof bundle as `proof` and that bundle's canonical JSON bytes as
+not rewritten. Store-only bookkeeping without a declared counterpart
+(timestamps, ordinary transition actors and delivery-binding details) is not
+renamed or invented; declared completion proof fields are carried by the event
+mapping. A completion reopen's original challenger is the explicit exception
+carried in the seal. A completion carries both the canonical SHA-256 digest
+of its seven-field completion-proof bundle as `proof` and that bundle's
+canonical JSON bytes as
 the declared `proof_bundle` string, bounded to the durable event ceiling, so a
 reader can inspect what was attested after the dedicated store is retired.
 
@@ -104,6 +110,9 @@ INVENTORY_CURSOR_CHARS = 128
 MAX_FILE_BYTES = 131072
 MAX_EVENT_BYTES = 131593
 MAX_REVISIONS = 256
+MAX_REOPEN_REV = 252
+# Two source revisions per challenge bound tuples inside the declared seal body.
+MAX_REOPEN_EVENTS = MAX_REVISIONS // 2
 MAX_WAIT_BYTES = 4096
 MAX_DIRECTORY_ENTRIES = MAX_REVISIONS + 3
 MAX_TEXT = 4000
@@ -322,13 +331,20 @@ def legacy_chain_message_id(item: str, rev: int, kind: str) -> str:
     return _identity("work-item-chain-conversion-v1", item, rev, kind)
 
 
-def chain_manifest(messages: list[dict]) -> dict:
-    """Commit to the ordered converted events, including their exact refs."""
+def chain_manifest(messages: list[dict], reopens: list[list] | None = None) -> dict:
+    """Commit to converted events and any audited reopen markers."""
     events = [{"id": row["id"], "body": row["body"], "refs": row.get("refs", [])}
               for row in messages]
-    return {"version": 1, "count": len(events),
-            "last": events[-1]["id"] if events else "",
-            "digest": hashlib.sha256(canonical(events)).hexdigest()}
+    last = events[-1]["id"] if events else ""
+    if not reopens:
+        return {"version": 1, "count": len(events), "last": last,
+                "digest": hashlib.sha256(canonical(events)).hexdigest()}
+    if len(reopens) > MAX_REOPEN_EVENTS:
+        raise ConversionError("completion reopen manifest exceeds its event bound")
+    material = {"events": events, "reopens": reopens}
+    return {"version": 2, "count": len(events), "last": last,
+            "digest": hashlib.sha256(canonical(material)).hexdigest(),
+            "reopens": reopens}
 
 
 def chain_seal_id(item: str, count: int, digest: str) -> str:
@@ -739,6 +755,35 @@ def validate_revision(record: dict, previous: dict, item: str, rev: int) -> None
         raise ConversionError("revision smoke_refs are malformed")
     if "blocked_since" in record and record["blocked_since"] is not None:
         timestamp(record["blocked_since"], "revision blocked_since")
+    reopening = "reopen" in record
+    done_to_open = previous["status"] == "done" and record["status"] == "open"
+    if reopening != done_to_open:
+        raise ConversionError("completion reopen marker does not match its transition")
+    if reopening:
+        marker = record["reopen"]
+        reason = record["reason"]
+        if (previous["rev"] > MAX_REOPEN_REV or not isinstance(marker, dict)
+                or set(marker) != {"challenged_rev", "challenger", "reason_digest"}
+                or type(marker["challenged_rev"]) is not int
+                or marker["challenged_rev"] != previous["rev"]
+                or not isinstance(marker["challenger"], str)
+                or not ROLE.fullmatch(marker["challenger"])
+                or marker["challenger"] != record["actor"]
+                or not isinstance(reason, str) or not reason.strip() or len(reason) > MAX_TEXT
+                or record.get("scope") != previous.get("scope")
+                or any(key in record for key in
+                       ("completion_policy", "completion_evidence", "wait_resolution"))
+                or any(record.get(key) is not None for key in
+                       ("holder", "wait", "snapshot_id", "verification", "delivered_tree",
+                        "verification_scope", "delivery", "blocked_since"))):
+            raise ConversionError("completion reopen marker or state is invalid")
+        try:
+            expected = hashlib.sha256(canonical(reason)).hexdigest()
+        except (ValueError, TypeError, RecursionError, UnicodeError) as exc:
+            raise ConversionError("completion reopen reason cannot be encoded: "
+                                  + bounded(exc)) from exc
+        if marker["reason_digest"] != expected:
+            raise ConversionError("completion reopen reason digest does not match")
 
 
 def validate_retirement(record: object, chain: list[dict], item: str) -> dict:
@@ -860,6 +905,7 @@ def chain_plan(root: Path, item: str, schema: dict) -> tuple[str, list[dict]]:
         raise ConversionError("--project-root name is not a project name")
     chain, retirement = load_chain(root, item)
     messages = []
+    reopens = []
     previous_id = None
 
     def append(record: dict, kind: str, **kwargs) -> None:
@@ -871,6 +917,10 @@ def chain_plan(root: Path, item: str, schema: dict) -> tuple[str, list[dict]]:
             current["refs"] = [previous_id]
         messages.append(current)
         previous_id = current["id"]
+        if kind == "transition" and "reopen" in record:
+            marker = record["reopen"]
+            reopens.append([current["id"], rev, marker["challenged_rev"],
+                            marker["challenger"], marker["reason_digest"]])
 
     for index, record in enumerate(chain):
         append(record, "item" if index == 0 else "transition")
@@ -887,7 +937,7 @@ def chain_plan(root: Path, item: str, schema: dict) -> tuple[str, list[dict]]:
     if retirement is not None:
         append(chain[-1], "completion", rev=retirement["expected_rev"],
                reason=retirement["reason"], status="dropped", terminal=True)
-    manifest = chain_manifest(messages)
+    manifest = chain_manifest(messages, reopens)
     last_body = messages[-1]["body"]
     seal_body = {
         "kind": "transition", "item": item, "rev": last_body["rev"],

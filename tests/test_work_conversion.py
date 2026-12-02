@@ -26,6 +26,7 @@ from mizu.work_items import MAX_REVISIONS
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "examples" / "development" / "convert_work.py"
 VIEW_SCRIPT = ROOT / "examples" / "development" / "work_view.py"
+GATE_SCRIPT = ROOT / "examples" / "development" / "verify_work_conversion.py"
 SCHEMA = tomllib.loads(
     (ROOT / "examples" / "development" / "queues.toml").read_text(encoding="utf-8")
 )["queues"]["work"]["schema"]
@@ -254,6 +255,74 @@ class WorkConversion(Fixture):
             "wi_" + "b" * 32, 1, "item", SCHEMA)
         self.assertEqual(body["origin"], canonical(structured).decode("utf-8"))
         self.assertEqual(json.loads(body["origin"]), structured)
+
+    def test_reopen_marker_roundtrips_and_upgrades_an_existing_seal(self):
+        item = self.make_item("reopened", "Reopened", "Reopen description")
+        snapshot = self.make_snapshot("reopen-conversion")
+        self.store.transition(item, expected_rev=1, status="doing", actor="worker")
+        bind_delivery(self.project, item, snapshot["id"], expected_rev=2)
+        self.store.transition(item, expected_rev=3, status="done", actor="worker",
+                              reason="Completed", snapshot_id=snapshot["id"])
+        reopened = self.store.reopen(item, expected_rev=4, reason="Challenge 日本語",
+                                     actor="worker")
+
+        converter = load_script()
+        planned = converter.chain_plan(self.project.root, item, SCHEMA)[1]
+        manifest = json.loads(planned[-1]["body"]["body"])
+        self.assertEqual(manifest["version"], 2)
+        challenge = next(row for row in planned
+                         if row["body"]["kind"] == "transition"
+                         and row["body"]["rev"] == reopened["rev"])
+        self.assertEqual(challenge["body"]["reason"], reopened["reason"])
+        self.assertEqual(manifest["reopens"], [[
+            challenge["id"], reopened["rev"], reopened["reopen"]["challenged_rev"],
+            reopened["reopen"]["challenger"], reopened["reopen"]["reason_digest"]]])
+
+        # Simulate a previously emitted version-1 seal. Event ids, bodies and
+        # refs are unchanged, so the new converter can retry those rows and add
+        # the metadata-complete seal under its new deterministic id.
+        events = planned[:-1]
+        old_manifest = converter.chain_manifest(events)
+        last = events[-1]
+        old_seal_body = {
+            "kind": "transition", "item": item, "rev": last["body"]["rev"],
+            "title": last["body"]["title"], "status": last["body"]["status"],
+            "reason": converter.CHAIN_SEAL_REASON,
+            "body": canonical(old_manifest).decode("utf-8").rstrip("\n")}
+        queue = self.project.kernel_queues
+        for row in events:
+            queue.append("work", row["body"], "host", id=row["id"], refs=row.get("refs", []))
+        old_seal_id = converter.chain_seal_id(
+            item, old_manifest["count"], old_manifest["digest"])
+        queue.append("work", old_seal_body, "host", id=old_seal_id, refs=[last["id"]])
+
+        result = self.convert_chain(item)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        messages = self.messages()
+        self.assertEqual(sum(row["body"].get("reason") == converter.CHAIN_SEAL_REASON
+                             for row in messages), 2)
+        viewed = subprocess.run([sys.executable, str(VIEW_SCRIPT), "sample"],
+                                capture_output=True, text=True, encoding="utf-8",
+                                env=self.env(), check=False)
+        self.assertEqual(viewed.returncode, 0, viewed.stderr)
+        view = json.loads(viewed.stdout)["items"][0]
+        self.assertEqual(view["reopen"], reopened["reopen"])
+        self.assertEqual(view["reason"], reopened["reason"])
+        gate = subprocess.run([sys.executable, str(GATE_SCRIPT), "--project-root",
+                               str(self.project.root)], capture_output=True, text=True,
+                              encoding="utf-8", env=self.env(), check=False)
+        self.assertEqual(gate.returncode, 0, gate.stderr)
+        self.assertTrue(json.loads(gate.stdout)["matched"])
+
+        revision_path = self.project.root / "work-items" / item / f"{reopened['rev']}.json"
+        corrupted = json.loads(revision_path.read_text(encoding="utf-8"))
+        corrupted["reopen"]["reason_digest"] = "0" * 64
+        revision_path.write_bytes(canonical(corrupted))
+        before = self.messages()
+        refused = self.convert_chain(item)
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertIn("reason digest", refused.stderr)
+        self.assertEqual(self.messages(), before)
 
     def test_converted_completion_proof_binds_the_stored_evidence(self):
         # Value-pin the digest independently of chain_body: a constant or

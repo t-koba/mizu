@@ -76,8 +76,10 @@ fingerprints for already-emitted v1 rows. The converter appends a deterministic
 `chain-seal` metadata message, using existing `kind=transition` and the
 reserved `reason="chain-seal-v1"` fields, only after every event. Its canonical
 manifest commits to the ordered event ids, bodies and refs, their count, and the
-final id. The proof
-reader validates this marker before selecting the v2 chain. An interrupted
+final id. Version-2 manifests additionally bind archived completion-reopen
+markers (event id, challenged revision, challenger and reason digest) without
+changing event ids or message bodies. The proof reader validates these markers
+before selecting the v2 chain. An interrupted
 prefix therefore leaves the previous complete inventory/v1 view in use, or
 fails closed if no earlier view exists; a seal is conversion metadata, never a
 lifecycle event. Live transitions, waits and completions after a sealed chain

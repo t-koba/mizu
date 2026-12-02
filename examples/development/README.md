@@ -35,9 +35,10 @@ nothing here specially.
   by `MIZU_CONFIG` (or the platform default), preventing same-name config
   mismatches. Full-chain events use versioned v2 ids and link each event to its
   predecessor. Only after every event is appended, the converter adds a
-  deterministic `chain-seal` whose
-  canonical manifest commits to the ordered event ids, bodies, refs, count and
-  final id. The reader validates that manifest before preferring the sealed
+  deterministic `chain-seal` whose canonical manifest commits to the ordered
+  event ids, bodies, refs, count and final id. Version-2 manifests also bind
+  audited reopen markers without changing event ids or message bodies. The
+  reader validates that manifest before preferring the sealed
   chain over older inventory/v1 projections; an unsealed prefix leaves the
   previous complete view in use (or fails closed if no earlier view exists).
   The seal uses the existing `kind=transition` and `reason="chain-seal-v1"`

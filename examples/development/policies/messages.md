@@ -62,11 +62,22 @@ and chain seals remain archival conversion evidence, never live descendants.
 The deterministic conversion seal is a userland metadata message encoded with
 the existing schema: `kind=transition`, the reserved `reason="chain-seal-v1"`,
 a canonical JSON `body` containing manifest `version`, `count`, `last` and
-`digest`, and a direct `refs` entry naming `last`. Its caller id is derived from
-the item, count and digest using the `work-item-chain-seal-v1` identity tag.
-The digest is SHA-256 over canonical JSON bytes for the ordered array of
-converted `{id, body, refs}` event records (including the canonical trailing LF,
-and treating an absent event `refs` as `[]`). A v2 chain is complete only when
+`digest`, and a direct `refs` entry naming `last`. Version 2 adds bounded
+`reopens` tuples `[event_id, event_rev, challenged_rev, challenger, reason_digest]`
+to the digest-bound manifest; version 1 stays valid for histories without
+reopen markers. The reader projects a reopened item only when the challenge
+marker and its reason digest match the done-to-open event and the prior done
+revision carries a proof-bearing completion, and exposes the verified marker
+as `reopen`. A live challenge is attributed to the authenticated worker row;
+queue metadata never impersonates the original actor. Author identity is not
+an action permission: the work role's policy must authorize a reopen, and replay
+does not infer allowlist membership. The seal caller id is derived from the
+item, count and digest using the `work-item-chain-seal-v1` identity tag.
+Version 1's digest is SHA-256 over canonical JSON bytes for the ordered array
+of converted `{id, body, refs}` event records. Version 2 hashes the canonical
+object containing that `events` array and its `reopens` tuples. Both use the
+canonical trailing LF and treat an absent event `refs` as `[]`. A v2 chain is
+complete only when
 its deterministic seal follows the last event and its count, digest, final id
 and predecessor links all validate. Do not apply a visible v2 prefix without
 that boundary; retain an earlier complete view or fail closed if none exists.
