@@ -1,9 +1,11 @@
 """Local acquisition and ownership do not depend on kernel thread exclusion."""
 import tempfile
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack
 import threading
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import call, patch
 
 from support import ROOT  # noqa: F401 (ensures src on sys.path)
 from mizu import fs, sandbox
@@ -120,8 +122,6 @@ class LocalLockTests(unittest.TestCase):
                 pass
 
     def test_thread_readers_overlap_and_last_release_ends_ownership(self):
-        from concurrent.futures import ThreadPoolExecutor
-
         entered, release = threading.Event(), threading.Event()
 
         def peer():
@@ -149,52 +149,113 @@ class LocalLockTests(unittest.TestCase):
             with fs.lock(self.path, blocking=False, create=False):
                 self.assertTrue(fs.held(self.path))
 
-    def test_waiting_writer_blocks_new_readers_and_proceeds(self):
-        writer_entered = threading.Event()
-        release_writer = threading.Event()
-        outcome = []
-
+    def test_queued_writer_blocks_peers_but_not_nested_shared_owner(self):
         def writer():
-            try:
-                with fs.lock(self.path):
-                    writer_entered.set()
-                    if not release_writer.wait(timeout=10):
-                        raise TimeoutError("writer was not released")
-            except BaseException as exc:
-                outcome.append(exc)
+            with fs.lock(self.path):
+                self.assertTrue(fs.held(self.path))
 
-        with patch.object(fs._platform, "lock_fd"), \
-                patch.object(fs._platform, "unlock_fd"):
-            with fs.shared_lock(self.path):
-                other = threading.Thread(target=writer)
-                other.start()
-                key = fs._local_key(self.path)
+        def peer():
+            self.assertTrue(fs.held(self.path, exclusive=False))
+            with self.assertRaises(Busy), fs.shared_lock(self.path, blocking=False):
+                self.fail("unrelated reader barged ahead of a queued writer")
+
+        with patch.object(fs._platform, "lock_fd") as acquire, \
+                patch.object(fs._platform, "unlock_fd") as unlock, \
+                patch.object(fs.os, "close", wraps=fs.os.close) as close, \
+                ThreadPoolExecutor(max_workers=2) as pool:
+            with ExitStack() as outer, ExitStack() as nested:
+                outer.enter_context(fs.shared_lock(self.path))
+                reader_fd = acquire.call_args.args[0]
+                pending = pool.submit(writer)
                 with fs._LOCAL_GUARD:
-                    local = fs._LOCAL_LOCKS[key]
+                    local = fs._LOCAL_LOCKS[fs._local_key(self.path)]
                     self.assertTrue(local.changed.wait_for(
                         lambda: local.waiting_writers == 1, timeout=10))
-                with self.assertRaises(Busy), fs.shared_lock(self.path, blocking=False):
-                    self.fail("new reader barged ahead of a queued writer")
-            try:
-                self.assertTrue(writer_entered.wait(timeout=10))
-                self.assertEqual(outcome, [])
-            finally:
-                release_writer.set()
-                other.join(timeout=10)
-            self.assertFalse(other.is_alive())
-            self.assertEqual(outcome, [])
-            with fs.shared_lock(self.path, blocking=False):
-                pass
+                # A zero wait bound makes the old self-deadlock fail promptly.
+                with fs.lock_policy(0):
+                    nested.enter_context(fs.shared_lock(self.path, create=False))
+                pool.submit(peer).result(timeout=10)
+                with fs._LOCAL_GUARD:
+                    self.assertEqual(local.readers, 2)
+                outer.close()  # Release the original fd-owning scope first.
+                with fs._LOCAL_GUARD:
+                    self.assertEqual((local.readers, local.waiting_writers), (1, 1))
+                self.assertTrue(fs.held(self.path, exclusive=False))
+                self.assertFalse(fs.held(self.path))
+                acquire.assert_called_once()
+                unlock.assert_not_called()
+                close.assert_not_called()
+            pending.result(timeout=10)
+            self.assertEqual(acquire.call_count, 2)
+            writer_fd = acquire.call_args.args[0]
+            self.assertEqual(unlock.call_args_list, [call(reader_fd), call(writer_fd)])
+            self.assertEqual(close.call_args_list, [call(reader_fd), call(writer_fd)])
+            self.assertFalse(fs.held(self.path, exclusive=False))
 
     def test_failed_shared_acquire_does_not_drop_another_reader(self):
-        with fs.shared_lock(self.path):
-            with patch.object(fs._platform, "lock_fd", side_effect=BlockingIOError()), \
-                    patch.object(fs._platform, "unlock_fd") as unlock:
-                with self.assertRaises(Busy), fs.shared_lock(self.path, blocking=False):
-                    self.fail("failed kernel acquisition entered body")
+        def peer():
+            with self.assertRaises(Busy), fs.shared_lock(self.path, blocking=False):
+                self.fail("failed kernel acquisition entered body")
+
+        with fs.shared_lock(self.path), ThreadPoolExecutor(max_workers=1) as pool:
+            with patch.object(fs._platform, "lock_fd", side_effect=BlockingIOError()) as acquire, \
+                    patch.object(fs._platform, "unlock_fd") as unlock, \
+                    patch.object(fs.os, "close", wraps=fs.os.close) as close:
+                pool.submit(peer).result(timeout=10)
+                acquire.assert_called_once()
+                close.assert_called_once_with(acquire.call_args.args[0])
                 unlock.assert_not_called()
             self.assertTrue(fs.held(self.path, exclusive=False))
         self.assertFalse(fs.held(self.path, exclusive=False))
+        self.assertNotIn(fs._local_key(self.path), fs._LOCAL_LOCKS)
+
+    def test_timed_out_writer_wakes_a_reader_already_waiting_behind_it(self):
+        from concurrent.futures import ThreadPoolExecutor
+
+        reader_waiting = threading.Event()
+        reader_entered = threading.Event()
+        release_reader = threading.Event()
+
+        def waiting_reader():
+            with fs.shared_lock(self.path):
+                reader_entered.set()
+                release_reader.wait(timeout=10)
+
+        with patch.object(fs._platform, "lock_fd"), \
+                patch.object(fs._platform, "unlock_fd"), \
+                ThreadPoolExecutor(max_workers=2) as pool, fs.shared_lock(self.path):
+            key = fs._local_key(self.path)
+            with fs._LOCAL_GUARD:
+                local = fs._LOCAL_LOCKS[key]
+            original_wait = local.changed.wait
+
+            def observe_wait(timeout=None):
+                if threading.current_thread().name == "queued-reader":
+                    reader_waiting.set()
+                return original_wait(timeout)
+
+            with patch.object(local.changed, "wait", side_effect=observe_wait):
+                def timed_writer():
+                    with fs.lock_policy(0.05):
+                        with self.assertRaises(Busy), fs.lock(self.path):
+                            self.fail("writer entered while a reader was held")
+
+                writer = pool.submit(timed_writer)
+                with fs._LOCAL_GUARD:
+                    self.assertTrue(local.changed.wait_for(
+                        lambda: local.waiting_writers == 1, timeout=10))
+                reader = threading.Thread(target=waiting_reader, name="queued-reader")
+                reader.start()
+                try:
+                    self.assertTrue(reader_waiting.wait(timeout=10))
+                    writer.result(timeout=10)
+                    self.assertTrue(reader_entered.wait(timeout=2))
+                    with fs._LOCAL_GUARD:
+                        self.assertEqual((local.waiting_writers, local.readers), (0, 2))
+                finally:
+                    release_reader.set()
+                    reader.join(timeout=10)
+                self.assertFalse(reader.is_alive())
 
     def test_shared_no_create_does_not_make_missing_parents_or_lock(self):
         path = self.path / "nested.lock"
@@ -277,24 +338,29 @@ class LocalLockTests(unittest.TestCase):
                     with lock(second, blocking=False):
                         pass
 
-    def test_blocking_acquire_fails_busy_after_bound(self):
-        # A blocking writer must time out while a reader owns the path.
-        import time
-        with patch("mizu.fs._platform.lock_fd", return_value=True), \
-             patch("mizu.fs._platform.unlock_fd", return_value=None):
-            with fs.shared_lock(self.path):
-                with patch.object(fs, "_LOCAL_BLOCKING_TIMEOUT", 0.2):
-                    start = time.monotonic()
-                    with self.assertRaises(Busy):
-                        with lock(self.path, blocking=True):
-                            pass
-                    self.assertLess(time.monotonic() - start, 10)
-                # A timed-out writer releases its admission reservation.
-                with fs._LOCAL_GUARD:
-                    local = fs._LOCAL_LOCKS[fs._local_key(self.path)]
-                    self.assertEqual(local.waiting_writers, 0)
-                with fs.shared_lock(self.path, blocking=False):
-                    pass
+    def test_writer_timeout_or_cancellation_does_not_block_unrelated_reader(self):
+        def peer():
+            with fs.shared_lock(self.path, blocking=False):
+                self.assertTrue(fs.held(self.path, exclusive=False))
+
+        with patch.object(fs._platform, "lock_fd") as acquire, \
+                patch.object(fs._platform, "unlock_fd"), \
+                ThreadPoolExecutor(max_workers=1) as pool, fs.shared_lock(self.path):
+            key = fs._local_key(self.path)
+            with fs._LOCAL_GUARD:
+                local = fs._LOCAL_LOCKS[key]
+            with fs.lock_policy(0.02), self.assertRaises(Busy), fs.lock(self.path):
+                self.fail("writer entered while a reader was held")
+            with patch.object(local.changed, "wait", side_effect=KeyboardInterrupt), \
+                    self.assertRaises(KeyboardInterrupt), fs.lock(self.path):
+                self.fail("cancelled writer entered while a reader was held")
+            acquire.assert_called_once()
+            with fs._LOCAL_GUARD:
+                self.assertEqual((local.users, local.readers, local.waiting_writers), (1, 1, 0))
+            pool.submit(peer).result(timeout=10)
+            self.assertEqual(acquire.call_count, 2)
+        self.assertFalse(fs.held(self.path, exclusive=False))
+        self.assertNotIn(key, fs._LOCAL_LOCKS)
 
 
 if __name__ == "__main__":

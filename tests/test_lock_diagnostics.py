@@ -87,10 +87,13 @@ class LockDiagnosticsTests(Fixture):
                 patch.object(fs, "_acquire_local", side_effect=acquire_local), \
                 patch.object(fs._platform, "lock_fd", side_effect=acquire_kernel):
             with fs.shared_lock(path, blocking=False):
-                now[0] += 13000000
-        row = self.summary(err.getvalue())["observations"][0]
-        self.assertEqual((row["local_ms"], row["kernel_ms"], row["hold_ms"]), (7, 11, 13))
-        self.assertEqual((row["stage"], row["outcome"]), ("body", "success"))
+                with fs.shared_lock(path, blocking=False):
+                    now[0] += 5000000
+                now[0] += 1000000
+        rows = self.summary(err.getvalue())["observations"]
+        self.assertEqual([(row["local_ms"], row["kernel_ms"], row["hold_ms"]) for row in rows],
+                         [(7, None, 5), (7, 11, 13)])
+        self.assertEqual([(row["stage"], row["outcome"]) for row in rows], [("body", "success")] * 2)
         err = io.StringIO()
         with contextlib.redirect_stderr(err), diagnostics.collect(False), \
                 patch.object(diagnostics, "_Observation", side_effect=AssertionError("collection disabled")), \

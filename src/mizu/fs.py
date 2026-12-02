@@ -439,16 +439,23 @@ def read_json(path: Path, default: Any = None, *, max_bytes: int | None = None) 
 
 
 # The local guard coordinates threads separately from kernel acquisition.
-# Reservations and waiters keep the entry alive; queued writers block new local
-# readers. Only successful acquisitions count as owners, and each condition
-# wakes waiters for its own path only.
+# Reservations and waiters keep the entry alive; queued writers block unrelated
+# local readers, while existing shared owners may nest. Only successful
+# acquisitions count as owners, and each condition wakes waiters for its path.
 _LOCAL_GUARD = threading.Lock()
+
+
+class _SharedOwner:
+    def __init__(self, fd: int):
+        self.fd = fd
+        self.scopes = 1
 
 
 class _LocalLock:
     def __init__(self):
         self.changed = threading.Condition(_LOCAL_GUARD)
-        self.users = self.readers = self.owned_readers = 0
+        self.users = self.readers = 0
+        self.owned_readers: dict[threading.Thread, _SharedOwner] = {}
         self.waiting_writers = 0
         self.writer_reserved = False
         self.owned_writer: int | None = None
@@ -496,37 +503,48 @@ def _local_key(path: Path) -> str:
     return os.path.normcase(os.path.realpath(str(path)))
 
 
-def _acquire_local(key: str, *, shared: bool, blocking: bool, timeout: float) -> _LocalLock:
+def _acquire_local(key: str, *, reader: threading.Thread | None, blocking: bool,
+                   timeout: float) -> tuple[_LocalLock, _SharedOwner | None]:
     with _LOCAL_GUARD:
         local = _LOCAL_LOCKS.get(key)
         if local is None:
             _LOCAL_LOCKS[key] = local = _LocalLock()
+        owner = local.owned_readers.get(reader) if reader is not None else None
         local.users += 1
-        if not shared:
+        if reader is None:
             local.waiting_writers += 1
-            local.changed.notify_all()
 
         def ready():
             if local.writer_reserved:
                 return False
-            return (local.waiting_writers == 0) if shared else not local.readers
+            if reader is None:
+                return not local.readers
+            return owner is not None or not local.waiting_writers
 
+        admitted = False
         try:
-            if not ready():
-                if not blocking or timeout <= 0 or not local.changed.wait_for(ready, timeout):
-                    raise BlockingIOError("Already running")
-            if shared:
-                local.readers += 1
-            else:
-                local.waiting_writers -= 1
-                local.writer_reserved = True
-        except BaseException:
-            if not shared:
-                local.waiting_writers -= 1
+            if reader is None:
                 local.changed.notify_all()
+            if not ready() and (not blocking or timeout <= 0 or not local.changed.wait_for(ready, timeout)):
+                raise BlockingIOError("Already running")
+            if reader is None:
+                local.writer_reserved = True
+            else:
+                local.readers += 1
+                if owner is not None:
+                    owner.scopes += 1
+            admitted = True
+        except BaseException:
             local.leave(key)
             raise
-        return local
+        finally:
+            if reader is None:
+                local.waiting_writers -= 1
+                if not admitted:
+                    # Wake readers only after removing this failed writer's
+                    # reservation, otherwise they wake and immediately wait again.
+                    local.changed.notify_all()
+        return local, owner
 
 
 @contextlib.contextmanager
@@ -560,11 +578,11 @@ def shared_lock(path: Path, *, blocking: bool = True,
     """Hold the same lock as :func:`lock`, but allow other shared holders.
 
     Opens the lock file read-only and uses the same creation, timeout and Busy
-    contract as :func:`lock`. An exclusive holder excludes all other holders;
-    new local readers wait once a writer queues. This admission rule prevents
-    local reader barging, but does not promise cross-process FIFO fairness from
-    the operating system. Diagnostics use the same lock name and stages for
-    both modes.
+    contract as :func:`lock`. An exclusive holder excludes all other holders.
+    New local readers wait once a writer queues, but an existing reader thread
+    reuses its OS lock until its last shared scope exits. This prevents local
+    reader barging without promising cross-process FIFO fairness. Diagnostics
+    omit kernel acquisition timing when reusing the lock.
     """
     return _observed_lock(path, shared=True, blocking=blocking, create=create)
 
@@ -603,64 +621,78 @@ def _lock(path: Path, *, shared: bool, blocking: bool, create: bool, timeout: fl
     key = _local_key(path)
     if observation is not None:
         observation.advance("local-acquire")
+    reader = threading.current_thread() if shared else None
     try:
-        local = _acquire_local(key, shared=shared, blocking=blocking, timeout=timeout)
+        local, owner = _acquire_local(key, reader=reader, blocking=blocking, timeout=timeout)
     except BlockingIOError:
         if observation is not None:
             observation.stop()
             observation.row["outcome"] = "blocking-io-error"
         raise Busy(f"Already running: {path.stem}") from None
+    fd = None
+    locked = owner is not None
     try:
-        if observation is not None:
-            observation.advance("open")
-        flags = (os.O_CREAT if create else 0) | (os.O_RDONLY if shared else os.O_RDWR)
-        flags |= getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOFOLLOW", 0)
-        fd = os.open(path, flags, 0o600)
-        try:
+        if owner is None:
             if observation is not None:
-                observation.advance("kernel-acquire")
-            try:
+                observation.advance("open")
+            flags = (os.O_CREAT if create else 0) | (os.O_RDONLY if shared else os.O_RDWR)
+            flags |= getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOFOLLOW", 0)
+            fd = os.open(path, flags, 0o600)
+        try:
+            if owner is None:
+                if observation is not None:
+                    observation.advance("kernel-acquire")
                 _platform.lock_fd(fd, shared=shared, blocking=blocking, timeout=timeout,
                                   retry_interval_ms=retry_interval_ms)
-            except BlockingIOError:
-                if observation is not None:
-                    observation.stop()
-                raise
-            with _LOCAL_GUARD:
-                if shared:
-                    local.owned_readers += 1
-                else:
-                    local.owned_writer = threading.get_ident()
-            try:
-                if observation is not None:
-                    observation.advance("body")
-                yield
-            finally:
+                locked = True
                 with _LOCAL_GUARD:
-                    if shared:
-                        local.owned_readers -= 1
+                    if reader is not None:
+                        owner = local.owned_readers[reader] = _SharedOwner(fd)
                     else:
-                        local.owned_writer = None
-                with contextlib.suppress(Exception):
-                    _platform.unlock_fd(fd)
+                        local.owned_writer = threading.get_ident()
+            if observation is not None:
+                observation.advance("body")
+            yield
         except BlockingIOError:
             if observation is not None:
+                if not locked:
+                    observation.stop()
                 observation.row["outcome"] = "blocking-io-error"
             raise Busy(f"Already running: {path.stem}") from None
-        finally:
-            with contextlib.suppress(Exception):
-                os.close(fd)
     finally:
-        with _LOCAL_GUARD:
-            if shared:
-                local.readers -= 1
-            else:
-                local.writer_reserved = False
-            if not local.readers:
-                local.changed.notify_all()
-            local.leave(key)
-        if observation is not None:
-            observation.stop()
+        try:
+            if owner is not None:
+                # The OS lock belongs to the reader, not the first scope.
+                # Keep the local reservation until after releasing the fd.
+                with _LOCAL_GUARD:
+                    owner.scopes -= 1
+                    if owner.scopes:
+                        fd = None
+                    else:
+                        del local.owned_readers[reader]
+                        fd = owner.fd
+            elif locked and not shared:
+                with _LOCAL_GUARD:
+                    local.owned_writer = None
+            if fd is not None:
+                try:
+                    if locked:
+                        with contextlib.suppress(Exception):
+                            _platform.unlock_fd(fd)
+                finally:
+                    with contextlib.suppress(Exception):
+                        os.close(fd)
+        finally:
+            with _LOCAL_GUARD:
+                if shared:
+                    local.readers -= 1
+                else:
+                    local.writer_reserved = False
+                if not local.readers:
+                    local.changed.notify_all()
+                local.leave(key)
+            if observation is not None:
+                observation.stop()
 
 
 def held(path: Path, *, exclusive: bool = True) -> bool:
@@ -677,7 +709,7 @@ def held(path: Path, *, exclusive: bool = True) -> bool:
     with _LOCAL_GUARD:
         local = _LOCAL_LOCKS.get(key)
         return local is not None and (local.owned_writer is not None
-                                      or (not exclusive and local.owned_readers > 0))
+                                      or (not exclusive and bool(local.owned_readers)))
 
 
 def publish_pointer(root: Path, pointer: dict, *, name: str = "latest.json") -> None:

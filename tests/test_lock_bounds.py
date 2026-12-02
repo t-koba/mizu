@@ -237,7 +237,7 @@ class LockPolicyTests(Fixture):
                         patch.object(platform, "unlock_fd"):
                     with fs.shared_lock(path):
                         pass
-                    local.assert_called_once_with(fs._local_key(path), shared=True,
+                    local.assert_called_once_with(fs._local_key(path), reader=threading.current_thread(),
                                                   blocking=True, timeout=seconds)
                     self.assertEqual(kernel.call_args.kwargs, {"shared": True, "blocking": True,
                                                               "timeout": seconds,
