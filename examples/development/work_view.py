@@ -241,6 +241,27 @@ def checked_completion_proof(body: dict) -> None:
         raise ConversionError("completion proof bundle does not match its digest")
 
 
+def prior_complete_view(legacy: list[tuple[dict, dict]],
+                        inventories: list[tuple[dict, dict]],
+                        sealed: list[tuple[dict, dict]] | None = None) -> list[tuple[dict, dict]]:
+    """Choose the newest complete view; full chains win revision ties."""
+    candidates = []
+    # Equal revisions retain the richest chain: linked v2, full v1, then inventory.
+    chain = legacy if any(body["kind"] == "item" for _, body in legacy) else []
+    if chain:
+        tail = max(chain, key=lambda value: (value[1]["rev"], value[0]["seq"]))
+        candidates.append((tail[1]["rev"], 1, tail[0]["seq"], chain))
+    snapshot = max(inventories,
+                   key=lambda value: (value[1]["rev"], value[0]["seq"]),
+                   default=None)
+    if snapshot is not None:
+        candidates.append((snapshot[1]["rev"], 0, snapshot[0]["seq"], [snapshot]))
+    if sealed:
+        tail = max(sealed, key=lambda value: (value[1]["rev"], value[0]["seq"]))
+        candidates.append((tail[1]["rev"], 2, tail[0]["seq"], sealed))
+    return max(candidates, key=lambda candidate: candidate[:3])[3] if candidates else []
+
+
 def project(messages, schema=None) -> list[dict]:
     """Replay complete sealed chains and ordinary work rows into current views."""
     schema = declaration() if schema is None else schema
@@ -297,42 +318,39 @@ def project(messages, schema=None) -> list[dict]:
             chain = sorted(((row, body) for row, body in events
                             if row["seq"] < latest[0]["seq"]),
                            key=lambda value: value[0]["seq"])
-            selected.update(row["id"] for row, _ in chain)
-            tail_row = chain[-1][0]
             unsealed_v2 = [row for row, _ in events if row["seq"] > latest[0]["seq"]]
             if live_rows and unsealed_v2:
                 raise ConversionError("live work events intersect an incomplete v2 generation")
             if any(row["seq"] <= latest[0]["seq"] for row, _ in live_rows):
                 raise ConversionError("live work event precedes the sealed boundary")
-            tail = tail_row["id"]
+            tail = chain[-1][0]["id"]
+            live_chain = []
             for live_row, live_body in sorted(live_rows, key=lambda value: value[0]["seq"]):
                 if live_body["kind"] == "item":
                     raise ConversionError("live work event cannot reseed a sealed v2 item")
                 if live_row.get("refs", []) != [tail]:
                     raise ConversionError("live work event refs do not extend the sealed v2 chain")
-                selected.add(live_row["id"])
+                live_chain.append((live_row, live_body))
                 tail = live_row["id"]
+            fallback = prior_complete_view(legacy_events.get(item, []),
+                                           inventories.get(item, []),
+                                           chain + live_chain)
+            selected.update(row["id"] for row, _ in fallback)
         elif events:
             if live_rows:
                 raise ConversionError("live work events require a complete sealed v2 chain")
-            old_chain = legacy_events.get(item, [])
-            if any(body["kind"] == "item" for _, body in old_chain):
-                selected.update(row["id"] for row, _ in old_chain)
-            elif inventories.get(item):
-                latest = max(inventories[item], key=lambda value: value[0]["seq"])
-                selected.add(latest[0]["id"])
-            else:
+            fallback = prior_complete_view(legacy_events.get(item, []),
+                                           inventories.get(item, []))
+            if not fallback:
                 raise ConversionError("v2 work chain has no complete seal or legacy view")
-        elif legacy_events.get(item) and any(
-                body["kind"] == "item" for _, body in legacy_events[item]):
+            selected.update(row["id"] for row, _ in fallback)
+        elif (inventories.get(item) or any(
+                body["kind"] == "item" for _, body in legacy_events.get(item, []))):
             if live_rows:
                 raise ConversionError("live work events require a sealed v2 chain")
-            selected.update(row["id"] for row, _ in legacy_events[item])
-        elif inventories.get(item):
-            if live_rows:
-                raise ConversionError("live work events require a sealed v2 chain")
-            latest = max(inventories[item], key=lambda value: value[0]["seq"])
-            selected.add(latest[0]["id"])
+            fallback = prior_complete_view(legacy_events.get(item, []),
+                                           inventories.get(item, []))
+            selected.update(row["id"] for row, _ in fallback)
         else:
             selected.update(row["id"] for row, body in all_items.get(item, [])
                             if row["id"] not in seal_ids)

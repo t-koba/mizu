@@ -68,7 +68,10 @@ or event interleaved with a conversion generation makes replay fail closed.
 Deterministic inventory/v1 rows remain archival, not live descendants.
 An inventory row is already a complete current-state projection, so its revision
 may be greater than one; replay loads it as the fallback view rather than as a
-revision-1 lifecycle seed.
+revision-1 lifecycle seed. When an incomplete v2 generation needs a prior view,
+replay chooses the highest-revision complete candidate among the sealed v2
+chain, valid v1 chain and inventory; complete chains win ties over inventory,
+and v2 wins ties over v1 to preserve linked history.
 
 In this example, an outside-fact wait is an immediately delivered `kind=wait`
 message whose `body` is a string containing JSON text for an object describing

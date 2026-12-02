@@ -470,6 +470,109 @@ class WorkView(Fixture):
 
 
 class ReplayRules(unittest.TestCase):
+    def test_later_inventory_beats_an_older_legacy_chain(self):
+        seed = row("item", ITEM_A, 1, 1, body="old full description")
+        seed["id"] = VIEW.legacy_chain_message_id(ITEM_A, 1, "item")
+        transition = row("transition", ITEM_A, 2, 2, status="doing",
+                         body="old full description")
+        transition["id"] = VIEW.legacy_chain_message_id(ITEM_A, 2, "transition")
+        inventory = row("item", ITEM_A, 3, 3, status="blocked",
+                        body="new current inventory")
+        inventory["id"] = VIEW.inventory_message_id(ITEM_A, 3, "blocked")
+
+        state = VIEW.project([seed, transition, inventory], SCHEMA)
+
+        self.assertEqual((state[0]["rev"], state[0]["status"], state[0]["body"]),
+                         (3, "blocked", "new current inventory"))
+
+    def test_unsealed_v2_falls_back_to_inventory_newer_than_legacy_chain(self):
+        seed = row("item", ITEM_A, 1, 1, body="old full description")
+        seed["id"] = VIEW.legacy_chain_message_id(ITEM_A, 1, "item")
+        transition = row("transition", ITEM_A, 2, 2, status="doing",
+                         body="old full description")
+        transition["id"] = VIEW.legacy_chain_message_id(ITEM_A, 2, "transition")
+        inventory = row("item", ITEM_A, 3, 3, status="blocked",
+                        body="new current inventory")
+        inventory["id"] = VIEW.inventory_message_id(ITEM_A, 3, "blocked")
+        partial = row("item", ITEM_A, 1, 4, body="partial v2 prefix")
+        partial["id"] = VIEW.chain_message_id(ITEM_A, 1, "item")
+
+        state = VIEW.project([seed, transition, inventory, partial], SCHEMA)
+
+        self.assertEqual((state[0]["rev"], state[0]["status"], state[0]["body"]),
+                         (3, "blocked", "new current inventory"))
+
+    def test_later_inventory_beats_an_older_sealed_v2_chain(self):
+        seed = row("item", ITEM_A, 1, 1, body="full description")
+        seed["id"] = VIEW.chain_message_id(ITEM_A, 1, "item")
+        transition = row("transition", ITEM_A, 2, 2, status="doing",
+                         body="full description")
+        transition["id"] = VIEW.chain_message_id(ITEM_A, 2, "transition")
+        transition["refs"] = [seed["id"]]
+        manifest = VIEW.chain_manifest([seed, transition])
+        seal = {"seq": 3, "id": VIEW.chain_seal_id(ITEM_A, manifest["count"],
+                                                       manifest["digest"]),
+                "body": {"kind": "transition", "item": ITEM_A, "rev": 2,
+                         "title": "Title", "status": "doing", "reason": "chain-seal-v1",
+                         "body": VIEW.canonical(manifest).decode("utf-8").rstrip("\n")},
+                "refs": [transition["id"]], "queue": "work"}
+        inventory = row("item", ITEM_A, 3, 4, status="blocked",
+                        body="new current inventory")
+        inventory["id"] = VIEW.inventory_message_id(ITEM_A, 3, "blocked")
+        partial = row("transition", ITEM_A, 3, 5, status="blocked",
+                      body="partial v2 extension")
+        partial["id"] = VIEW.chain_message_id(ITEM_A, 3, "transition")
+        partial["refs"] = [transition["id"]]
+
+        state = VIEW.project([seed, transition, seal, inventory, partial], SCHEMA)
+
+        self.assertEqual((state[0]["rev"], state[0]["status"], state[0]["body"]),
+                         (3, "blocked", "new current inventory"))
+
+    def test_sealed_v2_chain_wins_inventory_revision_ties(self):
+        seed = row("item", ITEM_A, 1, 1, body="full description")
+        seed["id"] = VIEW.chain_message_id(ITEM_A, 1, "item")
+        transition = row("transition", ITEM_A, 2, 2, status="doing",
+                         body="full description")
+        transition["id"] = VIEW.chain_message_id(ITEM_A, 2, "transition")
+        transition["refs"] = [seed["id"]]
+        manifest = VIEW.chain_manifest([seed, transition])
+        seal = {"seq": 3, "id": VIEW.chain_seal_id(ITEM_A, manifest["count"],
+                                                       manifest["digest"]),
+                "body": {"kind": "transition", "item": ITEM_A, "rev": 2,
+                         "title": "Title", "status": "doing", "reason": "chain-seal-v1",
+                         "body": VIEW.canonical(manifest).decode("utf-8").rstrip("\n")},
+                "refs": [transition["id"]], "queue": "work"}
+        inventory = row("item", ITEM_A, 2, 4, status="doing", body="full description")
+        inventory["id"] = VIEW.inventory_message_id(ITEM_A, 2, "doing")
+        legacy_seed = row("item", ITEM_A, 1, 5, body="legacy description")
+        legacy_seed["id"] = VIEW.legacy_chain_message_id(ITEM_A, 1, "item")
+        legacy_transition = row("transition", ITEM_A, 2, 6, status="doing",
+                                body="legacy description")
+        legacy_transition["id"] = VIEW.legacy_chain_message_id(ITEM_A, 2, "transition")
+
+        state = VIEW.project([seed, transition, seal, inventory,
+                              legacy_seed, legacy_transition], SCHEMA)
+
+        self.assertEqual((state[0]["rev"], state[0]["status"], state[0]["kind"],
+                          state[0]["body"]),
+                         (2, "doing", "transition", "full description"))
+
+    def test_legacy_chain_wins_inventory_revision_ties(self):
+        seed = row("item", ITEM_A, 1, 1, body="full description")
+        seed["id"] = VIEW.legacy_chain_message_id(ITEM_A, 1, "item")
+        transition = row("transition", ITEM_A, 2, 2, status="doing",
+                         body="full description")
+        transition["id"] = VIEW.legacy_chain_message_id(ITEM_A, 2, "transition")
+        inventory = row("item", ITEM_A, 2, 3, status="doing",
+                        body="full description")
+        inventory["id"] = VIEW.inventory_message_id(ITEM_A, 2, "doing")
+
+        state = VIEW.project([seed, transition, inventory], SCHEMA)
+
+        self.assertEqual((state[0]["rev"], state[0]["status"], state[0]["body"]),
+                         (2, "doing", "full description"))
+
     def test_noninitial_inventory_is_a_complete_current_view(self):
         inventory = row("item", ITEM_A, 3, 1, status="blocked", body="current view")
         inventory["id"] = VIEW.inventory_message_id(ITEM_A, 3, "blocked")
