@@ -100,29 +100,27 @@ or review.
 outside fact about a specific item should include the seed message's id in
 `refs` when known. This delivers that direct message, not its descendant
 transitions or waits. Before comparing the fact with a wait, the worker uses
-its role-granted, non-consuming `queue_query` on `work` to read the item thread
-plus removed rows. Pass this `query`, replacing `ITEM_ID` with the item id:
+its role-granted, non-consuming `queue_query` on `work` to read the item thread,
+including its pending and removed rows. Pass this `query`, replacing `ITEM_ID`
+with the item id:
 
 ```json
 {
-  "where": {"op": "or", "args": [
-    {"op": "eq", "field": "body.item", "value": "ITEM_ID"},
-    {"op": "eq", "field": "removed", "value": true},
-    {"op": "not", "arg": {"op": "eq", "field": "deliver_at", "value": null}}
-  ]},
+  "scope": {"field": "body.item", "value": "ITEM_ID"},
   "select": ["seq", "id", "removed", "message"]
 }
 ```
 
-A future-delivered message has no visible body and `removed` is false.
-The non-null `deliver_at` clause keeps scheduled messages in the proof query;
-replay refuses any null `message` rather than treating that page as complete.
-Due scheduled rows for other items can also match and are ignored after their
-visible item id is validated. A removed row has no body to match against the
-item id, so include all removed rows; any such tombstone makes this item-specific
-replay unknown because its id cannot establish which item it belonged to. The
-raw `message` projection gives the complete `body` and `refs` of a visible
-message, including list-valued fields, and creates no delivery fact.
+The declared `item` index selects only candidates for this item, including
+scheduled messages. A same-item future row has `removed: false` and
+`message: null`; replay refuses it until it is due in a fresh view. Scheduled
+messages for other items do not enter the proof, before or after delivery.
+An indexed tombstone for this item also makes replay unknown. If a retained
+historical removal has no recoverable item key, the query refuses rather than
+claiming a complete thread. The `message` projection gives the complete `body`
+and `refs` of a visible message, including list-valued fields, and creates no
+delivery fact.
+
 Start without a cursor. Keep the exact same query and pass each returned `next`
 as the following cursor, even if a page is empty or pending. Require the same
 `view_at` throughout and continue until `next` is null and `pending` and `more`

@@ -53,6 +53,7 @@ remove_wake = false                      # default false; wake prior readers on 
 # remove = ["role:writer"]                # explicit cleanup authority; default []
 retain_days = 30                         # body age, default 30; 0 disables age-based removal
 operation_retain_days = 30               # operation age, default 30 with either body policy
+# query_indexes = ["title"]              # exact candidate scopes on declared scalar fields
 # retain_last = 1                        # keep only newest N (not with wake or retain_days)
 [queues.proposals.schema]                # optional; without it the body is any bounded JSON object
 title = {type = "string", max = 200, required = true}
@@ -459,6 +460,30 @@ For example, select recent matching ids and sequence numbers:
 ```json
 {"queue":"notes","query":{"where":{"op":"eq","field":"body.topic","value":"build"},"select":["id","seq"],"limit":10}}
 ```
+
+A queue may opt in to `query_indexes = ["topic"]` (default `[]`). At most 128
+distinct declared scalar body fields may be indexed; each adds per-message
+write and retained key cost. To select an exact candidate thread,
+use `"scope":{"field":"body.topic","value":"build"}` in the query. A scope
+is a single positive equality on a non-null value valid for the field, using
+exact stored JSON scalar equality (including the original spelling of an
+instant). It narrows the source before any ordinary `where` predicate; `where`
+by itself never uses or exposes hidden body values. A scope deliberately
+reveals membership for the given key to an authorized reader, including for
+pending messages and explicit tombstones. Their body fields and `message`
+remain null, even if the field used in the scope is selected.
+
+The queue lock serializes index maintenance with append recovery and
+retention. Once covered, a scoped page seeks only the matching sequences in
+its retained view. Explicit removal preserves the indexed key; retention
+expires it with the candidate. For an existing queue or a newly indexed
+field, each scoped request checks at most 64 sequence positions of backfill.
+An incomplete backfill returns busy without a partial page; retry. An
+unexplained gap during backfill or retained removal whose key cannot be
+recovered refuses the query. Keep the index with the queue files: once a
+body is removed its key may exist only in the index. Dropping all configured
+indexes retires the index file on the next queue mutation. A rebuilt index or
+changed declaration invalidates scoped cursors.
 
 Selectable metadata: `seq`, `queue`, `id`, `author`, `at`, `deliver_at`,
 `replaces`, `replaced_by`, `removed`, `removed_by`, `removed_at`. Declared

@@ -62,6 +62,22 @@ def row(kind, item, rev, seq, *, refs=None, **fields):
             "refs": links if refs is None else refs, "queue": "work"}
 
 
+def item_query(item, *, limit=64, select=("seq", "id", "removed", "message")):
+    return {"queue": "work", "query": {"scope": {"field": "body.item", "value": item},
+                                        "select": list(select), "limit": limit}}
+
+
+def query_pages(ctx, args):
+    pages, cursor = [], None
+    for _ in range(8):
+        page = ctx.handle("queue_query", {**args, "cursor": cursor} if cursor else args)
+        pages.append((cursor, page))
+        cursor = page["next"]
+        if cursor is None:
+            return pages
+    raise AssertionError("Target thread did not exhaust within the test's page budget")
+
+
 def proof_fields(bundle):
     """Fabricate a proof digest together with its matching canonical bundle."""
     encoded = canonical(bundle).decode("utf-8")
@@ -356,20 +372,7 @@ class WorkView(Fixture):
         delivery = self.project.root / "queues" / "work" / "delivery"
         before = set(delivery.rglob("*.json"))
         self.assertTrue(before)  # Operator appends credit the author, not the worker.
-        args = {"queue": "work", "query": {
-            "where": {"op": "or", "args": [
-                {"op": "eq", "field": "body.item", "value": ITEM_A},
-                {"op": "eq", "field": "removed", "value": True},
-            ]},
-            "select": ["seq", "id", "removed", "message"], "limit": 1,
-        }}
-        pages, cursor = [], None
-        for _ in range(len(chain) + 1):
-            page = ctx.handle("queue_query", {**args, "cursor": cursor} if cursor else args)
-            pages.append((cursor, page))
-            cursor = page["next"]
-            if cursor is None:
-                break
+        pages = query_pages(ctx, item_query(ITEM_A, limit=1))
 
         self.assertGreater(len(pages), 1)
         self.assertEqual([entry for _, page in pages for entry in page["rows"]], [
@@ -389,41 +392,48 @@ class WorkView(Fixture):
             "work", {"kind": "item", "item": ITEM_A, "rev": 1,
                     "title": "Pending thread", "status": "open"},
             "operator", now=created)
-        delayed = queue.append(
-            "work", {"kind": "transition", "item": ITEM_A, "rev": 2,
-                    "title": "Pending thread", "status": "doing"},
-            "operator", refs=[seed["id"]],
-            deliver_at="2030-01-02T00:00:00+00:00", now=created)
-        # A due scheduled row for another thread is visible and can be ignored.
-        queue.append(
-            "work", {"kind": "item", "item": ITEM_B, "rev": 1,
-                    "title": "Other thread", "status": "open"},
-            "operator", deliver_at="2030-01-01T00:00:00+00:00", now=created)
-        args = {"queue": "work", "query": {
-            "where": {"op": "or", "args": [
-                {"op": "eq", "field": "body.item", "value": ITEM_A},
-                {"op": "eq", "field": "removed", "value": True},
-                {"op": "not", "arg": {"op": "eq", "field": "deliver_at", "value": None}},
-            ]},
-            "select": ["seq", "id", "removed", "message"], "limit": 10,
-        }}
-        delivery = self.project.root / "queues" / "work" / "delivery"
-        before = set(delivery.rglob("*.json"))
-
-        with patch("mizu.kernel.queue_query.now", return_value="2030-01-01T12:00:00+00:00"):
-            pending = ctx.handle("queue_query", args)
-            delayed_row = next(row for row in pending["rows"] if row["id"] == delayed["id"])
-            self.assertIsNone(delayed_row["message"])
-            self.assertFalse(delayed_row["removed"])
+        unrelated = {"kind": "item", "item": ITEM_B, "rev": 1,
+                     "title": "Other thread", "status": "open"}
+        due_at = "2030-01-02T00:00:00+00:00"
+        queue.append("work", unrelated, "operator", deliver_at=due_at, now=created)
+        args = item_query(ITEM_A, limit=1)
+        with patch("mizu.kernel.queue_query.now", return_value="2030-01-01T00:00:00+00:00"):
+            before = query_pages(ctx, args)
+            self.assertEqual(VIEW.project_query_pages(before, ITEM_A, SCHEMA), [seed["body"]])
+            self.assertEqual(len(before), 1)
+            delayed = queue.append(
+                "work", {"kind": "transition", "item": ITEM_A, "rev": 2,
+                         "title": "Pending thread", "status": "doing"},
+                "operator", refs=[seed["id"]], deliver_at=due_at, now=created)
+            pages = query_pages(ctx, args)
+            self.assertEqual(pages[0][1]["rows"], [{"seq": delayed["seq"], "id": delayed["id"],
+                                                   "removed": False, "message": None}])
             with self.assertRaisesRegex(VIEW.ConversionError, "removed, null"):
-                VIEW.project_query_pages([(None, pending)], ITEM_A, SCHEMA)
+                VIEW.project_query_pages(pages, ITEM_A, SCHEMA)
+            scalars = ctx.handle("queue_query", item_query(ITEM_A, select=("seq", "body.item", "body.kind")))
+            self.assertEqual(scalars["rows"][0], {"seq": delayed["seq"], "body.item": None, "body.kind": None})
 
-        with patch("mizu.kernel.queue_query.now", return_value="2030-01-03T00:00:00+00:00"):
-            due = ctx.handle("queue_query", args)
-            replayed = VIEW.project_query_pages([(None, due)], ITEM_A, SCHEMA)
-        self.assertEqual(replayed, [{"kind": "transition", "item": ITEM_A, "rev": 2,
-                                     "title": "Pending thread", "status": "doing"}])
-        self.assertEqual(set(delivery.rglob("*.json")), before)
+        delivery = self.project.root / "queues" / "work" / "delivery"
+        with patch("mizu.kernel.queue_query.now", return_value=due_at):
+            # The continuation keeps its original view time across the deadline.
+            continued = ctx.handle("queue_query", {**args, "cursor": pages[0][1]["next"]})
+            self.assertEqual(continued, pages[1][1])
+
+            def measured_replay():
+                credited = set(delivery.rglob("*.json"))
+                with patch.object(queue, "_message", wraps=queue._message) as reads:
+                    result = query_pages(ctx, args)
+                    self.assertEqual(reads.call_args_list, [call("work", delayed["seq"]), call("work", seed["seq"])])
+                self.assertEqual(len(result), 2)
+                self.assertEqual(VIEW.project_query_pages(result, ITEM_A, SCHEMA), [delayed["body"]])
+                self.assertEqual(set(delivery.rglob("*.json")), credited)
+                return [page["rows"] for _, page in result]
+
+            baseline = measured_replay()
+            for n in range(67):
+                queue.append("work", unrelated, "operator", deliver_at=due_at if n % 2 == 0 else None,
+                             now=created)
+            self.assertEqual(measured_replay(), baseline)
 
     def test_fact_traversal_cannot_hide_disconnected_work_from_full_replay(self):
         queue = self.project.kernel_queues
@@ -474,6 +484,10 @@ class WorkView(Fixture):
         with self.assertRaisesRegex(VIEW.ConversionError,
                                     "native work event refs do not follow"):
             VIEW.project([seed, transition, wait, disconnected], SCHEMA)
+        pages = query_pages(self.context("worker"), item_query(item, limit=1))
+        self.assertEqual(pages[0][1]["rows"][0]["id"], disconnected["id"])
+        with self.assertRaisesRegex(VIEW.ConversionError, "native work event refs do not follow"):
+            VIEW.project_query_pages(pages, item, SCHEMA)
         full_replay = self.view()
         self.assertNotEqual(full_replay.returncode, 0)
         self.assertIn("native work event refs do not follow", full_replay.stderr)

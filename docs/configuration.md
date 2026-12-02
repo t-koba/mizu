@@ -19,8 +19,12 @@ The shipped template declares four queues: `proposals` for product knowledge,
 authority: the dedicated work-item store stays authoritative for work state.
 These are declared `[queues.*]` tables with write, read and wake principals and
 optional body schemas; the kernel enforces the declarations, and role policy
-decides what each message means. See [kernel.md](kernel.md) for queue mechanics
-and the commented `config/config.example.toml` for the shipped declarations.
+decides what each message means. The shipped `work` queue opts into the exact
+`item` candidate index used by the development work policy. Existing private
+configs using that policy must add `query_indexes = ["item"]` to
+`[queues.work]`; the default for every queue is no query index. See
+[kernel.md](kernel.md) for queue mechanics and the commented
+`config/config.example.toml` for the shipped declarations.
 
 ## Observation drivers
 

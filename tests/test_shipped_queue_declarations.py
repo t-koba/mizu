@@ -31,6 +31,7 @@ class ShippedQueueDeclarations(unittest.TestCase):
         for label, queues in (("template", shipped), ("example", example)):
             with self.subTest(source=label):
                 self.assertEqual(queues["work"].retain_days, 0)
+                self.assertEqual(queues["work"].query_indexes, ("item",))
                 self.assertEqual(queues["work"].remove, ("host", "operator"))
         for label, queues in (("template", shipped), ("example", example)):
             with self.subTest(source=label):
@@ -83,15 +84,11 @@ class ShippedQueueDeclarations(unittest.TestCase):
         self.assertIn("role-granted, non-consuming `queue_query`", work)
         query = json.loads(policy.split("```json\n", 1)[1].split("```", 1)[0])
         self.assertEqual(query, {
-            "where": {"op": "or", "args": [
-                {"op": "eq", "field": "body.item", "value": "ITEM_ID"},
-                {"op": "eq", "field": "removed", "value": True},
-                {"op": "not", "arg": {"op": "eq", "field": "deliver_at", "value": None}},
-            ]},
+            "scope": {"field": "body.item", "value": "ITEM_ID"},
             "select": ["seq", "id", "removed", "message"],
         })
         self.assertIn("complete `body` and `refs`", work)
-        self.assertIn("any such tombstone makes this item-specific replay unknown", work)
+        self.assertIn("an indexed tombstone for this item also makes replay unknown", work)
         self.assertIn("creates no delivery fact", work)
         self.assertIn("keep the exact same query and pass each returned `next`", work)
         self.assertIn("require the same `view_at` throughout", work)

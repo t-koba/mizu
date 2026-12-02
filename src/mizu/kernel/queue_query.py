@@ -1,6 +1,8 @@
 """Bounded, delivery-independent queries over one authorized queue's sequence files.
 
 The root relation is ``messages`` (one row per retained sequence, descending).
+An explicit ``scope`` seeks a configured exact body-key index independently
+of delivery; predicates and projections still see only due bodies.
 Two joined relations expose authorized lookup indexes without recording
 delivery:
 
@@ -31,17 +33,19 @@ the exhausted page; every page stays within the row and byte bounds.
 from __future__ import annotations
 
 import base64
+import contextlib
 import dataclasses
 import datetime as dt
 import hmac
 import re
 import secrets
+import sqlite3
 from typing import Iterator, Mapping
 
 from ..errors import Busy, Denied
 from ..fs import atomic_write, canonical, digest, loads_finite, now, safe_read
 from . import query as engine
-from .queues import MAX_MESSAGE_BYTES, MAX_REFS, QueueStore, _Retention, _instant, allows
+from .queues import MAX_MESSAGE_BYTES, MAX_REFS, QueueField, QueueStore, _Retention, _instant, allows
 
 #: Fixed work bounds; only the result limit can be lowered by the caller.
 MAX_ROWS = 64
@@ -129,6 +133,19 @@ def _removal_fact(store: QueueStore, queue: str, seq: int) -> dict | None:
 
 
 @dataclasses.dataclass(frozen=True)
+class _Candidates:
+    db: sqlite3.Connection
+    field: QueueField
+    value: bytes
+    epoch: str
+
+    def sequences(self, prefix: int, start: int) -> sqlite3.Cursor:
+        return self.db.execute("SELECT seq FROM keys INDEXED BY candidates "
+                               "WHERE field=? AND value=? AND seq>? AND seq<=? ORDER BY seq DESC",
+                               (self.field.name, self.value, prefix, start))
+
+
+@dataclasses.dataclass(frozen=True)
 class _SequenceSource:
     """Read under the queue lock, bounded by the evaluator's examined-row budget."""
 
@@ -140,13 +157,15 @@ class _SequenceSource:
     visibility_id: str
     head: int
     retention: _Retention
+    candidates: _Candidates | None = None
     relation = RELATION
     key = "seq"
     order = ORDER
 
     @property
     def revision(self) -> str:
-        return f"exact:{self.head}:{self.retention.seq}:{self.retention.revision}"
+        revision = f"exact:{self.head}:{self.retention.seq}:{self.retention.revision}"
+        return f"{revision}:{self.candidates.epoch}" if self.candidates is not None else revision
 
     def _start(self, after: tuple | None) -> int:
         if after is None:
@@ -156,11 +175,21 @@ class _SequenceSource:
         return after[0] - 1
 
     def has_after(self, after: tuple | None) -> bool:
-        return self._start(after) > self.retention.seq
+        start = self._start(after)
+        if self.candidates is not None:
+            with contextlib.closing(self.candidates.sequences(self.retention.seq, start)) as rows:
+                return rows.fetchone() is not None
+        return start > self.retention.seq
 
     def iter_after(self, after: tuple | None) -> Iterator[dict]:
-        for seq in range(self._start(after), self.retention.seq, -1):
-            yield self._row(seq)
+        start = self._start(after)
+        if self.candidates is not None:
+            with contextlib.closing(self.candidates.sequences(self.retention.seq, start)) as rows:
+                for (seq,) in rows:
+                    yield self._row(seq)
+        else:
+            for seq in range(start, self.retention.seq, -1):
+                yield self._row(seq)
 
     def _row(self, seq: int) -> dict:
         message = self.store._message(self.queue, seq)
@@ -184,6 +213,9 @@ class _SequenceSource:
             else:
                 raise Denied(f"Unexplained queue sequence gap at {seq}")
         else:
+            if self.candidates is not None and self.store._index_value(
+                    self.candidates.field, message.get("body")) != self.candidates.value:
+                raise Denied("Queue query index does not match its message")
             row.update(id=message["id"], author=message["author"],
                        at=_instant(message["at"], "message time"), replaces=message.get("replaces"),
                        replaced_by=self.store._replaced_by(self.queue, seq))
@@ -472,6 +504,18 @@ def query_queue(store: QueueStore, queue: str, actor: str, *, query: dict,
         raise Denied("Queue query field 'pruned' is reserved")
     if cursor is not None and (not isinstance(cursor, str) or len(cursor) > MAX_CURSOR_CHARS):
         raise Denied("Queue query continuation is invalid or stale")
+    # Explicit positive equality on one declared candidate key. It does not
+    # rewrite the ordinary predicate, whose inputs remain visibility-filtered.
+    scope_field = scope_value = None
+    if "scope" in query:
+        scope = query["scope"]
+        if (not isinstance(scope, dict) or set(scope) != {"field", "value"}
+                or not isinstance(scope["field"], str) or not scope["field"].startswith("body.")
+                or scope["field"][5:] not in declaration.query_indexes or scope["value"] is None):
+            raise Denied("Queue query scope needs a declared indexed body field and non-null scalar value")
+        scope_field = declaration.fields[scope["field"][5:]]
+        scope_value = canonical(scope_field.validate(scope["value"]))
+        query = {key: value for key, value in query.items() if key != "scope"}
     body_fields = {name: _SCALAR[f.type] for name, f in declaration.fields.items() if f.type in _SCALAR}
     select = query.get("select")
     include_message = isinstance(select, list) and MESSAGE in select
@@ -541,6 +585,9 @@ def query_queue(store: QueueStore, queue: str, actor: str, *, query: dict,
             stamp = view_time
         view_at = stamp.isoformat()
         visibility_view = [queue, actor, list(declaration.read), view_at]
+        if scope_field is not None:
+            visibility_view.append([scope, [dataclasses.asdict(declaration.fields[name])
+                                            for name in declaration.query_indexes]])
         if joined:
             # A reference join can depend on read grants in any queue named
             # by an incoming pointer. Bind the complete configured read view
@@ -557,17 +604,27 @@ def query_queue(store: QueueStore, queue: str, actor: str, *, query: dict,
                 key = secrets.token_bytes(32)
                 key_ephemeral = True
         lookup_revision = key.hex() if (joined and key is not None) else "preflight"
-        source = _SequenceSource(store, queue, body_fields, include_message, stamp, visibility, head, retention)
-        relations: dict = {RELATION: source}
-        if joined:
-            relations[REFERENCES] = _ReferencesSource(store, actor, lookup_revision, visibility)
-            relations[DELIVERIES] = _DeliveriesSource(store, actor, lookup_revision, visibility)
-        # Joined queries are read-only: they never write delivery facts, even
-        # for already-due base rows. Only retention housekeeping above may
-        # have run, which records no delivery or wake.
-        page = engine.evaluate(relations, schemas, query,
-                               visible=lambda _name, row: row, visibility_id=visibility,
-                               max_rows=MAX_ROWS, max_bytes=MAX_BYTES, cursor=position)
+        index = (store._query_index(queue, create=True)
+                 if scope_field is not None else contextlib.nullcontext())
+        with index as db:
+            candidates = None
+            if scope_field is not None:
+                epoch = store._cover_query_index(db, declaration, scope_field.name, head, retention)
+                if cursor is None:
+                    # The first-page witness is bound into the returned MACed
+                    # cursor; continuations retain this immutable queue view.
+                    store._check_query_witness(db, scope_field.name, scope_value,
+                                               retention.seq, head)
+                candidates = _Candidates(db, scope_field, scope_value, epoch)
+            source = _SequenceSource(store, queue, body_fields, include_message, stamp, visibility,
+                                     head, retention, candidates)
+            relations = {RELATION: source}
+            if joined:
+                relations[REFERENCES] = _ReferencesSource(store, actor, lookup_revision, visibility)
+                relations[DELIVERIES] = _DeliveriesSource(store, actor, lookup_revision, visibility)
+            page = engine.evaluate(relations, schemas, query,
+                                   visible=lambda _name, row: row, visibility_id=visibility,
+                                   max_rows=MAX_ROWS, max_bytes=MAX_BYTES, cursor=position)
         if page["next"] is not None:
             if not joined:
                 key = key or _read_key(store, queue)

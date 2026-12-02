@@ -14,6 +14,7 @@ Layout under the project root:
   queues/<queue>/removed/<seq:020d>.json   derived: who removed <seq> and when
   queues/<queue>/query-key.json           lazy continuation key, retired before message,
                                            incoming-reference or delivery-view changes
+  queues/<queue>/query-index.sqlite3      opt-in scalar candidate keys and per-value witnesses
   queues/<queue>/operations/<op:020d>.json  immutable versioned request facts and fingerprint
   queues/<queue>/operation.json            operation head, clock and bounded expiry range
   queues/<queue>/dead-{0,1}/<seq>.json      dead identities rotating via dead.json
@@ -52,6 +53,7 @@ import itertools
 import os
 import re
 import secrets
+import sqlite3
 import stat
 from pathlib import Path
 from types import MappingProxyType
@@ -69,6 +71,10 @@ PAGE_MAX = 512
 PAGE_DEFAULT = 64
 MAX_REFS = 512
 MAX_RETENTION_SCAN = 256
+#: Sequence positions backfilled per scoped query while holding the queue lock.
+MAX_QUERY_INDEX_SCAN = 64
+#: Per-message writes from opted-in indexes remain bounded by configuration.
+MAX_QUERY_INDEXES = 128
 #: Retirement intents reconciled per retention pass, never unbounded storage.
 MAX_RETIRE_RECONCILE = MAX_RETENTION_SCAN
 MAX_RETAIN_LAST = 64
@@ -103,6 +109,7 @@ _LEGACY_RETIRE_BUCKET = "retire"
 _QUEUE_ROOT_ENTRIES = frozenset({
     "cursors", "dead-0", "dead-1", "dead.json", "delivery", "head.json",
     "messages", "operation.json", "operations", "pruned", "query-key.json",
+    "query-index.sqlite3", "query-index.sqlite3-journal",
     "removed", "replaced", "retain.json", "skip", "woken",
 })
 _RETIRE_KEYS = frozenset({"id", "queue", "seq", "id_generated", "refs", "pruned", "replaces"})
@@ -230,6 +237,7 @@ class Queue:
     remove: tuple[str, ...] = ()
     remove_wake: bool = False
     operation_retain_days: int = DEFAULT_OPERATION_RETAIN_DAYS
+    query_indexes: tuple[str, ...] = ()
 
 
 def _field(name: str, raw: Any, where: str, *, nested: bool = False) -> QueueField:
@@ -278,7 +286,8 @@ def parse_queues(raw: Any) -> Mapping[str, Queue]:
         where = f"queues.{name}"
         _name(name, where)
         _keys(spec, frozenset({"write", "read", "wake", "retain_days", "retain_last",
-                               "schema", "replace", "remove", "remove_wake", "operation_retain_days"}), where)
+                               "schema", "replace", "remove", "remove_wake", "operation_retain_days",
+                               "query_indexes"}), where)
         write = _principals(spec.get("write"), f"{where}.write")
         read = _principals(spec.get("read"), f"{where}.read")
         wake = _principals(spec["wake"], f"{where}.wake") if "wake" in spec else ()
@@ -323,10 +332,17 @@ def parse_queues(raw: Any) -> Mapping[str, Queue]:
             raise ConfigError(f"{where}.schema must be a table")
         fields = {_name(_key, f"{where}.schema"): _field(_key, value, f"{where}.schema.{_key}")
                   for _key, value in schema.items()}
+        indexes = spec.get("query_indexes", [])
+        if (not isinstance(indexes, list) or len(indexes) > MAX_QUERY_INDEXES
+                or any(not isinstance(key, str) or key not in fields or fields[key].type == "list"
+                       for key in indexes)
+                or len(set(indexes)) != len(indexes)):
+            raise ConfigError(f"{where}.query_indexes must list at most {MAX_QUERY_INDEXES} "
+                              "distinct declared scalar fields")
         result[name] = Queue(name=name, write=write, read=read, wake=wake, retain_days=days,
                              retain_last=retain_last, fields=MappingProxyType(fields),
                              replace=replace, remove=remove, remove_wake=remove_wake,
-                             operation_retain_days=operation_days)
+                             operation_retain_days=operation_days, query_indexes=tuple(sorted(indexes)))
     return MappingProxyType(result)
 
 
@@ -450,6 +466,237 @@ class QueueStore:
             pass
         else:
             sync_dir(path.parent)
+
+    @contextlib.contextmanager
+    def _query_index(self, queue: str, *, create: bool) -> Iterator[sqlite3.Connection | None]:
+        """Open the queue-owned index under the queue lock, never follow links."""
+        path = self.root / self._relative(queue, "query-index.sqlite3")
+        try:
+            if not create and not self._present(path):
+                yield None
+                return
+            self._retire_directory(path.parent.parent)
+            self._retire_directory(path.parent)
+            for suffix in ("", "-journal", "-wal", "-shm"):
+                try:
+                    entry = path.with_name(path.name + suffix).lstat()
+                except FileNotFoundError:
+                    continue
+                if (suffix in ("-wal", "-shm") or not stat.S_ISREG(entry.st_mode)
+                        or entry.st_nlink != 1
+                        or getattr(entry, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT):
+                    raise Denied("Unsafe queue query index path")
+            if create:
+                mkdir(path.parent)
+            mode = "rwc" if create else "rw"
+            uri = path.absolute().as_uri() + f"?mode={mode}"
+            with contextlib.closing(sqlite3.connect(uri, uri=True, timeout=0)) as db:
+                db.execute("PRAGMA trusted_schema=OFF")
+                db.execute("PRAGMA synchronous=EXTRA")
+                version, = db.execute("PRAGMA user_version").fetchone()
+                if version == 0 and create:
+                    with db:
+                        db.execute("BEGIN")
+                        db.execute("CREATE TABLE coverage (field TEXT PRIMARY KEY, kind TEXT NOT NULL, "
+                                   "head INTEGER NOT NULL, epoch TEXT NOT NULL) WITHOUT ROWID")
+                        db.execute("CREATE TABLE keys (seq INTEGER NOT NULL, field TEXT NOT NULL, value BLOB, "
+                                   "PRIMARY KEY (seq, field)) WITHOUT ROWID")
+                        db.execute("CREATE INDEX candidates ON keys (field, value, seq)")
+                        db.execute("CREATE TABLE witness (field TEXT NOT NULL, value BLOB NOT NULL, "
+                                   "count INTEGER NOT NULL, PRIMARY KEY (field, value)) WITHOUT ROWID")
+                        db.execute("PRAGMA user_version=2")
+                    sync_dir(path.parent)
+                    sync_dir(path.parent.parent)
+                    version = 2
+                if version == 1:
+                    # One-time upgrade: version 1 has keys and coverage but no
+                    # per-scope witness. Preserve tombstones by counting the
+                    # retained keys rather than rebuilding from messages.
+                    with db:
+                        db.execute("CREATE TABLE IF NOT EXISTS witness "
+                                   "(field TEXT NOT NULL, value BLOB NOT NULL, "
+                                   "count INTEGER NOT NULL, PRIMARY KEY (field, value)) WITHOUT ROWID")
+                        db.execute("DELETE FROM witness")
+                        db.execute("INSERT INTO witness(field, value, count) "
+                                   "SELECT field, value, COUNT(*) FROM keys "
+                                   "WHERE value IS NOT NULL GROUP BY field, value")
+                        db.execute("PRAGMA user_version=2")
+                    sync_dir(path.parent)
+                    sync_dir(path.parent.parent)
+                    version = 2
+                if version != 2:
+                    raise Denied("Unknown queue query index format")
+                yield db
+        except (sqlite3.Error, OSError) as exc:
+            raise Denied("Queue query index unavailable") from exc
+
+    @staticmethod
+    def _index_fields(db: sqlite3.Connection, declaration: Queue) -> None:
+        # Reuse coverage, keys and the per-scope witness only for fields with
+        # the same encoding. The witness holds one bounded count per indexed
+        # value; deleting its rows with the keys keeps cursors stable because
+        # the coverage epoch (in the revision) still changes.
+        db.execute("CREATE TABLE IF NOT EXISTS witness (field TEXT NOT NULL, value BLOB NOT NULL, "
+                   "count INTEGER NOT NULL, PRIMARY KEY (field, value)) WITHOUT ROWID")
+        fields = {name: declaration.fields[name].type for name in declaration.query_indexes}
+        for name, kind in db.execute("SELECT field, kind FROM coverage").fetchall():
+            if fields.get(name) == kind:
+                del fields[name]
+            else:
+                db.execute("DELETE FROM keys WHERE field=?", (name,))
+                db.execute("DELETE FROM witness WHERE field=?", (name,))
+                db.execute("DELETE FROM coverage WHERE field=?", (name,))
+        if fields:
+            db.executemany("INSERT INTO coverage VALUES (?, ?, 0, ?)",
+                           ((name, kind, secrets.token_hex(16)) for name, kind in fields.items()))
+
+    @staticmethod
+    def _witness_inc(db: sqlite3.Connection, field: str, value: bytes) -> None:
+        if value is None:
+            return
+        db.execute("INSERT OR IGNORE INTO witness VALUES (?, ?, 0)", (field, value))
+        db.execute("UPDATE witness SET count=count+1 WHERE field=? AND value=?", (field, value))
+
+    @staticmethod
+    def _witness_dec(db: sqlite3.Connection, field: str, value: bytes | None) -> None:
+        if value is None:
+            return
+        db.execute("UPDATE witness SET count=count-1 WHERE field=? AND value=?", (field, value))
+        db.execute("DELETE FROM witness WHERE field=? AND value=? AND count<=0", (field, value))
+
+    @staticmethod
+    def _index_value(field: QueueField, body: Any) -> bytes:
+        if not isinstance(body, dict):
+            raise Denied("Corrupt queue message body")
+        value = body.get(field.name)
+        return canonical(None if value is None else field.validate(value))
+
+    def _drop_query_index(self, queue: str) -> None:
+        path = self.root / self._relative(queue, "query-index.sqlite3")
+        with self._query_index(queue, create=False) as db:
+            if db is None:
+                return
+        for suffix in ("", "-journal"):
+            entry_path = path.with_name(path.name + suffix)
+            try:
+                entry = entry_path.lstat()
+            except FileNotFoundError:
+                continue
+            if (not stat.S_ISREG(entry.st_mode) or entry.st_nlink != 1
+                    or getattr(entry, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT):
+                raise Denied("Unsafe queue query index path")
+            self._unlink_synced(entry_path)
+
+    def _index_message(self, declaration: Queue | None, message: Mapping, *, append: bool) -> None:
+        if declaration is None:
+            return
+        if not declaration.query_indexes:
+            # A declaration change retires the no-longer-used derived index
+            # on the next queue mutation, rather than retaining dead state.
+            self._drop_query_index(declaration.name)
+            return
+        seq = message["seq"]
+        if not append and seq <= self._retained(declaration.name):
+            return
+        with self._query_index(declaration.name, create=True) as db, db:
+            self._index_fields(db, declaration)
+            for name in declaration.query_indexes:
+                value = self._index_value(declaration.fields[name], message["body"])
+                old = db.execute("SELECT value FROM keys WHERE seq=? AND field=?",
+                                 (seq, name)).fetchone()
+                if old is None:
+                    db.execute("INSERT INTO keys VALUES (?, ?, ?)", (seq, name, value))
+                    self._witness_inc(db, name, value)
+                elif old[0] != value:
+                    self._witness_dec(db, name, old[0])
+                    self._witness_inc(db, name, value)
+                    db.execute("INSERT OR REPLACE INTO keys VALUES (?, ?, ?)", (seq, name, value))
+            if append:
+                db.execute("UPDATE coverage SET head=? WHERE head=?", (seq, seq - 1))
+
+    def _expire_query_keys(self, queue: str, start: int, stop: int) -> None:
+        # Include databases left by a declaration change; their keys do not
+        # outlive the retained position even if no scoped query uses them now.
+        # The per-scope witness is decremented with the keys so a later scoped
+        # query can refuse a missing candidate instead of serving a partial page.
+        with self._query_index(queue, create=False) as db:
+            if db is not None:
+                with db:
+                    rows = db.execute("SELECT field, value FROM keys WHERE seq BETWEEN ? AND ? "
+                                      "AND value IS NOT NULL", (start, stop)).fetchall()
+                    for field, value in rows:
+                        self._witness_dec(db, field, value)
+                    db.execute("DELETE FROM keys WHERE seq BETWEEN ? AND ?", (start, stop))
+
+    def _cover_query_index(self, db: sqlite3.Connection, declaration: Queue, name: str,
+                           head: int, retention: _Retention) -> str:
+        if retention.legacy_next is not None:
+            raise Busy("Queue retention history is still being reconciled")
+        queue = declaration.name
+        with db:
+            self._index_fields(db, declaration)
+            covered, epoch = db.execute("SELECT head, epoch FROM coverage WHERE field=?", (name,)).fetchone()
+            if (type(covered) is not int or not 0 <= covered <= head
+                    or not isinstance(epoch, str) or not _ID.fullmatch(epoch)):
+                raise Denied("Invalid queue query index coverage")
+            start = max(covered, retention.seq)
+            stop = min(head, start + MAX_QUERY_INDEX_SCAN)
+            for seq in range(start + 1, stop + 1):
+                message = self._message(queue, seq)
+                if message is not None:
+                    value = self._index_value(declaration.fields[name], message.get("body"))
+                    old = db.execute("SELECT value FROM keys WHERE seq=? AND field=?",
+                                     (seq, name)).fetchone()
+                    if old is None:
+                        db.execute("INSERT INTO keys VALUES (?, ?, ?)", (seq, name, value))
+                        self._witness_inc(db, name, value)
+                    elif old[0] != value:
+                        self._witness_dec(db, name, old[0])
+                        self._witness_inc(db, name, value)
+                        db.execute("INSERT OR REPLACE INTO keys VALUES (?, ?, ?)", (seq, name, value))
+                elif self._removed_record_present(queue, seq):
+                    if self._removed(queue, seq) is None:
+                        raise Denied("Corrupt queue removal fact")
+                    # An explicit removal during backfill may already have
+                    # preserved its key. SQL NULL marks only an unknown key.
+                    db.execute("INSERT OR IGNORE INTO keys VALUES (?, ?, NULL)", (seq, name))
+                elif not self._pruned(queue, seq):
+                    raise Denied(f"Unexplained queue sequence gap at {seq}")
+            if stop != covered:
+                db.execute("UPDATE coverage SET head=? WHERE field=?", (stop, name))
+        if stop < head:
+            raise Busy("Queue query index backfill is incomplete; retry")
+        if db.execute("SELECT 1 FROM keys INDEXED BY candidates WHERE field=? AND value IS NULL AND seq>? AND seq<=? LIMIT 1",
+                      (name, retention.seq, head)).fetchone() is not None:
+            raise Denied("Queue query index cannot scope a historical removal")
+        return epoch
+
+    @staticmethod
+    def _check_query_witness(db: sqlite3.Connection, field: str, value: bytes,
+                             prefix: int, head: int) -> None:
+        """Refuse a scope whose indexed candidates do not match its witness.
+
+        The witness holds one bounded count per indexed value, maintained with
+        the keys. Comparing it against the retained keys for the requested
+        value detects a deleted or corrupted candidate row without reading
+        unrelated bodies. Retention expiry and tombstone retirement decrement
+        the witness with the keys, so only corruption refuses.
+        """
+        try:
+            found = db.execute("SELECT count FROM witness WHERE field=? AND value=?",
+                               (field, value)).fetchone()
+        except sqlite3.Error as exc:
+            raise Denied("Queue query index witness is unavailable") from exc
+        expected = found[0] if found is not None else 0
+        if type(expected) is not int or expected < 0:
+            raise Denied("Queue query index witness is corrupt")
+        try:
+            actual, = db.execute("SELECT COUNT(*) FROM keys INDEXED BY candidates WHERE field=? "
+                                 "AND value=? AND seq>? AND seq<=?", (field, value, prefix, head)).fetchone()
+        except sqlite3.Error as exc:
+            raise Denied("Queue query index witness is unavailable") from exc
+        if type(actual) is not int or expected != actual:
+            raise Denied("Queue query index is incomplete for its scope")
 
     def _body(self, declaration: Queue, body: Any) -> dict:
         if not isinstance(body, Mapping) or any(not isinstance(key, str) for key in body):
@@ -982,6 +1229,7 @@ class QueueStore:
                 self._record_pruned(queue, seq)
             self._invalidate_query_key(queue)
         self._unlink_synced(removed_path)
+        self._expire_query_keys(queue, seq, seq)
         self._unlink_synced(self.root / self._relative("ids", message_id + ".json"))
         return True
 
@@ -1248,6 +1496,7 @@ class QueueStore:
             sync_dir(directory)
 
     def _finish_compaction(self, queue: str, state: _Retention) -> _Retention:
+        self._expire_query_keys(queue, state.compact_from, state.seq)
         self._forget_pruned(queue, state.compact_from, state.seq)
         return self._write_retention(queue, state, compact_from=None)
 
@@ -1453,9 +1702,10 @@ class QueueStore:
             atomic_write(path, canonical(pointer))
         else:
             self._write_once(path, pointer)
+        declaration = self.queues.get(queue)
+        self._index_message(declaration, message, append=True)
         if seq > self._stored_head(queue):
             atomic_write(self.root / self._relative(queue, "head.json"), canonical({"seq": seq}))
-        declaration = self.queues.get(queue)
         if declaration is not None and message.get("deliver_at") is None:
             # An immediate message credits its author when the author may read
             # the queue. First write wins; a retry or crash replay cannot add
@@ -1514,6 +1764,7 @@ class QueueStore:
                 raise Denied("Conflicting queue removal fact")
         elif live is None:
             raise Denied("Missing body and removal fact for pending remove")
+        self._index_message(self.queues.get(queue), message, append=False)
         self._commit_operation(intent["operation"])
         self._write_once(fact_path, removed)
         pointer.pop("id_generated", None)
@@ -2754,6 +3005,8 @@ class QueueStore:
     def _finish_retirement(self, intent: Mapping) -> None:
         path = self._retire_path(intent["id"])
         queue, seq = intent["queue"], intent["seq"]
+        if intent.get("pruned", False):
+            self._expire_query_keys(queue, seq, seq)
         self._remove_delivery(queue, seq)
         self._remove_skip(queue, seq)
         by = self._replaced_by(queue, seq)

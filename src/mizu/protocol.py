@@ -736,6 +736,8 @@ DEFINITIONS = {
     "queue_query": ("Query one readable queue's retained message facts in descending sequence "
                     "order without recording delivery. Example query: "
                     '{"where":{"op":"eq","field":"body.topic","value":"build"},"select":["id","seq"]}. '
+                    'Use "scope":{"field":"body.topic","value":"build"} for exact candidates on a declared '
+                    "query index, including matching pending and removed rows without their bodies. "
                     f"Optional limit is 1–{QUEUE_QUERY_ROWS}. Declared scalar body fields are null until "
                     'due at view_at. Select "message" for {"body": full body, "refs": exact outgoing refs}; '
                     "omitted by default, null for removed or not-yet-due rows. Selection only, not for "
