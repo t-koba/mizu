@@ -1706,6 +1706,49 @@ class QueueStoreTests(unittest.TestCase):
             else:
                 self.assertEqual((evidence / name).read_bytes(), raw)
 
+    def test_malformed_legacy_entry_does_not_starve_later_intent_after_reopen(self):
+        root = self.root / "retire-malformed-prefix"
+        declarations = {**DECLARATIONS,
+                        "retire": {"write": ["host"], "read": ["host"]}}
+        queues = parse_queues(declarations)
+        store = QueueStore(root, queues)
+        store.append("retire", {}, "host", id="9" * 32, now=NOW)
+        malformed = store.append("notes", {}, "host", id="a" * 32, now=NOW)
+        target = store.append("notes", {}, "host", id="b" * 32, now=NOW)
+        malformed_pointer = store._id_pointer(malformed["id"])
+        with (patch.object(store, "_finish_retirement",
+                           side_effect=OSError("interrupt retirement")),
+              self.assertRaisesRegex(OSError, "interrupt retirement")):
+            store._remove_message("notes", target["seq"], target)
+
+        legacy = root / "queues" / "retire"
+        active_intent = store._retire_path(target["id"])
+        legacy_intent = legacy / active_intent.name
+        legacy_intent.write_bytes(active_intent.read_bytes())
+        active_intent.unlink()
+        malformed_path = legacy / f"{malformed['id']}.json"
+        malformed_bytes = b"not a retirement intent"
+        malformed_path.write_bytes(malformed_bytes)
+
+        for expected_name in (malformed_path.name, legacy_intent.name):
+            store = QueueStore(root, queues)  # recovery must survive a reopen
+            examined = []
+            with stable_retirement_entries(root, examined):
+                self.assertEqual(store._reconcile_retirements(limit=1), 1)
+            self.assertEqual(examined, [expected_name])
+            if expected_name == malformed_path.name:
+                self.assertFalse(malformed_path.exists())
+                self.assertEqual((root / "queues" / "retire-conflicts.d"
+                                  / malformed_path.name).read_bytes(), malformed_bytes)
+                self.assertEqual(store._message("notes", malformed["seq"])["id"],
+                                 malformed["id"])
+                self.assertEqual(store._id_pointer(malformed["id"]), malformed_pointer)
+                self.assertTrue(legacy_intent.exists())
+            else:
+                self.assertFalse(legacy_intent.exists())
+                self.assertFalse(store._retire_pending(target["id"]))
+                self.assertIsNone(store._message("notes", target["seq"]))
+
     def test_retirement_reconciliation_cleans_staging_names_before_bounded_intents(self):
         root = self.root / "retire-staging"
         store = QueueStore(root, self.queues)
