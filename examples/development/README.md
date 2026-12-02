@@ -60,10 +60,11 @@ nothing here specially.
   `python3 examples/development/verify_work_conversion.py --project-root DIR [--pages N]`
   (N is 1-64, default 64). It reads a complete work-items inventory (100 open
   and 100 closed rows), replays each stored chain into the same declared
-  current view as the queue, and compares the two as exact canonical JSON
-  restricted to the inventoried ids. An incomplete page, duplicate or
-  malformed id, missing chain, malformed row, extra queue item or any
-  mismatch is a bounded refusal; success prints only
+  current view as the queue, requires every deterministic event and final seal
+  with matching ids, bodies and predecessor refs, and compares both views as
+  exact canonical JSON restricted to the inventoried ids. An incomplete page,
+  duplicate or malformed id, missing chain, malformed row, extra queue item
+  or any mismatch is a bounded refusal; success prints only
   `{"project": name, "checked": N, "matched": true}`. It writes no work items
   and switches no authority. Non-retirement chain completions carry a canonical
   `proof` digest of the verified completion evidence and the matching canonical

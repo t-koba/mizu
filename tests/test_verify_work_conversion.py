@@ -47,6 +47,7 @@ def load_gate():
 
 
 GATE = load_gate()
+CONVERTER = sys.modules["convert_work"]
 
 
 def row(kind, item, rev, seq, **fields):
@@ -211,6 +212,43 @@ class GateRules(unittest.TestCase):
                 queue_view = GATE.project([seed, other], SCHEMA)
                 with self.assertRaisesRegex(GATE.ConversionError, "does not reproduce"):
                     GATE.compare_views(store_view, queue_view, [ITEM_A])
+
+    def test_missing_seal_is_refused_even_with_matching_inventory(self):
+        seed = row("item", ITEM_A, 1, 1, body="Current view", status="open")
+        seed["id"] = CONVERTER.chain_message_id(ITEM_A, 1, "item")
+        manifest = CONVERTER.chain_manifest([seed])
+        seal_body = {"kind": "transition", "item": ITEM_A, "rev": 1,
+                     "title": "Title", "status": "open",
+                     "reason": CONVERTER.CHAIN_SEAL_REASON,
+                     "body": canonical(manifest).decode("utf-8").rstrip("\n")}
+        seal = {"seq": 2,
+                "id": CONVERTER.chain_seal_id(ITEM_A, manifest["count"],
+                                               manifest["digest"]),
+                "body": seal_body, "refs": [seed["id"]], "queue": "work"}
+        inventory = {**seed, "seq": 3,
+                     "id": CONVERTER.message_id(ITEM_A, 1, "open")}
+
+        self.assertEqual(GATE.project([seed, seal], SCHEMA),
+                         GATE.project([seed, inventory], SCHEMA))
+        with self.assertRaisesRegex(GATE.ConversionError, "missing a converted chain message"):
+            GATE.require_chain_rows([seed, seal], [seed, inventory])
+
+    def test_converted_chain_row_bodies_and_refs_must_match(self):
+        seed = row("item", ITEM_A, 1, 1, body="Current view", status="open")
+        seed["id"] = "a" * 32
+        seal = row("transition", ITEM_A, 1, 2, body="manifest", status="open",
+                   reason="chain-seal-v1")
+        seal["id"] = "b" * 32
+        seal["refs"] = [seed["id"]]
+        expected = [seed, seal]
+
+        GATE.require_chain_rows(expected, expected)
+        changed_body = {**seal, "body": {**seal["body"], "body": "changed"}}
+        with self.assertRaisesRegex(GATE.ConversionError, "body does not match"):
+            GATE.require_chain_rows(expected, [seed, changed_body])
+        changed_refs = {**seal, "refs": ["c" * 32]}
+        with self.assertRaisesRegex(GATE.ConversionError, "refs do not match"):
+            GATE.require_chain_rows(expected, [seed, changed_refs])
 
     def test_matching_completion_proof_compares_equal(self):
         seed = row("item", ITEM_A, 1, 1, body="Body", status="open")

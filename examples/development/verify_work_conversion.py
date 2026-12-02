@@ -10,9 +10,10 @@ cutover unless the declared work queue reproduces the dedicated work-item
 store: it reads one bounded inventory with ``mizu work-items PROJECT --limit
 100 --closed 100``, requires both pages to be complete, and replays each
 stored item's full chain into a current view through the same declared replay
-as the queue. It reads the queue once and compares both current views as exact
-canonical JSON restricted to the inventoried item ids, also refusing queue
-items absent from the store.
+as the queue. It requires every deterministic converted event and final seal
+with matching body and predecessor refs in queue history, then compares both
+current views as exact canonical JSON restricted to the inventoried item ids,
+also refusing queue items absent from the store.
 
 Every step is read-only: the gate writes no work items, switches no authority
 and adds no runtime migration command. Incomplete pages, duplicate or
@@ -125,6 +126,19 @@ def chain_rows(root: Path, items: list[str], schema: dict) -> list[dict]:
     return rows
 
 
+def require_chain_rows(expected_rows: list[dict], queue_rows: list[dict]) -> None:
+    """Require each deterministic converted event and seal in the queue."""
+    actual = {row["id"]: row for row in queue_rows}
+    for expected in expected_rows:
+        row = actual.get(expected["id"])
+        if row is None:
+            raise ConversionError("work queue is missing a converted chain message")
+        if canonical(row["body"]) != canonical(expected["body"]):
+            raise ConversionError("work queue converted chain body does not match the store")
+        if canonical(row.get("refs", [])) != canonical(expected.get("refs", [])):
+            raise ConversionError("work queue converted chain refs do not match the store")
+
+
 def checked_view(view: object) -> list[dict]:
     """Validate the ids of a projected current view before comparing it."""
     if not isinstance(view, list):
@@ -173,8 +187,11 @@ def main(argv: list[str] | None = None) -> int:
                         1, MAX_PAGES, "--pages")
         schema = declaration()
         items = inventory_items(read_inventory(name))
-        expected = project(chain_rows(root, items, schema), schema)
-        actual = project(read_messages(name, pages), schema)
+        source_rows = chain_rows(root, items, schema)
+        expected = project(source_rows, schema)
+        queue_rows = read_messages(name, pages)
+        actual = project(queue_rows, schema)
+        require_chain_rows(source_rows, queue_rows)
         compare_views(expected, actual, items)
         print(json.dumps({"project": name, "checked": len(items), "matched": True},
                          ensure_ascii=False, sort_keys=True, allow_nan=False))
