@@ -21,7 +21,6 @@ mounts = [
 ]
 
 [persistent.fixed]
-identity_from = ["tier"]
 identity_value = "fixed-identity"
 mounts = [{mode = "ro", when = {tier = "shared"}}]
 ''')["persistent"]
@@ -39,6 +38,7 @@ class PersistentDeclarations(unittest.TestCase):
         self.assertEqual(dict(artifact.mounts[0].when), {"tier": "shared"})
         self.assertEqual(dict(artifact.mounts[1].when),
                          {"tier": "local", "stage": "active"})
+        self.assertEqual(declarations["fixed"].identity_from, ())
         self.assertEqual(declarations["fixed"].identity_value, "fixed-identity")
         with self.assertRaises(TypeError):
             declarations["artifact"] = artifact
@@ -56,6 +56,9 @@ class PersistentDeclarations(unittest.TestCase):
         bad_when["artifact"]["mounts"][0]["when"] = ["tier"]
         bad_value = copy.deepcopy(DECLARATIONS)
         bad_value["artifact"]["identity_value"] = "line\nbreak"
+        mixed_identity = copy.deepcopy(DECLARATIONS)
+        mixed_identity["artifact"]["identity_value"] = "fixed"
+        no_identity = {"artifact": {"mounts": []}}
         unknown = copy.deepcopy(DECLARATIONS)
         unknown["artifact"]["extra"] = 1
         cases = [
@@ -65,6 +68,8 @@ class PersistentDeclarations(unittest.TestCase):
             (bad_identity, "identity_from"),
             (bad_when, "when must be a table"),
             (bad_value, "identity_value"),
+            (mixed_identity, "cannot combine identity_from with identity_value"),
+            (no_identity, "requires identity_from or identity_value"),
         ]
         for raw, message in cases:
             with self.subTest(raw=raw), self.assertRaisesRegex(ConfigError, message):
@@ -107,7 +112,19 @@ class IdentityFacts(unittest.TestCase):
 
     def test_override_returns_configured_literal(self):
         declaration = parse_persistent(DECLARATIONS)["fixed"]
-        self.assertEqual(identity_for(declaration, {"tier": "anything"}), "fixed-identity")
+        self.assertEqual(identity_for(declaration, None), "fixed-identity")
+
+    def test_runtime_identity_sources_are_exclusive_and_bounded(self):
+        with self.assertRaisesRegex(Denied, "cannot be combined"):
+            identity_for(dataclasses.replace(self.declaration, identity_value="fixed"), self.facts)
+        with self.assertRaisesRegex(Denied, "nonempty bounded tuple"):
+            identity_for(dataclasses.replace(self.declaration, identity_from=()), self.facts)
+        literal = parse_persistent(DECLARATIONS)["fixed"]
+        with self.assertRaisesRegex(Denied, "empty identity_from tuple"):
+            identity_for(dataclasses.replace(literal, identity_from=[]), None)
+        with self.assertRaisesRegex(Denied, "duplicates"):
+            identity_for(dataclasses.replace(self.declaration, identity_from=("tier", "tier")),
+                         self.facts)
 
     def test_missing_or_malformed_facts_fail_closed(self):
         with self.assertRaisesRegex(Denied, "stage"):
@@ -182,9 +199,13 @@ mounts = [
     {mode = "ro", when = {tier = "shared"}},
     {mode = "rw", when = {tier = "local", stage = "active"}},
 ]
+
+[persistent.fixed]
+identity_value = "fixed-identity"
+mounts = []
 ''')
         configured = load(self.file)
-        self.assertEqual(set(configured.persistent), {"artifact"})
+        self.assertEqual(set(configured.persistent), {"artifact", "fixed"})
         declaration = configured.persistent["artifact"]
         self.assertIsInstance(declaration, PersistentDirectory)
         self.assertEqual(declaration.identity_from, ("tier", "stage"))
@@ -192,6 +213,7 @@ mounts = [
         self.assertEqual(identity_for(declaration, facts),
                          digest(canonical({"tier": "local", "stage": "active"})))
         self.assertEqual(mount_mode(declaration, facts), "rw")
+        self.assertEqual(identity_for(configured.persistent["fixed"], None), "fixed-identity")
 
 
 if __name__ == "__main__":

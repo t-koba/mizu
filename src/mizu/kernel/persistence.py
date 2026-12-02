@@ -103,18 +103,21 @@ def parse_persistent(raw: Any) -> Mapping[str, PersistentDirectory]:
         where = f"persistent.{name}"
         _name(name, where)
         _table(spec, _DECLARATION_KEYS, where)
-        raw_identity = spec.get("identity_from")
-        if (not isinstance(raw_identity, list) or not raw_identity
-                or len(raw_identity) > MAX_IDENTITY_KEYS):
-            raise ConfigError(f"{where}.identity_from must be a nonempty list of "
-                              f"at most {MAX_IDENTITY_KEYS} fact names")
+        raw_identity = spec.get("identity_from", [])
+        if not isinstance(raw_identity, list) or len(raw_identity) > MAX_IDENTITY_KEYS:
+            raise ConfigError(f"{where}.identity_from must be a list of at most "
+                              f"{MAX_IDENTITY_KEYS} fact names")
         identity_from = tuple(_config_string(key, f"{where}.identity_from")
-                             for key in raw_identity)
+                              for key in raw_identity)
         if len(set(identity_from)) != len(identity_from):
             raise ConfigError(f"{where}.identity_from has duplicates")
         identity_value = None
         if "identity_value" in spec:
             identity_value = _config_string(spec["identity_value"], f"{where}.identity_value")
+        if identity_from and identity_value is not None:
+            raise ConfigError(f"{where} cannot combine identity_from with identity_value")
+        if not identity_from and identity_value is None:
+            raise ConfigError(f"{where} requires identity_from or identity_value")
         raw_mounts = spec.get("mounts")
         if not isinstance(raw_mounts, list) or len(raw_mounts) > MAX_MOUNT_RULES:
             raise ConfigError(f"{where}.mounts must be a list of at most {MAX_MOUNT_RULES} rules")
@@ -129,15 +132,22 @@ def identity_for(declaration: PersistentDirectory, facts: Mapping[str, str]) -> 
     """Digest exactly the declared identity facts, or return the configured literal."""
     if not isinstance(declaration, PersistentDirectory):
         raise Denied("Invalid persistent directory declaration")
+    identity_from = declaration.identity_from
     if declaration.identity_value is not None:
+        if not isinstance(identity_from, tuple) or identity_from:
+            raise Denied("identity_value cannot be combined with identity_from; "
+                         "literal declarations require an empty identity_from tuple")
         return _runtime_string(declaration.identity_value, "identity_value")
+    if (not isinstance(identity_from, tuple) or not identity_from
+            or len(identity_from) > MAX_IDENTITY_KEYS):
+        raise Denied("identity_from must be a nonempty bounded tuple without identity_value")
+    keys = tuple(_runtime_string(key, "identity_from") for key in identity_from)
+    if len(set(keys)) != len(keys):
+        raise Denied("identity_from has duplicates")
     if not isinstance(facts, Mapping):
         raise Denied("facts must be a table")
-    if len(declaration.identity_from) > MAX_IDENTITY_KEYS:
-        raise Denied("identity_from exceeds its bound")
     selected = {}
-    for key in declaration.identity_from:
-        key = _runtime_string(key, "identity_from")
+    for key in keys:
         if key not in facts:
             raise Denied(f"identity fact {key!r} is missing")
         selected[key] = _runtime_string(facts[key], f"identity fact {key!r}")

@@ -568,12 +568,14 @@ any append the destination queue's schema or grants reject.
 ## Declared persistent directories
 
 A `[persistent.<name>]` declaration names a directory without giving it a path
-or purpose. Its identity is the digest of exactly its `identity_from` facts
-using `fs.canonical` and `fs.digest`, or an explicit configured literal used
-only where facts cannot be established. Facts outside `identity_from` cannot
-change the identity. Mount rules are ordered equalities over named facts: the
-first rule whose equalities all match grants its `ro` or `rw` mode, and no
-match grants no mount. The caller that mounts a writable directory is
+or purpose. Choose exactly one identity source: a nonempty `identity_from` list
+whose facts are digested using `fs.canonical` and `fs.digest`, or an explicit
+`identity_value` literal used only where facts cannot be established. Combining
+the two is refused so a literal cannot silently override a declared manifest.
+Facts outside `identity_from` cannot change a fact-derived identity. Mount rules
+are ordered equalities over named facts: the first rule whose equalities all
+match grants its `ro` or `rw` mode, and no match grants no mount. The caller
+that mounts a writable directory is
 responsible for serializing its use; this declarative slice only selects the
 mode and adds no caller that mounts anything.
 
