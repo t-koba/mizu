@@ -1978,9 +1978,6 @@ TIMED_WAIT_ARGUMENTS = {
     ('platform.py', 'lock_fd', 'time.sleep', 0, 0): (
         'min(retry_interval_ms / 1000, remaining)', 'configured policy',
         'platform / [limits].lock_retry_interval_ms sets kernel-probe cadence; clip it to the acquisition deadline'),
-    ('platform.py', 'lock_fd', 'time.sleep', 0, 1): (
-        'min(retry_interval_ms / 1000, remaining)', 'configured policy',
-        'platform / [limits].lock_retry_interval_ms sets kernel-probe cadence; clip it to the acquisition deadline'),
     ('process.py', '_input_thread.write', 'stop.wait', 0, 0): (
         '0.01', 'mechanism',
         'process input / wait after a nonblocking-write stall to avoid spinning while retaining prompt cancellation'),
