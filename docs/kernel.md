@@ -626,10 +626,26 @@ point; as with `fs.safe_write`, an I/O error after replacement does not undo it.
 
 An instance is a `(name, identity)` pair. Liveness is referential:
 `unreferenced(instances, referenced)` returns only instances that no declaration
-or execution still references. The caller passes the iterables it already
-holds, so work is bounded by what the caller lists, not an instance-count cap.
-Status metadata has the same lifetime as its instance and belongs to later
-liveness cleanup. No cleanup pass or production routing uses this API yet.
+or execution still references. `remove_unreferenced_instance(root, instance,
+is_referenced)` handles one explicit candidate: it creates no state, takes the
+same stable exclusive lock as access, and invokes the supplied reference query
+under that lock. The query must account for every declaration and execution
+reference and return an exact boolean; errors and other return types fail
+closed. The query must not reacquire persistent access. Mutations to that
+reference view must be serialized by the same lock, so a reference cannot
+appear between the check and deletion. The operation returns false if the
+instance is absent or still referenced, and true only after removal. It can be
+called by the current thread from an exclusive `rw`
+context for the same declaration; do not call it from a `ro` context.
+
+Before recursive deletion, the operation atomically changes the completion
+marker to `incomplete`. A failed or interrupted deletion therefore cannot
+leave partially removed data mountable as complete. The marker is removed with
+the instance; the stable lock anchor remains for the lifetime of the supplied
+root and must not be unlinked. The pure `unreferenced` helper and the removal
+operation perform work only for the instances or candidate the caller supplies;
+there is no scan or instance-count cap. Production check-cache routing does not
+use this API yet.
 
 ## Bounds
 

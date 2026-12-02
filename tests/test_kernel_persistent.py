@@ -12,11 +12,13 @@ from pathlib import Path
 from unittest.mock import patch
 
 from support import Fixture, ROOT
+from mizu import fs
 from mizu.config import load
 from mizu.errors import Busy, ConfigError, Denied
 from mizu.fs import canonical, digest
 from mizu.kernel import (MountRule, PersistentAccess, PersistentDirectory, access_persistent,
-                         identity_for, mount_mode, parse_persistent, unreferenced)
+                         identity_for, mount_mode, parse_persistent,
+                         remove_unreferenced_instance, unreferenced)
 
 DECLARATIONS = tomllib.loads('''
 [persistent.artifact]
@@ -304,6 +306,100 @@ class Access(unittest.TestCase):
             writer.commit()
         with self.access("ro", declaration=other) as reader:
             self.assertEqual(reader.path, writer.path)
+
+    def test_remove_one_instance_only_after_reference_check_under_exclusive_lock(self):
+        old_path = self.complete()
+        old = (self.declaration.name, self.declaration.identity_value)
+        other = dataclasses.replace(self.declaration, identity_value="other")
+        guard = self.root / "state-example" / "access.lock"
+        calls = []
+
+        def still_referenced(name, identity):
+            self.assertEqual((name, identity), old)
+            self.assertTrue(fs.held(guard))
+            calls.append((name, identity))
+            return True
+
+        def no_longer_referenced(name, identity):
+            self.assertEqual((name, identity), old)
+            self.assertTrue(fs.held(guard))
+            calls.append((name, identity))
+            return False
+
+        with self.access("rw", declaration=other) as writer:
+            new_path = writer.path
+            writer.commit()
+            self.assertFalse(remove_unreferenced_instance(self.root, old, still_referenced,
+                                                          blocking=False))
+            self.assertTrue(old_path.parent.is_dir())
+            self.assertTrue(remove_unreferenced_instance(self.root, old, no_longer_referenced,
+                                                         blocking=False))
+            self.assertFalse(old_path.parent.exists())
+
+        self.assertEqual(calls, [old, old])
+        self.assertTrue(new_path.parent.is_dir())
+        with self.access("ro", declaration=other):
+            pass
+        with self.assertRaises(Denied), self.access("ro"):
+            self.fail("removed instance remained mountable")
+
+    def test_invalid_reference_answer_fails_before_revoking_completion(self):
+        path = self.complete()
+        marker = path.parent / "status.json"
+        candidate = (self.declaration.name, self.declaration.identity_value)
+        with self.assertRaises(Denied):
+            remove_unreferenced_instance(self.root, candidate, lambda *_: 1,
+                                         blocking=False)
+        self.assertIn(b'"complete"', marker.read_bytes())
+        with self.access("ro"):
+            pass
+
+    def test_remove_is_idempotent_and_does_not_create_missing_state(self):
+        calls = []
+        for _ in range(2):
+            self.assertFalse(remove_unreferenced_instance(
+                self.root, ("example", "missing"),
+                lambda name, identity: calls.append((name, identity)) or False))
+            self.assertFalse(self.root.exists())
+        self.assertEqual(calls, [])
+
+    def test_removal_waits_for_shared_access_and_incomplete_marker_blocks_partial_delete(self):
+        path = self.complete()
+        candidate = (self.declaration.name, self.declaration.identity_value)
+        marker = path.parent / "status.json"
+        with self.access("ro"):
+            with self.assertRaises(Busy):
+                remove_unreferenced_instance(self.root, candidate, lambda *_: False,
+                                             blocking=False)
+        self.assertIn(b'"complete"', marker.read_bytes())
+        with patch("mizu.kernel.persistence.shutil.rmtree", side_effect=OSError("delete failed")):
+            with self.assertRaisesRegex(OSError, "delete failed"):
+                remove_unreferenced_instance(self.root, candidate, lambda *_: False,
+                                             blocking=False)
+        self.assertIn(b'"incomplete"', marker.read_bytes())
+        self.assert_read_denied()
+        self.assertTrue(remove_unreferenced_instance(self.root, candidate, lambda *_: False,
+                                                     blocking=False))
+        self.assertFalse(path.parent.exists())
+        self.assertFalse(remove_unreferenced_instance(
+            self.root, candidate, lambda *_: self.fail("absent instance was queried"),
+            blocking=False))
+
+    def test_removal_does_not_follow_symlinks_inside_data(self):
+        path = self.complete()
+        outside = self.root.parent / "outside-persistent-target"
+        outside.mkdir()
+        link = path / "linked-directory"
+        try:
+            link.symlink_to(outside, target_is_directory=True)
+        except (NotImplementedError, OSError) as exc:
+            self.skipTest(f"directory symlinks unavailable: {exc}")
+        self.assertTrue(remove_unreferenced_instance(
+            self.root, (self.declaration.name, self.declaration.identity_value),
+            lambda *_: False, blocking=False))
+        self.assertFalse(path.parent.exists())
+        self.assertTrue(outside.is_dir())
+        self.assertFalse(link.exists())
 
     def test_process_exit_without_cleanup_leaves_recoverable_incomplete_data(self):
         path = self.complete()

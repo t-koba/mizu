@@ -8,10 +8,11 @@ Every deployment-specific name comes from configuration. See docs/kernel.md.
 """
 from .drivers import Driver, invoke, parse_drivers, record_observations
 from .persistence import (MountRule, PersistentAccess, PersistentDirectory, access_persistent,
-                          identity_for, mount_mode, parse_persistent, unreferenced)
+                          identity_for, mount_mode, parse_persistent,
+                          remove_unreferenced_instance, unreferenced)
 from .queues import Queue, QueueField, QueueStore, parse_queues
 
 __all__ = ["Driver", "MountRule", "PersistentAccess", "PersistentDirectory", "Queue",
            "QueueField", "QueueStore", "access_persistent", "identity_for", "invoke",
            "mount_mode", "parse_drivers", "parse_persistent", "parse_queues",
-           "record_observations", "unreferenced"]
+           "record_observations", "remove_unreferenced_instance", "unreferenced"]

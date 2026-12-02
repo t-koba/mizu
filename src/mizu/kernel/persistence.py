@@ -13,18 +13,19 @@ and is eligible for removal only when nothing references it. The kernel knows
 no meaning of a fact, a name or a directory beyond these rules.
 
 Declarations are validated as a whole: one bad declaration refuses the set.
-Runtime facts and references are bounded and fail closed.
+Runtime facts are bounded and reference records are validated as caller-owned facts.
 """
 from __future__ import annotations
 
 import contextlib
 import dataclasses
+import shutil
 import stat
 import unicodedata
 from os import stat_result
 from pathlib import Path
 from types import MappingProxyType
-from typing import Any, Iterable, Iterator, Mapping
+from typing import Any, Callable, Iterable, Iterator, Mapping
 
 from .. import fs
 from ..errors import ConfigError, Denied, LimitExceeded
@@ -289,6 +290,54 @@ def access_persistent(root: Path, declaration: PersistentDirectory, facts: Mappi
                 fs.safe_write(instance, _STATUS, complete)
         finally:
             object.__setattr__(access, "_active", False)
+
+
+def remove_unreferenced_instance(root: Path, instance: tuple[str, str],
+                                 is_referenced: Callable[[str, str], bool], *,
+                                 blocking: bool = True) -> bool:
+    """Remove one explicit instance only when its reference check is false.
+
+    The reference query runs under the same stable declaration lock as access.
+    Callers serialize mutations to that reference view with this lock; the query
+    must not reacquire persistent access. This operation neither scans for
+    candidates nor creates missing state.
+    """
+    name, identity = _pair(instance, "instance")
+    if not isinstance(root, Path):
+        raise Denied("persistent root must be a path")
+    if not callable(is_referenced):
+        raise Denied("is_referenced must be callable")
+    if type(blocking) is not bool:
+        raise Denied("blocking must be boolean")
+    if _path_info(root, stat.S_IFDIR, missing_ok=True) is None:
+        return False
+    base = root / f"state-{name}"
+    if _path_info(base, stat.S_IFDIR, missing_ok=True) is None:
+        return False
+    directory = base / fs.digest(identity.encode("utf-8"))
+    if _path_info(directory, stat.S_IFDIR, missing_ok=True) is None:
+        return False
+    guard = base / "access.lock"
+    info = _path_info(guard, stat.S_IFREG)
+    if info.st_nlink != 1:
+        raise Denied("Persistent lock must not be hardlinked")
+    with fs.reuse_owned_locks((guard,)), fs.lock(guard, blocking=blocking, create=False):
+        # Recheck after locking: another cleaner may have removed this exact
+        # candidate while this caller waited.
+        if _path_info(directory, stat.S_IFDIR, missing_ok=True) is None:
+            return False
+        live = is_referenced(name, identity)
+        if type(live) is not bool:
+            raise Denied("reference check must return a boolean")
+        if live:
+            return False
+        incomplete = fs.canonical({"identity": identity, "status": "incomplete"})
+        # Revoke read-only admission before recursive removal. A partial delete
+        # therefore remains unmountable after an exception or process death.
+        fs.safe_write(directory, _STATUS, incomplete)
+        shutil.rmtree(directory)
+        fs.sync_dir(base)
+        return True
 
 
 def _pair(item: Any, where: str) -> tuple[str, str]:
