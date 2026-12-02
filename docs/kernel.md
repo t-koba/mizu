@@ -50,7 +50,8 @@ write = ["role:*", "host", "operator"]   # principals that may append
 read = ["role:writer", "operator"]       # principals that may read
 wake = ["role:writer"]                   # readers woken by a new message (subset of read)
 remove_wake = false                      # default false; wake prior readers on removal
-retain_days = 30                         # body age, default 30; see Retention
+# remove = ["role:writer"]                # explicit cleanup authority; default []
+retain_days = 30                         # body age, default 30; 0 disables age-based removal
 operation_retain_days = 30               # operation age, default 30 with either body policy
 # retain_last = 1                        # keep only newest N (not with wake or retain_days)
 [queues.proposals.schema]                # optional; without it the body is any bounded JSON object
@@ -168,18 +169,27 @@ body = {type = "string", max = 65536}
 
 ### Retention
 
-A message is removed once `retain_days` have passed, no retained message
-refers to it, and either every concrete reader in `read` has a delivery fact
-for it or a replacement fact says a newer version superseded it. A replaced
-message is never delivered, so it can never gain a delivery fact; the
-replacement fact is its end of life, not an undelivered reader's veto. A
-`role:*` grant names no concrete reader and fails closed: it never makes a
-message removable on its own. Delivery facts and replacement facts go with
-their messages, so removal deletes them too. Removal is done by the kernel
-when it next appends to, reads, or queries that queue; it never runs on a timer
-of its own. Retention is per-queue configuration with the default above; there
-is no total cap. When an older referenced message holds the retained prefix back,
-retention continues past it and later removals leave holes above the prefix.
+With positive `retain_days`, a message is removed once that many days have
+passed, no retained message refers to it, and either every concrete reader in
+`read` has a delivery fact for it or a replacement fact says a newer version
+superseded it. A replaced message is never delivered, so it can never gain a
+delivery fact; the replacement fact is its end of life under age retention, not
+an undelivered reader's veto. A `role:*` grant names no concrete reader and
+fails closed: it never makes a message removable on its own. Delivery facts and
+replacement facts go with their messages, so removal deletes them too.
+
+`retain_days = 0` disables age-based body removal: messages stay until an
+authorized explicit `queue_remove` call. This is useful for durable userland
+records whose end-of-life is decided by policy rather than a date; the queue
+must declare an appropriate `remove` authority if those records are to be
+retired. Without one, bodies are intentionally permanent. Operation records
+remain governed independently by `operation_retain_days`.
+
+Age retention is done by the kernel when it next appends to, reads, or queries
+that queue; it never runs on a timer of its own. Retention is per-queue
+configuration with the default above; there is no total cap. When an older
+referenced message holds the retained prefix back, retention continues past it
+and later removals leave holes above the prefix.
 `queues/<queue>/retain.json` records the contiguous retained prefix (`seq`),
 scan high-water (`scanned`), and a retention `revision`. An optional `sweep`
 cursor revisits the examined range in bounded chunks when a reference pins the

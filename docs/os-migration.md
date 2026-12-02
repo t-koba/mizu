@@ -61,10 +61,11 @@ reads the inventory with the public CLI and appends declared `item` messages to
 the `work` queue with caller ids chosen for idempotent retries; it is userland
 and changes no runtime authority. The dedicated work-item store stays
 authoritative until the stage's cutover slice: there is no runtime dual-write,
-and the example only prepares messages for policies that read the queue. Before
-cutover, the `work` queue also needs a retention policy that preserves unresolved
-threads: the shipped declaration currently inherits 30-day retention, which can
-expire an unreferenced latest wait or transition while its item is still open.
+and the example only prepares messages for policies that read the queue. The
+shipped `work` declaration uses `retain_days = 0`, so age does not expire an
+unresolved latest wait or transition; only host/operator explicit removal is
+granted before cutover, and only when no conversion proof or cutover depends
+on those messages.
 The public inventory exposes bounded previews, so these messages are a
 projection, not a lossless conversion. The later chain slice adds a separate
 operator-run mode that reads one item's creation record, whole revision chain

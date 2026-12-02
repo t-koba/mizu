@@ -304,17 +304,19 @@ def parse_queues(raw: Any) -> Mapping[str, Queue]:
             retain_last = _bound(spec["retain_last"], f"{where}.retain_last", 1, MAX_RETAIN_LAST)
             if wake:
                 raise ConfigError(f"{where}.retain_last cannot be combined with wake")
-        def retention_days(key: str, default: int) -> int:
+        def retention_days(key: str, default: int, *, allow_zero: bool = False) -> int:
             days = spec.get(key, default)
-            if type(days) is not int or days < 1:
-                raise ConfigError(f"{where}.{key} must be a positive integer")
+            minimum = 0 if allow_zero else 1
+            if type(days) is not int or days < minimum:
+                expectation = "a non-negative integer" if allow_zero else "a positive integer"
+                raise ConfigError(f"{where}.{key} must be {expectation}")
             try:
                 dt.timedelta(days=days)
             except OverflowError:
                 raise ConfigError(f"{where}.{key} is out of range") from None
             return days
 
-        days = retention_days("retain_days", DEFAULT_RETAIN_DAYS)
+        days = retention_days("retain_days", DEFAULT_RETAIN_DAYS, allow_zero=True)
         operation_days = retention_days("operation_retain_days", DEFAULT_OPERATION_RETAIN_DAYS)
         schema = spec.get("schema", {})
         if not isinstance(schema, Mapping):
@@ -2872,7 +2874,8 @@ class QueueStore:
         """Revisit a pinned prefix and scan new work, never using scan progress as proof."""
         head = self._stored_head(queue)
         state, budget = self._prepare_retention(queue, head, allowance)
-        if not budget:
+        # Zero disables age-based pruning; preparation still completes pending recovery.
+        if declaration.retain_days == 0 or not budget:
             return
         prefix, scanned, sweep = state.seq, state.scanned, state.sweep
         try:

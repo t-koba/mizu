@@ -11,9 +11,11 @@ nothing here specially.
   operator's answers referring to it), `notices` (operator and host facts for
   the roles) and `work` (stage-3 work messages: items, transitions, waits and
   completions). At cutover, outside-fact waits stay visible; `proposals` and
-  `notices` wake the worker instead of a chosen date hiding the work. Retention
-  must preserve unresolved threads until policy retires them; this declaration
-  still has the 30-day default and is not yet safe as work authority.
+  `notices` wake the worker instead of a chosen date hiding the work. The queue
+  uses `retain_days = 0` so messages do not age out; before cutover, only the
+  host or operator can remove conversion evidence, and only when no conversion
+  proof or cutover depends on it. This remains a
+  projection until the work-item lifecycle cutover.
 - `policies/messages.md` says what a message in each queue means and what its
   reader does with it. Compose the current sections into relevant role
   policies; activate its `work` section only with the stage-3 authority cutover.

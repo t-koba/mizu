@@ -50,10 +50,13 @@ is a JSON object describing the fact, its source, the queue expected to carry
 it (usually `proposals` or `notices`), and the observation that triggers
 reevaluation. These are userland fields, not kernel schema. Do not set
 `deliver_at` to guess when an external fact will become true, and do not change
-the item to `blocked` merely because that fact is absent. The messages remain
-in retained history; configure retention to preserve unresolved threads until
-policy retires them. The current development declaration still uses the
-30-day default, so its queue is not yet safe as the work authority.
+the item to `blocked` merely because that fact is absent. Both shipped `work`
+declarations use `retain_days = 0`, so messages do not expire by age; before cutover,
+only `host` and `operator` may explicitly remove conversion messages, and
+only when no conversion proof or cutover depends on them. At cutover, an
+unresolved thread stays until policy retires it. Any later worker
+removal grant is also policy: do not remove a message while its item is open or
+its history is still needed for provenance or review.
 
 `proposals` and `notices` wake `role:worker`. When an outside report concerns a
 specific item and its author knows the item's message id, it should include

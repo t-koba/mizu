@@ -29,6 +29,10 @@ class ShippedQueueDeclarations(unittest.TestCase):
                 self.assertEqual(shipped[name], example[name])
         for label, queues in (("template", shipped), ("example", example)):
             with self.subTest(source=label):
+                self.assertEqual(queues["work"].retain_days, 0)
+                self.assertEqual(queues["work"].remove, ("host", "operator"))
+        for label, queues in (("template", shipped), ("example", example)):
+            with self.subTest(source=label):
                 self.assertIn("operator", queues["questions"].write)
                 self.assertEqual(queues["questions"].wake, ())
                 self.assertIn("answer", queues["questions"].fields)
@@ -59,19 +63,24 @@ class ShippedQueueDeclarations(unittest.TestCase):
         self.assertIn("immediately delivered `kind=wait` message", work)
         self.assertIn("json object describing the fact, its source", work)
         self.assertIn("do not set `deliver_at`", work)
-        self.assertIn("configure retention to preserve unresolved threads", work)
-        self.assertIn("30-day default", work)
+        self.assertIn("both shipped `work` declarations use `retain_days = 0`", work)
+        self.assertIn("only `host` and `operator` may explicitly remove conversion messages", work)
+        self.assertIn("only when no conversion proof or cutover depends on them", work)
+        self.assertIn("do not remove a message while its item is open", work)
         self.assertIn("it should include that id in `refs`", work)
         self.assertIn("reminder to re-read", work)
         readme = (ROOT / "examples/development/README.md").read_text(encoding="utf-8")
         flat_readme = " ".join(readme.split())
         self.assertIn("activate its `work` section only with the stage-3 authority cutover",
                       flat_readme)
-        self.assertIn("not yet safe as work authority", flat_readme)
+        self.assertIn("only the host or operator can remove conversion evidence", flat_readme)
+        self.assertIn("only when no conversion proof or cutover depends on it", flat_readme)
+        self.assertIn("projection until the work-item lifecycle cutover", flat_readme)
         migration = " ".join((ROOT / "docs/os-migration.md").read_text(
             encoding="utf-8").split())
-        self.assertIn("retention policy that preserves unresolved threads", migration)
-        self.assertIn("inherits 30-day retention", migration)
+        self.assertIn("shipped `work` declaration uses `retain_days = 0`", migration)
+        self.assertIn("only host/operator explicit removal is granted before cutover", migration)
+        self.assertIn("only when no conversion proof or cutover depends on those messages", migration)
 
     def test_policy_and_docs_describe_the_thread_model(self):
         policy = (ROOT / "policies/shared.md").read_text(encoding="utf-8")

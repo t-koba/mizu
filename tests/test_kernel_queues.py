@@ -175,6 +175,9 @@ class QueueDeclarations(unittest.TestCase):
                                         "replace": [], "remove": []}})
         self.assertEqual((empty["tasks"].replace, empty["tasks"].remove), ((), ()))
         self.assertEqual((queues["tasks"].retain_days, queues["checks"].retain_days), (1, 30))
+        durable = parse_queues({"notes": {**DECLARATIONS["notes"], "retain_days": 0}})
+        self.assertEqual((durable["notes"].retain_days,
+                          durable["notes"].operation_retain_days), (0, 30))
         self.assertEqual(queues["tasks"].fields["choice"].values, ("one", "two"))
         self.assertEqual(queues["tasks"].fields["tags"].item.type, "string")
         self.assertEqual(queues["tasks"].fields["tags"].max_items, 3)
@@ -198,7 +201,7 @@ class QueueDeclarations(unittest.TestCase):
             self.assertIn(kind, policy)
         self.assertNotIn("revision", policy)
         readme = (EXAMPLE.parent / "README.md").read_text(encoding="utf-8")
-        self.assertIn("transitions, waits and completions", readme)
+        self.assertIn("transitions, waits and completions", " ".join(readme.split()))
 
     def test_unknown_and_invalid_declarations_refuse(self):
         base = '[queues.q]\nwrite = ["role:alpha"]\nread = ["role:alpha"]\n'
@@ -221,7 +224,6 @@ class QueueDeclarations(unittest.TestCase):
             base + 'wake = ["host"]\n',
             base + 'wake = ["role:*"]\n',
             '[queues.q]\nwrite = ["host"]\nread = ["role:*"]\nwake = ["role:*"]\n',
-            base + 'retain_days = 0\n',
             base + 'retain_days = -1\n',
             base + 'retain_days = "3"\n',
             base + 'retain_days = true\n',
@@ -1106,6 +1108,22 @@ class QueueStoreTests(unittest.TestCase):
         self.assertEqual(second["messages"][0]["seq"], PAGE_MAX + 1)
         with self.assertRaises(Denied):
             self.store.read("notes", "role:alpha", limit=0, now=LATER)
+
+    def test_zero_body_retention_keeps_messages_until_explicit_removal(self):
+        raw = copy.deepcopy(DECLARATIONS)
+        raw["notes"]["retain_days"] = 0
+        raw["notes"]["remove"] = ["host"]
+        store = QueueStore(self.root / "durable", parse_queues(raw))
+        old = store.append("notes", {}, "host", now=OLD)
+        for reader in ("role:alpha", "operator"):
+            store.read("notes", reader, unit="test", now=NOW)
+        self.assertEqual(store.message(old["id"], "role:alpha", now=NOW)["id"], old["id"])
+        removed = store.remove(old["id"], "host", now=NOW)
+        self.assertEqual(removed["removed"]["id"], old["id"])
+        removed_view = store.message(old["id"], "role:alpha", now=NOW)
+        self.assertEqual(removed_view["removed"]["id"], old["id"])
+        self.assertNotIn("body", removed_view)
+
     def test_retention_needs_all_readers_age_and_no_referrers(self):
         old = self.store.append("notes", {}, "host", now=OLD)
         self.store.read("notes", "role:alpha", now=NOW)  # no delivery fact yet
