@@ -86,7 +86,7 @@ class LockDiagnosticsTests(Fixture):
                 patch.object(diagnostics.time, "perf_counter_ns", side_effect=lambda: now[0]), \
                 patch.object(fs, "_acquire_local", side_effect=acquire_local), \
                 patch.object(fs._platform, "lock_fd", side_effect=acquire_kernel):
-            with fs.lock(path, blocking=False):
+            with fs.shared_lock(path, blocking=False):
                 now[0] += 13000000
         row = self.summary(err.getvalue())["observations"][0]
         self.assertEqual((row["local_ms"], row["kernel_ms"], row["hold_ms"]), (7, 11, 13))
@@ -106,14 +106,17 @@ class LockDiagnosticsTests(Fixture):
             now[0] += 11000000
             raise BlockingIOError("sensitive-error")
 
-        def cleanup(*args):
+        close = fs.os.close
+
+        def cleanup(fd):
             now[0] += 90000000
+            close(fd)
 
         err = io.StringIO()
         with contextlib.redirect_stderr(err), diagnostics.collect(True), \
                 patch.object(diagnostics.time, "perf_counter_ns", side_effect=lambda: now[0]), \
                 patch.object(fs._platform, "lock_fd", side_effect=kernel), \
-                patch.object(fs._platform, "unlock_fd", side_effect=cleanup):
+                patch.object(fs.os, "close", side_effect=cleanup):
             with self.assertRaises(Busy):
                 with fs.lock(self.root / "records.lock"):
                     self.fail("body entered")

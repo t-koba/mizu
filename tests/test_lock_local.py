@@ -1,4 +1,4 @@
-"""In-process lock exclusion survives OS locks that are per-process (Windows msvcrt)."""
+"""Local acquisition and ownership do not depend on kernel thread exclusion."""
 import tempfile
 import threading
 import unittest
@@ -101,8 +101,7 @@ class LocalLockTests(unittest.TestCase):
                 acquire.assert_called_once()
 
     def test_second_nonblocking_acquire_refused_when_os_lock_is_per_process(self):
-        # Simulate an OS primitive that never contends within one process
-        # (Windows msvcrt): the in-process guard must still refuse.
+        # Simulate an OS primitive that never contends within one process.
         with patch("mizu.fs._platform.lock_fd", return_value=True), \
              patch("mizu.fs._platform.unlock_fd", return_value=None):
             with lock(self.path):
@@ -112,11 +111,61 @@ class LocalLockTests(unittest.TestCase):
                 with fs.reuse_owned_locks([self.path]):
                     with lock(self.path, blocking=False):
                         pass
+                    with self.assertRaises(Busy), fs.shared_lock(self.path, blocking=False):
+                        self.fail("shared acquire bypassed exclusive exclusion")
                 self.assertTrue(fs.held(self.path))
                 with self.assertRaises(Busy), lock(self.path, blocking=False):
                     self.fail("Lock reuse escaped its scope")
             with lock(self.path, blocking=False):
                 pass
+
+    def test_thread_readers_overlap_and_last_release_ends_ownership(self):
+        from concurrent.futures import ThreadPoolExecutor
+
+        entered, release = threading.Event(), threading.Event()
+
+        def peer():
+            with fs.shared_lock(self.path, blocking=False, create=False):
+                entered.set()
+                return release.wait(timeout=10)
+
+        with patch.object(fs._platform, "lock_fd"), patch.object(fs._platform, "unlock_fd"), \
+                ThreadPoolExecutor(max_workers=1) as pool:
+            try:
+                with fs.shared_lock(self.path):
+                    other = pool.submit(peer)
+                    self.assertTrue(entered.wait(timeout=10))
+                    with fs.reuse_owned_locks([self.path]), self.assertRaises(Busy):
+                        with fs.lock(self.path, blocking=False):
+                            self.fail("reader was reused as writer")
+                self.assertTrue(fs.held(self.path, exclusive=False))
+                self.assertFalse(fs.held(self.path))
+                with self.assertRaises(Busy), fs.lock(self.path, blocking=False):
+                    self.fail("writer entered before the last reader released")
+            finally:
+                release.set()
+            self.assertTrue(other.result(timeout=10))
+            self.assertFalse(fs.held(self.path, exclusive=False))
+            with fs.lock(self.path, blocking=False, create=False):
+                self.assertTrue(fs.held(self.path))
+
+    def test_failed_shared_acquire_does_not_drop_another_reader(self):
+        with fs.shared_lock(self.path):
+            with patch.object(fs._platform, "lock_fd", side_effect=BlockingIOError()), \
+                    patch.object(fs._platform, "unlock_fd") as unlock:
+                with self.assertRaises(Busy), fs.shared_lock(self.path, blocking=False):
+                    self.fail("failed kernel acquisition entered body")
+                unlock.assert_not_called()
+            self.assertTrue(fs.held(self.path, exclusive=False))
+        self.assertFalse(fs.held(self.path, exclusive=False))
+
+    def test_shared_no_create_does_not_make_missing_parents_or_lock(self):
+        path = self.path / "nested.lock"
+        with self.assertRaises(FileNotFoundError), fs.shared_lock(path, create=False):
+            self.fail("missing lock entered body")
+        self.assertFalse(path.parent.exists())
+        with fs.shared_lock(path):
+            self.assertTrue(fs.held(path, exclusive=False))
 
     def test_peer_sees_busy_while_held_then_acquires_after_release(self):
         entered = threading.Event()
@@ -148,7 +197,7 @@ class LocalLockTests(unittest.TestCase):
 
     def test_concurrent_budget_admission_serialized_when_os_lock_is_per_process(self):
         # Budget admission holds budget.lock across read-modify-write; with a
-        # per-process OS primitive (Windows msvcrt) threads would race without
+        # per-process OS primitive threads would race without
         # the in-process guard and exceed the limit.
         import concurrent.futures
         from mizu.budget import Budget
@@ -192,13 +241,11 @@ class LocalLockTests(unittest.TestCase):
                         pass
 
     def test_blocking_acquire_fails_busy_after_bound(self):
-        # A re-entrant blocking acquire must fail as Busy after the
-        # liveness bound instead of hanging the daemon thread.
+        # A blocking writer must time out while a reader owns the path.
         import time
-        import mizu.fs as fs
         with patch("mizu.fs._platform.lock_fd", return_value=True), \
              patch("mizu.fs._platform.unlock_fd", return_value=None):
-            with lock(self.path):
+            with fs.shared_lock(self.path):
                 with patch.object(fs, "_LOCAL_BLOCKING_TIMEOUT", 0.2):
                     start = time.monotonic()
                     with self.assertRaises(Busy):

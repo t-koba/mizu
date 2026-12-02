@@ -8,12 +8,14 @@ namespaces, the userns wrapper) is asserted only via explicit skips.
 """
 from __future__ import annotations
 
+import ctypes
 import os
 import sys
 import tempfile
 import unittest
 import unittest.mock
 from pathlib import Path
+from types import SimpleNamespace
 
 from support import ROOT
 
@@ -87,6 +89,58 @@ class PlatformContractTests(unittest.TestCase):
         self.assertIsNotNone(proc.poll())
         # Reaping an already-dead process stays a silent no-op.
         _platform._reap_half_started(proc)
+
+
+class WindowsFileLockTests(unittest.TestCase):
+    """Mocked native calls verify the Win32 ABI and contention mapping."""
+
+    def setUp(self):
+        mock = unittest.mock
+        self.kernel = mock.Mock()
+        self.handle = (1 << 32) + 123 if ctypes.sizeof(ctypes.c_void_p) == 8 else 123
+        self.get_handle = mock.Mock(return_value=self.handle)
+        self.error = PermissionError("native access failure")
+        self.enterContext(mock.patch.multiple(
+            _platform, _fcntl=None, _msvcrt=SimpleNamespace(get_osfhandle=self.get_handle)))
+        for name, value in (("WinDLL", self.kernel), ("get_last_error", 33), ("WinError", self.error)):
+            self.enterContext(mock.patch.object(ctypes, name, mock.Mock(return_value=value), create=True))
+
+    def test_shared_and_exclusive_lock_the_same_byte(self):
+        size = 3 * ctypes.sizeof(ctypes.c_void_p) + 8
+
+        def assert_range(handle, reserved, length_low, length_high, overlapped):
+            self.assertEqual((handle, reserved, length_low, length_high), (self.handle, 0, 1, 0))
+            self.assertEqual(ctypes.string_at(overlapped, size), bytes(size))
+            return 1
+
+        self.kernel.UnlockFileEx.side_effect = assert_range
+        for shared, expected_flags in ((True, 1), (False, 3)):
+            with self.subTest(shared=shared):
+                def acquire(handle, flags, *args):
+                    self.assertEqual(flags, expected_flags)
+                    return assert_range(handle, *args)
+
+                self.kernel.LockFileEx.side_effect = acquire
+                self.assertTrue(_platform.lock_fd(7, shared=shared, blocking=False))
+                _platform.unlock_fd(7)
+        self.assertEqual(self.get_handle.call_args_list, [unittest.mock.call(7)] * 4)
+        self.assertEqual(self.kernel.LockFileEx.call_count, 2)
+        self.assertEqual(self.kernel.UnlockFileEx.call_count, 2)
+        self.assertIs(self.kernel.LockFileEx.argtypes[0], ctypes.c_void_p)
+        ctypes.WinError.assert_not_called()
+
+    def test_only_lock_violation_is_contention(self):
+        self.kernel.LockFileEx.return_value = 0
+        with self.assertRaises(BlockingIOError):
+            _platform.lock_fd(7, shared=True, blocking=False)
+        self.kernel.LockFileEx.assert_called_once()
+        ctypes.WinError.assert_not_called()
+        ctypes.get_last_error.return_value = 5  # ERROR_ACCESS_DENIED
+        with self.assertRaises(PermissionError) as raised:
+            _platform.lock_fd(7, shared=True)
+        self.assertIs(raised.exception, self.error)
+        ctypes.WinError.assert_called_once_with(5)
+        self.assertEqual(self.kernel.LockFileEx.call_count, 2)
 
 
 class PortablePrimitiveTests(unittest.TestCase):

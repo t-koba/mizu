@@ -32,7 +32,7 @@ IS_POSIX = os.name == "posix"
 
 try:
     import fcntl as _fcntl
-except ImportError:  # Windows has no fcntl; msvcrt is used instead.
+except ImportError:  # Windows uses LockFileEx instead.
     _fcntl = None
 
 try:
@@ -155,94 +155,86 @@ LOCK_TIMEOUT = 30
 LOCK_RETRY_INTERVAL_MS = 50
 
 
-def lock_fd(fd: int, *, blocking: bool = True,
+def _windows_file_lock(fd: int, *, flags: int | None) -> None:
+    import ctypes
+    from ctypes import wintypes
+
+    class Overlapped(ctypes.Structure):
+        _fields_ = [("Internal", ctypes.c_size_t), ("InternalHigh", ctypes.c_size_t),
+                    ("Offset", ctypes.c_uint32), ("OffsetHigh", ctypes.c_uint32),
+                    ("hEvent", wintypes.HANDLE)]
+
+    # Lock the first byte in either mode, even on an empty file. LockFileEx
+    # supports actual shared ranges (unlike the CRT's LK_*R* modes).
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    handle = _msvcrt.get_osfhandle(fd)
+    overlapped = ctypes.byref(Overlapped())
+    range_types = (wintypes.DWORD, wintypes.DWORD, wintypes.LPVOID)
+    if flags is None:
+        kernel.UnlockFileEx.argtypes = (wintypes.HANDLE, wintypes.DWORD, *range_types)
+        kernel.UnlockFileEx.restype = wintypes.BOOL
+        if kernel.UnlockFileEx(handle, 0, 1, 0, overlapped):
+            return
+    else:
+        kernel.LockFileEx.argtypes = (wintypes.HANDLE, wintypes.DWORD, wintypes.DWORD, *range_types)
+        kernel.LockFileEx.restype = wintypes.BOOL
+        if kernel.LockFileEx(handle, flags, 0, 1, 0, overlapped):
+            return
+    error = ctypes.get_last_error()
+    if flags is not None and error == 33:  # ERROR_LOCK_VIOLATION
+        raise BlockingIOError(errno.EAGAIN, "Lock contention")
+    raise ctypes.WinError(error)
+
+
+def lock_fd(fd: int, *, blocking: bool = True, shared: bool = False,
             timeout: float | None = None,
             retry_interval_ms: int = LOCK_RETRY_INTERVAL_MS) -> bool:
-    """Exclusive advisory lock on an open fd. Returns False on contention.
+    """Acquire an advisory lock on an open fd; return True on success.
 
-    Uses fcntl.flock on POSIX, msvcrt.locking on Windows. Raises Busy-style
-    BlockingIOError on contention so callers map it once.
-
-    Bounds: a blocking acquire waits at most ``timeout`` seconds (default 30)
-    on every platform, so contention fails as Busy instead of hanging the
-    caller. Retry cadence is host/load policy (``retry_interval_ms``, default
-    50 ms); every sleep is clipped to the remaining deadline, and no retry
-    starts at or after it. The first probe is immediate, even with timeout 0.
-    Non-blocking acquires never wait. Trust: the kernel advisory lock,
-    released when the process dies. Cancellation: process death releases
-    the lock. Evidence: the lock file itself.
-    Failure: contention raises BlockingIOError; a platform without an
-    advisory locking primitive raises OSError rather than pretending.
+    Uses flock on POSIX and LockFileEx at byte zero on Windows (for
+    synchronous file handles). Contention raises BlockingIOError; other OS
+    errors propagate, including absent support.
+    Nonblocking acquires probe once without waiting. Blocking acquires probe
+    immediately, even at timeout 0, then retry at the configured cadence
+    (default 50 ms) until the deadline (default 30 s). Sleeps are clipped to
+    the remaining time, and no retry starts at or after the deadline.
+    The kernel releases the lock when the owning fd closes or the process dies.
     """
-    if timeout is None:
-        timeout = LOCK_TIMEOUT
-    if _fcntl is not None:
-        if blocking:
-            # flock() would block without a bound, so the blocking contract
-            # is served by a bounded non-blocking retry loop: the same shape
-            # the Windows path uses, and the same bound on both.
-            deadline = time.monotonic() + timeout
-            attempted = False
-            while True:
-                # Let the first non-blocking attempt succeed immediately, but
-                # never make a new acquisition attempt after the deadline.
-                if attempted and time.monotonic() >= deadline:
-                    raise BlockingIOError("Lock contention") from None
-                attempted = True
+    if _fcntl is None and _msvcrt is None:
+        raise OSError("No file-locking primitive on this platform")
+    timeout = LOCK_TIMEOUT if timeout is None else timeout
+    deadline = time.monotonic() + timeout if blocking else None
+    while True:
+        try:
+            if _fcntl is not None:
+                mode = _fcntl.LOCK_SH if shared else _fcntl.LOCK_EX
                 try:
-                    _fcntl.flock(fd, _fcntl.LOCK_EX | _fcntl.LOCK_NB)
-                    return True
+                    _fcntl.flock(fd, mode | _fcntl.LOCK_NB)
                 except OSError as exc:
                     if exc.errno not in (errno.EACCES, errno.EAGAIN):
                         raise
-                    remaining = deadline - time.monotonic()
-                    if remaining <= 0:
-                        raise BlockingIOError("Lock contention") from None
-                    time.sleep(min(retry_interval_ms / 1000, remaining))
-        _fcntl.flock(fd, _fcntl.LOCK_EX | _fcntl.LOCK_NB)
-        return True
-    if _msvcrt is not None:
-        # LK_NBLCK is non-blocking; emulate blocking with a short retry loop
-        # so the blocking=True contract holds for local development.
-        mode = _msvcrt.LK_NBLCK  # type: ignore[attr-defined]
-        if blocking:
-            deadline = time.monotonic() + timeout
-            attempted = False
-            while True:
-                # Match the POSIX retry contract: allow one immediate probe,
-                # then refuse a late retry even if the lock became free.
-                if attempted and time.monotonic() >= deadline:
-                    raise BlockingIOError("Lock contention") from None
-                attempted = True
-                try:
-                    _msvcrt.locking(fd, mode, 1)  # type: ignore[attr-defined]
-                    return True
-                except OSError:
-                    remaining = deadline - time.monotonic()
-                    if remaining <= 0:
-                        raise BlockingIOError("Lock contention") from None
-                    time.sleep(min(retry_interval_ms / 1000, remaining))
-        try:
-            _msvcrt.locking(fd, mode, 1)  # type: ignore[attr-defined]
+                    raise BlockingIOError(errno.EAGAIN, "Lock contention") from exc
+            else:
+                # LOCKFILE_FAIL_IMMEDIATELY, plus LOCKFILE_EXCLUSIVE_LOCK for writers.
+                _windows_file_lock(fd, flags=0x1 if shared else 0x3)
             return True
-        except OSError as exc:
-            raise BlockingIOError("Already running") from exc
-    # No advisory locking available: fail loudly rather than pretend.
-    raise OSError("No file-locking primitive on this platform")
+        except BlockingIOError:
+            if deadline is None:
+                raise
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise
+            time.sleep(min(retry_interval_ms / 1000, remaining))
+            if time.monotonic() >= deadline:
+                raise
 
 
 def unlock_fd(fd: int) -> None:
-    if _fcntl is not None:
-        with contextlib.suppress(OSError):
+    with contextlib.suppress(OSError):
+        if _fcntl is not None:
             _fcntl.flock(fd, _fcntl.LOCK_UN)
-        return
-    if _msvcrt is not None:
-        with contextlib.suppress(OSError):
-            try:
-                os.lseek(fd, 0, os.SEEK_SET)
-            except OSError:
-                pass
-            _msvcrt.locking(fd, _msvcrt.LK_UNLCK, 1)  # type: ignore[attr-defined]
+        elif _msvcrt is not None:
+            _windows_file_lock(fd, flags=None)
 
 
 def popen_kwargs() -> dict:

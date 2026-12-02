@@ -187,8 +187,16 @@ blocking lock deadlines were later moved to `[limits].lock_timeout_seconds` by A
 | Usage record JSON read cap | 1 MiB | Stays fixed | Records stay bounded and complete on disk |
 
 ## ADR-026 — In-process lock guard with configured acquisition deadlines
-`fs.lock` serializes lock files within the process with a per-path guard keyed by canonical
-path. `[limits].lock_timeout_seconds` owns the host/load-dependent blocking deadline:
+`fs.lock` acquires an exclusive advisory lock; `fs.shared_lock` acquires a read-only
+shared lock on the same stable lock file. Readers can overlap, but writers exclude both
+modes. Both use a per-canonical-path guard for threads and `flock` (POSIX) or byte-zero
+`LockFileEx` (Windows) across processes. All participants must cooperate and must not
+unlink or replace the lock file. `create=False` leaves a missing lock absent and raises
+`FileNotFoundError`. `held(path)` reports successful exclusive ownership in this process;
+`held(path, exclusive=False)` includes shared holders. Only exclusive ownership by the
+current thread is eligible for scoped reuse. Both modes use the same diagnostic stages.
+
+`[limits].lock_timeout_seconds` owns the host/load-dependent blocking deadline:
 integer 0–86,400, default 30 seconds, applied separately to the in-process guard and
 cross-process kernel retry loop on POSIX and Windows. Zero permits one immediate
 attempt per half, never an unlocked success; contention still fails as `Busy` and

@@ -438,15 +438,26 @@ def read_json(path: Path, default: Any = None, *, max_bytes: int | None = None) 
         return default
 
 
-#: In-process exclusion for lock files. OS advisory locks (msvcrt on
-#: Windows) are per-process, so a second open from this process would
-#: otherwise succeed and break single-writer and budget admission. The
-#: per-path threading lock provides the missing within-process mutual
-#: exclusion; the OS lock still provides cross-process exclusion.
+# The local guard coordinates threads separately from kernel acquisition. Both
+# reservations and waiters keep the entry alive; only successful acquisitions
+# count as owners. Each condition wakes waiters for its own path only.
 _LOCAL_GUARD = threading.Lock()
-_LOCAL_LOCKS: dict[str, threading.Lock] = {}
-# Only successful kernel acquisitions, not threads waiting for the kernel.
-_LOCAL_OWNED: dict[str, int] = {}
+
+
+class _LocalLock:
+    def __init__(self):
+        self.changed = threading.Condition(_LOCAL_GUARD)
+        self.users = self.readers = self.owned_readers = 0
+        self.writer_reserved = False
+        self.owned_writer: int | None = None
+
+    def leave(self, key: str) -> None:
+        self.users -= 1
+        if not self.users:
+            del _LOCAL_LOCKS[key]
+
+
+_LOCAL_LOCKS: dict[str, _LocalLock] = {}
 _REUSED_LOCKS = contextvars.ContextVar("reuse_owned_locks", default=frozenset())
 # Execution-local policy, never set by loading a config or constructing a project.
 # New threads must bind their owning Config.runtime_policy() explicitly.
@@ -483,21 +494,33 @@ def _local_key(path: Path) -> str:
     return os.path.normcase(os.path.realpath(str(path)))
 
 
-def _acquire_local(key: str, *, blocking: bool, timeout: float) -> threading.Lock:
+def _acquire_local(key: str, *, shared: bool, blocking: bool, timeout: float) -> _LocalLock:
     with _LOCAL_GUARD:
-        local = _LOCAL_LOCKS.setdefault(key, threading.Lock())
-    if blocking:
-        held = local.acquire(True, timeout)
-    else:
-        held = local.acquire(False)
-    if not held:
-        raise BlockingIOError("Already running")
-    return local
+        local = _LOCAL_LOCKS.get(key)
+        if local is None:
+            _LOCAL_LOCKS[key] = local = _LocalLock()
+        local.users += 1
+
+        def ready():
+            return not local.writer_reserved and (shared or not local.readers)
+
+        try:
+            if not ready():
+                if not blocking or timeout <= 0 or not local.changed.wait_for(ready, timeout):
+                    raise BlockingIOError("Already running")
+            if shared:
+                local.readers += 1
+            else:
+                local.writer_reserved = True
+        except BaseException:
+            local.leave(key)
+            raise
+        return local
 
 
 @contextlib.contextmanager
 def reuse_owned_locks(paths) -> Iterator[None]:
-    """Let synchronous maintenance reuse specific outer locks held by this thread.
+    """Let synchronous maintenance reuse specific outer exclusive locks held by this thread.
 
     The caller keeps the enclosing lock contexts alive. Other paths and callers
     still acquire normally; losing ownership never grants an exemption.
@@ -509,29 +532,43 @@ def reuse_owned_locks(paths) -> Iterator[None]:
         _REUSED_LOCKS.reset(token)
 
 
-@contextlib.contextmanager
-def lock(path: Path, *, blocking: bool = True, create: bool = True) -> Iterator[None]:
-    """Kernel releases the lock on death. Never unlink a lock inode.
+def lock(path: Path, *, blocking: bool = True, create: bool = True) -> contextlib.AbstractContextManager[None]:
+    """Hold the advisory lock exclusively until context exit or process death.
 
-    Each acquisition half uses the execution's lock policy (default 30 s).
-    Capture it once so the local guard and kernel retries cannot disagree.
-    Contention fails as Busy; nonblocking acquires never wait (ADR-026).
+    All callers must use the same stable lock file; never unlink or replace it.
+    Each half (local, then kernel) uses the execution's lock timeout policy
+    (default 30 s). Contention raises Busy; nonblocking acquires do not wait.
     With create=False, a missing lock raises FileNotFoundError without writes.
     """
-    if path in _REUSED_LOCKS.get():
+    return _observed_lock(path, shared=False, blocking=blocking, create=create)
+
+
+def shared_lock(path: Path, *, blocking: bool = True,
+                create: bool = True) -> contextlib.AbstractContextManager[None]:
+    """Hold the same lock as :func:`lock`, but allow other shared holders.
+
+    Opens the lock file read-only and uses the same creation, timeout and Busy
+    contract as :func:`lock`. An exclusive holder excludes all other holders.
+    Diagnostics use the same lock name and stages for both modes.
+    """
+    return _observed_lock(path, shared=True, blocking=blocking, create=create)
+
+
+@contextlib.contextmanager
+def _observed_lock(path: Path, *, shared: bool, blocking: bool, create: bool) -> Iterator[None]:
+    if not shared and path in _REUSED_LOCKS.get():
         key = _local_key(path)
         with _LOCAL_GUARD:
-            owned = _LOCAL_OWNED.get(key) == threading.get_ident()
+            local = _LOCAL_LOCKS.get(key)
+            owned = local is not None and local.owned_writer == threading.get_ident()
         if owned:
             yield
             return
-    timeout = _lock_timeout.get()
-    if timeout is None:
-        timeout = _LOCAL_BLOCKING_TIMEOUT
+    timeout = lock_timeout()
     retry_interval_ms = _lock_retry_interval_ms.get()
     observation = lock_diagnostics.begin(path.name)
     try:
-        with _lock(path, blocking=blocking, create=create, timeout=timeout,
+        with _lock(path, shared=shared, blocking=blocking, create=create, timeout=timeout,
                    retry_interval_ms=retry_interval_ms, observation=observation):
             yield
     except BaseException as exc:
@@ -544,7 +581,7 @@ def lock(path: Path, *, blocking: bool = True, create: bool = True) -> Iterator[
 
 
 @contextlib.contextmanager
-def _lock(path: Path, *, blocking: bool, create: bool, timeout: float,
+def _lock(path: Path, *, shared: bool, blocking: bool, create: bool, timeout: float,
           retry_interval_ms: int, observation) -> Iterator[None]:
     if create:
         mkdir(path.parent)
@@ -552,73 +589,80 @@ def _lock(path: Path, *, blocking: bool, create: bool, timeout: float,
     if observation is not None:
         observation.advance("local-acquire")
     try:
-        local = _acquire_local(key, blocking=blocking, timeout=timeout)
+        local = _acquire_local(key, shared=shared, blocking=blocking, timeout=timeout)
     except BlockingIOError:
         if observation is not None:
             observation.stop()
             observation.row["outcome"] = "blocking-io-error"
         raise Busy(f"Already running: {path.stem}") from None
-    if observation is not None:
-        observation.advance("open")
-    flags = (os.O_CREAT if create else 0) | os.O_RDWR | getattr(os, "O_CLOEXEC", 0)
-    if hasattr(os, "O_NOFOLLOW"):
-        flags |= os.O_NOFOLLOW
-    try:
-        fd = os.open(path, flags, 0o600)
-    except OSError:
-        local.release()
-        raise
     try:
         if observation is not None:
-            observation.advance("kernel-acquire")
+            observation.advance("open")
+        flags = (os.O_CREAT if create else 0) | (os.O_RDONLY if shared else os.O_RDWR)
+        flags |= getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOFOLLOW", 0)
+        fd = os.open(path, flags, 0o600)
         try:
-            _platform.lock_fd(fd, blocking=blocking, timeout=timeout,
-                              retry_interval_ms=retry_interval_ms)
+            if observation is not None:
+                observation.advance("kernel-acquire")
+            try:
+                _platform.lock_fd(fd, shared=shared, blocking=blocking, timeout=timeout,
+                                  retry_interval_ms=retry_interval_ms)
+            except BlockingIOError:
+                if observation is not None:
+                    observation.stop()
+                raise
+            with _LOCAL_GUARD:
+                if shared:
+                    local.owned_readers += 1
+                else:
+                    local.owned_writer = threading.get_ident()
+            try:
+                if observation is not None:
+                    observation.advance("body")
+                yield
+            finally:
+                with _LOCAL_GUARD:
+                    if shared:
+                        local.owned_readers -= 1
+                    else:
+                        local.owned_writer = None
+                with contextlib.suppress(Exception):
+                    _platform.unlock_fd(fd)
         except BlockingIOError:
             if observation is not None:
-                observation.stop()
                 observation.row["outcome"] = "blocking-io-error"
             raise Busy(f"Already running: {path.stem}") from None
-        with _LOCAL_GUARD:
-            _LOCAL_OWNED[key] = threading.get_ident()
-        if observation is not None:
-            observation.advance("body")
-        yield
-    except Busy:
-        raise
-    except BlockingIOError:
-        if observation is not None:
-            observation.row["outcome"] = "blocking-io-error"
-        raise Busy(f"Already running: {path.stem}") from None
+        finally:
+            with contextlib.suppress(Exception):
+                os.close(fd)
     finally:
         with _LOCAL_GUARD:
-            _LOCAL_OWNED.pop(key, None)
-        with contextlib.suppress(Exception):
-            _platform.unlock_fd(fd)
-        with contextlib.suppress(Exception):
-            os.close(fd)
-        local.release()
+            if shared:
+                local.readers -= 1
+            else:
+                local.writer_reserved = False
+            if not local.readers:
+                local.changed.notify_all()
+            local.leave(key)
         if observation is not None:
             observation.stop()
 
 
-def held(path: Path) -> bool:
-    """True when this process successfully owns ``path``'s kernel lock.
+def held(path: Path, *, exclusive: bool = True) -> bool:
+    """Check successful kernel ownership in this process, not reservations.
 
-    A local guard held while waiting for the kernel is not ownership. The
-    answer is about successful kernel ownership, not local contention: a
-    caller that already owns an exclusion must not read its own lock as
-    another holder's.
-
-    Bounds: one path, one boolean. Trust: local process state. Failure:
-    never raises; an unreadable path reads as not held.
+    By default require exclusive ownership, so callers checking writer
+    exclusion never accept a reader. Pass exclusive=False to include shared
+    holders. An unreadable path reads as not held.
     """
     try:
         key = _local_key(path)
     except (OSError, ValueError):
         return False
     with _LOCAL_GUARD:
-        return key in _LOCAL_OWNED
+        local = _LOCAL_LOCKS.get(key)
+        return local is not None and (local.owned_writer is not None
+                                      or (not exclusive and local.owned_readers > 0))
 
 
 def publish_pointer(root: Path, pointer: dict, *, name: str = "latest.json") -> None:

@@ -11,6 +11,7 @@ process is a worse failure than a failing one.
 """
 from __future__ import annotations
 
+import contextlib
 import dataclasses
 import errno
 import io
@@ -37,8 +38,8 @@ HOLDER = """
 import sys, time
 from pathlib import Path
 sys.path.insert(0, {src!r})
-from mizu.fs import lock
-with lock(Path({path!r})):
+from mizu import fs
+with fs.{mode}(Path({path!r})):
     open({marker!r}, "w").write("locked")
     time.sleep({hold!r})
 """
@@ -49,12 +50,21 @@ from pathlib import Path
 sys.path.insert(0, {src!r})
 from mizu import fs, platform
 try:
-    with fs.lock_policy({bound!r}), fs.lock(Path({path!r}), blocking={blocking!r}):
+    with fs.lock_policy({bound!r}), fs.{mode}(Path({path!r}), blocking={blocking!r}):
         print("acquired")
 except Exception as exc:
     print(type(exc).__name__ + ": " + str(exc))
     sys.exit(3)
 """
+
+
+@contextlib.contextmanager
+def kernel_probe(primitive, acquire):
+    posix = primitive == "posix"
+    fcntl = SimpleNamespace(LOCK_EX=1, LOCK_SH=4, LOCK_NB=2, flock=acquire) if posix else None
+    with patch.multiple(platform, _fcntl=fcntl, _msvcrt=None if posix else object()), \
+            patch.object(platform, "_windows_file_lock", side_effect=acquire):
+        yield
 
 
 class LockBoundTests(unittest.TestCase):
@@ -81,9 +91,9 @@ class LockBoundTests(unittest.TestCase):
         if child.stderr is not None:
             child.stderr.close()
 
-    def _holder(self, hold: float = 60.0) -> subprocess.Popen:
+    def _holder(self, hold: float = 60.0, *, mode="lock") -> subprocess.Popen:
         script = HOLDER.format(src=str(ROOT / "src"), path=str(self.path),
-                               marker=str(self.marker), hold=hold)
+                               marker=str(self.marker), hold=hold, mode=mode)
         child = self._child(script)
         deadline = time.monotonic() + 60
         while not self.marker.exists():
@@ -94,9 +104,9 @@ class LockBoundTests(unittest.TestCase):
             time.sleep(0.02)
         return child
 
-    def _acquire(self, *, bound: float, blocking: bool, timeout: float = 30.0):
+    def _acquire(self, *, bound: float, blocking: bool, timeout: float = 30.0, mode="lock"):
         script = ACQUIRER.format(src=str(ROOT / "src"), path=str(self.path),
-                                 bound=bound, blocking=blocking)
+                                 bound=bound, blocking=blocking, mode=mode)
         return subprocess.run([sys.executable, "-c", script], capture_output=True,
                               text=True, timeout=timeout)
 
@@ -111,9 +121,22 @@ class LockBoundTests(unittest.TestCase):
 
     def test_non_blocking_acquire_fails_fast(self):
         self._holder()
-        outcome = self._acquire(bound=0.5, blocking=False, timeout=30)
-        self.assertEqual(outcome.returncode, 3, outcome.stdout + outcome.stderr)
-        self.assertIn("Busy", outcome.stdout)
+        for mode in ("lock", "shared_lock"):
+            with self.subTest(mode=mode):
+                outcome = self._acquire(bound=0.5, blocking=False, mode=mode)
+                self.assertEqual(outcome.returncode, 3, outcome.stdout + outcome.stderr)
+                self.assertIn("Busy", outcome.stdout)
+
+    def test_cross_process_shared_readers_coexist_and_exclude_writer(self):
+        child = self._holder(mode="shared_lock")
+        reader = self._acquire(bound=0, blocking=False, mode="shared_lock")
+        self.assertEqual(reader.returncode, 0, reader.stdout + reader.stderr)
+        writer = self._acquire(bound=0, blocking=False)
+        self.assertEqual(writer.returncode, 3, writer.stdout + writer.stderr)
+        self.assertIn("Busy", writer.stdout)
+        self._stop(child)
+        with fs.lock(self.path, blocking=False, create=False):
+            pass
 
     def test_acquire_succeeds_once_the_holder_releases(self):
         child = self._holder(hold=0.5)
@@ -131,23 +154,18 @@ class LockBoundTests(unittest.TestCase):
                     now = 0.0
                     attempts, sleeps = [], []
 
-                    def acquire(*args):
+                    def acquire(*args, **kwargs):
                         attempts.append(now)
                         if now < 0.001:
-                            raise OSError(errno.EAGAIN, "contended")
+                            raise BlockingIOError(errno.EAGAIN, "contended")
 
                     def sleep(seconds):
                         nonlocal now
                         sleeps.append(seconds)
                         now += seconds
 
-                    fcntl = (SimpleNamespace(LOCK_EX=1, LOCK_NB=2, flock=acquire)
-                             if primitive == "posix" else None)
-                    msvcrt = (SimpleNamespace(LK_NBLCK=1, locking=acquire)
-                              if primitive == "windows" else None)
                     options = {} if interval is None else {"retry_interval_ms": interval}
-                    with patch.object(platform, "_fcntl", fcntl), \
-                            patch.object(platform, "_msvcrt", msvcrt), \
+                    with kernel_probe(primitive, acquire), \
                             patch.object(platform.time, "monotonic", side_effect=lambda: now), \
                             patch.object(platform.time, "sleep", side_effect=sleep):
                         if interval == 10:
@@ -165,21 +183,14 @@ class LockBoundTests(unittest.TestCase):
             with self.subTest(primitive=primitive):
                 attempts = []
 
-                def acquire(*args):
+                def acquire(*args, **kwargs):
                     attempts.append(args)
                     if len(attempts) == 1:
-                        raise OSError(errno.EAGAIN, "contended")
+                        raise BlockingIOError(errno.EAGAIN, "contended")
 
-                if primitive == "posix":
-                    fcntl = SimpleNamespace(LOCK_EX=1, LOCK_NB=2, flock=acquire)
-                    msvcrt = None
-                else:
-                    fcntl = None
-                    msvcrt = SimpleNamespace(LK_NBLCK=1, locking=acquire)
                 # Initial deadline, first contention before expiry, then a
                 # late poll after expiry where the fake lock would be free.
-                with patch.object(platform, "_fcntl", fcntl), \
-                     patch.object(platform, "_msvcrt", msvcrt), \
+                with kernel_probe(primitive, acquire), \
                      patch.object(platform.time, "monotonic", side_effect=[0.0, 0.1, 2.0]), \
                      patch.object(platform.time, "sleep", return_value=None):
                     with self.assertRaises(BlockingIOError):
@@ -190,13 +201,8 @@ class LockBoundTests(unittest.TestCase):
         for primitive in ("posix", "windows"):
             for blocking in (True, False):
                 with self.subTest(primitive=primitive, blocking=blocking):
-                    acquire = Mock(side_effect=OSError(errno.EAGAIN, "contended"))
-                    fcntl = (SimpleNamespace(LOCK_EX=1, LOCK_NB=2, flock=acquire)
-                             if primitive == "posix" else None)
-                    msvcrt = (SimpleNamespace(LK_NBLCK=1, locking=acquire)
-                              if primitive == "windows" else None)
-                    with patch.object(platform, "_fcntl", fcntl), \
-                            patch.object(platform, "_msvcrt", msvcrt), \
+                    acquire = Mock(side_effect=BlockingIOError(errno.EAGAIN, "contended"))
+                    with kernel_probe(primitive, acquire), \
                             patch.object(platform.time, "monotonic", return_value=0) as clock, \
                             patch.object(platform.time, "sleep") as sleep:
                         with self.assertRaises(BlockingIOError):
@@ -207,8 +213,7 @@ class LockBoundTests(unittest.TestCase):
                         if not blocking:
                             clock.assert_not_called()
                     acquire.reset_mock(side_effect=True)
-                    with patch.object(platform, "_fcntl", fcntl), \
-                            patch.object(platform, "_msvcrt", msvcrt):
+                    with kernel_probe(primitive, acquire):
                         self.assertTrue(platform.lock_fd(7, blocking=blocking, timeout=0))
 
     def test_both_halves_share_one_bound(self):
@@ -226,19 +231,17 @@ class LockPolicyTests(Fixture):
         path = self.root / "policy.lock"
         for seconds, interval in ((30, 50), (0, 1), (7, 10), (86400, 86400000)):
             with self.subTest(seconds=seconds, interval=interval):
-                guard = Mock()
-                guard.acquire.return_value = True
                 with self.configured(seconds, interval).lock_policy(), \
-                        patch.object(fs, "_LOCAL_LOCKS", {}), \
-                        patch.object(fs.threading, "Lock", return_value=guard), \
+                        patch.object(fs, "_acquire_local", wraps=fs._acquire_local) as local, \
                         patch.object(platform, "lock_fd") as kernel, \
                         patch.object(platform, "unlock_fd"):
-                    with fs.lock(path):
+                    with fs.shared_lock(path):
                         pass
-                    guard.acquire.assert_called_once_with(True, seconds)
-                    self.assertEqual(kernel.call_args.kwargs, {"blocking": True, "timeout": seconds,
+                    local.assert_called_once_with(fs._local_key(path), shared=True,
+                                                  blocking=True, timeout=seconds)
+                    self.assertEqual(kernel.call_args.kwargs, {"shared": True, "blocking": True,
+                                                              "timeout": seconds,
                                                               "retry_interval_ms": interval})
-                    guard.release.assert_called_once_with()
         self.assertIsNone(fs._lock_timeout.get())
 
     def test_unvalidated_programmatic_policy_fails_before_binding(self):
@@ -270,16 +273,13 @@ class LockPolicyTests(Fixture):
             with self.assertRaises(Busy):
                 with fs.lock(self.root / "zero.lock"):
                     self.fail("zero must not bypass locking")
-        guard = Mock()
-        guard.acquire.return_value = False
-        with self.configured(86400).lock_policy(), \
-                patch.object(fs, "_LOCAL_LOCKS", {}), \
-                patch.object(fs.threading, "Lock", return_value=guard), \
+        path = self.root / "immediate.lock"
+        with self.configured(86400).lock_policy(), fs.lock(path), \
+                patch.object(threading.Condition, "wait_for") as wait, \
                 patch.object(platform, "lock_fd") as kernel:
-            with self.assertRaises(Busy):
-                with fs.lock(self.root / "immediate.lock", blocking=False):
-                    pass
-            guard.acquire.assert_called_once_with(False)
+            with self.assertRaises(Busy), fs.shared_lock(path, blocking=False):
+                self.fail("reader acquired a writer's lock")
+            wait.assert_not_called()
             kernel.assert_not_called()
 
     def test_scopes_are_nested_thread_local_and_loading_has_no_side_effects(self):
