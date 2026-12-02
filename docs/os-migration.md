@@ -61,7 +61,10 @@ reads the inventory with the public CLI and appends declared `item` messages to
 the `work` queue with caller ids chosen for idempotent retries; it is userland
 and changes no runtime authority. The dedicated work-item store stays
 authoritative until the stage's cutover slice: there is no runtime dual-write,
-and the example only prepares messages for policies that read the queue.
+and the example only prepares messages for policies that read the queue. Before
+cutover, the `work` queue also needs a retention policy that preserves unresolved
+threads: the shipped declaration currently inherits 30-day retention, which can
+expire an unreferenced latest wait or transition while its item is still open.
 The public inventory exposes bounded previews, so these messages are a
 projection, not a lossless conversion. The later chain slice adds a separate
 operator-run mode that reads one item's creation record, whole revision chain
@@ -175,7 +178,7 @@ cutover.
 |---|---|---|---|
 | 1. Queues | `mizu.kernel`: queue declarations, authenticated append, per-reader delivery facts, delayed delivery, reference lookup, retention, wake files; `queue_*` and `message_*` tools; `[queues]` configuration | — | The object store with states, transitions and requirements (`kernel/kinds.py`, `kernel/objects.py`, `kernel/events.py` as they are), `kernel_shadow.py`, `kernel_shadow_audit.py`, the `kernel-shadow` commands, `[kinds]` and role `subscribe` configuration, `objects_*` and `events_*` tools |
 | 2. Proposals, decisions, questions, answers, notices | Nothing new | Queues for each, and the policy text for who writes and reads them and what a reader does | insights, insight_index, insight_tools, decision_delivery, decision_reconciliation, decision_idle, record_migration, operator_records, operator_record_index, host_records and the insight branches in shared modules |
-| 3. Work items, waits, completion | Nothing new | Work as messages in a queue, waits as delayed messages or as reading for a referring message, completion as policy (the holder's judgement and an independent check) | work_items and work_item_* modules, completion_evidence and completion_* modules, ready-work projection |
+| 3. Work items, waits, completion | Nothing new | Work as queue messages; retention preserves unresolved threads until policy retires them; outside-fact waits remain visible and are reconsidered when a message arrives on a declared fact queue; delayed self-messages are reminders only; completion is policy (holder judgement and an independent check) | work_items and work_item_* modules, completion_evidence and completion_* modules, ready-work projection |
 | 4. Wake and scheduling | Daemon sleeps on wakes and the earliest `deliver_at`; outcome effects from configuration | Outcome names and effects per role; which queues wake each role | idle_seconds re-evaluation loop, readiness recheck cadence, event-recovery polls, CI re-wake cadence, fixed wake order in runtime/scheduling, progress outcome lists |
 | 5. Drivers | Driver observations appended to configured queues; generic driver operations | Version control, CI, pull requests, publication and review as driver operations plus queues and policy; the default branch as `[vcs] default_branch` | ci_* modules, the pull-request model in vcs, reviews, publication-state projection, `GO <branch>` title parsing, CI wait kinds |
 | 6. Child units and the writer | Child units started asynchronously, their result appended to a queue; workspace write is a resource with one holder | Delegation and consultation as role configuration; work order, continuation and parking rules as policy | delegation/consult special cases, work_order, continuations, `workspace == "write"` behavioural branches |
@@ -186,8 +189,8 @@ cutover.
 Authentication of authors, append-only history, fail-closed validation,
 bounded reads, sandbox isolation, grants, budgets and the single-holder
 property of a writable workspace are kernel integrity and stay. States, waits
-and completion are userland policy over queue messages and work-item records;
-the kernel enforces only integrity and bounds.
+and completion are userland policy over queue messages; the kernel enforces
+only integrity and bounds.
 
 ## Done
 

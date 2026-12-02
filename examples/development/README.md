@@ -9,11 +9,14 @@ nothing here specially.
 - `queues.toml` declares four queues: `proposals` (knowledge and ideas for the
   product), `questions` (threads: what only the operator can settle, and the
   operator's answers referring to it), `notices` (operator and host facts for
-  the roles) and `work` (stage-3 work messages: items,
-  transitions, waits and completions).
+  the roles) and `work` (stage-3 work messages: items, transitions, waits and
+  completions). At cutover, outside-fact waits stay visible; `proposals` and
+  `notices` wake the worker instead of a chosen date hiding the work. Retention
+  must preserve unresolved threads until policy retires them; this declaration
+  still has the 30-day default and is not yet safe as work authority.
 - `policies/messages.md` says what a message in each queue means and what its
-  reader does with it. Compose it into the role policies of the roles that
-  read or write these queues.
+  reader does with it. Compose the current sections into relevant role
+  policies; activate its `work` section only with the stage-3 authority cutover.
 - `convert_work.py` is an operator-run, userland-only procedure with two
   mutually exclusive modes. Inventory mode (`PROJECT [--limit N] [--closed N]`)
   copies a bounded work-item inventory into `work` messages with deterministic

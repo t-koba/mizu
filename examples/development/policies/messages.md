@@ -39,12 +39,36 @@ account; it needs no reply.
 
 ## work
 
-A work item is a message. A transition, a wait or a completion is a later message
-referring to the earlier one it changes; a wait uses delayed delivery so it
-wakes its readers when due. A transition or completion carries the evidence a
-reader needs to judge the result. The item's `origin` is the canonical JSON of
-the stored provenance: a quoted string for a message id or free text, or an
-object for a legacy structured reference. Decode it before using it as a
-reference; never treat the encoded field itself as an id. The kernel assigns no
-state or meaning to these messages: it stores, delivers and references them;
-their meaning is this policy.
+This is the queue-authoritative work protocol for stage 3. Until cutover,
+`work` messages are conversion evidence and the dedicated store remains
+authoritative; legacy wait objects are preserved without being reinterpreted.
+A work item is a message. A transition, wait or completion is a later message
+referring to the earlier message it changes. A wait is visible work context,
+not a kernel wait state or a gate that hides the item. In this example, an
+outside-fact wait is an immediately delivered `kind=wait` message whose `body`
+is a JSON object describing the fact, its source, the queue expected to carry
+it (usually `proposals` or `notices`), and the observation that triggers
+reevaluation. These are userland fields, not kernel schema. Do not set
+`deliver_at` to guess when an external fact will become true, and do not change
+the item to `blocked` merely because that fact is absent. The messages remain
+in retained history; configure retention to preserve unresolved threads until
+policy retires them. The current development declaration still uses the
+30-day default, so its queue is not yet safe as the work authority.
+
+`proposals` and `notices` wake `role:worker`. When an outside report concerns a
+specific item and its author knows the item's message id, it should include
+that id in `refs`, so the work thread is delivered with the fact. On a new
+message in a relevant fact queue, the worker compares the report with its
+visible waits and decides whether to continue, write a transition, or complete
+the item. The queue does not decide which facts satisfy a wait or project a
+ready-work set. A delayed self-message, if a deployment chooses to use one, is
+only a reminder to re-read; it is never the outside fact or a reason to hide
+existing work. This example defines no reminder requirement.
+
+A transition or completion carries the evidence a reader needs to judge the
+result. The item's `origin` is the canonical JSON of the stored provenance: a
+quoted string for a message id or free text, or an object for a legacy
+structured reference. Decode it before using it as a reference; never treat
+the encoded field itself as an id. The kernel assigns no state or meaning to
+these messages: it stores, delivers and references them; their meaning is this
+policy.

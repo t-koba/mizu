@@ -45,6 +45,34 @@ class ShippedQueueDeclarations(unittest.TestCase):
                 self.assertEqual(fields["holder"].type, "principal")
                 self.assertEqual(fields["checks"].max_items, 64)
 
+    def test_outside_fact_work_waits_use_visible_messages_and_waking_queues(self):
+        sources = (ROOT / "config/config.example.toml",
+                   ROOT / "examples/development/queues.toml")
+        for source in sources:
+            queues = declarations(source)
+            for name in ("proposals", "notices"):
+                with self.subTest(source=source.name, queue=name):
+                    self.assertIn("role:worker", queues[name].wake)
+        policy = (ROOT / "examples/development/policies/messages.md").read_text(encoding="utf-8")
+        work = " ".join(policy.split("## work", 1)[1].split()).lower()
+        self.assertIn("until cutover", work)
+        self.assertIn("immediately delivered `kind=wait` message", work)
+        self.assertIn("json object describing the fact, its source", work)
+        self.assertIn("do not set `deliver_at`", work)
+        self.assertIn("configure retention to preserve unresolved threads", work)
+        self.assertIn("30-day default", work)
+        self.assertIn("it should include that id in `refs`", work)
+        self.assertIn("reminder to re-read", work)
+        readme = (ROOT / "examples/development/README.md").read_text(encoding="utf-8")
+        flat_readme = " ".join(readme.split())
+        self.assertIn("activate its `work` section only with the stage-3 authority cutover",
+                      flat_readme)
+        self.assertIn("not yet safe as work authority", flat_readme)
+        migration = " ".join((ROOT / "docs/os-migration.md").read_text(
+            encoding="utf-8").split())
+        self.assertIn("retention policy that preserves unresolved threads", migration)
+        self.assertIn("inherits 30-day retention", migration)
+
     def test_policy_and_docs_describe_the_thread_model(self):
         policy = (ROOT / "policies/shared.md").read_text(encoding="utf-8")
         self.assertNotIn("`answers`", policy)
