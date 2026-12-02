@@ -587,6 +587,34 @@ class ReplayRules(unittest.TestCase):
         with self.assertRaisesRegex(VIEW.ConversionError, "revision gap"):
             VIEW.project([seed, gap], SCHEMA)
 
+    def test_non_live_message_ids_are_combined_once_for_many_events(self):
+        inventory_item = f"wi_{100:032x}"
+        inventory = row("item", inventory_item, 4, 1, status="doing")
+        inventory["id"] = VIEW.inventory_message_id(inventory_item, 4, "doing")
+        messages = [inventory]
+        expected_items = {inventory_item}
+        expected_revisions = {inventory_item: 4}
+        seq = 2
+        for index in range(32):
+            item = f"wi_{index:032x}"
+            seed = row("item", item, 1, seq)
+            transition = row("transition", item, 2, seq + 1, status="doing",
+                             refs=[seed["id"]])
+            messages.extend((seed, transition))
+            expected_items.add(item)
+            expected_revisions[item] = 2
+            seq += 2
+
+        with patch.object(VIEW, "non_live_message_ids",
+                          wraps=VIEW.non_live_message_ids) as combine:
+            views = VIEW.project(messages, SCHEMA)
+
+        self.assertEqual(len(messages), 65)
+        self.assertEqual(combine.call_count, 1)
+        self.assertEqual({view["item"] for view in views}, expected_items)
+        self.assertEqual({view["item"]: view["rev"] for view in views},
+                         expected_revisions)
+
     def test_later_inventory_beats_an_older_legacy_chain(self):
         seed = row("item", ITEM_A, 1, 1, body="old full description")
         seed["id"] = VIEW.legacy_chain_message_id(ITEM_A, 1, "item")

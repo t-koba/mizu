@@ -355,6 +355,12 @@ def prior_complete_view(legacy: list[tuple[dict, dict]],
     return None
 
 
+def non_live_message_ids(v2_ids: set[str], seal_ids: set[str],
+                         legacy_ids: set[str], inventory_ids: set[str]) -> set[str]:
+    """Combine already classified message ids once before native-row filtering."""
+    return set().union(v2_ids, seal_ids, legacy_ids, inventory_ids)
+
+
 def project(messages, schema=None) -> list[dict]:
     """Replay complete sealed chains and ordinary work rows into current views."""
     schema = declaration() if schema is None else schema
@@ -391,6 +397,7 @@ def project(messages, schema=None) -> list[dict]:
             seals.setdefault(item, []).append((row, body, checked_seal(row, body)))
             seal_ids.add(message_id)
 
+    non_live_ids = non_live_message_ids(v2_ids, seal_ids, legacy_ids, inventory_ids)
     states: dict[str, dict] = {}
     items = set(all_items) | set(seals)
     for item in sorted(items):
@@ -403,7 +410,7 @@ def project(messages, schema=None) -> list[dict]:
         item_rows = all_items.get(item, [])
         live_rows = [(row, body) for row, body in item_rows
                      if body["kind"] in EVENT_KINDS
-                     and row["id"] not in (v2_ids | seal_ids | legacy_ids | inventory_ids)]
+                     and row["id"] not in non_live_ids]
         legacy = legacy_events.get(item, [])
         inventory = inventories.get(item, [])
         if complete:
