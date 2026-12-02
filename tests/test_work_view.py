@@ -438,6 +438,45 @@ class WorkView(Fixture):
                              now=created)
             self.assertEqual(measured_replay(), baseline)
 
+    def test_worker_item_replay_ignores_unrelated_tombstones_but_fails_closed_on_own(self):
+        ctx = self.context("worker")
+        queue = self.project.kernel_queues
+        seed = queue.append("work", {"kind": "item", "item": ITEM_A, "rev": 1,
+                                     "title": "Active thread", "status": "open"}, "operator")
+        transition = queue.append(
+            "work", {"kind": "transition", "item": ITEM_A, "rev": 2,
+                    "title": "Active thread", "status": "blocked"},
+            "operator", refs=[seed["id"]])
+        wait = {"kind": "code_change"}
+        queue.append(
+            "work", {"kind": "wait", "item": ITEM_A, "rev": 2,
+                    "title": "Active thread", "status": "blocked", "body": json.dumps(wait)},
+            "operator", refs=[transition["id"]])
+
+        retired_seed = queue.append(
+            "work", {"kind": "item", "item": ITEM_B, "rev": 1,
+                    "title": "Retired thread", "status": "open"}, "operator")
+        retired_transition = queue.append(
+            "work", {"kind": "transition", "item": ITEM_B, "rev": 2,
+                    "title": "Retired thread", "status": "dropped"},
+            "operator", refs=[retired_seed["id"]])
+        retired_completion = queue.append(
+            "work", {"kind": "completion", "item": ITEM_B, "rev": 2,
+                    "title": "Retired thread", "status": "dropped", "reason": "Retired"},
+            "operator", refs=[retired_transition["id"]])
+        for message in (retired_seed, retired_transition, retired_completion):
+            queue.remove(message["id"], "operator")
+
+        delivery = self.project.root / "queues" / "work" / "delivery"
+        before = set(delivery.rglob("*.json"))
+        active_pages = query_pages(ctx, item_query(ITEM_A, limit=1))
+        self.assertEqual(VIEW.project_query_pages(active_pages, ITEM_A, SCHEMA),
+                         [{**transition["body"], "wait": wait}])
+        removed_pages = query_pages(ctx, item_query(ITEM_B, limit=1))
+        with self.assertRaisesRegex(VIEW.ConversionError, "removed, null"):
+            VIEW.project_query_pages(removed_pages, ITEM_B, SCHEMA)
+        self.assertEqual(set(delivery.rglob("*.json")), before)
+
     def test_fact_traversal_cannot_hide_disconnected_work_from_full_replay(self):
         queue = self.project.kernel_queues
         item = "wi_" + "d" * 32
