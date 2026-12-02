@@ -93,8 +93,11 @@ A separate operator-run proof reader,
 the public CLI and replays them into a current item view. Explicit cursors page
 history including rows already delivered to the host, so the reads record
 delivery facts; they do not write the dedicated store or change which store is
-authoritative. Bounded pages, schema-checked bodies and fail-closed replay keep
-a partial view from being presented as current.
+authoritative. Bounded pages, schema-checked bodies, authenticated author
+checks (host for deterministic conversion rows, worker for live rows) and
+fail-closed replay keep a partial or unauthorized view from being presented as
+current. Role-scoped queries select the author separately from the message
+projection.
 A separate read-only pre-cutover gate,
 `examples/development/verify_work_conversion.py`, checks that the declared
 queue reproduces that store view before the stage-3 authority cutover. Before

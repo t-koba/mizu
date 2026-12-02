@@ -54,15 +54,18 @@ def load_view():
 VIEW = load_view()
 
 
-def row(kind, item, rev, seq, *, refs=None, **fields):
+def row(kind, item, rev, seq, *, refs=None, author=None, **fields):
     body = {"kind": kind, "item": item, "rev": rev, "title": "Title", "status": "open",
             **fields}
     links = ([] if kind == "item" else [f"{seq - 1:032x}"] if seq > 1 else [])
-    return {"seq": seq, "id": f"{seq:032x}", "body": body,
-            "refs": links if refs is None else refs, "queue": "work"}
+    result = {"seq": seq, "id": f"{seq:032x}", "body": body,
+              "refs": links if refs is None else refs, "queue": "work"}
+    if author is not None:
+        result["author"] = author
+    return result
 
 
-def item_query(item, *, limit=64, select=("seq", "id", "removed", "message")):
+def item_query(item, *, limit=64, select=("seq", "id", "author", "removed", "message")):
     return {"queue": "work", "query": {"scope": {"field": "body.item", "value": item},
                                         "select": list(select), "limit": limit}}
 
@@ -367,7 +370,7 @@ class WorkView(Fixture):
         seal["id"] = VIEW.chain_seal_id(ITEM_A, manifest["count"], manifest["digest"])
         chain = [*events, seal]
         for event in chain:
-            queue.append("work", event["body"], "operator", id=event["id"], refs=event["refs"])
+            queue.append("work", event["body"], "host", id=event["id"], refs=event["refs"])
 
         delivery = self.project.root / "queues" / "work" / "delivery"
         before = set(delivery.rglob("*.json"))
@@ -376,7 +379,8 @@ class WorkView(Fixture):
 
         self.assertGreater(len(pages), 1)
         self.assertEqual([entry for _, page in pages for entry in page["rows"]], [
-            {"seq": event["seq"], "id": event["id"], "removed": False,
+            {"seq": event["seq"], "id": event["id"], "author": "host",
+             "removed": False,
              "message": {"body": event["body"], "refs": event["refs"]}}
             for event in reversed(chain)
         ])
@@ -391,7 +395,7 @@ class WorkView(Fixture):
         seed = queue.append(
             "work", {"kind": "item", "item": ITEM_A, "rev": 1,
                     "title": "Pending thread", "status": "open"},
-            "operator", now=created)
+            "role:worker", now=created)
         unrelated = {"kind": "item", "item": ITEM_B, "rev": 1,
                      "title": "Other thread", "status": "open"}
         due_at = "2030-01-02T00:00:00+00:00"
@@ -407,9 +411,10 @@ class WorkView(Fixture):
             delayed = queue.append(
                 "work", {"kind": "transition", "item": ITEM_A, "rev": 2,
                          "title": "Pending thread", "status": "doing"},
-                "operator", refs=[seed["id"]], deliver_at=due_at, now=created)
+                "role:worker", refs=[seed["id"]], deliver_at=due_at, now=created)
             pages = query_pages(ctx, args)
             self.assertEqual(pages[0][1]["rows"], [{"seq": delayed["seq"], "id": delayed["id"],
+                                                   "author": "role:worker",
                                                    "removed": False, "message": None}])
             with self.assertRaisesRegex(VIEW.ConversionError, "removed, null"):
                 VIEW.project_query_pages(pages, ITEM_A, SCHEMA)
@@ -442,16 +447,16 @@ class WorkView(Fixture):
         ctx = self.context("worker")
         queue = self.project.kernel_queues
         seed = queue.append("work", {"kind": "item", "item": ITEM_A, "rev": 1,
-                                     "title": "Active thread", "status": "open"}, "operator")
+                                     "title": "Active thread", "status": "open"}, "role:worker")
         transition = queue.append(
             "work", {"kind": "transition", "item": ITEM_A, "rev": 2,
                     "title": "Active thread", "status": "blocked"},
-            "operator", refs=[seed["id"]])
+            "role:worker", refs=[seed["id"]])
         wait = {"kind": "code_change"}
         queue.append(
             "work", {"kind": "wait", "item": ITEM_A, "rev": 2,
                     "title": "Active thread", "status": "blocked", "body": json.dumps(wait)},
-            "operator", refs=[transition["id"]])
+            "role:worker", refs=[transition["id"]])
 
         retired_seed = queue.append(
             "work", {"kind": "item", "item": ITEM_B, "rev": 1,
@@ -1025,8 +1030,8 @@ class ReplayRules(unittest.TestCase):
 
 class PageRules(unittest.TestCase):
     def test_reads_explicit_cursors_and_bounded_pages(self):
-        first = row("item", ITEM_A, 1, 1)
-        second = row("transition", ITEM_A, 2, 2)
+        first = row("item", ITEM_A, 1, 1, author="role:worker")
+        second = row("transition", ITEM_A, 2, 2, author="role:worker")
         pages = [json.dumps({"messages": [first], "more": True, "next": 1, "head": 2}),
                  json.dumps({"messages": [second], "more": False, "next": 2, "head": 2})]
         with patch.object(VIEW, "cli", side_effect=pages) as call_cli:
@@ -1040,9 +1045,9 @@ class PageRules(unittest.TestCase):
         ])
 
     def test_bad_row_reports_its_absolute_zero_based_position(self):
-        first = row("item", ITEM_A, 1, 1)
-        second = row("transition", ITEM_A, 2, 2)
-        bad = {"seq": True, "id": "b" * 32, "body": {}}
+        first = row("item", ITEM_A, 1, 1, author="role:worker")
+        second = row("transition", ITEM_A, 2, 2, author="role:worker")
+        bad = {"seq": True, "id": "b" * 32, "author": "role:worker", "body": {}}
         pages = [
             json.dumps({"messages": [first], "more": True, "next": 1, "head": 3}),
             json.dumps({"messages": [second, bad], "more": False, "next": 3, "head": 3}),
@@ -1093,7 +1098,8 @@ class QueryPageRules(unittest.TestCase):
 
     def seed_row(self):
         seed = row("item", ITEM_A, 1, 1)
-        return {"seq": seed["seq"], "id": seed["id"], "removed": False,
+        return {"seq": seed["seq"], "id": seed["id"], "author": "role:worker",
+                "removed": False,
                 "message": {"body": seed["body"], "refs": seed["refs"]}}
 
     def test_empty_pending_page_continues_and_replay_needs_no_cli_or_config(self):
@@ -1105,6 +1111,20 @@ class QueryPageRules(unittest.TestCase):
                 [(None, first), ("continue", self.final_page(seed))], ITEM_A, SCHEMA),
                 [seed["message"]["body"]])
             self.assertEqual(VIEW.project_query_pages([(None, self.final_page())], ITEM_A, SCHEMA), [])
+
+    def test_query_replay_requires_authenticated_author_and_rejects_other_live_writers(self):
+        seed = self.seed_row()
+        self.assertEqual(VIEW.project_query_pages(
+            [(None, self.final_page(seed))], ITEM_A, SCHEMA),
+            [seed["message"]["body"]])
+
+        unauthorized = {**seed, "author": "role:reviewer"}
+        with self.assertRaisesRegex(VIEW.ConversionError, "author does not match"):
+            VIEW.project_query_pages([(None, self.final_page(unauthorized))], ITEM_A, SCHEMA)
+
+        missing = {key: value for key, value in seed.items() if key != "author"}
+        with self.assertRaisesRegex(VIEW.ConversionError, "no authenticated author"):
+            VIEW.project_query_pages([(None, self.final_page(missing))], ITEM_A, SCHEMA)
 
     def test_refuses_malformed_or_incomplete_cursor_chains(self):
         last = self.final_page(self.seed_row())

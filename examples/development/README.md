@@ -58,9 +58,11 @@ nothing here specially.
 - `work_view.py` is the operator-run proof reader for those messages:
   `python3 examples/development/work_view.py PROJECT [--pages N]` (N is 1-64,
   default 64). It pages the `work` queue through the public CLI with explicit
-  cursors of 512 rows, validates each kernel row and declared body, and replays
-  them into deterministic JSON sorted by item id. Explicit cursors include rows
-  already delivered to the host: the reads record delivery facts but do not
+  cursors of 512 rows, validates each kernel row, authenticated author and
+  declared body, then replays them into deterministic JSON sorted by item id.
+  It accepts host-authored deterministic conversion rows and worker-authored
+  live rows; scoped role queries must select `author`. Explicit cursors include
+  rows already delivered to the host: reads record delivery facts but do not
   change work-item authority. A final page still reporting `more` is refused.
 - `verify_work_conversion.py` is the operator-run pre-cutover gate:
   `python3 examples/development/verify_work_conversion.py --project-root DIR [--pages N]`

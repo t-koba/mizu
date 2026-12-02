@@ -50,6 +50,15 @@ unlinked events and forks are refused rather than creating a view a fact reader
 cannot traverse. Once `work` is authoritative, preserve these direct links
 throughout the thread. A wait is visible work context, not a kernel wait state
 or a gate that hides the item.
+
+Before cutover, the host converter appends conversion evidence; any native
+live thread remains non-authoritative. At cutover, `role:worker` is the sole
+live work-message writer in this example. Other roles report findings
+through `proposals` or `notices`, rather than appending work transitions. This
+policy does not change the queue ACL or message schema: the authenticated row
+author is checked by userland replay, and any live event not authored by the
+worker refuses the view. Host-authored deterministic inventory/v1/v2 messages
+and chain seals remain archival conversion evidence, never live descendants.
 The deterministic conversion seal is a userland metadata message encoded with
 the existing schema: `kind=transition`, the reserved `reason="chain-seal-v1"`,
 a canonical JSON `body` containing manifest `version`, `count`, `last` and
@@ -107,7 +116,7 @@ with the item id:
 ```json
 {
   "scope": {"field": "body.item", "value": "ITEM_ID"},
-  "select": ["seq", "id", "removed", "message"]
+  "select": ["seq", "id", "author", "removed", "message"]
 }
 ```
 
@@ -128,7 +137,11 @@ are both false. Pass the `(cursor_used, page_result)` pairs to the pure
 `work_view.project_query_pages` replay helper; it validates the cursor chain
 and replays the complete body/ref history without CLI or host configuration.
 An exhausted query with no view for the item is still unknown, not evidence
-that no wait exists.
+that no wait exists. Select the queue's authenticated `author` alongside the
+message: the `message` projection itself contains only `body` and `refs`. The
+replay helper requires this author fact. It accepts `host` only for
+deterministic conversion archive rows and `role:worker` for ordinary live work
+messages. A missing or other author makes the thread fail closed.
 
 The `work_view.py` CLI is an operator-run proof reader, not available to
 sandboxed roles. A worker uses only its explicit query grant, never the CLI

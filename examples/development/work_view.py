@@ -12,8 +12,9 @@ page that still reports ``more`` is a refusal, never a partial view.
 ``MIZU_CONFIG`` and ``PYTHONPATH`` are handled by the CLI helper in
 ``convert_work.py``.
 
-Every row is checked for kernel shape (integer ``seq``, 32-hex ``id``, object
-``body``) and every body is checked against ``queues.toml``
+Queue-backed readers require authenticated ``author`` metadata alongside the
+integer ``seq``, 32-hex ``id`` and object ``body``; every body is checked against
+``queues.toml``
 ``[queues.work.schema]``, including undeclared keys. The reader selects only
 v2 events covered by the latest valid post-chain ``chain-seal`` manifest; an
 unsealed prefix leaves the previous complete view in use, or fails closed
@@ -93,7 +94,7 @@ def parser() -> argparse.ArgumentParser:
     return cli_parser
 
 
-def check_row(row: object, index: int) -> dict:
+def check_row(row: object, index: int, *, require_author: bool = False) -> dict:
     """Check one kernel row's shape before its body is interpreted."""
     if not isinstance(row, dict):
         raise ConversionError(f"queue row {index} is not an object")
@@ -104,6 +105,11 @@ def check_row(row: object, index: int) -> dict:
         raise ConversionError(f"queue row {index} has an invalid message id")
     if not isinstance(row.get("body"), dict):
         raise ConversionError(f"queue row {index} has a non-object body")
+    author = row.get("author")
+    if author is not None and (not isinstance(author, str) or not author):
+        raise ConversionError(f"queue row {index} has an invalid author")
+    if require_author and author is None:
+        raise ConversionError(f"queue row {index} has no authenticated author")
     return row
 
 
@@ -130,7 +136,7 @@ def read_messages(project: str, pages: int = MAX_PAGES) -> list[dict]:
     for _ in range(pages):
         rows, more, following = read_page(project, cursor)
         for row in rows:
-            collected.append(check_row(row, len(collected)))
+            collected.append(check_row(row, len(collected), require_author=True))
         if not more:
             return collected
         if following <= cursor:
@@ -407,6 +413,17 @@ def project(messages, schema=None) -> list[dict]:
             seal_ids.add(message_id)
 
     non_live_ids = non_live_message_ids(v2_ids, seal_ids, legacy_ids, inventory_ids)
+    for item_rows in all_items.values():
+        for row, _body in item_rows:
+            author = row.get("author")
+            if author is None:
+                # Pure replay callers may supply already-validated bodies;
+                # both queue-backed readers require this fact before replay.
+                continue
+            expected_author = "host" if row["id"] in non_live_ids else "role:worker"
+            if author != expected_author:
+                raise ConversionError(
+                    "work message author does not match its archival/live writer policy")
     states: dict[str, dict] = {}
     items = set(all_items) | set(seals)
     for item in sorted(items):
@@ -506,7 +523,9 @@ def project_query_pages(pages: Iterable[tuple[str | None, dict]], item: str,
                 not isinstance(ref, str) or not MESSAGE_ID.fullmatch(ref) for ref in refs
             ):
                 raise ConversionError("malformed work query message refs")
-            row = check_row({"seq": raw.get("seq"), "id": raw.get("id"), **message}, len(rows))
+            row = check_row({"seq": raw.get("seq"), "id": raw.get("id"),
+                             "author": raw.get("author"), **message}, len(rows),
+                            require_author=True)
             candidate = row["body"].get("item")
             if not isinstance(candidate, str) or not ITEM_ID.fullmatch(candidate):
                 raise ConversionError("malformed work query item id")
