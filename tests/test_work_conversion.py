@@ -25,6 +25,7 @@ from mizu.work_items import MAX_REVISIONS
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "examples" / "development" / "convert_work.py"
+VIEW_SCRIPT = ROOT / "examples" / "development" / "work_view.py"
 SCHEMA = tomllib.loads(
     (ROOT / "examples" / "development" / "queues.toml").read_text(encoding="utf-8")
 )["queues"]["work"]["schema"]
@@ -39,6 +40,12 @@ def load_script():
 
 
 def chain_id(item, rev, kind):
+    seed = json.dumps(["work-item-chain-conversion-v2", item, rev, kind],
+                      separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    return hashlib.sha256(seed).hexdigest()[:32]
+
+
+def legacy_chain_id(item, rev, kind):
     seed = json.dumps(["work-item-chain-conversion-v1", item, rev, kind],
                       separators=(",", ":"), ensure_ascii=False).encode("utf-8")
     return hashlib.sha256(seed).hexdigest()[:32]
@@ -351,14 +358,47 @@ class WorkConversion(Fixture):
             self.assertRegex(row["id"], MESSAGE_ID)
             self.assertEqual(len({row["id"] for row in rows}), len(rows))
             self.assertEqual(row["id"], chain_id(body["item"], body["rev"], body["kind"]))
+            self.assertNotEqual(row["id"], legacy_chain_id(body["item"], body["rev"],
+                                                           body["kind"]))
             self.assertNotEqual(row["id"], expected_id(body["item"], body["rev"],
                                                        body["status"]))
+        for index, row in enumerate(rows):
+            expected_refs = [] if index == 0 else [rows[index - 1]["id"]]
+            self.assertEqual(row.get("refs", []), expected_refs)
         self.assertEqual(self.seed_fingerprint(), before_files)
 
         retry = self.convert_chain(item)
         self.assertEqual(retry.returncode, 0, retry.stderr)
         self.assertEqual(self.messages(), rows)
         self.assertEqual(self.seed_fingerprint(), before_files)
+
+    def test_v2_chain_is_selected_over_immutable_inventory_and_v1_projections(self):
+        item = self.make_item("migration", "Migration", "Full description")
+        inventory = self.convert()
+        self.assertEqual(inventory.returncode, 0, inventory.stderr)
+        planned = load_script().chain_plan(self.project.root, item, SCHEMA)[1]
+        seed_body = planned[0]["body"]
+        legacy_id = legacy_chain_id(item, 1, "item")
+        legacy = self.cli_json("queue", "sample", "write", "work", "--body",
+                               json.dumps(seed_body, ensure_ascii=False), "--id", legacy_id,
+                               "--host")
+        self.assertEqual(legacy["id"], legacy_id)
+
+        converted = self.convert_chain(item)
+        self.assertEqual(converted.returncode, 0, converted.stderr)
+        rows = self.messages()
+        self.assertEqual(len(rows), 3)  # inventory, prior v1 chain seed, and v2 seed
+        retained = next(row for row in rows if row["id"] == legacy_id)
+        self.assertEqual(retained["body"], seed_body)
+        self.assertEqual(retained.get("refs", []), [])
+
+        viewed = subprocess.run([sys.executable, str(VIEW_SCRIPT), "sample"],
+                                capture_output=True, text=True, env=self.env(), check=False)
+        self.assertEqual(viewed.returncode, 0, viewed.stderr)
+        state = json.loads(viewed.stdout)["items"]
+        self.assertEqual(len(state), 1)
+        self.assertEqual(state[0]["item"], item)
+        self.assertEqual(state[0]["body"], "Full description")
 
     def test_chain_conversion_refuses_mixed_or_missing_options(self):
         root = str(self.project.root)

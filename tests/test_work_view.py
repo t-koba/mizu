@@ -327,6 +327,24 @@ class WorkView(Fixture):
         self.assertEqual(bundle["completion_policy"], HOLDER_ATTESTATION)
         self.assertEqual(bundle["completion_evidence"], evidence)
 
+    def test_projection_prefers_v2_chain_and_checks_direct_predecessor_refs(self):
+        legacy = row("item", ITEM_A, 1, 1, body="old projection")
+        seed = row("item", ITEM_A, 1, 2, body="full description")
+        seed["id"] = VIEW.chain_message_id(ITEM_A, 1, "item")
+        transition = row("transition", ITEM_A, 2, 3, status="doing", body="full description")
+        transition["id"] = VIEW.chain_message_id(ITEM_A, 2, "transition")
+        transition["refs"] = [seed["id"]]
+
+        state = VIEW.project([legacy, seed, transition], SCHEMA)
+        self.assertEqual(len(state), 1)
+        self.assertEqual(state[0]["rev"], 2)
+        self.assertEqual(state[0]["status"], "doing")
+        self.assertEqual(state[0]["body"], "full description")
+
+        transition["refs"] = [legacy["id"]]
+        with self.assertRaisesRegex(VIEW.ConversionError, "refs do not follow"):
+            VIEW.project([legacy, seed, transition], SCHEMA)
+
     def test_projection_is_deterministic_and_reads_delivery_history(self):
         item = self.make_item("view-again", "Again", "Again description")
         self.store.transition(item, expected_rev=1, status="doing", actor="worker")

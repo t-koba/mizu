@@ -70,8 +70,13 @@ The public inventory exposes bounded previews, so these messages are a
 projection, not a lossless conversion. The later chain slice adds a separate
 operator-run mode that reads one item's creation record, whole revision chain
 and optional retirement sidecar directly from the store and emits full-text
-item, transition, wait and completion messages within the declared schema;
-neither slice changes runtime authority before cutover.
+item, transition, wait and completion messages within the declared schema.
+These chain messages use versioned v2 ids and each event after the seed refers
+to its predecessor, so linked history is discoverable without changing retry
+fingerprints for already-emitted v1 rows. The proof reader selects the v2 chain
+when present and leaves older inventory/v1 messages untouched. After cutover,
+new facts must refer to the v2 seed id; old fact references are not rewritten.
+Neither slice changes runtime authority before cutover.
 A separate operator-run proof reader,
 `examples/development/work_view.py`, pages the declared `work` messages through
 the public CLI and replays them into a current item view. Explicit cursors page

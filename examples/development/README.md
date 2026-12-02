@@ -27,8 +27,12 @@ nothing here specially.
   stored item's creation record, numbered revisions and optional retirement
   sidecar into declared `item`, `transition`, `wait` and `completion` messages,
   carrying full text with no previews or skipped declared fields, including the
-  item's provenance as a canonical-JSON `origin`. A completion carries the
-  canonical-JSON `proof_bundle` string beside its `proof` digest, so the
+  item's provenance as a canonical-JSON `origin`. Full-chain events use
+  versioned v2 ids and link each event to its predecessor; the reader prefers
+  that chain over older inventory/v1 projections without rewriting them. After
+  cutover, new facts must reference the v2 seed id; prior fact references are
+  not rewritten. A completion carries the canonical-JSON `proof_bundle` string
+  beside its `proof` digest, so the
   attested evidence stays inspectable after the store is retired. The bundle
   is bounded by the durable work-item event ceiling (131593 bytes), not by
   the 65536-byte completion-evidence object ceiling it contains, so a

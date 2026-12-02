@@ -14,7 +14,10 @@ page that still reports ``more`` is a refusal, never a partial view.
 
 Every row is checked for kernel shape (integer ``seq``, 32-hex ``id``, object
 ``body``) and every body is checked against ``queues.toml``
-``[queues.work.schema]``, including undeclared keys.
+``[queues.work.schema]``, including undeclared keys. If an item has v2
+full-chain events, the reader ignores its older inventory/v1 projections and
+checks that every v2 event references exactly its predecessor; legacy records
+remain in the queue and are not rewritten or removed.
 
 ``project(messages)`` is a pure replay of kernel rows in queue order. An
 ``item`` seeds revision 1; a ``transition`` advances exactly one revision and
@@ -41,7 +44,7 @@ import sys
 
 from convert_work import (
     ConversionError, IDENTIFIER, ITEM_ID, MAX_EVENT_BYTES, bounded, canonical,
-    cli, declaration, declared, integer, reject_constant, validate,
+    chain_message_id, cli, declaration, declared, integer, reject_constant, validate,
 )
 
 QUEUE = "work"
@@ -183,8 +186,9 @@ def project(messages, schema=None) -> list[dict]:
     items may interleave.
     """
     schema = declaration() if schema is None else schema
-    states: dict[str, dict] = {}
+    checked = []
     seen: set[str] = set()
+    v2_items: set[str] = set()
     for index, raw in enumerate(messages):
         row = check_row(raw, index)
         message_id = row["id"]
@@ -192,7 +196,24 @@ def project(messages, schema=None) -> list[dict]:
             raise ConversionError("duplicate work message id")
         seen.add(message_id)
         body = checked_body(row, schema)
+        item, rev, kind = body["item"], body["rev"], body["kind"]
+        is_v2 = message_id == chain_message_id(item, rev, kind)
+        if is_v2:
+            v2_items.add(item)
+        checked.append((row, body, is_v2))
+
+    states: dict[str, dict] = {}
+    previous: dict[str, str] = {}
+    for row, body, is_v2 in checked:
         kind, item, rev = body["kind"], body["item"], body["rev"]
+        if item in v2_items:
+            if not is_v2:
+                continue  # immutable inventory/v1 projections remain archival
+            refs = row.get("refs", [])
+            expected = [previous[item]] if item in previous else []
+            if refs != expected:
+                raise ConversionError("v2 work chain refs do not follow the previous event")
+            previous[item] = row["id"]
         current = states.get(item)
         if kind == "item":
             if current is not None:

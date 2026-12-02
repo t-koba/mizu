@@ -48,14 +48,20 @@ store's durable shape and the declared schema before any append. Revisions
 must be contiguous from 2 to the highest numbered file, with no unknown or
 unsafe directory entries, matching the store's fail-closed replay rule. Ids
 are SHA-256 over compact JSON ``[chain tag, item id, revision, kind]`` (first
-32 hex characters), distinct from inventory ids, so retries are idempotent.
-Store bookkeeping with no declared counterpart (timestamps, origin, actor,
-delivery and verification proofs) is not renamed or invented here; this is a
-message conversion, not an authority migration. A completion carries both the
-canonical SHA-256 digest of its seven-field completion-proof bundle as `proof`
-and that bundle's canonical JSON bytes as the declared `proof_bundle` string,
-bounded to the durable event ceiling, so a reader can inspect what was
-attested after the dedicated store is retired.
+32 hex characters), with a v2 tag distinct from inventory and earlier chain
+ids, so adding references does not change any existing v1 retry fingerprint.
+Each event after the seed directly references the preceding v2 event, making
+transitions, waits and completions discoverable with ``message_refs``. The
+userland ``work_view.py`` selects this v2 chain for an item when present and
+ignores its older inventory/v1 projections without deleting them. After a
+cutover, new facts must reference the v2 seed message id; existing facts are
+not rewritten. Store bookkeeping with no declared counterpart (timestamps,
+origin, actor, delivery and verification proofs) is not renamed or invented
+here; this is a message conversion, not an authority migration. A completion
+carries both the canonical SHA-256 digest of its seven-field
+completion-proof bundle as `proof` and that bundle's canonical JSON bytes as
+the declared `proof_bundle` string, bounded to the durable event ceiling, so a
+reader can inspect what was attested after the dedicated store is retired.
 
 Both modes only read the dedicated work-item store and change no runtime
 authority: it stays authoritative until cutover. There is no runtime
@@ -79,7 +85,7 @@ QUEUE = "work"
 SCHEMA_FILE = Path(__file__).resolve().parent / "queues.toml"
 SOURCE = Path(__file__).resolve().parents[2] / "src"
 ID_TAG = "work-item-conversion-v1"
-CHAIN_TAG = "work-item-chain-conversion-v1"
+CHAIN_TAG = "work-item-chain-conversion-v2"
 ERROR_CHARS = 600
 
 # Store bounds, restated here so this example needs no product imports.
@@ -696,11 +702,17 @@ def chain_plan(root: Path, item: str, schema: dict) -> tuple[str, list[dict]]:
         raise ConversionError("--project-root name is not a project name")
     chain, retirement = load_chain(root, item)
     messages = []
+    previous_id = None
 
     def append(record: dict, kind: str, **kwargs) -> None:
+        nonlocal previous_id
         rev = kwargs.pop("rev", record["rev"])
         body = chain_body(record, item, rev, kind, schema, **kwargs)
-        messages.append({"id": chain_message_id(item, rev, kind), "body": body})
+        current = {"id": chain_message_id(item, rev, kind), "body": body}
+        if previous_id is not None:
+            current["refs"] = [previous_id]
+        messages.append(current)
+        previous_id = current["id"]
 
     for index, record in enumerate(chain):
         append(record, "item" if index == 0 else "transition")
@@ -793,9 +805,12 @@ def main(argv: list[str] | None = None) -> int:
                 print(json.dumps(current, ensure_ascii=True, sort_keys=True))
             return 0
         for current in messages:
-            cli(["queue", project, "write", QUEUE, "--body", "-",
-                 "--id", current["id"], "--host"],
-                stdin=json.dumps(current["body"], ensure_ascii=False, sort_keys=True))
+            command = ["queue", project, "write", QUEUE, "--body", "-",
+                       "--id", current["id"], "--host"]
+            for ref in current.get("refs", []):
+                command.extend(["--ref", ref])
+            cli(command, stdin=json.dumps(current["body"], ensure_ascii=False,
+                                          sort_keys=True))
         print(json.dumps({"project": project, "appended": len(messages)},
                          ensure_ascii=True, sort_keys=True))
         return 0
