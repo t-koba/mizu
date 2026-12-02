@@ -76,16 +76,38 @@ def seed_messages(root, queue, first, count, *, author, body, refs=()):
     directory = root / "queues" / queue / "messages"
     mkdir(directory)
     entries = []
+    ids = root / "queues" / "ids"
+    mkdir(ids)
     for seq in range(first, first + count):
         message = {"queue": queue, "seq": seq, "id": f"{seq:032x}", "author": author,
                    "at": NOW, "deliver_at": None, "refs": list(refs), "body": body(seq)}
         (directory / f"{seq:020d}.json").write_bytes(canonical(message))
+        atomic_write(ids / f"{seq:032x}.json", canonical({"queue": queue, "seq": seq}))
         if refs:
             entries.append({"id": message["id"], "queue": queue, "seq": seq})
     atomic_write(root / "queues" / queue / "head.json",
                  canonical({"seq": first + count - 1}))
     if refs:
         atomic_write(root / "queues" / "refs" / refs[0] / "to.json", canonical(entries))
+    # Bulk seeds bypass per-append identity discovery; record the seeded high-water
+    # as discovered so new appends are not held for already-known ids.
+    try:
+        heads = {}
+        for child in (root / "queues").iterdir():
+            head_path = child / "head.json"
+            if child.is_dir() and not child.is_symlink() and head_path.exists():
+                try:
+                    heads[child.name] = __import__("json").loads(head_path.read_text())["seq"] + 1
+                except Exception:
+                    continue
+        heads[queue] = first + count
+        for name in list(heads):
+            if name in ("ids", "ids-legacy", "refs", "retire"):
+                del heads[name]
+        atomic_write(root / "queues" / "identity-migration.json",
+                     canonical({"at": NOW, "done": True, "scan": heads}))
+    except Exception:
+        pass
 
 
 def seed_deliveries(root, queue, actor, count):
@@ -1372,8 +1394,11 @@ class QueueStoreTests(unittest.TestCase):
         pointer = root / "queues" / "ids" / (explicit + ".json")
         self.assertTrue(pointer.exists())
         self.assertNotIn("id_generated", json.loads(pointer.read_text(encoding="utf-8")))
-        with self.assertRaises(Denied):
-            store.append("events", {"n": 1}, "host", id=explicit, now=NOW)
+        self.assertEqual(store.append("events", {"n": 1}, "host", id=explicit, now=NOW),
+                         {"id": explicit, "queue": "events", "seq": made["seq"],
+                          "operation": 1, "kind": "append", "at": NOW})
+        with self.assertRaisesRegex(Denied, "different content"):
+            store.append("events", {"n": 2}, "host", id=explicit, now=NOW)
 
     def test_generated_target_pointer_is_kept_while_referrer_is_live(self):
         """A generated-id pointer of a still-referenced message is preserved."""
@@ -1416,7 +1441,8 @@ class QueueStoreTests(unittest.TestCase):
         ids = root / "queues" / "ids"
         retire = root / "queues" / "retire"
 
-        caller = store.append("notes", {}, "host", id="c" * 32, now=OLD)
+        # Old enough for body retention, but still inside the operation window.
+        caller = store.append("notes", {}, "host", id="c" * 32, now="2025-12-30T00:00:00Z")
         self.deliver(store, "notes", caller, now=NOW)
         store.read("notes", "role:alpha", now=NOW)  # age retention prunes the caller id
         caller_pointer = ids / (caller["id"] + ".json")
@@ -1496,7 +1522,7 @@ class QueueStoreTests(unittest.TestCase):
         self.assertFalse(victim_pointer.exists())
         self.assertFalse(intent.exists())
         self.assertFalse(victim_facts.exists())
-        self.assertTrue(caller_victim_pointer.exists())  # tombstone never unlinked
+        self.assertTrue(caller_victim_pointer.exists())  # tombstone stays reserved
 
         reopened = QueueStore(root, self.queues)
         reopened.append("notes", {}, "host", now=NOW)  # reopen + append runs retention
@@ -1511,7 +1537,7 @@ class QueueStoreTests(unittest.TestCase):
         # The fully delivered target is removable once the last phantom is gone.
         self.assertFalse(target_body.exists())
         with self.assertRaises(Denied):
-            reopened.message(target["id"], "role:alpha")
+            reopened.message(target["id"], "role:alpha", now=NOW)
         self.assertFalse(target_pointer.exists())  # generated target pointer retires
         self.assertFalse((retire / (target["id"] + ".json")).exists())
         reopened._reconcile_retirements()  # repeated passes leave no phantom or orphan
@@ -1595,6 +1621,8 @@ class QueueStoreTests(unittest.TestCase):
         root = self.root / "retire-unsafe"
         store = QueueStore(root, self.queues)
         pointers, retire = root / "queues" / "ids", root / "queues" / "retire"
+        atomic_write(root / "queues" / "notes" / "head.json", canonical({"seq": 1}))
+        live = store.append("notes", {}, "host", now=NOW)
         cases = [
             {"id": "1" * 32, "queue": "notes", "seq": 1},  # no generated marker or refs
             {"id": "2" * 32, "queue": "notes", "id_generated": True,
@@ -1637,7 +1665,6 @@ class QueueStoreTests(unittest.TestCase):
         atomic_write(retire / (caller_id + ".json"),
                      canonical({"id": caller_id, "queue": "notes", "seq": 1,
                                 "id_generated": True, "refs": []}))
-        live = store.append("notes", {}, "host", now=NOW)
         live_intent = retire / (live["id"] + ".json")
         atomic_write(live_intent, canonical({"id": live["id"], "queue": "notes",
                                              "seq": live["seq"], "id_generated": True,
@@ -2024,7 +2051,9 @@ class QueueAuthorityTests(unittest.TestCase):
             with self.assertRaisesRegex(Denied, "removal fact unavailable"):
                 self.store.remove(message["id"], "operator")
         self.assertTrue(body.exists())
-        self.assertEqual(self.store.message(message["id"], "role:alpha"), message)
+        self.assertTrue((self.root / "queues" / "intent.json").exists())
+        self.assertIn("removed", self.store.message(message["id"], "role:alpha"))
+        self.assertFalse(body.exists())
 
     def test_interrupted_remove_intent_recovers_before_by_id_read(self):
         message = self.store.append("erased", BODY, "operator", now=NOW)
@@ -2138,7 +2167,7 @@ class QueueAuthorityTests(unittest.TestCase):
             self.store.remove(mine["id"], "role:alpha")
         self.assertEqual(self.store.remove(mine["id"], "operator", now=LATER)["removed"],
                          {"by": "operator", "at": LATER, "id": mine["id"]})
-        self.assertEqual(self.store.message(mine["id"], "role:alpha")["removed"]["by"],
+        self.assertEqual(self.store.message(mine["id"], "role:alpha", now=LATER)["removed"]["by"],
                          "operator")
         self.assertEqual(self.store.remove(theirs["id"], "role:alpha", now=LATER)["removed"],
                          {"by": "role:alpha", "at": LATER, "id": theirs["id"]})
@@ -2178,10 +2207,17 @@ class QueueAuthorityTests(unittest.TestCase):
         path = self.root / "queues" / "erased" / "removed" / f"{target['seq']:020d}.json"
         self.store.remove(target["id"], "operator", now=LATER)
         atomic_write(path, canonical(legacy))
+        # History without an inline id never returns a partial row.
+        with self.assertRaisesRegex(Denied, "missing its id"):
+            self.store.read("erased", "role:alpha", cursor=0, now=NOW)
+        # A by-id read reconstructs the inline id on demand and returns a
+        # complete row.
+        view = self.store.message(target["id"], "role:alpha", now=NOW)
+        self.assertEqual(view, {"id": target["id"], "seq": target["seq"],
+                               "queue": "erased",
+                               "removed": {**legacy, "id": target["id"]}})
         page = self.store.read("erased", "role:alpha", cursor=0, now=NOW)
-        self.assertEqual(page["messages"], [
-            {"id": target["id"], "seq": target["seq"], "queue": "erased",
-             "removed": legacy}])
+        self.assertEqual(page["messages"], [view])
 
     def test_corrupt_removal_fact_id_does_not_hide_later_rows(self):
         first = self.store.append("erased", BODY, "operator", now=OLD)
@@ -2218,10 +2254,10 @@ class QueueAuthorityTests(unittest.TestCase):
                 self.assertEqual(rows, [])  # a corrupt fact is absent, not a body
         atomic_write(path, canonical({"by": "operator", "at": NOW}))
         self.assertEqual(self.store.message(message_id, "role:alpha")["removed"],
-                         {"by": "operator", "at": NOW})
+                         {"by": "operator", "at": NOW, "id": message_id})
         self.assertEqual(self.store.refs(reply["id"], "from", "role:alpha")["messages"][0],
                          {"id": message_id, "seq": message["seq"], "queue": "erased",
-                          "removed": {"by": "operator", "at": NOW}})
+                          "removed": {"by": "operator", "at": NOW, "id": message_id}})
 
 
 class QueueConfiguration(Fixture):

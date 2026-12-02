@@ -38,7 +38,7 @@ import re
 import secrets
 from typing import Iterator, Mapping
 
-from ..errors import Denied
+from ..errors import Busy, Denied
 from ..fs import atomic_write, canonical, digest, loads_finite, now, safe_read
 from . import query as engine
 from .queues import MAX_MESSAGE_BYTES, MAX_REFS, QueueStore, _Retention, _instant, allows
@@ -168,7 +168,9 @@ class _SequenceSource:
         if message is None:
             fact = _removal_fact(self.store, self.queue, seq)
             if fact is not None:
-                row.update(id=fact.get("id"), removed_by=fact["by"],
+                if fact.get("id") is None:
+                    raise Denied("Legacy removal fact is missing its id")
+                row.update(id=fact["id"], removed_by=fact["by"],
                            removed_at=_instant(fact["at"], "removal time"))
             elif (self.store._pruned(self.queue, seq)
                   or (self.retention.legacy_next is not None
@@ -499,10 +501,15 @@ def query_queue(store: QueueStore, queue: str, actor: str, *, query: dict,
         if unpublished.exists() or unpublished.is_symlink():
             raise Denied("Queue contains a message beyond its published head")
         try:
+            migration_done, remaining = store._maintain_operations(declaration, query_now)
+            if not migration_done:
+                raise Busy("Queue identity migration is still discovering dependencies")
             if declaration.retain_last is not None:
-                store._retain_last(queue, declaration)
+                store._retain_last(queue, declaration, remaining)
             else:
-                store._retain(queue, declaration, query_now)
+                store._retain(queue, declaration, query_now, remaining)
+        except Busy:
+            raise
         except Denied:
             raise
         except Exception as exc:

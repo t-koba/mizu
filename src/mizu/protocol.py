@@ -703,9 +703,12 @@ DEFINITIONS = {
                     obj({"cursor": text(32), "offset": {"type": "integer", "minimum": 0, "maximum": 9007199254740991}},
                         ("cursor", "offset"))),
     "queue_write": ("Append a message to a declared queue. The host binds your role as author; "
-                    "no author argument is accepted. Declared body fields only. An optional 32-hex "
-                    "id is create-only: an identical retry returns the same message and different "
-                    "content is refused. refs name earlier messages you may read; deliver_at delays "
+                    "no author argument is accepted. Declared body fields only. An optional 32-hex id enables "
+                    "exact retries. An exact caller-id retry returns the full live message, or {id, queue, seq, "
+                    "operation, kind, at} with no body if only its operation is retained. Conflicts "
+                    "are refused while reserved. Operation retention defaults to 30 days independent "
+                    "of bodies; live dependencies can reserve the id longer. Once released, reuse "
+                    "is a new append. refs name earlier messages you may read; deliver_at delays "
                     "delivery. replaces names your own latest message in the same queue that "
                     "this one rewrites or withdraws: readers that have not received it get only "
                     "this message, and reads of the replaced one carry replaced_by. "
@@ -722,7 +725,8 @@ DEFINITIONS = {
                    "page, including a delayed flag when delivery stops at a not-yet-due message. "
                    "cursor is only a page position through history; the rows it returns are "
                    "still recorded delivered, like any read. History pages may include minimal "
-                   "removed rows that carry no body and cannot be delivered. "
+                   "removed rows while their removal facts are retained; they carry no body and "
+                   "cannot be delivered. "
                    "The host binds the role and the queue's read grant is enforced by the kernel.",
                    obj({"queue": KERNEL_NAME_SCHEMA,
                         "cursor": KERNEL_CURSOR_SCHEMA,
@@ -763,12 +767,12 @@ DEFINITIONS = {
                      "no actor argument is accepted. Removal is allowed only under the queue's "
                      "declared remove authority, and deletes the body with no delivery. A durable "
                      "intent makes an interrupted removal complete before any later read returns "
-                     "a body. By-id, "
-                     "history and ref reads then report a minimal removed row naming who removed "
-                     "it and when, with no body. A queue may declare remove_wake so a reader "
+                     "a body; non-consuming queries return busy while recovery is pending. By-id, "
+                     "history and ref reads can report a minimal removed row while retained. "
+                     "Removal facts expire through bounded cleanup after operation retention "
+                     "(default 30 days) and live dependencies end. A queue may declare remove_wake so a reader "
                      "named in its wake list that already received the message is woken; "
-                     "readers that did not receive it get no wake. Caller-supplied ids "
-                     "cannot be reused.",
+                     "readers that did not receive it get no wake.",
                      obj({"id": KERNEL_ID_SCHEMA}, ("id",))),
     "finish": finish_definition(FINISH_OUTCOMES),
 }

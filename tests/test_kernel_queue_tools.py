@@ -710,7 +710,10 @@ class QueueTools(Fixture):
         state = store._retention("notes")
         prefix, scanned = state.seq, state.scanned
         self.assertEqual(prefix, 0)
-        self.assertEqual(scanned, MAX_RETENTION_SCAN)
+        # One honest window shares MAX_RETENTION_SCAN with operation
+        # maintenance (32 expired operations compacted above); the body scan
+        # therefore covers the remainder.
+        self.assertEqual(scanned, MAX_RETENTION_SCAN - 64)
         self.assertIsNotNone(store._message("notes", messages[MAX_RETENTION_SCAN]["seq"]))
         for _ in range(3):
             with patch.object(store, "_message", wraps=store._message) as counted:

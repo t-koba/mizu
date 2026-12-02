@@ -701,6 +701,9 @@ DECLARATIONS = {
         'DEFAULT_RETAIN_DAYS': (
             '30', 'mechanism',
             'kernel queues / documented retention default declared per queue in configuration'),
+        'DEFAULT_OPERATION_RETAIN_DAYS': (
+            '30', 'configured policy',
+            'kernel queues / operation retention is independent of body retention'),
         'INTEGER_LIMIT': (
             '(1 << 63) - 1', 'format',
             'kernel queues / TOML signed-64-bit integer representation ceiling for declared fields'),
@@ -2058,6 +2061,20 @@ SYMBOLIC_RANGE_ARGUMENTS = {
     ('kernel/query.py', 'evaluate', 0, 0): (
         "len(plan['order']) - 1", 'mechanism',
         'query ordering / reverse stable-sort pass begins at the last declared order key'),
+    ('kernel/queues.py', 'QueueStore._expire_operations', 0, 0): (
+        "state.pop('compact_from')", 'mechanism',
+        'kernel queues / first operation in the durable bounded compaction range'),
+    ('kernel/queues.py', 'QueueStore._expire_operations', 1, 0): (
+        "state['floor'] + 1", 'mechanism',
+        'kernel queues / stop immediately after the published operation expiry floor'),
+    ('kernel/queues.py', 'QueueStore._forget_pruned', 0, 0): (
+        'start', 'mechanism', 'kernel queues / first sequence of the known prune range'),
+    ('kernel/queues.py', 'QueueStore._forget_pruned', 1, 0): (
+        'stop + 1', 'mechanism', 'kernel queues / last sequence of the known prune range, inclusive'),
+    ('kernel/queues.py', 'QueueStore._prepare_retention', 0, 0): (
+        'state.legacy_next', 'mechanism', 'kernel queues / resume at the durable legacy cursor'),
+    ('kernel/queues.py', 'QueueStore._prepare_retention', 1, 0): (
+        'stop + 1', 'mechanism', 'kernel queues / last examined legacy sequence in this batch, inclusive'),
     ('kernel/queues.py', 'QueueStore._retain', 0, 0): (
         'prefix + 1', 'mechanism',
         'kernel queues / retention resumes after the durable retained prefix'),
@@ -2080,13 +2097,13 @@ SYMBOLIC_RANGE_ARGUMENTS = {
         'prefix + 1', 'mechanism',
         'kernel queues / count retention resumes after the durable retained prefix'),
     ('kernel/queues.py', 'QueueStore._retain_last', 1, 0): (
-        'stop + 1', 'mechanism',
+        'min(head - declaration.retain_last, prefix + budget) + 1', 'mechanism',
         'kernel queues / count retention window ends at the bounded derived stop sequence'),
     ('kernel/queue_query.py', '_SequenceSource.iter_after', 0, 0): (
         'self._start(after)', 'mechanism',
         'kernel queue query / resume sequence iteration from the authenticated continuation'),
     ('kernel/queue_query.py', '_SequenceSource.iter_after', 1, 0): (
-        'self.retained', 'mechanism',
+        'self.retention.seq', 'mechanism',
         'kernel queue query / stop before the durable retained-prefix boundary'),
     ('kernel/queues.py', 'QueueStore._migrate_cursors', 1, 0): (
         'min(seq, self._head(queue)) + 1', 'mechanism',

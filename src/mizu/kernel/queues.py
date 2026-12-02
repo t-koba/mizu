@@ -13,8 +13,12 @@ Layout under the project root:
   queues/<queue>/removed/<seq:020d>.json   derived: who removed <seq> and when
   queues/<queue>/query-key.json           lazy continuation key, retired before message,
                                            incoming-reference or delivery-view changes
-  queues/ids/<id>.json                     global id -> (queue, seq); a generated id retires
-                                         with its message, a caller id stays a tombstone
+  queues/<queue>/operations/<op:020d>.json  immutable request metadata and fingerprint
+  queues/<queue>/operation.json            operation head, clock and bounded expiry range
+  queues/<queue>/dead-{0,1}/<seq>.json      dead identities rotating via dead.json
+  queues/ids/<id>.json                     global id -> (queue, seq, operation pointers)
+  queues/ids-legacy/                       frozen index drained during identity migration
+  queues/replacement-{previous,next}/      id reservations backed by the other live body
   queues/refs/<id>/to.json                 bounded {id, queue, seq, author} pointers to referrers;
                                            legacy pointers may omit author, which is unknown
   queues/intent.json                       one in-flight append/removal (crash recovery)
@@ -31,18 +35,17 @@ fail-closed and carries no queue name, role name or message meaning. Message
 files are create-only and complete; the queue lock serialises writes and the
 bounded retention that appends and reads may run, completing an interrupted
 queue operation before another read or write. An explicit removal first records
-a shared operation intent; recovery writes its removal fact and id tombstone,
-then unlinks the body and touches captured wakes. The per-message retirement
-intent makes delivery, skip and ref cleanup replayable, and unlinks a pointer
-only when its body is gone and the pointer still matches the generated id
-named by that intent. Explicit removals keep their id tombstone and removal
-fact.
+a shared operation intent; recovery writes the operation record and removal
+fact, then unlinks the body and touches captured wakes. Per-message retirement
+intents replay dependent index cleanup. Bounded operation expiry and a rotating
+tombstone sweep release identities after their live dependencies end.
 """
 from __future__ import annotations
 
 import contextlib
 import dataclasses
 import datetime as dt
+import errno
 import itertools
 import os
 import re
@@ -52,7 +55,8 @@ from types import MappingProxyType
 from typing import Any, Iterator, Mapping, Sequence
 
 from ..errors import Busy, ConfigError, Denied
-from ..fs import atomic_write, canonical, identifier, loads_finite, lock, mkdir, now as clock, safe_read, sync_dir
+from ..fs import (ATOMIC_WRITE_TEMP_PREFIX, atomic_write, canonical, digest, identifier,
+                  loads_finite, lock, mkdir, now as clock, safe_read, sync_dir)
 
 #: Mechanism bounds: one MiB body (docs/kernel.md), pages of 64 capped at 512,
 #: bounded reference indexes and retention work per append/read.
@@ -67,6 +71,7 @@ MAX_RETIRE_RECONCILE = MAX_RETENTION_SCAN
 MAX_RETAIN_LAST = 64
 DELIVERY_MAX_PRINCIPALS = 512
 DEFAULT_RETAIN_DAYS = 30
+DEFAULT_OPERATION_RETAIN_DAYS = 30
 INTEGER_LIMIT = (1 << 63) - 1
 #: Queue and field names: lowercase identifiers.
 NAME = re.compile(r"[a-z][a-z0-9_-]{0,62}\Z")
@@ -83,7 +88,7 @@ _REMOVED_KEYS = frozenset({"by", "at", "id"})
 _LEGACY_REMOVED_KEYS = frozenset({"by", "at"})
 _SKIP_KEYS = frozenset({"runs", "gates"})
 _SKIP_UNTIL_KEYS = frozenset({"runs", "gates", "until"})
-_RETIRE_KEYS = frozenset({"id", "queue", "seq", "id_generated", "refs", "pruned"})
+_RETIRE_KEYS = frozenset({"id", "queue", "seq", "id_generated", "refs", "pruned", "replaces"})
 _RETENTION_KEYS = frozenset({"seq", "scanned", "sweep", "revision", "legacy_scanned",
                              "legacy_next", "compact_from"})
 # Prior versions wrote intents without outgoing refs; accept them so an
@@ -207,6 +212,7 @@ class Queue:
     replace: tuple[str, ...] = ("author",)
     remove: tuple[str, ...] = ()
     remove_wake: bool = False
+    operation_retain_days: int = DEFAULT_OPERATION_RETAIN_DAYS
 
 
 def _field(name: str, raw: Any, where: str, *, nested: bool = False) -> QueueField:
@@ -255,7 +261,7 @@ def parse_queues(raw: Any) -> Mapping[str, Queue]:
         where = f"queues.{name}"
         _name(name, where)
         _keys(spec, frozenset({"write", "read", "wake", "retain_days", "retain_last",
-                               "schema", "replace", "remove", "remove_wake"}), where)
+                               "schema", "replace", "remove", "remove_wake", "operation_retain_days"}), where)
         write = _principals(spec.get("write"), f"{where}.write")
         read = _principals(spec.get("read"), f"{where}.read")
         wake = _principals(spec["wake"], f"{where}.wake") if "wake" in spec else ()
@@ -281,13 +287,18 @@ def parse_queues(raw: Any) -> Mapping[str, Queue]:
             retain_last = _bound(spec["retain_last"], f"{where}.retain_last", 1, MAX_RETAIN_LAST)
             if wake:
                 raise ConfigError(f"{where}.retain_last cannot be combined with wake")
-        days = spec.get("retain_days", DEFAULT_RETAIN_DAYS)
-        if type(days) is not int or days < 1:
-            raise ConfigError(f"{where}.retain_days must be a positive integer")
-        try:
-            dt.timedelta(days=days)
-        except OverflowError:
-            raise ConfigError(f"{where}.retain_days is out of range") from None
+        def retention_days(key: str, default: int) -> int:
+            days = spec.get(key, default)
+            if type(days) is not int or days < 1:
+                raise ConfigError(f"{where}.{key} must be a positive integer")
+            try:
+                dt.timedelta(days=days)
+            except OverflowError:
+                raise ConfigError(f"{where}.{key} is out of range") from None
+            return days
+
+        days = retention_days("retain_days", DEFAULT_RETAIN_DAYS)
+        operation_days = retention_days("operation_retain_days", DEFAULT_OPERATION_RETAIN_DAYS)
         schema = spec.get("schema", {})
         if not isinstance(schema, Mapping):
             raise ConfigError(f"{where}.schema must be a table")
@@ -295,7 +306,8 @@ def parse_queues(raw: Any) -> Mapping[str, Queue]:
                   for _key, value in schema.items()}
         result[name] = Queue(name=name, write=write, read=read, wake=wake, retain_days=days,
                              retain_last=retain_last, fields=MappingProxyType(fields),
-                             replace=replace, remove=remove, remove_wake=remove_wake)
+                             replace=replace, remove=remove, remove_wake=remove_wake,
+                             operation_retain_days=operation_days)
     return MappingProxyType(result)
 
 
@@ -473,6 +485,472 @@ class QueueStore:
                     self._migrate_cursors()
             yield
 
+    # -- operation journal and identity retirement -------------------------------------------
+    @staticmethod
+    def _unlink_synced(path: Path) -> None:
+        path.unlink(missing_ok=True)
+        if path.parent.exists():
+            sync_dir(path.parent)
+
+    @staticmethod
+    def _write_once(path: Path, value: dict) -> None:
+        if path.parent.is_symlink() or path.parent.parent.is_symlink():
+            raise Denied("Unsafe queue metadata directory")
+        atomic_write(path, canonical(value), exclusive=True)
+        sync_dir(path.parent.parent)
+
+    @staticmethod
+    def _operation_kind(message: Mapping, removing: bool) -> str:
+        return "remove" if removing else "replace" if message.get("replaces") else "append"
+
+    def _fingerprint(self, message: Mapping, removed: Mapping | None = None) -> str:
+        request = {key: message[key] for key in ("queue", "id")}
+        request["kind"] = self._operation_kind(message, removed is not None)
+        if removed is not None:
+            request["author"] = removed["by"]
+        else:
+            request.update({key: message.get(key) for key in
+                            ("author", "body", "refs", "deliver_at", "replaces")})
+        return digest(canonical(request))
+
+    def _operation_state(self, queue: str) -> dict:
+        error = "Corrupt queue operation boundary"
+        state = self._retention_json(self._relative(queue, "operation.json"), error)
+        if state is None:
+            return {"head": 0, "floor": 0, "at": None}
+        if (not {"head", "floor", "at"} <= set(state)
+                or set(state) - {"head", "floor", "at", "compact_from"}
+                or any(type(state[k]) is not int for k in set(state) - {"at"})
+                or not 0 <= state["floor"] <= state["head"] <= INTEGER_LIMIT
+                or ("compact_from" in state and not max(1, state["floor"] - MAX_RETENTION_SCAN + 1)
+                    <= state["compact_from"] <= state["floor"])):
+            raise Denied(error)
+        _instant(state["at"], "operation head time")
+        return state
+
+    def _validate_operation(self, fact: Any, queue: str) -> dict:
+        if (not isinstance(fact, dict) or set(fact) !=
+                {"operation", "kind", "queue", "seq", "id", "author", "at", "fingerprint", "caller"}
+                or fact["queue"] != queue or fact["kind"] not in ("append", "replace", "remove")
+                or any(type(fact[k]) is not int or not 1 <= fact[k] <= INTEGER_LIMIT
+                       for k in ("operation", "seq"))
+                or not isinstance(fact["fingerprint"], str) or not _DIGEST.fullmatch(fact["fingerprint"])
+                or type(fact["caller"]) is not bool):
+            raise Denied("Corrupt queue operation record")
+        _id(fact["id"], "operation id")
+        self._actor(fact["author"])
+        _instant(fact["at"], "operation time")
+        return fact
+
+    def _operation_name(self, queue: str, number: int) -> str:
+        return self._relative(queue, "operations", f"{number:020d}.json")
+
+    def _operation_fact(self, queue: str, number: int) -> dict:
+        fact = self._validate_operation(self._retention_json(self._operation_name(queue, number),
+                                        "Corrupt queue operation record"), queue)
+        if fact["operation"] != number:
+            raise Denied("Queue operation record has the wrong sequence")
+        return fact
+
+    def _new_operation(self, message: Mapping, stamp: dt.datetime, removed: Mapping | None = None,
+                       *, caller: bool = False) -> dict:
+        queue = message["queue"]
+        state = self._operation_state(queue)
+        if state["at"] is not None:
+            stamp = max(stamp, _instant(state["at"], "operation head time"))
+        return self._validate_operation({
+            "queue": queue, "seq": message["seq"], "id": message["id"],
+            "operation": state["head"] + 1, "at": stamp.isoformat(timespec="seconds"),
+            "kind": self._operation_kind(message, removed is not None),
+            "author": message["author"] if removed is None else removed["by"],
+            "fingerprint": self._fingerprint(message, removed), "caller": caller,
+        }, queue)
+
+    def _commit_operation(self, fact: dict) -> None:
+        queue, number = fact["queue"], fact["operation"]
+        state = self._operation_state(queue)
+        if (number not in (state["head"], state["head"] + 1) or number <= state["floor"]
+                or (state["at"] is not None and _instant(fact["at"], "operation time")
+                    < _instant(state["at"], "operation head time"))
+                or (number == state["head"] and self._operation_fact(queue, number) != fact)):
+            raise Denied("Queue operation intent does not follow its boundary")
+        self._write_once(self.root / self._operation_name(queue, number), fact)
+        atomic_write(self.root / self._relative(queue, "operation.json"),
+                     canonical({**state, "head": number, "at": fact["at"]}))
+
+    def _retry_append(self, request: dict) -> dict | None:
+        message_id = request["id"]
+        pointer = self._id_pointer(message_id)
+        if pointer is None:
+            return None
+        queue = pointer["queue"]
+        if queue != request["queue"]:
+            raise Denied(f"Message id {message_id} already exists in another queue")
+        message = self._message_by_id(message_id)
+        fact = self._pointer_operation(message_id, pointer, "operation", self._operation_state(queue))
+        if message is None and (fact is None or not fact["caller"]):
+            raise Denied(f"Message id {message_id} was removed and cannot be reused while reserved")
+        fingerprint = fact["fingerprint"] if fact is not None else self._fingerprint(message)
+        if message is not None and fact is not None and fingerprint != self._fingerprint(message):
+            raise Denied("Queue operation record does not match its body")
+        if fingerprint != self._fingerprint(request):
+            raise Denied(f"Message id {message_id} already carries different content")
+        if message is not None:
+            return self._view(message)
+        return {key: fact[key] for key in ("id", "queue", "seq", "operation", "kind", "at")}
+
+    def _pointer_operation(self, message_id: str, pointer: dict, key: str, state: dict) -> dict | None:
+        number = pointer.get(key)
+        if number is None or number <= state["floor"]:
+            return None
+        if number > state["head"]:
+            raise Denied("Message id index names an unpublished operation")
+        fact = self._operation_fact(pointer["queue"], number)
+        if (fact["id"] != message_id or fact["seq"] != pointer["seq"]
+                or (fact["kind"] == "remove") != (key == "removal")):
+            raise Denied("Message id index does not match its operation")
+        return fact
+
+    def _expire_operations(self, queue: str, stamp: dt.datetime, age: dt.timedelta, budget: int) -> tuple[dict, int]:
+        state = self._operation_state(queue)
+        path = self.root / self._relative(queue, "operation.json")
+        if "compact_from" not in state:
+            first = state["floor"] + 1
+            stop = first
+            while stop <= min(state["head"], first + budget - 1):
+                fact = self._operation_fact(queue, stop)
+                if stamp - _instant(fact["at"], "operation time") < age:
+                    break
+                # Whichever expires last (body or final operation) enrolls
+                # the slot, so young tombstones do not churn in the sweep.
+                message_id, seq = fact["id"], fact["seq"]
+                pointer = self._id_pointer(message_id)
+                if (pointer is not None and (pointer["queue"], pointer["seq"]) == (queue, seq)
+                        and self._last_operation(pointer) == stop
+                        and not self._present(self._body_path(queue, seq))):
+                    self._queue_tombstone(queue, seq, message_id)
+                stop += 1
+            if stop == first:
+                return state, 0
+            examined = stop - first
+            state.update(floor=stop - 1, compact_from=first)
+        else:
+            examined = 0
+        # Publish the exact range before unlink, including on recovery after a
+        # failed directory sync. A missing unlicensed record never advances it.
+        atomic_write(path, canonical(state))
+        directory = path.parent / "operations"
+        if directory.is_symlink():
+            raise Denied("Unsafe queue operation directory")
+        unlinked = state["floor"] - state["compact_from"] + 1
+        for number in range(state.pop("compact_from"), state["floor"] + 1):
+            (self.root / self._operation_name(queue, number)).unlink(missing_ok=True)
+        if directory.exists():
+            sync_dir(directory)
+        atomic_write(path, canonical(state))
+        return state, examined + unlinked
+
+    def _replacement_link(self, message_id: str, direction: str) -> Path:
+        return self.root / self._relative("replacement-" + direction, _id(message_id, "replacement id") + ".json")
+
+    def _link_replacement(self, message_id: str, direction: str, source: Mapping) -> None:
+        self._write_once(self._replacement_link(message_id, direction),
+                         {key: source[key] for key in ("queue", "seq", "id")})
+
+    def _unlink_replacement(self, message_id: str, direction: str, source: Mapping) -> None:
+        path = self._replacement_link(message_id, direction)
+        stored = self._retention_json(path.relative_to(self.root).as_posix(), "Corrupt replacement dependency")
+        if stored is not None and stored != {key: source[key] for key in ("queue", "seq", "id")}:
+            raise Denied("Conflicting replacement dependency")
+        self._unlink_synced(path)
+
+    @staticmethod
+    def _present(path: Path) -> bool:
+        try:
+            path.lstat()
+        except FileNotFoundError:
+            return False
+        return True
+
+    def _replacement_holds(self, message_id: str) -> bool:
+        return any(self._present(self._replacement_link(message_id, direction))
+                   for direction in ("previous", "next"))
+
+    @staticmethod
+    def _batch(directory: Path, budget: int) -> list[str]:
+        if directory.is_symlink():
+            raise Denied("Unsafe queue metadata directory")
+        try:
+            with os.scandir(directory) as entries:
+                return [entry.name for entry in itertools.islice(entries, budget)]
+        except FileNotFoundError:
+            return []
+
+    def _migrate_identities(self, stamp: dt.datetime, budget: int) -> tuple[bool, int]:
+        """Drain the frozen legacy directory and discover captured message high-water.
+
+        Bounded, replayable migration over every captured sequence (including
+        count-retained history): each pass examines at most ``budget`` slots
+        across legacy ids and message sequences. It reconstructs missing id
+        pointers with migration grace, verifies known identities and
+        operation/relationship metadata, and never releases a new caller id
+        until discovery completes.
+        """
+        name = self._relative("identity-migration.json")
+        state = self._retention_json(name, "Corrupt queue identity migration")
+        current, legacy = (self.root / self._relative(part) for part in ("ids", "ids-legacy"))
+        if state is None:
+            if any(path.is_symlink() or (path.exists() and not path.is_dir())
+                   for path in (current, legacy)):
+                raise Denied("Unsafe queue identity directory")
+            if current.exists() and not legacy.exists():
+                current.rename(legacy)
+                sync_dir(legacy.parent)
+            scan = {queue: 1 for queue in sorted(self.queues)}
+            state = {"at": stamp.isoformat(timespec="seconds"), "done": False, "scan": scan}
+            if not legacy.exists() and all(self._stored_head(q) < 1 for q in scan):
+                state["done"] = True
+            atomic_write(self.root / name, canonical(state))
+        if (not isinstance(state, dict) or set(state) - {"at", "done", "scan"}
+                or not {"at", "done"} <= set(state)
+                or type(state["done"]) is not bool):
+            raise Denied("Corrupt queue identity migration")
+        _instant(state["at"], "identity migration time")
+        scan = state.get("scan")
+        if scan is None:
+            scan = {queue: 1 for queue in sorted(self.queues)}
+            state = {"at": state["at"], "done": False, "scan": scan}
+            atomic_write(self.root / name, canonical(state))
+        if not isinstance(scan, dict):
+            raise Denied("Corrupt queue identity migration")
+        for queue, nxt in list(scan.items()):
+            if queue not in self.queues or type(nxt) is not int or not 1 <= nxt <= INTEGER_LIMIT + 1:
+                raise Denied("Corrupt queue identity migration")
+        for queue in sorted(self.queues):
+            if queue not in scan:
+                scan[queue] = 1
+        if state["done"]:
+            if self._present(legacy):
+                raise Denied("Unexpected legacy queue identities after migration")
+            return True, 0
+        drain_budget = max(1, budget // 2)
+        names = self._batch(legacy, drain_budget)
+        for entry in names:
+            path = legacy / entry
+            if entry.startswith(ATOMIC_WRITE_TEMP_PREFIX) and path.is_file() and not path.is_symlink():
+                self._unlink_synced(path)
+                continue
+            if not entry.endswith(".json"):
+                raise Denied("Corrupt legacy queue identity entry")
+            message_id = _id(path.stem, "legacy id")
+            old = self._pointer_at("ids-legacy", message_id)
+            if old is None:
+                raise Denied("Missing legacy queue identity")
+            pointer = self._pointer_at("ids", message_id) or old
+            queue, seq = old["queue"], old["seq"]
+            if (pointer["queue"], pointer["seq"]) != (queue, seq) or seq > self._stored_head(queue):
+                raise Denied("Conflicting legacy queue identity")
+            message = self._message(queue, seq)
+            if message is not None:
+                if message.get("id") != message_id:
+                    raise Denied("Legacy queue identity does not match its body")
+                self._refs(message.get("refs", ()))
+                by = self._replaced_by(queue, seq)
+                if by is not None:
+                    self._link_replacement(by, "previous", message)
+                if message.get("replaces") is not None:
+                    self._link_replacement(message["replaces"], "next", message)
+            else:
+                fact = self._removed(queue, seq)
+                if self._removed_record_present(queue, seq):
+                    if fact is None or fact.get("id", message_id) != message_id:
+                        raise Denied("Conflicting legacy removal fact")
+                    if "id" not in fact:
+                        self._invalidate_query_key(queue)
+                        atomic_write(self.root / self._relative(queue, "removed", f"{seq:020d}.json"),
+                                     canonical({**fact, "id": message_id}))
+            if "operation" not in pointer:
+                pointer = {**pointer, "legacy_at": state["at"]}
+            if current.is_symlink():
+                raise Denied("Unsafe queue identity directory")
+            atomic_write(current / entry, canonical(pointer))
+            sync_dir(current.parent)
+            if message is None and ("legacy_at" in pointer or self._last_operation(pointer)
+                                    <= self._operation_state(queue)["floor"]):
+                self._queue_tombstone(queue, seq, message_id)
+            self._unlink_synced(path)
+        drain_complete = len(names) < drain_budget
+        scan_budget = max(0, budget - len(names))
+        for queue in sorted(self.queues):
+            if scan_budget <= 0:
+                break
+            nxt = scan[queue]
+            head = self._head(queue)
+            while nxt <= head and scan_budget > 0:
+                message = self._message(queue, nxt)
+                if message is not None:
+                    if not isinstance(message.get("refs"), list) or not isinstance(message.get("body"), dict):
+                        raise Denied("Corrupt queue message")
+                    _id(message.get("id"), "legacy message id")
+                    self._actor(message.get("author"))
+                    self._refs(message["refs"])
+                    _instant(message.get("at"), "message time")
+                    if message.get("deliver_at") is not None:
+                        _instant(message["deliver_at"], "deliver_at")
+                    if message.get("replaces") is not None:
+                        _id(message["replaces"], "replaced message id")
+                    message_id = message["id"]
+                    pointer = self._id_pointer(message_id)
+                    if pointer is None:
+                        if current.is_symlink():
+                            raise Denied("Unsafe queue identity directory")
+                        self._write_once(self.root / self._relative("ids", message_id + ".json"),
+                                         {"queue": queue, "seq": nxt, "legacy_at": state["at"]})
+                        by = self._replaced_by(queue, nxt)
+                        if by is not None:
+                            self._link_replacement(by, "previous", message)
+                        if message.get("replaces") is not None:
+                            self._link_replacement(message["replaces"], "next", message)
+                    else:
+                        if (pointer["queue"], pointer["seq"]) != (queue, nxt):
+                            raise Denied("Conflicting legacy queue identity")
+                        by = self._replaced_by(queue, nxt)
+                        if by is not None:
+                            self._link_replacement(by, "previous", message)
+                        if message.get("replaces") is not None:
+                            self._link_replacement(message["replaces"], "next", message)
+                else:
+                    if self._removed_record_present(queue, nxt):
+                        fact = self._removed(queue, nxt)
+                        if fact is None:
+                            raise Denied("Corrupt queue removal fact")
+                        if "id" in fact:
+                            pointer = self._id_pointer(fact["id"])
+                            if pointer is None:
+                                if current.is_symlink():
+                                    raise Denied("Unsafe queue identity directory")
+                                self._write_once(self.root / self._relative("ids", fact["id"] + ".json"),
+                                                 {"queue": queue, "seq": nxt, "legacy_at": state["at"]})
+                                self._queue_tombstone(queue, nxt, fact["id"])
+                            elif (pointer["queue"], pointer["seq"]) != (queue, nxt):
+                                raise Denied("Conflicting legacy queue identity")
+                scan[queue] = nxt + 1
+                nxt += 1
+                scan_budget -= 1
+        scan_complete = all(scan[q] > self._head(q) for q in sorted(self.queues))
+        used = len(names) + (max(0, budget - len(names)) - scan_budget)
+        if drain_complete and scan_complete:
+            if legacy.exists():
+                try:
+                    legacy.rmdir()
+                    sync_dir(legacy.parent)
+                except OSError as exc:
+                    if exc.errno != errno.ENOTEMPTY:
+                        raise
+                    atomic_write(self.root / name, canonical({**state, "scan": scan}))
+                    return False, used
+            atomic_write(self.root / name, canonical({**state, "scan": scan, "done": True}))
+            return True, used
+        atomic_write(self.root / name, canonical({**state, "scan": scan}))
+        return False, used
+
+    def _dead_phase(self, queue: str) -> int:
+        phase = self._retention_json(self._relative(queue, "dead.json"), "Corrupt tombstone cursor")
+        if phase is None:
+            return 0
+        if set(phase) != {"phase"} or type(phase["phase"]) is not int or phase["phase"] not in (0, 1):
+            raise Denied("Corrupt tombstone cursor")
+        return phase["phase"]
+
+    def _dead_directory(self, queue: str, phase: int) -> Path:
+        return self.root / self._relative(queue, f"dead-{phase}")
+
+    @staticmethod
+    def _last_operation(pointer: dict) -> int:
+        return pointer.get("removal", pointer.get("operation", 0))
+
+    def _queue_tombstone(self, queue: str, seq: int, message_id: str) -> None:
+        name = f"{seq:020d}.json"
+        phase = self._dead_phase(queue)
+        active = self._dead_directory(queue, phase) / name
+        self._write_once(active if self._present(active) else self._dead_directory(queue, 1 - phase) / name,
+                         {"id": message_id})
+
+    def _retire_tombstone(self, queue: str, seq: int, message_id: str, state: dict,
+                          stamp: dt.datetime, age: dt.timedelta) -> bool:
+        pointer = self._id_pointer(message_id)
+        if pointer is None or (pointer["queue"], pointer["seq"]) != (queue, seq):
+            return True  # replay after pointer unlink, possibly after id reuse
+        if (self._present(self._body_path(queue, seq))
+                or self._present(self._retire_path(message_id)) or self._refs_to(message_id) or self._replacement_holds(message_id)
+                or ("legacy_at" not in pointer and not {"operation", "removal"} & pointer.keys())
+                or ("legacy_at" in pointer and stamp - _instant(pointer["legacy_at"], "legacy id time") < age)
+                or any(self._pointer_operation(message_id, pointer, key, state) is not None
+                       for key in ("operation", "removal"))):
+            return False
+        removed_path = self.root / self._relative(queue, "removed", f"{seq:020d}.json")
+        if seq > self._stored_head(queue):
+            return False
+        if self._present(removed_path):
+            fact = self._removed(queue, seq)
+            if (fact is None or fact.get("id") != message_id
+                    or not {"removal", "legacy_at"} & pointer.keys()):
+                return False  # no corrupt or ambiguous fact is evidence
+            if seq > self._retained(queue):
+                self._record_pruned(queue, seq)
+            self._invalidate_query_key(queue)
+        self._unlink_synced(removed_path)
+        self._unlink_synced(self.root / self._relative("ids", message_id + ".json"))
+        return True
+
+    def _sweep_tombstones(self, queue: str, state: dict, stamp: dt.datetime,
+                          age: dt.timedelta, budget: int) -> int:
+        phase = self._dead_phase(queue)
+        directory = self._dead_directory(queue, phase)
+        names = self._batch(directory, budget)
+        examined = len(names)
+        if not names:
+            if directory.exists():
+                directory.rmdir()
+                sync_dir(directory.parent)
+            phase = 1 - phase
+            directory = self._dead_directory(queue, phase)
+            names = self._batch(directory, max(0, budget - examined))
+            examined += len(names)
+            if not names:
+                return examined
+            atomic_write(self.root / self._relative(queue, "dead.json"), canonical({"phase": phase}))
+        for entry in names:
+            path = directory / entry
+            if entry.startswith(ATOMIC_WRITE_TEMP_PREFIX) and path.is_file() and not path.is_symlink():
+                self._unlink_synced(path)
+                continue
+            fact = self._retention_json(path.relative_to(self.root).as_posix(), "Corrupt identity tombstone")
+            if (not re.fullmatch(r"[0-9]{20}\.json", entry) or not fact or set(fact) != {"id"}
+                    or not 1 <= (seq := int(path.stem)) <= INTEGER_LIMIT):
+                raise Denied("Corrupt identity tombstone")
+            message_id = _id(fact["id"], "tombstone id")
+            if not self._retire_tombstone(queue, seq, message_id, state, stamp, age):
+                self._write_once(self._dead_directory(queue, 1 - phase) / entry, fact)
+            self._unlink_synced(path)
+        return examined
+
+    def _maintain_operations(self, declaration: Queue, stamp: dt.datetime,
+                             allowance: int | None = None) -> tuple[bool, int]:
+        if allowance is None:
+            allowance = MAX_RETENTION_SCAN
+        remaining = max(0, allowance)
+        quantum = max(1, allowance // 8)
+        done, used = self._migrate_identities(stamp, min(remaining, quantum))
+        remaining -= used
+        age = dt.timedelta(days=declaration.operation_retain_days)
+        state, used = self._expire_operations(declaration.name, stamp, age, min(remaining, quantum))
+        remaining -= used
+        if done:
+            used = self._sweep_tombstones(declaration.name, state, stamp, age, min(remaining, quantum))
+            remaining -= used
+        return done, max(0, remaining)
+
     # -- writing -----------------------------------------------------------------------------
     def _stored_head(self, queue: str) -> int:
         stored = self._optional_json(self._relative(queue, "head.json"))
@@ -493,45 +971,58 @@ class QueueStore:
     def _optional_json(self, name: str) -> Any | None:
         """Absent files (including absent parents) are normal; unsafe ones are not."""
         path = self.root / name
-        if not path.exists():
-            return None
         try:
-            return self._read_json(name)
-        except Denied:
-            if path.exists():
-                raise
-            return None
-
-    def _message(self, queue: str, seq: int) -> dict | None:
-        name = self._relative(queue, "messages", f"{seq:020d}.json")
-        try:
-            (self.root / name).lstat()
+            path.lstat()
         except FileNotFoundError:
             return None
-        message = self._read_json(name)
+        return self._read_json(name)
+
+    def _body_path(self, queue: str, seq: int) -> Path:
+        return self.root / self._relative(queue, "messages", f"{seq:020d}.json")
+
+    def _message(self, queue: str, seq: int) -> dict | None:
+        path = self._body_path(queue, seq)
+        if not self._present(path):
+            return None
+        message = self._read_json(path.relative_to(self.root).as_posix())
         if (not isinstance(message, Mapping) or message.get("queue") != queue
                 or type(message.get("seq")) is not int or message["seq"] != seq):
             raise Denied("Corrupt queue message")
         return dict(message)
 
-    def _id_pointer(self, message_id: str) -> dict | None:
-        message_id = _id(message_id, "message id")
-        pointer = self._optional_json(self._relative("ids", f"{message_id}.json"))
+    def _pointer_at(self, directory: str, message_id: str) -> dict | None:
+        pointer = self._retention_json(self._relative(directory, message_id + ".json"),
+                                       "Corrupt message id index")
         if pointer is None:
             return None
-        if not isinstance(pointer, Mapping):
-            raise Denied("Corrupt message id index")
         queue, seq = pointer.get("queue"), pointer.get("seq")
-        if (not isinstance(queue, str) or queue not in self.queues
-                or type(seq) is not int or seq < 1):
+        if (not isinstance(queue, str) or not NAME.fullmatch(queue)
+                or type(seq) is not int or not 1 <= seq <= INTEGER_LIMIT
+                or set(pointer) - {"queue", "seq", "id_generated", "operation", "removal", "legacy_at"}
+                or ("id_generated" in pointer and type(pointer["id_generated"]) is not bool)
+                or any(type(pointer[key]) is not int or not 1 <= pointer[key] <= INTEGER_LIMIT
+                       for key in ("operation", "removal") if key in pointer)
+                or ("operation" in pointer and "removal" in pointer
+                    and pointer["operation"] >= pointer["removal"])):
             raise Denied("Corrupt message id index")
-        return dict(pointer)
+        if "legacy_at" in pointer:
+            _instant(pointer["legacy_at"], "legacy id time")
+        return pointer
+
+    def _id_pointer(self, message_id: str) -> dict | None:
+        message_id = _id(message_id, "message id")
+        return (self._pointer_at("ids", message_id)
+                or self._pointer_at("ids-legacy", message_id))
 
     def _message_by_id(self, message_id: str) -> dict | None:
         pointer = self._id_pointer(message_id)
         if pointer is None:
             return None
-        return self._message(pointer["queue"], pointer["seq"])
+        self._decl(pointer["queue"])
+        message = self._message(pointer["queue"], pointer["seq"])
+        if message is not None and message.get("id") != message_id:
+            raise Denied("Message id index does not match its body")
+        return message
 
     def _replaced_path(self, queue: str, seq: int) -> Path:
         return self.root / self._relative(queue, "replaced", f"{seq:020d}.json")
@@ -690,7 +1181,8 @@ class QueueStore:
         elif (scanned, sweep) != (state.scanned, state.sweep):
             self._write_retention(queue, state, scanned=scanned, sweep=sweep)
 
-    def _prepare_retention(self, queue: str, head: int) -> tuple[_Retention, int]:
+    def _prepare_retention(self, queue: str, head: int,
+                            allowance: int | None = None) -> tuple[_Retention, int]:
         state = self._retention(queue, head)
         if state.compact_from is not None:
             # Re-publish the bounded range before unlink: the previous write
@@ -711,42 +1203,38 @@ class QueueStore:
                                           legacy_scanned=None if done else state.legacy_scanned,
                                           legacy_next=None if done else stop + 1)
             return state, 0
-        # Share the sequence budget with recovery, leaving forward work even
-        # if some retirement intents cannot yet be reconciled.
-        reconciled = self._reconcile_retirements(min(MAX_RETIRE_RECONCILE, MAX_RETENTION_SCAN // 2))
+        # Share the remaining budget with operation maintenance: body work
+        # uses whatever is left so one append/read/query never exceeds
+        # MAX_RETENTION_SCAN in total.
+        if allowance is None:
+            allowance = MAX_RETENTION_SCAN
+        remaining = max(0, allowance)
+        reconciled = self._reconcile_retirements(min(MAX_RETIRE_RECONCILE, max(1, remaining // 2)))
         if reconciled:
             state = self._retention(queue, head)
-        return state, MAX_RETENTION_SCAN - reconciled
+        return state, max(0, remaining - reconciled)
 
     def _proven_gap(self, queue: str, seq: int) -> bool:
         if self._removed_record_present(queue, seq):
             return self._removed(queue, seq) is not None
         return self._pruned(queue, seq)
 
-    def _removed_ids(self, queue: str) -> dict[tuple[str, int], str]:
-        """Id pointers naming a seq, keyed by ``(queue, seq)``.
-
-        A removal fact is keyed by sequence and carries no id, so the id index
-        is the only record that can name a removed message in a history page.
-        Unusable pointers name nothing. This scan runs only when a history
-        read has already found a removal fact, never for an ordinary read.
-        """
-        found: dict[tuple[str, int], str] = {}
-        directory = self.root / self._relative("ids")
-        if not directory.exists():
-            return found
-        if directory.is_symlink() or not directory.is_dir():
-            raise Denied("Corrupt id index directory")
-        for path in directory.glob("*.json"):
-            if not _ID.fullmatch(path.stem):
-                continue
-            try:
-                pointer = self._id_pointer(path.stem)
-            except (Denied, ValueError, RecursionError):
-                continue
-            if pointer is not None:
-                found[(pointer["queue"], pointer["seq"])] = path.stem
-        return found
+    def _is_migration_pending(self) -> bool:
+        """Whether identity discovery still holds history/removed rows."""
+        try:
+            state = self._retention_json(self._relative("identity-migration.json"),
+                                         "Corrupt queue identity migration")
+        except Denied:
+            raise
+        except (ValueError, RecursionError):
+            raise Denied("Corrupt queue identity migration")
+        if state is None:
+            return (self.root / self._relative("ids-legacy")).exists()
+        if not isinstance(state, dict) or type(state.get("done")) is not bool:
+            raise Denied("Corrupt queue identity migration")
+        if not state["done"]:
+            return True
+        return (self.root / self._relative("ids-legacy")).exists()
 
     def _removed_view(self, message_id: str, actor: str) -> dict | None:
         """The minimal view of an authorized removal, or None when unresolved."""
@@ -755,7 +1243,8 @@ class QueueStore:
             return None
         queue, seq = pointer["queue"], pointer["seq"]
         fact = self._removed(queue, seq)
-        if fact is None or not allows(self._decl(queue).read, actor):
+        if (fact is None or fact.get("id") != message_id
+                or not allows(self._decl(queue).read, actor)):
             return None
         return {"id": message_id, "seq": seq, "queue": queue, "removed": fact}
 
@@ -829,14 +1318,17 @@ class QueueStore:
 
     def _add_ref(self, target: str, message: dict) -> None:
         entries = self._updated_refs(target, message)
+        path = self.root / self._relative("refs", target, "to.json")
         if entries is not None:
             pointer = self._id_pointer(target)
             if (not isinstance(pointer, Mapping)
                     or not isinstance(pointer.get("queue"), str)):
                 raise Denied("Corrupt reference target pointer")
             self._invalidate_query_key(pointer["queue"])
-            path = self.root / self._relative("refs", target, "to.json")
             atomic_write(path, canonical(entries))
+        else:
+            sync_dir(path.parent)
+        sync_dir(path.parent.parent)
 
     def _prepare_publish(self, message: Mapping) -> None:
         """Refuse deterministic publish failures before recording an intent."""
@@ -854,7 +1346,8 @@ class QueueStore:
         mkdir(wake.parent)
         atomic_write(wake, canonical({"at": clock()}))
 
-    def _publish(self, message: dict, stamp: dt.datetime, *, id_generated=False) -> None:
+    def _publish(self, message: dict, stamp: dt.datetime, operation: dict, *,
+                 id_generated: bool, legacy: bool) -> None:
         queue, seq, message_id = message["queue"], message["seq"], message["id"]
         path = self.root / self._relative(queue, "messages", f"{seq:020d}.json")
         atomic_write(path, canonical(message), exclusive=True)
@@ -862,21 +1355,22 @@ class QueueStore:
             self._add_ref(ref, message)
         replaced = message.get("replaces")
         if replaced is not None:
-            # The replaced message is no longer delivered to anyone who has
-            # not received it; readers who did receive it get this message.
             target = self._id_pointer(replaced)
-            if target is not None and target["queue"] == queue:
-                atomic_write(self._replaced_path(queue, target["seq"]),
-                             canonical({"by": message_id}))
-        # A caller-supplied id is an idempotency key: its pointer must survive
-        # removal so a retry cannot reuse an id whose message is gone. A
-        # generated id has no such contract and its pointer would otherwise
-        # outlive the message forever, so mark it for retirement with the body.
-        pointer = {"queue": queue, "seq": seq}
-        if id_generated is True:
+            if target is None or target["queue"] != queue:
+                raise Denied("Corrupt replacement target pointer")
+            self._link_replacement(replaced, "next", message)
+            self._link_replacement(message_id, "previous", {**target, "id": replaced})
+            self._write_once(self._replaced_path(queue, target["seq"]), {"by": message_id})
+        pointer = {"queue": queue, "seq": seq, "operation": operation["operation"]}
+        if id_generated:
             pointer["id_generated"] = True
-        atomic_write(self.root / self._relative("ids", f"{message_id}.json"),
-                     canonical(pointer), exclusive=True)
+        path = self.root / self._relative("ids", message_id + ".json")
+        if legacy and (old := self._pointer_at("ids", message_id)):
+            if old != pointer and old != {k: v for k, v in pointer.items() if k != "operation"}:
+                raise Denied("Conflicting legacy append pointer")
+            atomic_write(path, canonical(pointer))
+        else:
+            self._write_once(path, pointer)
         if seq > self._stored_head(queue):
             atomic_write(self.root / self._relative(queue, "head.json"), canonical({"seq": seq}))
         declaration = self.queues.get(queue)
@@ -891,7 +1385,7 @@ class QueueStore:
             except Denied:
                 author, at = None, None
             if author is not None and allows(declaration.read, author):
-                self._write_delivery(queue, seq, author, "append", at)
+                self._write_delivery(queue, seq, author, "append", at, replay=True)
         if not self._due(message, stamp):
             # A future delivery writes no role wake, so a daemon caching its
             # next deadline would otherwise sleep through it. Bump the wake
@@ -914,24 +1408,8 @@ class QueueStore:
 
     def _recover_remove(self, intent: Mapping) -> None:
         """Finish a removal committed to the shared operation intent."""
-        if set(intent) != {"kind", "message", "removed", "woken"}:
-            raise Denied("Corrupt queue removal intent")
         message, removed, woken = intent["message"], intent["removed"], intent["woken"]
-        if not isinstance(message, Mapping) or not isinstance(removed, Mapping):
-            raise Denied("Corrupt queue removal intent")
-        queue, seq = message.get("queue"), message.get("seq")
-        if not isinstance(queue, str) or not NAME.fullmatch(queue) or type(seq) is not int or seq < 1:
-            raise Denied("Corrupt queue removal intent")
-        message_id = _id(message.get("id"), "removed message id")
-        self._actor(message.get("author"))
-        if (not isinstance(message.get("refs"), list) or len(message["refs"]) > MAX_REFS
-                or any(not isinstance(ref, str) or not _ID.fullmatch(ref)
-                       for ref in message["refs"])):
-            raise Denied("Corrupt queue removal intent")
-        if (set(removed) != {"by", "at", "id"} or removed.get("id") != message_id):
-            raise Denied("Corrupt queue removal fact")
-        self._actor(removed.get("by"))
-        _instant(removed.get("at"), "removal time")
+        queue, seq, message_id = message["queue"], message["seq"], message["id"]
         if (not isinstance(woken, list)
                 or any(not isinstance(role, str) for role in woken)
                 or len(set(woken)) != len(woken)
@@ -943,64 +1421,90 @@ class QueueStore:
         if live is not None and canonical(live) != canonical(message):
             raise Denied("Queue removal intent does not match its message")
         pointer = self._id_pointer(message_id)
-        if (pointer is None or pointer.get("queue") != queue or pointer.get("seq") != seq
-                or set(pointer) - {"queue", "seq", "id_generated"}
-                or ("id_generated" in pointer and type(pointer["id_generated"]) is not bool)):
+        if (pointer is None or pointer["queue"] != queue or pointer["seq"] != seq
+                or pointer.get("removal", intent["operation"]["operation"])
+                != intent["operation"]["operation"]):
             raise Denied("Queue removal intent does not match its id pointer")
 
         fact_path = self.root / self._relative(queue, "removed", f"{seq:020d}.json")
-        if fact_path.exists() or fact_path.is_symlink():
-            if self._removed(queue, seq) != dict(removed):
+        if self._present(fact_path):
+            if self._removed(queue, seq) != removed:
                 raise Denied("Conflicting queue removal fact")
-        else:
-            # The durable intent precedes this first externally visible fact;
-            # every subsequent write is replayable before a reader can proceed.
-            atomic_write(fact_path, canonical(dict(removed)))
-        atomic_write(self.root / self._relative("ids", message_id + ".json"),
-                     canonical({"queue": queue, "seq": seq}))
+        elif live is None:
+            raise Denied("Missing body and removal fact for pending remove")
+        self._commit_operation(intent["operation"])
+        self._write_once(fact_path, removed)
+        pointer.pop("id_generated", None)
+        pointer["removal"] = intent["operation"]["operation"]
+        atomic_write(self.root / self._relative("ids", message_id + ".json"), canonical(pointer))
         self._remove_message(queue, seq, message, pruned=False)
         for principal in woken:
             self._touch_wake(principal)
 
-    def _remove_intent_started(self, intent: Mapping) -> bool:
-        """Whether an interrupted removal has published any durable effect."""
-        try:
-            message = intent["message"]
-            queue, seq = message["queue"], message["seq"]
-            if (not isinstance(queue, str) or not NAME.fullmatch(queue)
-                    or type(seq) is not int or seq < 1):
-                return True
-            fact = self.root / self._relative(queue, "removed", f"{seq:020d}.json")
-            return (fact.exists() or fact.is_symlink()
-                    or self._message(queue, seq) is None)
-        except (KeyError, TypeError, Denied):
-            return True  # unknown state is not safe to discard
-
     def _recover(self) -> None:
-        path = self.root / self._relative("intent.json")
-        if not path.exists():
-            return
-        intent = self._read_json(self._relative("intent.json"))
-        if not isinstance(intent, Mapping):
-            raise Denied("Corrupt queue operation intent")
-        kind = intent.get("kind", "append")  # old on-disk intents were appends
+        name = self._relative("intent.json")
+        path = self.root / name
         try:
-            if kind == "remove":
-                self._recover_remove(intent)
-            elif kind == "append" and isinstance(intent.get("message"), Mapping):
-                self._prepare_publish(intent["message"])
-                self._publish(dict(intent["message"]), _instant(clock(), "now"),
-                              id_generated=intent.get("id_generated") is True)
-            else:
-                raise Denied("Corrupt queue operation intent")
-        except Denied:
-            # A deterministic append refusal can discard its uncommitted
-            # intent. A removal remains recoverable once its fact or body
-            # state shows that recovery has begun; unknown state fails closed.
-            if kind == "append" or (kind == "remove" and not self._remove_intent_started(intent)):
-                path.unlink(missing_ok=True)
-            raise
-        path.unlink()
+            path.lstat()
+        except FileNotFoundError:
+            return
+        intent = self._read_json(name)
+        if not isinstance(intent, dict) or not isinstance(intent.get("message"), dict):
+            raise Denied("Corrupt queue operation intent")
+        kind = intent.get("kind", "append")
+        message = intent["message"]
+        queue, seq = message.get("queue"), message.get("seq")
+        if (not isinstance(queue, str) or not NAME.fullmatch(queue)
+                or type(seq) is not int or not 1 <= seq <= INTEGER_LIMIT
+                or not isinstance(message.get("body"), dict) or not isinstance(message.get("refs"), list)):
+            raise Denied("Corrupt queue operation intent")
+        message_id = _id(message.get("id"), "operation message id")
+        author = self._actor(message.get("author"))
+        self._refs(message["refs"])
+        _instant(message.get("at"), "message time")
+        if message.get("deliver_at") is not None:
+            _instant(message["deliver_at"], "deliver_at")
+        if message.get("replaces") is not None:
+            _id(message["replaces"], "replaced message id")
+        removed = intent.get("removed")
+        if kind == "remove":
+            if (set(intent) - {"operation"} != {"kind", "message", "removed", "woken"}
+                    or not isinstance(removed, dict) or removed.keys() != _REMOVED_KEYS
+                    or removed["id"] != message_id):
+                raise Denied("Corrupt queue removal intent")
+            author = self._actor(removed["by"])
+            _instant(removed["at"], "removal time")
+        elif (kind != "append" or set(intent) - {"kind", "message", "id_generated", "legacy", "operation"}
+              or any(type(intent[key]) is not bool for key in ("id_generated", "legacy") if key in intent)):
+            raise Denied("Corrupt queue append intent")
+        caller = kind == "append" and not intent.get("id_generated", False)
+        if "operation" not in intent:  # pre-operation-retention intent
+            if kind == "append":
+                try:
+                    self._prepare_publish(message)
+                except Denied:
+                    if (seq > self._stored_head(queue) and self._message(queue, seq) is None
+                            and self._id_pointer(message_id) is None):
+                        self._unlink_synced(path)
+                    raise
+                intent["legacy"] = True
+            stamp = _instant(clock(), "migration time")
+            intent["operation"] = self._new_operation(message, stamp, removed, caller=caller)
+            atomic_write(path, canonical(intent))
+        operation = self._validate_operation(intent["operation"], queue)
+        if (operation["id"] != message_id or operation["seq"] != seq
+                or operation["kind"] != self._operation_kind(message, kind == "remove")
+                or operation["caller"] != caller or operation["author"] != author
+                or operation["fingerprint"] != self._fingerprint(message, removed)):
+            raise Denied("Operation record does not match its intent")
+        if kind == "remove":
+            self._recover_remove(intent)
+        else:
+            self._prepare_publish(message)
+            self._commit_operation(operation)
+            self._publish(message, _instant(clock(), "now"), operation,
+                          id_generated=not caller, legacy=intent.get("legacy", False))
+        self._unlink_synced(path)
 
     def append(self, queue: str, body: Mapping, actor: str, *, refs=None, deliver_at=None,
                id=None, replaces=None, now=None) -> dict:
@@ -1021,25 +1525,20 @@ class QueueStore:
         if id is not None:
             _id(id, "id")
         with self._locked():
+            request = {"queue": queue, "author": actor, "id": id, "body": values,
+                       "refs": list(ref_ids), "deliver_at": deliver_at, "replaces": replaces}
+            if id is not None and self._message_by_id(id) is not None:
+                return self._retry_append(request)
+            migration_done, remaining = self._maintain_operations(declaration, stamp)
+            if id is not None:
+                retry = self._retry_append(request)
+                if retry is not None:
+                    return retry
+            if not migration_done:
+                raise Busy("Queue identity migration is still discovering dependencies")
             if declaration.retain_last is not None and (deliver is not None or ref_ids):
                 raise Denied(f"Queue {declaration.name} with retain_last does not accept "
                              "refs or delayed messages")
-            # An identical retry returns the committed message without a new
-            # write, even if a reference or replacement target is now gone.
-            if id is not None:
-                pointer = self._id_pointer(id)
-                existing = self._message_by_id(id) if pointer is not None else None
-                if pointer is not None and existing is None:
-                    raise Denied(f"Message id {id} was removed and cannot be reused")
-                if existing is not None:
-                    same = (existing["queue"] == declaration.name
-                            and existing["author"] == actor and existing["body"] == values
-                            and existing["refs"] == list(ref_ids)
-                            and existing["deliver_at"] == (None if deliver is None else deliver_at)
-                            and existing.get("replaces") == replaces)
-                    if not same:
-                        raise Denied(f"Message id {id} already carries different content")
-                    return existing
             self._check_refs(ref_ids, actor)
             if replaces is not None:
                 if declaration.retain_last is not None:
@@ -1057,7 +1556,8 @@ class QueueStore:
                                  "replace the latest version")
             id_generated = id is None
             message_id = id or secrets.token_hex(16)
-            while self._id_pointer(message_id) is not None:
+            while (self._id_pointer(message_id) is not None or self._replacement_holds(message_id)
+                   or self._refs_to(message_id)):
                 if id is not None:
                     raise Denied(f"Message id {id} already exists")
                 message_id = secrets.token_hex(16)
@@ -1069,22 +1569,22 @@ class QueueStore:
             if replaces is not None:
                 message["replaces"] = replaces
             self._prepare_publish(message)
-            atomic_write(self.root / self._relative("intent.json"),
-                         canonical({"message": message, "id_generated": id_generated}))
+            operation = self._new_operation(message, stamp, caller=not id_generated)
+            atomic_write(self.root / self._relative("intent.json"), canonical({
+                "message": message, "id_generated": id_generated, "operation": operation,
+            }))
             self._recover()
             if declaration.retain_last is not None:
-                self._retain_last(declaration.name, declaration)
+                self._retain_last(declaration.name, declaration, remaining)
             else:
-                self._retain(declaration.name, declaration, stamp)
+                self._retain(declaration.name, declaration, stamp, remaining)
             return message
 
     def remove(self, message_id: str, actor: str, *, now=None) -> dict:
         """Remove one message under its queue's declared ``remove`` authority.
 
         A durable operation intent precedes the removal fact and body unlink;
-        the next queue access recovers it before returning a body. An explicit
-        removal keeps the id resolvable as a tombstone, like a caller-supplied
-        id, so by-id reads can report who removed it instead of losing the id.
+        the next consuming access recovers it before returning a body.
         A queue may declare removal wakes: the readers are selected from
         delivery facts before those facts are unlinked, and touched only
         after the removal commits, so a failed removal never wakes anyone.
@@ -1098,7 +1598,7 @@ class QueueStore:
                 raise Denied(f"No message {message_id}")
             queue, seq = pointer["queue"], pointer["seq"]
             message = self._message(queue, seq)
-            if message is None:
+            if message is None or message.get("id") != message_id:
                 raise Denied(f"No message {message_id}")
             declaration = self._decl(message["queue"])
             author = self._actor(message.get("author"))
@@ -1112,13 +1612,15 @@ class QueueStore:
                               if (principal.startswith("role:") and principal != "role:*"
                                   and allows(declaration.read, principal)
                                   and self.delivered(queue, seq, principal)))
+            self._maintain_operations(declaration, stamp)
             removed = {"by": actor, "at": stamp.isoformat(timespec="seconds"),
                        "id": message_id}
+            operation = self._new_operation(message, stamp, removed)
             # From this point the removal is committed: recovery completes its
             # fact, id tombstone, body cleanup and wakes before any later read.
             atomic_write(self.root / self._relative("intent.json"), canonical({
                 "kind": "remove", "message": message, "removed": removed,
-                "woken": list(woken),
+                "woken": list(woken), "operation": operation,
             }))
             self._recover()
             return {"id": message_id, "seq": seq, "queue": queue, "removed": removed}
@@ -1153,7 +1655,8 @@ class QueueStore:
         _instant(stored["at"], "delivery time")
         return dict(stored)
 
-    def _write_delivery(self, queue: str, seq: int, actor: str, unit: str, at: str) -> dict:
+    def _write_delivery(self, queue: str, seq: int, actor: str, unit: str, at: str, *,
+                        replay: bool = False) -> dict:
         """Create one fact inside the lock; the first writer's bytes win."""
         if (not isinstance(unit, str) or len(unit) > _DELIVERY_UNIT_MAX
                 or "\x00" in unit):
@@ -1161,11 +1664,16 @@ class QueueStore:
         at = _instant(at, "delivery time").isoformat(timespec="seconds")
         existing = self._delivery(queue, seq, actor)
         if existing is not None:
+            if replay:
+                directory = self._delivery_dir(queue, seq)
+                sync_dir(directory)
+                sync_dir(directory.parent)
+                self._extend_skip(queue, seq, actor)
             return existing
         # Retire joined continuations before the new fact becomes visible.
         self._invalidate_query_key(queue)
         record = {"unit": unit, "at": at}
-        atomic_write(self._delivery_path(queue, seq, actor), canonical(record), exclusive=True)
+        self._write_once(self._delivery_path(queue, seq, actor), record)
         # Every fact write extends the derived runs; callers hold the queue
         # lock, so the index and the facts it summarizes move together.
         self._extend_skip(queue, seq, actor)
@@ -1276,6 +1784,9 @@ class QueueStore:
             if message is None:
                 return
             runs, gates = self._skip_index(queue, actor, self._head(queue))
+            if any(start <= seq <= end for start, end in runs):
+                sync_dir(path.parent)
+                return
             runs, gates = list(runs), list(gates)
             gates = [gate for gate in gates if gate[0] != seq]
             deadline = message.get("deliver_at")
@@ -1308,6 +1819,7 @@ class QueueStore:
             atomic_write(path, canonical({"runs": [list(run) for run in runs],
                                           "gates": [list(gate) for gate in gates],
                                           "until": until}))
+            sync_dir(path.parent.parent)
         except (Denied, ValueError, RecursionError):
             path.unlink(missing_ok=True)  # a corrupt summary licenses no skip
 
@@ -1339,6 +1851,7 @@ class QueueStore:
             raise Denied("delivery unit must be a bounded string")
         stamp = _instant(now, "now") if now is not None else _instant(clock(), "now")
         with self._locked():
+            migration_done, remaining = self._maintain_operations(declaration, stamp)
             head = self._head(declaration.name)
             seq = (cursor if cursor is not None
                    else max(self._retained(declaration.name), 0))
@@ -1347,7 +1860,6 @@ class QueueStore:
                                       stamp=stamp, compact=True)
                      if cursor is None else ((), ()))
             rows, delayed = [], False
-            removed_ids = None
             # Bound the page by rows returned, not by positions examined:
             # already-delivered rows are skipped and must never push a later
             # undelivered message out of reach. The scan still stops at a
@@ -1367,20 +1879,19 @@ class QueueStore:
                     break
                 seq = candidate
                 if message is None:
-                    # History can name a removed message only while its
-                    # validated fact and the pointer carrying its id survive.
+                    # History names a removed message only with its complete
+                    # inline fact; legacy facts without an id never produce a
+                    # partial row.
                     fact = (self._removed(declaration.name, candidate)
                             if cursor is not None else None)
                     if fact is not None:
                         message_id = fact.get("id")
                         if message_id is None:
-                            # A legacy fact has no inline id; find it only then.
-                            if removed_ids is None:
-                                removed_ids = self._removed_ids(declaration.name)
-                            message_id = removed_ids.get((declaration.name, candidate))
-                        if message_id is not None:
-                            rows.append({"id": message_id, "seq": candidate,
-                                         "queue": declaration.name, "removed": fact})
+                            if not migration_done:
+                                raise Busy("Queue identity migration is still discovering dependencies")
+                            raise Denied("Legacy removal fact is missing its id")
+                        rows.append({"id": message_id, "seq": candidate,
+                                     "queue": declaration.name, "removed": fact})
                     continue
                 if cursor is None and not self._awaits(declaration.name, candidate, actor):
                     continue
@@ -1388,10 +1899,14 @@ class QueueStore:
                     self._write_delivery(declaration.name, candidate, actor, unit,
                                          stamp.isoformat(timespec="seconds"))
                 rows.append(self._view(message))
-            if declaration.retain_last is not None:
-                self._retain_last(declaration.name, declaration)
-            else:
-                self._retain(declaration.name, declaration, stamp)
+            # Do not prune an undiscovered legacy body: it may be the only
+            # durable source of an id and its dependencies. Appends already
+            # wait for this migration; keep retention consistent with that hold.
+            if migration_done:
+                if declaration.retain_last is not None:
+                    self._retain_last(declaration.name, declaration, remaining)
+                else:
+                    self._retain(declaration.name, declaration, stamp, remaining)
             return {"messages": rows, "next": seq, "head": head,
                     "more": seq < head, "delayed": delayed}
 
@@ -1598,7 +2113,7 @@ class QueueStore:
                 return None  # head-of-line: no later deadline can be reached
         return None
 
-    def _read_by_id(self, id: str, actor: str) -> dict:
+    def _read_by_id(self, id: str, actor: str, stamp: dt.datetime) -> dict:
         """Grant-checked body lookup by id; callers decide its due contract.
 
         ``refs`` uses this listing path so an authorized reader can still
@@ -1606,14 +2121,38 @@ class QueueStore:
         (``message``, including nested opening bodies) requires the body due.
         """
         message_id = _id(id, "message id")
-        actor = self._actor(actor)
+        pointer = self._id_pointer(message_id)
+        if pointer is None:
+            raise Denied(f"No message {message_id}")
+        queue, seq = pointer["queue"], pointer["seq"]
+        declaration = self._decl(queue)
+        if not allows(declaration.read, actor):
+            if self._present(self._body_path(queue, seq)):
+                self._grant(queue, actor, write=False)
+            raise Denied(f"No message {message_id}")
+        self._maintain_operations(declaration, stamp)
         message = self._message_by_id(message_id)
         if message is None:
             removed = self._removed_view(message_id, actor)
             if removed is not None:
                 return removed
+            # Reconstruct a missing inline id on demand when the pointer names
+            # this exact slot; history without an id still fails closed below.
+            try:
+                pointer = self._id_pointer(message_id)
+            except Denied:
+                pointer = None
+            if pointer is not None:
+                fact = self._removed(pointer["queue"], pointer["seq"])
+                if fact is not None and "id" not in fact:
+                    self._invalidate_query_key(pointer["queue"])
+                    atomic_write(self.root / self._relative(pointer["queue"], "removed",
+                                                             f"{pointer['seq']:020d}.json"),
+                                 canonical({**fact, "id": message_id}))
+                    return {"id": message_id, "seq": pointer["seq"],
+                            "queue": pointer["queue"],
+                            "removed": {**fact, "id": message_id}}
             raise Denied(f"No message {message_id}")
-        self._grant(message["queue"], actor, write=False)
         return message
 
     def message(self, id: str, actor: str, *, unit=None, now=None) -> dict:
@@ -1633,7 +2172,7 @@ class QueueStore:
         # Complete any committed operation before resolving the id; otherwise
         # a by-id read could expose a body whose removal intent is pending.
         with self._locked(migrate=False):
-            message = self._read_by_id(id, actor)
+            message = self._read_by_id(id, actor, stamp)
             if "removed" in message:
                 return message  # no body, no due check and no delivery credit
             if not self._due(message, stamp):
@@ -1665,7 +2204,7 @@ class QueueStore:
         # Hold one lock for recovery, lookup and page construction so a committed
         # removal cannot race a reference listing that would otherwise expose it.
         with self._locked(migrate=False):
-            message = self._read_by_id(id, actor)
+            message = self._read_by_id(id, actor, stamp)
             if direction == "from":
                 ids = sorted(set(message.get("refs", ())))
             else:
@@ -1686,6 +2225,26 @@ class QueueStore:
                     removed = self._removed_view(item, actor)
                     if removed is not None:
                         rows.append(removed)
+                        continue
+                    # No silent omission: an authorized removed referrer with a
+                    # present fact must resolve, not disappear.
+                    try:
+                        pointer = self._id_pointer(item)
+                    except Denied:
+                        continue
+                    if pointer is not None:
+                        queue, seq = pointer["queue"], pointer["seq"]
+                        fact = self._removed(queue, seq)
+                        if (fact is not None and fact.get("id") == item
+                                and allows(self._decl(queue).read, actor)):
+                            # Unreachable with the strict view above, kept for
+                            # explicitness.
+                            raise Denied("Legacy removal fact is missing its id")
+                        if (fact is not None and fact.get("id") is None
+                                and allows(self._decl(queue).read, actor)):
+                            if self._is_migration_pending():
+                                raise Busy("Queue identity migration is still discovering dependencies")
+                            raise Denied("Legacy removal fact is missing its id")
                     continue
                 if not allows(self._decl(referred["queue"]).read, actor):
                     continue
@@ -1721,6 +2280,7 @@ class QueueStore:
         for entry in entries:
             entry.unlink()
         directory.rmdir()
+        sync_dir(directory.parent)
 
     def _remove_skip(self, queue: str, seq: int) -> None:
         """Retire one removed message from every reader's derived runs."""
@@ -1760,7 +2320,7 @@ class QueueStore:
         return self.root / self._relative("retire", f"{message_id}.json")
 
     def _write_retire_intent(self, message_id: str, queue: str, seq: int,
-                             id_generated: bool, refs: list, *, pruned: bool) -> None:
+                             id_generated: bool, refs: list, *, pruned: bool, replaces: str | None) -> None:
         """Record refs and the generated-id fact before any body unlink."""
         _id(message_id, "message id")
         if queue not in self.queues:
@@ -1775,7 +2335,8 @@ class QueueStore:
             raise Denied("Corrupt message refs")
         path = self._retire_path(message_id)
         atomic_write(path, canonical({"id": message_id, "queue": queue, "seq": seq,
-                                      "id_generated": id_generated, "refs": list(refs), "pruned": pruned}))
+                                      "id_generated": id_generated, "refs": refs, "pruned": pruned,
+                                      **({"replaces": replaces} if replaces is not None else {})}))
         sync_dir(path.parent.parent)
 
     def _read_retire_intent(self, path: Path) -> dict | None:
@@ -1788,7 +2349,10 @@ class QueueStore:
         except (Denied, ValueError, RecursionError):
             return None
         if (not isinstance(stored, Mapping)
-                or set(stored) not in (_RETIRE_KEYS, _RETIRE_KEYS - {"pruned"}, _LEGACY_RETIRE_KEYS)
+                or set(stored) not in (_RETIRE_KEYS, _RETIRE_KEYS - {"replaces"},
+                                       _RETIRE_KEYS - {"replaces", "pruned"}, _LEGACY_RETIRE_KEYS)
+                or ("replaces" in stored and stored["replaces"] is not None
+                    and (not isinstance(stored["replaces"], str) or not _ID.fullmatch(stored["replaces"])))
                 or stored["id"] != path.stem or not isinstance(stored["queue"], str)
                 or stored["queue"] not in self.queues
                 or type(stored["seq"]) is not int or stored["seq"] < 1
@@ -1809,15 +2373,7 @@ class QueueStore:
                 and (pointer.get("id_generated") is True) == intent["id_generated"])
 
     def _retire_pointer(self, intent: Mapping) -> None:
-        """Unlink a validated generated pointer, then its intent.
-
-        Called only after the body and its dependent facts are gone. An absent
-        pointer means an earlier pass finished the unlink and only the intent
-        remains. A caller tombstone is never unlinked: an intent with
-        ``id_generated`` False expires while keeping its pointer. A pointer
-        that is corrupt or is not the pointer the intent names licenses no
-        deletion, and keeps both records.
-        """
+        """Unlink a dependency-free generated id or enqueue a reserved identity."""
         message_id = intent["id"]
         try:
             pointer = self._id_pointer(message_id)
@@ -1826,9 +2382,13 @@ class QueueStore:
         if pointer is not None:
             if not self._matches_retire_intent(pointer, intent):
                 return
-            if intent["id_generated"]:
-                (self.root / self._relative("ids", message_id + ".json")).unlink(missing_ok=True)
-        self._retire_path(message_id).unlink(missing_ok=True)
+            if (intent["id_generated"] and not (self.root / self._relative("ids-legacy")).exists()
+                    and not self._refs_to(message_id) and not self._replacement_holds(message_id)):
+                self._unlink_synced(self.root / self._relative("ids", message_id + ".json"))
+            elif ("legacy_at" in pointer or 0 < self._last_operation(pointer)
+                  <= self._operation_state(intent["queue"])["floor"]):
+                self._queue_tombstone(intent["queue"], intent["seq"], message_id)
+        self._unlink_synced(self._retire_path(message_id))
 
     def _reconcile_retirements(self, limit: int | None = None) -> int:
         """Replay cleanup for absent bodies; never unlink a live body here."""
@@ -1893,7 +2453,12 @@ class QueueStore:
         queue, seq = intent["queue"], intent["seq"]
         self._remove_delivery(queue, seq)
         self._remove_skip(queue, seq)
-        self._replaced_path(queue, seq).unlink(missing_ok=True)
+        by = self._replaced_by(queue, seq)
+        if by is not None:
+            self._unlink_replacement(by, "previous", intent)
+            self._unlink_synced(self._replaced_path(queue, seq))
+        if intent.get("replaces") is not None:
+            self._unlink_replacement(intent["replaces"], "next", intent)
         for ref in intent["refs"]:
             self._remove_ref(ref, intent["id"])
         self._retire_pointer(intent)
@@ -1917,7 +2482,11 @@ class QueueStore:
             pointer = None  # never delete a pointer we cannot validate
         generated = (isinstance(pointer, Mapping) and pointer.get("id_generated") is True
                      and pointer.get("queue") == queue and pointer.get("seq") == seq)
-        self._write_retire_intent(message_id, queue, seq, generated, list(refs), pruned=pruned)
+        replaces = message.get("replaces")
+        if replaces is not None:
+            _id(replaces, "replaced message id")
+        self._write_retire_intent(message_id, queue, seq, generated, refs, pruned=pruned,
+                                  replaces=replaces)
         covered = False
         if pruned:
             if self._removed_record_present(queue, seq):
@@ -1928,15 +2497,12 @@ class QueueStore:
             # marker left by an earlier interrupted retention attempt.
             self._clear_pruned(queue, seq)
         self._invalidate_query_key(queue)
-        body = self.root / self._relative(queue, "messages", f"{seq:020d}.json")
-        body.unlink(missing_ok=True)
-        if pruned:
-            sync_dir(body.parent)
-            if covered:
-                # Count retention can leave a referenced body below the prefix.
-                self._clear_pruned(queue, seq)
+        self._unlink_synced(self._body_path(queue, seq))
+        if covered:
+            # Count retention can leave a referenced body below the prefix.
+            self._clear_pruned(queue, seq)
         self._finish_retirement({"id": message_id, "queue": queue, "seq": seq,
-                                 "id_generated": generated, "refs": list(refs)})
+                                 "id_generated": generated, "refs": refs, "replaces": replaces})
 
     def _remove_ref(self, target: str, message_id: str) -> None:
         entries = self._refs_to(target)
@@ -1953,7 +2519,16 @@ class QueueStore:
         if remaining:
             atomic_write(path, canonical(remaining))
             return
-        path.unlink(missing_ok=True)
+        self._unlink_synced(path)
+        try:
+            path.parent.rmdir()
+        except FileNotFoundError:
+            pass
+        except OSError as exc:
+            if exc.errno != errno.ENOTEMPTY:
+                raise
+        else:
+            sync_dir(path.parent.parent)
         # A count-retained message kept only for this referrer is past its
         # queue's scan prefix, so nothing will reconsider it. Its last
         # referrer is gone: remove it here, where the ref was written, rather
@@ -1976,10 +2551,10 @@ class QueueStore:
         """Validated retained prefix of ``retain.json`` (0 when absent)."""
         return self._retention(queue).seq
 
-    def _retain_last(self, queue: str, declaration: Queue) -> None:
+    def _retain_last(self, queue: str, declaration: Queue, allowance: int | None = None) -> None:
         """Keep the newest count; refs to older bodies keep them id-addressable."""
         head = self._stored_head(queue)
-        state, budget = self._prepare_retention(queue, head)
+        state, budget = self._prepare_retention(queue, head, allowance)
         prefix = state.seq
         for seq in range(prefix + 1, min(head - declaration.retain_last, prefix + budget) + 1):
             message = self._message(queue, seq)
@@ -1992,10 +2567,11 @@ class QueueStore:
         if prefix != state.seq:
             self._finish_retention(queue, prefix, max(state.scanned, prefix), prefix + 1)
 
-    def _retain(self, queue: str, declaration: Queue, stamp: dt.datetime) -> None:
+    def _retain(self, queue: str, declaration: Queue, stamp: dt.datetime,
+                allowance: int | None = None) -> None:
         """Revisit a pinned prefix and scan new work, never using scan progress as proof."""
         head = self._stored_head(queue)
-        state, budget = self._prepare_retention(queue, head)
+        state, budget = self._prepare_retention(queue, head, allowance)
         if not budget:
             return
         prefix, scanned, sweep = state.seq, state.scanned, state.sweep
@@ -2043,8 +2619,8 @@ class QueueStore:
             if self._refs_to(message["id"]):
                 prefix_examined = seq
                 break
-            deletable.append({"queue": queue, "seq": seq, "id": message["id"],
-                              "refs": message.get("refs", [])})
+            deletable.append({key: message[key] for key in
+                              ("queue", "seq", "id", "refs", "replaces") if key in message})
             new_prefix = prefix_examined = seq
 
         # The prefix phase already examined everything through this point.
@@ -2096,8 +2672,8 @@ class QueueStore:
                     tail_blocked = True
                     tail_examined = seq
                     continue
-                deletable.append({"queue": queue, "seq": seq, "id": message["id"],
-                                  "refs": message.get("refs", [])})
+                deletable.append({key: message[key] for key in
+                                  ("queue", "seq", "id", "refs", "replaces") if key in message})
                 if not tail_blocked:
                     new_prefix = seq
                 tail_examined = seq
