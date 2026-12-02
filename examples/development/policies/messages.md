@@ -45,10 +45,13 @@ authoritative; legacy wait objects are preserved without being reinterpreted.
 A work item is a message. A transition, wait or completion is a later message
 referring to the earlier message it changes. A wait is visible work context,
 not a kernel wait state or a gate that hides the item. In this example, an
-outside-fact wait is an immediately delivered `kind=wait` message whose `body`
-is a JSON object describing the fact, its source, the queue expected to carry
-it (usually `proposals` or `notices`), and the observation that triggers
-reevaluation. These are userland fields, not kernel schema. Do not set
+outside-fact wait is an immediately delivered `kind=wait` message whose
+`body` is a string containing JSON text for an object describing the fact, its
+source, the queue expected to carry it (usually `proposals` or `notices`), and
+the observation that triggers reevaluation. The `work` schema declares this
+field as a string: encode the object as JSON text when writing the message, and
+decode that string before interpreting it. These are userland fields, not
+kernel schema. Do not set
 `deliver_at` to guess when an external fact will become true, and do not change
 the item to `blocked` merely because that fact is absent. Both shipped `work`
 declarations use `retain_days = 0`, so messages do not expire by age; before cutover,

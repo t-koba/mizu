@@ -47,6 +47,8 @@ class ShippedQueueDeclarations(unittest.TestCase):
                 self.assertEqual(fields["status"].values,
                                  ("open", "doing", "blocked", "done", "dropped"))
                 self.assertEqual(fields["holder"].type, "principal")
+                self.assertEqual(fields["body"].type, "string")
+                self.assertEqual(fields["body"].max, 32768)
                 self.assertEqual(fields["checks"].max_items, 64)
 
     def test_outside_fact_work_waits_use_visible_messages_and_waking_queues(self):
@@ -61,7 +63,9 @@ class ShippedQueueDeclarations(unittest.TestCase):
         work = " ".join(policy.split("## work", 1)[1].split()).lower()
         self.assertIn("until cutover", work)
         self.assertIn("immediately delivered `kind=wait` message", work)
-        self.assertIn("json object describing the fact, its source", work)
+        self.assertIn("`body` is a string containing json text", work)
+        self.assertIn("encode the object as json text", work)
+        self.assertIn("decode that string before interpreting it", work)
         self.assertIn("do not set `deliver_at`", work)
         self.assertIn("both shipped `work` declarations use `retain_days = 0`", work)
         self.assertIn("only `host` and `operator` may explicitly remove conversion messages", work)
