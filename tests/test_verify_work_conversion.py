@@ -19,10 +19,11 @@ from pathlib import Path
 from unittest.mock import call, patch
 
 import support  # noqa: F401  (puts src on the path)
-from support import Fixture, bind_delivery, configure
+from support import Fixture, bind_delivery, configure, write_fixture_json
 from mizu.config import load
 from mizu.fs import canonical
 from mizu.project import initialize
+from mizu.work_items import MAX_REVISIONS
 
 ROOT = Path(__file__).resolve().parents[1]
 GATE_SCRIPT = ROOT / "examples" / "development" / "verify_work_conversion.py"
@@ -172,6 +173,61 @@ class CutoverGate(Fixture):
         self.assertEqual(self.fingerprint(), before_files)
         self.assertEqual(self.store.current_items(), before_records)
 
+
+    def test_retired_item_sidecar_projects_dropped_and_passes_the_gate(self):
+        reason = "Retired at the revision limit"
+        item = self.make_item("gate-retired", "Retired", "Retired description")
+        self.store.transition(item, expected_rev=1, status="doing", actor="worker",
+                              reason="Claimed")
+        snapshot = self.make_snapshot("gate-retirement-run")
+        bind_delivery(self.project, item, snapshot["id"], expected_rev=2)
+        directory = self.project.root / "work-items" / item
+        template = json.loads((directory / "3.json").read_text(encoding="utf-8"))
+        previous = template
+        for rev in range(4, MAX_REVISIONS):
+            status = "open" if rev % 2 == 0 else "doing"
+            record = {**template, "rev": rev, "status": status,
+                      "holder": "worker" if status == "doing" else None,
+                      "transition": {"from": previous["status"], "to": status}}
+            write_fixture_json(directory / f"{rev}.json", record)
+            previous = record
+        self.store.transition(item, expected_rev=MAX_REVISIONS - 1, status="doing",
+                              actor="worker", snapshot_id=snapshot["id"])
+        self.store.transition(item, expected_rev=MAX_REVISIONS, status="dropped",
+                              actor="worker", reason=reason)
+        retirement = json.loads((directory / "retirement.json").read_text(encoding="utf-8"))
+        self.assertEqual(retirement["request"]["expected_rev"], MAX_REVISIONS)
+        self.assertEqual(retirement["request"]["status"], "dropped")
+        expected = self.store.current_items()
+        self.assertEqual(len(expected), 1)
+        self.assertEqual(expected[0]["status"], "dropped")
+        self.assertEqual(expected[0]["rev"], MAX_REVISIONS)
+        self.assertEqual(expected[0]["reason"], reason)
+        before_files = self.fingerprint()
+
+        planned = self.run_script(CONVERT_SCRIPT, "--project-root", str(self.project.root),
+                                  "--item", item, "--dry-run")
+        self.assertEqual(planned.returncode, 0, planned.stderr)
+        messages = [json.loads(line) for line in planned.stdout.splitlines()]
+        completion = messages[-2]["body"]
+        self.assertEqual(completion["kind"], "completion")
+        self.assertEqual(completion["status"], "dropped")
+        self.assertEqual(completion["reason"], reason)
+        self.assertEqual(completion["rev"], MAX_REVISIONS)
+        self.assertNotIn("snapshot", completion)
+        self.assertNotIn("checks", completion)
+        self.assertNotIn("holder", completion)
+
+        queue = self.project.kernel_queues
+        for message in messages:
+            queue.append("work", message["body"], "host", id=message["id"],
+                         refs=message.get("refs", []))
+        gate = self.run_script(GATE_SCRIPT, "--project-root", str(self.project.root))
+        self.assertEqual(gate.returncode, 0, gate.stderr)
+        self.assertEqual(json.loads(gate.stdout),
+                         {"project": "sample", "checked": 1, "matched": True})
+        self.assertEqual(self.store.current_items(), expected)
+        self.assertEqual(self.fingerprint(), before_files)
 
     def test_gate_refuses_a_same_named_project_from_another_config(self):
         dropped = self.make_item("gate-wrong-root", "Unconverted", "Source A")
