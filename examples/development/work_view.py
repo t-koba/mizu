@@ -61,8 +61,9 @@ that bundle to bind the digest before accepting the completion, so the attested
 evidence stays inspectable after the dedicated store is retired. Native live
 seeds start open and unheld. For live ``role:worker`` transitions, ``doing``
 assigns ``role:worker``, ``blocked`` retains the existing holder or assigns
-``role:worker``, and ordinary open or terminal transitions release the holder;
-live wait overlays cannot change it, and completion metadata cannot claim one.
+``role:worker``, and ordinary open or terminal transitions release the holder.
+A worker cannot transition an open item held by another principal. Live wait
+overlays cannot change the holder, and completion metadata cannot claim one.
 Host-authored archival rows remain projections and keep their recorded holder.
 Its byte bound
 is the durable work-item event ceiling, not the evidence-object ceiling.
@@ -202,6 +203,9 @@ def check_live_transition(current: dict, row: dict, body: dict) -> None:
     author = row.get("author")
     if author != "role:worker":
         return  # Host-authored conversion history is a projection, not an action.
+    if (current["status"] == "open"
+            and current.get("holder") not in (None, author)):
+        raise ConversionError("live transition does not own held-open work")
     status = body["status"]
     expected = (author if status == "doing" else
                 (current.get("holder") or author) if status == "blocked" else None)

@@ -81,8 +81,9 @@ author is checked by userland replay, and any live event not authored by the
 worker refuses the view. A native live seed starts open and unheld. Each
 live transition's holder follows the source rule for its status: `doing` assigns
 `role:worker`, `blocked` keeps an existing holder or assigns `role:worker`, and
-ordinary open or terminal transitions release the holder. Live wait overlays
-cannot change it, and completion metadata cannot claim one. These checks apply
+ordinary open or terminal transitions release the holder. A worker cannot
+transition an open item held by another principal. Live wait overlays cannot
+change the holder, and completion metadata cannot claim one. These checks apply
 to authenticated live worker rows; host-authored deterministic inventory/v1/v2
 messages and chain seals remain archival conversion evidence, never live
 descendants, with their recorded holder kept as data.

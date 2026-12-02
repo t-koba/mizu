@@ -1044,6 +1044,50 @@ class ReplayRules(unittest.TestCase):
         inventory["id"] = VIEW.inventory_message_id(ITEM_B, 3, "doing")
         self.assertEqual(VIEW.project([inventory], SCHEMA)[0]["holder"], "role:reviewer")
 
+    def test_live_worker_cannot_take_another_roles_held_open_item(self):
+        def history(holder):
+            events = [
+                row("item", ITEM_A, 1, 1, author="host", status="open"),
+                row("transition", ITEM_A, 2, 2, author="host", status="blocked",
+                    holder=holder),
+                row("wait", ITEM_A, 2, 3, author="host", status="blocked",
+                    holder=holder, body='{"kind":"code_change"}'),
+                row("transition", ITEM_A, 3, 4, author="host", status="open",
+                    holder=holder),
+            ]
+            previous = None
+            for event in events:
+                event["id"] = VIEW.chain_message_id(
+                    ITEM_A, event["body"]["rev"], event["body"]["kind"])
+                event["refs"] = [] if previous is None else [previous]
+                previous = event["id"]
+            manifest = VIEW.chain_manifest(events)
+            seal = {
+                "seq": 5,
+                "id": VIEW.chain_seal_id(ITEM_A, manifest["count"], manifest["digest"]),
+                "author": "host",
+                "body": {"kind": "transition", "item": ITEM_A, "rev": 3,
+                         "title": "Title", "status": "open",
+                         "reason": VIEW.CHAIN_SEAL_REASON,
+                         "body": VIEW.canonical(manifest).decode("utf-8").rstrip("\n")},
+                "refs": [previous], "queue": "work",
+            }
+            live = row("transition", ITEM_A, 4, 6, author="role:worker",
+                        status="doing", holder="role:worker")
+            live["refs"] = [previous]
+            return [*events, seal, live]
+
+        reviewer_history = history("role:reviewer")
+        archived = VIEW.project(reviewer_history[:-1], SCHEMA)
+        self.assertEqual((archived[0]["status"], archived[0]["holder"]),
+                         ("open", "role:reviewer"))
+        with self.assertRaisesRegex(VIEW.ConversionError,
+                                    "does not own held-open work"):
+            VIEW.project(reviewer_history, SCHEMA)
+        state = VIEW.project(history("role:worker"), SCHEMA)
+        self.assertEqual((state[0]["status"], state[0]["holder"]),
+                         ("doing", "role:worker"))
+
     def test_native_thread_requires_linked_predecessors(self):
         seed = row("item", ITEM_A, 1, 1, refs=["e" * 32])
         transition = row("transition", ITEM_A, 2, 2, status="blocked",
