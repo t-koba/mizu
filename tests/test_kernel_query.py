@@ -253,31 +253,39 @@ class KernelQueryTests(unittest.TestCase):
         with self.assertRaises(Denied):
             page(first["next"], current_source=changed)
 
-    def test_keyset_count_retries_byte_limited_root_without_double_counting(self):
-        schema = Relation("r", {"id": "str", "rank": "int", "kind": "str"}, key="id")
+    def test_keyset_count_retries_byte_limited_projection_without_double_counting(self):
+        schema = Relation("r", {"id": "str", "rank": "int", "kind": "str"}, key="id",
+                          select_only=frozenset({"payload"}))
+        payload = {"items": ["é", "\n"], "refs": ["b", "a", "b"]}
         source = MemoryKeysetSource([
-            {"id": "m1", "rank": 1, "kind": "match"},
-            {"id": "m2", "rank": 2, "kind": "match"},
+            {"id": "m1", "rank": 1, "kind": "match", "payload": payload},
+            {"id": "m2", "rank": 2, "kind": "match", "payload": payload},
         ])
-        query = {"relation": "r", "where": {"op": "eq", "field": "kind",
-                                                "value": "match"},
-                 "select": ["id"], "order": [{"field": "rank", "desc": False}],
+        query = {"relation": "r", "where": {"op": "eq", "field": "kind", "value": "match"},
+                 "select": ["id", "payload"], "order": [{"field": "rank", "desc": False}],
                  "limit": 10, "count": True}
-        def page(cursor=0):
+        projected = {"id": "m1", "payload": payload}
+        one_row = len(json.dumps(projected, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
+
+        def page(cursor=0, *, max_bytes=one_row):
             return evaluate({"r": source}, {"r": schema}, query, visible=all_fields,
-                            max_rows=10, max_bytes=len('{"id":"m1"}'), cursor=cursor,
+                            max_rows=10, max_bytes=max_bytes, cursor=cursor,
                             visibility_id="reader-1")
 
+        with self.assertRaisesRegex(LimitExceeded, "cannot hold one row"):
+            page(max_bytes=one_row - 1)
         first = page()
-        self.assertEqual(first["rows"], [{"id": "m1"}])
+        self.assertEqual(first["rows"], [projected])
         self.assertTrue(first["pending"])
+        self.assertIsNone(first["more"])
         self.assertIsNone(first["count"])
         self.assertEqual(first["next"]["after"], [1, "m1"])
         self.assertEqual(first["next"]["count"], 1)
 
         final = page(first["next"])
-        self.assertEqual(final["rows"], [{"id": "m2"}])
+        self.assertEqual(final["rows"], [{**projected, "id": "m2"}])
         self.assertFalse(final["pending"])
+        self.assertIsNone(final["next"])
         self.assertEqual(final["count"], 2)
 
     def test_keyset_source_advances_over_sparse_unindexed_predicate(self):

@@ -24,7 +24,8 @@ QUEUES = {
         "remove": ["role:worker"],
         "wake": ["role:worker"],
         "schema": {"title": {"type": "string", "max": 80, "required": True},
-                   "seq": {"type": "integer"}},
+                   "seq": {"type": "integer"},
+                   "checks": {"type": "list", "max_items": 4, "item": {"type": "string"}}},
     },
     "retained": {
         "write": ["operator"], "read": ["role:worker"],
@@ -149,18 +150,67 @@ class QueueTools(Fixture):
         with self.assertRaisesRegex(Denied, "stale"):
             ctx.handle("queue_query", {**args, "cursor": first["next"]})
 
+    def test_query_message_opt_in_preserves_exact_body_and_refs_across_pages(self):
+        ctx, store = self.granted("searcher"), self.project.kernel_queues
+        stamp = "2026-01-02T00:00:00+00:00"
+        targets = [store.append("notes", {"title": "target"}, "operator", now=stamp, id=letter * 32)
+                   for letter in "ba"]
+        refs = [targets[i]["id"] for i in (0, 1, 0)]
+        body = {"title": "message", "checks": ["build", "lint", "build"]}
+        message = store.append("notes", body, "role:worker", refs=refs, now=stamp)
+        where = {"op": "eq", "field": "body.title", "value": "message"}
+        args = {"queue": "notes"}
+        with patch("mizu.kernel.queue_query.now", return_value=stamp):
+            ordinary = ctx.handle("queue_query", {**args, "query": {"where": where}})
+            self.assertEqual(ordinary, {
+                "rows": [{"seq": 3, "queue": "notes", "id": message["id"], "author": "role:worker",
+                          "at": stamp, "deliver_at": None, "replaces": None, "replaced_by": None,
+                          "removed": False, "removed_by": None, "removed_at": None,
+                          "body.title": "message", "body.seq": None}],
+                "view_at": stamp, "next": None, "pending": False, "more": False, "count": None,
+            })
+            query = {"select": ["id", "message"], "limit": 2, "count": True,
+                     "where": {"op": "not_exists", "relation": "deliveries", "on": {"id": "msg_id"}}}
+            first = ctx.handle("queue_query", {**args, "query": query})
+            self.assertEqual(first["rows"], [
+                {"id": message["id"], "message": {"body": body, "refs": refs}},
+                {"id": targets[1]["id"], "message": {"body": targets[1]["body"], "refs": []}},
+            ])
+            self.assertTrue(first["pending"])
+            self.assertIsNone(first["count"])
+            continuation = {**args, "query": query, "cursor": first["next"]}
+            with self.assertRaisesRegex(Denied, "stale"):
+                ctx.handle("queue_query", {**continuation, "query": {**query, "select": ["id"]}})
+            last = ctx.handle("queue_query", continuation)
+            self.assertEqual(last["rows"], [
+                {"id": targets[0]["id"], "message": {"body": targets[0]["body"], "refs": []}},
+            ])
+            self.assertFalse(last["pending"])
+            self.assertIsNone(last["next"])
+            self.assertEqual(last["count"], 3)
+        for seq in (1, 2, 3):
+            self.assertFalse(store.delivered("notes", seq, "role:searcher"))
+
     def test_query_checks_capability_acl_and_bounds_before_reading_rows(self):
         ctx, store = self.granted(), self.project.kernel_queues
+        select_message = {"select": ["message"]}
         with patch.object(store, "_locked") as acquire:
             with self.assertRaisesRegex(Denied, "may not read sealed"):
-                ctx.handle("queue_query", {"queue": "sealed"})
+                ctx.handle("queue_query", {"queue": "sealed", "query": select_message})
             with self.assertRaisesRegex(Denied, "no capability"):
-                self.context("consult").handle("queue_query", {"queue": "notes"})
+                self.context("consult").handle("queue_query", {"queue": "notes", "query": select_message})
             acquire.assert_not_called()
+        delivery_join = {"op": "exists", "relation": "deliveries"}
+        invalid_message_uses = [
+            {"where": {"op": "eq", "field": "message", "value": None}},
+            {"order": [{"field": "message", "desc": True}]},
+            {"where": {**delivery_join, "on": {"id": "msg_id", "message": "queue"}}},
+            {"where": {**delivery_join, "on": {"id": "msg_id", "queue": "message"}}},
+        ]
         with patch.object(store, "_message") as read:
             for query in ({"limit": MAX_ROWS + 1}, {"order": [{"field": "seq", "desc": False}]},
                           {"order": [{"field": "body.title", "desc": True}]},
-                          {"where": None}):
+                          {"where": None}, *({**select_message, **query} for query in invalid_message_uses)):
                 with self.subTest(query=query), patch.object(store, "_locked") as acquire:
                     with self.assertRaises(Denied):
                         ctx.handle("queue_query", {"queue": "notes", "query": query})
@@ -174,23 +224,25 @@ class QueueTools(Fixture):
         ctx, store = self.granted(), self.project.kernel_queues
         before = "2026-01-01T00:00:00+00:00"
         after = "2026-01-02T00:00:00+00:00"
-        pending = store.append("notes", {"title": "secret\ntext", "seq": 37}, "operator",
-                               now=before, deliver_at=after)
+        target = store.append("notes", {"title": "target"}, "operator", now=before)
+        pending = store.append("notes", {"title": "secret\ntext", "seq": 37}, "role:worker",
+                               now=before, deliver_at=after, refs=[target["id"]])
         store.append("notes", {"title": "first"}, "operator", now=before)
-        query = {"select": ["seq", "body.seq", "body.title"], "limit": 1}
+        query = {"select": ["seq", "deliver_at", "body.seq", "body.title", "message"], "limit": 1}
         args = {"queue": "notes", "query": query}
         with patch("mizu.kernel.queue_query.now", return_value=before):
             first = ctx.handle("queue_query", args)
             withheld = ctx.handle("queue_query", {**args, "cursor": first["next"]})
-            self.assertEqual(withheld["rows"], [{"seq": pending["seq"], "body.seq": None,
-                                                "body.title": None}])
+            self.assertEqual(withheld["rows"], [{"seq": pending["seq"], "deliver_at": after, "body.seq": None,
+                                                "body.title": None, "message": None}])
             where = {"op": "regex", "field": "body.title", "pattern": "^secret"}
             self.assertEqual(ctx.handle("queue_query", {**args, "query": {"where": where}})["rows"], [])
         with patch("mizu.kernel.queue_query.now", return_value=after):
             self.assertEqual(ctx.handle("queue_query", {**args, "cursor": first["next"]}), withheld)
             due = ctx.handle("queue_query", {**args, "query": {**query, "where": where}})
-            self.assertEqual(due["rows"], [{"seq": pending["seq"], "body.seq": 37,
-                                           "body.title": "secret\ntext"}])
+            self.assertEqual(due["rows"], [{"seq": pending["seq"], "deliver_at": after, "body.seq": 37,
+                                           "body.title": "secret\ntext",
+                                           "message": {"body": pending["body"], "refs": [target["id"]]}}])
             self.assertEqual(due["view_at"], after)
         self.assertFalse((self.project.root / "queues" / "notes" / "delivery").exists())
         # The query must not recover a writer's intent, which could itself record delivery.
@@ -214,7 +266,7 @@ class QueueTools(Fixture):
 
     def test_query_obeys_retained_boundary_and_only_recorded_tombstones(self):
         ctx, store = self.granted(), self.project.kernel_queues
-        history = [store.append("retained", {}, "operator") for _ in range(5)]
+        history = [store.append("retained", {"value": i}, "operator") for i in range(5)]
         removed = ctx.handle("queue_remove", {"id": history[3]["id"]})
         args = {"queue": "retained", "query": {"select": ["seq"]}}
         self.assertEqual(ctx.handle("queue_query", args)["rows"], [{"seq": n} for n in (5, 4, 3)])
@@ -224,6 +276,12 @@ class QueueTools(Fixture):
                                  "removed": True, "removed_by": "role:worker",
                                  "removed_at": removed["removed"]["at"], "author": None,
                                  "at": None, "deliver_at": None, "replaces": None, "replaced_by": None}])
+        projected = ctx.handle("queue_query", {**args, "query": {"select": ["seq", "removed", "message"]}})
+        self.assertEqual(projected["rows"], [
+            {"seq": 5, "removed": False, "message": {"body": history[4]["body"], "refs": []}},
+            {"seq": 4, "removed": True, "message": None},
+            {"seq": 3, "removed": False, "message": {"body": history[2]["body"], "refs": []}},
+        ])
         path = self.project.root / "queues" / "retained" / "messages" / f"{3:020d}.json"
         path.unlink()
         with self.assertRaisesRegex(Denied, "sequence gap at 3"):

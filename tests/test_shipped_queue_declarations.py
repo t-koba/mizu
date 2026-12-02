@@ -1,4 +1,5 @@
 """The shipped template and example userland declare the same queue model."""
+import json
 import tomllib
 import unittest
 from pathlib import Path
@@ -61,7 +62,7 @@ class ShippedQueueDeclarations(unittest.TestCase):
                     self.assertIn("role:worker", queues[name].wake)
         policy = (ROOT / "examples/development/policies/messages.md").read_text(encoding="utf-8")
         work = " ".join(policy.split("## work", 1)[1].split()).lower()
-        self.assertIn("until cutover", work)
+        self.assertIn("the dedicated store remains authoritative", work)
         self.assertIn("immediately delivered `kind=wait` message", work)
         self.assertIn("`body` is a string containing json text", work)
         self.assertIn("encode the object as json text", work)
@@ -77,12 +78,28 @@ class ShippedQueueDeclarations(unittest.TestCase):
         self.assertIn("include the seed message's id in `refs`", work)
         self.assertIn("this delivers that direct message, not its descendant", work)
         self.assertIn("the `work_view.py` cli is an operator-run proof reader", work)
-        self.assertIn("it is not available to sandboxed roles", work)
-        self.assertIn("must not invoke it with host privileges", work)
+        self.assertIn("never the cli or host configuration", work)
         self.assertIn("`message_refs` exposes reachable edges, not an exhaustive item listing", work)
-        self.assertIn("until a role-accessible complete-history source and replay are available", work)
-        self.assertIn("this example does not yet provide that role-readable full-history capability", work)
-        self.assertIn("do not infer absence or satisfaction", work)
+        self.assertIn("role-granted, non-consuming `queue_query`", work)
+        query = json.loads(policy.split("```json\n", 1)[1].split("```", 1)[0])
+        self.assertEqual(query, {
+            "where": {"op": "or", "args": [
+                {"op": "eq", "field": "body.item", "value": "ITEM_ID"},
+                {"op": "eq", "field": "removed", "value": True},
+            ]},
+            "select": ["seq", "id", "removed", "message"],
+        })
+        self.assertIn("complete `body` and `refs`", work)
+        self.assertIn("any such tombstone makes this item-specific replay unknown", work)
+        self.assertIn("creates no delivery fact", work)
+        self.assertIn("keep the exact same query and pass each returned `next`", work)
+        self.assertIn("require the same `view_at` throughout", work)
+        self.assertIn("`next` is null and `pending` and `more` are both false", work)
+        self.assertIn("the pure `work_view.project_query_pages` replay helper", work)
+        self.assertIn("an exhausted query with no view for the item is still unknown", work)
+        self.assertIn("a missing query grant, a failed or incomplete cursor chain", work)
+        self.assertIn("a removed row or null `message`, an inconsistent page", work)
+        self.assertIn("wait state unknown. do not infer absence or satisfaction; keep the item visible", work)
         self.assertIn("replay the full lifecycle before ranking", work)
         self.assertIn("invalid sealed/live history refuses even against newer inventory", work)
         self.assertIn("invalid archival v1 chain is excluded", work)

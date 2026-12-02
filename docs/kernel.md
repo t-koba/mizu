@@ -462,17 +462,26 @@ For example, select recent matching ids and sequence numbers:
 
 Selectable metadata: `seq`, `queue`, `id`, `author`, `at`, `deliver_at`,
 `replaces`, `replaced_by`, `removed`, `removed_by`, `removed_at`. Declared
-scalar fields are named `body.<field>`; lists and undeclared fields are not
-queryable, and the internal `pruned` marker is reserved rather than selectable.
-Instants use timezone-aware ISO strings. Without `select`, all
-queryable fields are returned. Replacement does not remove a row; both links
-are available where recorded. The view stops above the processed retention
-boundary. An explicit removal inside that view contributes only its recorded
-id (if present), sequence, queue, remover and removal time; other values are
-null. A retention-pruned hole with durable proof is skipped: it counts as an
-examined candidate and advances the continuation without rescanning, so sparse
-pages stay bounded and stable. A gap without a recorded tombstone or pruned
-proof above the boundary is refused, not silently skipped.
+scalar fields are named `body.<field>`; lists and undeclared fields cannot be
+queried individually, and the internal `pruned` marker is reserved rather than
+selectable. Instants use timezone-aware ISO strings. Without `select`, only
+metadata and declared scalar body fields are returned.
+
+Use `"select":["id","message"]` to opt in to the full stored body and the exact
+outgoing reference list as `"message":{"body":{...},"refs":[...]}`. Lists in
+the body and refs retain their order and duplicates. `message` is selection
+only: it cannot be used in predicates, order or joins. It is null for removed
+rows and messages not yet due at `view_at`; selected metadata is still
+returned. Reading this projection does not record delivery.
+
+Replacement does not remove a row; both links are available where recorded.
+The view stops above the processed retention boundary. An explicit removal
+inside that view contributes only its recorded id (if present), sequence,
+queue, remover and removal time; other values are null. A retention-pruned
+hole with durable proof is skipped: it counts as an examined candidate and
+advances the continuation without rescanning, so sparse pages stay bounded and
+stable. A gap without a recorded tombstone or pruned proof above the boundary
+is refused, not silently skipped.
 
 The `where` expression supports `eq`, `lt`, `le`, `gt`, `ge` (`field`, `value`),
 `between` (`field`, `low`, `high`, inclusive), `in` (`field`, `values`), and
@@ -484,19 +493,22 @@ or removed. Neither predicates nor projections see a not-yet-due body.
 
 Each page examines at most 64 sequence positions and returns at most 256 KiB
 of serialized rows. Input queries are capped at 16 KiB; `limit` can lower the
-64-row result cap but cannot raise the work bound. If one projected row would
-not fit, narrow `select`. Results include `rows`, `view_at`, `next`, `pending`,
-`more` and `count` (`null` by default). Set `count: true` to stream an exact
-match count through the opaque continuation: `count` remains null while
-`pending` is true and is the exact cumulative total only on the exhausted page.
+64-row result cap but cannot raise the work bound. The full selected `message`
+counts toward the byte bound; rows are never cut. A row that does not fit the
+remaining bytes is retried on the next page. If it cannot fit an empty page,
+the query fails; narrow `select`. Results include `rows`, `view_at`, `next`,
+`pending`, `more` and `count` (`null` by default). Set `count: true` to stream
+an exact match count through the opaque continuation: `count` remains null
+while `pending` is true and is the exact cumulative total on the exhausted page.
 A page can have no matches and still be `pending` with `more: null`; continue
 using the `next` cursor unchanged with the same query. When exhausted, `next`
 is null and `more` and `pending` are false.
-If the configured tool response cap is smaller, use `result_read` first to
-retrieve the complete query page. A later root that cannot fit the remaining
-shared examined-row budget returns the accumulated page (possibly empty) with
-a cursor after the last fully evaluated root; the unfinished root is retried
-on the next page. A first root that cannot fit a fresh budget is refused.
+If the tool response is wrapped as truncated, use `result_read` to assemble
+the complete query page before interpreting its rows or cursor. If a later
+root would exceed the remaining examined-row budget, the query returns the
+accumulated page (possibly empty) with a cursor after the last fully evaluated
+root, and retries the unfinished root on the next page. A first root that
+cannot fit a fresh budget is refused.
 
 The cursor pins the query, schema, actor's view, time and queue revision,
 including joined-source revisions. It is replayable deterministically on the

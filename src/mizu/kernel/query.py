@@ -158,12 +158,15 @@ class Relation:
     A nullable value matches an explicit ``eq``/``in`` null literal; ranges,
     regex and join equality do not match null. Null sorts first ascending.
     ``text`` accepts multiline stored strings within the row byte bound.
+    ``select_only`` declares opaque objects (or null) omitted from the default
+    projection and unavailable to predicates, ordering and joins.
     """
     name: str
     fields: Mapping[str, str]
     key: str | None = None
     nullable: frozenset[str] = frozenset()
     row_bytes: int = MAX_ROW_BYTES
+    select_only: frozenset[str] = frozenset()
 
     def __post_init__(self) -> None:
         _identifier(self.name, "relation name")
@@ -173,6 +176,11 @@ class Relation:
             _field_name(field, "field name")
             if not isinstance(type_name, str) or type_name not in _TYPES:
                 raise Denied(f"Field {field!r} has an unknown type")
+        select_only = frozenset(self.select_only)
+        if len(select_only) > MAX_SELECT or select_only & self.fields.keys():
+            raise Denied("Selection-only fields must be bounded and distinct from scalar fields")
+        for field in select_only:
+            _field_name(field, "selection-only field")
         nullable = frozenset(self.nullable)
         if nullable - self.fields.keys() or self.key in nullable:
             raise Denied("Nullable fields must be declared non-key fields")
@@ -184,6 +192,7 @@ class Relation:
                 raise Denied("Key field is not declared")
         object.__setattr__(self, "nullable", nullable)
         object.__setattr__(self, "fields", MappingProxyType(dict(self.fields)))
+        object.__setattr__(self, "select_only", select_only)
 
 
 def _schemas(schemas: Any) -> Mapping[str, Relation]:
@@ -199,13 +208,16 @@ def _schemas(schemas: Any) -> Mapping[str, Relation]:
 def _row(raw: Any, relation: Relation, where: str, *, subset: bool = False) -> dict:
     if not isinstance(raw, dict):
         raise Denied(f"{where} must be a table")
-    declared = set(relation.fields)
+    declared = relation.fields.keys() | relation.select_only
     keys = set(raw)
     valid = keys <= declared if subset else keys == declared
     if not valid:
         raise Denied(f"{where} fields do not match the declaration")
     for field, value in raw.items():
-        if value is not None or field not in relation.nullable:
+        if field in relation.select_only:
+            if value is not None and not isinstance(value, dict):
+                raise Denied(f"{where}.{field} must be an object or null")
+        elif value is not None or field not in relation.nullable:
             _check_value(value, relation.fields[field], f"{where}.{field}",
                          max_chars=relation.row_bytes)
     if len(_serialize(raw)) > relation.row_bytes:
@@ -217,6 +229,14 @@ def _visible_field(row: Mapping[str, Any], field: str) -> Any:
     if field not in row:
         raise Denied(f"Field {field!r} is not visible")
     return row[field]
+
+
+def _project(row: dict, select: tuple[str, ...], relation: Relation) -> dict:
+    if select:
+        return {field: _visible_field(row, field) for field in select}
+    if relation.select_only:
+        return {field: value for field, value in row.items() if field not in relation.select_only}
+    return dict(row)
 
 
 @runtime_checkable
@@ -458,7 +478,7 @@ def _compile_query(query: Any, schemas: Mapping[str, Relation]) -> dict:
             raise Denied(f"select must be a list of at most {MAX_SELECT} fields")
         for item in raw:
             field = _field_name(item, "select field")
-            if field not in relation.fields or field in select:
+            if (field not in relation.fields and field not in relation.select_only) or field in select:
                 raise Denied("select names an undeclared or repeated field")
             select.append(field)
     order: list[tuple[str, bool]] = []
@@ -589,7 +609,8 @@ def _keyset_binding(query: dict, schemas: Mapping[str, Relation],
                     max_rows: int, max_bytes: int, visibility_id: str,
                     lookup_views: Mapping[str, tuple[str, str]]) -> str:
     declared = {name: {"fields": dict(schema.fields), "key": schema.key,
-                       "nullable": sorted(schema.nullable), "row_bytes": schema.row_bytes}
+                       "nullable": sorted(schema.nullable), "row_bytes": schema.row_bytes,
+                       **({"select_only": sorted(schema.select_only)} if schema.select_only else {})}
                 for name, schema in schemas.items()}
     payload = {"query": query, "schemas": declared, "max_rows": max_rows,
                "max_bytes": max_bytes, "visibility_id": visibility_id}
@@ -732,8 +753,7 @@ def _evaluate_keyset(source: KeysetSource, relation: Relation, plan: dict,
                     raise Denied("Ordered query source ended before its current row")
                 break
             if matches:
-                projected = ({field: _visible_field(row, field) for field in plan["select"]}
-                             if plan["select"] else dict(row))
+                projected = _project(row, plan["select"], relation)
                 size = len(_serialize(projected))
                 if used + size > max_bytes:
                     if not rows:
@@ -903,8 +923,7 @@ def evaluate(relations: Mapping[str, _RelationInput], schemas: Mapping[str, Rela
     rows: list[dict] = []
     used = 0
     for row in chosen:
-        projected = ({field: _visible_field(row, field) for field in plan["select"]}
-                     if plan["select"] else dict(row))
+        projected = _project(row, plan["select"], relation)
         size = len(_serialize(projected))
         if used + size > max_bytes:
             break

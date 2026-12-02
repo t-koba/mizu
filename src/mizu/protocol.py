@@ -737,7 +737,10 @@ DEFINITIONS = {
                     "order without recording delivery. Example query: "
                     '{"where":{"op":"eq","field":"body.topic","value":"build"},"select":["id","seq"]}. '
                     f"Optional limit is 1–{QUEUE_QUERY_ROWS}. Declared scalar body fields are null until "
-                    "due at view_at. Joined existence checks over 'references' "
+                    'due at view_at. Select "message" for {"body": full body, "refs": exact outgoing refs}; '
+                    "omitted by default, null for removed or not-yet-due rows. Selection only, not for "
+                    "predicates, ordering or joins. It counts toward the page byte bound. "
+                    "Joined existence checks over 'references' "
                     "(incoming referrers: on {id: to_id}, optionally filter nested author == A; fields "
                     "to_id/from_id/from_queue/from_seq/author, metadata only, pending referrers "
                     "discoverable with no body and no delivery credit) "

@@ -50,6 +50,7 @@ MAX_QUERY_BYTES = 16 * 1024
 MAX_CURSOR_CHARS = 512
 ORDER = (("seq", True),)
 RELATION = "messages"
+MESSAGE = "message"
 REFERENCES = "references"
 DELIVERIES = "deliveries"
 _META = {"seq": "int", "queue": "str", "id": "str", "author": "str",
@@ -134,6 +135,7 @@ class _SequenceSource:
     store: QueueStore
     queue: str
     body_fields: dict[str, str]
+    include_message: bool
     stamp: dt.datetime
     visibility_id: str
     head: int
@@ -164,6 +166,8 @@ class _SequenceSource:
         message = self.store._message(self.queue, seq)
         row = dict.fromkeys(_META)
         row.update(seq=seq, queue=self.queue, removed=message is None, pruned=False)
+        if self.include_message:
+            row[MESSAGE] = None
         body = {}
         if message is None:
             fact = _removal_fact(self.store, self.queue, seq)
@@ -190,6 +194,12 @@ class _SequenceSource:
                 body = message["body"]
                 if not isinstance(body, dict):
                     raise Denied("Corrupt queue message body")
+                if self.include_message:
+                    refs = message.get("refs")
+                    if not isinstance(refs, list):
+                        raise Denied("Corrupt queue message refs")
+                    self.store._refs(refs)
+                    row[MESSAGE] = {"body": body, "refs": refs}
         for name, kind in self.body_fields.items():
             value = body.get(name)
             row[f"body.{name}"] = (_instant(value, name)
@@ -428,11 +438,13 @@ def _validate_join_plan(where: object, *, nested: bool = False) -> bool:
     return False
 
 
-def _schemas_for(body_fields: dict[str, str]) -> dict[str, engine.Relation]:
+def _schemas_for(body_fields: dict[str, str], include_message: bool) -> dict[str, engine.Relation]:
     fields = {**_META, **{f"body.{name}": kind for name, kind in body_fields.items()}}
+    # The source row can hold both the stored body and its derived scalar fields.
     messages = engine.Relation(RELATION, fields, key="seq",
                                nullable=frozenset(fields) - {"seq", "queue", "removed", "pruned"},
-                               row_bytes=MAX_MESSAGE_BYTES)
+                               row_bytes=2 * MAX_MESSAGE_BYTES if include_message else MAX_MESSAGE_BYTES,
+                               select_only=frozenset({MESSAGE}) if include_message else frozenset())
     references = engine.Relation(REFERENCES, dict(_REFERENCE_FIELDS), key="from_id",
                                  nullable=frozenset(),
                                  row_bytes=MAX_MESSAGE_BYTES)
@@ -461,7 +473,9 @@ def query_queue(store: QueueStore, queue: str, actor: str, *, query: dict,
     if cursor is not None and (not isinstance(cursor, str) or len(cursor) > MAX_CURSOR_CHARS):
         raise Denied("Queue query continuation is invalid or stale")
     body_fields = {name: _SCALAR[f.type] for name, f in declaration.fields.items() if f.type in _SCALAR}
-    schemas = _schemas_for(body_fields)
+    select = query.get("select")
+    include_message = isinstance(select, list) and MESSAGE in select
+    schemas = _schemas_for(body_fields, include_message)
     # Hide intentionally retention-pruned positions from every query while
     # counting them as examined candidates: they advance the continuation
     # without rescanning and without unbounded per-message state.
@@ -543,7 +557,7 @@ def query_queue(store: QueueStore, queue: str, actor: str, *, query: dict,
                 key = secrets.token_bytes(32)
                 key_ephemeral = True
         lookup_revision = key.hex() if (joined and key is not None) else "preflight"
-        source = _SequenceSource(store, queue, body_fields, stamp, visibility, head, retention)
+        source = _SequenceSource(store, queue, body_fields, include_message, stamp, visibility, head, retention)
         relations: dict = {RELATION: source}
         if joined:
             relations[REFERENCES] = _ReferencesSource(store, actor, lookup_revision, visibility)

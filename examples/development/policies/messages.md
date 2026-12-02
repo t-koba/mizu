@@ -48,7 +48,7 @@ and each transition, wait or completion refers to exactly the immediately
 preceding work message whose state it changes. Replay verifies these links so
 unlinked events and forks are refused rather than creating a view a fact reader
 cannot traverse. Once `work` is authoritative, preserve these direct links
-through each revision. A wait is visible work context, not a kernel wait state
+throughout the thread. A wait is visible work context, not a kernel wait state
 or a gate that hides the item.
 The deterministic conversion seal is a userland metadata message encoded with
 the existing schema: `kind=transition`, the reserved `reason="chain-seal-v1"`,
@@ -70,10 +70,10 @@ event for each later message. Never link a live event to the seal. This forms a
 single linear descendant chain; a fork, unlinked same-item event, duplicate seed
 or event interleaved with a conversion generation makes replay fail closed.
 Deterministic inventory/v1 rows remain archival, not live descendants.
-An inventory row is already a complete current-state projection, so its revision
-may be greater than one; replay loads it as the fallback view rather than as a
-revision-1 lifecycle seed. When an incomplete v2 generation needs a prior view,
-replay chooses the highest-revision complete candidate among the sealed v2
+An inventory row is already a complete current-state projection, so its `rev`
+may be greater than one. Replay loads it as a fallback view rather than a
+lifecycle seed at `rev = 1`. When an incomplete v2 generation needs a prior view,
+replay chooses the complete candidate with the greatest `rev` among the sealed v2
 chain, valid v1 chain and inventory; complete chains win ties over inventory,
 and v2 wins ties over v1 to preserve linked history. Replay the full lifecycle
 before ranking: invalid sealed/live history refuses even against newer
@@ -99,20 +99,43 @@ or review.
 `proposals` and `notices` wake `role:worker`. Once `work` is authoritative, an
 outside fact about a specific item should include the seed message's id in
 `refs` when known. This delivers that direct message, not its descendant
-transitions or waits. Before comparing the fact with a wait, establish whether
-a complete work thread is available through role grants. The `work_view.py` CLI
-is an operator-run proof reader that uses host
-access; it is not available to sandboxed roles. A worker must not invoke it
-with host privileges, use host configuration, or request those credentials.
-Roles may inspect only history available through their explicit grants.
-`message_refs` exposes reachable edges, not an exhaustive item listing; a
-successful traversal or partial queue read cannot prove that a wait is absent
-or current. Until a role-accessible complete-history source and replay are
-available, treat wait state as unknown: do not infer absence or satisfaction,
-and keep the item visible. This example does not yet provide that role-readable
-full-history capability; adding it requires a separate explicit read grant and
-a bounded, fail-closed mechanism. The queue does not decide which facts satisfy
-a wait or project a ready-work set.
+transitions or waits. Before comparing the fact with a wait, the worker uses
+its role-granted, non-consuming `queue_query` on `work` to read the item thread
+plus removed rows. Pass this `query`, replacing `ITEM_ID` with the item id:
+
+```json
+{
+  "where": {"op": "or", "args": [
+    {"op": "eq", "field": "body.item", "value": "ITEM_ID"},
+    {"op": "eq", "field": "removed", "value": true}
+  ]},
+  "select": ["seq", "id", "removed", "message"]
+}
+```
+
+A removed row has no body to match against the item id, so include all removed
+rows; any such tombstone makes this item-specific replay unknown because its
+id cannot establish which item it belonged to. The raw `message` projection
+gives the complete `body` and `refs` of a visible message, including
+list-valued fields, and creates no delivery fact.
+Start without a cursor. Keep the exact same query and pass each returned `next`
+as the following cursor, even if a page is empty or pending. Require the same
+`view_at` throughout and continue until `next` is null and `pending` and `more`
+are both false. Pass the `(cursor_used, page_result)` pairs to the pure
+`work_view.project_query_pages` replay helper; it validates the cursor chain
+and replays the complete body/ref history without CLI or host configuration.
+An exhausted query with no view for the item is still unknown, not evidence
+that no wait exists.
+
+The `work_view.py` CLI is an operator-run proof reader, not available to
+sandboxed roles. A worker uses only its explicit query grant, never the CLI
+or host configuration. `message_refs` exposes reachable edges, not an exhaustive
+item listing; traversal and partial queue reads do not establish the current
+wait. A missing query grant, a failed or incomplete cursor chain, a removed
+row or null `message`, an inconsistent page, or no valid replay leaves history
+and wait state unknown. Do not infer absence or satisfaction; keep the item
+visible. The queue does not decide which facts satisfy a wait or project a
+ready-work set.
 A delayed self-message, if a deployment chooses to use one, is only a
 reminder to re-read; it is never the outside fact or a reason to hide existing
 work. This example defines no reminder requirement.

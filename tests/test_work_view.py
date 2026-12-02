@@ -1,8 +1,8 @@
 """Stage-3 proof: declared work messages rebuild a current item view.
 
-The integration test uses the real Fixture, public CLI and work-item store;
-conversion and projection are operator-run userland procedures and never write
-the dedicated store. Unit tests cover replay refusal and page bounds.
+Fixture tests exercise operator conversion and replay through the public CLI,
+and non-consuming role query replay through a worker Context. Unit tests cover
+replay refusals and page boundaries.
 """
 import contextlib
 import hashlib
@@ -328,6 +328,58 @@ class WorkView(Fixture):
         self.assertEqual(view["proof_bundle"], canonical(bundle).decode("utf-8"))
         self.assertEqual(bundle["completion_policy"], HOLDER_ATTESTATION)
         self.assertEqual(bundle["completion_evidence"], evidence)
+
+    def test_worker_query_replays_a_sealed_chain_without_delivery(self):
+        ctx = self.context("worker")  # Uses shipped queues capability and work read ACL.
+        queue = self.project.kernel_queues
+        queue.append("work", row("item", ITEM_B, 1, 1)["body"], "operator")
+        checks = ["check-a", "check-b"]
+        wait = {"kind": "outside_fact", "source": "release", "queue": "notices",
+                "fact": "Release installed"}
+        events = [row("item", ITEM_A, 1, 2),
+                  row("transition", ITEM_A, 2, 3, status="doing", checks=checks),
+                  row("wait", ITEM_A, 2, 4, status="doing", body=json.dumps(wait))]
+        previous = []
+        for event in events:
+            body = event["body"]
+            event["id"] = VIEW.chain_message_id(ITEM_A, body["rev"], body["kind"])
+            event["refs"] = previous
+            previous = [event["id"]]
+        manifest = VIEW.chain_manifest(events)
+        seal = row("transition", ITEM_A, 2, 5, status="doing", refs=previous,
+                   reason=VIEW.CHAIN_SEAL_REASON, body=canonical(manifest).decode().rstrip("\n"))
+        seal["id"] = VIEW.chain_seal_id(ITEM_A, manifest["count"], manifest["digest"])
+        chain = [*events, seal]
+        for event in chain:
+            queue.append("work", event["body"], "operator", id=event["id"], refs=event["refs"])
+
+        delivery = self.project.root / "queues" / "work" / "delivery"
+        before = set(delivery.rglob("*.json"))
+        self.assertTrue(before)  # Operator appends credit the author, not the worker.
+        args = {"queue": "work", "query": {
+            "where": {"op": "or", "args": [
+                {"op": "eq", "field": "body.item", "value": ITEM_A},
+                {"op": "eq", "field": "removed", "value": True},
+            ]},
+            "select": ["seq", "id", "removed", "message"], "limit": 1,
+        }}
+        pages, cursor = [], None
+        for _ in range(len(chain) + 1):
+            page = ctx.handle("queue_query", {**args, "cursor": cursor} if cursor else args)
+            pages.append((cursor, page))
+            cursor = page["next"]
+            if cursor is None:
+                break
+
+        self.assertGreater(len(pages), 1)
+        self.assertEqual([entry for _, page in pages for entry in page["rows"]], [
+            {"seq": event["seq"], "id": event["id"], "removed": False,
+             "message": {"body": event["body"], "refs": event["refs"]}}
+            for event in reversed(chain)
+        ])
+        self.assertEqual(VIEW.project_query_pages(pages, ITEM_A, SCHEMA),
+                         [{**events[1]["body"], "wait": wait}])
+        self.assertEqual(set(delivery.rglob("*.json")), before)
 
     def test_fact_traversal_cannot_hide_disconnected_work_from_full_replay(self):
         queue = self.project.kernel_queues
@@ -930,6 +982,73 @@ class PageRules(unittest.TestCase):
                 self.assertIn("work_view:", stderr.getvalue())
                 self.assertLessEqual(len(stderr.getvalue()), 1024)
                 call_cli.assert_not_called()
+
+
+class QueryPageRules(unittest.TestCase):
+    stamp = "2026-01-01T00:00:00+00:00"
+
+    def final_page(self, *rows):
+        return {"rows": list(rows), "view_at": self.stamp, "next": None,
+                "pending": False, "more": False}
+
+    def seed_row(self):
+        seed = row("item", ITEM_A, 1, 1)
+        return {"seq": seed["seq"], "id": seed["id"], "removed": False,
+                "message": {"body": seed["body"], "refs": seed["refs"]}}
+
+    def test_empty_pending_page_continues_and_replay_needs_no_cli_or_config(self):
+        seed = self.seed_row()
+        first = {**self.final_page(), "next": "continue", "pending": True, "more": None}
+        with (patch.object(VIEW, "cli", side_effect=AssertionError),
+              patch.object(VIEW, "declaration", side_effect=AssertionError)):
+            self.assertEqual(VIEW.project_query_pages(
+                [(None, first), ("continue", self.final_page(seed))], ITEM_A, SCHEMA),
+                [seed["message"]["body"]])
+            self.assertEqual(VIEW.project_query_pages([(None, self.final_page())], ITEM_A, SCHEMA), [])
+
+    def test_refuses_malformed_or_incomplete_cursor_chains(self):
+        last = self.final_page(self.seed_row())
+        first = {**self.final_page(), "next": "continue", "pending": True, "more": None}
+        for pages, error in (
+            ([], "incomplete"),
+            ([(None, first)], "incomplete"),
+            ([("continue", last)], "cursor chain"),
+            ([(None, first), ("different", last)], "cursor chain"),
+            ([(None, last), (None, last)], "cursor chain"),
+            ([(None, first), ("continue", first)], "invalid.*continuation"),
+            ([(None, first), ("continue", {**last, "view_at": "2026-01-02T00:00:00+00:00"})], "view_at"),
+            ([(None, {**first, "next": " "})], "invalid.*continuation"),
+            ([(None, {**first, "next": 1})], "invalid.*continuation"),
+            ([(None, {**first, "pending": False})], "invalid.*continuation"),
+            ([(None, {**last, "pending": True})], "not exhausted"),
+            ([(None, {**last, "more": None})], "not exhausted"),
+            ([(None, {**last, "view_at": None})], "view_at"),
+            ([(None, {**last, "rows": None})], "malformed.*page"),
+            ([(None, {key: value for key, value in last.items() if key != "next"})], "malformed.*page"),
+        ):
+            with self.subTest(pages=pages), self.assertRaisesRegex(VIEW.ConversionError, error):
+                VIEW.project_query_pages(pages, ITEM_A, SCHEMA)
+
+    def test_refuses_removed_null_or_malformed_query_rows(self):
+        seed = self.seed_row()
+        message = seed["message"]
+        for raw, error in (
+            (None, "not an object"),
+            ({**seed, "removed": True}, "removed"),
+            ({**seed, "message": None}, "null"),
+            ({**seed, "removed": 0}, "removal flag"),
+            ({**seed, "message": {"body": message["body"]}}, "malformed.*message"),
+            ({**seed, "message": {**message, "refs": ["not an id"]}}, "malformed.*refs"),
+            ({**seed, "message": {**message, "body": []}}, "non-object body"),
+            ({**seed, "message": {**message, "body": {**message["body"], "item": ITEM_B}}}, "requested item"),
+            ({**seed, "id": None}, "invalid message id"),
+            ({**seed, "seq": True}, "invalid sequence"),
+        ):
+            with self.subTest(row=raw), self.assertRaisesRegex(VIEW.ConversionError, error):
+                VIEW.project_query_pages([(None, self.final_page(raw))], ITEM_A, SCHEMA)
+        with self.assertRaisesRegex(VIEW.ConversionError, "duplicate.*sequence"):
+            VIEW.project_query_pages(
+                [(None, self.final_page(seed, {**seed, "id": "b" * 32}))], ITEM_A, SCHEMA)
 
 
 if __name__ == "__main__":

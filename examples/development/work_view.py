@@ -1,6 +1,6 @@
 """Project declared work messages into one current item view.
 
-Operator-run userland proof, not a product command and not a runtime path::
+The CLI is an operator-only userland proof, not a product command or runtime path::
 
     python3 examples/development/work_view.py PROJECT [--pages N]
 
@@ -26,7 +26,13 @@ form a linear chain from the seed; after conversion, live descendants continue
 from the final converted event. Forks, disconnected rows, malformed refs and
 interleaving with an incomplete generation fail closed.
 
-``project(messages)`` is a pure replay of kernel rows in queue order. An
+``project_query_pages(pages, item, schema)`` replays role-authorized
+``queue_query`` results for one item without CLI or configuration access. Pass
+``(cursor_used, result)`` pairs for one unchanged query from start to exhaustion
+and supply the declared work schema. An exhausted query with no rows yields no
+view, not evidence of an absent wait.
+
+``project(messages)`` replays kernel rows in queue order. An
 ``item`` seeds revision 1; a ``transition`` advances exactly one revision and
 replaces the declared field set; a ``wait`` must name the current revision and
 adds the parsed wait object under ``wait``; a ``completion`` must name the
@@ -51,6 +57,7 @@ import hashlib
 import json
 import re
 import sys
+from collections.abc import Iterable
 
 from convert_work import (
     CHAIN_SEAL_REASON, ConversionError, IDENTIFIER, ITEM_ID, MAX_EVENT_BYTES,
@@ -77,7 +84,7 @@ class Parser(argparse.ArgumentParser):
 
 
 def parser() -> argparse.ArgumentParser:
-    cli_parser = Parser(description=__doc__.splitlines()[0])
+    cli_parser = Parser(description="Operator-only proof reader for declared work messages.")
     cli_parser.add_argument("project", help="Managed project name")
     cli_parser.add_argument("--pages", type=int, default=None,
                             help="Pages of at most 512 messages (1-64; default: 64)")
@@ -451,6 +458,62 @@ def project(messages, schema=None) -> list[dict]:
             view = replay_item(live_rows, schema, inventory_ids)
         states[item] = view
     return [states[item] for item in sorted(states)]
+
+
+def project_query_pages(pages: Iterable[tuple[str | None, dict]], item: str,
+                        schema: dict) -> list[dict]:
+    """Replay a complete same-query cursor chain, or refuse inconsistent history."""
+    if not isinstance(item, str) or not ITEM_ID.fullmatch(item):
+        raise ConversionError("malformed work item id")
+    if not isinstance(schema, dict):
+        raise ConversionError("work query replay requires a declared schema")
+
+    expected = view_at = None
+    used_cursors = set()
+    rows: dict[int, dict] = {}
+    for cursor, page in pages:
+        if cursor != expected or cursor in used_cursors:
+            raise ConversionError("broken work query cursor chain")
+        used_cursors.add(cursor)
+        if (not isinstance(page, dict) or not isinstance(page.get("rows"), list)
+                or "next" not in page or "more" not in page):
+            raise ConversionError("malformed work query page")
+        stamp = page.get("view_at")
+        if (not isinstance(stamp, str) or not stamp.strip()
+                or (view_at is not None and stamp != view_at)):
+            raise ConversionError("inconsistent work query view_at")
+        view_at = stamp
+        expected = page["next"]
+        if expected is None:
+            if page.get("pending") is not False or page["more"] is not False:
+                raise ConversionError("work query page is not exhausted")
+        elif (not isinstance(expected, str) or not expected.strip() or expected in used_cursors
+              or page.get("pending") is not True or page["more"] is not None):
+            raise ConversionError("invalid work query continuation")
+
+        for raw in page["rows"]:
+            if not isinstance(raw, dict):
+                raise ConversionError("work query row is not an object")
+            message = raw.get("message")
+            if raw.get("removed") is not False or message is None:
+                raise ConversionError("work query row is removed, null or missing its removal flag")
+            if not isinstance(message, dict) or set(message) != {"body", "refs"}:
+                raise ConversionError("malformed work query message")
+            refs = message["refs"]
+            if not isinstance(refs, list) or any(
+                not isinstance(ref, str) or not MESSAGE_ID.fullmatch(ref) for ref in refs
+            ):
+                raise ConversionError("malformed work query message refs")
+            row = check_row({"seq": raw.get("seq"), "id": raw.get("id"), **message}, len(rows))
+            if row["body"].get("item") != item:
+                raise ConversionError("work query row does not match the requested item")
+            if row["seq"] in rows:
+                raise ConversionError("duplicate work query sequence")
+            rows[row["seq"]] = row
+
+    if view_at is None or expected is not None:
+        raise ConversionError("work query history is incomplete")
+    return project([rows[seq] for seq in sorted(rows)], schema)
 
 
 def main(argv: list[str] | None = None) -> int:
