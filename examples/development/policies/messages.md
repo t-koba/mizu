@@ -81,9 +81,11 @@ author is checked by userland replay, and any live event not authored by the
 worker refuses the view. A native live seed starts open and unheld. Each
 live transition's holder follows the source rule for its status: `doing` assigns
 `role:worker`, `blocked` keeps an existing holder or assigns `role:worker`, and
-ordinary open or terminal transitions release the holder. A worker cannot
-transition an open item held by another principal. Live wait overlays cannot
-change the holder, and completion metadata cannot claim one. These checks apply
+ordinary open or terminal transitions release the holder. An evidenced
+`mizu:wait-resolution-v1` event is the sole blocked-to-open exception and keeps
+the holder. A worker cannot transition an open item held by another principal.
+Live wait overlays cannot change the holder, and completion metadata cannot
+claim one. These checks apply
 to authenticated live worker rows; host-authored deterministic inventory/v1/v2
 messages and chain seals remain archival conversion evidence, never live
 descendants, with their recorded holder kept as data.
@@ -96,9 +98,16 @@ to the digest-bound manifest; version 1 stays valid for histories without
 reopen markers. The reader projects a reopened item only when the challenge
 marker and its reason digest match the done-to-open event and the prior done
 revision carries a proof-bearing completion, and exposes the verified marker
-as `reopen`. Transitions cannot carry completion-only `proof`/`proof_bundle`
-fields. A reopen also cannot retain a holder or snapshot claim; the prior proof
-remains on its earlier completion event. A live challenge is attributed to
+as `reopen`. Transitions cannot carry completion `proof`/`proof_bundle`
+fields except for `reason="mizu:wait-resolution-v1"` on a blocked-to-open
+resolution. Its canonical `proof_bundle` contains the current `wait_rev`,
+a `wait_digest` computed as SHA-256 over the canonical wait JSON, and a nonempty
+evidence object; `proof` is SHA-256 over the canonical bundle bytes. Replay requires the
+same holder, unchanged scope and, for an outside-fact wait, the expected queue
+and a 32-hex message id. Only the current holder may resolve a live wait; an
+ordinary open transition releases the holder. A reopen also cannot retain a
+holder or snapshot claim; the prior proof remains on its earlier completion
+event. A live challenge is attributed to
 the authenticated worker row;
 queue metadata never impersonates the original actor. Author identity is not
 an action permission: the work role's policy must authorize a reopen, and replay

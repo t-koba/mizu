@@ -47,8 +47,8 @@ the current terminal revision or status. The sole state-changing exception is
 exhausted retirement:
 a dropped completion with a reason at ``MAX_REVISIONS`` and no proof fields.
 A done item reopens only through an audited challenge; that transition cannot
-retain holder/snapshot state, while all transitions omit completion-only proof
-fields and the prior proof remains on its completion event. Dropped work can
+retain holder/snapshot state, while transitions omit completion proof
+fields except for an evidenced ``mizu:wait-resolution-v1`` event. Dropped work can
 only be corrected to done. Seed ``title``,
 ``origin`` and an optional description are immutable. Scope is optional for
 legacy seeds; an existing value cannot be cleared, changes require a reason,
@@ -62,8 +62,10 @@ evidence stays inspectable after the dedicated store is retired. Native live
 seeds start open and unheld. For live ``role:worker`` transitions, ``doing``
 assigns ``role:worker``, ``blocked`` retains the existing holder or assigns
 ``role:worker``, and ordinary open or terminal transitions release the holder.
-A worker cannot transition an open item held by another principal. Live wait
-overlays cannot change the holder, and completion metadata cannot claim one.
+An evidenced ``mizu:wait-resolution-v1`` transition is the sole exception: it
+reopens a blocked revision for its current holder. A worker cannot transition
+an open item held by another principal. Live wait overlays cannot change the
+holder, and completion metadata cannot claim one.
 Host-authored archival rows remain projections and keep their recorded holder.
 Its byte bound
 is the durable work-item event ceiling, not the evidence-object ceiling.
@@ -102,6 +104,7 @@ MESSAGE_ID = re.compile(r"[0-9a-f]{32}\Z")
 EVENT_KINDS = frozenset({"item", "transition", "wait", "completion"})
 KINDS = EVENT_KINDS
 TERMINAL = frozenset({"done", "dropped"})
+WAIT_RESOLUTION_REASON = "mizu:wait-resolution-v1"
 
 
 class Parser(argparse.ArgumentParser):
@@ -198,7 +201,8 @@ def check_live_seed(row: dict, body: dict) -> None:
         raise ConversionError("live work seed must start open and unheld")
 
 
-def check_live_transition(current: dict, row: dict, body: dict) -> None:
+def check_live_transition(current: dict, row: dict, body: dict,
+                          wait_resolution: dict | None = None) -> None:
     """Tie a live holder projection to the source transition's actor rule."""
     author = row.get("author")
     if author != "role:worker":
@@ -207,7 +211,8 @@ def check_live_transition(current: dict, row: dict, body: dict) -> None:
             and current.get("holder") not in (None, author)):
         raise ConversionError("live transition does not own held-open work")
     status = body["status"]
-    expected = (author if status == "doing" else
+    expected = (current.get("holder") if wait_resolution is not None else
+                author if status == "doing" else
                 (current.get("holder") or author) if status == "blocked" else None)
     if body.get("holder") != expected:
         raise ConversionError("live work transition holder does not match its source transition")
@@ -393,30 +398,66 @@ def parsed_wait(payload: object, schema: dict) -> dict:
     return wait
 
 
-def checked_completion_proof(body: dict) -> dict | None:
-    """Bind a completion's digest to the exact canonical bundle it carries."""
+def checked_proof_bundle(body: dict) -> dict | None:
+    """Bind the declared proof digest to the exact canonical bundle it carries."""
     has_proof, has_bundle = "proof" in body, "proof_bundle" in body
     if has_proof and not has_bundle:
-        raise ConversionError("completion proof bundle is missing")
+        raise ConversionError("work proof bundle is missing")
     if has_bundle and not has_proof:
-        raise ConversionError("orphan completion proof bundle without a proof digest")
+        raise ConversionError("orphan work proof bundle without a proof digest")
     if not has_proof:
         return None
     payload = body["proof_bundle"]
     if not isinstance(payload, str):
-        raise ConversionError("completion proof bundle is not a string")
+        raise ConversionError("work proof bundle is not a string")
     try:
         size = len(payload.encode("utf-8"))
         bundle = json.loads(payload, parse_constant=reject_constant)
         encoded = canonical(bundle)
     except (ValueError, TypeError, RecursionError, UnicodeError) as exc:
-        raise ConversionError("malformed completion proof bundle: " + bounded(exc)) from exc
+        raise ConversionError("malformed work proof bundle: " + bounded(exc)) from exc
     if size > MAX_EVENT_BYTES:
-        raise ConversionError("completion proof bundle exceeds its byte bound")
+        raise ConversionError("work proof bundle exceeds its byte bound")
     if not isinstance(bundle, dict) or encoded.decode("utf-8") != payload:
-        raise ConversionError("completion proof bundle is not canonical JSON")
+        raise ConversionError("work proof bundle is not canonical JSON")
     if hashlib.sha256(encoded).hexdigest() != body["proof"]:
-        raise ConversionError("completion proof bundle does not match its digest")
+        raise ConversionError("work proof bundle does not match its digest")
+    return bundle
+
+
+def checked_wait_resolution(current: dict, row: dict, body: dict) -> dict | None:
+    """Verify a live resolution's exact wait binding and bounded evidence bundle."""
+    has_proof = "proof" in body or "proof_bundle" in body
+    marked = body.get("reason") == WAIT_RESOLUTION_REASON
+    if not marked:
+        return None
+    if not has_proof:
+        if row.get("author") == "role:worker":
+            raise ConversionError("live wait resolution proof bundle is missing")
+        return None  # Older host-authored records may use this ordinary reason text.
+    bundle = checked_proof_bundle(body)
+    wait = current.get("wait")
+    evidence = bundle.get("evidence") if isinstance(bundle, dict) else None
+    if (not isinstance(bundle, dict)
+            or set(bundle) != {"wait_rev", "wait_digest", "evidence"}
+            or type(bundle["wait_rev"]) is not int
+            or bundle["wait_rev"] != current["rev"]
+            or not isinstance(wait, dict)
+            or bundle["wait_digest"] != hashlib.sha256(canonical(wait)).hexdigest()
+            or not isinstance(evidence, dict) or not evidence
+            or current["status"] != "blocked" or body["status"] != "open"
+            or current.get("holder") is None
+            or body.get("holder") != current["holder"]
+            or body.get("scope") != current.get("scope")):
+        raise ConversionError("wait resolution is not bound to the held blocked state")
+    if "queue" in wait and (
+            not isinstance(wait["queue"], str) or not wait["queue"]
+            or evidence.get("queue") != wait["queue"]
+            or not isinstance(evidence.get("message_id"), str)
+            or not MESSAGE_ID.fullmatch(evidence["message_id"])):
+        raise ConversionError("outside-fact resolution lacks its matching message reference")
+    if row.get("author") == "role:worker" and current.get("holder") != row["author"]:
+        raise ConversionError("live wait resolution was not authored by its holder")
     return bundle
 
 
@@ -459,7 +500,8 @@ def replay_item(events: list[tuple[dict, dict]], schema: dict,
                 raise ConversionError("work transition revision gap")
             check_immutable_fields(current, body, has_description=True)
             check_transition_scope(current, body)
-            if "proof" in body or "proof_bundle" in body:
+            resolution = checked_wait_resolution(current, row, body)
+            if (("proof" in body or "proof_bundle" in body) and resolution is None):
                 raise ConversionError("work transition carries completion proof fields")
             previous_status = current["status"]
             reopening = previous_status == "done" and body["status"] == "open"
@@ -507,12 +549,16 @@ def replay_item(events: list[tuple[dict, dict]], schema: dict,
                     used_reopens.add(row["id"])
             elif marker is not None:
                 raise ConversionError("chain-seal reopen marker does not name a challenge")
-            check_live_transition(current, row, body)
+            check_live_transition(current, row, body, resolution)
             replacement = dict(body)
             if "origin" in current:
                 replacement["origin"] = current["origin"]
             if reopening:
                 replacement["reopen"] = marker
+            if resolution is not None:
+                for name in ("reason", "proof", "proof_bundle"):
+                    replacement.pop(name, None)
+                replacement["wait_resolution"] = resolution
             legacy_done_scope_pending = (
                 body["status"] == "done"
                 and current.get("scope") is None
@@ -567,7 +613,7 @@ def replay_item(events: list[tuple[dict, dict]], schema: dict,
                 )
                 if not retirement:
                     raise ConversionError("work completion has no terminal state transition")
-            proof_bundle = checked_completion_proof(body)
+            proof_bundle = checked_proof_bundle(body)
             if legacy_done_scope_pending:
                 if proof_bundle is None:
                     raise ConversionError("legacy done scope introduction lacks completion metadata")

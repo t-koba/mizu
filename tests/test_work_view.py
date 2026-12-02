@@ -1044,6 +1044,63 @@ class ReplayRules(unittest.TestCase):
         inventory["id"] = VIEW.inventory_message_id(ITEM_B, 3, "doing")
         self.assertEqual(VIEW.project([inventory], SCHEMA)[0]["holder"], "role:reviewer")
 
+    def test_live_wait_resolution_is_bound_and_preserves_its_holder(self):
+        wait_value = {"kind": "outside_fact", "source": "release feed",
+                      "queue": "notices", "observation": "release is available"}
+        wait_payload = json.dumps(wait_value, sort_keys=True, separators=(",", ":"))
+        bundle = {"wait_rev": 2,
+                  "wait_digest": hashlib.sha256(canonical(wait_value)).hexdigest(),
+                  "evidence": {"queue": "notices", "message_id": "a" * 32}}
+
+        def thread(proof=bundle, *, reason=VIEW.WAIT_RESOLUTION_REASON,
+                   holder="role:worker", include_proof=True):
+            seed = row("item", ITEM_A, 1, 1, author="role:worker", status="open")
+            blocked = row("transition", ITEM_A, 2, 2, author="role:worker",
+                          status="blocked", holder="role:worker")
+            wait = row("wait", ITEM_A, 2, 3, author="role:worker", status="blocked",
+                       body=wait_payload)
+            fields = {"reason": reason, "holder": holder}
+            if include_proof:
+                fields.update(proof_fields(proof))
+            resolution = row("transition", ITEM_A, 3, 4, author="role:worker",
+                             status="open", **fields)
+            return [seed, blocked, wait, resolution]
+
+        state = VIEW.project(thread(), SCHEMA)[0]
+        self.assertEqual((state["status"], state["holder"], state["wait_resolution"]),
+                         ("open", "role:worker", bundle))
+        for name, bad, error in (
+            ("wait revision", {**bundle, "wait_rev": 1}, "not bound"),
+            ("wait digest", {**bundle, "wait_digest": "0" * 64}, "not bound"),
+            ("empty evidence", {**bundle, "evidence": {}}, "not bound"),
+            ("fact queue", {**bundle, "evidence": {"queue": "proposals",
+                                                       "message_id": "a" * 32}},
+             "outside-fact resolution"),
+            ("fact id", {**bundle, "evidence": {"queue": "notices",
+                                                    "message_id": "bad"}},
+             "outside-fact resolution"),
+        ):
+            with self.subTest(name=name), self.assertRaisesRegex(VIEW.ConversionError, error):
+                VIEW.project(thread(bad), SCHEMA)
+        with self.assertRaisesRegex(VIEW.ConversionError, "proof bundle is missing"):
+            VIEW.project(thread(include_proof=False), SCHEMA)
+        with self.assertRaisesRegex(VIEW.ConversionError, "completion proof fields"):
+            VIEW.project(thread(reason="Ordinary transition"), SCHEMA)
+        with self.assertRaisesRegex(VIEW.ConversionError, "not bound"):
+            VIEW.project(thread(holder=None), SCHEMA)
+        with self.assertRaisesRegex(VIEW.ConversionError, "transition holder"):
+            VIEW.project(thread(reason="Ordinary transition", include_proof=False), SCHEMA)
+        foreign_holder = {"rev": 2, "status": "blocked", "holder": "role:reviewer",
+                          "scope": None, "wait": wait_value}
+        foreign_bundle = {**bundle, "evidence": {"queue": "notices",
+                                                    "message_id": "a" * 32}}
+        foreign_body = {"reason": VIEW.WAIT_RESOLUTION_REASON, "status": "open",
+                        "holder": "role:reviewer", "scope": None,
+                        **proof_fields(foreign_bundle)}
+        with self.assertRaisesRegex(VIEW.ConversionError, "not authored by its holder"):
+            VIEW.checked_wait_resolution(foreign_holder, {"author": "role:worker"},
+                                         foreign_body)
+
     def test_live_worker_cannot_take_another_roles_held_open_item(self):
         def history(holder):
             events = [
@@ -1442,11 +1499,11 @@ class ReplayRules(unittest.TestCase):
         valid = proof_fields({"statement": "Attested", "attachment": {"name": "log"}})
         cases = (
             ({"proof": valid["proof"]}, "bundle is missing"),
-            ({**valid, "proof_bundle": "{"}, "malformed completion proof bundle"),
+            ({**valid, "proof_bundle": "{"}, "malformed work proof bundle"),
             ({**valid, "proof_bundle": '{"statement":"Changed"}\n'}, "does not match"),
             ({**valid, "proof_bundle": '{"statement": "Attested", "attachment": {"name": "log"}}'},
              "not canonical JSON"),
-            ({"proof_bundle": valid["proof_bundle"]}, "orphan completion proof bundle"),
+            ({"proof_bundle": valid["proof_bundle"]}, "orphan work proof bundle"),
             ({**valid, "proof_bundle": '{"s":"' + "\u00e9" * 70000 + '"}\n'},
              "exceeds its byte bound"),
         )
@@ -1468,7 +1525,7 @@ class ReplayRules(unittest.TestCase):
         with self.assertRaises(VIEW.ConversionError) as caught:
             VIEW.project([seed, done, completion], SCHEMA)
         self.assertNotIsInstance(caught.exception, UnicodeEncodeError)
-        self.assertIn("completion proof bundle", str(caught.exception))
+        self.assertIn("work proof bundle", str(caught.exception))
         self.assertLessEqual(len(str(caught.exception)), 1024)
 
     def test_refuses_malformed_and_out_of_order_messages(self):
