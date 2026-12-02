@@ -100,18 +100,20 @@ or review.
 outside fact about a specific item should include the seed message's id in
 `refs` when known. This delivers that direct message, not its descendant
 transitions or waits. Before comparing the fact with a wait, retrieve the work
-thread: start with the `id` of the `kind=item` seed, call `message_refs` with
-`direction="to"`, page every result, and recursively follow each returned work
-message whose `body.item` matches the seed's work-item id. Continue until every
-reachable work message has been visited. References are direct edges; do not
-assume an embedded `refers` list contains the full thread. If traversal, a
-required page, or a needed body cannot be read completely, do not infer that no
-wait exists or that it is satisfied; keep the item visible until its history
-can be evaluated. A fully paged but disconnected or forked graph is also not
-proof of absence: require the read-only work-view replay to validate the thread,
-and treat any replay refusal as unknown rather than as no wait. The worker
-then decides whether to continue, write a transition, or complete the item. The
-queue does not decide which facts satisfy a wait or project a ready-work set.
+thread. Establish complete source coverage by running the read-only
+`python3 examples/development/work_view.py PROJECT [--pages N]` replay before
+comparing a fact with a wait or inferring that no wait exists. It reads every
+page of the `work` queue (512 rows per page, up to N pages; default 64),
+validates the full history and returns all item views; match the work-item id
+in that complete result. `message_refs` may help find direct or reachable
+references, but it is not exhaustive: never treat traversal results or a
+subset passed to `project` as complete, because disconnected rows are
+unreachable. If any page cannot be read, the queue exceeds the configured page
+bound, replay refuses, or the item's view is absent, treat history as unknown;
+do not infer that no wait exists or that it is satisfied. Keep the item visible
+until complete history can be evaluated. The worker then decides whether to
+continue, write a transition, or complete the item. The queue does not decide
+which facts satisfy a wait or project a ready-work set.
 A delayed self-message, if a deployment chooses to use one, is only a
 reminder to re-read; it is never the outside fact or a reason to hide existing
 work. This example defines no reminder requirement.

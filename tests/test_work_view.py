@@ -329,7 +329,7 @@ class WorkView(Fixture):
         self.assertEqual(bundle["completion_policy"], HOLDER_ATTESTATION)
         self.assertEqual(bundle["completion_evidence"], evidence)
 
-    def test_native_work_thread_is_discoverable_from_a_fact_seed(self):
+    def test_fact_traversal_cannot_hide_disconnected_work_from_full_replay(self):
         queue = self.project.kernel_queues
         item = "wi_" + "d" * 32
         seed = queue.append("work", {"kind": "item", "item": item, "rev": 1,
@@ -378,6 +378,9 @@ class WorkView(Fixture):
         with self.assertRaisesRegex(VIEW.ConversionError,
                                     "native work event refs do not follow"):
             VIEW.project([seed, transition, wait, disconnected], SCHEMA)
+        full_replay = self.view()
+        self.assertNotEqual(full_replay.returncode, 0)
+        self.assertIn("native work event refs do not follow", full_replay.stderr)
 
     def test_projection_prefers_sealed_v2_chain_and_checks_direct_predecessor_refs(self):
         legacy = row("item", ITEM_A, 1, 1, body="old projection")
