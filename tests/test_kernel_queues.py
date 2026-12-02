@@ -1635,6 +1635,77 @@ class QueueStoreTests(unittest.TestCase):
         self.assertEqual(store.message(retire_message["id"], "host"), retire_message)
         self.assertEqual(store.message(unrelated["id"], "role:alpha"), unrelated)
 
+    def test_legacy_discovery_bounds_public_work_and_preserves_queue_state(self):
+        root = self.root / "retire-legacy-bounded"
+        declarations = {
+            **DECLARATIONS,
+            "notes": {**DECLARATIONS["notes"], "remove": ["host"]},
+            "retire": {"write": ["host"], "read": ["host"]},
+        }
+        store = QueueStore(root, parse_queues(declarations))
+        retired = store.append("retire", {}, "host", id="9" * 32, now=NOW)
+        unrelated = store.append("notes", {}, "host", id="1" * 32, now=NOW)
+        legacy_target = store.append("notes", {}, "host", id="f" * 32, now=NOW)
+        active_target = store.append("notes", {}, "host", id="e" * 32, now=NOW)
+        unrelated_pointer = store._id_pointer(unrelated["id"])
+
+        for message in (legacy_target, active_target):
+            with (patch.object(store, "_finish_retirement",
+                               side_effect=OSError("interrupt retirement")),
+                  self.assertRaisesRegex(OSError, "interrupt retirement")):
+                store._remove_message("notes", message["seq"], message)
+
+        legacy = root / "queues" / "retire"
+        intent = store._retire_path(legacy_target["id"])
+        legacy_intent = legacy / intent.name
+        legacy_intent.write_bytes(intent.read_bytes())
+        intent.unlink()
+        noise = {f"!unrecognized-{number:02d}": f"evidence {number}".encode()
+                 for number in range(12)}
+        evidence = root / "queues" / "retire-conflicts.d"
+        evidence.mkdir(parents=True, exist_ok=True)
+        collision = next(iter(noise))
+        (evidence / collision).write_bytes(b"older evidence")
+        for name, raw in noise.items():
+            (legacy / name).write_bytes(raw)
+
+        examined = []
+        with (stable_retirement_entries(root, examined),
+              patch.object(queue_module, "MAX_RETIRE_RECONCILE", 8)):
+            for number in range(len(noise) + 1):
+                examined.clear()
+                store.append("notes", {}, "host", id=f"{1000 + number:032x}", now=NOW)
+                # One legacy entry and the active intent are the only work
+                # entries; the eligible legacy intent is reached after the
+                # unrelated evidence has been moved out of the scan root.
+                self.assertLessEqual(len(examined), len(queue_module._QUEUE_ROOT_ENTRIES) + 2,
+                                     examined)
+                if number == 0:
+                    self.assertFalse(store._retire_pending(active_target["id"]))
+                    self.assertTrue(store._retire_pending(legacy_target["id"]))
+                if not store._retire_pending(legacy_target["id"]):
+                    break
+            else:
+                self.fail("eligible legacy retirement did not progress past unknown entries")
+
+        self.assertFalse(legacy_intent.exists())
+        self.assertFalse(store._retire_pending(legacy_target["id"]))
+        self.assertIsNone(store._message("notes", legacy_target["seq"]))
+        self.assertIsNone(store._message("notes", active_target["seq"]))
+        self.assertEqual(store._message("notes", unrelated["seq"])["id"], unrelated["id"])
+        self.assertEqual(store._id_pointer(unrelated["id"]), unrelated_pointer)
+        self.assertEqual(store._message("retire", retired["seq"])["id"], retired["id"])
+        self.assertEqual((evidence / collision).read_bytes(), b"older evidence")
+        for name, raw in noise.items():
+            if name == collision:
+                copies = [path for path in evidence.rglob(name)
+                          if path.is_file() and path.parent != evidence]
+                self.assertEqual((evidence / name).read_bytes(), b"older evidence")
+                self.assertEqual(len(copies), 1)
+                self.assertEqual(copies[0].read_bytes(), raw)
+            else:
+                self.assertEqual((evidence / name).read_bytes(), raw)
+
     def test_retirement_reconciliation_cleans_staging_names_before_bounded_intents(self):
         root = self.root / "retire-staging"
         store = QueueStore(root, self.queues)

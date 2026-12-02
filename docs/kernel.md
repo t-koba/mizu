@@ -253,26 +253,33 @@ row disappears, its slot still has proof, and affected query continuations
 stale; changing only the operation journal does not change the query view.
 
 Append, remove, page, by-id, ref and query access drive cleanup under the queue
-lock, with no timer. Total work for one access never exceeds `MAX_RETENTION_SCAN`
-(256): operation maintenance (identity drain and message high-water discovery,
-operation expiry, tombstone sweep) shares its remaining budget with body
-retention, which also reconciles retirements within the same bound. Retry of a
-live exact request need not do housekeeping. Held identities and blocked retirement
-intents rotate behind unexamined work, so neither can starve later cleanup. The
-retirement pass examines at most its `limit` entries and returns that bounded
-work count; blocked entries rotate out of the active bucket, and copies of an
-already-quarantined ID move to unique evidence in `retire-conflicts.d/` outside
-the scan buckets without overwriting any copy, keeping the ID reserved via the
-stable marker. The active buckets are `queues/retire-next.d/` and
+lock, with no timer. Retained-record work for one access never exceeds
+`MAX_RETENTION_SCAN` (256): operation maintenance (identity drain and message
+high-water discovery, operation expiry, tombstone sweep) shares its remaining
+budget with body retention, which also reconciles retirements within the same
+bound. Legacy root discovery adds only the fixed standard queue-root layout
+entries plus its allocated scan batch, independent of retained message count.
+A live exact-request retry need not do housekeeping. Held identities and
+blocked retirement intents rotate behind unexamined work, so neither can
+starve later cleanup. The
+retirement pass processes at most its `limit` entries and returns that bounded
+work count; blocked entries rotate out of the active bucket, and copies of
+an already-quarantined ID move to unique evidence in
+`retire-conflicts.d/` outside the scan buckets without overwriting any copy,
+keeping the ID reserved via the stable marker. The active buckets are
+`queues/retire-next.d/` and
 `queues/retire.d/`, names that cannot overlap configured queue directories.
-New intents enter the other bucket. Upgrade replay examines a bounded number
-of ID-named files in the former `queues/retire/` bucket, moving structurally
-valid intents into the reserved buckets while leaving ordinary entries in a
-declared `retire` queue untouched. An intent for an undeclared queue is moved intact into a reserved bucket
-but not replayed until that queue is declared. Only a validated intent for a declared queue licenses cleanup. Conflicting
-copies hold the id
-for repair rather than overriding one another. Expiry and id release may
-lag until enough accesses have driven those passes.
+New intents enter the other bucket. Upgrade replay uses the same bounded
+budget to inspect non-layout entries in the former `queues/retire/` bucket;
+the finite standard queue-root files and directories are left untouched when
+`retire` is a declared queue. Structurally valid intents for declared queues
+replay, and valid intents for undeclared queues move intact into a reserved
+bucket without replay authority. Malformed intents and non-intent entries move unchanged into
+`retire-conflicts.d/` so they cannot pin discovery or authorize cleanup. That
+directory is preserved evidence, not a cleanup source. Only a
+validated intent for a declared queue licenses cleanup. Conflicting copies
+hold the id for repair rather than overriding one another. Expiry and id
+release may lag until enough accesses have driven those passes.
 
 On upgrade, a frozen legacy id index is drained in bounded, replayable batches
 while looking up both generations, and every captured message sequence

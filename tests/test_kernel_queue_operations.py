@@ -363,7 +363,9 @@ class QueueOperations(unittest.TestCase):
         intent_path.write_bytes(raw)
 
         self.assertEqual(store._reconcile_retirements(limit=1), 1)
-        self.assertEqual(intent_path.read_bytes(), raw)
+        evidence = root / "queues" / "retire-conflicts.d" / intent_path.name
+        self.assertFalse(intent_path.exists())
+        self.assertEqual(evidence.read_bytes(), raw)
         self.assertEqual(store._message("removed", target["seq"])["id"], target["id"])
         self.assertEqual(store._id_pointer(target["id"]), pointer)
         self.assertFalse(any((root / "queues" / bucket / intent_path.name).exists()

@@ -5,6 +5,7 @@ Layout under the project root:
   queues/<queue>/head.json                 last assigned sequence (derived)
   queues/<queue>/delivery/<seq:020d>/<principal>.json  create-only delivery facts
   queues/<queue>/skip/<principal>.json     derived delivered runs and deadline gates
+  queues/<queue>/{cursors,woken}/          legacy reader state converted on first use
   queues/delivery-migration.json           one-time cursor/woken conversion marker
   queues/<queue>/retain.json               prefix, scan, sweep and revision, with bounded
                                            legacy migration or marker compaction progress
@@ -24,8 +25,8 @@ Layout under the project root:
   queues/intent.json                       one in-flight append/removal (crash recovery)
   queues/{retire-next.d,retire.d}/<id>.json durable retirement intents in reserved rotating buckets
   queues/retire-phase.bin                 empty selects retire.d; absent selects retire-next.d
-  queues/retire-conflicts.d/               quarantined duplicates, never cleanup evidence
-  queues/retire/                            legacy intent source; only validated intents migrate
+  queues/retire-conflicts.d/               quarantined duplicates and legacy evidence, never cleanup authority
+  queues/retire/                            legacy source; standard queue-root entries are preserved
   locks/queues.lock                        serialises writes
   wake/<role>                              touched on a due append or a declared
                                            removal wake for a reader of the message
@@ -92,6 +93,13 @@ _SKIP_KEYS = frozenset({"runs", "gates"})
 _SKIP_UNTIL_KEYS = frozenset({"runs", "gates", "until"})
 _RETIRE_BUCKETS = ("retire-next.d", "retire.d")
 _LEGACY_RETIRE_BUCKET = "retire"
+# The legacy bucket collides with a legal queue name. Leave the queue's
+# documented root entries in place while draining only its other entries.
+_QUEUE_ROOT_ENTRIES = frozenset({
+    "cursors", "dead-0", "dead-1", "dead.json", "delivery", "head.json",
+    "messages", "operation.json", "operations", "pruned", "query-key.json",
+    "removed", "replaced", "retain.json", "skip", "woken",
+})
 _RETIRE_KEYS = frozenset({"id", "queue", "seq", "id_generated", "refs", "pruned", "replaces"})
 _RETENTION_KEYS = frozenset({"seq", "scanned", "sweep", "revision", "legacy_scanned",
                              "legacy_next", "compact_from"})
@@ -1224,9 +1232,9 @@ class QueueStore:
                                           legacy_scanned=None if done else state.legacy_scanned,
                                           legacy_next=None if done else stop + 1)
             return state, 0
-        # Share the remaining budget with operation maintenance: body work
-        # uses whatever is left so one append/read/query never exceeds
-        # MAX_RETENTION_SCAN in total.
+        # Share the remaining record budget with operation maintenance: body
+        # retention uses whatever is left. Legacy root discovery adds only a
+        # fixed pass over standard queue-layout entries.
         if allowance is None:
             allowance = MAX_RETENTION_SCAN
         remaining = max(0, allowance)
@@ -2380,8 +2388,8 @@ class QueueStore:
             return None
         return path
 
-    def _legacy_retire_names(self, limit: int) -> list[str]:
-        """Select a bounded batch of ID-named entries for strict validation."""
+    def _legacy_retire_entries(self, limit: int) -> list[str]:
+        """Select a bounded batch beyond the standard queue-root layout."""
         directory = self._legacy_retire_directory()
         if directory is None or limit <= 0:
             return []
@@ -2389,8 +2397,7 @@ class QueueStore:
         try:
             with os.scandir(directory) as entries:
                 for entry in entries:
-                    if (not entry.name.endswith(".json")
-                            or not _ID.fullmatch(entry.name[:-5])):
+                    if entry.name in _QUEUE_ROOT_ENTRIES:
                         continue
                     names.append(entry.name)
                     if len(names) == limit:
@@ -2567,7 +2574,7 @@ class QueueStore:
         if not budget:
             return 0
         legacy_budget = min(budget, max(1, budget // 8))
-        legacy_names = self._legacy_retire_names(legacy_budget)
+        legacy_names = self._legacy_retire_entries(legacy_budget)
         active_budget = budget - len(legacy_names)
         first, second, conflicts = self._retire_directories()
         marker = first.parent / "retire-phase.bin"
@@ -2607,7 +2614,7 @@ class QueueStore:
                 token = secrets.token_hex(16)
                 if path.suffix == ".json" and _ID.fullmatch(path.stem):
                     return conflicts / (path.stem + ".evidence-" + token + ".json")
-                return conflicts / (digest(path.name.encode()) + ".evidence-" + token)
+                return conflicts / ("legacy-evidence-" + token) / path.name
 
             if self._present(destination):
                 if not self._present(conflict_path):
@@ -2635,8 +2642,13 @@ class QueueStore:
             if legacy_directory is None:
                 break
             path = legacy_directory / name
+            if not self._present(path):
+                continue
             intent = self._read_retire_intent(path, allow_undeclared=True)
             if intent is None:
+                # Unknown entries cannot authorize cleanup. Preserve them
+                # unchanged outside the legacy scan so later intents progress.
+                rotate(path, conflicts / name)
                 continue
             if any(self._present(directory / name) for directory in (first, second, conflicts)):
                 rotate(path, conflicts / name)
