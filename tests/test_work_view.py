@@ -622,6 +622,13 @@ class WorkView(Fixture):
         with self.assertRaisesRegex(VIEW.ConversionError, "revision headroom"):
             VIEW.project(high_chain, SCHEMA)
 
+    def test_declared_revision_bound_rejects_unrepresentable_queue_event(self):
+        seed = row("item", ITEM_A, 1, 1, author="role:worker", status="open")
+        beyond_limit = row("transition", ITEM_A, 257, 2, author="role:worker", status="doing")
+        with self.assertRaisesRegex(
+                VIEW.ConversionError, "rev is outside its declared integer bound"):
+            VIEW.project([seed, beyond_limit], SCHEMA)
+
     def test_projection_prefers_sealed_v2_chain_and_checks_direct_predecessor_refs(self):
         legacy = row("item", ITEM_A, 1, 1, body="old projection")
         legacy["id"] = VIEW.inventory_message_id(ITEM_A, 1, "open")

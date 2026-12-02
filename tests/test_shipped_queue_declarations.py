@@ -51,6 +51,8 @@ class ShippedQueueDeclarations(unittest.TestCase):
                 self.assertEqual(fields["holder"].type, "principal")
                 self.assertEqual(fields["body"].type, "string")
                 self.assertEqual(fields["body"].max, 32768)
+                self.assertEqual(fields["rev"].min, 1)
+                self.assertEqual(fields["rev"].max, 256)
                 self.assertEqual(fields["checks"].max_items, 64)
 
     def test_outside_fact_work_waits_use_visible_messages_and_waking_queues(self):
@@ -85,7 +87,7 @@ class ShippedQueueDeclarations(unittest.TestCase):
         query = json.loads(policy.split("```json\n", 1)[1].split("```", 1)[0])
         self.assertEqual(query, {
             "scope": {"field": "body.item", "value": "ITEM_ID"},
-            "select": ["seq", "id", "removed", "message"],
+            "select": ["seq", "id", "author", "removed", "message"],
         })
         self.assertIn("complete `body` and `refs`", work)
         self.assertIn("an indexed tombstone for this item also makes replay unknown", work)

@@ -12,9 +12,10 @@ nothing here specially.
   the roles) and `work` (stage-3 work messages: items, transitions, waits,
   completions and conversion seals). At cutover, outside-fact waits stay visible; `proposals` and
   `notices` wake the worker instead of a chosen date hiding the work. The queue
-  uses `retain_days = 0` so messages do not age out; before cutover, only the
-  host or operator can remove conversion evidence, and only when no conversion
-  proof or cutover depends on it. This remains a
+  uses `retain_days = 0` so messages do not age out; `rev` is bounded to
+  1-256 in both shipped declarations, preserving the current lifecycle ceiling.
+  Before cutover, only the host or operator can remove conversion evidence,
+  and only when no conversion proof or cutover depends on it. This remains a
   projection until the work-item lifecycle cutover.
 - `policies/messages.md` says what a message in each queue means and what its
   reader does with it. Compose the current sections into relevant role
