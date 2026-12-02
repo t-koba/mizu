@@ -42,10 +42,14 @@ account; it needs no reply.
 This is the queue-authoritative work protocol for stage 3. Until cutover,
 `work` messages are conversion evidence and the dedicated store remains
 authoritative; legacy wait objects are preserved without being reinterpreted.
-A work item is a message. Once `work` is authoritative, each transition,
-wait or completion sets message-level `refs` to the earlier work message whose
-state it changes; preserve these direct links through each revision. A wait is
-visible work context, not a kernel wait state or a gate that hides the item.
+A work item is a message. Native live threads, even before cutover when they
+are present, use a linear reference chain: the seed has no work predecessor,
+and each transition, wait or completion refers to exactly the immediately
+preceding work message whose state it changes. Replay verifies these links so
+unlinked events and forks are refused rather than creating a view a fact reader
+cannot traverse. Once `work` is authoritative, preserve these direct links
+through each revision. A wait is visible work context, not a kernel wait state
+or a gate that hides the item.
 The deterministic conversion seal is a userland metadata message encoded with
 the existing schema: `kind=transition`, the reserved `reason="chain-seal-v1"`,
 a canonical JSON `body` containing manifest `version`, `count`, `last` and
@@ -100,12 +104,14 @@ reachable work message has been visited. References are direct edges; do not
 assume an embedded `refers` list contains the full thread. If traversal, a
 required page, or a needed body cannot be read completely, do not infer that no
 wait exists or that it is satisfied; keep the item visible until its history
-can be evaluated. The worker then decides whether to continue, write a
-transition, or complete the item. The queue does not decide which facts satisfy
-a wait or project a ready-work set. A delayed self-message, if a deployment
-chooses to use one, is only a reminder to re-read; it is never the outside
-fact or a reason to hide existing work. This example defines no reminder
-requirement.
+can be evaluated. A fully paged but disconnected or forked graph is also not
+proof of absence: require the read-only work-view replay to validate the thread,
+and treat any replay refusal as unknown rather than as no wait. The worker
+then decides whether to continue, write a transition, or complete the item. The
+queue does not decide which facts satisfy a wait or project a ready-work set.
+A delayed self-message, if a deployment chooses to use one, is only a
+reminder to re-read; it is never the outside fact or a reason to hide existing
+work. This example defines no reminder requirement.
 
 A transition or completion carries the evidence a reader needs to judge the
 result. The item's `origin` is the canonical JSON of the stored provenance: a

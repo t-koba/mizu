@@ -16,11 +16,12 @@ Every row is checked for kernel shape (integer ``seq``, 32-hex ``id``, object
 ``body``) and every body is checked against ``queues.toml``
 ``[queues.work.schema]``, including undeclared keys. The reader selects only
 v2 events covered by the latest valid post-chain ``chain-seal`` manifest; an
-unsealed prefix leaves the previous complete inventory/v1 view in use, or
-fails closed when no prior view exists. Sealed events must reference exactly
-their predecessor. Later ordinary-id events are accepted only as a linear chain
-from the final converted event; forks, malformed refs and interleaving with an
-incomplete generation fail closed. Archival inventory/v1 rows remain untouched.
+unsealed prefix leaves the previous complete view in use, or fails closed
+when no prior view exists. Sealed events must reference exactly their
+predecessor. Native ordinary-id threads must form a linear chain from the seed;
+after conversion, live descendants continue from the final converted event.
+Forks, disconnected rows, malformed refs and interleaving with an incomplete
+generation fail closed. Archival inventory/v1 rows remain untouched.
 
 ``project(messages)`` is a pure replay of kernel rows in queue order. An
 ``item`` seeds revision 1; a ``transition`` advances exactly one revision and
@@ -199,6 +200,24 @@ def validate_sealed_events(seal: tuple[dict, dict, dict], events: list[tuple[dic
         raise ConversionError("chain-seal digest does not match its events")
 
 
+def validate_native_events(events: list[tuple[dict, dict]]) -> None:
+    """Require ordinary work messages to form one predecessor-linked thread."""
+    previous = None
+    for row, body in sorted(events, key=lambda entry: entry[0]["seq"]):
+        if body["kind"] == "item":
+            if previous is not None:
+                raise ConversionError("duplicate work item seed")
+            if body["rev"] != 1:
+                raise ConversionError("work item seed is not at revision 1")
+        else:
+            if previous is None:
+                raise ConversionError("native work event has no seed")
+            if row.get("refs", []) != [previous]:
+                raise ConversionError(
+                    "native work event refs do not follow the previous event")
+        previous = row["id"]
+
+
 def parsed_wait(payload: object, schema: dict) -> dict:
     """Decode a declared wait body into its bounded object."""
     if not isinstance(payload, str):
@@ -352,8 +371,8 @@ def project(messages, schema=None) -> list[dict]:
                                            inventories.get(item, []))
             selected.update(row["id"] for row, _ in fallback)
         else:
-            selected.update(row["id"] for row, body in all_items.get(item, [])
-                            if row["id"] not in seal_ids)
+            validate_native_events(live_rows)
+            selected.update(row["id"] for row, _ in live_rows)
 
     states: dict[str, dict] = {}
     for row, body in checked:

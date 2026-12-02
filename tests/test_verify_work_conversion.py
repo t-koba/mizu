@@ -50,10 +50,12 @@ GATE = load_gate()
 CONVERTER = sys.modules["convert_work"]
 
 
-def row(kind, item, rev, seq, **fields):
+def row(kind, item, rev, seq, *, refs=None, **fields):
     body = {"kind": kind, "item": item, "rev": rev, "title": "Title", "status": "open",
             **fields}
-    return {"seq": seq, "id": f"{seq:032x}", "body": body, "queue": "work"}
+    links = ([] if kind == "item" else [f"{seq - 1:032x}"] if seq > 1 else [])
+    return {"seq": seq, "id": f"{seq:032x}", "body": body,
+            "refs": links if refs is None else refs, "queue": "work"}
 
 
 def proof_fields(bundle):

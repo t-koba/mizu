@@ -54,10 +54,12 @@ def load_view():
 VIEW = load_view()
 
 
-def row(kind, item, rev, seq, **fields):
+def row(kind, item, rev, seq, *, refs=None, **fields):
     body = {"kind": kind, "item": item, "rev": rev, "title": "Title", "status": "open",
             **fields}
-    return {"seq": seq, "id": f"{seq:032x}", "body": body, "queue": "work"}
+    links = ([] if kind == "item" else [f"{seq - 1:032x}"] if seq > 1 else [])
+    return {"seq": seq, "id": f"{seq:032x}", "body": body,
+            "refs": links if refs is None else refs, "queue": "work"}
 
 
 def proof_fields(bundle):
@@ -327,6 +329,56 @@ class WorkView(Fixture):
         self.assertEqual(bundle["completion_policy"], HOLDER_ATTESTATION)
         self.assertEqual(bundle["completion_evidence"], evidence)
 
+    def test_native_work_thread_is_discoverable_from_a_fact_seed(self):
+        queue = self.project.kernel_queues
+        item = "wi_" + "d" * 32
+        seed = queue.append("work", {"kind": "item", "item": item, "rev": 1,
+                                      "title": "Native thread", "status": "open"},
+                            "role:worker")
+        transition = queue.append(
+            "work", {"kind": "transition", "item": item, "rev": 2,
+                    "title": "Native thread", "status": "blocked"},
+            "role:worker", refs=[seed["id"]])
+        wait = queue.append(
+            "work", {"kind": "wait", "item": item, "rev": 2,
+                    "title": "Native thread", "status": "blocked",
+                    "body": '{"kind": "code_change"}'},
+            "role:worker", refs=[transition["id"]])
+        notice = queue.append("notices", {"body": "Reevaluate native thread"}, "operator",
+                              refs=[seed["id"]])
+        incoming = queue.refs(seed["id"], "to", "role:worker", limit=512)["messages"]
+        self.assertIn(notice["id"], [message["id"] for message in incoming])
+
+        pending, reachable = [seed["id"]], {}
+        while pending:
+            target = pending.pop()
+            cursor = None
+            while True:
+                page = queue.refs(target, "to", "role:worker", cursor=cursor, limit=1)
+                for message in page["messages"]:
+                    if (message["queue"] != "work" or message["body"].get("item") != item
+                            or message["id"] in reachable):
+                        continue
+                    reachable[message["id"]] = message
+                    pending.append(message["id"])
+                if not page["more"]:
+                    break
+                cursor = page["next"]
+
+        projection = VIEW.project([seed, transition, wait], SCHEMA)[0]
+        self.assertEqual(projection["wait"], {"kind": "code_change"})
+        self.assertEqual(reachable[wait["id"]]["body"], wait["body"])
+
+        disconnected = queue.append(
+            "work", {"kind": "wait", "item": item, "rev": 2,
+                    "title": "Native thread", "status": "blocked",
+                    "body": '{"kind": "code_change"}'},
+            "role:worker")
+        self.assertNotIn(disconnected["id"], reachable)
+        with self.assertRaisesRegex(VIEW.ConversionError,
+                                    "native work event refs do not follow"):
+            VIEW.project([seed, transition, wait, disconnected], SCHEMA)
+
     def test_projection_prefers_sealed_v2_chain_and_checks_direct_predecessor_refs(self):
         legacy = row("item", ITEM_A, 1, 1, body="old projection")
         legacy["id"] = VIEW.inventory_message_id(ITEM_A, 1, "open")
@@ -470,6 +522,34 @@ class WorkView(Fixture):
 
 
 class ReplayRules(unittest.TestCase):
+    def test_native_thread_requires_linked_predecessors(self):
+        seed = row("item", ITEM_A, 1, 1, refs=["e" * 32])
+        transition = row("transition", ITEM_A, 2, 2, status="blocked",
+                         refs=[seed["id"]])
+        wait = row("wait", ITEM_A, 2, 3, status="blocked", body='{"kind": "code_change"}',
+                   refs=[transition["id"]])
+
+        state = VIEW.project([seed, transition, wait], SCHEMA)
+        self.assertEqual((state[0]["rev"], state[0]["status"], state[0]["wait"]),
+                         (2, "blocked", {"kind": "code_change"}))
+
+        for refs in ([], [seed["id"], transition["id"]]):
+            with self.subTest(refs=refs):
+                broken_wait = {**wait, "refs": refs}
+                with self.assertRaisesRegex(VIEW.ConversionError,
+                                            "native work event refs do not follow"):
+                    VIEW.project([seed, transition, broken_wait], SCHEMA)
+
+    def test_native_thread_forks_fail_closed(self):
+        seed = row("item", ITEM_A, 1, 1)
+        transition = row("transition", ITEM_A, 2, 2, refs=[seed["id"]])
+        fork = row("wait", ITEM_A, 2, 3, status="open", body="{}",
+                   refs=[seed["id"]])
+
+        with self.assertRaisesRegex(VIEW.ConversionError,
+                                    "native work event refs do not follow"):
+            VIEW.project([seed, transition, fork], SCHEMA)
+
     def test_later_inventory_beats_an_older_legacy_chain(self):
         seed = row("item", ITEM_A, 1, 1, body="old full description")
         seed["id"] = VIEW.legacy_chain_message_id(ITEM_A, 1, "item")
@@ -682,24 +762,32 @@ class ReplayRules(unittest.TestCase):
             ([altered(seed, kind="reopen")], "outside the declaration"),
             ([altered(seed, rev=2)], "not at revision 1"),
             ([seed, row("item", ITEM_A, 1, 5)], "duplicate work item seed"),
-            ([seed, row("transition", ITEM_A, 3, 5)], "revision gap"),
+            ([seed, row("transition", ITEM_A, 3, 5, refs=[seed["id"]])],
+             "revision gap"),
             ([transition], "has no seed"),
-            ([*chain, row("wait", ITEM_A, 3, 5, status="open", body="{}")],
+            ([*chain, row("wait", ITEM_A, 3, 5, refs=[transition["id"]],
+                         status="open", body="{}")],
              "revision mismatch"),
-            ([*chain, row("wait", ITEM_A, 2, 5, status="open", body="{")],
+            ([*chain, row("wait", ITEM_A, 2, 5, refs=[transition["id"]],
+                         status="open", body="{")],
              "malformed work wait"),
-            ([*chain, row("wait", ITEM_A, 2, 5, status="open", body="[]")],
+            ([*chain, row("wait", ITEM_A, 2, 5, refs=[transition["id"]],
+                         status="open", body="[]")],
              "not an object"),
-            ([*chain, row("wait", ITEM_A, 2, 5, status="open", body='{"n": NaN}')],
+            ([*chain, row("wait", ITEM_A, 2, 5, refs=[transition["id"]],
+                         status="open", body='{"n": NaN}')],
              "malformed work wait"),
-            ([*chain, row("wait", ITEM_A, 2, 5, status="doing", body="{}")],
+            ([*chain, row("wait", ITEM_A, 2, 5, refs=[transition["id"]],
+                         status="doing", body="{}")],
              "disagrees"),
-            ([*chain, row("completion", ITEM_A, 3, 5, status="dropped")],
+            ([*chain, row("completion", ITEM_A, 3, 5, refs=[transition["id"]],
+                               status="dropped")],
              "revision mismatch"),
-            ([*chain, row("completion", ITEM_A, 2, 5, status="open")],
+            ([*chain, row("completion", ITEM_A, 2, 5, refs=[transition["id"]],
+                               status="open")],
              "status is not terminal"),
-            ([*chain, row("completion", ITEM_A, 2, 4, status="done"),
-              row("completion", ITEM_A, 2, 5, status="dropped")],
+            ([*chain, row("completion", ITEM_A, 2, 4, refs=[transition["id"]], status="done"),
+              row("completion", ITEM_A, 2, 5, refs=[f"{4:032x}"], status="dropped")],
              "duplicate work completion"),
             ([{**seed, "body": {**seed["body"], "extra": 1}}], "undeclared work fields"),
             ([{**seed, "body": {**seed["body"], "title": "x" * 201}}],
@@ -714,6 +802,7 @@ class ReplayRules(unittest.TestCase):
                     VIEW.project(messages, SCHEMA)
                 self.assertIn(expected, str(caught.exception))
         self.assertEqual(len(VIEW.project([*chain, row("completion", ITEM_A, 2, 4,
+                                                        refs=[transition["id"]],
                                                         status="done")], SCHEMA)), 1)
 
 
