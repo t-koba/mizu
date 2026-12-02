@@ -42,34 +42,43 @@ account; it needs no reply.
 This is the queue-authoritative work protocol for stage 3. Until cutover,
 `work` messages are conversion evidence and the dedicated store remains
 authoritative; legacy wait objects are preserved without being reinterpreted.
-A work item is a message. A transition, wait or completion is a later message
-referring to the earlier message it changes. A wait is visible work context,
-not a kernel wait state or a gate that hides the item. In this example, an
-outside-fact wait is an immediately delivered `kind=wait` message whose
-`body` is a string containing JSON text for an object describing the fact, its
-source, the queue expected to carry it (usually `proposals` or `notices`), and
-the observation that triggers reevaluation. The `work` schema declares this
-field as a string: encode the object as JSON text when writing the message, and
-decode that string before interpreting it. These are userland fields, not
-kernel schema. Do not set
-`deliver_at` to guess when an external fact will become true, and do not change
-the item to `blocked` merely because that fact is absent. Both shipped `work`
-declarations use `retain_days = 0`, so messages do not expire by age; before cutover,
-only `host` and `operator` may explicitly remove conversion messages, and
-only when no conversion proof or cutover depends on them. At cutover, an
-unresolved thread stays until policy retires it. Any later worker
-removal grant is also policy: do not remove a message while its item is open or
-its history is still needed for provenance or review.
+A work item is a message. Once `work` is authoritative, each transition,
+wait or completion sets message-level `refs` to the earlier work message whose
+state it changes; preserve these direct links through each revision. A wait is
+visible work context, not a kernel wait state or a gate that hides the item.
+In this example, an outside-fact wait is an immediately delivered `kind=wait`
+message whose `body` is a string containing JSON text for an object describing
+the fact, its source, the queue expected to carry it (usually `proposals` or
+`notices`), and the observation that triggers reevaluation. The `work` schema
+declares this field as a string: encode the object as JSON text when writing
+the message, and decode that string before interpreting it. These are userland
+fields, not kernel schema. Do not set `deliver_at` to guess when an external
+fact will become true, and do not change the item to `blocked` merely because
+that fact is absent. Both shipped `work` declarations use `retain_days = 0`, so
+messages do not expire by age; before cutover, only `host` and `operator` may
+explicitly remove conversion messages, and only when no conversion proof or
+cutover depends on them. At cutover, an unresolved thread stays until policy
+retires it. Any later worker removal grant is also policy: do not remove a
+message while its item is open or its history is still needed for provenance
+or review.
 
-`proposals` and `notices` wake `role:worker`. When an outside report concerns a
-specific item and its author knows the item's message id, it should include
-that id in `refs`, so the work thread is delivered with the fact. On a new
-message in a relevant fact queue, the worker compares the report with its
-visible waits and decides whether to continue, write a transition, or complete
-the item. The queue does not decide which facts satisfy a wait or project a
-ready-work set. A delayed self-message, if a deployment chooses to use one, is
-only a reminder to re-read; it is never the outside fact or a reason to hide
-existing work. This example defines no reminder requirement.
+`proposals` and `notices` wake `role:worker`. Once `work` is authoritative, an
+outside fact about a specific item should include the seed message's id in
+`refs` when known. This delivers that direct message, not its descendant
+transitions or waits. Before comparing the fact with a wait, retrieve the work
+thread: start with the `id` of the `kind=item` seed, call `message_refs` with
+`direction="to"`, page every result, and recursively follow each returned work
+message whose `body.item` matches the seed's work-item id. Continue until every
+reachable work message has been visited. References are direct edges; do not
+assume an embedded `refers` list contains the full thread. If traversal, a
+required page, or a needed body cannot be read completely, do not infer that no
+wait exists or that it is satisfied; keep the item visible until its history
+can be evaluated. The worker then decides whether to continue, write a
+transition, or complete the item. The queue does not decide which facts satisfy
+a wait or project a ready-work set. A delayed self-message, if a deployment
+chooses to use one, is only a reminder to re-read; it is never the outside
+fact or a reason to hide existing work. This example defines no reminder
+requirement.
 
 A transition or completion carries the evidence a reader needs to judge the
 result. The item's `origin` is the canonical JSON of the stored provenance: a
