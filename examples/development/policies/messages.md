@@ -46,6 +46,19 @@ A work item is a message. Once `work` is authoritative, each transition,
 wait or completion sets message-level `refs` to the earlier work message whose
 state it changes; preserve these direct links through each revision. A wait is
 visible work context, not a kernel wait state or a gate that hides the item.
+The deterministic conversion seal is a userland metadata message encoded with
+the existing schema: `kind=transition`, the reserved `reason="chain-seal-v1"`,
+a canonical JSON `body` containing manifest `version`, `count`, `last` and
+`digest`, and a direct `refs` entry naming `last`. Its caller id is derived from
+the item, count and digest using the `work-item-chain-seal-v1` identity tag.
+The digest is SHA-256 over canonical JSON bytes for the ordered array of
+converted `{id, body, refs}` event records (including the canonical trailing LF,
+and treating an absent event `refs` as `[]`). A v2 chain is complete only when
+its deterministic seal follows the last event and its count, digest, final id
+and predecessor links all validate. Do not apply a visible v2 prefix without
+that boundary; retain an earlier complete view or fail closed if none exists.
+The reserved seal is metadata, not a lifecycle transition; ignore it when
+replaying item state. Live work must not use the reserved reason.
 In this example, an outside-fact wait is an immediately delivered `kind=wait`
 message whose `body` is a string containing JSON text for an object describing
 the fact, its source, the queue expected to carry it (usually `proposals` or

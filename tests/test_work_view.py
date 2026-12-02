@@ -327,15 +327,23 @@ class WorkView(Fixture):
         self.assertEqual(bundle["completion_policy"], HOLDER_ATTESTATION)
         self.assertEqual(bundle["completion_evidence"], evidence)
 
-    def test_projection_prefers_v2_chain_and_checks_direct_predecessor_refs(self):
+    def test_projection_prefers_sealed_v2_chain_and_checks_direct_predecessor_refs(self):
         legacy = row("item", ITEM_A, 1, 1, body="old projection")
+        legacy["id"] = VIEW.inventory_message_id(ITEM_A, 1, "open")
         seed = row("item", ITEM_A, 1, 2, body="full description")
         seed["id"] = VIEW.chain_message_id(ITEM_A, 1, "item")
         transition = row("transition", ITEM_A, 2, 3, status="doing", body="full description")
         transition["id"] = VIEW.chain_message_id(ITEM_A, 2, "transition")
         transition["refs"] = [seed["id"]]
+        manifest = VIEW.chain_manifest([seed, transition])
+        seal_body = {"kind": "transition", "item": ITEM_A, "rev": 2,
+                     "title": "Title", "status": "doing", "reason": "chain-seal-v1",
+                     "body": VIEW.canonical(manifest).decode("utf-8").rstrip("\n")}
+        seal = {"seq": 4, "id": VIEW.chain_seal_id(ITEM_A, manifest["count"],
+                                                       manifest["digest"]),
+                "body": seal_body, "refs": [transition["id"]], "queue": "work"}
 
-        state = VIEW.project([legacy, seed, transition], SCHEMA)
+        state = VIEW.project([legacy, seed, transition, seal], SCHEMA)
         self.assertEqual(len(state), 1)
         self.assertEqual(state[0]["rev"], 2)
         self.assertEqual(state[0]["status"], "doing")
@@ -343,7 +351,47 @@ class WorkView(Fixture):
 
         transition["refs"] = [legacy["id"]]
         with self.assertRaisesRegex(VIEW.ConversionError, "refs do not follow"):
-            VIEW.project([legacy, seed, transition], SCHEMA)
+            VIEW.project([legacy, seed, transition, seal], SCHEMA)
+
+    def test_unsealed_v2_prefix_keeps_the_complete_legacy_chain(self):
+        seed_v1 = row("item", ITEM_A, 1, 1, body="old full description")
+        seed_v1["id"] = VIEW.legacy_chain_message_id(ITEM_A, 1, "item")
+        transition_v1 = row("transition", ITEM_A, 2, 2, title="Title",
+                            status="doing", body="old full description")
+        transition_v1["id"] = VIEW.legacy_chain_message_id(ITEM_A, 2, "transition")
+        seed_v2 = row("item", ITEM_A, 1, 3, body="new full description")
+        seed_v2["id"] = VIEW.chain_message_id(ITEM_A, 1, "item")
+
+        state = VIEW.project([seed_v1, transition_v1, seed_v2], SCHEMA)
+        self.assertEqual(len(state), 1)
+        self.assertEqual((state[0]["rev"], state[0]["status"], state[0]["body"]),
+                         (2, "doing", "old full description"))
+
+    def test_incomplete_later_generation_keeps_the_last_sealed_v2_view(self):
+        seed = row("item", ITEM_A, 1, 1, body="description")
+        seed["id"] = VIEW.chain_message_id(ITEM_A, 1, "item")
+        transition = row("transition", ITEM_A, 2, 2, status="doing", body="description")
+        transition["id"] = VIEW.chain_message_id(ITEM_A, 2, "transition")
+        transition["refs"] = [seed["id"]]
+        manifest = VIEW.chain_manifest([seed, transition])
+        seal = {"seq": 3, "id": VIEW.chain_seal_id(ITEM_A, manifest["count"],
+                                                       manifest["digest"]),
+                "body": {"kind": "transition", "item": ITEM_A, "rev": 2,
+                         "title": "Title", "status": "doing", "reason": "chain-seal-v1",
+                         "body": VIEW.canonical(manifest).decode("utf-8").rstrip("\n")},
+                "refs": [transition["id"]], "queue": "work"}
+        partial = row("transition", ITEM_A, 3, 4, status="blocked", body="description")
+        partial["id"] = VIEW.chain_message_id(ITEM_A, 3, "transition")
+        partial["refs"] = [transition["id"]]
+
+        state = VIEW.project([seed, transition, seal, partial], SCHEMA)
+        self.assertEqual((state[0]["rev"], state[0]["status"]), (2, "doing"))
+
+    def test_unsealed_v2_prefix_without_older_view_fails_closed(self):
+        seed = row("item", ITEM_A, 1, 1, body="partial")
+        seed["id"] = VIEW.chain_message_id(ITEM_A, 1, "item")
+        with self.assertRaisesRegex(VIEW.ConversionError, "no complete seal"):
+            VIEW.project([seed], SCHEMA)
 
     def test_projection_is_deterministic_and_reads_delivery_history(self):
         item = self.make_item("view-again", "Again", "Again description")

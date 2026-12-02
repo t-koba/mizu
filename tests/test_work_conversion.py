@@ -334,11 +334,23 @@ class WorkConversion(Fixture):
         result = self.convert_chain(item)
         self.assertEqual(result.returncode, 0, result.stderr)
         rows = self.messages()
-        self.assertEqual(len(rows), 8)
-        kinds = [row["body"]["kind"] for row in rows]
+        self.assertEqual(len(rows), 9)
+        event_rows, seal = rows[:-1], rows[-1]
+        kinds = [row["body"]["kind"] for row in event_rows]
         self.assertEqual(kinds, ["item", "transition", "transition", "wait",
                                  "transition", "transition", "transition", "completion"])
-        by_event = {(row["body"]["rev"], row["body"]["kind"]): row["body"] for row in rows}
+        self.assertEqual((seal["body"]["kind"], seal["body"]["reason"]),
+                         ("transition", "chain-seal-v1"))
+        manifest = json.loads(seal["body"]["body"])
+        self.assertEqual(manifest["count"], len(event_rows))
+        self.assertEqual(manifest["last"], event_rows[-1]["id"])
+        self.assertEqual(seal["refs"], [event_rows[-1]["id"]])
+        seal_seed = json.dumps(["work-item-chain-seal-v1", seal["body"]["item"],
+                                manifest["count"], manifest["digest"]],
+                               separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+        self.assertEqual(seal["id"], hashlib.sha256(seal_seed).hexdigest()[:32])
+        by_event = {(row["body"]["rev"], row["body"]["kind"]): row["body"]
+                    for row in event_rows}
         self.assertEqual((by_event[(1, "item")]["body"], by_event[(1, "item")]["scope"]),
                          (description, scope))
         self.assertEqual(by_event[(3, "transition")]["reason"], reason)
@@ -357,9 +369,10 @@ class WorkConversion(Fixture):
                 {"description_preview", "scope_preview", "reason_preview"}))
             self.assertRegex(row["id"], MESSAGE_ID)
             self.assertEqual(len({row["id"] for row in rows}), len(rows))
-            self.assertEqual(row["id"], chain_id(body["item"], body["rev"], body["kind"]))
-            self.assertNotEqual(row["id"], legacy_chain_id(body["item"], body["rev"],
-                                                           body["kind"]))
+            if body.get("reason") != "chain-seal-v1":
+                self.assertEqual(row["id"], chain_id(body["item"], body["rev"], body["kind"]))
+                self.assertNotEqual(row["id"], legacy_chain_id(body["item"], body["rev"],
+                                                               body["kind"]))
             self.assertNotEqual(row["id"], expected_id(body["item"], body["rev"],
                                                        body["status"]))
         for index, row in enumerate(rows):
@@ -387,7 +400,7 @@ class WorkConversion(Fixture):
         converted = self.convert_chain(item)
         self.assertEqual(converted.returncode, 0, converted.stderr)
         rows = self.messages()
-        self.assertEqual(len(rows), 3)  # inventory, prior v1 chain seed, and v2 seed
+        self.assertEqual(len(rows), 4)  # inventory, prior v1 chain seed, v2 seed and seal
         retained = next(row for row in rows if row["id"] == legacy_id)
         self.assertEqual(retained["body"], seed_body)
         self.assertEqual(retained.get("refs", []), [])
@@ -490,7 +503,8 @@ class WorkConversion(Fixture):
                 result = self.convert_chain(item, "--dry-run")
                 self.assertEqual(result.returncode, 0, result.stderr)
                 rows = [json.loads(line) for line in result.stdout.splitlines()]
-                self.assertEqual([row["body"]["kind"] for row in rows], kinds)
+                self.assertEqual([row["body"]["kind"] for row in rows[:-1]], kinds)
+                self.assertEqual(rows[-1]["body"]["reason"], "chain-seal-v1")
                 self.assertEqual(rows[0]["body"]["status"], status)
                 self.assertEqual(self.seed_fingerprint(), before_files)
 
@@ -505,7 +519,8 @@ class WorkConversion(Fixture):
         result = self.convert_chain(item, "--dry-run")
         self.assertEqual(result.returncode, 0, result.stderr)
         rows = [json.loads(line) for line in result.stdout.splitlines()]
-        self.assertEqual([row["body"]["kind"] for row in rows], ["item", "transition"])
+        self.assertEqual([row["body"]["kind"] for row in rows[:-1]], ["item", "transition"])
+        self.assertEqual(rows[-1]["body"]["reason"], "chain-seal-v1")
         self.assertEqual(self.messages(), [])
 
         temporary.unlink()
@@ -584,16 +599,17 @@ class WorkConversion(Fixture):
         result = self.convert_chain(item, "--dry-run")
         self.assertEqual(result.returncode, 0, result.stderr)
         rows = [json.loads(line) for line in result.stdout.splitlines()]
-        self.assertEqual(len(rows), MAX_REVISIONS + 1)
+        self.assertEqual(len(rows), MAX_REVISIONS + 2)
+        self.assertEqual(rows[-1]["body"]["reason"], "chain-seal-v1")
         self.assertEqual([row["body"]["kind"] for row in rows[:2]],
                          ["item", "transition"])
-        completion = rows[-1]
+        completion = rows[-2]
         self.assertEqual(completion["body"]["kind"], "completion")
         self.assertEqual(completion["body"]["reason"], reason)
         self.assertEqual(completion["body"]["status"], "dropped")
         self.assertEqual(completion["body"]["rev"], MAX_REVISIONS)
-        self.assertEqual(rows[-2]["body"]["snapshot"], snapshot["id"])
-        self.assertEqual(rows[-2]["body"]["checks"], ["check-a", "check-b"])
+        self.assertEqual(rows[-3]["body"]["snapshot"], snapshot["id"])
+        self.assertEqual(rows[-3]["body"]["checks"], ["check-a", "check-b"])
         self.assertNotIn("snapshot", completion["body"])
         self.assertNotIn("checks", completion["body"])
         self.assertNotIn("holder", completion["body"])

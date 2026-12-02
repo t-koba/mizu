@@ -14,10 +14,11 @@ page that still reports ``more`` is a refusal, never a partial view.
 
 Every row is checked for kernel shape (integer ``seq``, 32-hex ``id``, object
 ``body``) and every body is checked against ``queues.toml``
-``[queues.work.schema]``, including undeclared keys. If an item has v2
-full-chain events, the reader ignores its older inventory/v1 projections and
-checks that every v2 event references exactly its predecessor; legacy records
-remain in the queue and are not rewritten or removed.
+``[queues.work.schema]``, including undeclared keys. The reader selects only
+v2 events covered by the latest valid post-chain ``chain-seal`` manifest; an
+unsealed prefix leaves the previous complete inventory/v1 view in use, or
+fails closed when no prior view exists. Sealed events must reference exactly
+their predecessor. Archival inventory/v1 rows remain untouched.
 
 ``project(messages)`` is a pure replay of kernel rows in queue order. An
 ``item`` seeds revision 1; a ``transition`` advances exactly one revision and
@@ -30,9 +31,10 @@ that bundle to bind the digest before accepting the completion, so the attested
 evidence stays inspectable after the dedicated store is retired. Its byte bound
 is the durable work-item event ceiling, not the evidence-object ceiling.
 Duplicate message ids, unknown kinds, duplicate seeds, gaps, conflicts and
-malformed or unbounded values fail closed. The result is one current view
-per item, sorted by id, with the fields of its latest declared body plus
-``wait`` when present.
+malformed or unbounded values fail closed. A v2 chain is selected only after a
+matching post-chain seal validates; an unsealed prefix leaves the prior
+inventory/v1 view selected. The result is one current view per item, sorted by
+id, with the fields of its latest declared body plus ``wait`` when present.
 """
 from __future__ import annotations
 
@@ -43,15 +45,19 @@ import re
 import sys
 
 from convert_work import (
-    ConversionError, IDENTIFIER, ITEM_ID, MAX_EVENT_BYTES, bounded, canonical,
-    chain_message_id, cli, declaration, declared, integer, reject_constant, validate,
+    CHAIN_SEAL_REASON, ConversionError, IDENTIFIER, ITEM_ID, MAX_EVENT_BYTES,
+    bounded, canonical, chain_manifest, chain_message_id, chain_seal_id, cli,
+    declaration, declared,
+    integer, legacy_chain_message_id, message_id as inventory_message_id,
+    reject_constant, validate,
 )
 
 QUEUE = "work"
 PAGE_LIMIT = 512
 MAX_PAGES = 64
 MESSAGE_ID = re.compile(r"[0-9a-f]{32}\Z")
-KINDS = frozenset({"item", "transition", "wait", "completion"})
+EVENT_KINDS = frozenset({"item", "transition", "wait", "completion"})
+KINDS = EVENT_KINDS
 TERMINAL = frozenset({"done", "dropped"})
 
 
@@ -136,6 +142,59 @@ def checked_body(row: dict, schema: dict) -> dict:
     return body
 
 
+def checked_seal(row: dict, body: dict) -> dict:
+    """Read a deterministic chain-completion marker and its canonical manifest."""
+    payload = body.get("body")
+    try:
+        manifest = json.loads(payload, parse_constant=reject_constant)
+        encoded = canonical(manifest).decode("utf-8").rstrip("\n")
+    except (ValueError, TypeError, RecursionError, UnicodeError) as exc:
+        raise ConversionError("malformed chain-seal manifest: " + bounded(exc)) from exc
+    if not isinstance(manifest, dict) or set(manifest) != {"version", "count", "last", "digest"}:
+        raise ConversionError("malformed chain-seal manifest fields")
+    if (type(manifest["version"]) is not int or manifest["version"] != 1
+            or type(manifest["count"]) is not int
+            or manifest["count"] < 1 or not isinstance(manifest["last"], str)
+            or not MESSAGE_ID.fullmatch(manifest["last"])
+            or not isinstance(manifest["digest"], str)
+            or not re.fullmatch(r"[0-9a-f]{64}", manifest["digest"])):
+        raise ConversionError("malformed chain-seal manifest values")
+    if payload != encoded:
+        raise ConversionError("chain-seal manifest is not canonical JSON")
+    if (body["kind"] != "transition" or body.get("reason") != CHAIN_SEAL_REASON):
+        raise ConversionError("chain-seal does not use its reserved transition form")
+    if row["id"] != chain_seal_id(body["item"], manifest["count"], manifest["digest"]):
+        raise ConversionError("chain-seal id does not match its manifest")
+    if row.get("refs", []) != [manifest["last"]]:
+        raise ConversionError("chain-seal does not reference its final event")
+    return manifest
+
+
+def validate_sealed_events(seal: tuple[dict, dict, dict], events: list[tuple[dict, dict]]) -> None:
+    """Check a seal against every earlier v2 event for its item."""
+    row, body, manifest = seal
+    ordered = sorted(events, key=lambda entry: entry[0]["seq"])
+    if not ordered or len(ordered) != manifest["count"]:
+        raise ConversionError("chain-seal event count does not match")
+    previous = None
+    for event_row, event_body in ordered:
+        expected = [] if previous is None else [previous]
+        if event_row.get("refs", []) != expected:
+            raise ConversionError("v2 work chain refs do not follow the previous event")
+        if previous is None and (event_body["kind"] != "item" or event_body["rev"] != 1):
+            raise ConversionError("v2 work chain does not begin at its seed")
+        previous = event_row["id"]
+    last_row, last_body = ordered[-1]
+    if (row["seq"] <= last_row["seq"] or manifest["last"] != last_row["id"]
+            or body["rev"] != last_body["rev"] or body["status"] != last_body["status"]
+            or body["title"] != last_body["title"]):
+        raise ConversionError("chain-seal does not match the final event")
+    material = [{"id": event_row["id"], "body": event_body,
+                 "refs": event_row.get("refs", [])} for event_row, event_body in ordered]
+    if chain_manifest(material) != manifest:
+        raise ConversionError("chain-seal digest does not match its events")
+
+
 def parsed_wait(payload: object, schema: dict) -> dict:
     """Decode a declared wait body into its bounded object."""
     if not isinstance(payload, str):
@@ -179,16 +238,16 @@ def checked_completion_proof(body: dict) -> None:
 
 
 def project(messages, schema=None) -> list[dict]:
-    """Replay rows into current item views without reading or writing state.
-
-    A supplied schema makes the replay entirely pure; the CLI uses the declared
-    default. State changes are keyed by item id, so messages for different
-    items may interleave.
-    """
+    """Replay complete sealed chains and ordinary work rows into current views."""
     schema = declaration() if schema is None else schema
     checked = []
     seen: set[str] = set()
-    v2_items: set[str] = set()
+    v2_events: dict[str, list[tuple[dict, dict]]] = {}
+    seals: dict[str, list[tuple[dict, dict, dict]]] = {}
+    legacy_events: dict[str, list[tuple[dict, dict]]] = {}
+    inventories: dict[str, list[tuple[dict, dict]]] = {}
+    seal_ids: set[str] = set()
+    all_items: dict[str, list[tuple[dict, dict]]] = {}
     for index, raw in enumerate(messages):
         row = check_row(raw, index)
         message_id = row["id"]
@@ -197,23 +256,58 @@ def project(messages, schema=None) -> list[dict]:
         seen.add(message_id)
         body = checked_body(row, schema)
         item, rev, kind = body["item"], body["rev"], body["kind"]
-        is_v2 = message_id == chain_message_id(item, rev, kind)
-        if is_v2:
-            v2_items.add(item)
-        checked.append((row, body, is_v2))
+        checked.append((row, body))
+        all_items.setdefault(item, []).append((row, body))
+        if kind in EVENT_KINDS and message_id == chain_message_id(item, rev, kind):
+            v2_events.setdefault(item, []).append((row, body))
+        elif kind in EVENT_KINDS and message_id == legacy_chain_message_id(item, rev, kind):
+            legacy_events.setdefault(item, []).append((row, body))
+        elif (kind == "item" and
+              message_id == inventory_message_id(item, rev, body["status"])):
+            inventories.setdefault(item, []).append((row, body))
+        elif kind == "transition" and body.get("reason") == CHAIN_SEAL_REASON:
+            seals.setdefault(item, []).append((row, body, checked_seal(row, body)))
+            seal_ids.add(message_id)
+
+    selected: set[str] = set()
+    items = set(all_items) | set(seals)
+    for item in items:
+        events = v2_events.get(item, [])
+        complete = []
+        for seal in seals.get(item, []):
+            before = [(row, body) for row, body in events if row["seq"] < seal[0]["seq"]]
+            validate_sealed_events(seal, before)
+            complete.append(seal)
+        if complete:
+            latest = max(complete, key=lambda value: value[0]["seq"])
+            chain = sorted(((row, body) for row, body in events
+                            if row["seq"] < latest[0]["seq"]),
+                           key=lambda value: value[0]["seq"])
+            selected.update(row["id"] for row, _ in chain)
+        elif events:
+            old_chain = legacy_events.get(item, [])
+            if any(body["kind"] == "item" for _, body in old_chain):
+                selected.update(row["id"] for row, _ in old_chain)
+            elif inventories.get(item):
+                latest = max(inventories[item], key=lambda value: value[0]["seq"])
+                selected.add(latest[0]["id"])
+            else:
+                raise ConversionError("v2 work chain has no complete seal or legacy view")
+        elif legacy_events.get(item) and any(
+                body["kind"] == "item" for _, body in legacy_events[item]):
+            selected.update(row["id"] for row, _ in legacy_events[item])
+        elif inventories.get(item):
+            latest = max(inventories[item], key=lambda value: value[0]["seq"])
+            selected.add(latest[0]["id"])
+        else:
+            selected.update(row["id"] for row, body in all_items.get(item, [])
+                            if row["id"] not in seal_ids)
 
     states: dict[str, dict] = {}
-    previous: dict[str, str] = {}
-    for row, body, is_v2 in checked:
+    for row, body in checked:
+        if row["id"] not in selected:
+            continue
         kind, item, rev = body["kind"], body["item"], body["rev"]
-        if item in v2_items:
-            if not is_v2:
-                continue  # immutable inventory/v1 projections remain archival
-            refs = row.get("refs", [])
-            expected = [previous[item]] if item in previous else []
-            if refs != expected:
-                raise ConversionError("v2 work chain refs do not follow the previous event")
-            previous[item] = row["id"]
         current = states.get(item)
         if kind == "item":
             if current is not None:

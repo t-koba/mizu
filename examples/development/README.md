@@ -9,8 +9,8 @@ nothing here specially.
 - `queues.toml` declares four queues: `proposals` (knowledge and ideas for the
   product), `questions` (threads: what only the operator can settle, and the
   operator's answers referring to it), `notices` (operator and host facts for
-  the roles) and `work` (stage-3 work messages: items, transitions, waits and
-  completions). At cutover, outside-fact waits stay visible; `proposals` and
+  the roles) and `work` (stage-3 work messages: items, transitions, waits,
+  completions and conversion seals). At cutover, outside-fact waits stay visible; `proposals` and
   `notices` wake the worker instead of a chosen date hiding the work. The queue
   uses `retain_days = 0` so messages do not age out; before cutover, only the
   host or operator can remove conversion evidence, and only when no conversion
@@ -28,10 +28,15 @@ nothing here specially.
   sidecar into declared `item`, `transition`, `wait` and `completion` messages,
   carrying full text with no previews or skipped declared fields, including the
   item's provenance as a canonical-JSON `origin`. Full-chain events use
-  versioned v2 ids and link each event to its predecessor; the reader prefers
-  that chain over older inventory/v1 projections without rewriting them. After
-  cutover, new facts must reference the v2 seed id; prior fact references are
-  not rewritten. A completion carries the canonical-JSON `proof_bundle` string
+  versioned v2 ids and link each event to its predecessor. Only after every
+  event is appended, the converter adds a deterministic `chain-seal` whose
+  canonical manifest commits to the ordered event ids, bodies, refs, count and
+  final id. The reader validates that manifest before preferring the sealed
+  chain over older inventory/v1 projections; an unsealed prefix leaves the
+  previous complete view in use (or fails closed if no earlier view exists).
+  The seal uses the existing `kind=transition` and `reason="chain-seal-v1"`
+  fields, so the work queue schema does not change. After cutover, new facts
+  must refer to the v2 seed id; prior fact references are not rewritten. A completion carries the canonical-JSON `proof_bundle` string
   beside its `proof` digest, so the
   attested evidence stays inspectable after the store is retired. The bundle
   is bounded by the durable work-item event ceiling (131593 bytes), not by

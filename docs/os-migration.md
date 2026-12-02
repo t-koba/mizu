@@ -73,10 +73,18 @@ and optional retirement sidecar directly from the store and emits full-text
 item, transition, wait and completion messages within the declared schema.
 These chain messages use versioned v2 ids and each event after the seed refers
 to its predecessor, so linked history is discoverable without changing retry
-fingerprints for already-emitted v1 rows. The proof reader selects the v2 chain
-when present and leaves older inventory/v1 messages untouched. After cutover,
-new facts must refer to the v2 seed id; old fact references are not rewritten.
-Neither slice changes runtime authority before cutover.
+fingerprints for already-emitted v1 rows. The converter appends a deterministic
+`chain-seal` metadata message, using existing `kind=transition` and the
+reserved `reason="chain-seal-v1"` fields, only after every event. Its canonical
+manifest commits to the ordered event ids, bodies and refs, their count, and the
+final id. The proof
+reader validates this marker before selecting the v2 chain. An interrupted
+prefix therefore leaves the previous complete inventory/v1 view in use, or
+fails closed if no earlier view exists; a seal is conversion metadata, never a
+lifecycle event.
+After cutover, new facts must refer to the v2 seed id; old fact
+references are not rewritten. Neither slice changes runtime authority before
+cutover.
 A separate operator-run proof reader,
 `examples/development/work_view.py`, pages the declared `work` messages through
 the public CLI and replays them into a current item view. Explicit cursors page

@@ -86,6 +86,8 @@ SCHEMA_FILE = Path(__file__).resolve().parent / "queues.toml"
 SOURCE = Path(__file__).resolve().parents[2] / "src"
 ID_TAG = "work-item-conversion-v1"
 CHAIN_TAG = "work-item-chain-conversion-v2"
+CHAIN_SEAL_TAG = "work-item-chain-seal-v1"
+CHAIN_SEAL_REASON = "chain-seal-v1"
 ERROR_CHARS = 600
 
 # Store bounds, restated here so this example needs no product imports.
@@ -254,7 +256,7 @@ def holder_of(row: dict, schema: dict) -> str | None:
     return principal
 
 
-def _identity(tag: str, item: str, rev: int, kind: str) -> str:
+def _identity(tag: str, item: str, rev: object, kind: object) -> str:
     seed = json.dumps([tag, item, rev, kind], separators=(",", ":"),
                       ensure_ascii=False).encode("utf-8")
     return hashlib.sha256(seed).hexdigest()[:32]
@@ -266,6 +268,23 @@ def message_id(item: str, rev: int, status: str) -> str:
 
 def chain_message_id(item: str, rev: int, kind: str) -> str:
     return _identity(CHAIN_TAG, item, rev, kind)
+
+
+def legacy_chain_message_id(item: str, rev: int, kind: str) -> str:
+    return _identity("work-item-chain-conversion-v1", item, rev, kind)
+
+
+def chain_manifest(messages: list[dict]) -> dict:
+    """Commit to the ordered converted events, including their exact refs."""
+    events = [{"id": row["id"], "body": row["body"], "refs": row.get("refs", [])}
+              for row in messages]
+    return {"version": 1, "count": len(events),
+            "last": events[-1]["id"] if events else "",
+            "digest": hashlib.sha256(canonical(events)).hexdigest()}
+
+
+def chain_seal_id(item: str, count: int, digest: str) -> str:
+    return _identity(CHAIN_SEAL_TAG, item, count, digest)
 
 
 def message(row: object, schema: dict) -> dict:
@@ -729,6 +748,18 @@ def chain_plan(root: Path, item: str, schema: dict) -> tuple[str, list[dict]]:
     if retirement is not None:
         append(chain[-1], "completion", rev=retirement["expected_rev"],
                reason=retirement["reason"], status="dropped", terminal=True)
+    manifest = chain_manifest(messages)
+    last_body = messages[-1]["body"]
+    seal_body = {
+        "kind": "transition", "item": item, "rev": last_body["rev"],
+        "title": last_body["title"], "status": last_body["status"],
+        "reason": CHAIN_SEAL_REASON,
+        "body": canonical(manifest).decode("utf-8").rstrip("\n"),
+    }
+    for name, value in seal_body.items():
+        validate(value, declared(schema, name), name)
+    messages.append({"id": chain_seal_id(item, manifest["count"], manifest["digest"]),
+                     "body": seal_body, "refs": [manifest["last"]]})
     if len({row["id"] for row in messages}) != len(messages):
         raise ConversionError("chain conversion produced duplicate message ids")
     return project, messages
