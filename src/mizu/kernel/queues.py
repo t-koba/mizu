@@ -721,22 +721,30 @@ class QueueStore:
             raise Denied("Corrupt queue identity migration")
         _instant(state["at"], "identity migration time")
         scan = state.get("scan")
+        if scan is not None:
+            if not isinstance(scan, dict):
+                raise Denied("Corrupt queue identity migration")
+            for queue, nxt in scan.items():
+                if (not isinstance(queue, str) or not NAME.fullmatch(queue)
+                        or type(nxt) is not int or not 1 <= nxt <= INTEGER_LIMIT + 1):
+                    raise Denied("Corrupt queue identity migration")
+        if state["done"]:
+            if self._present(legacy):
+                raise Denied("Unexpected legacy queue identities after migration")
+            if "scan" in state:
+                # The completed roster has no further use; do not bind
+                # retained migration metadata to today's declarations.
+                atomic_write(self.root / name, canonical({"at": state["at"], "done": True}))
+            return True, 0
         if scan is None:
             scan = {queue: 1 for queue in sorted(self.queues)}
             state = {"at": state["at"], "done": False, "scan": scan}
             atomic_write(self.root / name, canonical(state))
-        if not isinstance(scan, dict):
+        if any(queue not in self.queues for queue in scan):
             raise Denied("Corrupt queue identity migration")
-        for queue, nxt in list(scan.items()):
-            if queue not in self.queues or type(nxt) is not int or not 1 <= nxt <= INTEGER_LIMIT + 1:
-                raise Denied("Corrupt queue identity migration")
         for queue in sorted(self.queues):
             if queue not in scan:
                 scan[queue] = 1
-        if state["done"]:
-            if self._present(legacy):
-                raise Denied("Unexpected legacy queue identities after migration")
-            return True, 0
         drain_budget = max(1, budget // 2)
         names = self._batch(legacy, drain_budget)
         for entry in names:
@@ -861,7 +869,7 @@ class QueueStore:
                         raise
                     atomic_write(self.root / name, canonical({**state, "scan": scan}))
                     return False, used
-            atomic_write(self.root / name, canonical({**state, "scan": scan, "done": True}))
+            atomic_write(self.root / name, canonical({"at": state["at"], "done": True}))
             return True, used
         atomic_write(self.root / name, canonical({**state, "scan": scan}))
         return False, used

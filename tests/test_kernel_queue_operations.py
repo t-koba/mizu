@@ -1,4 +1,5 @@
 """Operation facts, identity lifetimes, and bounded replay independent of bodies."""
+import json
 from pathlib import Path
 import tempfile
 import unittest
@@ -247,6 +248,57 @@ class QueueOperations(unittest.TestCase):
         with self.assertRaisesRegex(Denied, "Corrupt queue operation record"):
             self.read(4)
         self.assertEqual(self.store._operation_state("notes")["floor"], 2)
+
+    def test_completed_identity_migration_does_not_bind_queue_set(self):
+        root = self.root / "removed-declaration"
+        spec = {"write": ["host"], "read": ["host"]}
+        original = QueueStore(root, parse_queues({"active": spec, "unused": spec}))
+        original.append("active", {"n": 1}, "host", id=ident(1), now=at(1))
+        marker = root / "queues" / "identity-migration.json"
+        state = json.loads(marker.read_text())
+        self.assertTrue(state["done"])
+        # Model a completed marker written by the previous format, which kept
+        # the roster after discovery finished.
+        state["scan"] = {"active": 1, "unused": 1}
+        atomic_write(marker, canonical(state))
+
+        reopened = QueueStore(root, parse_queues({"active": spec}))
+        self.assertEqual([row["id"] for row in reopened.read("active", "host", cursor=0, now=at(1))["messages"]],
+                         [ident(1)])
+        self.assertEqual(reopened.append("active", {"n": 2}, "host", id=ident(2), now=at(1))["seq"], 2)
+        with self.assertRaisesRegex(Denied, "Undeclared queue"):
+            reopened.read("unused", "host", now=at(1))
+        self.assertEqual(json.loads(marker.read_text()), {"at": at(1), "done": True})
+        self.assertFalse((root / "queues" / "unused").exists())
+
+    def test_unfinished_identity_migration_rejects_removed_declaration(self):
+        root = self.root / "unfinished-declaration"
+        spec = {"write": ["host"], "read": ["host"]}
+        original = QueueStore(root, parse_queues({"active": spec, "unused": spec}))
+        original.append("active", {"n": 1}, "host", id=ident(1), now=at(1))
+        marker = root / "queues" / "identity-migration.json"
+        state = json.loads(marker.read_text())
+        atomic_write(marker, canonical({"at": state["at"], "done": False,
+                                        "scan": {"active": 1, "unused": 1}}))
+
+        reopened = QueueStore(root, parse_queues({"active": spec}))
+        with self.assertRaisesRegex(Denied, "Corrupt queue identity migration"):
+            reopened.append("active", {"n": 2}, "host", id=ident(2), now=at(1))
+        self.assertEqual(reopened._head("active"), 1)
+        self.assertEqual(reopened._message("active", 1)["id"], ident(1))
+
+    def test_live_reference_to_removed_queue_stays_fail_closed(self):
+        root = self.root / "referenced-declaration"
+        spec = {"write": ["host"], "read": ["host"]}
+        original = QueueStore(root, parse_queues({"active": spec, "unused": spec}))
+        original.append("unused", {"n": 1}, "host", id=ident(1), now=at(1))
+        original.append("active", {"n": 2}, "host", id=ident(2), refs=[ident(1)], now=at(1))
+
+        reopened = QueueStore(root, parse_queues({"active": spec}))
+        reopened.append("active", {"n": 3}, "host", id=ident(3), now=at(1))
+        with self.assertRaisesRegex(Denied, "Undeclared queue"):
+            reopened.append("active", {"n": 4}, "host", id=ident(4), refs=[ident(1)], now=at(1))
+        self.assertEqual(reopened._head("active"), 2)
 
     def test_legacy_migration_grace_and_missing_replacement_pointer(self):
         self.legacy()

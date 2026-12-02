@@ -284,9 +284,13 @@ receipt: its grace age starts at migration. Body pruning pauses until dependency
 discovery finishes, so migration cannot lose an undiscovered identity. No ids
 are released and new caller ids return busy until discovery finishes. History
 never returns a partial row while discovery is pending; legacy facts without an
-inline id fail closed. Old pending intents with known requests replay into the
-journal; corrupt or conflicting metadata never licenses reuse or an unexplained
-gap.
+inline id fail closed. The in-progress roster is validated against declarations
+and an unfinished migration fails closed if that roster changes. On completion
+the roster is discarded; older completed markers discard it on first use, so
+completed migration metadata does not pin later declarations. Removed queues
+remain inaccessible, and live references to them still fail closed. Old pending
+intents with known requests replay into the journal; corrupt or conflicting
+metadata never licenses reuse or an unexplained gap.
 
 ## Host writers
 
