@@ -378,7 +378,8 @@ class WorkView(Fixture):
             self.assertEqual(len(before), 1)
             delayed = queue.append(
                 "work", {"kind": "transition", "item": ITEM_A, "rev": 2,
-                         "title": "Pending thread", "status": "doing"},
+                         "title": "Pending thread", "status": "doing",
+                         "holder": "role:worker"},
                 "role:worker", refs=[seed["id"]], deliver_at=due_at, now=created)
             pages = query_pages(ctx, args)
             self.assertEqual(pages[0][1]["rows"], [{"seq": delayed["seq"], "id": delayed["id"],
@@ -418,7 +419,8 @@ class WorkView(Fixture):
                                      "title": "Active thread", "status": "open"}, "role:worker")
         transition = queue.append(
             "work", {"kind": "transition", "item": ITEM_A, "rev": 2,
-                    "title": "Active thread", "status": "blocked"},
+                    "title": "Active thread", "status": "blocked",
+                    "holder": "role:worker"},
             "role:worker", refs=[seed["id"]])
         wait = {"kind": "code_change"}
         queue.append(
@@ -459,7 +461,8 @@ class WorkView(Fixture):
         seed_id = "1" * 32
         seed = queue.append("work", seed_body, "role:worker", id=seed_id, now=created)
         tail_body = {"kind": "transition", "item": ITEM_A, "rev": 2,
-                     "title": "Active thread", "status": "doing"}
+                     "title": "Active thread", "status": "doing",
+                     "holder": "role:worker"}
         tail_id = "2" * 32
         tail = queue.append("work", tail_body, "role:worker", id=tail_id,
                             refs=[seed_id], now=created)
@@ -511,7 +514,8 @@ class WorkView(Fixture):
                             "role:worker")
         transition = queue.append(
             "work", {"kind": "transition", "item": item, "rev": 2,
-                    "title": "Native thread", "status": "blocked"},
+                    "title": "Native thread", "status": "blocked",
+                    "holder": "role:worker"},
             "role:worker", refs=[seed["id"]])
         wait = queue.append(
             "work", {"kind": "wait", "item": item, "rev": 2,
@@ -649,8 +653,9 @@ class WorkView(Fixture):
         high_chain = [row("item", ITEM_A, 1, 1, author="role:worker", status="open")]
         for rev in range(2, VIEW.MAX_REOPEN_REV + 2):
             status = "done" if rev == VIEW.MAX_REOPEN_REV + 1 else "doing"
+            fields = {"holder": "role:worker"} if status == "doing" else {}
             high_chain.append(row("transition", ITEM_A, rev, rev,
-                                  author="role:worker", status=status))
+                                  author="role:worker", status=status, **fields))
         high_chain.append(row("completion", ITEM_A, VIEW.MAX_REOPEN_REV + 1,
                               VIEW.MAX_REOPEN_REV + 2, author="role:worker", status="done",
                               **proof_fields({})))
@@ -992,6 +997,53 @@ class WorkView(Fixture):
 
 
 class ReplayRules(unittest.TestCase):
+    def test_live_holder_projection_matches_authenticated_source_actor(self):
+        for status, holder in (("open", "role:worker"),
+                               ("blocked", None)):
+            with self.subTest(seed_status=status):
+                seed = row("item", ITEM_A, 1, 1, author="role:worker",
+                           status=status, holder=holder)
+                with self.assertRaisesRegex(VIEW.ConversionError,
+                                            "live work seed must start open and unheld"):
+                    VIEW.project([seed], SCHEMA)
+
+        seed = row("item", ITEM_A, 1, 1, author="role:worker", status="open")
+        forged_doing = row("transition", ITEM_A, 2, 2, author="role:worker",
+                           status="doing", holder="role:reviewer")
+        with self.assertRaisesRegex(VIEW.ConversionError, "transition holder"):
+            VIEW.project([seed, forged_doing], SCHEMA)
+
+        doing = row("transition", ITEM_A, 2, 2, author="role:worker",
+                    status="doing", holder="role:worker")
+        forged_blocked = row("transition", ITEM_A, 3, 3, author="role:worker",
+                             status="blocked", holder="role:reviewer")
+        with self.assertRaisesRegex(VIEW.ConversionError, "transition holder"):
+            VIEW.project([seed, doing, forged_blocked], SCHEMA)
+
+        blocked = row("transition", ITEM_A, 3, 3, author="role:worker",
+                      status="blocked", holder="role:worker")
+        wait = row("wait", ITEM_A, 3, 4, author="role:worker", status="blocked",
+                   body='{"kind":"code_change"}')
+        forged_wait = {**wait, "body": {**wait["body"], "holder": "role:reviewer"}}
+        with self.assertRaisesRegex(VIEW.ConversionError, "wait changes holder state"):
+            VIEW.project([seed, doing, blocked, forged_wait], SCHEMA)
+
+        released = row("transition", ITEM_A, 4, 5, author="role:worker", status="open")
+        self.assertIsNone(VIEW.project([seed, doing, blocked, wait, released], SCHEMA)[0].get("holder"))
+
+        done_seed = row("item", ITEM_B, 1, 1, author="role:worker", status="open")
+        done = row("transition", ITEM_B, 2, 2, author="role:worker", status="done")
+        forged_completion = row("completion", ITEM_B, 2, 3, author="role:worker",
+                                status="done", holder="role:worker")
+        with self.assertRaisesRegex(VIEW.ConversionError, "completion cannot claim a holder"):
+            VIEW.project([done_seed, done, forged_completion], SCHEMA)
+
+        # Archive conversion is a projection, not a live action; keep its holder.
+        inventory = row("item", ITEM_B, 3, 1, author="host", status="doing",
+                        holder="role:reviewer")
+        inventory["id"] = VIEW.inventory_message_id(ITEM_B, 3, "doing")
+        self.assertEqual(VIEW.project([inventory], SCHEMA)[0]["holder"], "role:reviewer")
+
     def test_native_thread_requires_linked_predecessors(self):
         seed = row("item", ITEM_A, 1, 1, refs=["e" * 32])
         transition = row("transition", ITEM_A, 2, 2, status="blocked",

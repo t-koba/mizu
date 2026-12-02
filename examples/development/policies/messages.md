@@ -78,8 +78,14 @@ live work-message writer in this example. Other roles report findings
 through `proposals` or `notices`, rather than appending work transitions. This
 policy does not change the queue ACL or message schema: the authenticated row
 author is checked by userland replay, and any live event not authored by the
-worker refuses the view. Host-authored deterministic inventory/v1/v2 messages
-and chain seals remain archival conversion evidence, never live descendants.
+worker refuses the view. A native live seed starts open and unheld. Each
+live transition's holder follows the source rule for its status: `doing` assigns
+`role:worker`, `blocked` keeps an existing holder or assigns `role:worker`, and
+ordinary open or terminal transitions release the holder. Live wait overlays
+cannot change it, and completion metadata cannot claim one. These checks apply
+to authenticated live worker rows; host-authored deterministic inventory/v1/v2
+messages and chain seals remain archival conversion evidence, never live
+descendants, with their recorded holder kept as data.
 The deterministic conversion seal is a userland metadata message encoded with
 the existing schema: `kind=transition`, the reserved `reason="chain-seal-v1"`,
 a canonical JSON `body` containing manifest `version`, `count`, `last` and

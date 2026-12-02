@@ -58,7 +58,13 @@ transition may introduce its first scope only when its completion lacks
 forward, and declared ``holder`` principals are kept verbatim. A completion's
 ``proof`` must come with a canonical ``proof_bundle`` string; replay parses and rehashes
 that bundle to bind the digest before accepting the completion, so the attested
-evidence stays inspectable after the dedicated store is retired. Its byte bound
+evidence stays inspectable after the dedicated store is retired. Native live
+seeds start open and unheld. For live ``role:worker`` transitions, ``doing``
+assigns ``role:worker``, ``blocked`` retains the existing holder or assigns
+``role:worker``, and ordinary open or terminal transitions release the holder;
+live wait overlays cannot change it, and completion metadata cannot claim one.
+Host-authored archival rows remain projections and keep their recorded holder.
+Its byte bound
 is the durable work-item event ceiling, not the evidence-object ceiling.
 Duplicate message ids, unknown kinds, duplicate seeds, gaps, conflicts and
 malformed or unbounded values fail closed. A v2 chain is selected only after a
@@ -182,6 +188,32 @@ def check_event_scope(current: dict, body: dict, kind: str) -> None:
     """A wait overlay or completion cannot rewrite the accepted scope."""
     if "scope" in body and body["scope"] != current.get("scope"):
         raise ConversionError(f"work {kind} changes accepted scope")
+
+
+def check_live_seed(row: dict, body: dict) -> None:
+    """Require the live writer's initial state to match source creation."""
+    if (row.get("author") == "role:worker"
+            and (body["status"] != "open" or body.get("holder") is not None)):
+        raise ConversionError("live work seed must start open and unheld")
+
+
+def check_live_transition(current: dict, row: dict, body: dict) -> None:
+    """Tie a live holder projection to the source transition's actor rule."""
+    author = row.get("author")
+    if author != "role:worker":
+        return  # Host-authored conversion history is a projection, not an action.
+    status = body["status"]
+    expected = (author if status == "doing" else
+                (current.get("holder") or author) if status == "blocked" else None)
+    if body.get("holder") != expected:
+        raise ConversionError("live work transition holder does not match its source transition")
+
+
+def check_live_wait_holder(current: dict, row: dict, body: dict) -> None:
+    """A live wait overlay may describe, but never change, the holder."""
+    if (row.get("author") == "role:worker" and "holder" in body
+            and body["holder"] != current.get("holder")):
+        raise ConversionError("live work wait changes holder state")
 
 
 def check_immutable_fields(current: dict, body: dict, *, has_description: bool) -> None:
@@ -412,6 +444,7 @@ def replay_item(events: list[tuple[dict, dict]], schema: dict,
                 raise ConversionError("duplicate work item seed")
             if rev != 1:
                 raise ConversionError("work item seed is not at revision 1")
+            check_live_seed(row, body)
             current = dict(body)
             blocked_wait_pending = current["status"] == "blocked"
             wait_seen = False
@@ -470,6 +503,7 @@ def replay_item(events: list[tuple[dict, dict]], schema: dict,
                     used_reopens.add(row["id"])
             elif marker is not None:
                 raise ConversionError("chain-seal reopen marker does not name a challenge")
+            check_live_transition(current, row, body)
             replacement = dict(body)
             if "origin" in current:
                 replacement["origin"] = current["origin"]
@@ -492,6 +526,7 @@ def replay_item(events: list[tuple[dict, dict]], schema: dict,
                 raise ConversionError("duplicate work wait for revision")
             check_immutable_fields(current, body, has_description=False)
             check_event_scope(current, body, "wait")
+            check_live_wait_holder(current, row, body)
             if rev != current["rev"]:
                 raise ConversionError("work wait revision mismatch")
             if body["status"] != current["status"]:
@@ -504,6 +539,8 @@ def replay_item(events: list[tuple[dict, dict]], schema: dict,
                 raise ConversionError("work completion has no state")
             check_immutable_fields(current, body, has_description=True)
             check_event_scope(current, body, "completion")
+            if row.get("author") == "role:worker" and body.get("holder") is not None:
+                raise ConversionError("live work completion cannot claim a holder")
             if rev != current["rev"]:
                 raise ConversionError("work completion revision mismatch")
             if body["status"] not in TERMINAL:
