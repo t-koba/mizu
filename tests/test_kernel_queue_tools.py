@@ -5,7 +5,7 @@ import os
 from pathlib import Path
 import sqlite3
 import unittest
-from contextlib import closing
+from contextlib import closing, contextmanager
 from unittest.mock import patch
 
 import support  # noqa: F401
@@ -175,6 +175,21 @@ class QueueTools(Fixture):
         with self.assertRaises(Denied):
             ctx.handle("queue_query", self.scoped())
 
+    def test_scoped_query_detects_a_missing_candidate_at_page_exhaustion(self):
+        store = self.project.kernel_queues
+        ctx = self.granted()
+        older = store.append("indexed", {"tag": "target"}, "operator")
+        newer = store.append("indexed", {"tag": "target"}, "operator")
+        args = self.scoped(limit=1)
+        first = ctx.handle("queue_query", args)
+        self.assertEqual([row["seq"] for row in first["rows"]], [newer["seq"]])
+        self.assertTrue(first["pending"])
+        path = store.root / "queues/indexed/query-index.sqlite3"
+        with closing(sqlite3.connect(path)) as db, db:
+            db.execute("DELETE FROM keys WHERE seq=?", (older["seq"],))
+        with self.assertRaisesRegex(Denied, "incomplete for its scope"):
+            ctx.handle("queue_query", {**args, "cursor": first["next"]})
+
     def test_scoped_query_refuses_a_missing_witness_row(self):
         store = self.project.kernel_queues
         ctx = self.granted()
@@ -250,18 +265,76 @@ class QueueTools(Fixture):
                               ctx.handle("queue_query", self.scoped("other"))["rows"]],
                              [other["seq"]])
 
-    def test_scoped_witness_is_checked_once_per_paged_view(self):
+    def test_scoped_witness_count_is_read_once_per_page(self):
         store = self.project.kernel_queues
         ctx = self.granted()
         store.append("indexed", {"tag": "target"}, "operator")
         store.append("indexed", {"tag": "target"}, "operator")
         args = self.scoped(limit=1)
-        with patch.object(store, "_check_query_witness", wraps=store._check_query_witness) as witness:
+        with patch.object(store, "_query_witness_count", wraps=store._query_witness_count) as witness:
             first = ctx.handle("queue_query", args)
             last = ctx.handle("queue_query", {**args, "cursor": first["next"]})
-        self.assertEqual(witness.call_count, 1)
+        self.assertEqual(witness.call_count, 2)
+        self.assertNotIn("source_count", first)
+        self.assertNotIn("source_count", last)
         self.assertIsNotNone(first["next"])
         self.assertIsNone(last["next"])
+
+    def test_scoped_limit_one_sql_work_is_bounded_for_long_history(self):
+        store = self.project.kernel_queues
+        ctx = self.granted()
+        original = store._query_index
+
+        def measure_first_page():
+            operations = [0]
+
+            def count_operation():
+                operations[0] += 1
+                return 0
+
+            @contextmanager
+            def measured_index(queue, *, create):
+                with original(queue, create=create) as db:
+                    if db is not None:
+                        db.set_progress_handler(count_operation, 1)
+                    yield db
+
+            with patch.object(store, "_query_index", side_effect=measured_index):
+                page = ctx.handle("queue_query", self.scoped(limit=1))
+            self.assertEqual(len(page["rows"]), 1)
+            self.assertTrue(page["pending"])
+            return operations[0]
+
+        for rank in range(MAX_QUERY_INDEX_SCAN):
+            store.append("indexed", {"tag": "target", "rank": rank}, "operator")
+        small_history = measure_first_page()
+        for rank in range(MAX_QUERY_INDEX_SCAN, 4 * MAX_QUERY_INDEX_SCAN):
+            store.append("indexed", {"tag": "target", "rank": rank}, "operator")
+        large_history = measure_first_page()
+        self.assertLess(large_history, small_history + 500)
+
+    def test_scoped_filter_cannot_hide_a_missing_candidate(self):
+        store = self.project.kernel_queues
+        ctx = self.granted()
+        store.append("indexed", {"tag": "target", "rank": 1}, "operator")
+        excluded = store.append("indexed", {"tag": "target", "rank": 2}, "operator")
+        path = store.root / "queues/indexed/query-index.sqlite3"
+        with closing(sqlite3.connect(path)) as db, db:
+            db.execute("DELETE FROM keys WHERE seq=?", (excluded["seq"],))
+        with self.assertRaisesRegex(Denied, "incomplete for its scope"):
+            ctx.handle("queue_query", self.scoped(
+                where={"op": "eq", "field": "body.rank", "value": 1}))
+
+    def test_scoped_witness_counts_candidates_filtered_from_results(self):
+        store = self.project.kernel_queues
+        ctx = self.granted()
+        target = store.append("indexed", {"tag": "target", "rank": 1}, "operator")
+        store.append("indexed", {"tag": "target", "rank": 2}, "operator")
+        store.append("indexed", {"tag": "target", "rank": 3}, "operator")
+        page = ctx.handle("queue_query", self.scoped(
+            limit=1, where={"op": "eq", "field": "body.rank", "value": 1}))
+        self.assertEqual([row["seq"] for row in page["rows"]], [target["seq"]])
+        self.assertFalse(page["pending"])
 
     def test_scoped_cursor_binds_key_declaration_and_index_generation(self):
         store = self.project.kernel_queues

@@ -663,12 +663,14 @@ def _evaluate_keyset(source: KeysetSource, relation: Relation, plan: dict,
                      schemas: Mapping[str, Relation], relations: Mapping[str, _RelationInput],
                      query: dict, *, visible: Callable[[str, dict], dict | None],
                      visibility_id: str | None, max_rows: int, max_bytes: int,
-                     cursor: Any) -> dict:
+                     cursor: Any, track_source_count: bool) -> dict:
     """Evaluate predicates over a source-owned total-order index.
 
     This path deliberately does not claim exact ``more`` or ``count`` before
     exhausting its candidates: while work remains, ``pending`` is true and
     ``more`` is unknown. Empty pending pages are valid for sparse predicates.
+    ``track_source_count`` carries the number of consumed root rows in the
+    cursor, independent of filters, for incremental source integrity checks.
     """
     try:
         source_relation, source_key = source.relation, source.key
@@ -703,7 +705,10 @@ def _evaluate_keyset(source: KeysetSource, relation: Relation, plan: dict,
     cursor_fields = {"kind", "revision", "binding", "after"}
     if plan["count"]:
         cursor_fields.add("count")
+    if track_source_count:
+        cursor_fields.add("source_count")
     count_so_far = 0
+    source_count_so_far = 0
     if cursor is None or (type(cursor) is int and cursor == 0):
         after = None
     elif (isinstance(cursor, dict) and set(cursor) == cursor_fields
@@ -719,6 +724,10 @@ def _evaluate_keyset(source: KeysetSource, relation: Relation, plan: dict,
             count_so_far = cursor["count"]
             if type(count_so_far) is not int or not 0 <= count_so_far <= INTEGER_LIMIT:
                 raise Denied("Ordered query continuation count is invalid")
+        if track_source_count:
+            source_count_so_far = cursor["source_count"]
+            if type(source_count_so_far) is not int or not 0 <= source_count_so_far <= INTEGER_LIMIT:
+                raise Denied("Ordered query source continuation count is invalid")
     else:
         raise Denied("Ordered query continuation is invalid or stale")
     last_key = after
@@ -769,6 +778,10 @@ def _evaluate_keyset(source: KeysetSource, relation: Relation, plan: dict,
                 if plan["count"]:
                     count_so_far += 1
             last_key = view_key
+            if track_source_count:
+                if source_count_so_far == INTEGER_LIMIT:
+                    raise LimitExceeded("Ordered query source count exceeds the bounded integer range")
+                source_count_so_far += 1
             if len(rows) >= plan["limit"] or budget.examined >= max_rows:
                 pending = _source_has_after(source, last_key)
                 break
@@ -790,9 +803,14 @@ def _evaluate_keyset(source: KeysetSource, relation: Relation, plan: dict,
                        "after": [_cursor_scalar(value) for value in last_key]}
         if plan["count"]:
             next_cursor["count"] = count_so_far
-    return {"rows": rows, "next": next_cursor, "more": None if pending else False,
-            "pending": pending,
-            "count": count_so_far if plan["count"] and not pending else None}
+        if track_source_count:
+            next_cursor["source_count"] = source_count_so_far
+    result = {"rows": rows, "next": next_cursor, "more": None if pending else False,
+              "pending": pending,
+              "count": count_so_far if plan["count"] and not pending else None}
+    if track_source_count:
+        result["source_count"] = source_count_so_far
+    return result
 
 
 def _eval(node: tuple, row: dict, peers: _PeerReader) -> bool:
@@ -851,7 +869,8 @@ def lookup_predicate_matches(predicate: tuple | None, row: dict) -> bool:
 def evaluate(relations: Mapping[str, _RelationInput], schemas: Mapping[str, Relation],
              query: dict, *, visible: Callable[[str, dict], dict | None],
              max_rows: int, max_bytes: int, cursor: Any = 0,
-             visibility_id: str | None = None) -> dict:
+             visibility_id: str | None = None,
+             track_source_count: bool = False) -> dict:
     """Evaluate one bounded page of a query over caller-supplied relations.
 
     ``visible`` is applied before comparisons and output shaping. Caller order
@@ -863,10 +882,11 @@ def evaluate(relations: Mapping[str, _RelationInput], schemas: Mapping[str, Rela
     must supply a lookup source with the same visibility identity. The cursor
     binds all used source revisions, query, visibility and page limits. With
     ``count=True``, keyset pages carry the cumulative match count in the cursor
-    and return the exact count only when exhausted. Pages return ``pending``
-    with ``more=None`` while candidates remain unexamined; empty pending pages
-    are valid. Dropping the cursor cancels paging; replay on the same source
-    views is read-only and deterministic.
+    and return the exact count only when exhausted. Internal callers may also
+    track consumed source rows across pages for incremental integrity checks.
+    Pages return ``pending`` with ``more=None`` while candidates remain
+    unexamined; empty pending pages are valid. Dropping the cursor cancels
+    paging; replay on the same source views is read-only and deterministic.
     """
     checked = _schemas(schemas)
     plan = _compile_query(query, checked)
@@ -878,13 +898,18 @@ def evaluate(relations: Mapping[str, _RelationInput], schemas: Mapping[str, Rela
         raise Denied("max_rows must be a positive bounded integer")
     if type(max_bytes) is not int or not 1 <= max_bytes <= MAX_CALL_BYTES:
         raise Denied("max_bytes must be a positive bounded integer")
+    if type(track_source_count) is not bool:
+        raise Denied("track_source_count must be a boolean")
     name = plan["relation"]
     relation = checked[name]
     source = _relation_input(relations, name)
     if isinstance(source, KeysetSource):
         return _evaluate_keyset(source, relation, plan, checked, relations, query,
                                 visible=visible, visibility_id=visibility_id,
-                                max_rows=max_rows, max_bytes=max_bytes, cursor=cursor)
+                                max_rows=max_rows, max_bytes=max_bytes, cursor=cursor,
+                                track_source_count=track_source_count)
+    if track_source_count:
+        raise Denied("Source counts require a trusted keyset source")
     if type(cursor) is not int or not 0 <= cursor <= INTEGER_LIMIT:
         raise Denied("cursor must be a nonnegative bounded integer")
 

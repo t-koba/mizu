@@ -672,16 +672,8 @@ class QueueStore:
         return epoch
 
     @staticmethod
-    def _check_query_witness(db: sqlite3.Connection, field: str, value: bytes,
-                             prefix: int, head: int) -> None:
-        """Refuse a scope whose indexed candidates do not match its witness.
-
-        The witness holds one bounded count per indexed value, maintained with
-        the keys. Comparing it against the retained keys for the requested
-        value detects a deleted or corrupted candidate row without reading
-        unrelated bodies. Retention expiry and tombstone retirement decrement
-        the witness with the keys, so only corruption refuses.
-        """
+    def _query_witness_count(db: sqlite3.Connection, field: str, value: bytes) -> int:
+        """Read the maintained candidate total for a scope in bounded work."""
         try:
             found = db.execute("SELECT count FROM witness WHERE field=? AND value=?",
                                (field, value)).fetchone()
@@ -690,13 +682,7 @@ class QueueStore:
         expected = found[0] if found is not None else 0
         if type(expected) is not int or expected < 0:
             raise Denied("Queue query index witness is corrupt")
-        try:
-            actual, = db.execute("SELECT COUNT(*) FROM keys INDEXED BY candidates WHERE field=? "
-                                 "AND value=? AND seq>? AND seq<=?", (field, value, prefix, head)).fetchone()
-        except sqlite3.Error as exc:
-            raise Denied("Queue query index witness is unavailable") from exc
-        if type(actual) is not int or expected != actual:
-            raise Denied("Queue query index is incomplete for its scope")
+        return expected
 
     def _body(self, declaration: Queue, body: Any) -> dict:
         if not isinstance(body, Mapping) or any(not isinstance(key, str) for key in body):

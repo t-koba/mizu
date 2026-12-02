@@ -474,16 +474,21 @@ pending messages and explicit tombstones. Their body fields and `message`
 remain null, even if the field used in the scope is selected.
 
 The queue lock serializes index maintenance with append recovery and
-retention. Once covered, a scoped page seeks only the matching sequences in
-its retained view. Explicit removal preserves the indexed key; retention
-expires it with the candidate. For an existing queue or a newly indexed
-field, each scoped request checks at most 64 sequence positions of backfill.
-An incomplete backfill returns busy without a partial page; retry. An
-unexplained gap during backfill or retained removal whose key cannot be
-recovered refuses the query. Keep the index with the queue files: once a
-body is removed its key may exist only in the index. Dropping all configured
-indexes retires the index file on the next queue mutation. A rebuilt index or
-changed declaration invalidates scoped cursors.
+retention. Once covered, a scoped page seeks only matching sequences in its
+retained view. A per-value witness count is maintained with those keys; the
+signed continuation carries the number of source candidates consumed,
+independent of `where` filters, and the exhausted page refuses a mismatch.
+Thus a missing candidate cannot make a fully paged scope appear complete,
+while a fresh `limit: 1` page avoids an all-history count. Continue while
+`pending` is true; partial pages are not completeness proofs. Explicit removal
+preserves the indexed key; retention expires it with the candidate. For an
+existing queue or a newly indexed field, each scoped request checks at most 64
+sequence positions of backfill. An incomplete backfill returns busy without a
+partial page; retry. An unexplained gap during backfill or retained removal
+whose key cannot be recovered refuses the query. Keep the index with the
+queue files: once a body is removed its key may exist only in the index.
+Dropping all configured indexes retires the index file on the next queue
+mutation. A rebuilt index or changed declaration invalidates scoped cursors.
 
 Selectable metadata: `seq`, `queue`, `id`, `author`, `at`, `deliver_at`,
 `replaces`, `replaced_by`, `removed`, `removed_by`, `removed_at`. Declared
@@ -516,8 +521,9 @@ nullable fields. Range and regex predicates never match null; `not` negates
 that result normally. Body values are null until due at `view_at`, or if absent
 or removed. Neither predicates nor projections see a not-yet-due body.
 
-Each page examines at most 64 sequence positions and returns at most 256 KiB
-of serialized rows. Input queries are capped at 16 KiB; `limit` can lower the
+Each page examines at most 64 root candidates (or sequence positions for an
+unscoped traversal) and returns at most 256 KiB of serialized rows. Input
+queries are capped at 16 KiB; `limit` can lower the
 64-row result cap but cannot raise the work bound. The full selected `message`
 counts toward the byte bound; rows are never cut. A row that does not fit the
 remaining bytes is retried on the next page. If it cannot fit an empty page,

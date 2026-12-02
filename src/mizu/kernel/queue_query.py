@@ -608,13 +608,10 @@ def query_queue(store: QueueStore, queue: str, actor: str, *, query: dict,
                  if scope_field is not None else contextlib.nullcontext())
         with index as db:
             candidates = None
+            expected_candidates = None
             if scope_field is not None:
                 epoch = store._cover_query_index(db, declaration, scope_field.name, head, retention)
-                if cursor is None:
-                    # The first-page witness is bound into the returned MACed
-                    # cursor; continuations retain this immutable queue view.
-                    store._check_query_witness(db, scope_field.name, scope_value,
-                                               retention.seq, head)
+                expected_candidates = store._query_witness_count(db, scope_field.name, scope_value)
                 candidates = _Candidates(db, scope_field, scope_value, epoch)
             source = _SequenceSource(store, queue, body_fields, include_message, stamp, visibility,
                                      head, retention, candidates)
@@ -624,7 +621,17 @@ def query_queue(store: QueueStore, queue: str, actor: str, *, query: dict,
                 relations[DELIVERIES] = _DeliveriesSource(store, actor, lookup_revision, visibility)
             page = engine.evaluate(relations, schemas, query,
                                    visible=lambda _name, row: row, visibility_id=visibility,
-                                   max_rows=MAX_ROWS, max_bytes=MAX_BYTES, cursor=position)
+                                   max_rows=MAX_ROWS, max_bytes=MAX_BYTES, cursor=position,
+                                   track_source_count=scope_field is not None)
+            if scope_field is not None:
+                actual_candidates = page.pop("source_count", None)
+                if (type(actual_candidates) is not int
+                        or actual_candidates < 0
+                        or type(expected_candidates) is not int
+                        or not isinstance(page.get("pending"), bool)
+                        or actual_candidates > expected_candidates
+                        or (not page["pending"] and actual_candidates != expected_candidates)):
+                    raise Denied("Queue query index is incomplete for its scope")
         if page["next"] is not None:
             if not joined:
                 key = key or _read_key(store, queue)
