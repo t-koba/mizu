@@ -18,13 +18,12 @@ from pathlib import Path
 from unittest.mock import call, patch
 
 import support  # noqa: F401  (puts src on the path)
-from support import Fixture, bind_delivery, write_fixture_json
+from support import Fixture, bind_delivery
 from mizu.completion_evidence import HOLDER_ATTESTATION, MAX_EVIDENCE_BYTES
 from mizu.config import load
 from mizu.fs import canonical
 from mizu.project import Project
-from mizu.work_item_retirement import project as store_terminal_project
-from mizu.work_items import MAX_EVENT_BYTES
+from mizu.work_items import MAX_EVENT_BYTES, MAX_REVISIONS
 
 ROOT = Path(__file__).resolve().parents[1]
 VIEW_SCRIPT = ROOT / "examples" / "development" / "work_view.py"
@@ -162,29 +161,6 @@ class WorkView(Fixture):
         return {path.relative_to(root).as_posix(): hashlib.sha256(path.read_bytes()).hexdigest()
                 for path in sorted(root.rglob("*")) if path.is_file()}
 
-    def make_retired_item(self):
-        """A short sidecar fixture: conversion binds it, and the store projects it."""
-        item = self.make_item("view-retired", "Retired view", "Retired description",
-                              scope="Retired scope", origin="retired-origin")
-        directory = self.project.root / "work-items" / item
-        seed = json.loads((directory / "create.json").read_text())["work_item"]
-        last = {**seed, "rev": 2, "actor": "worker", "reason": None, "wait": None,
-                "snapshot_id": None, "verification": None,
-                "updated_at": seed["created_at"],
-                "transition": {"from": "open", "to": "open"}}
-        write_fixture_json(directory / "2.json", last)
-        chain_digest = hashlib.sha256()
-        for record in (seed, last):
-            chain_digest.update(canonical(record) + b"\n")
-        request = {"id": item, "expected_rev": 2, "status": "dropped", "actor": "worker",
-                   "reason": "Exhausted and retired"}
-        retirement = {"schema": 1, "request": request,
-                      "request_sha256": hashlib.sha256(canonical(request)).hexdigest(),
-                      "chain_sha256": chain_digest.hexdigest(),
-                      "created_at": "2030-01-01T00:00:00+00:00"}
-        write_fixture_json(directory / "retirement.json", retirement)
-        return item, store_terminal_project(last, retirement)
-
     def assert_store_fields(self, view_row, record):
         self.assertEqual(view_row["rev"], record["rev"])
         self.assertEqual(view_row["status"], record["status"])
@@ -230,11 +206,9 @@ class WorkView(Fixture):
         checked_record = json.loads(checked_path.read_text())
         checked_record["checks"] = ["check-a", "check-b"]
         checked_path.write_bytes(canonical(checked_record))
-        retired, terminal_record = self.make_retired_item()
-        items = (opened, dropped, blocked, done, checked, retired)
+        items = (opened, dropped, blocked, done, checked)
         store_records = {item: self.store.current(item)
                          for item in (opened, dropped, blocked, done)}
-        store_records[retired] = terminal_record
         before_files = self.seed_fingerprint()
         before_records = self.store.current_items()
 
@@ -263,12 +237,6 @@ class WorkView(Fixture):
         self.assertNotIn("wait", by_item[done])  # the blocked wait was resolved
         self.assertEqual(by_item[checked]["checks"], checked_record["checks"])
         self.assertEqual(by_item[checked]["holder"], "role:worker")
-        self.assertEqual(by_item[retired]["status"], "dropped")
-        self.assertEqual(by_item[retired]["reason"], "Exhausted and retired")
-        self.assertEqual(by_item[retired]["rev"], 2)
-        self.assertNotIn("snapshot", by_item[retired])
-        self.assertNotIn("holder", by_item[retired])
-        self.assertNotIn("wait", by_item[retired])
         self.assertEqual(self.seed_fingerprint(), before_files)
         self.assertEqual(self.store.current_items(), before_records)
 
@@ -669,9 +637,10 @@ class WorkView(Fixture):
 
         transition = row("transition", ITEM_A, 2, 2, status="doing", body=description)
         wait = row("wait", ITEM_A, 2, 3, status="doing", body='{"kind":"code_change"}')
-        completion = row("completion", ITEM_A, 2, 4, status="done", body=description,
+        done = row("transition", ITEM_A, 3, 4, status="done", body=description)
+        completion = row("completion", ITEM_A, 3, 5, status="done", body=description,
                          **proof_fields({}))
-        view = VIEW.project([seed(), transition, wait, completion], SCHEMA)[0]
+        view = VIEW.project([seed(), transition, wait, done, completion], SCHEMA)[0]
         self.assertEqual(view["title"], "Title")
         self.assertEqual(view["origin"], origin)
         self.assertEqual(view["body"], description)
@@ -1161,16 +1130,19 @@ class ReplayRules(unittest.TestCase):
         transition_a = row("transition", ITEM_A, 2, 3, title="A", status="blocked",
                            body="A body", holder="role:auditor", reason="Waiting")
         wait_a = row("wait", ITEM_A, 2, 4, title="A", status="blocked", body="{\"kind\": \"ci\"}")
-        completion_a = row("completion", ITEM_A, 2, 5, title="A", status="done",
+        completion_transition_a = row("transition", ITEM_A, 3, 5, title="A", status="done",
+                                       body="A body", reason="Finished")
+        completion_a = row("completion", ITEM_A, 3, 6, title="A", status="done",
                            body="A body", reason="Finished", snapshot="c" * 64,
                            **proof_fields({"statement": "Attested"}))
         pending = VIEW.project([seed_b, seed_a, transition_a, wait_a], SCHEMA)
         self.assertEqual(pending[0]["wait"], {"kind": "ci"})
         self.assertEqual(pending[0]["holder"], "role:auditor")
-        items = VIEW.project([seed_b, seed_a, transition_a, wait_a, completion_a], SCHEMA)
+        items = VIEW.project([seed_b, seed_a, transition_a, wait_a,
+                              completion_transition_a, completion_a], SCHEMA)
         self.assertEqual([item["item"] for item in items], [ITEM_A, ITEM_B])
         self.assertEqual(items[1], seed_b["body"])
-        self.assertEqual(items[0]["rev"], 2)
+        self.assertEqual(items[0]["rev"], 3)
         self.assertNotIn("wait", items[0])
         self.assertNotIn("holder", items[0])
         self.assertEqual(items[0]["reason"], "Finished")
@@ -1195,8 +1167,47 @@ class ReplayRules(unittest.TestCase):
         self.assertNotIn("proof_bundle", items[0])
         self.assertEqual(json.loads(items[0]["origin"]), "origin")
 
+    def test_completion_records_existing_terminal_status_only(self):
+        seed = row("item", ITEM_A, 1, 1)
+        invented = row("completion", ITEM_A, 1, 2, status="done", **proof_fields({}))
+        with self.assertRaisesRegex(VIEW.ConversionError, "no terminal state transition"):
+            VIEW.project([seed, invented], SCHEMA)
+
+        done = row("transition", ITEM_A, 2, 2, status="done")
+        changed = row("completion", ITEM_A, 2, 3, status="dropped", **proof_fields({}))
+        with self.assertRaisesRegex(VIEW.ConversionError, "disagrees with terminal state"):
+            VIEW.project([seed, done, changed], SCHEMA)
+
+        completion = row("completion", ITEM_A, 2, 3, status="done", **proof_fields({}))
+        view = VIEW.project([seed, done, completion], SCHEMA)[0]
+        self.assertEqual((view["status"], view["rev"]), ("done", 2))
+
+        early_retirement = row("completion", ITEM_A, 1, 2, status="dropped",
+                               reason="Exhausted")
+        with self.assertRaisesRegex(VIEW.ConversionError, "no terminal state transition"):
+            VIEW.project([seed, early_retirement], SCHEMA)
+
+        exhausted = [seed]
+        previous = seed
+        for rev in range(2, MAX_REVISIONS + 1):
+            transition = row("transition", ITEM_A, rev, rev, refs=[previous["id"]],
+                             status="open")
+            exhausted.append(transition)
+            previous = transition
+        retirement = row("completion", ITEM_A, MAX_REVISIONS, MAX_REVISIONS + 1,
+                         refs=[previous["id"]], status="dropped", reason="Exhausted")
+        retired = VIEW.project([*exhausted, retirement], SCHEMA)[0]
+        self.assertEqual((retired["status"], retired["rev"], retired["reason"]),
+                         ("dropped", MAX_REVISIONS, "Exhausted"))
+        padded_retirement = row("completion", ITEM_A, MAX_REVISIONS, MAX_REVISIONS + 1,
+                                 refs=[previous["id"]], status="dropped",
+                                 reason=" Exhausted ")
+        with self.assertRaisesRegex(VIEW.ConversionError, "no terminal state transition"):
+            VIEW.project([*exhausted, padded_retirement], SCHEMA)
+
     def test_replay_refuses_missing_malformed_mismatched_and_orphan_bundles(self):
         seed = row("item", ITEM_A, 1, 1)
+        done = row("transition", ITEM_A, 2, 2, status="done")
         valid = proof_fields({"statement": "Attested", "attachment": {"name": "log"}})
         cases = (
             ({"proof": valid["proof"]}, "bundle is missing"),
@@ -1211,19 +1222,20 @@ class ReplayRules(unittest.TestCase):
         for fields, expected in cases:
             with self.subTest(expected=expected):
                 with self.assertRaises(VIEW.ConversionError) as caught:
-                    VIEW.project([seed, row("completion", ITEM_A, 1, 2, status="done",
-                                            **fields)], SCHEMA)
+                    VIEW.project([seed, done, row("completion", ITEM_A, 2, 3, status="done",
+                                                  **fields)], SCHEMA)
                 self.assertIn(expected, str(caught.exception))
                 self.assertLessEqual(len(str(caught.exception)), 1024)
 
     def test_replay_refuses_a_lone_surrogate_proof_bundle(self):
         seed = row("item", ITEM_A, 1, 1)
+        done = row("transition", ITEM_A, 2, 2, status="done")
         payload = '{"statement":"\ud800"}\n'  # lone surrogate, not UTF-8 encodable
         digest = hashlib.sha256(payload.encode("utf-8", "surrogatepass")).hexdigest()
-        completion = row("completion", ITEM_A, 1, 2, status="done", proof=digest,
+        completion = row("completion", ITEM_A, 2, 3, status="done", proof=digest,
                          proof_bundle=payload)
         with self.assertRaises(VIEW.ConversionError) as caught:
-            VIEW.project([seed, completion], SCHEMA)
+            VIEW.project([seed, done, completion], SCHEMA)
         self.assertNotIsInstance(caught.exception, UnicodeEncodeError)
         self.assertIn("completion proof bundle", str(caught.exception))
         self.assertLessEqual(len(str(caught.exception)), 1024)
@@ -1232,6 +1244,9 @@ class ReplayRules(unittest.TestCase):
         seed = row("item", ITEM_A, 1, 1)
         transition = row("transition", ITEM_A, 2, 2)
         chain = [seed, transition]
+        terminal_transition = row("transition", ITEM_A, 2, 2, status="done")
+        terminal_chain = [seed, terminal_transition]
+
         def altered(base, **fields):
             return {**base, "body": {**base["body"], **fields}}
 
@@ -1264,8 +1279,9 @@ class ReplayRules(unittest.TestCase):
             ([*chain, row("completion", ITEM_A, 2, 5, refs=[transition["id"]],
                                status="open")],
              "status is not terminal"),
-            ([*chain, row("completion", ITEM_A, 2, 4, refs=[transition["id"]], status="done"),
-              row("completion", ITEM_A, 2, 5, refs=[f"{4:032x}"], status="dropped")],
+            ([*terminal_chain,
+              row("completion", ITEM_A, 2, 3, refs=[terminal_transition["id"]], status="done"),
+              row("completion", ITEM_A, 2, 4, refs=[f"{3:032x}"], status="dropped")],
              "duplicate work completion"),
             ([{**seed, "body": {**seed["body"], "extra": 1}}], "undeclared work fields"),
             ([{**seed, "body": {**seed["body"], "title": "x" * 201}}],
@@ -1279,9 +1295,10 @@ class ReplayRules(unittest.TestCase):
                 with self.assertRaises(VIEW.ConversionError) as caught:
                     VIEW.project(messages, SCHEMA)
                 self.assertIn(expected, str(caught.exception))
-        self.assertEqual(len(VIEW.project([*chain, row("completion", ITEM_A, 2, 4,
-                                                        refs=[transition["id"]],
-                                                        status="done")], SCHEMA)), 1)
+        self.assertEqual(len(VIEW.project([*terminal_chain,
+                                           row("completion", ITEM_A, 2, 3,
+                                               refs=[terminal_transition["id"]],
+                                               status="done")], SCHEMA)), 1)
 
 
 class PageRules(unittest.TestCase):

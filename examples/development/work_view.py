@@ -38,8 +38,10 @@ absent wait.
 ``project(messages)`` replays kernel rows in queue order. An
 ``item`` seeds revision 1; a ``transition`` advances exactly one revision and
 replaces the declared field set; a ``wait`` must name the current revision and
-adds the parsed wait object under ``wait``; a ``completion`` must name the
-current terminal revision. A done item reopens only through an audited
+adds the parsed wait object under ``wait``; a ``completion`` records evidence for, but never changes, the current terminal
+revision or status. The sole state-changing exception is exhausted retirement:
+a dropped completion with a reason at ``MAX_REVISIONS`` and no proof fields. A done item
+reopens only through an audited
 challenge; dropped work can only be corrected to done. Seed ``title``,
 ``origin`` and an optional description are immutable. Scope is optional for
 legacy seeds; an existing value cannot be cleared, changes require a reason,
@@ -469,6 +471,22 @@ def replay_item(events: list[tuple[dict, dict]], schema: dict,
                 raise ConversionError("work completion status is not terminal")
             if current.get("kind") == "completion":
                 raise ConversionError("duplicate work completion")
+            if current["status"] in TERMINAL:
+                if body["status"] != current["status"]:
+                    raise ConversionError("work completion disagrees with terminal state")
+            else:
+                retirement_fields = {"holder", "snapshot", "checks", "proof", "proof_bundle"}
+                reason = body.get("reason")
+                retirement = (
+                    current["status"] in {"open", "doing", "blocked"}
+                    and current["rev"] == MAX_REVISIONS
+                    and body["status"] == "dropped"
+                    and isinstance(reason, str) and bool(reason.strip())
+                    and reason.strip() == reason
+                    and not retirement_fields.intersection(body)
+                )
+                if not retirement:
+                    raise ConversionError("work completion has no terminal state transition")
             checked_completion_proof(body)
             updated = dict(current)
             updated["kind"] = kind

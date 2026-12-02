@@ -632,6 +632,29 @@ class WorkConversion(Fixture):
             store_directory.unlink()
             real_directory.rename(store_directory)
 
+    def test_chain_conversion_rejects_retirement_before_revision_exhaustion(self):
+        item = self.make_item("early-retirement", "Not exhausted", "Stored description")
+        self.store.transition(item, expected_rev=1, status="doing", actor="worker",
+                              reason="Claimed")
+        directory = self.project.root / "work-items" / item
+        seed = json.loads((directory / "create.json").read_text())["work_item"]
+        last = json.loads((directory / "2.json").read_text())
+        chain_digest = hashlib.sha256(canonical(seed) + b"\n" + canonical(last) + b"\n")
+        request = {"id": item, "expected_rev": 2, "status": "dropped",
+                   "actor": "worker", "reason": "Retire too soon"}
+        retirement = {"schema": 1, "request": request,
+                      "request_sha256": hashlib.sha256(canonical(request)).hexdigest(),
+                      "chain_sha256": chain_digest.hexdigest(),
+                      "created_at": "2030-01-01T00:00:00+00:00"}
+        write_fixture_json(directory / "retirement.json", retirement)
+        before_files = self.seed_fingerprint()
+
+        result = self.convert_chain(item, "--dry-run")
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn("retirement does not bind the exhausted revision", result.stderr)
+        self.assertEqual(self.seed_fingerprint(), before_files)
+        self.assertEqual(self.messages(), [])
+
     def test_chain_conversion_includes_a_valid_retirement_completion(self):
         reason = ("Retirement reason stored in full, not a preview. " * 40).strip()
         item = self.make_item("retired", "Retired item", "Stored description")

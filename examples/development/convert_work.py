@@ -810,6 +810,8 @@ def validate_retirement(record: object, chain: list[dict], item: str) -> dict:
         raise ConversionError("retirement schema is invalid")
     if request["id"] != item or type(request["expected_rev"]) is not int:
         raise ConversionError("retirement identity is invalid")
+    if request["expected_rev"] != MAX_REVISIONS:
+        raise ConversionError("retirement does not bind the exhausted revision")
     if request["status"] != "dropped" or not isinstance(request["actor"], str) or not IDENTIFIER.fullmatch(request["actor"]):
         raise ConversionError("retirement request is invalid")
     text_field(request["reason"], "retirement reason")
