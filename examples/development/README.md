@@ -35,9 +35,13 @@ nothing here specially.
   chain over older inventory/v1 projections; an unsealed prefix leaves the
   previous complete view in use (or fails closed if no earlier view exists).
   The seal uses the existing `kind=transition` and `reason="chain-seal-v1"`
-  fields, so the work queue schema does not change. After cutover, new facts
-  must refer to the v2 seed id; prior fact references are not rewritten. A completion carries the canonical-JSON `proof_bundle` string
-  beside its `proof` digest, so the
+  fields, so the work queue schema does not change. After a sealed chain,
+  ordinary live events must reference the current tail;
+  the first links to the final converted event, never the seal. Forks and
+  malformed same-item links fail closed; old inventory/v1 projections stay
+  archival. After cutover, new facts must reference the v2 seed id; prior fact
+  references are not rewritten. A completion carries the canonical-JSON
+  `proof_bundle` string beside its `proof` digest, so the
   attested evidence stays inspectable after the store is retired. The bundle
   is bounded by the durable work-item event ceiling (131593 bytes), not by
   the 65536-byte completion-evidence object ceiling it contains, so a

@@ -81,7 +81,11 @@ final id. The proof
 reader validates this marker before selecting the v2 chain. An interrupted
 prefix therefore leaves the previous complete inventory/v1 view in use, or
 fails closed if no earlier view exists; a seal is conversion metadata, never a
-lifecycle event.
+lifecycle event. Live transitions, waits and completions after a sealed chain
+use ordinary ids and exactly one ref to the current event tail (the final
+converted event first, then each preceding live event); they never ref the seal.
+Forks, malformed links or live events interleaved with an incomplete conversion
+fail closed, while deterministic inventory/v1 projections remain archival.
 After cutover, new facts must refer to the v2 seed id; old fact
 references are not rewritten. Neither slice changes runtime authority before
 cutover.

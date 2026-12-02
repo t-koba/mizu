@@ -353,6 +353,62 @@ class WorkView(Fixture):
         with self.assertRaisesRegex(VIEW.ConversionError, "refs do not follow"):
             VIEW.project([legacy, seed, transition, seal], SCHEMA)
 
+    def test_linked_live_transition_and_wait_extend_a_sealed_v2_chain(self):
+        seed = row("item", ITEM_A, 1, 1, body="description")
+        seed["id"] = VIEW.chain_message_id(ITEM_A, 1, "item")
+        converted = row("transition", ITEM_A, 2, 2, status="doing", body="description")
+        converted["id"] = VIEW.chain_message_id(ITEM_A, 2, "transition")
+        converted["refs"] = [seed["id"]]
+        manifest = VIEW.chain_manifest([seed, converted])
+        seal = {"seq": 3, "id": VIEW.chain_seal_id(ITEM_A, manifest["count"],
+                                                       manifest["digest"]),
+                "body": {"kind": "transition", "item": ITEM_A, "rev": 2,
+                         "title": "Title", "status": "doing", "reason": "chain-seal-v1",
+                         "body": VIEW.canonical(manifest).decode("utf-8").rstrip("\n")},
+                "refs": [converted["id"]], "queue": "work"}
+        live_transition = row("transition", ITEM_A, 3, 4, status="blocked",
+                              body="live description")
+        live_transition["refs"] = [converted["id"]]
+        wait = {"kind": "deadline", "at": "2035-01-01T00:00:00+00:00"}
+        live_wait = row("wait", ITEM_A, 3, 5, status="blocked",
+                        body=json.dumps(wait, sort_keys=True, separators=(",", ":")))
+        live_wait["refs"] = [live_transition["id"]]
+
+        state = VIEW.project([seed, converted, seal, live_transition, live_wait], SCHEMA)
+        self.assertEqual((state[0]["rev"], state[0]["status"], state[0]["body"]),
+                         (3, "blocked", "live description"))
+        self.assertEqual(state[0]["wait"], wait)
+
+    def test_live_forks_and_bad_predecessors_fail_closed(self):
+        seed = row("item", ITEM_A, 1, 1, body="description")
+        seed["id"] = VIEW.chain_message_id(ITEM_A, 1, "item")
+        converted = row("transition", ITEM_A, 2, 2, status="doing", body="description")
+        converted["id"] = VIEW.chain_message_id(ITEM_A, 2, "transition")
+        converted["refs"] = [seed["id"]]
+        manifest = VIEW.chain_manifest([seed, converted])
+        seal = {"seq": 3, "id": VIEW.chain_seal_id(ITEM_A, manifest["count"],
+                                                       manifest["digest"]),
+                "body": {"kind": "transition", "item": ITEM_A, "rev": 2,
+                         "title": "Title", "status": "doing", "reason": "chain-seal-v1",
+                         "body": VIEW.canonical(manifest).decode("utf-8").rstrip("\n")},
+                "refs": [converted["id"]], "queue": "work"}
+        first = row("transition", ITEM_A, 3, 4, status="doing", body="live")
+        first["refs"] = [converted["id"]]
+        fork = row("transition", ITEM_A, 3, 5, status="doing", body="fork")
+        fork["refs"] = [converted["id"]]
+        with self.assertRaisesRegex(VIEW.ConversionError, "refs do not extend"):
+            VIEW.project([seed, converted, seal, first, fork], SCHEMA)
+
+        first["refs"] = [seal["id"]]
+        with self.assertRaisesRegex(VIEW.ConversionError, "refs do not extend"):
+            VIEW.project([seed, converted, seal, first], SCHEMA)
+
+        first["refs"] = [converted["id"]]
+        first["seq"] = 3
+        seal_before = {**seal, "seq": 4}
+        with self.assertRaisesRegex(VIEW.ConversionError, "precedes the sealed boundary"):
+            VIEW.project([seed, converted, first, seal_before], SCHEMA)
+
     def test_unsealed_v2_prefix_keeps_the_complete_legacy_chain(self):
         seed_v1 = row("item", ITEM_A, 1, 1, body="old full description")
         seed_v1["id"] = VIEW.legacy_chain_message_id(ITEM_A, 1, "item")
@@ -366,6 +422,11 @@ class WorkView(Fixture):
         self.assertEqual(len(state), 1)
         self.assertEqual((state[0]["rev"], state[0]["status"], state[0]["body"]),
                          (2, "doing", "old full description"))
+
+        live = row("transition", ITEM_A, 2, 4, status="blocked", body="live")
+        live["refs"] = [seed_v2["id"]]
+        with self.assertRaisesRegex(VIEW.ConversionError, "require a complete sealed"):
+            VIEW.project([seed_v1, transition_v1, seed_v2, live], SCHEMA)
 
     def test_incomplete_later_generation_keeps_the_last_sealed_v2_view(self):
         seed = row("item", ITEM_A, 1, 1, body="description")

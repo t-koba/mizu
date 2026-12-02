@@ -18,7 +18,9 @@ Every row is checked for kernel shape (integer ``seq``, 32-hex ``id``, object
 v2 events covered by the latest valid post-chain ``chain-seal`` manifest; an
 unsealed prefix leaves the previous complete inventory/v1 view in use, or
 fails closed when no prior view exists. Sealed events must reference exactly
-their predecessor. Archival inventory/v1 rows remain untouched.
+their predecessor. Later ordinary-id events are accepted only as a linear chain
+from the final converted event; forks, malformed refs and interleaving with an
+incomplete generation fail closed. Archival inventory/v1 rows remain untouched.
 
 ``project(messages)`` is a pure replay of kernel rows in queue order. An
 ``item`` seeds revision 1; a ``transition`` advances exactly one revision and
@@ -33,8 +35,10 @@ is the durable work-item event ceiling, not the evidence-object ceiling.
 Duplicate message ids, unknown kinds, duplicate seeds, gaps, conflicts and
 malformed or unbounded values fail closed. A v2 chain is selected only after a
 matching post-chain seal validates; an unsealed prefix leaves the prior
-inventory/v1 view selected. The result is one current view per item, sorted by
-id, with the fields of its latest declared body plus ``wait`` when present.
+inventory/v1 view selected. Explicitly linked live descendants extend a sealed
+chain; forks and unlinked events fail closed. The result is one current view
+per item, sorted by id, with the fields of its latest declared body plus
+``wait`` when present.
 """
 from __future__ import annotations
 
@@ -246,7 +250,10 @@ def project(messages, schema=None) -> list[dict]:
     seals: dict[str, list[tuple[dict, dict, dict]]] = {}
     legacy_events: dict[str, list[tuple[dict, dict]]] = {}
     inventories: dict[str, list[tuple[dict, dict]]] = {}
+    v2_ids: set[str] = set()
     seal_ids: set[str] = set()
+    legacy_ids: set[str] = set()
+    inventory_ids: set[str] = set()
     all_items: dict[str, list[tuple[dict, dict]]] = {}
     for index, raw in enumerate(messages):
         row = check_row(raw, index)
@@ -260,11 +267,14 @@ def project(messages, schema=None) -> list[dict]:
         all_items.setdefault(item, []).append((row, body))
         if kind in EVENT_KINDS and message_id == chain_message_id(item, rev, kind):
             v2_events.setdefault(item, []).append((row, body))
+            v2_ids.add(message_id)
         elif kind in EVENT_KINDS and message_id == legacy_chain_message_id(item, rev, kind):
             legacy_events.setdefault(item, []).append((row, body))
+            legacy_ids.add(message_id)
         elif (kind == "item" and
               message_id == inventory_message_id(item, rev, body["status"])):
             inventories.setdefault(item, []).append((row, body))
+            inventory_ids.add(message_id)
         elif kind == "transition" and body.get("reason") == CHAIN_SEAL_REASON:
             seals.setdefault(item, []).append((row, body, checked_seal(row, body)))
             seal_ids.add(message_id)
@@ -278,13 +288,33 @@ def project(messages, schema=None) -> list[dict]:
             before = [(row, body) for row, body in events if row["seq"] < seal[0]["seq"]]
             validate_sealed_events(seal, before)
             complete.append(seal)
+        item_rows = all_items.get(item, [])
+        live_rows = [(row, body) for row, body in item_rows
+                     if body["kind"] in EVENT_KINDS
+                     and row["id"] not in (v2_ids | seal_ids | legacy_ids | inventory_ids)]
         if complete:
             latest = max(complete, key=lambda value: value[0]["seq"])
             chain = sorted(((row, body) for row, body in events
                             if row["seq"] < latest[0]["seq"]),
                            key=lambda value: value[0]["seq"])
             selected.update(row["id"] for row, _ in chain)
+            tail_row = chain[-1][0]
+            unsealed_v2 = [row for row, _ in events if row["seq"] > latest[0]["seq"]]
+            if live_rows and unsealed_v2:
+                raise ConversionError("live work events intersect an incomplete v2 generation")
+            if any(row["seq"] <= latest[0]["seq"] for row, _ in live_rows):
+                raise ConversionError("live work event precedes the sealed boundary")
+            tail = tail_row["id"]
+            for live_row, live_body in sorted(live_rows, key=lambda value: value[0]["seq"]):
+                if live_body["kind"] == "item":
+                    raise ConversionError("live work event cannot reseed a sealed v2 item")
+                if live_row.get("refs", []) != [tail]:
+                    raise ConversionError("live work event refs do not extend the sealed v2 chain")
+                selected.add(live_row["id"])
+                tail = live_row["id"]
         elif events:
+            if live_rows:
+                raise ConversionError("live work events require a complete sealed v2 chain")
             old_chain = legacy_events.get(item, [])
             if any(body["kind"] == "item" for _, body in old_chain):
                 selected.update(row["id"] for row, _ in old_chain)
@@ -295,8 +325,12 @@ def project(messages, schema=None) -> list[dict]:
                 raise ConversionError("v2 work chain has no complete seal or legacy view")
         elif legacy_events.get(item) and any(
                 body["kind"] == "item" for _, body in legacy_events[item]):
+            if live_rows:
+                raise ConversionError("live work events require a sealed v2 chain")
             selected.update(row["id"] for row, _ in legacy_events[item])
         elif inventories.get(item):
+            if live_rows:
+                raise ConversionError("live work events require a sealed v2 chain")
             latest = max(inventories[item], key=lambda value: value[0]["seq"])
             selected.add(latest[0]["id"])
         else:

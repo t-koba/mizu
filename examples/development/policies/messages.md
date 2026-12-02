@@ -59,6 +59,14 @@ and predecessor links all validate. Do not apply a visible v2 prefix without
 that boundary; retain an earlier complete view or fail closed if none exists.
 The reserved seal is metadata, not a lifecycle transition; ignore it when
 replaying item state. Live work must not use the reserved reason.
+After a sealed v2 chain, a live transition, wait or completion uses its ordinary
+caller id and exactly one `refs` entry naming the current state-changing tail:
+the final converted event for the first live message, then the preceding live
+event for each later message. Never link a live event to the seal. This forms a
+single linear descendant chain; a fork, unlinked same-item event, duplicate seed
+or event interleaved with a conversion generation makes replay fail closed.
+Deterministic inventory/v1 rows remain archival, not live descendants.
+
 In this example, an outside-fact wait is an immediately delivered `kind=wait`
 message whose `body` is a string containing JSON text for an object describing
 the fact, its source, the queue expected to carry it (usually `proposals` or
