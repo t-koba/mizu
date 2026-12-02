@@ -41,7 +41,7 @@ from typing import Iterator, Mapping
 from ..errors import Denied
 from ..fs import atomic_write, canonical, digest, loads_finite, now, safe_read
 from . import query as engine
-from .queues import MAX_MESSAGE_BYTES, MAX_REFS, QueueStore, _instant, allows
+from .queues import MAX_MESSAGE_BYTES, MAX_REFS, QueueStore, _Retention, _instant, allows
 
 #: Fixed work bounds; only the result limit can be lowered by the caller.
 MAX_ROWS = 64
@@ -87,32 +87,6 @@ def _sequence(store: QueueStore, queue: str, file: str) -> int:
             or type(state["seq"]) is not int or not 0 <= state["seq"] <= engine.INTEGER_LIMIT):
         raise Denied("Corrupt queue sequence boundary")
     return state["seq"]
-
-
-def _retention_bounds(store: QueueStore, queue: str) -> tuple[int, int]:
-    """Strict durable retention progress ``(prefix, scanned)`` for queries.
-
-    ``prefix`` is the contiguous retained prefix; ``scanned`` is the
-    high-water of examined sequences. Holes in ``(prefix, scanned]`` without
-    removal tombstones are intentional retention holes proven by retention
-    progress. Anything else missing fails closed. A corrupt file fails
-    closed; callers must not rescan as if it were empty.
-    """
-    state = _state(store, store._relative(queue, "retain.json"))
-    if state is None:
-        return (0, 0)
-    if (not isinstance(state, dict) or set(state) not in (
-            {"seq"}, {"seq", "scanned"}, {"seq", "scanned", "sweep"})):
-        raise Denied("Corrupt retained queue boundary")
-    prefix = state["seq"]
-    scanned = state.get("scanned", prefix)
-    sweep = state.get("sweep", prefix + 1 if type(prefix) is int else 1)
-    if (type(prefix) is not int or not 0 <= prefix <= engine.INTEGER_LIMIT
-            or type(scanned) is not int or not 0 <= scanned <= engine.INTEGER_LIMIT
-            or scanned < prefix or type(sweep) is not int
-            or not prefix < sweep <= scanned + 1):
-        raise Denied("Corrupt retained queue boundary")
-    return (prefix, scanned)
 
 
 @dataclasses.dataclass(frozen=True)
@@ -163,28 +137,27 @@ class _SequenceSource:
     stamp: dt.datetime
     visibility_id: str
     head: int
-    retained: int
-    scanned: int
+    retention: _Retention
     relation = RELATION
     key = "seq"
     order = ORDER
 
     @property
     def revision(self) -> str:
-        return f"{self.head}:{self.retained}:{self.scanned}"
+        return f"exact:{self.head}:{self.retention.seq}:{self.retention.revision}"
 
     def _start(self, after: tuple | None) -> int:
         if after is None:
             return self.head
-        if not self.retained < after[0] <= self.head:
+        if not self.retention.seq < after[0] <= self.head:
             raise Denied("Query continuation is outside the retained queue")
         return after[0] - 1
 
     def has_after(self, after: tuple | None) -> bool:
-        return self._start(after) > self.retained
+        return self._start(after) > self.retention.seq
 
     def iter_after(self, after: tuple | None) -> Iterator[dict]:
-        for seq in range(self._start(after), self.retained, -1):
+        for seq in range(self._start(after), self.retention.seq, -1):
             yield self._row(seq)
 
     def _row(self, seq: int) -> dict:
@@ -197,11 +170,10 @@ class _SequenceSource:
             if fact is not None:
                 row.update(id=fact.get("id"), removed_by=fact["by"],
                            removed_at=_instant(fact["at"], "removal time"))
-            elif self.retained < seq <= self.scanned:
-                # Intentionally retention-pruned: proven by the bounded
-                # scanned high-water, counted as an examined candidate but
-                # never matching, so pagination skips it without rescanning
-                # and without unbounded per-message state.
+            elif (self.store._pruned(self.queue, seq)
+                  or (self.retention.legacy_next is not None
+                      and self.retention.legacy_next <= seq <= self.retention.legacy_scanned)):
+                # Pruned positions consume a candidate, but never match.
                 row.update(pruned=True)
             else:
                 raise Denied(f"Unexplained queue sequence gap at {seq}")
@@ -522,6 +494,10 @@ def query_queue(store: QueueStore, queue: str, actor: str, *, query: dict,
     # expired facts do not stay query-visible; it records no delivery or wake.
     query_now = _instant(now(), "now")
     with store._locked(no_recovery=True):
+        head = _sequence(store, queue, "head.json")
+        unpublished = store.root / store._relative(queue, "messages", f"{head + 1:020d}.json")
+        if unpublished.exists() or unpublished.is_symlink():
+            raise Denied("Queue contains a message beyond its published head")
         try:
             if declaration.retain_last is not None:
                 store._retain_last(queue, declaration)
@@ -531,13 +507,7 @@ def query_queue(store: QueueStore, queue: str, actor: str, *, query: dict,
             raise
         except Exception as exc:
             raise Denied("Queue retention housekeeping failed") from exc
-        head = _sequence(store, queue, "head.json")
-        retained, scanned = _retention_bounds(store, queue)
-        if retained > head or scanned > head or scanned < retained:
-            raise Denied("Corrupt retained queue boundary")
-        unpublished = store.root / store._relative(queue, "messages", f"{head + 1:020d}.json")
-        if unpublished.exists() or unpublished.is_symlink():
-            raise Denied("Queue contains a message beyond its published head")
+        retention = store._retention(queue, head)
         stamp = query_now
         position = key = None
         key_ephemeral = False
@@ -565,7 +535,7 @@ def query_queue(store: QueueStore, queue: str, actor: str, *, query: dict,
                 key = secrets.token_bytes(32)
                 key_ephemeral = True
         lookup_revision = key.hex() if (joined and key is not None) else "preflight"
-        source = _SequenceSource(store, queue, body_fields, stamp, visibility, head, retained, scanned)
+        source = _SequenceSource(store, queue, body_fields, stamp, visibility, head, retention)
         relations: dict = {RELATION: source}
         if joined:
             relations[REFERENCES] = _ReferencesSource(store, actor, lookup_revision, visibility)

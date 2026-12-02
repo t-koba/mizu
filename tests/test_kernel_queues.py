@@ -1464,7 +1464,7 @@ class QueueStoreTests(unittest.TestCase):
         self.assertTrue(victim_pointer.exists())
         self.assertEqual(json.loads(intent.read_text(encoding="utf-8")),
                          {"id": victim["id"], "queue": "notes", "seq": victim["seq"],
-                          "id_generated": True, "refs": [target["id"]]})
+                          "id_generated": True, "refs": [target["id"]], "pruned": True})
         # The outgoing ref is still a phantom: the target still lists the victim.
         self.assertIn(victim["id"], [entry["id"] for entry in store._refs_to(target["id"])])
         self.assertTrue(caller_victim_body.exists())  # later referrer not yet reached
@@ -1487,7 +1487,7 @@ class QueueStoreTests(unittest.TestCase):
         self.assertEqual(json.loads(caller_intent.read_text(encoding="utf-8")),
                          {"id": caller_victim["id"], "queue": "notes",
                           "seq": caller_victim["seq"], "id_generated": False,
-                          "refs": [target["id"]]})
+                          "refs": [target["id"]], "pruned": True})
         # The generated victim finished: its phantom is gone, but the target is
         # still blocked by the interrupted caller referrer.
         self.assertNotIn(victim["id"], [entry["id"] for entry in resumed._refs_to(target["id"])])
@@ -2116,6 +2116,8 @@ class QueueAuthorityTests(unittest.TestCase):
                 self.store.remove(message["id"], "operator", now=LATER)
         self.assertTrue(intent.exists())
         self.assertTrue(retirement.exists())
+        self.assertIs(json.loads(retirement.read_bytes())["pruned"], False)
+        self.assertFalse(self.store._pruned("erased", message["seq"]))
         self.assertFalse(body.exists())
 
         view = self.store.message(message["id"], "role:alpha", now=NOW)

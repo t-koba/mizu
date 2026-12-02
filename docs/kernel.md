@@ -194,26 +194,31 @@ when it next appends to, reads, or queries that queue; it never runs on a timer
 of its own. Retention is per-queue configuration with the default above; there
 is no total cap. When an older referenced message holds the retained prefix back,
 retention continues past it and later removals leave holes above the prefix.
-Each window records durable bounded progress in `queues/<queue>/retain.json`
-as `{seq, scanned}` before unlinking: `seq` is the contiguous retained
-prefix, `scanned` is the high-water of examined sequences. When a referenced
-message holds that prefix, an optional `sweep` cursor cycles through the
-already-scanned interval in bounded chunks; new work proceeds after `scanned`
-while the sweep revisits live rows that may become removable after a ref is
-released or a deletion was interrupted. The default sweep position is derived
-from `seq`, so the field is stored only when it has advanced beyond the
-prefix. Holes in `(seq, scanned]` without a removal tombstone are intentional
-retention holes, proven without per-message state; they count against the
-64-candidate query budget but never match. `scanned` is advanced durably before
-any unlink so a crash never leaves a valid hole unexplained. The sweep cursor
-is persisted after the pass's scheduled removals, so an interrupted cleanup
-replays its prior bounded window. An unexplained gap, a young or undelivered message, or a `role:*` grant
-holds forward scanning so a later query still fails closed. A live referrer holds
-`seq` but not `scanned`. A queue with the older `{seq}` format is migrated
-within one bounded retention window: its previous retention semantics treated
-missing slots as removed, so those gaps are recorded in `scanned`; later gaps
-outside that proven window fail closed. Work per pass is bounded by one scan
-window and state by one small file; no per-message proof files are created.
+`queues/<queue>/retain.json` records the contiguous retained prefix (`seq`),
+scan high-water (`scanned`), and a retention `revision`. An optional `sweep`
+cursor revisits the examined range in bounded chunks when a reference pins the
+prefix. `scanned` schedules work; it does not prove a deletion. Before unlinking
+a body, retention writes a prune intent and an exact
+`queues/<queue>/pruned/<seq:020d>.json` fact (`{"seq": seq}`). Replay restores
+missing proof for an already-absent body or cancels an uncompleted prune without
+unlinking a live body. Explicit removals use their own removal fact instead.
+
+Query skips an absent slot above the prefix only with a removal fact, an exact
+prune fact, or a captured legacy boundary. Pruned slots consume a query candidate
+but never match; unexplained gaps and malformed evidence fail closed. The prefix
+and its pending compaction range are written durably before redundant markers
+are removed by sequence. An interrupted pass replays just that range. Marker and
+progress changes advance the revision and stale existing continuations,
+including unfinished counts.
+
+On upgrade, a previous `scanned` high-water is captured as `legacy_scanned`.
+Bounded batches classify the range from `legacy_next`, recording exact markers
+for missing bodies that lack removal facts and leaving live bodies intact.
+Only the unprocessed part can still use the captured boundary as proof. Once
+processed, the compatibility range is retired; older `{seq}`-only files retain
+their prefix but supply no evidence above it. Each pass handles at most one
+bounded window of sequence work. A young or undelivered message, an unexplained
+gap, or a `role:*` grant still holds forward scanning.
 
 A queue may instead declare `retain_last = N` (1..64) for writer-owned count
 retention: only the newest N messages are kept, regardless of delivery facts.

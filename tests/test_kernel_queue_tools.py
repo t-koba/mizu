@@ -1,5 +1,8 @@
 """Model-facing queue tools: grants, actor binding, validation and dispatch."""
 import dataclasses
+import datetime as dt
+import os
+from pathlib import Path
 import unittest
 from unittest.mock import patch
 
@@ -236,9 +239,8 @@ class QueueTools(Fixture):
             ctx.handle("queue_read", {"queue": "notes"})
             self.granted("searcher").handle("queue_read", {"queue": "notes"})
             ctx.handle("queue_remove", {"id": messages[1]["id"]})
-        # A scanned high-water proves retention gaps, not malformed explicit
-        # removal records; retention must stop before crossing the corruption.
-        store._write_retention("notes", 0, 3)
+        # Even a slot in the examined window cannot cross a corrupt removal fact.
+        store._write_retention("notes", store._retention("notes"), scanned=3)
         removed = (self.project.root / "queues" / "notes" / "removed"
                    / f"{messages[1]['seq']:020d}.json")
         atomic_write(removed, canonical({"broken": True}))
@@ -247,7 +249,8 @@ class QueueTools(Fixture):
             with patch("mizu.kernel.queues.clock", return_value=query_at):
                 with self.assertRaisesRegex(Denied, "Corrupt queue removal fact"):
                     ctx.handle("queue_query", {"queue": "notes", "query": {"select": ["seq"]}})
-        prefix, scanned, _legacy, _sweep = store._retention_bounds("notes")
+        state = store._retention("notes")
+        prefix, scanned = state.seq, state.scanned
         self.assertEqual((prefix, scanned), (1, 3))
         self.assertIsNotNone(store._message("notes", messages[2]["seq"]))
 
@@ -289,7 +292,7 @@ class QueueTools(Fixture):
                 first = ctx.handle("queue_query", args)
         self.assertEqual([row["seq"] for row in first["rows"]], [referrer["seq"]])
         self.assertTrue(first["pending"])
-        self.assertEqual(store._retention_bounds("notes")[:2], (0, 0))
+        self.assertEqual((store._retention("notes").seq, store._retention("notes").scanned), (0, 0))
         # Later housekeeping examines the now-expired referenced seq1, but
         # removes nothing and leaves the retained prefix and head unchanged.
         # The scanned high-water is part of the cursor revision nevertheless.
@@ -299,18 +302,10 @@ class QueueTools(Fixture):
                 with self.assertRaisesRegex(Denied, "stale"):
                     ctx.handle("queue_query", continuation)
         self.assertEqual(store._retained("notes"), 0)
-        self.assertEqual(store._retention_bounds("notes")[1], old["seq"])
+        self.assertEqual(store._retention("notes").scanned, old["seq"])
 
     def test_query_skips_referenced_prefix_retention_holes_and_invalidates(self):
-        """Retention holes behind a pinned seq are skipped, not corruption.
-
-        A 1-day queue pins seq1 via a fresh referrer while expired seq2/3 are
-        correctly removed. Query skips the holes proven by the bounded
-        scanned high-water, records no delivery or wake, invalidates the old
-        continuation once the prefix advances, and still fails closed on a
-        truly unexplained gap. No per-message proof files are created and
-        retention state stays bounded by one small file.
-        """
+        """Exact markers explain holes behind a pin until the prefix covers them."""
         ctx, store = self.granted(), self.project.kernel_queues
         old_at = "2026-01-01T00:00:00+00:00"
         fresh_at = "2026-03-05T00:00:00+00:00"
@@ -329,22 +324,17 @@ class QueueTools(Fixture):
         with patch("mizu.kernel.queue_query.now", return_value=fresh_at):
             with patch("mizu.kernel.queues.clock", return_value=fresh_at):
                 page = ctx.handle("queue_query", args)
-        # Descending: fresh, referrer, pinned; holes 3 and 2 are skipped via
-        # scanned high-water, counted as candidates but never matching.
+        # Descending: fresh, referrer, pinned; the exact holes never match.
         self.assertEqual([row["seq"] for row in page["rows"]],
                          [fresh["seq"], referrer["seq"], first["seq"]])
         self.assertFalse(page["pending"])
-        prefix, scanned, _legacy, _sweep = store._retention_bounds("notes")
+        state = store._retention("notes")
+        prefix, scanned = state.seq, state.scanned
         self.assertEqual(prefix, 0)
         self.assertGreaterEqual(scanned, third["seq"])
-        # No per-message proof state: the bounded progress file explains holes.
         pruned_dir = self.project.root / "queues" / "notes" / "pruned"
-        if pruned_dir.exists():
-            self.assertEqual(list(pruned_dir.glob("*.json")), [])
-        retain_path = self.project.root / "queues" / "notes" / "retain.json"
-        self.assertLessEqual(retain_path.stat().st_size, 128)
-        retained = read_json(retain_path)
-        self.assertEqual(set(retained), {"seq", "scanned"})
+        self.assertEqual(sorted(read_json(path)["seq"] for path in pruned_dir.glob("*.json")),
+                         [second["seq"], third["seq"]])
         # Query records no delivery or wake for the rows it returns.
         self.assertFalse(store.delivered("notes", fresh["seq"], "role:worker"))
         limited = {"queue": "notes", "query": {"limit": 1}}
@@ -362,7 +352,8 @@ class QueueTools(Fixture):
         self.assertEqual([row["seq"] for row in advanced["rows"]], [fresh["seq"]])
         retained = store._retained("notes")
         self.assertGreaterEqual(retained, referrer["seq"])
-        prefix, scanned, _legacy, _sweep = store._retention_bounds("notes")
+        state = store._retention("notes")
+        prefix, scanned = state.seq, state.scanned
         self.assertGreaterEqual(prefix, referrer["seq"])
         self.assertGreaterEqual(scanned, prefix)
         if pruned_dir.exists():
@@ -379,38 +370,82 @@ class QueueTools(Fixture):
                 with self.assertRaisesRegex(Denied, "sequence gap"):
                     ctx.handle("queue_query", args)
 
-    def test_query_migrates_legacy_retention_holes_within_one_window(self):
-        """The old retain.json format had no proof for valid interior holes."""
+    def test_query_migrates_captured_legacy_window_in_replayable_batches(self):
         ctx, store = self.granted(), self.project.kernel_queues
-        old_at = "2026-01-01T00:00:00+00:00"
-        fresh_at = "2026-03-05T00:00:00+00:00"
-        first = store.append("notes", {"title": "pinned"}, "operator", now=old_at)
-        second = store.append("notes", {"title": "old2"}, "operator", now=old_at)
-        third = store.append("notes", {"title": "old3"}, "operator", now=old_at)
-        with patch("mizu.kernel.queues.clock", return_value="2026-01-02T00:00:00Z"):
-            ctx.handle("queue_read", {"queue": "notes"})
-            self.granted("searcher").handle("queue_read", {"queue": "notes"})
-        referrer = store.append("notes", {"title": "ref"}, "role:worker",
-                                now=fresh_at, refs=[first["id"]])
-        # Model an on-disk queue written by the previous retention format:
-        # it has the valid holes but only the old contiguous-prefix marker.
-        retain_path = self.project.root / "queues" / "notes" / "retain.json"
-        atomic_write(retain_path, canonical({"seq": 0}))
-        args = {"queue": "notes", "query": {"select": ["seq"], "limit": 10}}
-        with patch("mizu.kernel.queue_query.now", return_value=fresh_at):
-            with patch("mizu.kernel.queues.clock", return_value=fresh_at):
-                page = ctx.handle("queue_query", args)
-        self.assertEqual([row["seq"] for row in page["rows"]],
-                         [referrer["seq"], first["seq"]])
-        self.assertFalse(page["pending"])
-        prefix, scanned, legacy, _sweep = store._retention_bounds("notes")
-        self.assertEqual(prefix, 0)
-        self.assertGreaterEqual(scanned, third["seq"])
-        self.assertFalse(legacy)
-        for message in (second, third):
-            self.assertIsNone(store._message("notes", message["seq"]))
+        stamp = "2026-03-05T00:00:00Z"
+        queue = self.project.root / "queues" / "notes"
+        rows = [store.append("notes", {"title": str(seq)}, "operator", now=stamp)
+                for seq in range(1, 8)]
+        with patch("mizu.kernel.queues.clock", return_value=stamp):
+            ctx.handle("queue_remove", {"id": rows[3]["id"]})
+        for seq in (2, 6):
+            (queue / "messages" / f"{seq:020d}.json").unlink()
+        path = queue / "retain.json"
+        atomic_write(path, canonical({"seq": 1, "scanned": 6, "sweep": 4}))
+        args = {"queue": "notes", "query": {"select": ["seq"], "limit": 1, "count": True}}
+        real_message = store._message
 
-    def test_query_absent_retention_state_does_not_trust_sequence_gap(self):
+        def interrupted(name, seq):
+            if seq == 3:
+                raise OSError("migration interrupted")
+            return real_message(name, seq)
+
+        with (patch("mizu.kernel.queues.MAX_RETENTION_SCAN", 2),
+              patch("mizu.kernel.queue_query.now", return_value=stamp)):
+            # A corrupt body is not an absent legacy slot.
+            body = queue / "messages" / f"{3:020d}.json"
+            contents = body.read_bytes()
+            atomic_write(body, b"null")
+            with self.assertRaisesRegex(Denied, "Corrupt queue message"):
+                ctx.handle("queue_query", args)
+            self.assertFalse(store._pruned("notes", 3))
+            atomic_write(body, contents)
+
+            with patch.object(store, "_message", side_effect=interrupted):
+                with self.assertRaisesRegex(Denied, "housekeeping failed"):
+                    ctx.handle("queue_query", args)
+            state = read_json(path)
+            self.assertEqual((state["legacy_next"], state["legacy_scanned"]), (2, 6))
+            self.assertTrue(store._pruned("notes", 2))
+            self.assertFalse(store._pruned("notes", 6))
+
+            with patch.object(store, "_message", wraps=real_message) as reads:
+                first = ctx.handle("queue_query", {**args, "query": {"select": ["seq"]}})
+            self.assertEqual([row["seq"] for row in first["rows"]], [7, 5, 4, 3])
+            # Two housekeeping reads, then the six descending query candidates.
+            self.assertEqual([call.args[1] for call in reads.call_args_list], [2, 3, 7, 6, 5, 4, 3, 2])
+            self.assertEqual(read_json(path)["legacy_next"], 4)
+            self.assertFalse(store._pruned("notes", 6))  # still explained by the captured boundary
+
+            # Mint a continuation for an unfinished count before
+            # advancing migration over 4 and 5, where no marker is needed.
+            with patch.object(store, "_retain"), patch("mizu.kernel.queue_query.MAX_ROWS", 2):
+                counted = ctx.handle("queue_query", args)
+                self.assertIsNone(counted["count"])
+                self.assertIsNotNone(counted["next"])
+            key_path = store._query_key_path("notes")
+            key = key_path.read_bytes()
+            with patch("mizu.kernel.queue_query.MAX_ROWS", 2):
+                with self.assertRaisesRegex(Denied, "stale"):
+                    ctx.handle("queue_query", {**args, "cursor": counted["next"]})
+            self.assertEqual(key_path.read_bytes(), key)  # progress alone staled the count cursor
+            self.assertEqual(read_json(path)["legacy_next"], 6)
+            self.assertFalse(store._pruned("notes", 4))
+            self.assertIsNotNone(store._message("notes", 5))
+
+            state = read_json(path)
+            (queue / "messages" / f"{3:020d}.json").unlink()  # live when classified
+            with self.assertRaisesRegex(Denied, "sequence gap at 3"):
+                ctx.handle("queue_query", {"queue": "notes"})
+            final = read_json(path)
+            self.assertNotIn("legacy_scanned", final)
+            self.assertNotIn("legacy_next", final)
+            self.assertEqual((final["seq"], final["scanned"], final["sweep"]), (1, 6, 4))
+            self.assertGreater(final["revision"], state["revision"])
+            self.assertTrue(store._pruned("notes", 6))
+            self.assertFalse(store._pruned("notes", 3))
+
+    def test_query_needs_a_captured_legacy_boundary_to_trust_a_gap(self):
         ctx, store = self.granted(), self.project.kernel_queues
         stamp = "2026-03-05T00:00:00Z"
         first = store.append("notes", {"title": "first"}, "operator", now=stamp)
@@ -419,11 +454,15 @@ class QueueTools(Fixture):
         path = (self.project.root / "queues" / "notes" / "messages"
                 / f"{missing['seq']:020d}.json")
         path.unlink()
-        self.assertFalse((self.project.root / "queues" / "notes" / "retain.json").exists())
-        with patch("mizu.kernel.queue_query.now", return_value=stamp):
-            with patch("mizu.kernel.queues.clock", return_value=stamp):
-                with self.assertRaisesRegex(Denied, f"sequence gap at {missing['seq']}"):
-                    ctx.handle("queue_query", {"queue": "notes", "query": {"select": ["seq"]}})
+        progress = self.project.root / "queues" / "notes" / "retain.json"
+        self.assertFalse(progress.exists())
+        for state in (None, {"seq": first["seq"]}):
+            with self.subTest(state=state):
+                if state is not None:
+                    atomic_write(progress, canonical(state))
+                with patch("mizu.kernel.queue_query.now", return_value=stamp):
+                    with self.assertRaisesRegex(Denied, f"sequence gap at {missing['seq']}"):
+                        ctx.handle("queue_query", {"queue": "notes"})
         self.assertIsNotNone(store._message("notes", first["seq"]))
 
     def test_query_unexplained_gap_holds_retention_progress(self):
@@ -439,9 +478,9 @@ class QueueTools(Fixture):
         with patch("mizu.kernel.queues.clock", return_value="2026-01-02T00:00:00Z"):
             ctx.handle("queue_read", {"queue": "notes"})
             self.granted("searcher").handle("queue_read", {"queue": "notes"})
-        # Establish new-format progress first; the following gap was not
-        # covered by the high-water and must still fail closed.
-        store._write_retention("notes", 0, gap_seq - 1)
+        # The missing live body is inside the new-format scanned window.
+        # Progress alone must neither explain it nor let the prefix cross it.
+        store._write_retention("notes", store._retention("notes"), scanned=later["seq"])
         victim = (self.project.root / "queues" / "notes" / "messages"
                   / f"{gap_seq:020d}.json")
         victim.unlink()
@@ -450,10 +489,11 @@ class QueueTools(Fixture):
             with patch("mizu.kernel.queues.clock", return_value=fresh_at):
                 with self.assertRaisesRegex(Denied, "sequence gap"):
                     ctx.handle("queue_query", args)
-        # Retention held both prefix and scanned at the gap: the later live
-        # row is not deleted beyond corruption and no proof is manufactured.
-        prefix, scanned, _legacy, _sweep = store._retention_bounds("notes")
-        self.assertLessEqual(scanned, gap_seq - 1)
+        # The scan cursor stays high, but the prefix cannot cross the gap or
+        # manufacture evidence for it; the later live row stays in place.
+        state = store._retention("notes")
+        prefix, scanned = state.seq, state.scanned
+        self.assertEqual(scanned, later["seq"])
         self.assertLessEqual(prefix, gap_seq - 1)
         self.assertTrue((self.project.root / "queues" / "notes" / "messages"
                          / f"{later['seq']:020d}.json").exists())
@@ -461,72 +501,78 @@ class QueueTools(Fixture):
         if pruned_dir.exists():
             self.assertEqual(list(pruned_dir.glob("*.json")), [])
 
-    def test_retention_crash_ordering_keeps_hole_explained_and_live_revisited(self):
-        """A crash during deletion never loses a valid hole or a live body."""
+    def test_prune_intent_and_marker_survive_the_unlink_boundary(self):
         ctx, store = self.granted(), self.project.kernel_queues
-        old_at = "2026-01-01T00:00:00+00:00"
-        fresh_at = "2026-03-05T00:00:00+00:00"
-        # Append before any delivery so append-time retention cannot delete:
-        # undelivered rows hold the prefix. Deliver young, then let the crash
-        # simulation control the first fresh housekeeping instant.
-        with patch("mizu.kernel.queues.clock", return_value="2026-01-02T00:00:00Z"):
-            first = store.append("notes", {"title": "pinned"}, "operator", now=old_at)
-            second = store.append("notes", {"title": "old2"}, "operator", now=old_at)
-            third = store.append("notes", {"title": "old3"}, "operator", now=old_at)
-            referrer = store.append("notes", {"title": "referrer"}, "role:worker",
-                                    now=fresh_at, refs=[first["id"]])
-            fresh = store.append("notes", {"title": "fresh"}, "operator", now=fresh_at)
-            ctx.handle("queue_read", {"queue": "notes"})
-            self.granted("searcher").handle("queue_read", {"queue": "notes"})
-        args = {"queue": "notes", "query": {"select": ["seq"], "limit": 10}}
-        # Crash after scanned write-ahead but before any unlink: live stays.
-        real_remove = store._remove_message
-        def crash_before_unlink(queue, seq, message):
-            raise RuntimeError("crash before unlink")
-        with patch("mizu.kernel.queues.clock", return_value=fresh_at):
-            with patch.object(store, "_remove_message", side_effect=crash_before_unlink):
-                try:
-                    import datetime as _dt
-                    store._retain("notes", store.queues["notes"],
-                                 _dt.datetime.fromisoformat(fresh_at))
-                except RuntimeError:
-                    pass
-        # Live expired rows are still present and revisitable; scanned already
-        # covers the examined window so a later crash-after-unlink stays proven.
-        self.assertTrue((self.project.root / "queues" / "notes" / "messages"
-                         / f"{second['seq']:020d}.json").exists())
-        prefix, scanned, _legacy, _sweep = store._retention_bounds("notes")
-        self.assertGreaterEqual(scanned, third["seq"])
-        # Crash after unlink but before prefix advance: holes stay explained.
-        seen_unlinks: list[int] = []
-        def crash_after_first_unlink(queue, seq, message):
-            real_remove(queue, seq, message)
-            seen_unlinks.append(seq)
-            if len(seen_unlinks) == 1:
-                raise RuntimeError("crash after unlink before prefix")
-        with patch("mizu.kernel.queues.clock", return_value=fresh_at):
-            with patch.object(store, "_remove_message", side_effect=crash_after_first_unlink):
-                try:
-                    store._retain("notes", store.queues["notes"],
-                                 __import__("datetime").datetime.fromisoformat(fresh_at))
-                except RuntimeError:
-                    pass
-        self.assertTrue(seen_unlinks)
-        # The interrupted hole is still explained by scanned high-water, and
-        # the remaining live expired row is still revisitable (not skipped).
-        prefix, scanned, _legacy, _sweep = store._retention_bounds("notes")
-        self.assertGreaterEqual(scanned, third["seq"])
-        with patch("mizu.kernel.queue_query.now", return_value=fresh_at):
-            with patch("mizu.kernel.queues.clock", return_value=fresh_at):
-                page = ctx.handle("queue_query", args)
-        seqs = [row["seq"] for row in page["rows"]]
-        self.assertIn(first["seq"], seqs)
-        self.assertIn(fresh["seq"], seqs)
-        self.assertNotIn(second["seq"], seqs)
+        stamp = "2026-03-05T00:00:00Z"
+        queue = self.project.root / "queues" / "notes"
+        live = store.append("notes", {"title": "live"}, "operator", now=stamp)
+        newest = store.append("notes", {"title": "newest"}, "operator", now=stamp)
+        seq = live["seq"]
+        body = queue / "messages" / f"{seq:020d}.json"
+        marker = queue / "pruned" / f"{seq:020d}.json"
+        intent = store._retire_path(live["id"])
+        args = {"queue": "notes", "query": {"select": ["seq"]}}
+        with patch.object(store, "_record_pruned", side_effect=OSError("before marker")):
+            with self.assertRaisesRegex(OSError, "before marker"):
+                store._remove_message("notes", seq, live)
+        self.assertIs(read_json(intent)["pruned"], True)
+        self.assertTrue(body.exists())
+        self.assertFalse(marker.exists())
+
+        # The marker must be visible before the body is touched. Replay of
+        # this attempted prune cancels the marker, not the live message.
+        real_unlink = Path.unlink
+
+        def crash_before_unlink(path, *args, **kwargs):
+            if path == body:
+                self.assertEqual(read_json(marker), {"seq": seq})
+                raise OSError("before unlink")
+            return real_unlink(path, *args, **kwargs)
+
+        with patch.object(Path, "unlink", crash_before_unlink):
+            with self.assertRaisesRegex(OSError, "before unlink"):
+                store._remove_message("notes", seq, live)
+        self.assertTrue(body.exists())
+        self.assertTrue(marker.exists())
+        with patch("mizu.kernel.queue_query.now", return_value=stamp):
+            limited = {**args, "query": {"select": ["seq"], "limit": 1}}
+            # Model a cursor for the same rows and prefix, before replay
+            # cancels the abandoned marker. The key itself must not change.
+            with patch.object(store, "_retain"):
+                cursor = ctx.handle("queue_query", limited)["next"]
+            key_path = store._query_key_path("notes")
+            key = key_path.read_bytes()
+            with self.assertRaisesRegex(Denied, "stale"):
+                ctx.handle("queue_query", {**limited, "cursor": cursor})
+            self.assertEqual(key_path.read_bytes(), key)
+            self.assertEqual(ctx.handle("queue_query", args)["rows"],
+                             [{"seq": newest["seq"]}, {"seq": seq}])
+        self.assertFalse(intent.exists())
+        self.assertFalse(marker.exists())
+
+        with patch.object(store, "_remove_delivery", side_effect=OSError("after unlink")):
+            with self.assertRaisesRegex(OSError, "after unlink"):
+                store._remove_message("notes", seq, live)
+        self.assertFalse(body.exists())
+        self.assertEqual(read_json(marker), {"seq": seq})
+        self.assertTrue(intent.exists())
+        # Also replay the absent-body, absent-marker recovery state. The
+        # pinned intent must restore exact evidence before pointer cleanup.
+        marker.unlink()
+        finish = store._finish_retirement
+
+        def check_marker(pending):
+            self.assertEqual(read_json(marker), {"seq": seq})
+            finish(pending)
+
+        with (patch.object(store, "_finish_retirement", side_effect=check_marker),
+              patch("mizu.kernel.queue_query.now", return_value=stamp)):
+            self.assertEqual(ctx.handle("queue_query", args)["rows"], [{"seq": newest["seq"]}])
+        self.assertFalse(intent.exists())
+        self.assertFalse(marker.exists())  # compacted only after the prefix crossed it
+        self.assertEqual(store._retention("notes").seq, seq)
 
     def test_retention_sweep_invalidates_cursor_after_interior_removal(self):
-        import datetime as dt
-
         ctx, store = self.granted(), self.project.kernel_queues
         old_at = "2026-01-01T00:00:00+00:00"
         young_at = "2026-01-02T00:00:00+00:00"
@@ -559,24 +605,88 @@ class QueueTools(Fixture):
                     ctx.handle("queue_query", {**args, "cursor": page["next"]})
         self.assertIsNone(store._message("notes", second["seq"]))
 
-    def test_query_rejects_corrupt_retention_sweep_state(self):
+    def test_query_refuses_corrupt_retention_progress(self):
         ctx, store = self.granted(), self.project.kernel_queues
         stamp = "2026-03-05T00:00:00Z"
-        store.append("notes", {"title": "live"}, "operator", now=stamp)
+        live = store.append("notes", {"title": "live"}, "operator", now=stamp)
         path = self.project.root / "queues" / "notes" / "retain.json"
-        for state in ({"seq": 0, "sweep": 1},
-                      {"seq": 0, "scanned": 1, "sweep": 3}):
-            atomic_write(path, canonical(state))
-            with patch("mizu.kernel.queue_query.now", return_value=stamp):
-                with patch("mizu.kernel.queues.clock", return_value=stamp):
+        base = {"seq": 0, "scanned": 1, "revision": 1}
+        states = [None, {"seq": 0, "sweep": 1}, {"seq": 0, "scanned": 1, "sweep": 3},
+                  {**base, "revision": True}, {**base, "scanned": 2},
+                  {**base, "legacy_next": 1}, {**base, "legacy_next": 0, "legacy_scanned": 1},
+                  {**base, "legacy_next": 1, "legacy_scanned": 0}, {**base, "compact_from": 1}]
+        with patch("mizu.kernel.queue_query.now", return_value=stamp):
+            for raw in [*map(canonical, states), b'{"seq":1,"seq":0}']:
+                with self.subTest(raw=raw):
+                    atomic_write(path, raw)
                     with self.assertRaisesRegex(Denied, "Corrupt retained queue boundary"):
-                        ctx.handle("queue_query", {"queue": "notes",
-                                                    "query": {"select": ["seq"]}})
+                        ctx.handle("queue_query", {"queue": "notes"})
+                    self.assertEqual(path.read_bytes(), raw)
+                    self.assertIsNotNone(store._message("notes", live["seq"]))
+
+    def test_query_refuses_corrupt_exact_pruned_markers(self):
+        ctx, store = self.granted(), self.project.kernel_queues
+        stamp = "2026-03-05T00:00:00Z"
+        for seq in (1, 2):
+            store.append("notes", {"title": str(seq)}, "operator", now=stamp)
+        queue = self.project.root / "queues" / "notes"
+        (queue / "messages" / f"{2:020d}.json").unlink()
+        marker = queue / "pruned" / f"{2:020d}.json"
+        with patch("mizu.kernel.queue_query.now", return_value=stamp):
+            for raw in (b'null', b'not json', b'{"seq":1}', b'{"seq":2.0}', b'{"seq":true}',
+                        b'{"seq":1,"seq":2}', b'{"seq":2,"extra":0}'):
+                with self.subTest(raw=raw):
+                    atomic_write(marker, raw)
+                    with self.assertRaisesRegex(Denied, "Corrupt queue pruned marker"):
+                        ctx.handle("queue_query", {"queue": "notes"})
+                    self.assertEqual(marker.read_bytes(), raw)
+                    self.assertEqual(store._retained("notes"), 0)
+
+    def test_replays_only_the_durable_prefix_marker_range_after_crash(self):
+        store = self.project.kernel_queues
+        old = "2026-01-01T00:00:00Z"
+        stamp = dt.datetime.fromisoformat("2026-03-05T00:00:00Z")
+        for seq in range(1, 6):
+            store.append("notes", {"title": str(seq)}, "operator", now=old)
+            for reader in ("role:worker", "role:searcher"):
+                store.record_delivery("notes", seq, reader, "retention-test", now=old)
+        queue = self.project.root / "queues" / "notes"
+        progress, pruned = queue / "retain.json", queue / "pruned"
+        first, second = (pruned / f"{i:020d}.json" for i in (1, 2))
+        outside_range = pruned / f"{99:020d}.json"
+        atomic_write(outside_range, canonical({"seq": 99}))
+        unlink, scandir = Path.unlink, os.scandir
+
+        def crash_during_compaction(path, *args, **kwargs):
+            if path in (first, second):
+                state = read_json(progress)
+                self.assertEqual((state["compact_from"], state["seq"]), (1, 2))
+                if path == second:
+                    raise OSError("during compaction")
+            return unlink(path, *args, **kwargs)
+
+        def no_marker_scan(path):
+            self.assertNotEqual(Path(path), pruned)
+            return scandir(path)
+
+        with (patch("mizu.kernel.queues.MAX_RETENTION_SCAN", 2),
+              patch("mizu.kernel.queues.os.scandir", side_effect=no_marker_scan)):
+            with patch.object(Path, "unlink", crash_during_compaction):
+                with self.assertRaisesRegex(OSError, "during compaction"):
+                    store._retain("notes", store.queues["notes"], stamp)
+            self.assertFalse(first.exists())
+            self.assertTrue(second.exists())
+            self.assertIsNotNone(store._message("notes", 3))
+            with patch.object(store, "_pruned", wraps=store._pruned) as touched:
+                store._retain("notes", store.queues["notes"], stamp)
+                self.assertEqual([call.args[1] for call in touched.call_args_list], [1, 2])
+            self.assertFalse(second.exists())
+            self.assertTrue(outside_range.exists())
+            self.assertNotIn("compact_from", read_json(progress))
+            self.assertIsNotNone(store._message("notes", 3))
 
     def test_retention_advances_past_a_referenced_prefix(self):
         """A pinned oldest row must not stall bounded retention of later rows."""
-        import datetime as dt
-
         ctx, store = self.granted(), self.project.kernel_queues
         old_at = "2026-01-01T00:00:00+00:00"
         fresh_at = "2026-03-05T00:00:00+00:00"
@@ -591,33 +701,34 @@ class QueueTools(Fixture):
             referrer = store.append("notes", {"title": "pin"}, "role:worker",
                                     now=fresh_at, refs=[messages[0]["id"]])
         stamp = dt.datetime.fromisoformat(fresh_at)
-        # The referrer append already cleaned one window. Simulate a crash
-        # after the next tail's write-ahead but before its first unlink; later
-        # sweeps must revisit rows covered by that new high-water.
+        # The referrer append already cleaned one window. Interrupt the next
+        # pass before its first unlink; later scans still have to reach the tail.
         with patch.object(store, "_remove_message", side_effect=RuntimeError("crash")):
             with store._locked():
                 with self.assertRaisesRegex(RuntimeError, "crash"):
                     store._retain("notes", store.queues["notes"], stamp)
-        prefix, scanned, _legacy, _sweep = store._retention_bounds("notes")
+        state = store._retention("notes")
+        prefix, scanned = state.seq, state.scanned
         self.assertEqual(prefix, 0)
-        self.assertGreater(scanned, MAX_RETENTION_SCAN)
+        self.assertEqual(scanned, MAX_RETENTION_SCAN)
         self.assertIsNotNone(store._message("notes", messages[MAX_RETENTION_SCAN]["seq"]))
         for _ in range(3):
             with patch.object(store, "_message", wraps=store._message) as counted:
                 with store._locked():
                     store._retain("notes", store.queues["notes"], stamp)
-                self.assertLessEqual(counted.call_count, MAX_RETENTION_SCAN + 2)
+                self.assertLessEqual(counted.call_count, MAX_RETENTION_SCAN)
         self.assertIsNotNone(store._message("notes", messages[0]["seq"]))
         for message in messages[256:]:
             self.assertIsNone(store._message("notes", message["seq"]))
-        prefix, scanned, _legacy, _sweep = store._retention_bounds("notes")
+        state = store._retention("notes")
+        prefix, scanned = state.seq, state.scanned
         self.assertEqual(prefix, 0)
         self.assertGreaterEqual(scanned, messages[-1]["seq"])
         self.assertIsNotNone(store._message("notes", referrer["seq"]))
         retain_path = self.project.root / "queues" / "notes" / "retain.json"
         self.assertLessEqual(retain_path.stat().st_size, 128)
         retained = read_json(retain_path)
-        self.assertLessEqual(set(retained), {"seq", "scanned", "sweep"})
+        self.assertLessEqual(set(retained), {"seq", "scanned", "sweep", "revision"})
         self.assertIn("sweep", retained)
         with patch.object(store, "_retain", return_value=None):
             with patch("mizu.kernel.queue_query.now", return_value=fresh_at):
@@ -654,11 +765,12 @@ class QueueTools(Fixture):
                     page = ctx.handle("queue_query", args)
                     # Bounded work: one retention window plus one page window.
                     self.assertLessEqual(counted.call_count, 256 + 64 + 10)
-        # Bounded state: one small progress file, no per-message proof files.
+        # With no pin, the prefix consumes every marker from the bounded pass.
         retain_path = self.project.root / "queues" / "notes" / "retain.json"
         self.assertTrue(retain_path.exists())
         self.assertLessEqual(retain_path.stat().st_size, 128)
-        prefix, scanned, _legacy, _sweep = store._retention_bounds("notes")
+        state = store._retention("notes")
+        prefix, scanned = state.seq, state.scanned
         self.assertGreaterEqual(scanned, prefix)
         pruned_dir = self.project.root / "queues" / "notes" / "pruned"
         if pruned_dir.exists():

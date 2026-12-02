@@ -6,9 +6,9 @@ Layout under the project root:
   queues/<queue>/delivery/<seq:020d>/<principal>.json  create-only delivery facts
   queues/<queue>/skip/<principal>.json     derived delivered runs and deadline gates
   queues/delivery-migration.json           one-time cursor/woken conversion marker
-  queues/<queue>/retain.json               bounded retention progress {seq, scanned},
-                                           optionally with a sweep cursor for revisiting
-                                           live rows behind a pinned prefix
+  queues/<queue>/retain.json               prefix, scan, sweep and revision, with bounded
+                                           legacy migration or marker compaction progress
+  queues/<queue>/pruned/<seq:020d>.json    exact prune fact, retired with the prefix
   queues/<queue>/replaced/<seq:020d>.json  derived: the id of the message that replaced <seq>
   queues/<queue>/removed/<seq:020d>.json   derived: who removed <seq> and when
   queues/<queue>/query-key.json           lazy continuation key, retired before message,
@@ -43,6 +43,8 @@ from __future__ import annotations
 import contextlib
 import dataclasses
 import datetime as dt
+import itertools
+import os
 import re
 import secrets
 from pathlib import Path
@@ -81,13 +83,22 @@ _REMOVED_KEYS = frozenset({"by", "at", "id"})
 _LEGACY_REMOVED_KEYS = frozenset({"by", "at"})
 _SKIP_KEYS = frozenset({"runs", "gates"})
 _SKIP_UNTIL_KEYS = frozenset({"runs", "gates", "until"})
-_RETIRE_KEYS = frozenset({"id", "queue", "seq", "id_generated", "refs"})
+_RETIRE_KEYS = frozenset({"id", "queue", "seq", "id_generated", "refs", "pruned"})
+_RETENTION_KEYS = frozenset({"seq", "scanned", "sweep", "revision", "legacy_scanned",
+                             "legacy_next", "compact_from"})
 # Prior versions wrote intents without outgoing refs; accept them so an
 # interrupted removal survives an upgrade and its pointer still retires.
 _LEGACY_RETIRE_KEYS = frozenset({"id", "queue", "seq", "id_generated"})
 _DELIVERY_UNIT_MAX = 128
 _TYPES = ("string", "integer", "boolean", "instant", "digest", "id", "principal", "list")
 _FIELD_KEYS = frozenset({"type", "required", "max", "min", "values", "item", "max_items"})
+
+
+def _unique_retention_keys(pairs: list[tuple[str, Any]]) -> dict:
+    state = dict(pairs)
+    if len(state) != len(pairs):
+        raise ValueError("Duplicate queue retention key")
+    return state
 
 
 def _keys(table: Any, allowed: frozenset[str], where: str) -> None:
@@ -349,6 +360,17 @@ def _id(value: Any, where: str) -> str:
     return value
 
 
+@dataclasses.dataclass(frozen=True)
+class _Retention:
+    seq: int = 0
+    scanned: int = 0
+    sweep: int = 1
+    revision: int = 0
+    legacy_scanned: int | None = None
+    legacy_next: int | None = None
+    compact_from: int | None = None
+
+
 class QueueStore:
     def __init__(self, root: Path, queues: Mapping[str, Queue]):
         self.root = Path(root)
@@ -481,11 +503,14 @@ class QueueStore:
             return None
 
     def _message(self, queue: str, seq: int) -> dict | None:
-        message = self._optional_json(self._relative(queue, "messages", f"{seq:020d}.json"))
-        if message is None:
+        name = self._relative(queue, "messages", f"{seq:020d}.json")
+        try:
+            (self.root / name).lstat()
+        except FileNotFoundError:
             return None
+        message = self._read_json(name)
         if (not isinstance(message, Mapping) or message.get("queue") != queue
-                or message.get("seq") != seq):
+                or type(message.get("seq")) is not int or message["seq"] != seq):
             raise Denied("Corrupt queue message")
         return dict(message)
 
@@ -551,54 +576,152 @@ class QueueStore:
         except Denied:
             return None
 
-    def _retention_bounds(self, queue: str) -> tuple[int, int, bool, int]:
-        """Tolerant durable progress ``(prefix, scanned, legacy, sweep)``.
-
-        ``prefix`` is the contiguous retained prefix; ``scanned`` is the
-        high-water of examined sequences. ``sweep`` is an optional bounded
-        revisit cursor for live rows behind a pinned prefix. ``legacy``
-        identifies only the old ``{seq}`` format, whose bounded retention
-        treated missing sequence files as already removed. Missing or corrupt
-        state licenses a rescan, never dropping messages or treating
-        unexplained gaps as intentional.
-        """
+    def _retention_json(self, name: str, error: str) -> dict | None:
         try:
-            stored = self._optional_json(self._relative(queue, "retain.json"))
+            (self.root / name).lstat()
+        except FileNotFoundError:
+            return None
+        try:
+            stored = loads_finite(safe_read(self.root, name, 512), object_pairs_hook=_unique_retention_keys)
+            if isinstance(stored, dict):
+                return stored
         except (Denied, ValueError, RecursionError):
-            return (0, 0, False, 1)
-        if stored is None:
-            return (0, 0, False, 1)
-        if not isinstance(stored, Mapping):
-            return (0, 0, False, 1)
-        keys = set(stored)
-        if keys not in ({"seq"}, {"seq", "scanned"}, {"seq", "scanned", "sweep"}):
-            return (0, 0, False, 1)
-        prefix = stored.get("seq")
-        legacy = keys == {"seq"}
-        scanned = stored.get("scanned", prefix)
-        sweep = stored.get("sweep", prefix + 1 if type(prefix) is int else 1)
-        if (type(prefix) is not int or not 0 <= prefix <= INTEGER_LIMIT
-                or type(scanned) is not int or not 0 <= scanned <= INTEGER_LIMIT
-                or scanned < prefix or type(sweep) is not int
-                or not prefix < sweep <= scanned + 1):
-            return (0, 0, False, 1)
-        return (prefix, scanned, legacy, sweep)
+            pass
+        raise Denied(error)
 
-    def _write_retention(self, queue: str, prefix: int, scanned: int,
-                         sweep: int | None = None) -> None:
-        """Write bounded progress; optional sweep revisits behind a pinned prefix."""
-        if sweep is None:
-            sweep = prefix + 1
-        if (queue not in self.queues or type(prefix) is not int or type(scanned) is not int
-                or not 0 <= prefix <= scanned <= INTEGER_LIMIT
-                or type(sweep) is not int or not prefix < sweep <= scanned + 1):
-            raise Denied("Corrupt retention progress")
-        state = {"seq": prefix, "scanned": scanned}
-        # The default cursor is derivable from the prefix. Keep the file in
-        # its original two-field form unless a bounded revisit is in flight.
-        if prefix + 1 < sweep <= scanned:
-            state["sweep"] = sweep
-        atomic_write(self.root / self._relative(queue, "retain.json"), canonical(state))
+    def _retention(self, queue: str, head: int | None = None) -> _Retention:
+        """Validate the same progress for readers, retention and query."""
+        error = "Corrupt retained queue boundary"
+        stored = self._retention_json(self._relative(queue, "retain.json"), error)
+        if stored is None:
+            return _Retention()
+        keys = set(stored)
+        old = keys in ({"seq"}, {"seq", "scanned"}, {"seq", "scanned", "sweep"})
+        if not old and (not {"seq", "scanned", "revision"} <= keys
+                        or keys - _RETENTION_KEYS):
+            raise Denied(error)
+        if any(type(value) is not int for value in stored.values()):
+            raise Denied(error)
+        prefix = stored["seq"]
+        scanned = stored.get("scanned", prefix)
+        if head is None:
+            head = self._stored_head(queue)
+        sweep = stored.get("sweep", prefix + 1)
+        if (not 0 <= prefix <= scanned <= min(head, INTEGER_LIMIT)
+                or not prefix < sweep <= scanned + 1):
+            raise Denied(error)
+        if old:
+            return _Retention(prefix, scanned, sweep,
+                              legacy_scanned=scanned if scanned > prefix else None,
+                              legacy_next=prefix + 1 if scanned > prefix else None)
+        state = _Retention(**{**stored, "sweep": sweep})
+        if (not 1 <= state.revision <= INTEGER_LIMIT
+                or (state.legacy_scanned is None) != (state.legacy_next is None)
+                or (state.legacy_next is not None
+                    and (state.legacy_scanned != scanned
+                         or not prefix < state.legacy_next <= scanned
+                         or state.compact_from is not None))
+                or (state.compact_from is not None
+                    and not max(1, prefix - MAX_RETENTION_SCAN + 1) <= state.compact_from <= prefix)):
+            raise Denied(error)
+        return state
+
+    def _write_retention(self, queue: str, state: _Retention, **changes) -> _Retention:
+        """Publish progress, or reserve a new revision before a marker mutation."""
+        state = dataclasses.replace(state, revision=state.revision + 1, **changes)
+        if state.revision > INTEGER_LIMIT:
+            raise Denied("Queue retention revision exhausted")
+        stored = {key: value for key, value in vars(state).items() if value is not None}
+        if state.sweep == state.seq + 1:
+            del stored["sweep"]
+        atomic_write(self.root / self._relative(queue, "retain.json"), canonical(stored))
+        return state
+
+    def _pruned_name(self, queue: str, seq: int) -> str:
+        name = self._relative(queue, "pruned", f"{seq:020d}.json")
+        directory = (self.root / name).parent
+        if directory.is_symlink() or (directory.exists() and not directory.is_dir()):
+            raise Denied("Corrupt queue pruned directory")
+        return name
+
+    def _pruned(self, queue: str, seq: int) -> bool:
+        error = "Corrupt queue pruned marker"
+        stored = self._retention_json(self._pruned_name(queue, seq), error)
+        if stored is None:
+            return False
+        if set(stored) != {"seq"} or type(stored["seq"]) is not int or stored["seq"] != seq:
+            raise Denied(error)
+        return True
+
+    def _record_pruned(self, queue: str, seq: int) -> bool:
+        state = self._retention(queue)
+        marker = self.root / self._pruned_name(queue, seq)
+        if not self._pruned(queue, seq):
+            self._write_retention(queue, state)
+            atomic_write(marker, canonical({"seq": seq}), exclusive=True)
+        else:
+            # A previous write may have stopped after rename but before sync.
+            sync_dir(marker.parent)
+        sync_dir(marker.parent.parent)  # persist the pruned directory itself
+        return seq <= state.seq
+
+    def _forget_pruned(self, queue: str, start: int, stop: int) -> None:
+        """Unlink only the known range; replay it until directory sync succeeds."""
+        for seq in range(start, stop + 1):
+            if self._pruned(queue, seq):
+                (self.root / self._pruned_name(queue, seq)).unlink()
+        directory = self.root / self._relative(queue, "pruned")
+        if directory.exists():
+            sync_dir(directory)
+
+    def _finish_compaction(self, queue: str, state: _Retention) -> _Retention:
+        self._forget_pruned(queue, state.compact_from, state.seq)
+        return self._write_retention(queue, state, compact_from=None)
+
+    def _finish_retention(self, queue: str, prefix: int, scanned: int, sweep: int) -> None:
+        state = self._retention(queue)  # marker writes may have advanced the revision
+        if prefix > state.seq:
+            directory = self.root / self._relative(queue, "messages")
+            if directory.exists():
+                sync_dir(directory)  # all observed holes must survive the prefix commit
+            state = self._write_retention(queue, state, seq=prefix, scanned=scanned,
+                                          sweep=sweep, compact_from=state.seq + 1)
+            self._finish_compaction(queue, state)
+        elif (scanned, sweep) != (state.scanned, state.sweep):
+            self._write_retention(queue, state, scanned=scanned, sweep=sweep)
+
+    def _prepare_retention(self, queue: str, head: int) -> tuple[_Retention, int]:
+        state = self._retention(queue, head)
+        if state.compact_from is not None:
+            # Re-publish the bounded range before unlink: the previous write
+            # may have stopped after replacement, before directory sync.
+            return self._finish_compaction(queue, self._write_retention(queue, state)), 0
+        if state.legacy_next is not None:
+            if state.revision == 0:
+                state = self._write_retention(queue, state)  # capture the old boundary
+            stop = min(state.legacy_scanned, state.legacy_next + MAX_RETENTION_SCAN - 1)
+            for seq in range(state.legacy_next, stop + 1):
+                if self._message(queue, seq) is not None or self._removed(queue, seq) is not None:
+                    continue
+                if self._removed_record_present(queue, seq):
+                    raise Denied("Corrupt queue removal fact")
+                self._record_pruned(queue, seq)
+            done = stop == state.legacy_scanned
+            state = self._write_retention(queue, self._retention(queue, head),
+                                          legacy_scanned=None if done else state.legacy_scanned,
+                                          legacy_next=None if done else stop + 1)
+            return state, 0
+        # Share the sequence budget with recovery, leaving forward work even
+        # if some retirement intents cannot yet be reconciled.
+        reconciled = self._reconcile_retirements(min(MAX_RETIRE_RECONCILE, MAX_RETENTION_SCAN // 2))
+        if reconciled:
+            state = self._retention(queue, head)
+        return state, MAX_RETENTION_SCAN - reconciled
+
+    def _proven_gap(self, queue: str, seq: int) -> bool:
+        if self._removed_record_present(queue, seq):
+            return self._removed(queue, seq) is not None
+        return self._pruned(queue, seq)
 
     def _removed_ids(self, queue: str) -> dict[tuple[str, int], str]:
         """Id pointers naming a seq, keyed by ``(queue, seq)``.
@@ -835,7 +958,7 @@ class QueueStore:
             atomic_write(fact_path, canonical(dict(removed)))
         atomic_write(self.root / self._relative("ids", message_id + ".json"),
                      canonical({"queue": queue, "seq": seq}))
-        self._remove_message(queue, seq, message)
+        self._remove_message(queue, seq, message, pruned=False)
         for principal in woken:
             self._touch_wake(principal)
 
@@ -1637,37 +1760,40 @@ class QueueStore:
         return self.root / self._relative("retire", f"{message_id}.json")
 
     def _write_retire_intent(self, message_id: str, queue: str, seq: int,
-                             id_generated: bool, refs: list) -> None:
+                             id_generated: bool, refs: list, *, pruned: bool) -> None:
         """Record refs and the generated-id fact before any body unlink."""
         _id(message_id, "message id")
         if queue not in self.queues:
             raise Denied("Corrupt queue message")
         if type(seq) is not int or seq < 1:
             raise Denied("Corrupt queue message")
-        if type(id_generated) is not bool:
+        if type(id_generated) is not bool or type(pruned) is not bool:
             raise Denied("Corrupt retirement intent")
         if (not isinstance(refs, list) or len(refs) > MAX_REFS
                 or any(not isinstance(ref, str) or not _ID.fullmatch(ref)
                        for ref in refs)):
             raise Denied("Corrupt message refs")
-        atomic_write(self._retire_path(message_id),
-                     canonical({"id": message_id, "queue": queue, "seq": seq,
-                                "id_generated": id_generated, "refs": list(refs)}))
+        path = self._retire_path(message_id)
+        atomic_write(path, canonical({"id": message_id, "queue": queue, "seq": seq,
+                                      "id_generated": id_generated, "refs": list(refs), "pruned": pruned}))
+        sync_dir(path.parent.parent)
 
     def _read_retire_intent(self, path: Path) -> dict | None:
         """Validate one intent strictly; malformed or unsafe ones license nothing."""
         if path.is_symlink() or not path.is_file() or not _ID.fullmatch(path.stem):
             return None
         try:
-            stored = self._optional_json(self._relative("retire", path.name))
+            raw = safe_read(self.root, self._relative("retire", path.name), MAX_MESSAGE_BYTES)
+            stored = loads_finite(raw, object_pairs_hook=_unique_retention_keys)
         except (Denied, ValueError, RecursionError):
             return None
         if (not isinstance(stored, Mapping)
-                or set(stored) not in (_RETIRE_KEYS, _LEGACY_RETIRE_KEYS)
+                or set(stored) not in (_RETIRE_KEYS, _RETIRE_KEYS - {"pruned"}, _LEGACY_RETIRE_KEYS)
                 or stored["id"] != path.stem or not isinstance(stored["queue"], str)
                 or stored["queue"] not in self.queues
                 or type(stored["seq"]) is not int or stored["seq"] < 1
-                or type(stored["id_generated"]) is not bool):
+                or type(stored["id_generated"]) is not bool
+                or type(stored.get("pruned", False)) is not bool):
             return None
         refs = stored.get("refs", [])
         if (not isinstance(refs, list) or len(refs) > MAX_REFS
@@ -1678,11 +1804,9 @@ class QueueStore:
 
     @staticmethod
     def _matches_retire_intent(pointer: Mapping, intent: Mapping) -> bool:
-        """Whether a pointer is exactly the generated one an intent names."""
-        return (intent.get("id_generated") is True
-                and pointer.get("queue") == intent["queue"]
-                and pointer.get("seq") == intent["seq"]
-                and pointer.get("id_generated") is True)
+        """Whether a pointer still names the same slot and id kind."""
+        return ((pointer["queue"], pointer["seq"]) == (intent["queue"], intent["seq"])
+                and (pointer.get("id_generated") is True) == intent["id_generated"])
 
     def _retire_pointer(self, intent: Mapping) -> None:
         """Unlink a validated generated pointer, then its intent.
@@ -1699,83 +1823,84 @@ class QueueStore:
             pointer = self._id_pointer(message_id)
         except Denied:
             return
-        if intent.get("id_generated") is True:
-            if pointer is not None and not self._matches_retire_intent(pointer, intent):
+        if pointer is not None:
+            if not self._matches_retire_intent(pointer, intent):
                 return
-            if pointer is not None:
+            if intent["id_generated"]:
                 (self.root / self._relative("ids", message_id + ".json")).unlink(missing_ok=True)
-        else:
-            # Caller idempotency keys stay: expire only over the expected
-            # tombstone (or when it is already gone).
-            if pointer is not None:
-                if (pointer.get("queue") != intent["queue"]
-                        or pointer.get("seq") != intent["seq"]):
-                    return
-                if pointer.get("id_generated") is True:
-                    return
         self._retire_path(message_id).unlink(missing_ok=True)
 
-    def _reconcile_retirements(self) -> None:
-        """Finish a bounded number of outstanding removals.
-
-        Retention starts each pass with this. A body that is still present
-        stays with retention; for an absent body, delivery facts, skip entries,
-        replacement records and outgoing refs are cleaned. Incoming refs belong
-        to their referrers and survive this cleanup. A generated id pointer
-        is removed only when it still matches the intent, while a caller-supplied
-        id tombstone is retained. The retirement intent is removed after that
-        cleanup and pointer check; explicit removal facts remain, and retention
-        itself creates none. Malformed or unsafe intents license no deletion
-        and remain for a later pass.
-        """
+    def _reconcile_retirements(self, limit: int | None = None) -> int:
+        """Replay cleanup for absent bodies; never unlink a live body here."""
         directory = self.root / self._relative("retire")
         if not directory.exists():
-            return
+            return 0
         if directory.is_symlink() or not directory.is_dir():
             raise Denied("Corrupt retirement directory")
-        paths = []
-        for path in directory.glob("*.json"):
-            paths.append(path)
-            if len(paths) >= MAX_RETIRE_RECONCILE:
-                break
-        for path in paths:
+        with os.scandir(directory) as entries:
+            names = [entry.name for entry in itertools.islice(
+                entries, MAX_RETIRE_RECONCILE if limit is None else limit)]
+        for name in names:
+            if not name.endswith(".json"):
+                continue
+            path = directory / name
             intent = self._read_retire_intent(path)
             if intent is None:
                 continue
+            queue, seq, message_id = intent["queue"], intent["seq"], intent["id"]
             try:
-                if self._message(intent["queue"], intent["seq"]) is not None:
-                    continue  # a live body is retention's decision, not an intent's
-                pointer = self._id_pointer(intent["id"])
-                if intent.get("id_generated") is True:
-                    if (pointer is not None
-                            and not self._matches_retire_intent(pointer, intent)):
-                        continue  # a caller tombstone or changed pointer licenses nothing
-                else:
-                    if pointer is not None:
-                        if (pointer.get("queue") != intent["queue"]
-                                or pointer.get("seq") != intent["seq"]):
-                            continue  # a changed pointer licenses nothing
-                        if pointer.get("id_generated") is True:
-                            continue  # an unexpected generated pointer licenses nothing
-                self._remove_delivery(intent["queue"], intent["seq"])
-                self._remove_skip(intent["queue"], intent["seq"])
-                self._replaced_path(intent["queue"], intent["seq"]).unlink(missing_ok=True)
-                for ref in intent["refs"]:
-                    self._remove_ref(ref, intent["id"])
-                self._retire_pointer(intent)
+                message = self._message(queue, seq)
+                pointer = self._id_pointer(message_id)
+                if pointer is not None and not self._matches_retire_intent(pointer, intent):
+                    continue  # a changed pointer licenses nothing
+                if message is not None:
+                    if intent.get("pruned") and message["id"] == message_id:
+                        # The prune did not happen. Cancel its evidence; normal
+                        # retention must decide anew whether this body may go.
+                        self._clear_pruned(queue, seq)
+                        path.unlink()
+                        sync_dir(directory)
+                    continue
+                if intent.get("pruned"):
+                    state = self._retention(queue)
+                    if seq > self._stored_head(queue):
+                        continue
+                    bodies = self.root / self._relative(queue, "messages")
+                    if bodies.exists():
+                        sync_dir(bodies)
+                    if seq <= state.seq or self._removed(queue, seq) is not None:
+                        self._clear_pruned(queue, seq)
+                    elif not self._removed_record_present(queue, seq):
+                        self._record_pruned(queue, seq)
+                    else:
+                        continue
+                self._finish_retirement(intent)
             except Denied:
                 continue  # unsafe state licenses no deletion; leave the intent
+        return len(names)
 
-    def _remove_message(self, queue: str, seq: int, message: Mapping) -> None:
-        """Unlink a message and finish its recoverable removal in one place.
+    def _clear_pruned(self, queue: str, seq: int) -> None:
+        if self._pruned(queue, seq):
+            self._write_retention(queue, self._retention(queue))
+            self._forget_pruned(queue, seq, seq)
+        else:
+            # Replay can find the marker absent after an unsynced unlink.
+            directory = self.root / self._relative(queue, "pruned")
+            if directory.exists():
+                sync_dir(directory)
 
-        The durable retirement intent (outgoing refs plus the generated-id
-        fact) is recorded before the body is unlinked, so an interrupted
-        cleanup can be finished by retention on a later pass. Caller-supplied
-        ids keep their tombstone (the idempotency contract); generated ids
-        retire with the message. Both removal paths drain outgoing refs via
-        _remove_ref, which unlinks an incoming index when its last edge goes.
-        """
+    def _finish_retirement(self, intent: Mapping) -> None:
+        queue, seq = intent["queue"], intent["seq"]
+        self._remove_delivery(queue, seq)
+        self._remove_skip(queue, seq)
+        self._replaced_path(queue, seq).unlink(missing_ok=True)
+        for ref in intent["refs"]:
+            self._remove_ref(ref, intent["id"])
+        self._retire_pointer(intent)
+
+    def _remove_message(self, queue: str, seq: int, message: Mapping, *,
+                        pruned: bool = True) -> None:
+        """Record exact evidence before unlink and keep dependent cleanup replayable."""
         if (not isinstance(message, Mapping) or message.get("queue") != queue
                 or message.get("seq") != seq):
             raise Denied("Corrupt queue message")
@@ -1792,18 +1917,26 @@ class QueueStore:
             pointer = None  # never delete a pointer we cannot validate
         generated = (isinstance(pointer, Mapping) and pointer.get("id_generated") is True
                      and pointer.get("queue") == queue and pointer.get("seq") == seq)
-        self._write_retire_intent(message_id, queue, seq, generated, list(refs))
-        # Invalidate issued queries before changing the row, including when
-        # a retention sweep removes an interior row without moving its prefix.
+        self._write_retire_intent(message_id, queue, seq, generated, list(refs), pruned=pruned)
+        covered = False
+        if pruned:
+            if self._removed_record_present(queue, seq):
+                raise Denied("Conflicting queue removal fact")
+            covered = self._record_pruned(queue, seq)
+        else:
+            # The durable removal fact already explains this slot; discard any
+            # marker left by an earlier interrupted retention attempt.
+            self._clear_pruned(queue, seq)
         self._invalidate_query_key(queue)
-        (self.root / self._relative(queue, "messages", f"{seq:020d}.json")).unlink(missing_ok=True)
-        self._remove_delivery(queue, seq)
-        self._remove_skip(queue, seq)
-        self._replaced_path(queue, seq).unlink(missing_ok=True)
-        for ref in refs:
-            self._remove_ref(ref, message_id)
-        self._retire_pointer({"id": message_id, "queue": queue, "seq": seq,
-                              "id_generated": generated, "refs": list(refs)})
+        body = self.root / self._relative(queue, "messages", f"{seq:020d}.json")
+        body.unlink(missing_ok=True)
+        if pruned:
+            sync_dir(body.parent)
+            if covered:
+                # Count retention can leave a referenced body below the prefix.
+                self._clear_pruned(queue, seq)
+        self._finish_retirement({"id": message_id, "queue": queue, "seq": seq,
+                                 "id_generated": generated, "refs": list(refs)})
 
     def _remove_ref(self, target: str, message_id: str) -> None:
         entries = self._refs_to(target)
@@ -1840,91 +1973,32 @@ class QueueStore:
         self._remove_message(message["queue"], message["seq"], message)
 
     def _retained(self, queue: str) -> int:
-        """Validated retained prefix of ``retain.json`` (0 when absent/corrupt)."""
-        return self._retention_bounds(queue)[0]
+        """Validated retained prefix of ``retain.json`` (0 when absent)."""
+        return self._retention(queue).seq
 
     def _retain_last(self, queue: str, declaration: Queue) -> None:
-        """Keep at most ``retain_last`` newest messages regardless of acks.
-
-        The retained prefix marks messages already considered for removal so
-        scans skip their holes. A message still referred to is left on disk
-        for id-addressable reads, but it does not hold the prefix back: the
-        scan advances past it so newer messages stay bounded and readers see
-        the newest facts. Its writer removes it when the last ref goes away
-        (see ``_remove_ref``).
-
-        Durable progress is the bounded ``retain.json`` ``{seq, scanned}``
-        pair: ``seq`` is the contiguous prefix, ``scanned`` is the high-water
-        of examined sequences. ``scanned`` is advanced durably before any
-        unlink so a crash during deletion never leaves a valid hole
-        unexplained; ``seq`` advances after deletion so a crash before unlink
-        never hides a live body. Work per pass is bounded by
-        ``MAX_RETENTION_SCAN`` reads and state by one small file; no
-        per-message proof files are created.
-        """
-        self._reconcile_retirements()
-        prefix, scanned, _legacy, _sweep = self._retention_bounds(queue)
-        head = self._head(queue)
-        if prefix > head or scanned > head:
-            prefix, scanned = 0, 0
-        target = head - declaration.retain_last
-        stop = min(target, prefix + MAX_RETENTION_SCAN)
-        if stop <= prefix:
-            return
-        examined, new_prefix = prefix, prefix
-        # Retain only id/ref retirement metadata for scheduled deletions, not
-        # up to 256 full one-MiB message bodies.
-        deletable: list[dict] = []
-        for seq in range(prefix + 1, stop + 1):
+        """Keep the newest count; refs to older bodies keep them id-addressable."""
+        head = self._stored_head(queue)
+        state, budget = self._prepare_retention(queue, head)
+        prefix = state.seq
+        for seq in range(prefix + 1, min(head - declaration.retain_last, prefix + budget) + 1):
             message = self._message(queue, seq)
             if message is not None:
                 if not self._refs_to(message["id"]):
-                    deletable.append({"queue": queue, "seq": seq, "id": message["id"],
-                                      "refs": message.get("refs", [])})
-                # Referred messages advance the prefix too, staying for id reads.
-                new_prefix = seq
-                examined = seq
-                continue
-            removed = self._removed(queue, seq)
-            if removed is None and self._removed_record_present(queue, seq):
-                break  # malformed removal state cannot license a retained hole
-            if removed is not None or seq <= scanned:
-                # Explicit tombstone or hole already proven by the scanned
-                # high-water: never re-examine it once the prefix covers it.
-                new_prefix = seq
-                examined = seq
-                continue
-            break  # unexplained hole holds progress so a query still fails closed
-        if examined > scanned:
-            # Write-ahead proof before any unlink: holes to be created are
-            # already covered, and live bodies stay revisitable from prefix.
-            self._write_retention(queue, prefix, examined)
-            scanned = examined
-        for message in deletable:
-            self._remove_message(queue, message["seq"], message)
-        if new_prefix != prefix:
-            self._write_retention(queue, new_prefix, scanned)
+                    self._remove_message(queue, seq, message)
+            elif not self._proven_gap(queue, seq):
+                break
+            prefix = seq
+        if prefix != state.seq:
+            self._finish_retention(queue, prefix, max(state.scanned, prefix), prefix + 1)
 
     def _retain(self, queue: str, declaration: Queue, stamp: dt.datetime) -> None:
-        """Remove bounded old messages only when every reader was delivered to.
-
-        Durable progress is the bounded ``retain.json`` ``{seq, scanned}``
-        state, with an optional ``sweep`` cursor when an old reference pins
-        the contiguous prefix. ``seq`` is the prefix; ``scanned`` is the
-        high-water of examined sequences. The sweep revisits live rows behind
-        that prefix in bounded chunks, while new scans continue after the
-        high-water. The high-water is written before unlink so crashes leave
-        explained holes, and the sweep cursor advances only after removals so
-        interrupted cleanup is replayed. An unexplained gap, a young or
-        undelivered message, or a ``role:*`` grant holds forward progress.
-        Work per pass is bounded by ``MAX_RETENTION_SCAN`` sequence reads and
-        state by one small file; no per-message proof files are created.
-        """
-        self._reconcile_retirements()
-        prefix, scanned, legacy, sweep = self._retention_bounds(queue)
-        head = self._head(queue)
-        if prefix > head or scanned > head:
-            prefix, scanned, legacy, sweep = 0, 0, False, 1
+        """Revisit a pinned prefix and scan new work, never using scan progress as proof."""
+        head = self._stored_head(queue)
+        state, budget = self._prepare_retention(queue, head)
+        if not budget:
+            return
+        prefix, scanned, sweep = state.seq, state.scanned, state.sweep
         try:
             cutoff = stamp - dt.timedelta(days=declaration.retain_days)
         except OverflowError:
@@ -1944,7 +2018,6 @@ class QueueStore:
                 return "undelivered"
             return "ready"
 
-        budget = MAX_RETENTION_SCAN
         new_prefix = prefix
         prefix_examined = prefix
         hard_stop = False
@@ -1953,17 +2026,14 @@ class QueueStore:
         # Reconsider enough of the contiguous prefix to advance it when its
         # first blocker disappears. A reference stops this small phase but
         # does not prevent sweeping older high-water or scanning a new tail.
-        prefix_budget = min(MAX_RETENTION_SCAN // 4, max(0, scanned - prefix))
+        prefix_budget = min(budget, MAX_RETENTION_SCAN // 4, scanned - prefix)
         for seq in range(prefix + 1, min(scanned, prefix + prefix_budget) + 1):
             budget -= 1
             message = self._message(queue, seq)
             if message is None:
-                removed = self._removed(queue, seq)
-                if removed is None and self._removed_record_present(queue, seq):
+                if not self._proven_gap(queue, seq):
                     hard_stop = True
                     break
-                # Every position in this interval is already covered by the
-                # durable high-water, including intentional retention holes.
                 new_prefix = prefix_examined = seq
                 continue
             status = retirement_status(message, seq)
@@ -1991,8 +2061,7 @@ class QueueStore:
                 budget -= 1
                 message = self._message(queue, seq)
                 if message is None:
-                    removed = self._removed(queue, seq)
-                    if removed is None and self._removed_record_present(queue, seq):
+                    if not self._proven_gap(queue, seq):
                         hard_stop = True
                         break
                     sweep_cursor = seq + 1
@@ -2014,10 +2083,7 @@ class QueueStore:
                 budget -= 1
                 message = self._message(queue, seq)
                 if message is None:
-                    removed = self._removed(queue, seq)
-                    if removed is None and self._removed_record_present(queue, seq):
-                        break  # malformed removal state cannot license a hole
-                    if removed is not None or legacy:
+                    if self._proven_gap(queue, seq):
                         if not tail_blocked:
                             new_prefix = seq
                         tail_examined = seq
@@ -2036,18 +2102,11 @@ class QueueStore:
                     new_prefix = seq
                 tail_examined = seq
 
-        # Before unlinking any newly-scanned row, durably prove the entire
-        # examined high-water. Keep the old sweep cursor so a crash replays the
-        # pending cleanup rather than skipping live bodies.
-        if tail_examined > scanned:
-            self._write_retention(queue, prefix, tail_examined, sweep)
         for message in deletable:
             self._remove_message(queue, message["seq"], message)
 
         final_sweep = max(sweep_cursor, new_prefix + 1)
-        if new_prefix >= tail_examined or final_sweep > tail_examined:
+        if final_sweep > tail_examined:
             final_sweep = new_prefix + 1
-        if (new_prefix != prefix or tail_examined == scanned and final_sweep != sweep):
-            self._write_retention(queue, new_prefix, tail_examined, final_sweep)
-        elif tail_examined > scanned and final_sweep != sweep:
-            self._write_retention(queue, prefix, tail_examined, final_sweep)
+        if (new_prefix, tail_examined, final_sweep) != (prefix, scanned, sweep):
+            self._finish_retention(queue, new_prefix, tail_examined, final_sweep)
