@@ -404,8 +404,9 @@ def _validate_join_plan(where: object, *, nested: bool = False) -> bool:
         if not isinstance(on, Mapping) or not on:
             raise Denied("Join requires field equalities")
         if relation == REFERENCES:
-            if not any(value == "to_id" for value in on.values()):
-                raise Denied("Reference join must map to references.to_id")
+            targets = [left for left, right in on.items() if right == "to_id"]
+            if on.get("id") != "to_id" or targets != ["id"]:
+                raise Denied("Reference join must map to references.to_id from messages.id")
         elif not any((left, right) in (("id", "msg_id"), ("seq", "seq"))
                      for left, right in on.items()):
             raise Denied("Delivery join must map messages.id to deliveries.msg_id "

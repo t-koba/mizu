@@ -389,7 +389,10 @@ rather than sorting the whole queue. Top-level existence checks over
 evaluation; their nested filters are scalar only:
 
 * `references` lists incoming referrers from the bounded `refs/<to_id>/to.json`
-  target-id index (at most 512 per target). Join with
+  target-id index (at most 512 per target). A join must anchor `to_id` exactly
+  once to the root `messages.id`; this keeps every affecting ref mutation in
+  the root cursor's invalidation domain. Additional `on` equalities and nested
+  scalar filters narrow the indexed referrers. Join with
   `{"op":"not_exists","relation":"references","on":{"id":"to_id"},"where":{"op":"eq","field":"author","value":"role:worker"}}`
   to find messages with no referrer by that author (or use `exists` for
   answered). Fields are `to_id`,

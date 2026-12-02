@@ -1297,6 +1297,18 @@ class QueueTools(Fixture):
                 ctx.handle("queue_query", {"queue": "notes", "query": {"where": nested}})
             acquire.assert_not_called()
 
+    def test_reference_join_requires_root_id_as_its_unique_target_key(self):
+        """Foreign body ids cannot mix a cursor with another queue's mutations."""
+        ctx, store = self.granted(), self.project.kernel_queues
+        for on in ({"body.title": "to_id"},
+                   {"body.title": "to_id", "id": "to_id"}):
+            with self.subTest(on=on), patch.object(store, "_locked") as acquire:
+                with self.assertRaisesRegex(Denied, "must map to references.to_id from messages.id"):
+                    ctx.handle("queue_query", {"queue": "notes", "query": {
+                        "where": {"op": "not_exists", "relation": "references", "on": on},
+                        "select": ["seq"], "count": True}})
+                acquire.assert_not_called()
+
     def test_definitions_grants_and_observational_classification(self):
         for name in ("queue_write", "queue_read", "queue_query", "message_read", "message_refs"):
             self.assertIn(name, DEFINITIONS)
