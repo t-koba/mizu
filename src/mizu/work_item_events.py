@@ -657,14 +657,18 @@ def progress(store, roles, *, limit=100):
     return result
 
 
-def closed_page(store, roles, *, limit=10):
+def closed_page(store, roles, *, limit=10, cursor=None):
     """Read-only closed page with exact, independently routed role receipts.
 
     Reuse the validated terminal payload, not the progress summary's samples.
     Every matching role is included in sorted order, or the entire read fails
     closed at the existing row/page byte bounds. No locks or recovery.
     """
-    page, items = store.closed_items(limit=limit)
+    if cursor is None:
+        page, items = store.closed_items(limit=limit)
+    else:
+        page_cursor = None if cursor == "" else cursor
+        page, items = store.page_closed(cursor=page_cursor, limit=limit, include_items=True)
     creators = store.creators()
     for row, item in zip(page["items"], items):
         payload = _payload(store, item, creators)

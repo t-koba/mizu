@@ -1872,7 +1872,8 @@ class WorkItems:
         return {"open_count": open_count, "blocked_work": blocked}
 
     def page_closed(self, *, cursor=None, limit=25, status=None, origin=None,
-                    closed_after=None, closed_before=None) -> dict:
+                    closed_after=None, closed_before=None,
+                    include_items=False) -> dict | tuple[dict, list[dict]]:
         """Return a bounded cursor page of seeded terminal work items.
 
         Items are ordered by status, then newest ``updated_at`` first, then
@@ -1883,7 +1884,8 @@ class WorkItems:
         narrow matching; they never cap ``total``. Each row is at most
         MAX_CLOSED_ROW_BYTES and the page at most MAX_CLOSED_PAGE_BYTES. Reads
         never lock or mutate. Malformed cursors, filters or committed rows fail
-        closed.
+        closed. Internal receipt projections can request the current records
+        alongside the page, from the same read snapshot.
         """
         if type(limit) is not int or not 1 <= limit <= MAX_CLOSED_PAGE_ROWS:
             raise Denied("Closed work-item page limit must be an integer in [1, 100]")
@@ -1936,11 +1938,8 @@ class WorkItems:
             params.append(limit + 1)
             found = _rows(db, query, tuple(params))
 
-        selected = []
-        for (raw,) in found[:limit]:
-            item = json.loads(raw)
-            _sort_key, row = self.closed_row(item)
-            selected.append(row)
+        items = [json.loads(raw) for (raw,) in found[:limit]]
+        selected = [self.closed_row(item)[1] for item in items]
         more = len(found) > limit
         result = {"items": selected, "total": total, "cursor": cursor,
                   "next_cursor": _closed_cursor_token(selected[-1]) if more and selected else None,
@@ -1948,7 +1947,7 @@ class WorkItems:
                   "truncated": more, "coverage_complete": True}
         if len(canonical(result)) > MAX_CLOSED_PAGE_BYTES:
             raise LimitExceeded("Closed work-item page exceeds byte bound")
-        return result
+        return (result, items) if include_items else result
 
     def page_closed_readonly(self, *, limit=10) -> dict:
         """Return the newest seeded terminal items without lock or recovery.

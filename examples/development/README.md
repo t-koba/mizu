@@ -21,11 +21,13 @@ nothing here specially.
   policies; activate its `work` section only with the stage-3 authority cutover.
 - `convert_work.py` is an operator-run, userland-only procedure with two
   mutually exclusive modes. Inventory mode (`PROJECT [--limit N] [--closed N]`)
-  copies a bounded work-item inventory into `work` messages with deterministic
-  ids; its fields are previews, so that result is a projection, not a lossless
-  conversion. Chain mode (`--project-root DIR --item wi_<32hex>`) replays one
-  stored item's creation record, numbered revisions and optional retirement
-  sidecar into declared `item`, `transition`, `wait` and `completion` messages,
+  pages through every open and closed work item before appending deterministic
+  `work` messages. `--limit` and `--closed` are per-page sizes (1–100; defaults
+  25 and 10), not inventory caps. Keep the source quiesced: cursors do not
+  freeze membership. Inventory fields are previews, so the result is a
+  projection, not a lossless conversion. Chain mode (`--project-root DIR
+  --item wi_<32hex>`) replays one stored item's creation record, numbered
+  revisions and optional retirement sidecar into declared `item`, `transition`, `wait` and `completion` messages,
   carrying full text with no previews or skipped declared fields, including the
   item's provenance as a canonical-JSON `origin`. Full-chain events use
   versioned v2 ids and link each event to its predecessor. Only after every
@@ -58,13 +60,15 @@ nothing here specially.
   change work-item authority. A final page still reporting `more` is refused.
 - `verify_work_conversion.py` is the operator-run pre-cutover gate:
   `python3 examples/development/verify_work_conversion.py --project-root DIR [--pages N]`
-  (N is 1-64, default 64). It reads a complete work-items inventory (100 open
-  and 100 closed rows), replays each stored chain into the same declared
-  current view as the queue, requires every deterministic event and final seal
-  with matching ids, bodies and predecessor refs, and compares both views as
-  exact canonical JSON restricted to the inventoried ids. An incomplete page,
-  duplicate or malformed id, missing chain, malformed row, extra queue item
-  or any mismatch is a bounded refusal; success prints only
+  (`--pages` bounds queue reads to 1–64 pages, default 64). It uses the
+  converter’s read-only inventory helper to exhaust both open and closed
+  cursors, at most 100 rows per page, on the quiesced source. It replays each
+  stored chain into the same declared current view as the queue, requires
+  every deterministic event and final seal with matching ids, bodies and
+  predecessor refs, and compares both views as exact canonical JSON restricted
+  to the inventoried ids. Inconsistent or lost pages, duplicate or malformed
+  ids, missing chains, malformed rows, extra queue items and mismatches all
+  fail closed; success prints only
   `{"project": name, "checked": N, "matched": true}`. It writes no work items
   and switches no authority. Non-retirement chain completions carry a canonical
   `proof` digest of the verified completion evidence and the matching canonical

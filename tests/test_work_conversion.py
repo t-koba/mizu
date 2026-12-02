@@ -175,14 +175,14 @@ class WorkConversion(Fixture):
 
     def test_malformed_inventory_invalid_json_and_cli_failure_refuse(self):
         module = load_script()
-        bad_row = {"open": {"items": [{"id": "wi_bad", "rev": 1,
-                                        "title": "x", "status": "open"}]},
-                   "closed": {"items": []}}
+        empty = {"items": [], "cursor": None, "next_cursor": None, "total": 0,
+                 "overflow_count": 0, "truncated": False}
+        bad_row = {"open": {**empty, "total": 1, "items": [
+                       {"id": "wi_" + "a" * 32, "rev": 1, "title": "x", "status": None}]},
+                   "closed": {**empty, "coverage_complete": True}}
         cases = (
             ("{", "invalid inventory JSON"),
             (json.dumps(bad_row), "malformed inventory row"),
-            (json.dumps({"open": {"items": []}, "closed": {"items": "not a list"}}),
-             "malformed inventory"),
         )
         for raw, expected in cases:
             with self.subTest(expected=expected), patch.object(module, "cli", return_value=raw) as call:
@@ -202,7 +202,8 @@ class WorkConversion(Fixture):
             self.assertIn("CLI failed: boom", stderr.getvalue())
             self.assertEqual(call.call_count, 1)
 
-        for args in (["sample", "--limit", "0"], ["sample", "--closed", "101"]):
+        for args in (["sample", "--limit", "0"], ["sample", "--closed", "0"],
+                     ["sample", "--closed", "101"]):
             with self.subTest(args=args), patch.object(module, "cli") as call:
                 stderr = io.StringIO()
                 with contextlib.redirect_stderr(stderr):

@@ -15,7 +15,7 @@ import sys
 import tomllib
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import call, patch
 
 import support  # noqa: F401  (puts src on the path)
 from support import Fixture, bind_delivery, write_fixture_json
@@ -23,7 +23,8 @@ from mizu.fs import canonical
 
 ROOT = Path(__file__).resolve().parents[1]
 GATE_SCRIPT = ROOT / "examples" / "development" / "verify_work_conversion.py"
-CONVERT_SCRIPT = ROOT / "examples" / "development" / "convert_work.py"
+CONVERT_SCRIPT = GATE_SCRIPT.with_name("convert_work.py")
+VIEW_SCRIPT = GATE_SCRIPT.with_name("work_view.py")
 SCHEMA = tomllib.loads(
     (ROOT / "examples" / "development" / "queues.toml").read_text(encoding="utf-8")
 )["queues"]["work"]["schema"]
@@ -65,11 +66,11 @@ def proof_fields(bundle):
             "proof_bundle": encoded}
 
 
-def complete_page(items, *, total=None, section="open"):
-    page = {"items": items, "total": len(items) if total is None else total,
-            "cursor": None, "next_cursor": None, "overflow_count": 0,
-            "truncated": False}
-    return page
+def inventory_page(ids, *, cursor=None, next_cursor=None, overflow=0, total=None):
+    return {"items": [{"id": item} for item in ids],
+            "total": len(ids) + overflow if total is None else total,
+            "cursor": cursor, "next_cursor": next_cursor, "overflow_count": overflow,
+            "truncated": overflow > 0, "coverage_complete": True}
 
 
 class CutoverGate(Fixture):
@@ -190,6 +191,61 @@ class CutoverGate(Fixture):
         self.assertEqual(self.store.current_items(), before_records)
 
 
+    def test_paged_inventory_conversion_and_gate_cover_101_closed_items(self):
+        root = self.project.root
+        expected = {}
+        for i in range(103):
+            title = f"Item {i}"
+            item = self.make_item(f"paged-{i}", title, "Body", origin="paged")
+            state = {"item": item, "title": title, "body": "Body", "kind": "item",
+                     "status": "open", "rev": 1, "origin": '"paged"\n'}
+            if i < 101:
+                self.store.transition(item, expected_rev=1, status="dropped", actor="worker",
+                                      reason="Closed")
+                state.update(kind="completion", status="dropped", rev=2, reason="Closed",
+                             **proof_fields({"delivery_schema": 1}))
+            expected[item] = state
+        before = self.fingerprint()
+
+        dry_run = self.run_script(CONVERT_SCRIPT, "sample", "--limit", "1", "--closed", "100",
+                                  "--dry-run")
+        self.assertEqual(dry_run.returncode, 0, dry_run.stderr)
+        projections = [json.loads(line)["body"] for line in dry_run.stdout.splitlines()]
+        self.assertEqual(len(projections), len(expected))
+        self.assertEqual({row["item"]: row["status"] for row in projections},
+                         {item: row["status"] for item, row in expected.items()})
+        self.assertEqual(self.queue_rows(), [])
+
+        def convert(item):
+            # Use the real planner and queue append without spawning a CLI for every event.
+            _, messages = CONVERTER.chain_plan(root, item, SCHEMA)
+            for message in messages:
+                self.project.kernel_queues.append("work", message["body"], "host",
+                                                  id=message["id"], refs=message.get("refs"))
+
+        first = self.store.page_closed(limit=100)
+        last = self.store.page_closed(cursor=first["next_cursor"], limit=100)
+        self.assertEqual((len(first["items"]), len(last["items"])), (100, 1))
+        missing = last["items"][0]["id"]
+        for item in expected:
+            if item != missing:
+                convert(item)
+        gate = self.run_script(GATE_SCRIPT, "--project-root", str(root))
+        self.assertEqual(gate.returncode, 1, gate.stdout)
+        self.assertIn("missing a converted chain message", gate.stderr)
+
+        convert(missing)
+        gate = self.run_script(GATE_SCRIPT, "--project-root", str(root))
+        self.assertEqual(gate.returncode, 0, gate.stderr)
+        self.assertEqual(json.loads(gate.stdout), {"project": "sample", "checked": 103,
+                                                   "matched": True})
+        view = self.run_script(VIEW_SCRIPT, "sample")
+        self.assertEqual(view.returncode, 0, view.stderr)
+        self.assertEqual(json.loads(view.stdout),
+                         {"project": "sample", "items": [expected[item] for item in sorted(expected)]})
+        self.assertEqual(self.fingerprint(), before)
+
+
 class GateRules(unittest.TestCase):
     def test_changed_queue_body_from_a_hand_built_row_is_refused(self):
         seed = row("item", ITEM_A, 1, 1, body="Original body", status="open")
@@ -271,37 +327,51 @@ class GateRules(unittest.TestCase):
             GATE.compare_views(view_ab, view_a, [ITEM_A, ITEM_B])
         GATE.compare_views(view_ab, view_ab, [ITEM_B, ITEM_A])  # canonical sorting
 
-    def test_malformed_and_unbounded_inventory_pages_are_refused(self):
-        good = complete_page([{"id": ITEM_A}])
-        cases = (
-            (None, "not an object"),
-            ({"open": good, "closed": None}, "closed page is not an object"),
-            ({"open": {**good, "next_cursor": "next"},
-              "closed": complete_page([], section="closed")}, "open page is incomplete"),
-            ({"open": good, "closed": {**complete_page([], section="closed"),
-                                       "next_cursor": "next"}}, "closed page is incomplete"),
-            ({"open": good, "closed": {**complete_page([], section="closed"),
-                                       "overflow_count": 1}}, "closed page is incomplete"),
-            ({"open": {**good, "overflow_count": 1}, "closed": complete_page([], section="closed")},
-             "open page is incomplete"),
-            ({"open": {**good, "truncated": True}, "closed": complete_page([], section="closed")},
-             "open page is incomplete"),
-            ({"open": {**good, "total": 2}, "closed": complete_page([], section="closed")},
-             "page total disagrees"),
-            ({"open": good, "closed": {**complete_page([], section="closed"),
-                                       "cursor": "later"}}, "input cursor"),
-            ({"open": complete_page([{"id": ITEM_A}] * 101),
-              "closed": complete_page([], section="closed")}, "bounded item list"),
-            ({"open": complete_page([{"id": "wi_bad"}]),
-              "closed": complete_page([], section="closed")}, "invalid work item id"),
-            ({"open": complete_page([{"id": ITEM_A}, {"id": ITEM_A}]),
-              "closed": complete_page([], section="closed")}, "duplicate work item"),
-        )
-        for inventory, expected in cases:
-            with self.subTest(expected=expected):
-                with self.assertRaises(GATE.ConversionError) as caught:
-                    GATE.inventory_items(inventory)
-                self.assertIn(expected, str(caught.exception))
+    def test_later_inventory_pages_fail_before_conversion_or_replay(self):
+        root = ROOT / "sample"
+        item_c = "wi_" + "c" * 32
+        for section in ("open", "closed"):
+            other = "open" if section == "closed" else "closed"
+            first = {section: inventory_page([ITEM_A], next_cursor="resume", overflow=2),
+                     other: inventory_page([])}
+            later = inventory_page([ITEM_B, item_c], cursor="resume", total=3)
+            cases = (
+                (CONVERTER.ConversionError("CLI failed: lost page"), "lost page"),
+                ("{", "invalid inventory JSON"),
+                ("{}", "page is not an object"),
+                ({**later, "cursor": None}, "input cursor"),
+                ({**later, "total": 2}, "total disagrees"),
+                ({**later, "items": later["items"] * 51}, "bounded item list"),
+                ({**later, "items": later["items"][:1]}, "overflow disagrees"),
+                ({**later, "truncated": True}, "coverage flags"),
+                ({**later, "coverage_complete": False}, "coverage flags"),
+                ({**later, "next_cursor": "extra"}, "null next cursor"),
+                (inventory_page([ITEM_B], cursor="resume", overflow=1, total=3),
+                 "no advancing next cursor"),
+                (inventory_page([ITEM_B], cursor="resume", next_cursor="resume", overflow=1, total=3),
+                 "no advancing next cursor"),
+                (inventory_page([], cursor="resume", next_cursor="later", overflow=2, total=3),
+                 "no advancing next cursor"),
+                (inventory_page([ITEM_A, ITEM_B], cursor="resume", total=3), "duplicate work item"),
+                (inventory_page(["wi_bad", ITEM_B], cursor="resume", total=3), "invalid work item id"),
+            )
+            start = call(["work-items", "sample", "--limit", "100", "--closed", "100",
+                          "--closed-cursor", ""])
+            resume = call(["work-items", "sample", "--limit", "100", "--closed", "0",
+                           "--cursor", "resume"] if section == "open" else
+                          ["work-items", "sample", "--limit", "1", "--closed", "100",
+                           "--closed-cursor", "resume"])
+            for page, diagnostic in cases:
+                later_output = json.dumps({section: page}) if isinstance(page, dict) else page
+                for main, args in ((GATE.main, ["--project-root", str(root)]),
+                                   (CONVERTER.main, ["sample", "--limit", "100", "--closed", "100"])):
+                    with self.subTest(section=section, page=page, main=main.__module__), \
+                            patch.object(CONVERTER, "cli", side_effect=[json.dumps(first), later_output]) as cli, \
+                            patch.object(GATE, "chain_rows") as replay, contextlib.redirect_stderr(io.StringIO()) as err:
+                        self.assertEqual(main(args), 1)
+                        self.assertIn(diagnostic, err.getvalue())
+                        self.assertEqual(cli.call_args_list, [start, resume])
+                        replay.assert_not_called()
 
     def test_chain_rows_carry_declared_ids_and_sequences(self):
         messages = [
@@ -323,7 +393,7 @@ class GateRules(unittest.TestCase):
             with self.assertRaisesRegex(GATE.ConversionError, "duplicate converted message id"):
                 GATE.chain_rows(root, [ITEM_A], SCHEMA)
 
-    def test_argument_and_inventory_bounds_fail_closed(self):
+    def test_gate_argument_bounds_fail_closed(self):
         root = ROOT / "sample"
         cases = (
             (["--pages", "1"], "argument error"),
@@ -332,7 +402,7 @@ class GateRules(unittest.TestCase):
             (["--project-root", str(ROOT / "Bad.Name")], "invalid project name"),
         )
         for args, expected in cases:
-            with self.subTest(args=args), patch.object(GATE, "cli") as cli_call, \
+            with self.subTest(args=args), patch.object(CONVERTER, "cli") as cli_call, \
                     patch.object(GATE, "read_messages") as read:
                 stderr = io.StringIO()
                 with contextlib.redirect_stderr(stderr):
@@ -342,19 +412,6 @@ class GateRules(unittest.TestCase):
                 self.assertLessEqual(len(stderr.getvalue()), 1024)
                 cli_call.assert_not_called()
                 read.assert_not_called()
-
-        inventory = {"open": {**complete_page([{"id": ITEM_A}]), "overflow_count": 1},
-                     "closed": complete_page([], section="closed")}
-        with patch.object(GATE, "cli", return_value=json.dumps(inventory)) as cli_call, \
-                patch.object(GATE, "read_messages") as read:
-            stderr = io.StringIO()
-            with contextlib.redirect_stderr(stderr):
-                code = GATE.main(["--project-root", str(root)])
-        self.assertEqual(code, 1)
-        self.assertIn("open page is incomplete: overflow", stderr.getvalue())
-        cli_call.assert_called_once_with(["work-items", "sample", "--limit", "100",
-                                          "--closed", "100"])
-        read.assert_not_called()
 
 
 if __name__ == "__main__":

@@ -279,9 +279,9 @@ else:
             args = parser().parse_args(["--config", str(self.file), "work-items", self.project.name,
                                        "--change-cursor", page["next_cursor"]])
             self.assertEqual(execute(args)["items"], [])
-        for other in ("--audit", "--repair", "--closed"):
+        for other in ("--audit", "--repair", "--closed", "--closed-cursor"):
             argv = ["--config", str(self.file), "work-items", self.project.name, "--changes", other]
-            if other == "--closed":
-                argv.append("0")
+            if other in ("--closed", "--closed-cursor"):
+                argv.append("0" if other == "--closed" else "")
             with self.subTest(option=other), self.assertRaises(ConfigError):
                 execute(parser().parse_args(argv))

@@ -7,17 +7,17 @@ Operator-run userland example, not a product command and not a runtime path::
 DIR is the managed project root; its directory name is the project name used
 for the public queue CLI. ``--pages`` is 1-64 (default 64). The gate refuses a
 cutover unless the declared work queue reproduces the dedicated work-item
-store: it reads one bounded inventory with ``mizu work-items PROJECT --limit
-100 --closed 100``, requires both pages to be complete, and replays each
-stored item's full chain into a current view through the same declared replay
-as the queue. It requires every deterministic converted event and final seal
+store: it reads the complete open and closed inventories through ``mizu
+work-items``, with up to 100 rows per page, and replays each stored item's full
+chain through the same declared replay as the queue. It requires every deterministic converted event and final seal
 with matching body and predecessor refs in queue history, then compares both
 current views as exact canonical JSON restricted to the inventoried item ids,
 also refusing queue items absent from the store.
 
-Every step is read-only: the gate writes no work items, switches no authority
-and adds no runtime migration command. Incomplete pages, duplicate or
-malformed ids, a missing chain, a malformed row, a mismatch and any extra item
+Keep the source quiesced while paging: cursors do not freeze the inventory.
+The gate writes no work items, switches no authority and adds no runtime
+migration command. Lost or inconsistent pages, duplicate or malformed ids,
+a missing chain, a malformed row, a mismatch and any extra item
 are bounded refusals with exit 1. Success prints only
 ``{"project": name, "checked": N, "matched": true}``. ``MIZU_CONFIG`` and
 ``PYTHONPATH`` are handled by the CLI helper in ``convert_work.py``.
@@ -33,14 +33,10 @@ if _EXAMPLE_DIR not in sys.path:
     sys.path.insert(0, _EXAMPLE_DIR)
 
 from convert_work import (  # noqa: E402
-    ITEM_ID, IDENTIFIER, ConversionError, bounded, canonical, chain_plan, cli,
-    declaration, integer,
+    ITEM_ID, IDENTIFIER, ConversionError, bounded, canonical, chain_plan,
+    declaration, integer, read_inventory,
 )
 from work_view import MAX_PAGES, Parser, project, read_messages  # noqa: E402
-
-INVENTORY_LIMIT = 100
-INVENTORY_CLOSED = 100
-PAGE_SECTIONS = ("open", "closed")
 
 
 def parser() -> Parser:
@@ -50,55 +46,6 @@ def parser() -> Parser:
     gate.add_argument("--pages", type=int, default=None,
                       help="Queue pages of at most 512 messages (1-64; default: 64)")
     return gate
-
-
-def checked_page(page: object, section: str) -> list:
-    """Require one complete inventory page, using the CLI's own page fields."""
-    if not isinstance(page, dict):
-        raise ConversionError(f"malformed inventory: {section} page is not an object")
-    items = page.get("items")
-    if not isinstance(items, list) or len(items) > INVENTORY_LIMIT:
-        raise ConversionError(f"malformed inventory: {section} page has no bounded item list")
-    if page.get("cursor") is not None:
-        raise ConversionError(f"{section} page is incomplete: input cursor")
-    if page.get("next_cursor") is not None:
-        raise ConversionError(f"{section} page is incomplete: next cursor")
-    if type(page.get("overflow_count")) is not int or page["overflow_count"] != 0:
-        raise ConversionError(f"{section} page is incomplete: overflow")
-    if page.get("truncated") is not False:
-        raise ConversionError(f"{section} page is incomplete: truncated")
-    total = page.get("total")
-    if type(total) is not int or total != len(items):
-        raise ConversionError(f"malformed inventory: {section} page total disagrees")
-    return items
-
-
-def inventory_items(inventory: object) -> list[str]:
-    """Collect every inventoried item id, refusing malformed or duplicate rows."""
-    if not isinstance(inventory, dict):
-        raise ConversionError("malformed inventory: not an object")
-    ids, seen = [], set()
-    for section in PAGE_SECTIONS:
-        for row in checked_page(inventory.get(section), section):
-            if not isinstance(row, dict):
-                raise ConversionError("malformed inventory row: not an object")
-            item = row.get("id")
-            if not isinstance(item, str) or not ITEM_ID.fullmatch(item):
-                raise ConversionError("malformed inventory row: invalid work item id")
-            if item in seen:
-                raise ConversionError("malformed inventory: duplicate work item")
-            seen.add(item)
-            ids.append(item)
-    return ids
-
-
-def read_inventory(project: str) -> object:
-    raw = cli(["work-items", project, "--limit", str(INVENTORY_LIMIT),
-               "--closed", str(INVENTORY_CLOSED)])
-    try:
-        return json.loads(raw)
-    except (ValueError, TypeError, RecursionError) as exc:
-        raise ConversionError("invalid inventory JSON: " + bounded(exc)) from exc
 
 
 def chain_rows(root: Path, items: list[str], schema: dict) -> list[dict]:
@@ -186,7 +133,7 @@ def main(argv: list[str] | None = None) -> int:
         pages = integer(args.pages if args.pages is not None else MAX_PAGES,
                         1, MAX_PAGES, "--pages")
         schema = declaration()
-        items = inventory_items(read_inventory(name))
+        items = [row["id"] for row in read_inventory(name)]
         source_rows = chain_rows(root, items, schema)
         expected = project(source_rows, schema)
         queue_rows = read_messages(name, pages)

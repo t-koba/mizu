@@ -112,8 +112,8 @@ class WorkItemsCliViewTests(Fixture):
 
     def test_closed_fields_and_newest_first(self):
         import mizu.work_items as wi
-        stamps = ["2030-01-01T00:00:00+00:00", "2030-02-01T00:00:00+00:00",
-                  "2030-03-01T00:00:00+00:00"]
+        stamps = ["2030-02-01T00:00:00+00:00", "2030-03-01T00:00:00+00:00",
+                  "2030-01-01T00:00:00+00:00"]
         ids = []
         for index, title in enumerate(["Alpha", "Beta", "Gamma"]):
             _, _, item_id = self.make_open(title)
@@ -136,7 +136,7 @@ class WorkItemsCliViewTests(Fixture):
         result = execute(args)
         closed = result["closed"]
         self.assertEqual(closed["total"], 3)
-        self.assertEqual([row["id"] for row in closed["items"]], list(reversed(ids)))
+        self.assertEqual([row["id"] for row in closed["items"]], [ids[1], ids[0], ids[2]])
         self.assertFalse(closed["truncated"])
         self.assertEqual(closed["overflow_count"], 0)
         for row in closed["items"]:
@@ -156,6 +156,24 @@ class WorkItemsCliViewTests(Fixture):
         # done row carries the verified snapshot id
         done_rows = [row for row in closed["items"] if row["status"] == "done"]
         self.assertEqual(len(done_rows), 1)
+
+        seen = []
+        cursor = None
+        for _ in range(2):
+            expected = self.store.page_closed(cursor=cursor, limit=2)
+            args = parser().parse_args(["--config", str(self.file), "work-items", "sample",
+                                       "--closed", "2", "--closed-cursor", cursor or ""])
+            with patch("mizu.work_items.lock", side_effect=AssertionError("read lock")):
+                paged = execute(args)
+            self.assertEqual(paged["event_delivery"], result["event_delivery"])
+            summary_ack = {row["id"]: row["event_acknowledgements"] for row in closed["items"]}
+            for row in paged["closed"]["items"]:
+                seen.append(row["id"])
+                self.assertEqual(row.pop("event_acknowledgements"), summary_ack[row["id"]])
+            self.assertEqual(paged["closed"], expected)
+            cursor = paged["closed"]["next_cursor"]
+        self.assertEqual(seen, [ids[2], ids[1], ids[0]])
+        self.assertIsNone(cursor)
 
     def test_closed_limit_zero_reports_total_without_rows(self):
         self.make_open("Solo")

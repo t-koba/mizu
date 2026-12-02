@@ -55,9 +55,8 @@ plain-English judgements made by roles under policy, and delivery is a kernel
 fact recorded when content is handed to a reader. Old record files appear only as stored data for those conversions
 and as historical manifests; see [operations](operations.md) for the procedures.
 
-The first stage-3 slice projects a bounded current work-item inventory through
-the operator-run example procedure `examples/development/convert_work.py`. It
-reads the inventory with the public CLI and appends declared `item` messages to
+The operator-run example `examples/development/convert_work.py` pages through
+the current work-item inventory using the public CLI and appends declared `item` messages to
 the `work` queue with caller ids chosen for idempotent retries; it is userland
 and changes no runtime authority. The dedicated work-item store stays
 authoritative until the stage's cutover slice: there is no runtime dual-write,
@@ -99,10 +98,11 @@ a partial view from being presented as current.
 A separate read-only pre-cutover gate,
 `examples/development/verify_work_conversion.py`, checks that the declared
 queue reproduces that store view before the stage-3 authority cutover. It
-reads one complete inventory (100 open and 100 closed rows) and the queue
-once. It converts each stored chain with the same userland chain procedure,
-requires every deterministic event and final seal with matching ids, bodies
-and refs in the queue, and compares both current views as exact canonical JSON.
+exhausts the open and closed inventories of a quiesced source in pages of
+at most 100 rows each. It converts each stored chain with the same userland
+procedure, requires every deterministic event and final seal with matching
+ids, bodies and refs in the queue, and compares both current views as exact
+canonical JSON.
 An incomplete page, duplicate id, missing chain or seal, malformed row, extra
 queue item or any mismatch is a bounded refusal; it prints
 `{"project": ..., "checked": N, "matched": true}` only on an exact match. The

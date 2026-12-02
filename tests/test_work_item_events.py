@@ -552,6 +552,13 @@ class WorkItemEventTests(Fixture):
         self.assertEqual((reviewer["pending"], reviewer["acknowledged"]), (0, 1))
         self.assertEqual(reviewer["pending_event_ids"], [])
         self.assertEqual(reviewer["acknowledged_event_ids"], [current_event_id])
+        args = parser().parse_args(["--config", str(self.file), "work-items", self.project.name,
+                                   "--closed-cursor", ""])
+        paged = execute(args)
+        self.assertEqual(paged["event_delivery"], output["event_delivery"])
+        self.assertTrue(paged["closed"]["items"][0]["event_acknowledgements"]["reviewer"])
+        with self.assertRaises(Denied):
+            events.closed_page(self.store, self.subscribed_config().roles, cursor=0)
         roles = dict(self.subscribed_config().roles)
         roles["searcher"] = dataclasses.replace(roles["searcher"], work_item_events=("dropped",))
         bounded = events.progress(self.store, roles, limit=1)

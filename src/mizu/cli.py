@@ -248,7 +248,10 @@ def parser() -> argparse.ArgumentParser:
     mode.add_argument("--cursor", default=None, help="Opaque open page continuation from a previous call")
     mode.add_argument("--changes", action="store_true", help="Start a bounded current-projection change scan")
     mode.add_argument("--change-cursor", default=None, help="Resume or poll from an opaque change cursor")
-    p.add_argument("--closed", type=int, default=None, help="Closed items to include, newest first (0-100; default: 10)")
+    p.add_argument("--closed", type=int, default=None,
+                   help="Closed page size (1-100; default: 10; zero for count without cursor)")
+    p.add_argument("--closed-cursor", metavar="TOKEN",
+                   help="Page closed inventory (empty token starts; use next_cursor to continue)")
     p.add_argument("--audit", action="store_true",
                    help="Under the record lock, replay every work-item history with full validation and compare it with the current-state index")
     p.add_argument("--repair", action="store_true",
@@ -568,10 +571,10 @@ def _cmd_work_items(config, project, args):
     Schema: ``open`` and ``closed`` bounded pages, plus ``event_delivery``
     per-role subscription/pending/acknowledged summaries (at most 100 roles).
     The open page keeps the exact ``page_open`` ordering, cursor and overflow
-    fields. The closed page
-    holds the newest seeded terminal items first with exact per-role
-    ``event_acknowledgements`` (not limited to summary ID samples). The project must already be
-    opened read-only by the caller.
+    fields. The closed summary is newest first; an explicit closed cursor
+    instead uses the store's terminal inventory order (status, newest update,
+    ID). Both have exact per-role ``event_acknowledgements`` (not limited to
+    summary ID samples). The project must already be opened read-only.
     """
     store = project.work_items
     page_size = {"limit": args.limit} if args.limit is not None else {}
@@ -581,7 +584,7 @@ def _cmd_work_items(config, project, args):
     roles = {name: config.roles[name] for name in project.roles}
     event_delivery = progress(store, roles)
     open_page = store.page_open_readonly(cursor=args.cursor, **page_size)
-    closed = closed_page(store, roles,
+    closed = closed_page(store, roles, cursor=args.closed_cursor,
                          limit=args.closed if args.closed is not None else 10)
     return {"open": open_page, "closed": closed,
             "event_delivery": event_delivery}
@@ -805,13 +808,17 @@ def _execute(config, args):
                     or args.reason is None or args.expected_rev is None):
                 raise ConfigError("Use mizu work-items open PROJECT ID --expected-rev N --reason TEXT")
             if (changes or args.audit or args.repair or args.cursor is not None
-                    or args.closed is not None or args.limit is not None):
+                    or args.closed is not None or args.closed_cursor is not None
+                    or args.limit is not None):
                 raise ConfigError("open cannot be combined with inventory options")
             return Project(config, args.open_project).work_items.transition(
                 args.item_id, expected_rev=args.expected_rev, status="open",
                 actor="operator", reason=args.reason)
-        if changes and (args.audit or args.repair or args.closed is not None):
-            raise ConfigError("Change reads cannot be combined with --audit, --repair or --closed")
+        if changes and (args.audit or args.repair or args.closed is not None
+                        or args.closed_cursor is not None):
+            raise ConfigError("Change reads cannot be combined with --audit, --repair, --closed or --closed-cursor")
+        if args.audit and args.closed_cursor is not None:
+            raise ConfigError("--audit cannot be combined with --closed-cursor")
         if args.repair and not args.audit:
             raise ConfigError("--repair requires --audit")
         if args.audit:

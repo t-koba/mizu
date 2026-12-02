@@ -470,17 +470,26 @@ until cutover. `MIZU_CONFIG` selects a non-default private config; `--dry-run`
 prints planned messages without appending. The product itself ships no
 migration command.
 
-Inventory mode reads a bounded work-items inventory through the public CLI and
+Inventory mode pages through all open and closed work items via the public CLI and
 appends `item` messages with deterministic ids:
 
 ```sh
 python3 examples/development/convert_work.py PROJECT [--limit N] [--closed N] [--dry-run]
 ```
 
-`--limit` accepts 1-100 (default 25) and `--closed` 0-100 (default 10). The
-inventory exposes bounded previews rather than full text, so this result is a
-projection, not a lossless conversion and not sufficient on its own for a
-cutover.
+`--limit` (default 25) and `--closed` (default 10) select page sizes from 1
+to 100, not inventory caps. Keep the source quiesced; these cursors page a
+live view, not a snapshot. The inventory exposes bounded previews rather
+than full text, so this result is a projection, not a lossless conversion
+and not sufficient on its own for a cutover.
+
+For manual inspection, `mizu work-items PROJECT` still shows a newest-first
+closed summary, with `--closed 0` available for a count only. To page the
+closed inventory, start with `--closed-cursor ""` and a positive `--closed`
+size. The first page echoes `cursor: null`; pass `closed.next_cursor` as
+`--closed-cursor` until it is null. Closed inventory is ordered by status,
+then newest update, then ID. Open inventory uses its independent `--cursor`.
+Both inventories and the event-delivery summary remain read-only.
 
 Chain mode converts one item's whole stored revision chain instead:
 
@@ -546,10 +555,10 @@ python3 examples/development/verify_work_conversion.py --project-root DIR [--pag
 ```
 
 `DIR` is the managed project root (its name is the project name) and `--pages`
-is 1-64 (default 64). The gate reads
-`mizu work-items PROJECT --limit 100 --closed 100` and refuses an incomplete
-page (continuation cursor, overflow, truncation or a disagreeing total). It
-converts each inventoried item's whole stored chain with the same chain
+is 1-64 for the queue (default 64). The gate exhausts both work-item
+inventories in pages of at most 100 rows each. It requires echoed cursors,
+advancing continuation, stable totals, unique IDs and exact coverage before
+converting each inventoried item's whole stored chain with the same chain
 procedure, replays both store and queue messages through the declared
 projection and compares the current views as exact canonical JSON restricted
 to the inventoried ids. Any queue item absent from the inventory, missing

@@ -3,17 +3,19 @@
 Operator-run userland example, not a product command and not a runtime path.
 It has two mutually exclusive modes.
 
-Inventory mode (unchanged)::
+Inventory mode::
 
     python3 examples/development/convert_work.py PROJECT \\
         [--limit N] [--closed N] [--dry-run]
 
-``--limit`` bounds the open page (1-100, default 25) and ``--closed`` the
-newest closed page (0-100, default 10). ``MIZU_CONFIG`` selects a non-default
+``--limit`` and ``--closed`` set open and closed page sizes (1-100, defaults
+25 and 10), not inventory caps. Keep the source quiesced: the CLI cursors page
+live inventory, not a frozen snapshot. ``MIZU_CONFIG`` selects a non-default
 private config; otherwise the CLI's platform default applies.
 
-The inventory is read through ``python3 -m mizu work-items`` and each current
-row is appended through ``python3 -m mizu queue PROJECT write work --body -``
+Both sets are read to exact coverage through ``python3 -m mizu work-items``.
+The converter rejects missing or inconsistent pages before any append. Each
+current row is appended through ``python3 -m mizu queue PROJECT write work --body -``
 with a caller id and the host principal. The message id is the first 32 hex
 characters of SHA-256 over compact JSON ``[tag, item id, rev, status]``, so a
 retry with an unchanged row is idempotent under the kernel's caller-id rule.
@@ -89,6 +91,8 @@ CHAIN_TAG = "work-item-chain-conversion-v2"
 CHAIN_SEAL_TAG = "work-item-chain-seal-v1"
 CHAIN_SEAL_REASON = "chain-seal-v1"
 ERROR_CHARS = 600
+INVENTORY_PAGE_ROWS = 100
+INVENTORY_CURSOR_CHARS = 128
 
 # Store bounds, restated here so this example needs no product imports.
 MAX_FILE_BYTES = 131072
@@ -325,21 +329,78 @@ def message(row: object, schema: dict) -> dict:
     return {"id": message_id(item, rev, status), "body": body}
 
 
-def planned(inventory: object, schema: dict) -> list[dict]:
-    if not isinstance(inventory, dict):
+def _inventory_page(project: str, *, limit: int, closed: int,
+                    cursor: str | None = None, closed_cursor: str | None = None) -> dict:
+    args = ["work-items", project, "--limit", str(limit), "--closed", str(closed)]
+    if cursor is not None:
+        args += ["--cursor", cursor]
+    if closed_cursor is not None:
+        args += ["--closed-cursor", closed_cursor]
+    try:
+        page = json.loads(cli(args), parse_constant=reject_constant)
+    except (ValueError, TypeError, RecursionError) as exc:
+        raise ConversionError("invalid inventory JSON: " + bounded(exc)) from exc
+    if not isinstance(page, dict):
         raise ConversionError("malformed inventory: not an object")
+    return page
+
+
+def read_inventory(project: str, *, limit: int = INVENTORY_PAGE_ROWS,
+                   closed: int = INVENTORY_PAGE_ROWS) -> list[dict]:
+    """Read all open and closed rows of a quiesced source via exact CLI cursors."""
+    limit = integer(limit, 1, INVENTORY_PAGE_ROWS, "--limit")
+    closed = integer(closed, 1, INVENTORY_PAGE_ROWS, "--closed")
+    first = _inventory_page(project, limit=limit, closed=closed, closed_cursor="")
     result, seen = [], set()
-    for section in ("open", "closed"):
-        page = inventory.get(section)
-        if not isinstance(page, dict) or not isinstance(page.get("items"), list):
-            raise ConversionError(f"malformed inventory: {section} page has no item list")
-        for row in page["items"]:
-            current = message(row, schema)
-            item = current["body"]["item"]
-            if item in seen:
-                raise ConversionError("malformed inventory: duplicate work item")
-            seen.add(item)
-            result.append(current)
+    for section, size in (("open", limit), ("closed", closed)):
+        page = first.get(section)
+        cursor, total, consumed = None, None, 0
+        cursors = set()
+        while True:
+            error = f"malformed inventory: {section} page"
+            if not isinstance(page, dict):
+                raise ConversionError(f"{error} is not an object")
+            if "cursor" not in page or page["cursor"] != cursor:
+                raise ConversionError(f"{error} input cursor disagrees")
+            items, count = page.get("items"), page.get("total")
+            if not isinstance(items, list) or len(items) > size:
+                raise ConversionError(f"{error} has no bounded item list")
+            if type(count) is not int or count < 0 or (total is not None and total != count):
+                raise ConversionError(f"{error} total disagrees")
+            total = count
+            consumed += len(items)
+            remaining = total - consumed
+            overflow = page.get("overflow_count")
+            if remaining < 0 or type(overflow) is not int or overflow != remaining:
+                raise ConversionError(f"{error} overflow disagrees with coverage")
+            more = remaining > 0
+            if (page.get("truncated") is not more
+                    or page.get("coverage_complete", section == "open") is not True):
+                raise ConversionError(f"{error} coverage flags disagree")
+            following = page.get("next_cursor")
+            if more:
+                if (not items or not isinstance(following, str)
+                        or not 0 < len(following) <= INVENTORY_CURSOR_CHARS or following in cursors):
+                    raise ConversionError(f"{error} has no advancing next cursor")
+            elif "next_cursor" not in page or following is not None:
+                raise ConversionError(f"{error} must end with a null next cursor")
+            for row in items:
+                item = row.get("id") if isinstance(row, dict) else None
+                if not isinstance(item, str) or not ITEM_ID.fullmatch(item):
+                    raise ConversionError(f"{error} has an invalid work item id")
+                if item in seen:
+                    raise ConversionError("malformed inventory: duplicate work item")
+                seen.add(item)
+                result.append(row)
+            if not more:
+                break
+            cursor = following
+            cursors.add(cursor)
+            # Only the section being continued is consumed; minimize the other page.
+            if section == "open":
+                page = _inventory_page(project, limit=size, closed=0, cursor=cursor).get(section)
+            else:
+                page = _inventory_page(project, limit=1, closed=size, closed_cursor=cursor).get(section)
     return result
 
 
@@ -775,7 +836,7 @@ def parser() -> argparse.ArgumentParser:
     cli = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     cli.add_argument("project", nargs="?", help="Managed project name (inventory mode)")
     cli.add_argument("--limit", type=int, default=None, help="Open page size (1-100; default: 25)")
-    cli.add_argument("--closed", type=int, default=None, help="Newest closed items (0-100; default: 10)")
+    cli.add_argument("--closed", type=int, default=None, help="Closed page size (1-100; default: 10)")
     cli.add_argument("--dry-run", action="store_true", help="Print planned bodies without appending")
     cli.add_argument("--project-root", metavar="DIR", help="Chain mode: managed project root")
     cli.add_argument("--item", metavar="WI", help="Chain mode: one wi_<32hex> item")
@@ -822,15 +883,10 @@ def main(argv: list[str] | None = None) -> int:
         else:
             if args.project is None:
                 raise ConversionError("a project name or --project-root is required")
-            limit = integer(args.limit if args.limit is not None else 25, 1, 100, "--limit")
-            closed = integer(args.closed if args.closed is not None else 10, 0, 100, "--closed")
-            raw = cli(["work-items", args.project, "--limit", str(limit),
-                       "--closed", str(closed)])
-            try:
-                inventory = json.loads(raw)
-            except (ValueError, RecursionError) as exc:
-                raise ConversionError("invalid inventory JSON: " + bounded(exc)) from exc
-            project, messages = args.project, planned(inventory, schema)
+            project = args.project
+            inventory = read_inventory(project, limit=args.limit if args.limit is not None else 25,
+                                       closed=args.closed if args.closed is not None else 10)
+            messages = [message(row, schema) for row in inventory]
         if args.dry_run:
             for current in messages:
                 print(json.dumps(current, ensure_ascii=True, sort_keys=True))
