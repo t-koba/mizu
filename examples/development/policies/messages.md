@@ -99,21 +99,20 @@ or review.
 `proposals` and `notices` wake `role:worker`. Once `work` is authoritative, an
 outside fact about a specific item should include the seed message's id in
 `refs` when known. This delivers that direct message, not its descendant
-transitions or waits. Before comparing the fact with a wait, retrieve the work
-thread. Establish complete source coverage by running the read-only
-`python3 examples/development/work_view.py PROJECT [--pages N]` replay before
-comparing a fact with a wait or inferring that no wait exists. It reads every
-page of the `work` queue (512 rows per page, up to N pages; default 64),
-validates the full history and returns all item views; match the work-item id
-in that complete result. `message_refs` may help find direct or reachable
-references, but it is not exhaustive: never treat traversal results or a
-subset passed to `project` as complete, because disconnected rows are
-unreachable. If any page cannot be read, the queue exceeds the configured page
-bound, replay refuses, or the item's view is absent, treat history as unknown;
-do not infer that no wait exists or that it is satisfied. Keep the item visible
-until complete history can be evaluated. The worker then decides whether to
-continue, write a transition, or complete the item. The queue does not decide
-which facts satisfy a wait or project a ready-work set.
+transitions or waits. Before comparing the fact with a wait, establish whether
+a complete work thread is available through role grants. The `work_view.py` CLI
+is an operator-run proof reader that uses host
+access; it is not available to sandboxed roles. A worker must not invoke it
+with host privileges, use host configuration, or request those credentials.
+Roles may inspect only history available through their explicit grants.
+`message_refs` exposes reachable edges, not an exhaustive item listing; a
+successful traversal or partial queue read cannot prove that a wait is absent
+or current. Until a role-accessible complete-history source and replay are
+available, treat wait state as unknown: do not infer absence or satisfaction,
+and keep the item visible. This example does not yet provide that role-readable
+full-history capability; adding it requires a separate explicit read grant and
+a bounded, fail-closed mechanism. The queue does not decide which facts satisfy
+a wait or project a ready-work set.
 A delayed self-message, if a deployment chooses to use one, is only a
 reminder to re-read; it is never the outside fact or a reason to hide existing
 work. This example defines no reminder requirement.
