@@ -75,7 +75,10 @@ may be greater than one; replay loads it as the fallback view rather than as a
 revision-1 lifecycle seed. When an incomplete v2 generation needs a prior view,
 replay chooses the highest-revision complete candidate among the sealed v2
 chain, valid v1 chain and inventory; complete chains win ties over inventory,
-and v2 wins ties over v1 to preserve linked history.
+and v2 wins ties over v1 to preserve linked history. Replay the full lifecycle
+before ranking: invalid sealed/live history refuses even against newer
+inventory, while an invalid archival v1 chain is excluded; use another valid
+complete candidate or refuse if none remains.
 
 In this example, an outside-fact wait is an immediately delivered `kind=wait`
 message whose `body` is a string containing JSON text for an object describing

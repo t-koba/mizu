@@ -550,6 +550,40 @@ class ReplayRules(unittest.TestCase):
                                     "native work event refs do not follow"):
             VIEW.project([seed, transition, fork], SCHEMA)
 
+    def test_invalid_sealed_lifecycle_is_not_masked_by_inventory(self):
+        seed = row("item", ITEM_A, 1, 1, body="description")
+        seed["id"] = VIEW.chain_message_id(ITEM_A, 1, "item")
+        gap = row("transition", ITEM_A, 3, 2, status="blocked", body="gap",
+                  refs=[seed["id"]])
+        gap["id"] = VIEW.chain_message_id(ITEM_A, 3, "transition")
+        manifest = VIEW.chain_manifest([seed, gap])
+        seal = {"seq": 3,
+                "id": VIEW.chain_seal_id(ITEM_A, manifest["count"], manifest["digest"]),
+                "body": {"kind": "transition", "item": ITEM_A, "rev": 3,
+                         "title": "Title", "status": "blocked", "reason": "chain-seal-v1",
+                         "body": VIEW.canonical(manifest).decode("utf-8").rstrip("\n")},
+                "refs": [gap["id"]], "queue": "work"}
+        inventory = row("item", ITEM_A, 4, 4, status="doing", body="usable snapshot")
+        inventory["id"] = VIEW.inventory_message_id(ITEM_A, 4, "doing")
+
+        with self.assertRaisesRegex(VIEW.ConversionError, "revision gap"):
+            VIEW.project([seed, gap, seal, inventory], SCHEMA)
+
+    def test_invalid_v1_archival_chain_falls_back_to_valid_inventory(self):
+        seed = row("item", ITEM_A, 1, 1, body="description")
+        seed["id"] = VIEW.legacy_chain_message_id(ITEM_A, 1, "item")
+        gap = row("transition", ITEM_A, 5, 2, status="blocked", body="gapped archive")
+        gap["id"] = VIEW.legacy_chain_message_id(ITEM_A, 5, "transition")
+        inventory = row("item", ITEM_A, 4, 3, status="doing", body="usable snapshot")
+        inventory["id"] = VIEW.inventory_message_id(ITEM_A, 4, "doing")
+
+        state = VIEW.project([seed, gap, inventory], SCHEMA)
+
+        self.assertEqual((state[0]["rev"], state[0]["status"], state[0]["body"]),
+                         (4, "doing", "usable snapshot"))
+        with self.assertRaisesRegex(VIEW.ConversionError, "revision gap"):
+            VIEW.project([seed, gap], SCHEMA)
+
     def test_later_inventory_beats_an_older_legacy_chain(self):
         seed = row("item", ITEM_A, 1, 1, body="old full description")
         seed["id"] = VIEW.legacy_chain_message_id(ITEM_A, 1, "item")
