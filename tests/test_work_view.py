@@ -560,6 +560,23 @@ class WorkView(Fixture):
         self.assertEqual(view["reopen"], {
             "challenged_rev": 2, "challenger": "worker",
             "reason_digest": hashlib.sha256(canonical(reason)).hexdigest()})
+        self.assertNotIn("holder", view)
+        self.assertNotIn("snapshot", view)
+        self.assertNotIn("proof", view)
+        self.assertNotIn("proof_bundle", view)
+        self.assertIn("proof", completion["body"])
+
+        invalid_fields = (
+            ({"holder": "role:worker"}, "completion reopen retains holder or snapshot state"),
+            ({"snapshot": "a" * 64}, "completion reopen retains holder or snapshot state"),
+            ({"proof": "a" * 64}, "work transition carries completion proof fields"),
+            ({"proof_bundle": "{}"}, "work transition carries completion proof fields"),
+        )
+        for fields, error in invalid_fields:
+            with self.subTest(fields=tuple(fields)):
+                retained = {**reopen, "body": {**reopen["body"], **fields}}
+                with self.assertRaisesRegex(VIEW.ConversionError, error):
+                    VIEW.project([seed, done, completion, retained], SCHEMA)
 
         unauthorized = [seed, done, completion, {**reopen, "author": "role:reviewer"}]
         with self.assertRaisesRegex(VIEW.ConversionError, "author does not match"):

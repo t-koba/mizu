@@ -40,9 +40,11 @@ absent wait.
 replaces the declared field set; a ``wait`` must name the current revision and
 adds the parsed wait object under ``wait``; a ``completion`` records evidence for, but never changes, the current terminal
 revision or status. The sole state-changing exception is exhausted retirement:
-a dropped completion with a reason at ``MAX_REVISIONS`` and no proof fields. A done item
-reopens only through an audited
-challenge; dropped work can only be corrected to done. Seed ``title``,
+a dropped completion with a reason at ``MAX_REVISIONS`` and no proof fields.
+A done item reopens only through an audited challenge; that transition cannot
+retain holder/snapshot state, while all transitions omit completion-only proof
+fields and the prior proof remains on its completion event. Dropped work can
+only be corrected to done. Seed ``title``,
 ``origin`` and an optional description are immutable. Scope is optional for
 legacy seeds; an existing value cannot be cleared, changes require a reason,
 and done/reopen transitions cannot change an accepted value. A legacy done
@@ -406,6 +408,8 @@ def replay_item(events: list[tuple[dict, dict]], schema: dict,
                 raise ConversionError("work transition revision gap")
             check_immutable_fields(current, body, has_description=True)
             check_transition_scope(current, body)
+            if "proof" in body or "proof_bundle" in body:
+                raise ConversionError("work transition carries completion proof fields")
             previous_status = current["status"]
             reopening = previous_status == "done" and body["status"] == "open"
             if previous_status == "dropped" and body["status"] != "done":
@@ -414,6 +418,8 @@ def replay_item(events: list[tuple[dict, dict]], schema: dict,
                 raise ConversionError("completed work requires an audited reopen transition")
             marker = reopen_markers.get(row["id"])
             if reopening:
+                if body.get("holder") is not None or body.get("snapshot") is not None:
+                    raise ConversionError("completion reopen retains holder or snapshot state")
                 if current["rev"] > MAX_REOPEN_REV:
                     raise ConversionError("completion reopen exceeds revision headroom")
                 if (current.get("kind") != "completion"

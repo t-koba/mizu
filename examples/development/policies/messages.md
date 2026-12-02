@@ -85,7 +85,10 @@ to the digest-bound manifest; version 1 stays valid for histories without
 reopen markers. The reader projects a reopened item only when the challenge
 marker and its reason digest match the done-to-open event and the prior done
 revision carries a proof-bearing completion, and exposes the verified marker
-as `reopen`. A live challenge is attributed to the authenticated worker row;
+as `reopen`. Transitions cannot carry completion-only `proof`/`proof_bundle`
+fields. A reopen also cannot retain a holder or snapshot claim; the prior proof
+remains on its earlier completion event. A live challenge is attributed to
+the authenticated worker row;
 queue metadata never impersonates the original actor. Author identity is not
 an action permission: the work role's policy must authorize a reopen, and replay
 does not infer allowlist membership. The seal caller id is derived from the
