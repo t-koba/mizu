@@ -126,7 +126,8 @@ class SessionDeltaTests(Fixture):
                     self.assertNotIn('state', decoded['published_snapshot'])
                     self.assertEqual(decoded['previous_state'], state if resumed else None)
                     self.assertLess(keys.index('ready_work'), keys.index('check_jobs'))
-                    # Even real work cannot redeclare the identical typed step to loop.
+                    # Repeating a typed handoff remains valid; daemon spacing, not
+                    # step-text deduplication, limits immediate continuations.
                     (ctx.workspace / 'app.py').write_text('VALUE = completed\n')
                     ctx.handle('finish', {'outcome': 'continue', 'summary': 'Regression added',
                                           "next_step": step, 'state': state})
@@ -138,7 +139,7 @@ class SessionDeltaTests(Fixture):
                                  projection(self, first['run'])['session_key'])
                 if resumed:
                     self.assertEqual(read_json(path)['id'], 'test-session')
-                self.assertFalse(should_run(self.project, self.project.snapshots.get(), role_name='worker'))
+                self.assertTrue(should_run(self.project, self.project.snapshots.get(), role_name='worker'))
 
     def test_delta_does_not_swallow_work_item_store_errors(self):
         from mizu.runtime import session_prompt
