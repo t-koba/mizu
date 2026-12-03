@@ -58,6 +58,7 @@ proof_bundle = {type = "string", max = 131593}
 write = ["role:worker"]
 read = ["role:*", "operator", "host"]
 retain_days = 0         # lineage evidence has no age-based expiry
+remove = ["host", "operator"] # endpoint refs keep removed-edge tombstones until history retires
 replace = []            # edges are immutable
 query_indexes = ["source_item", "target_item"]
 [queues.work_lineage.schema]

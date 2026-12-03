@@ -2454,7 +2454,8 @@ class ContinuationRules(unittest.TestCase):
                                  ("rev", event["body"]["rev"]))}, **changes}
         identifier = VIEW.work_lineage.edge_id(body["source_item"], body["source_event"], body["target_item"])
         return {"id": identifier, "queue": "work_lineage", "author": "role:worker",
-                "message": {"body": body, "refs": []}, "seq": 1, "removed": False}
+                "message": {"body": body, "refs": [body["source_event"], body["target_event"]]},
+                "seq": 1, "removed": False}
 
     @staticmethod
     def page(*edges, **fields):
@@ -2582,7 +2583,8 @@ class ContinuationRules(unittest.TestCase):
             for event in [*a, *b, c]:
                 store.append("work", event["body"], event["author"], id=event["id"], refs=event["refs"])
             for edge in (ab, ac, bc):
-                store.append("work_lineage", edge["message"]["body"], edge["author"], id=edge["id"], refs=[])
+                store.append("work_lineage", edge["message"]["body"], edge["author"],
+                             id=edge["id"], refs=edge["message"]["refs"])
 
             reads = []
 
@@ -2656,7 +2658,7 @@ class ContinuationRules(unittest.TestCase):
                              id=event["id"], refs=event["refs"])
             for edge in edges:
                 store.append("work_lineage", edge["message"]["body"], edge["author"],
-                             id=edge["id"], refs=[])
+                             id=edge["id"], refs=edge["message"]["refs"])
 
             reads = []
 

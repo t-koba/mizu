@@ -1,11 +1,12 @@
 """Continuation edge identity and single-page projection over the example queue."""
+import datetime as dt
 import importlib.util
 import tempfile
 import tomllib
 from dataclasses import replace
 import unittest
 from pathlib import Path
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 import support  # noqa: F401  (puts src on the path)
 from mizu.errors import Denied
@@ -25,8 +26,9 @@ EDGE_ID = "9925b72d9518ab0e03372b9faaedf857"
 
 
 def row(**changes):
+    refs = changes.pop("refs", [SOURCE, TARGET])
     return {"seq": 1, "queue": "work_lineage", "author": "role:worker", "removed": False,
-            "id": EDGE_ID, "message": {"body": {**EDGE, **changes}, "refs": []}}
+            "id": EDGE_ID, "message": {"body": {**EDGE, **changes}, "refs": refs}}
 
 
 def page(rows=(), **changes):
@@ -38,8 +40,10 @@ class EdgeValidation(unittest.TestCase):
     def test_identity_binds_source_item_source_event_and_target_item(self):
         self.assertEqual(LINEAGE.edge_id(A, SOURCE, B), EDGE_ID)
         self.assertEqual(LINEAGE.validate_edge(row()), {"id": EDGE_ID, **EDGE})
-        self.assertEqual(LINEAGE.validate_edge(row(target_event="3" * 32, target_rev=2))["id"], EDGE_ID)
-        for changed in (row(source_item=C), row(source_event=TARGET), row(target_item=C),
+        changed_target = row(target_event="3" * 32, target_rev=2, refs=[SOURCE, "3" * 32])
+        self.assertEqual(LINEAGE.validate_edge(changed_target)["id"], EDGE_ID)
+        changed_source = row(source_event="3" * 32, refs=["3" * 32, TARGET])
+        for changed in (row(source_item=C), changed_source, row(target_item=C),
                         {**row(), "id": "0" * 32}, {**row(), "id": "malformed"}):
             with self.subTest(changed=changed), self.assertRaisesRegex(ValueError, "id does not match"):
                 LINEAGE.validate_edge(changed)
@@ -52,7 +56,7 @@ class EdgeValidation(unittest.TestCase):
         missing = row()
         del missing["message"]["body"]["source_rev"]
         cases.append(missing)
-        for refs in ([SOURCE], (), None):
+        for refs in ([SOURCE], [TARGET, SOURCE], [SOURCE, SOURCE], [], (), None):
             invalid = row()
             invalid["message"]["refs"] = refs
             cases.append(invalid)
@@ -71,20 +75,23 @@ class LineagePages(unittest.TestCase):
         self.assertEqual(declaration.query_indexes, ("source_item", "target_item"))
         self.assertEqual(declaration.retain_days, 0)
         self.assertEqual(declaration.write, ("role:worker",))
-        self.assertEqual(declaration.remove, ())
+        self.assertEqual(declaration.remove, ("host", "operator"))
         self.assertEqual(declaration.replace, ())
         self.assertEqual(declaration.wake, ())
 
-        # Simulate an older/misconfigured declaration only to test fail-closed
-        # tombstone handling and stale cursor rejection.
-        mutable_declarations = dict(declarations)
-        mutable_declarations["work_lineage"] = replace(declaration, remove=("host", "operator"))
         with tempfile.TemporaryDirectory() as root:
-            store = QueueStore(Path(root), mutable_declarations)
+            store = QueueStore(Path(root), declarations)
+            event_for = {A: SOURCE, B: TARGET, C: "3" * 32}
+            for item, event in event_for.items():
+                store.append("work", {"kind": "item", "item": item, "rev": 1},
+                             "role:worker", id=event, refs=[])
 
             def append(body):
+                body = {**body, "source_event": event_for[body["source_item"]],
+                        "target_event": event_for[body["target_item"]]}
                 identifier = LINEAGE.edge_id(body["source_item"], body["source_event"], body["target_item"])
-                store.append("work_lineage", body, "role:worker", id=identifier, refs=[])
+                refs = [body["source_event"], body["target_event"]]
+                store.append("work_lineage", body, "role:worker", id=identifier, refs=refs)
                 return {"id": identifier, **body}
 
             def query(args):
@@ -122,16 +129,66 @@ class LineagePages(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "removed lineage row"):
                 LINEAGE.project_page(query, A, "outgoing")
 
-    def test_shipped_lineage_edges_cannot_be_removed(self):
-        declarations = parse_queues(tomllib.loads((EXAMPLE / "queues.toml").read_text())["queues"])
-        body = EDGE
+    def test_removed_edge_lifetime_tracks_exact_endpoint_history(self):
+        declarations = dict(parse_queues(tomllib.loads((EXAMPLE / "queues.toml").read_text())["queues"]))
+        declarations["work"] = replace(declarations["work"], operation_retain_days=1)
+        declarations["work_lineage"] = replace(declarations["work_lineage"], operation_retain_days=1)
+        body = {**EDGE, "source_rev": 2}
         identifier = LINEAGE.edge_id(body["source_item"], body["source_event"], body["target_item"])
+        seed, receipt, other_target = "a" * 32, "b" * 32, "3" * 32
+        base = dt.datetime(2035, 1, 1, tzinfo=dt.timezone.utc)
+        created = base.isoformat()
+        removed = (base + dt.timedelta(seconds=1)).isoformat()
+        endpoint_expiry = (base + dt.timedelta(days=2)).isoformat()
+        sibling_removal = (base + dt.timedelta(days=3)).isoformat()
+        edge_expiry = (base + dt.timedelta(days=5)).isoformat()
         with tempfile.TemporaryDirectory() as root:
             store = QueueStore(Path(root), declarations)
-            store.append("work_lineage", body, "role:worker", id=identifier, refs=[])
-            for actor in ("host", "operator"):
-                with self.subTest(actor=actor), self.assertRaises(Denied):
-                    store.remove(identifier, actor)
+            events = (
+                (seed, {"kind": "item", "item": A, "rev": 1, "status": "open"}, []),
+                (SOURCE, {"kind": "transition", "item": A, "rev": 2, "status": "continued"}, [seed]),
+                (receipt, {"kind": "completion", "item": A, "rev": 2, "status": "continued"}, [SOURCE]),
+                (TARGET, {"kind": "item", "item": B, "rev": 1, "status": "open"}, []),
+                (other_target, {"kind": "item", "item": C, "rev": 1, "status": "open"}, []),
+            )
+            for event, event_body, refs in events:
+                store.append("work", event_body, "role:worker", id=event, refs=refs, now=created)
+            sibling = {**body, "target_item": C, "target_event": other_target}
+            sibling_id = LINEAGE.edge_id(A, SOURCE, C)
+            for edge, edge_id in ((body, identifier), (sibling, sibling_id)):
+                store.append("work_lineage", edge, "role:worker", id=edge_id,
+                             refs=[edge["source_event"], edge["target_event"]], now=created)
+            with self.assertRaises(Denied):
+                store.remove(identifier, "role:worker", now=removed)
+            store.remove(identifier, "operator", now=removed)
+
+            def query(args):
+                return query_queue(store, args["queue"], "role:worker",
+                                   query=args["query"], cursor=args.get("cursor"))
+
+            with patch("mizu.kernel.queue_query.now", return_value=endpoint_expiry):
+                with self.assertRaisesRegex(ValueError, "removed lineage row"):
+                    LINEAGE.project_page(query, A, "outgoing", limit=2)
+
+            # A sibling edge shares the source event and keeps the removed
+            # edge's tombstone visible after the B endpoint itself retires.
+            store.remove(TARGET, "operator", now=removed)
+            with self.assertRaisesRegex(Denied, "No message"):
+                store.message(TARGET, "role:worker", now=endpoint_expiry)
+            with patch("mizu.kernel.queue_query.now", return_value=endpoint_expiry):
+                with self.assertRaisesRegex(ValueError, "removed lineage row"):
+                    LINEAGE.project_page(query, A, "outgoing", limit=2)
+
+            store.remove(sibling_id, "operator", now=sibling_removal)
+            for event, _event_body, _refs in events:
+                if event != TARGET:
+                    store.remove(event, "operator", now=sibling_removal)
+            for event, _event_body, _refs in events:
+                if event != TARGET:
+                    with self.assertRaisesRegex(Denied, "No message"):
+                        store.message(event, "role:worker", now=edge_expiry)
+            with patch("mizu.kernel.queue_query.now", return_value=edge_expiry):
+                self.assertEqual(LINEAGE.project_page(query, A, "outgoing", limit=2)["edges"], [])
 
     def test_refuses_invalid_requests_before_query(self):
         query = Mock()

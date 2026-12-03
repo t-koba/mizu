@@ -233,8 +233,8 @@ messages do not expire by age; before cutover, only `host` and `operator` may
 explicitly remove conversion messages, and only when no conversion proof or
 cutover depends on them. At cutover, an unresolved thread stays until policy
 retires it. Any later worker removal grant is also policy: do not remove a
-message while its item is open or its history is still needed for provenance
-or review.
+message while its item is open or its history is still needed for provenance,
+review or another retained work proof.
 
 `proposals` and `notices` wake `role:worker`. Once `work` is authoritative, an
 outside fact about a specific item should include the seed message's id in
@@ -329,9 +329,14 @@ source is a worker-authored `continued` transition with a valid completion
 receipt. The exact target must be a validated `item`, `transition` or
 `completion` state event, never a wait, seal or unsealed conversion prefix.
 Missing, removed, mismatched or malformed endpoint evidence refuses the page.
-An edge does not set either item's status. Its `refs` must be empty. Do not put
-lineage links in `work.refs`; these still record the linear lifecycle thread
-and the existing outside-fact references.
+An edge does not set either item's status. Its kernel `refs` must be exactly
+`[source_event, target_event]`, in that order. These cross-queue message refs
+pin the exact work messages for retention; they are separate from `work.refs`,
+which still records the linear lifecycle thread and existing outside-fact
+references. The queue validates the referenced IDs before append, and replay
+checks that both referenced messages match the edge endpoints. Any other live
+queue refs to those endpoints also hold their identities; in a split or merge,
+all incident edges therefore keep the shared endpoint discoverable.
 
 The message id is the first 32 hex characters of SHA-256 over canonical JSON
 `["work-lineage-edge-v1", source_item, source_event, target_item]` (UTF-8,
@@ -341,10 +346,20 @@ that id is not a new edge. Append edges for immediate delivery.
 This example grants only `role:worker` permission to write edges if the queue
 declaration is loaded; no current writer uses it and it changes no existing
 work lifecycle authority or wake behavior. It is not a cutover.
-`retain_days = 0` and the absence of a removal grant keep lineage edges
-durable. Preserve the referenced work endpoint events as well. A tombstone
-from a different or older declaration is unknown evidence: readers refuse it
-rather than skipping it or treating its eventual expiry as proof of absence.
+`retain_days = 0` prevents age-based edge expiry. Only `host` and `operator`
+may explicitly remove an edge; workers cannot delete lineage evidence. A
+removed edge's kernel tombstone remains query-visible while either referenced
+endpoint message identity exists, even past the operation-retention age, so
+indexed readers refuse the removed row rather than presenting an incomplete
+lineage page. Once the endpoint messages and their history have themselves
+retired and their identities expire, the edge tombstone can be swept; an empty
+page then describes no retained endpoint history, not proof that a retained
+continuation never existed. Retiring a work event remains a separate host
+retention decision: do not remove endpoint history while the item, an inherited
+origin, or another retained proof still depends on it. A live row from an older
+declaration without these exact refs is unknown and refuses the page; it is not
+safe to remove that row under this lifetime rule until a separate migration
+proves its endpoints and dependents are also retired.
 
 Use `work_view.project_by_id(queue_query, item, schema, direction="outgoing",
 limit=64, cursor=None)` with the authorized, non-consuming `queue_query(args)`

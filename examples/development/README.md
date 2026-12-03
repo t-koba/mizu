@@ -16,8 +16,10 @@ nothing here specially.
   hiding the work. The `work` queue
   uses `retain_days = 0` so messages do not age out; `rev` is bounded to
   1-256 in both shipped declarations, preserving the current lifecycle ceiling.
-  `work_lineage` has no age expiry or removal grant; its edges are durable
-  evidence. Before
+  `work_lineage` has no age expiry and allows only host/operator removal.
+  Each edge's kernel refs pin its exact endpoint work events, keeping a removed
+  edge tombstone visible until those endpoint identities retire; worker readers
+  fail closed during that interval. Before
   cutover, only the host or operator can remove conversion evidence,
   and only when no conversion proof or cutover depends on it. This remains a
   projection until the work-item lifecycle cutover.

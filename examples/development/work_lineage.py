@@ -1,7 +1,8 @@
 """Validate worker-authored continuation edges and read one indexed page.
 
 Only use authentic queue_query metadata, not author claims from message bodies.
-This is the storage projection; work_view validates the exact work endpoints.
+Each edge's kernel refs pin its exact endpoint events; work_view validates those
+work states and their authenticated authorship.
 """
 from __future__ import annotations
 
@@ -45,12 +46,17 @@ def validate_edge(row: object) -> dict:
     if row.get("author") != "role:worker":
         raise ValueError("lineage row requires authenticated worker authorship")
     message = row.get("message")
-    if not isinstance(message, dict) or set(message) != {"body", "refs"} or message["refs"] != []:
-        raise ValueError("lineage row requires a visible message with empty refs")
+    if not isinstance(message, dict) or set(message) != {"body", "refs"}:
+        raise ValueError("lineage row requires a visible message with endpoint refs")
     body = message["body"]
     if not isinstance(body, dict) or set(body) != FIELDS or body["kind"] != "continuation":
         raise ValueError("invalid lineage edge fields")
+    _check_id(body["source_event"], MESSAGE_ID, "source_event")
     _check_id(body["target_event"], MESSAGE_ID, "target_event")
+    if body["source_event"] == body["target_event"]:
+        raise ValueError("lineage endpoint events must differ")
+    if message["refs"] != [body["source_event"], body["target_event"]]:
+        raise ValueError("lineage refs must name the exact source and target events")
     for field in ("source_rev", "target_rev"):
         if type(body[field]) is not int or not 1 <= body[field] <= MAX_REV:
             raise ValueError(f"invalid lineage {field}")
