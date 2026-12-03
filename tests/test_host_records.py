@@ -116,7 +116,9 @@ class HostRecordTests(CiWaitFixture):
             ci_waits.validate_selection(foreign, [event['ack_token']])
         self.acknowledge_delivery(context)
         self.assertEqual(ci_waits.pending(self.store, 'worker'), [])
-        self.assertTrue(should_run(self.project, snap, role_name='worker'))
+        # Acknowledgement retires the event wake, not the blocked work item;
+        # ready work alone does not wake a writer.
+        self.assertFalse(should_run(self.project, snap, role_name='worker'))
         ready = self.store.page_ready(role_name='worker')
         self.assertEqual(ready['items'][0]['wait_liveness']['outcome'], 'refused')
         self.assertEqual(self.store.page_ready(role_name='reviewer')['total'], 0)
