@@ -2582,7 +2582,7 @@ class UnittestTimingEvidenceTests(unittest.TestCase):
                          ['3.14'])
         self.assertEqual(re.findall(r'- os: windows-latest\n            python: "([\d.]+)"\n'
                                     r'            shard: "(\d)"\n', core_matrix),
-                         [('3.14', '0'), ('3.14', '1')])
+                         [('3.14', '0'), ('3.14', '1'), ('3.14', '2')])
         compatibility = workflow.split('  platform-compatibility:\n', 1)[1].split(
             '  durable-contract:\n', 1)[0]
         compat_matrix = compatibility.split('      matrix:\n', 1)[1].split('    steps:\n', 1)[0]
@@ -2596,7 +2596,7 @@ class UnittestTimingEvidenceTests(unittest.TestCase):
         self.assertIn(CORE_SCOPE_EXPRESSION, workflow)
         shard_command = (
             "run: python scripts/check.py ${{ matrix.shard && "
-            "format('--test-shard {0} ', matrix.shard) || '' }}--report "
+            "format('--test-shard {0} --test-shard-count 3 ', matrix.shard) || '' }}--report "
             "private-validation/offline.json")
         self.assertIn(shard_command, workflow)
         self.assertIn("format('--test-shard {0}', matrix.shard)", compatibility)

@@ -1,4 +1,5 @@
 """Windows shard contracts; never execute the full suite here."""
+from contextlib import redirect_stderr
 import hashlib
 import io
 import json
@@ -13,6 +14,46 @@ from unittest import mock
 from test_check_offline import CHECK, CHILD, ROOT
 
 
+RUNNER = ROOT / 'scripts/check_unittest.py'
+SHARDS = [(shard, count) for count in (2, 3) for shard in range(count)]
+
+
+def expected_ids(ids, shard, count):
+    if shard is None:
+        return ids
+
+    def bucket(identifier):
+        digest = hashlib.sha256(identifier.encode('utf-8'))
+        if count == 2:
+            return digest.digest()[-1] % 2  # Exact legacy membership.
+        return int(digest.hexdigest()[-8:], 16) % count
+
+    return [identifier for identifier in ids if bucket(identifier) == shard]
+
+
+def shard_flags(shard, count):
+    if shard is None:
+        return []
+    flags = ['--test-shard', str(shard)]
+    return flags if count == 2 else [*flags, '--test-shard-count', str(count)]
+
+
+def write_fixture(root):
+    names = sorted([*(f'test_{i}' for i in range(8)), 'test_10'])  # Give shard 2 a member.
+    tests = root / 'tests'
+    tests.mkdir()
+    (tests / 'test_sample.py').write_text(
+        'import unittest\n'
+        'class Sample(unittest.TestCase):\n'
+        '    @classmethod\n'
+        '    def setUpClass(cls): cls.ready = True\n'
+        '    @classmethod\n'
+        '    def tearDownClass(cls): assert cls.ready\n' + ''.join(
+            f'    def {name}(self): self.assertTrue(self.ready)\n' for name in names),
+        encoding='utf-8')
+    return [f'test_sample.Sample.{name}' for name in names]
+
+
 class TestIdShardTests(unittest.TestCase):
     def test_all_discovered_ids_partition_exactly_once_in_discovery_order(self):
         # Discovery only: running these thousands of cases would be a full gate.
@@ -24,20 +65,20 @@ class TestIdShardTests(unittest.TestCase):
         self.assertGreater(len(ids), 3800)
         self.assertNotIn('unknown_test', ids)
         self.assertEqual(len(ids), len(set(ids)))
-        partitions = []
-        for shard in (0, 1):
-            actual = [test.id() for test in CHILD.select_shard(suite, shard)]
-            expected = [identifier for identifier in ids
-                        if int(hashlib.sha256(identifier.encode()).hexdigest(), 16) % 2 == shard]
-            self.assertEqual(actual, expected)
-            # Reversed discovery changes order, not membership.
-            reversed_suite = unittest.TestSuite(reversed(cases))
-            self.assertEqual([test.id() for test in CHILD.select_shard(reversed_suite, shard)],
-                             list(reversed(actual)))
-            partitions.append(set(actual))
-        self.assertTrue(all(partitions))
-        self.assertFalse(partitions[0] & partitions[1])
-        self.assertEqual(partitions[0] | partitions[1], set(ids))
+        reversed_suite = unittest.TestSuite(reversed(cases))
+        for count in (2, 3):
+            seen = set()
+            for shard in range(count):
+                with self.subTest(count=count, shard=shard):
+                    actual = [test.id() for test in CHILD.select_shard(suite, shard, count)]
+                    self.assertTrue(actual)
+                    self.assertEqual(actual, expected_ids(ids, shard, count))
+                    self.assertTrue(seen.isdisjoint(actual))
+                    seen.update(actual)
+                    # Reversed discovery changes order, not membership.
+                    self.assertEqual([test.id() for test in
+                                      CHILD.select_shard(reversed_suite, shard, count)], actual[::-1])
+            self.assertEqual(seen, set(ids))
 
     def test_duplicate_unknown_ids_and_invalid_shard_fail_closed(self):
         case = unittest.FunctionTestCase(lambda: None)
@@ -48,113 +89,131 @@ class TestIdShardTests(unittest.TestCase):
         valid.id.return_value = 'sample.Case.test_ok'
         with self.assertRaises(ValueError):
             CHILD.select_shard(unittest.TestSuite([valid, valid]), 1)
-        with self.assertRaises(ValueError):
-            CHILD.select_shard(unittest.TestSuite(), 2)
+        for shard, count in ((-1, 3), (2, 2), (3, 3), (0, 0), (0, -1), (0, 2.5), (0.0, 2)):
+            with self.subTest(shard=shard, count=count), self.assertRaises(ValueError):
+                CHILD.select_shard(unittest.TestSuite(), shard, count)
+        self.assertEqual(list(CHILD.select_shard(unittest.TestSuite([valid]), 0, 1)), [valid])
+
+        self.assert_clis_reject_invalid_shards_before_running_checks()
+
+    def assert_clis_reject_invalid_shards_before_running_checks(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            output = Path(temporary) / 'must-not-create'
+            for script, prefix in ((CHILD, ['check_unittest.py', str(output)]),
+                                   (CHECK, ['check.py', '--report', str(output)])):
+                for flags, message in (
+                    (['--test-shard-count', '3'], 'requires --test-shard'),
+                    (['--test-shard', '2'], 'less than the shard count'),
+                    (['--test-shard', '-1', '--test-shard-count', '3'], 'zero-based index'),
+                    (['--test-shard', '3', '--test-shard-count', '3'], 'less than the shard count'),
+                    (['--test-shard', '0', '--test-shard-count', '0'], 'positive integer'),
+                    (['--test-shard', '0', '--test-shard-count', '-1'], 'positive integer'),
+                    (['--test-shard', '0', '--test-shard-count', '2.5'], 'invalid int value'),
+                    (['--test-shard', 'x'], 'invalid int value'),
+                ):
+                    with self.subTest(script=prefix[0], flags=flags), \
+                            mock.patch.object(sys, 'argv', [*prefix, *flags]), \
+                            mock.patch.object(sys, 'path', sys.path.copy()), \
+                            mock.patch.object(CHECK, 'node_version', side_effect=AssertionError), \
+                            redirect_stderr(io.StringIO()) as stderr:
+                        with self.assertRaises(SystemExit) as raised:
+                            script.main()
+                        self.assertEqual(raised.exception.code, 2)
+                        self.assertIn(message, stderr.getvalue())
+                        self.assertFalse(output.exists())
+
+    def assert_child_timings(self, root, ids, shard, count, *, explicit=False):
+        failure, timing = root / f'fail-{shard}-{count}', root / f'time-{shard}-{count}'
+        command = [sys.executable, str(RUNNER), str(failure)]
+        if explicit:
+            command += ['--test-timings', str(timing)]
+            for identifier in ids:
+                command += ['--test-id', identifier]
+        else:
+            command += [str(timing), '--fail-fast']
+        command += shard_flags(shard, count)
+        child = subprocess.run(command, cwd=root, capture_output=True, text=True, timeout=15)
+        self.assertEqual(child.returncode, 0, child.stderr)
+        self.assertEqual(failure.read_text(), '')
+        records = [json.loads(line) for line in timing.read_text().splitlines()]
+        expected = expected_ids(ids, shard, count)
+        self.assertTrue(expected)
+        self.assertEqual([(row['test'], row['event']) for row in records],
+                         [(identifier, event) for identifier in expected for event in ('start', 'stop')])
+        offsets = [row['t'] for row in records]
+        self.assertEqual(offsets, sorted(offsets))
+        self.assertTrue(all(0 <= t <= CHILD.TIMING_MAX_SECONDS for t in offsets))
 
     def test_child_default_and_both_shards_keep_tests_fixtures_and_timings(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
-            (root / 'tests').mkdir()
-            (root / 'tests/test_sample.py').write_text(
-                'import unittest\n'
-                'class Sample(unittest.TestCase):\n'
-                '    @classmethod\n'
-                '    def setUpClass(cls): cls.ready = True\n'
-                '    @classmethod\n'
-                '    def tearDownClass(cls): assert cls.ready\n' + ''.join(
-                    f'    def test_{i}(self): self.assertTrue(self.ready)\n' for i in range(8)),
-                encoding='utf-8')
-            observed = []
-            for shard in (None, 0, 1):
-                failure, timing = root / f'fail-{shard}', root / f'time-{shard}'
-                command = [sys.executable, str(ROOT / 'scripts/check_unittest.py'),
-                           str(failure), str(timing), '--fail-fast']
-                if shard is not None:
-                    command += ['--test-shard', str(shard)]
-                child = subprocess.run(command, cwd=root, capture_output=True, text=True, timeout=15)
-                self.assertEqual(child.returncode, 0, child.stderr)
-                self.assertEqual(failure.read_text(), '')
-                records = [json.loads(line) for line in timing.read_text().splitlines()]
-                starts = [row['test'] for row in records if row['event'] == 'start']
-                stops = [row['test'] for row in records if row['event'] == 'stop']
-                self.assertEqual(starts, stops)
-                self.assertTrue(starts)
-                observed.append(set(starts))
-            self.assertEqual(len(observed[0]), 8)
-            self.assertFalse(observed[1] & observed[2])
-            self.assertEqual(observed[0], observed[1] | observed[2])
+            ids = write_fixture(root)
+            for shard, count in [(None, 2), *SHARDS]:
+                with self.subTest(shard=shard, count=count):
+                    self.assert_child_timings(root, ids, shard, count)
 
     def test_selected_test_ids_shard_exactly_and_record_bounded_timings(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
-            tests = root / 'tests'
-            tests.mkdir()
-            ids = [f'test_sample.Sample.test_{i}' for i in range(8)]
-            (tests / 'test_sample.py').write_text(
-                'import unittest\n'
-                'class Sample(unittest.TestCase):\n'
-                '    @classmethod\n'
-                '    def setUpClass(cls): cls.ready = True\n'
-                '    @classmethod\n'
-                '    def tearDownClass(cls): assert cls.ready\n' + ''.join(
-                    f'    def test_{i}(self): self.assertTrue(self.ready)\n' for i in range(8)),
-                encoding='utf-8')
-            observed = []
-            for shard in (0, 1):
-                failure, timing = root / f'fail-{shard}', root / f'time-{shard}'
-                command = [sys.executable, str(ROOT / 'scripts/check_unittest.py'),
-                           str(failure), '--test-timings', str(timing)]
-                for identifier in ids:
-                    command += ['--test-id', identifier]
-                command += ['--test-shard', str(shard)]
-                child = subprocess.run(command, cwd=root, capture_output=True, text=True, timeout=15)
-                self.assertEqual(child.returncode, 0, child.stderr)
-                self.assertEqual(failure.read_text(), '')
-                records = [json.loads(line) for line in timing.read_text().splitlines()]
-                starts = [row['test'] for row in records if row['event'] == 'start']
-                stops = [row['test'] for row in records if row['event'] == 'stop']
-                self.assertEqual(starts, stops)
-                self.assertTrue(starts)
-                observed.append(set(starts))
-            expected = set(ids)
-            self.assertFalse(observed[0] & observed[1])
-            self.assertEqual(observed[0] | observed[1], expected)
+            ids = write_fixture(root)[:0:-1]  # A strict subset in a different order.
+            for shard, count in SHARDS:
+                with self.subTest(shard=shard, count=count):
+                    self.assert_child_timings(root, ids, shard, count, explicit=True)
 
     def test_gate_default_is_full_and_shards_are_separate_suites(self):
-        # Fake subprocesses test argv forwarding and report identity, not gates.
-        for shard in (None, 0, 1):
-            with self.subTest(shard=shard), tempfile.TemporaryDirectory() as temporary:
+        # Run the real unittest child against a tiny suite; fake the other checks.
+        def launch(command, **kwargs):
+            if len(command) > 2 and Path(command[2]).name == RUNNER.name:
+                result = subprocess.run([*command[:2], str(RUNNER), *command[3:]],
+                                        timeout=15, **kwargs)
+                return mock.Mock(stdout=io.StringIO(result.stdout),
+                                 wait=mock.Mock(return_value=result.returncode))
+            return mock.Mock(stdout=io.StringIO(''), wait=mock.Mock(return_value=0))
+
+        for shard, count in ((None, 2), (0, 2), (1, 2), (2, 3)):
+            with self.subTest(shard=shard, count=count), tempfile.TemporaryDirectory() as temporary:
                 root = Path(temporary)
-                report_path = root / 'report.json'
+                ids = write_fixture(root)
+                report_path, timings_path = root / 'report.json', root / 'timings.json'
                 argv = ['check.py', '--no-provision', '--report', str(report_path),
+                        '--test-timings', str(timings_path),
                         '--allow-not-run', 'node-durable-contract-tests,'
                         'node-pi-sdk-contract-tests,node-pi-reasoning-replay-tests,'
-                        'node-pi-namespace-tests']
-                if shard is not None:
-                    argv += ['--test-shard', str(shard)]
+                        'node-pi-namespace-tests', *shard_flags(shard, count)]
                 with mock.patch.object(CHECK, 'ROOT', root), \
                         mock.patch.object(CHECK.sys, 'argv', argv), \
                         mock.patch.object(CHECK, 'node_version', return_value='v22.0.0'), \
-                        mock.patch.object(CHECK, 'spawn', side_effect=lambda *args, **kwargs: mock.Mock(
-                            stdout=io.StringIO(''), wait=mock.Mock(return_value=0))) as spawn, \
+                        mock.patch.object(CHECK, 'spawn', side_effect=launch) as spawn, \
                         mock.patch.object(CHECK, 'terminate_process'), \
                         mock.patch.object(CHECK.shutil, 'which', return_value='node'), \
                         mock.patch.object(CHECK, 'pi_sdk_deps_status', return_value=('absent', 'fixture')), \
                         mock.patch.object(CHECK, 'bash_available', return_value=False), \
-                        mock.patch.object(CHECK.sys, 'stdout', io.StringIO()):
-                    self.assertEqual(CHECK.main(), 0)
+                        mock.patch.object(CHECK, 'check_python_syntax'), \
+                        mock.patch.object(CHECK.sys, 'stdout', io.StringIO()) as stdout, \
+                        redirect_stderr(io.StringIO()):
+                    self.assertEqual(CHECK.main(), 0, stdout.getvalue())
                 commands = [call.args[0] for call in spawn.call_args_list]
-                child = next(cmd for cmd in commands if any('check_unittest.py' in str(x) for x in cmd))
+                child = next(cmd for cmd in commands if len(cmd) > 2 and Path(cmd[2]).name == RUNNER.name)
                 report = json.loads(report_path.read_text())
                 self.assertTrue(report['ok'])
                 if shard is None:
-                    self.assertNotIn('--test-shard', child)
+                    self.assertEqual(child[6:], [])
                     self.assertEqual(report['suite'], 'offline')
                     self.assertNotIn('test_shard', report)
+                    self.assertNotIn('test_shard_count', report)
                 else:
-                    self.assertEqual(child[-2:], ['--test-shard', str(shard)])
+                    self.assertEqual(child[6:], ['--test-shard', str(shard),
+                                                 '--test-shard-count', str(count)])
                     self.assertEqual(report['suite'], 'offline-shard')
                     self.assertEqual(report['test_shard'], shard)
+                    self.assertEqual(report['test_shard_count'], count)
+                timing = json.loads(timings_path.read_text())
+                self.assertEqual(timing['artifact_status'], 'complete')
+                rows = [row for page in timing['pages'] for row in
+                        json.loads((root / page['file']).read_text())['tests']]
+                self.assertEqual([row[0] for row in rows], expected_ids(ids, shard, count))
+                self.assertTrue(all(done and 0 <= seconds <= CHILD.TIMING_MAX_SECONDS
+                                    for _, seconds, done in rows))
 
 
 class WindowsShardWorkflowTests(unittest.TestCase):
@@ -172,12 +231,12 @@ class WindowsShardWorkflowTests(unittest.TestCase):
         core_matrix = core.split('      matrix:\n', 1)[1].split('    steps:\n', 1)[0]
         full_windows = re.findall(r'- os: windows-latest\n            python: "([\d.]+)"\n'
                                   r'            shard: "(\d)"\n', core_matrix)
-        self.assertEqual(full_windows, [('3.14', '0'), ('3.14', '1')])
-        self.assertEqual(core_matrix.count('windows-latest'), 2)
+        self.assertEqual(full_windows, [('3.14', '0'), ('3.14', '1'), ('3.14', '2')])
+        self.assertEqual(core_matrix.count('windows-latest'), 3)
         self.assertEqual(re.findall(r'- os: macos-latest\n            python: "([\d.]+)"', core_matrix),
                          ['3.14'])
         self.assertNotIn('--suite-child-timeout', core)
-        self.assertIn("format('--test-shard {0} ', matrix.shard)", core)
+        self.assertIn("format('--test-shard {0} --test-shard-count 3 ', matrix.shard)", core)
         self.assertNotIn('continue-on-error', core)
 
         compat_matrix = compatibility.split('      matrix:\n', 1)[1].split('    steps:\n', 1)[0]
@@ -187,6 +246,8 @@ class WindowsShardWorkflowTests(unittest.TestCase):
                                     r'            shard: "(\d)"\n', compat_matrix)
         self.assertEqual(oldest_windows, [('3.11', '0'), ('3.11', '1')])
         self.assertIn("format('--test-shard {0}', matrix.shard)", compatibility)
+        self.assertEqual(compat_matrix.count('windows-latest'), 2)
+        self.assertNotIn('--test-shard-count', compatibility)
         test_ids = re.findall(r'--test-id (\S+)', compatibility)
         self.assertEqual(test_ids, [
             'test_platform.PlatformContractTests.test_single_source_of_truth',

@@ -22,9 +22,9 @@ child leaves its last start without a stop, which the parent reports as an
 unfinished entry with elapsed duration at child exit/timeout. Unittest's own
 progress/error display is sanitized too; arbitrary output from tests still streams normally. Discovery and verbosity
 match `unittest discover -s tests -v`. Repeated `--test-id` runs an explicit
-stable-ID set instead of discovery; `--test-shard 0|1` partitions either set
-by SHA-256 parity, preserving order and fixtures. `--test-timings PATH` records
-bounded selected-test timing evidence with a local monotonic origin.
+stable-ID set instead of discovery; `--test-shard INDEX [--test-shard-count COUNT]`
+partitions either set by SHA-256, preserving order and fixtures.
+`--test-timings PATH` records bounded timing evidence with a local monotonic origin.
 """
 from __future__ import annotations
 
@@ -41,6 +41,7 @@ import time
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
+DEFAULT_SHARD_COUNT = 2
 
 # Kept in sync with the parent parser by a contract test. Stop admitting tests
 # before these limits, preserving a parseable prefix even as the suite grows.
@@ -70,31 +71,63 @@ def test_cases(suite):
             yield test
 
 
-def select_shard(suite, shard):
+def _validate_shard(shard, count):
+    if type(count) is not int or count < 1:
+        raise ValueError('--test-shard-count must be a positive integer')
+    if type(shard) is not int or not 0 <= shard < count:
+        raise ValueError('--test-shard must be a zero-based index less than the shard count')
+
+
+class ShardArgumentParser(argparse.ArgumentParser):
+    """Share the shard CLI and its cross-option validation with the parent."""
+
+    def __init__(self, **kwargs):
+        super().__init__(**kwargs)
+        self.add_argument('--test-shard', type=int, metavar='INDEX',
+                          help='Run one zero-based SHA-256 test-ID shard, not the full suite')
+        self.add_argument('--test-shard-count', type=int, metavar='COUNT',
+                          help=f'Positive shard count (default: {DEFAULT_SHARD_COUNT}); '
+                               'requires --test-shard')
+
+    def parse_args(self, args=None, namespace=None):
+        options = super().parse_args(args, namespace)
+        if options.test_shard_count is None:
+            options.test_shard_count = DEFAULT_SHARD_COUNT
+        elif options.test_shard is None:
+            self.error('--test-shard-count requires --test-shard')
+        if options.test_shard is not None:
+            try:
+                _validate_shard(options.test_shard, options.test_shard_count)
+            except ValueError as error:
+                self.error(str(error))
+        return options
+
+
+def select_shard(suite, shard, shard_count=DEFAULT_SHARD_COUNT):
     """Keep discovery order and fixtures; assign each unique stable ID once."""
-    if shard not in (0, 1):
-        raise ValueError('invalid test shard')
+    _validate_shard(shard, shard_count)
     selected, seen = [], set()
     for test in test_cases(suite):
         identifier = stable_test_id(test)
         if identifier == 'unknown_test' or identifier in seen:
             raise ValueError('sharding requires unique stable test IDs')
         seen.add(identifier)
-        if hashlib.sha256(identifier.encode('utf-8')).digest()[-1] % 2 == shard:
+        digest = hashlib.sha256(identifier.encode('utf-8')).digest()
+        if int.from_bytes(digest[-4:], 'big') % shard_count == shard:
             selected.append(test)
     return unittest.TestSuite(selected)
 
 
 class ShardLoader(unittest.TestLoader):
-    def __init__(self, shard):
+    def __init__(self, shard, shard_count=DEFAULT_SHARD_COUNT):
         super().__init__()
-        self.shard = shard
+        self._select = partial(select_shard, shard=shard, shard_count=shard_count)
 
     def discover(self, *args, **kwargs):
-        return select_shard(super().discover(*args, **kwargs), self.shard)
+        return self._select(super().discover(*args, **kwargs))
 
     def loadTestsFromNames(self, names, module=None):
-        return select_shard(super().loadTestsFromNames(names, module), self.shard)
+        return self._select(super().loadTestsFromNames(names, module))
 
 
 WRAPPER_TRACE_TEST = ('test_install_ci.InstallWrapperCITests.'
@@ -275,12 +308,11 @@ def main():
     # with the working directory. Preserve root-level test-helper imports.
     sys.path[0] = os.getcwd()
     sys.path.insert(0, str(ROOT / 'src'))
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = ShardArgumentParser(description=__doc__)
     parser.add_argument('sidecar')
     parser.add_argument('timing_path', nargs='?')
     parser.add_argument('timing_origin', nargs='?', type=float)
     parser.add_argument('--fail-fast', action='store_true')
-    parser.add_argument('--test-shard', type=int, choices=(0, 1))
     parser.add_argument('--test-id', action='append', default=[],
                         help='Run this exact stable unittest ID; may be repeated')
     parser.add_argument('--test-timings',
@@ -326,7 +358,7 @@ def main():
             unittest_args.append('-f')
         unittest.main(module=None, argv=unittest_args, testRunner=Runner,
                       testLoader=(unittest.defaultTestLoader if args.test_shard is None
-                                  else ShardLoader(args.test_shard)))
+                                  else ShardLoader(args.test_shard, args.test_shard_count)))
 
 
 if __name__ == '__main__':
