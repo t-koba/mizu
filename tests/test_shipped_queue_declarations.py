@@ -30,8 +30,10 @@ class ShippedQueueDeclarations(unittest.TestCase):
                          ("open", "doing", "blocked", "done", "dropped"))
         self.assertEqual(example["work"].fields["status"].values,
                          ("open", "doing", "blocked", "done", "dropped", "continued"))
+        self.assertEqual(set(example["work"].write), {"role:worker", "host", "operator"})
         example_work = replace(
             example["work"],
+            write=shipped["work"].write,
             fields={**example["work"].fields, "status": shipped["work"].fields["status"]})
         self.assertEqual(shipped["work"], example_work)
         self.assertEqual(example["work_lineage"].query_indexes,
@@ -76,6 +78,7 @@ class ShippedQueueDeclarations(unittest.TestCase):
         policy = (ROOT / "examples/development/policies/messages.md").read_text(encoding="utf-8")
         work = " ".join(policy.split("## work", 1)[1].split()).lower()
         self.assertIn("the dedicated store remains authoritative", work)
+        self.assertIn("the work queue grant is limited to `role:worker`, `host` and `operator`, not `role:*`", work)
         self.assertIn("immediately delivered `kind=wait` message", work)
         self.assertIn("`body` is a string containing json text", work)
         self.assertIn("encode the object as json text", work)

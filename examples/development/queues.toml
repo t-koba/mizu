@@ -28,7 +28,7 @@ wake = ["role:worker"]
 body = {type = "string", max = 16384, required = true}
 
 [queues.work]           # stage-3 work: items, transitions, waits, completions
-write = ["role:*", "host", "operator"]
+write = ["role:worker", "host", "operator"]
 read = ["role:*", "operator", "host"]
 wake = ["role:worker"]
 retain_days = 0         # no age-based expiry; explicit removal only

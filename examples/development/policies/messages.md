@@ -111,11 +111,12 @@ or a gate that hides the item.
 
 Before cutover, the host converter appends conversion evidence; any native
 live thread remains non-authoritative. At cutover, `role:worker` is the sole
-live work-message writer in this example. Other roles report findings
-through `proposals` or `notices`, rather than appending work transitions. This
-policy does not change the queue ACL or message schema: the authenticated row
-author is checked by userland replay, and any live event not authored by the
-worker refuses the view. A native live seed starts open and unheld. Each
+live work-message writer in this example. The work queue grant is limited to
+`role:worker`, `host` and `operator`, not `role:*`, preserving the existing
+host/operator grants; other roles report findings through `proposals` or
+`notices`. The queue schema is unchanged, and replay still checks authenticated
+authorship: a native live event not authored by the worker refuses the view.
+A native live seed starts open and unheld. Each
 live transition's holder follows the source rule for its status: `doing` assigns
 `role:worker`, `blocked` keeps an existing holder or assigns `role:worker`, and
 ordinary open or closing transitions release the holder. An evidenced
