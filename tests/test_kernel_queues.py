@@ -193,13 +193,13 @@ class QueueDeclarations(unittest.TestCase):
         self.assertTrue(work["kind"].required)
         self.assertEqual(work["kind"].values, ("item", "transition", "wait", "completion"))
         self.assertEqual(work["status"].values,
-                         ("open", "doing", "blocked", "done", "dropped"))
+                         ("open", "doing", "blocked", "done", "dropped", "continued"))
         self.assertEqual(work["holder"].type, "principal")
         self.assertEqual(work["checks"].max_items, 64)
         policy = (EXAMPLE.parent / "policies" / "messages.md").read_text(encoding="utf-8")
         for kind in work["kind"].values:
             self.assertIn(kind, policy)
-        self.assertNotIn("revision", policy)
+        self.assertIn("declared `rev` range is 1-256", policy)
         readme = (EXAMPLE.parent / "README.md").read_text(encoding="utf-8")
         self.assertIn("items, transitions, waits, completions and conversion seals", " ".join(readme.split()))
 
