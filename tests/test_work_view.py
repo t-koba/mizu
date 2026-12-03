@@ -96,6 +96,19 @@ def query_pages(ctx, args):
     raise AssertionError("Target thread did not exhaust within the test's page budget")
 
 
+def query_pages_after_retention(ctx, args, *, restarts=None):
+    """Restart a coherent query if bounded retention retires its cursor key."""
+    for attempt in range(4):
+        try:
+            return query_pages(ctx, args)
+        except Denied as exc:
+            if str(exc) != "Queue query continuation is invalid or stale" or attempt == 3:
+                raise
+            if restarts is not None:
+                restarts.append(attempt + 1)
+    raise AssertionError("unreachable")
+
+
 def proof_fields(bundle):
     """Fabricate a proof digest together with its matching canonical bundle."""
     encoded = canonical(bundle).decode("utf-8")
@@ -748,7 +761,7 @@ class WorkView(Fixture):
 
         with patch("mizu.kernel.queue_query.now", return_value=aged):
             for _ in range(4):
-                pages = query_pages(ctx, args)
+                pages = query_pages_after_retention(ctx, args)
             self.assertTrue(any(
                 row["id"] == bridge["id"] and row["removed"] is True
                 for _, page in pages for row in page["rows"]))
@@ -760,9 +773,14 @@ class WorkView(Fixture):
         for identifier in (seal_id, sealed_transition_id, sealed_seed_id,
                            transition_id, seed_id):
             queue.remove(identifier, "operator", now=aged)
-        with patch("mizu.kernel.queue_query.now", return_value=v2_retirement):
-            for _ in range(4):
-                pages = query_pages(ctx, args)
+        original_batch = QueueStore._batch
+        stale_restarts = []
+        with patch.object(QueueStore, "_batch", new=staticmethod(
+                lambda directory, budget: list(reversed(original_batch(directory, budget))))):
+            with patch("mizu.kernel.queue_query.now", return_value=v2_retirement):
+                for _ in range(4):
+                    pages = query_pages_after_retention(ctx, args, restarts=stale_restarts)
+            self.assertTrue(stale_restarts)
             self.assertTrue(any(
                 row["id"] == bridge["id"] and row["removed"] is True
                 for _, page in pages for row in page["rows"]))
@@ -774,7 +792,7 @@ class WorkView(Fixture):
         queue.remove(stale[1]["id"], "operator", now=v2_retirement)
         with patch("mizu.kernel.queue_query.now", return_value=final):
             for _ in range(8):
-                pages = query_pages(ctx, args)
+                pages = query_pages_after_retention(ctx, args)
                 if not any(page["rows"] for _, page in pages):
                     break
             self.assertFalse(any(page["rows"] for _, page in pages))
