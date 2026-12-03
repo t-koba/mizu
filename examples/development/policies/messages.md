@@ -61,11 +61,12 @@ The reader refuses missing, duplicate or out-of-state waits. Every terminal
 transition must be followed immediately by one `completion` receipt at the same
 revision; a done receipt must carry a canonical digest-bound proof bundle and
 cannot rewrite the transition's status, reason, scope, holder, title or
-description. A receipt may add snapshot/checks evidence if the transition left
-those fields absent, but cannot replace an existing value. Dropped receipts need
-no proof bundle. Outside exhausted retirement, a completion cannot create or
-change terminal state. Retirement is the sole exception: a dropped completion
-with a normalized reason at the exhausted revision bound. Scope is optional for legacy seeds
+description. A receipt must repeat every snapshot/checks field present on the
+transition unchanged; it may add these fields only when the transition omitted
+them. Dropped receipts need no proof bundle. Outside exhausted retirement, a
+completion cannot create or change terminal state. Retirement is the sole
+exception: a dropped completion with a normalized reason at the exhausted
+revision bound clears those fields. Scope is optional for legacy seeds
 and, when present, is nonblank UTF-8 text of at most 4,000 characters.
 Transitions carry the scope in force after each change; clearing it is invalid,
 and a scope change requires a nonempty reason. A `done` transition or reopen

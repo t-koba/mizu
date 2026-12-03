@@ -692,8 +692,11 @@ def replay_item(events: list[tuple[dict, dict]], schema: dict,
                     if name in body and body[name] != current.get(name):
                         raise ConversionError("work completion rewrites terminal transition state")
                 for name in ("snapshot", "checks"):
-                    if (name in body and name in current and body[name] != current[name]):
-                        raise ConversionError("work completion rewrites terminal transition state")
+                    if name in current:
+                        if name not in body:
+                            raise ConversionError("work completion omits terminal transition field")
+                        if body[name] != current[name]:
+                            raise ConversionError("work completion rewrites terminal transition state")
             else:
                 retirement_fields = {"holder", "snapshot", "checks", "proof", "proof_bundle"}
                 reason = body.get("reason")

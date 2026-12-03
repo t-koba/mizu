@@ -1826,6 +1826,15 @@ class ReplayRules(unittest.TestCase):
                     VIEW.ConversionError, "rewrites terminal transition state"):
                 VIEW.project([seed, done, rewritten], SCHEMA)
 
+        for name in ("snapshot", "checks"):
+            fields = dict(completion_fields)
+            fields.pop(name)
+            omitted = row("completion", ITEM_A, 2, 3, **fields,
+                          **proof_fields({"contract": "test"}))
+            with self.subTest(omitted=name), self.assertRaisesRegex(
+                    VIEW.ConversionError, "omits terminal transition field"):
+                VIEW.project([seed, done, omitted], SCHEMA)
+
         delayed = row("transition", ITEM_A, 3, 3, status="open")
         with self.assertRaisesRegex(VIEW.ConversionError, "missing its immediate completion"):
             VIEW.project([seed, done, delayed], SCHEMA)

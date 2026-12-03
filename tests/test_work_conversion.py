@@ -434,7 +434,14 @@ class WorkConversion(Fixture):
                                     separators=(",", ":")))
         self.assertEqual(by_event[(3, "wait")]["status"], "blocked")
         self.assertEqual(by_event[(6, "completion")]["reason"], completion_reason)
-        self.assertEqual(by_event[(6, "completion")]["snapshot"], snapshot["id"])
+        self.assertEqual(by_event[(6, "transition")]["snapshot"], snapshot["id"])
+        self.assertEqual(by_event[(6, "completion")]["snapshot"],
+                         by_event[(6, "transition")]["snapshot"])
+        viewed = subprocess.run([sys.executable, str(VIEW_SCRIPT), "sample"],
+                                capture_output=True, text=True, env=self.env(), check=False)
+        self.assertEqual(viewed.returncode, 0, viewed.stderr)
+        view = json.loads(viewed.stdout)["items"][0]
+        self.assertEqual(view["snapshot"], by_event[(6, "transition")]["snapshot"])
         self.assertEqual(by_event[(2, "transition")]["holder"], "role:worker")
         self.assertNotIn("holder", by_event[(6, "completion")])
         for row in rows:
