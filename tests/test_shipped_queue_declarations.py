@@ -181,9 +181,14 @@ class ShippedQueueDeclarations(unittest.TestCase):
                 "bodyless retry receipt or uncertain result leaves the candidate in place",
                 "retry the exact id, body and refs",
                 "separate `work_catalog_retirements` queue",
+                "work_catalog.existing_candidate_write",
+                "caller must separately establish source/queue equality and quiescence",
+                "planning does not write anything, prove bulk coverage or change work authority",
                 "retain_days = 31",
-                "one day beyond the 30-day operation/tombstone retention",
-                "receipts expire by age and are never explicitly removed",
+                "intended to outlast the 30-day operation/tombstone retention",
+                "the queue's `role:*` reader makes queuestore age retention treat delivery as unknown",
+                "live receipts reference and pin their candidate tombstones",
+                "bounded global catalog read can fail closed at its page limit",
                 "active work is never removed by age",
                 "only `role:worker` may write receipts",
                 "refs` exactly `[candidate, completion]`",
@@ -202,9 +207,9 @@ class ShippedQueueDeclarations(unittest.TestCase):
         self.assertIn("The `work` queue is a projection until the stage-3 work-item lifecycle cutover",
                       flat_readme)
         self.assertIn("remain evidence or advisory indexes, never lifecycle authority", flat_readme)
-        self.assertIn("Retirement receipts expire after 31 days, safely longer than the 30-day removal-operation retention",
-                      flat_readme)
-        self.assertIn("active candidates never expire by age", flat_readme)
+        self.assertIn("current wildcard reader prevents age pruning", flat_readme)
+        self.assertIn("Global discovery can eventually fail closed at its bounded page limit", flat_readme)
+        self.assertIn("Active candidates never expire by age", flat_readme)
         self.assertIn("only the host or operator can remove conversion evidence", flat_readme)
         self.assertIn("only when no conversion proof or cutover depends on it", flat_readme)
         self.assertIn("projection until the work-item lifecycle cutover", flat_readme)

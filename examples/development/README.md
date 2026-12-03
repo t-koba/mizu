@@ -41,10 +41,15 @@ nothing here specially.
   validates one stale candidate and plans its stable receipt, which must be
   written exactly before `queue_remove` (retry the exact id, body and refs on
   uncertainty); remove only after the exact live receipt is returned, not a
-  bodyless retry receipt. Retirement receipts expire after 31 days, safely
-  longer than the 30-day removal-operation retention; active candidates never
-  expire by age.
-  The catalog does not establish work coverage, lifecycle state or readiness.
+  bodyless retry receipt. The queue declares 31-day receipt retention, but the
+  current wildcard reader prevents age pruning; live receipts therefore keep
+  catalog removal tombstones pinned. Global discovery can eventually fail
+  closed at its bounded page limit. Active candidates never expire by age.
+  For cutover preparation only, `existing_candidate_write` plans or reuses
+  one exact candidate request for an already-active replayable thread; it
+  does not verify source/queue equality, write the candidate or establish bulk
+  coverage. The catalog does not establish work coverage, lifecycle state or
+  readiness.
 - `policies/messages.md` says what a message in each queue means and what its
   reader does with it. Compose the current sections into relevant role
   policies. The `work` queue is a projection until the stage-3 work-item

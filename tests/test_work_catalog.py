@@ -51,6 +51,91 @@ class WorkCatalog(unittest.TestCase):
         self.assertEqual(self.write(receipt), first)
         return receipt
 
+    def plan_existing(self, item=ITEM_A, **options):
+        return catalog.existing_candidate_write(self.query, SCHEMA, item, **options)
+
+    def test_existing_open_and_doing_work_use_the_same_exact_candidate(self):
+        self.write(self.seed)
+        # An unrelated broken thread must not affect the per-item plan.
+        self.write(event("transition", ITEM_B, 2, 8, refs=[self.seed["id"]]))
+        request = self.plan_existing()
+        self.assertEqual(request, self.catalog)
+        self.assertEqual({(queue, scope["field"], scope["value"]) for queue, scope, _ in self.reads},
+                         {(queue, "body.item", ITEM_A) for queue in ("work", catalog.QUEUE)})
+        self.assertEqual(self.project(item=ITEM_A)["active"], [])  # planning did not write
+        self.write(event("transition", ITEM_A, 2, 2, status="doing", holder="role:worker"))
+        self.assertEqual(self.plan_existing(), request)
+        first = self.write(request)
+        retry = self.plan_existing()
+        self.assertEqual(retry, request)
+        self.assertEqual(self.write(retry), first)
+        active, = self.project(item=ITEM_A)["active"]
+        self.assertEqual((active["id"], active["view"]["status"]), (request["id"], "doing"))
+
+    def test_existing_blocked_work_remains_discoverable(self):
+        self.write(self.seed)
+        self.write(event("transition", ITEM_A, 2, 2, status="blocked", holder="role:worker"))
+        self.write(event("wait", ITEM_A, 2, 3, status="blocked", body='{"kind":"code_change"}'))
+        request = self.plan_existing()
+        self.assertEqual(request, self.catalog)
+        self.write(request)
+        self.assertEqual(self.project(item=ITEM_A)["active"][0]["view"]["status"], "blocked")
+
+    def test_existing_planner_requires_an_active_replayable_thread(self):
+        with self.assertRaisesRegex(catalog.ConversionError, "existing work thread"):
+            self.plan_existing()
+        self.write(self.catalog)  # a dangling candidate does not establish work
+        with self.assertRaisesRegex(catalog.ConversionError, "existing work thread"):
+            self.plan_existing()
+        self.write(self.seed)
+        self.write(event("transition", ITEM_A, 2, 2, status="done"))
+        with self.assertRaisesRegex(catalog.ConversionError, "missing its immediate completion"):
+            self.plan_existing()
+        self.write(event("completion", ITEM_A, 2, 3, status="done", **proof_fields({})))
+        with self.assertRaisesRegex(catalog.ConversionError, "closed work"):
+            self.plan_existing()
+        body = event("item", ITEM_B, 1, 4)["body"]
+        self.store.append("work", body, "host", id=inventory_id(body, []))
+        with self.assertRaisesRegex(catalog.ConversionError, "conversion inventory"):
+            self.plan_existing(ITEM_B)
+
+    def test_existing_planner_rejects_a_candidate_id_used_by_work(self):
+        self.write(self.seed)
+        doing = event("transition", ITEM_A, 2, 2, status="doing", holder="role:worker")
+        self.write({**doing, "id": self.catalog["id"]})
+        with self.assertRaisesRegex(catalog.ConversionError, "conflicts with a work event"):
+            self.plan_existing()
+
+    def test_existing_planner_rejects_an_unproven_tombstone(self):
+        self.write(self.seed)
+        self.write(self.catalog)
+        self.store.remove(self.catalog["id"], "role:worker")
+        with self.assertRaisesRegex(catalog.ConversionError, "retirement receipt is missing"):
+            self.plan_existing()
+
+    def test_item_lookup_rejects_a_tombstone_outside_its_index_scope(self):
+        seed = event("item", ITEM_B, 1, 1)
+        for request in catalog.activation_writes(seed):
+            self.write(request)
+        self.write(seed)
+        self.write(event("transition", ITEM_B, 2, 2, status="done"))
+        completion = self.write(event("completion", ITEM_B, 2, 3, status="done", **proof_fields({})))
+        receipt = catalog.retirement_write(self.query, SCHEMA, ITEM_B)
+        self.write(receipt)
+        self.store.remove(receipt["refs"][0], "role:worker")
+
+        def wrong_scope(args):
+            query = args["query"]
+            if (args["queue"] == catalog.QUEUE
+                    and query["scope"] == {"field": "body.item", "value": ITEM_A}):
+                query = {**query, "scope": {"field": "body.item", "value": ITEM_B}}
+            return query_queue(self.store, args["queue"], "role:worker", query=query,
+                               cursor=args.get("cursor"))
+
+        self.assertEqual(receipt["body"]["completion"], completion["id"])
+        with self.assertRaisesRegex(catalog.ConversionError, "tombstone outside requested item"):
+            catalog.project_catalog(wrong_scope, SCHEMA, item=ITEM_A)
+
     def test_activation_planning_rejects_malformed_or_unlinked_requests(self):
         for request in (None, {}, {"queue": "work", "body": None},
                         {"queue": "work", "id": "a" * 32, "body": {"kind": "item"}}):
@@ -284,9 +369,11 @@ class WorkCatalog(unittest.TestCase):
         reopen = event("transition", ITEM_A, 3, 4, reason="Challenge completion")
         restore, transition = catalog.activation_writes(reopen, seed_event=self.seed["id"])
         self.assertNotEqual(restore["id"], self.catalog["id"])
-        self.write(restore)
         self.write(transition)
         self.write(event("transition", ITEM_A, 4, 5, status="doing", holder="role:worker"))
+        self.assertEqual(self.plan_existing(), restore)
+        self.write(restore)
+        self.assertEqual(self.plan_existing(limit=1), restore)
         active, = self.project(item=ITEM_A)["active"]
         self.assertEqual(active["id"], restore["id"])
         listed = self.project()["active"]
@@ -313,6 +400,10 @@ class WorkCatalog(unittest.TestCase):
         self.write(self.seed)
         with self.assertRaisesRegex(catalog.ConversionError, "duplicate catalog candidate"):
             catalog.project_catalog(self.query, SCHEMA, limit=1)
+        with self.assertRaisesRegex(catalog.ConversionError, "exceeds 1 pages"):
+            self.plan_existing(limit=1, page_limit=1)
+        with self.assertRaisesRegex(catalog.ConversionError, "duplicate catalog candidate"):
+            self.plan_existing(limit=1)
 
     def test_corrupt_rows_fail_closed(self):
         self.write(self.catalog)

@@ -365,6 +365,17 @@ cutover. A missing pointer never proves the item or its wait is absent; the
 exact `work` thread supplies state. Do not use the catalog to infer coverage
 of converted work at cutover.
 
+For per-item cutover preparation, `work_catalog.existing_candidate_write`
+replays one exact indexed `work` thread and checks that item's bounded catalog
+and retirement evidence. For an already-active thread, it returns one
+`queue_write` request naming the revision-1 seed and current activation
+generation, including the exact same request when that live candidate already
+exists. It refuses missing, closed or inventory-only threads and incomplete or
+conflicting evidence. The caller must separately establish source/queue equality
+and quiescence; this planner does neither. Planning does not write anything,
+prove bulk coverage or change work authority. As with the catalog reader,
+separate reads are not a transaction.
+
 After cutover the worker serializes each item's writes, including cleanup and
 reopen. Keep one live candidate per item. Its exact body is
 `{kind: "active", item: "wi_<32hex>", seed_event: "<32hex>"}` with empty `refs`,
@@ -407,9 +418,14 @@ restore. Do not interleave cleanup with a pending activation.
 
 Retirement receipts live in the separate `work_catalog_retirements` queue
 because active candidates need `retain_days = 0` while retirement evidence
-needs a finite lifetime. That queue uses `retain_days = 31`, one day beyond
-the 30-day operation/tombstone retention, so receipts outlive the removal
-facts they justify; receipts expire by age and are never explicitly removed, and active
+needs a finite lifetime. The queue declares `retain_days = 31`, intended to
+outlast the 30-day operation/tombstone retention. This is not currently an
+actual expiry guarantee: the queue's `role:*` reader makes QueueStore age
+retention treat delivery as unknown, and live receipts reference and pin their
+candidate tombstones. Receipts therefore do not age out under this declaration;
+with enough completed work the bounded global catalog read can fail closed at
+its page limit. Keep the limitation explicit until retention is corrected; do
+not weaken the reader ACL or skip tombstone proof to hide the growth. Active
 work is never removed by age. Only `role:worker` may write receipts; the queue
 grants no removal or replacement. Each receipt body is exactly
 `{kind: "retirement", item: "wi_<32hex>", seed_event: "<32hex>",

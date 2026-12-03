@@ -70,7 +70,7 @@ seed_event = {type = "id", required = true}
 [queues.work_catalog_retirements]  # durable retirement receipts; unused before cutover
 write = ["role:worker"]
 read = ["role:*", "operator", "host"]
-retain_days = 31        # outlasts the candidate queue's 30-day operation retention
+retain_days = 31        # intended horizon; role:* reader currently prevents age pruning
 operation_retain_days = 30
 replace = []            # receipts are immutable; exact retry reuses the deterministic id
 query_indexes = ["candidate"]

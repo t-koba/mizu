@@ -21,6 +21,13 @@ def _check_id(value, pattern, field):
         raise ConversionError(f"invalid catalog {field}")
 
 
+def _check_bounds(limit, page_limit):
+    if type(limit) is not int or not 1 <= limit <= MAX_ROWS:
+        raise ConversionError("invalid catalog page size")
+    if type(page_limit) is not int or not 1 <= page_limit <= MAX_PAGES:
+        raise ConversionError(f"catalog page limit must be 1-{MAX_PAGES}")
+
+
 def catalog_id(item: str, seed_event: str, activation_rev: int = 1) -> str:
     """Use a distinct stable id for creation and each reopen (removed ids are reserved)."""
     _check_id(item, ITEM_ID, "item")
@@ -39,8 +46,6 @@ def retirement_id(item: str, seed_event: str, candidate: str, completion: str) -
     _check_id(completion, MESSAGE_ID, "retirement completion")
     key = ["work-catalog-retirement-v1", item, seed_event, candidate, completion]
     return hashlib.sha256(canonical(key)).hexdigest()[:32]
-
-
 
 
 def _indexed_rows(queue_query, queue: str, field: str, value: str, limit: int,
@@ -88,6 +93,11 @@ def _indexed_rows(queue_query, queue: str, field: str, value: str, limit: int,
     raise ConversionError(f"{label} query exceeds {page_limit} pages")
 
 
+def _candidate_write(item, seed, rev):
+    return {"queue": QUEUE, "id": catalog_id(item, seed, rev), "refs": [],
+            "body": {"kind": "active", "item": item, "seed_event": seed}}
+
+
 def activation_writes(event: dict, *, seed_event: str | None = None) -> tuple[dict, dict]:
     """Plan catalog-first queue_write requests for a seed or a validated reopen.
 
@@ -117,13 +127,28 @@ def activation_writes(event: dict, *, seed_event: str | None = None) -> tuple[di
     elif (body.get("kind") != "transition" or rev == 1 or not refs
           or seed_event == event["id"]):
         raise ConversionError("catalog reopening requires a referenced transition from done")
-    item = body.get("item")
-    _check_id(item, ITEM_ID, "item")
-    candidate_id = catalog_id(item, seed_event, rev)
+    request = _candidate_write(body.get("item"), seed_event, rev)
+    candidate_id = request["id"]
     if candidate_id in {event["id"], seed_event} or candidate_id in refs:
         raise ConversionError("catalog candidate id conflicts with its work event")
-    return ({"queue": QUEUE, "id": candidate_id, "refs": [],
-             "body": {"kind": "active", "item": item, "seed_event": seed_event}}, event)
+    return request, event
+
+
+def _activation_generations(events):
+    """Derive the seed and generation boundaries from a validated replay."""
+    seed_row, seed_body = events[0]
+    seed = seed_row["id"]
+    if inventory_version(seed_body, seed, seed_row["refs"]):
+        raise ConversionError("conversion inventory cannot seed a catalog candidate")
+    if (seed_body["kind"], seed_body["rev"]) != ("item", 1):
+        raise ConversionError("catalog requires a revision-1 work seed")
+    revisions, previous = [1], None
+    for row, body in events:
+        if (previous == "done" and row["author"] == WORKER
+                and (body["kind"], body["status"]) == ("transition", "open")):
+            revisions.append(body["rev"])
+        previous = body["status"]
+    return seed, revisions
 
 
 def _retirement_receipt(queue_query, candidate_id: str, limit: int, page_limit: int, *,
@@ -173,11 +198,10 @@ def _retirement_receipt(queue_query, candidate_id: str, limit: int, page_limit: 
     return found[0]
 
 
-def _validate_retirement(queue_query, tombstone_id: str, receipt: dict, schema: dict,
-                         snapshot_lookup=None, message_lookup=None) -> None:
+def _validate_retirement(tombstone_id: str, receipt: dict, thread: dict | None) -> None:
     """Verify a retirement receipt's terminal completion belongs to its candidate generation.
 
-    Replays the exact work thread, so a continued terminal qualifies only when its
+    Use the validated replay, so a continued terminal qualifies only when its
     exact outgoing edge replays. Older generations stay verifiable after a valid
     done-to-open reopen because the generation interval is checked, not just the
     current head. Fail closed on any mismatch or incomplete thread.
@@ -185,14 +209,11 @@ def _validate_retirement(queue_query, tombstone_id: str, receipt: dict, schema: 
     if receipt.get("candidate") != tombstone_id:
         raise ConversionError("retirement candidate does not match catalog tombstone")
     item_id, seed, completion_id = receipt["item"], receipt["seed_event"], receipt["completion"]
-    thread = project_thread(queue_query, item_id, schema, snapshot_lookup=snapshot_lookup,
-                            message_lookup=message_lookup)
     if thread is None:
         raise ConversionError("dangling retirement receipt: work seed is missing")
     events = thread["events"]
-    seed_row, seed_body = events[0]
-    if ((seed_row["id"], seed_body["kind"], seed_body["rev"]) != (seed, "item", 1)
-            or inventory_version(seed_body, seed, seed_row["refs"])):
+    replayed_seed, generations = _activation_generations(events)
+    if thread["item"]["item"] != item_id or replayed_seed != seed:
         raise ConversionError("retirement seed does not match the selected work thread")
     match = None
     for row, body in events:
@@ -206,13 +227,6 @@ def _validate_retirement(queue_query, tombstone_id: str, receipt: dict, schema: 
         raise ConversionError("retirement completion does not match its work thread")
     if body.get("status") not in CLOSED:
         raise ConversionError("retirement completion is not terminal")
-    generations = [1]
-    previous = None
-    for event_row, event_body in events:
-        if (previous == "done" and event_row["author"] == WORKER
-                and (event_body["kind"], event_body["status"]) == ("transition", "open")):
-            generations.append(event_body["rev"])
-        previous = event_body["status"]
     generation = None
     for index, activation_rev in enumerate(generations):
         if catalog_id(item_id, seed, activation_rev) == tombstone_id:
@@ -268,6 +282,51 @@ def _candidates(queue_query, item, limit, page_limit):
         yield {"id": identifier, **body}
 
 
+def existing_candidate_write(queue_query: QueueQuery, schema: dict, item: str, *,
+                             limit: int = 64, page_limit: int = MAX_PAGES,
+                             snapshot_lookup: FactLookup | None = None,
+                             message_lookup: FactLookup | None = None) -> dict:
+    """Plan one advisory candidate for already-active work, without writing it.
+
+    Replay the exact indexed work thread and exhaust the scoped catalog query.
+    Reuse an exact live candidate on retry; do not replace stale or unproven rows.
+    The reads are bounded but not transactional; this is for cutover planning.
+    """
+    _check_id(item, ITEM_ID, "item")
+    _check_bounds(limit, page_limit)
+    work_ids = set()
+
+    def observe_query(args):
+        page = queue_query(args)
+        # Include archival rows and tombstones even when replay selects a different chain.
+        if args["queue"] == "work" and isinstance(page, dict) and isinstance(page.get("rows"), list):
+            work_ids.update(row["id"] for row in page["rows"]
+                            if isinstance(row, dict) and isinstance(row.get("id"), str))
+        return page
+
+    thread = project_thread(observe_query, item, schema, snapshot_lookup=snapshot_lookup,
+                            message_lookup=message_lookup)
+    if thread is None:
+        raise ConversionError("catalog adoption requires an existing work thread")
+    seed, generations = _activation_generations(thread["events"])
+    if thread["item"]["status"] in CLOSED:
+        raise ConversionError("closed work cannot be adopted into the active catalog")
+    request = _candidate_write(item, seed, generations[-1])
+    identifier = request["id"]
+    if identifier in work_ids or any(identifier in row["refs"] for row, _ in thread["events"]):
+        raise ConversionError("catalog candidate id conflicts with a work event or reference")
+    for candidate in _candidates(queue_query, item, limit, page_limit):
+        if candidate.get("tombstone"):
+            tombstone_id = candidate["id"]
+            receipt = _retirement_receipt(queue_query, tombstone_id, limit, page_limit)
+            _validate_retirement(tombstone_id, receipt, thread)
+            if tombstone_id == identifier:
+                raise ConversionError("active catalog candidate id is already retired")
+        elif candidate["seed_event"] != seed or candidate["id"] != identifier:
+            raise ConversionError("catalog candidate does not match the current work activation")
+    return request
+
+
 def retirement_write(queue_query: QueueQuery, schema: dict, item: str, *,
                      limit: int = 64, page_limit: int = MAX_PAGES,
                      snapshot_lookup: FactLookup | None = None,
@@ -280,10 +339,6 @@ def retirement_write(queue_query: QueueQuery, schema: dict, item: str, *,
     uncertainty; the queue accepts an exact retry and refuses changed content.
     """
     _check_id(item, ITEM_ID, "item")
-    if type(limit) is not int or not 1 <= limit <= MAX_ROWS:
-        raise ConversionError("invalid catalog page size")
-    if type(page_limit) is not int or not 1 <= page_limit <= MAX_PAGES:
-        raise ConversionError(f"catalog page limit must be 1-{MAX_PAGES}")
     catalog = project_catalog(queue_query, schema, item=item, limit=limit,
                               page_limit=page_limit, snapshot_lookup=snapshot_lookup,
                               message_lookup=message_lookup)
@@ -299,8 +354,9 @@ def retirement_write(queue_query: QueueQuery, schema: dict, item: str, *,
     if existing is not None:
         if existing["item"] != item or existing["seed_event"] != seed:
             raise ConversionError("retirement receipt does not match the stale candidate")
-        _validate_retirement(queue_query, candidate_id, existing, schema,
-                             snapshot_lookup=snapshot_lookup, message_lookup=message_lookup)
+        thread = project_thread(queue_query, item, schema, snapshot_lookup=snapshot_lookup,
+                                message_lookup=message_lookup)
+        _validate_retirement(candidate_id, existing, thread)
         return {"queue": RETIREMENTS_QUEUE, "id": existing["id"],
                 "refs": [existing["candidate"], existing["completion"]],
                 "body": {key: existing[key] for key in
@@ -326,17 +382,17 @@ def project_catalog(queue_query: QueueQuery, schema: dict, *, item: str | None =
     """
     if item is not None:
         _check_id(item, ITEM_ID, "item")
-    if type(limit) is not int or not 1 <= limit <= MAX_ROWS:
-        raise ConversionError("invalid catalog page size")
-    if type(page_limit) is not int or not 1 <= page_limit <= MAX_PAGES:
-        raise ConversionError(f"catalog page limit must be 1-{MAX_PAGES}")
+    _check_bounds(limit, page_limit)
     result = {"active": [], "stale": []}
     for candidate in _candidates(queue_query, item, limit, page_limit):
         if candidate.get("tombstone"):
             tombstone_id = candidate["id"]
             receipt = _retirement_receipt(queue_query, tombstone_id, limit, page_limit)
-            _validate_retirement(queue_query, tombstone_id, receipt, schema,
-                                 snapshot_lookup=snapshot_lookup, message_lookup=message_lookup)
+            if item is not None and receipt["item"] != item:
+                raise ConversionError("catalog tombstone outside requested item")
+            thread = project_thread(queue_query, receipt["item"], schema, snapshot_lookup=snapshot_lookup,
+                                    message_lookup=message_lookup)
+            _validate_retirement(tombstone_id, receipt, thread)
             continue
         item_id, seed = candidate["item"], candidate["seed_event"]
         thread = project_thread(queue_query, item_id, schema, snapshot_lookup=snapshot_lookup,
@@ -344,18 +400,11 @@ def project_catalog(queue_query: QueueQuery, schema: dict, *, item: str | None =
         if thread is None:
             raise ConversionError("dangling catalog candidate: work seed is missing")
         view, events = thread["item"], thread["events"]
-        seed_row, seed_body = events[0]
-        if ((seed_row["id"], seed_body["kind"], seed_body["rev"]) != (seed, "item", 1)
-                or inventory_version(seed_body, seed, seed_row["refs"])):
+        replayed_seed, generations = _activation_generations(events)
+        if replayed_seed != seed:
             raise ConversionError("catalog seed does not match the selected work thread")
-        rev, previous = 1, None
-        for row, body in events:
-            if (previous == "done" and row["author"] == WORKER
-                    and (body["kind"], body["status"]) == ("transition", "open")):
-                rev = body["rev"]
-            previous = body["status"]
         status = view["status"]
-        if candidate["id"] != catalog_id(item_id, seed, rev):
+        if candidate["id"] != catalog_id(item_id, seed, generations[-1]):
             if (status == "done" and view["rev"] < MAX_REVISIONS
                     and candidate["id"] == catalog_id(item_id, seed, view["rev"] + 1)):
                 raise ConversionError("incomplete catalog reopen: retry the exact activation writes")
