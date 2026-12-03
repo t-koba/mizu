@@ -418,14 +418,15 @@ restore. Do not interleave cleanup with a pending activation.
 
 Retirement receipts live in the separate `work_catalog_retirements` queue
 because active candidates need `retain_days = 0` while retirement evidence
-needs a finite lifetime. The queue declares `retain_days = 31`, intended to
-outlast the 30-day operation/tombstone retention. This is not currently an
-actual expiry guarantee: the queue's `role:*` reader makes QueueStore age
-retention treat delivery as unknown, and live receipts reference and pin their
-candidate tombstones. Receipts therefore do not age out under this declaration;
-with enough completed work the bounded global catalog read can fail closed at
-its page limit. Keep the limitation explicit until retention is corrected; do
-not weaken the reader ACL or skip tombstone proof to hide the growth. Active
+needs a finite lifetime. The queue declares `retain_days = 31` and
+`expire_unread = true`, so age expiry removes an unconsumed receipt after 31
+days even though readers include `role:*`. Its live references keep the
+candidate tombstone visible until that receipt expires; normal retirement then
+releases those outgoing refs, and the tombstone can expire once its own
+operation-retention horizon has passed. This bounds historical growth without
+weakening the reader ACL or skipping proof. A burst within the retention
+horizon can still exceed the bounded global catalog page limit, which remains a
+fail-closed result rather than a truncated discovery. Active
 work is never removed by age. Only `role:worker` may write receipts; the queue
 grants no removal or replacement. Each receipt body is exactly
 `{kind: "retirement", item: "wi_<32hex>", seed_event: "<32hex>",

@@ -41,10 +41,12 @@ nothing here specially.
   validates one stale candidate and plans its stable receipt, which must be
   written exactly before `queue_remove` (retry the exact id, body and refs on
   uncertainty); remove only after the exact live receipt is returned, not a
-  bodyless retry receipt. The queue declares 31-day receipt retention, but the
-  current wildcard reader prevents age pruning; live receipts therefore keep
-  catalog removal tombstones pinned. Global discovery can eventually fail
-  closed at its bounded page limit. Active candidates never expire by age.
+  bodyless retry receipt. The queue declares `retain_days = 31` with
+  `expire_unread = true`, so unread receipts expire despite wildcard readers.
+  Live receipts pin candidate tombstones until expiry, then release their refs;
+  tombstones retire once their own operation-retention horizon has passed. A burst within
+  that horizon can still exceed the bounded global page limit and fail closed.
+  Active candidates never expire by age.
   For cutover preparation only, `existing_candidate_write` plans or reuses
   one exact candidate request for an already-active replayable thread; it
   does not verify source/queue equality, write the candidate or establish bulk

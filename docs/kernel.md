@@ -52,9 +52,10 @@ wake = ["role:writer"]                   # readers woken by a new message (subse
 remove_wake = false                      # default false; wake prior readers on removal
 # remove = ["role:writer"]                # explicit cleanup authority; default []
 retain_days = 30                         # body age, default 30; 0 disables age-based removal
+# expire_unread = true                  # opt in to expiry without delivery facts
 operation_retain_days = 30               # operation age, default 30 with either body policy
 # query_indexes = ["title"]              # exact candidate scopes on declared scalar fields
-# retain_last = 1                        # keep only newest N (not with wake or retain_days)
+# retain_last = 1                        # keep newest N (not with wake, retain_days or expire_unread)
 [queues.proposals.schema]                # optional; without it the body is any bounded JSON object
 title = {type = "string", max = 200, required = true}
 body = {type = "string", max = 65536}
@@ -174,21 +175,30 @@ body = {type = "string", max = 65536}
 
 ### Retention
 
-With positive `retain_days`, a message is removed once that many days have
-passed, no retained message refers to it, and either every concrete reader in
-`read` has a delivery fact for it or a replacement fact says a newer version
-superseded it. A replaced message is never delivered, so it can never gain a
-delivery fact; the replacement fact is its end of life under age retention, not
-an undelivered reader's veto. A `role:*` grant names no concrete reader and
-fails closed: it never makes a message removable on its own. Delivery facts and
-replacement facts go with their messages, so removal deletes them too.
+With positive `retain_days`, an aged message can be removed when no retained
+message refers to it. By default, every concrete reader in `read` must also have
+a delivery fact, unless a replacement fact says a newer version superseded it.
+A replaced message is never delivered, so it can never gain a delivery fact; its
+replacement fact ends its lifetime without waiting for delivery. A `role:*`
+grant names no concrete reader and fails closed: it does not satisfy the default
+delivery condition.
 
-`retain_days = 0` disables age-based body removal: messages stay until an
-authorized explicit `queue_remove` call. This is useful for durable userland
-records whose end-of-life is decided by policy rather than a date; the queue
-must declare an appropriate `remove` authority if those records are to be
-retired. Without one, bodies are intentionally permanent. Operation records
-remain governed independently by `operation_retain_days`.
+A queue may set `expire_unread = true` to make age expiry independent of reader
+delivery, including when a reader is `role:*`. This opt-in defaults to false
+and requires positive `retain_days`; it is incompatible with `retain_last` and
+overrides only the delivery condition, not incoming references. An unread
+message that is still referenced therefore remains available until its
+referrers retire. When an unreferenced message expires, normal durable
+retirement removes its body, delivery/replacement state and outgoing refs,
+allowing messages pinned only by those refs to reach their own end of life.
+
+`retain_days = 0` disables age-based body removal and cannot be combined with
+`expire_unread = true`: messages stay until an authorized explicit
+`queue_remove` call. This is useful for durable userland records whose end of
+life is decided by policy rather than a date; the queue must declare an
+appropriate `remove` authority if those records are to be retired. Without one,
+bodies are intentionally permanent. Operation records remain governed
+independently by `operation_retain_days`.
 
 Age retention is done by the kernel when it next appends to, reads, or queries
 that queue; it never runs on a timer of its own. Retention is per-queue

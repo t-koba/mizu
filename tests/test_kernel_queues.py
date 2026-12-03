@@ -175,6 +175,10 @@ class QueueDeclarations(unittest.TestCase):
                                         "replace": [], "remove": []}})
         self.assertEqual((empty["tasks"].replace, empty["tasks"].remove), ((), ()))
         self.assertEqual((queues["tasks"].retain_days, queues["checks"].retain_days), (1, 30))
+        self.assertFalse(queues["checks"].expire_unread)
+        expiring = parse_queues({**DECLARATIONS,
+                                 "checks": {**DECLARATIONS["checks"], "expire_unread": True}})
+        self.assertTrue(expiring["checks"].expire_unread)
         durable = parse_queues({"notes": {**DECLARATIONS["notes"], "retain_days": 0}})
         self.assertEqual((durable["notes"].retain_days,
                           durable["notes"].operation_retain_days), (0, 30))
@@ -227,6 +231,10 @@ class QueueDeclarations(unittest.TestCase):
             base + 'retain_days = -1\n',
             base + 'retain_days = "3"\n',
             base + 'retain_days = true\n',
+            base + 'expire_unread = "yes"\n',
+            base + 'expire_unread = 1\n',
+            base + 'retain_days = 0\nexpire_unread = true\n',
+            base + 'retain_last = 1\nexpire_unread = true\n',
             base + 'schema = 1\n',
             base + 'schema.title = {type = "string", bogus = 1}\n',
             base + 'schema.title = {type = "money"}\n',
@@ -1201,6 +1209,17 @@ class QueueStoreTests(unittest.TestCase):
         self.deliver(self.store, "checks", message, readers=("host", "role:alpha", "operator"))
         self.store.read("checks", "host", now=NOW)
         self.assertEqual(self.store.message(message["id"], "role:alpha"), message)
+
+    def test_explicit_unread_expiry_removes_old_wildcard_message(self):
+        raw = copy.deepcopy(DECLARATIONS)
+        raw["checks"].update(retain_days=1, expire_unread=True)
+        store = QueueStore(self.root / "expire-unread", parse_queues(raw))
+        message = store.append("checks", {}, "host", now=OLD)
+
+        store.read("checks", "host", now=NOW)
+
+        with self.assertRaises(Denied):
+            store.message(message["id"], "role:alpha", now=NOW)
 
     def test_refused_append_does_not_poison_recovery(self):
         # checks grants host both writing and reading, so a host-authored

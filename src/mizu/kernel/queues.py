@@ -240,6 +240,7 @@ class Queue:
     remove_wake: bool = False
     operation_retain_days: int = DEFAULT_OPERATION_RETAIN_DAYS
     query_indexes: tuple[str, ...] = ()
+    expire_unread: bool = False
 
 
 def _field(name: str, raw: Any, where: str, *, nested: bool = False) -> QueueField:
@@ -289,7 +290,7 @@ def parse_queues(raw: Any) -> Mapping[str, Queue]:
         _name(name, where)
         _keys(spec, frozenset({"write", "read", "wake", "retain_days", "retain_last",
                                "schema", "replace", "remove", "remove_wake", "operation_retain_days",
-                               "query_indexes"}), where)
+                               "query_indexes", "expire_unread"}), where)
         write = _principals(spec.get("write"), f"{where}.write")
         read = _principals(spec.get("read"), f"{where}.read")
         wake = _principals(spec["wake"], f"{where}.wake") if "wake" in spec else ()
@@ -328,6 +329,11 @@ def parse_queues(raw: Any) -> Mapping[str, Queue]:
             return days
 
         days = retention_days("retain_days", DEFAULT_RETAIN_DAYS, allow_zero=True)
+        expire_unread = spec.get("expire_unread", False)
+        if type(expire_unread) is not bool:
+            raise ConfigError(f"{where}.expire_unread must be a boolean")
+        if expire_unread and (days == 0 or retain_last is not None):
+            raise ConfigError(f"{where}.expire_unread requires positive retain_days and no retain_last")
         operation_days = retention_days("operation_retain_days", DEFAULT_OPERATION_RETAIN_DAYS)
         schema = spec.get("schema", {})
         if not isinstance(schema, Mapping):
@@ -344,7 +350,8 @@ def parse_queues(raw: Any) -> Mapping[str, Queue]:
         result[name] = Queue(name=name, write=write, read=read, wake=wake, retain_days=days,
                              retain_last=retain_last, fields=MappingProxyType(fields),
                              replace=replace, remove=remove, remove_wake=remove_wake,
-                             operation_retain_days=operation_days, query_indexes=tuple(sorted(indexes)))
+                             operation_retain_days=operation_days, query_indexes=tuple(sorted(indexes)),
+                             expire_unread=expire_unread)
     return MappingProxyType(result)
 
 
@@ -3166,6 +3173,8 @@ class QueueStore:
                     return "later"
             except (Denied, KeyError):
                 return "corrupt"
+            if declaration.expire_unread:
+                return "ready"
             if any(reader == "role:*" for reader in declaration.read):
                 return "unknown"
             if (self._replaced_by(queue, seq) is None
