@@ -407,7 +407,7 @@ class GateRules(unittest.TestCase):
                                                manifest["digest"]),
                 "body": seal_body, "refs": [seed["id"]], "queue": "work"}
         inventory = {**seed, "seq": 3,
-                     "id": CONVERTER.message_id(ITEM_A, 1, "open")}
+                     "id": CONVERTER.inventory_id(seed["body"], [])}
 
         self.assertEqual(GATE.project([seed, seal], SCHEMA),
                          GATE.project([seed, inventory], SCHEMA))

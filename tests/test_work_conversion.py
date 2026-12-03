@@ -52,10 +52,14 @@ def legacy_chain_id(item, rev, kind):
     return hashlib.sha256(seed).hexdigest()[:32]
 
 
-def expected_id(item, rev, status):
+def legacy_inventory_id(item, rev, status):
     seed = json.dumps(["work-item-conversion-v1", item, rev, status],
                       separators=(",", ":"), ensure_ascii=False).encode("utf-8")
     return hashlib.sha256(seed).hexdigest()[:32]
+
+
+def expected_id(body, refs):
+    return hashlib.sha256(canonical(["work-item-conversion-v2", body, refs])).hexdigest()[:32]
 
 
 class WorkConversion(Fixture):
@@ -148,13 +152,18 @@ class WorkConversion(Fixture):
         for row in messages:
             self.assertRegex(row["id"], MESSAGE_ID)
             self.assertLessEqual(set(row["body"]), set(SCHEMA))
-            self.assertEqual(row["id"], expected_id(row["body"]["item"],
-                                                     row["body"]["rev"], row["body"]["status"]))
+            self.assertEqual(row["refs"], [])
+            self.assertEqual(row["id"], expected_id(row["body"], []))
             self.assertNotIn("checks", row["body"])  # not exposed by the inventory
         self.assertEqual(len({row["id"] for row in messages}), len(messages))
 
     def test_retry_with_same_ids_does_not_duplicate_messages(self):
-        self.make_item("open", "Open item", "Open description")
+        item = self.make_item("open", "Open item", "Open description")
+        queue = self.project.kernel_queues
+        body = {"kind": "item", "item": item, "rev": 1,
+                "title": "Open item", "status": "open", "body": "Open description"}
+        legacy = legacy_inventory_id(item, 1, "open")
+        queue.append("work", body, "host", id=legacy)
         first = self.convert()
         self.assertEqual(first.returncode, 0, first.stderr)
         before = self.messages()
@@ -162,7 +171,27 @@ class WorkConversion(Fixture):
         second = self.convert()
         self.assertEqual(second.returncode, 0, second.stderr)
         self.assertEqual(self.messages(), before)
-        self.assertEqual(len(before), 1)
+        self.assertEqual([(r["id"], r["refs"]) for r in before],
+                         [(legacy, []), (expected_id(body, [legacy]), [legacy])])
+
+        # A later source revision creates a new projection which links the
+        # older snapshots; the exact evidence is stable on retry.
+        self.store.transition(item, expected_rev=1, status="doing", actor="worker")
+        delivery = self.project.root / "queues" / "work" / "delivery"
+        delivered = set(delivery.rglob("*.json"))
+        result = self.convert("--dry-run")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(set(delivery.rglob("*.json")), delivered)
+        planned = json.loads(result.stdout)
+        refs = [before[-1]["id"], legacy]
+        self.assertEqual(planned["refs"], refs)
+        self.assertEqual(planned["body"]["status"], "doing")
+        self.assertEqual(planned["body"]["rev"], 2)
+        result = self.convert()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        newest = self.messages()[-1]
+        self.assertEqual((newest["id"], newest["refs"]),
+                         (expected_id(planned["body"], refs), refs))
 
     def test_dry_run_plans_bodies_without_appending(self):
         item = self.make_item("open", "Open item", "Open description")
@@ -170,8 +199,9 @@ class WorkConversion(Fixture):
         self.assertEqual(result.returncode, 0, result.stderr)
         planned = [json.loads(line) for line in result.stdout.splitlines()]
         self.assertEqual(len(planned), 1)
-        self.assertEqual(planned[0]["id"], expected_id(item, 1, "open"))
-        self.assertEqual(planned[0]["body"]["kind"], "item")
+        self.assertEqual(planned[0]["id"], expected_id(planned[0]["body"], []))
+        self.assertEqual(planned[0]["body"]["item"], item)
+        self.assertEqual(planned[0]["refs"], [])
         self.assertEqual(self.messages(), [])
 
     def test_malformed_inventory_invalid_json_and_cli_failure_refuse(self):
@@ -455,7 +485,7 @@ class WorkConversion(Fixture):
                 self.assertEqual(row["id"], chain_id(body["item"], body["rev"], body["kind"]))
                 self.assertNotEqual(row["id"], legacy_chain_id(body["item"], body["rev"],
                                                                body["kind"]))
-            self.assertNotEqual(row["id"], expected_id(body["item"], body["rev"],
+            self.assertNotEqual(row["id"], legacy_inventory_id(body["item"], body["rev"],
                                                        body["status"]))
         for index, row in enumerate(rows):
             expected_refs = [] if index == 0 else [rows[index - 1]["id"]]
@@ -720,6 +750,70 @@ class WorkConversion(Fixture):
         self.assertNotIn("holder", completion["body"])
         self.assertEqual(completion["id"], chain_id(item, MAX_REVISIONS, "completion"))
         self.assertEqual(self.seed_fingerprint(), before_files)
+
+
+class InventoryQueryRules(unittest.TestCase):
+    def test_complete_cursor_view_and_count_are_required(self):
+        module = load_script()
+        body = {"kind": "item", "item": "wi_" + "a" * 32, "rev": 1,
+                "title": "Title", "status": "open"}
+        row = {"seq": 1, "id": expected_id(body, []), "author": "host", "removed": False,
+               "message": {"body": body, "refs": []}}
+        first = {"rows": [], "view_at": "2020-01-01T00:00:00+00:00", "next": "second",
+                 "pending": True, "more": None, "count": None}
+        last = {**first, "rows": [row], "next": None, "pending": False, "more": False, "count": 1}
+        with patch.object(module, "query_queue", side_effect=[first, last]) as query:
+            self.assertEqual(module.inventory_plan(None, body), {"id": row["id"], **row["message"]})
+            self.assertEqual([call.kwargs["cursor"] for call in query.call_args_list], [None, "second"])
+        for pages, error in (([first, {**last, "view_at": "2020-01-02T00:00:00+00:00"}], "view"),
+                             ([first, {**last, "count": 2}], "coverage"),
+                             ([first, {**last, "pending": True}], "coverage"),
+                             ([first, first], "continuation"),
+                             ([{**last, "rows": [{**row, "message": None}]}], "unavailable"),
+                             ([{**first, "next": str(i)} for i in range(module.INVENTORY_QUERY_PAGES)],
+                              "page bound")):
+            with self.subTest(error=error), patch.object(module, "query_queue", side_effect=pages):
+                with self.assertRaisesRegex(module.ConversionError, error):
+                    module.inventory_plan(None, body)
+
+    def test_inventory_plan_respects_intrinsic_refs_bound_including_on_retry(self):
+        module = load_script()
+        body = {"kind": "item", "item": "wi_" + "a" * 32, "rev": 1,
+                "title": "Title", "status": "open"}
+        def candidate(seq, projection, refs):
+            return {"seq": seq, "id": expected_id(projection, refs), "author": "host", "removed": False,
+                    "message": {"body": projection, "refs": refs}}
+
+        def plan_for(entries, current=body):
+            pages = []
+            for i in range(0, len(entries), module.MAX_ROWS):
+                rows = entries[i:i+module.MAX_ROWS]
+                more = i + len(rows) < len(entries)
+                pages.append({"rows": rows, "view_at": "2020-01-01T00:00:00+00:00",
+                              "next": str(i) if more else None, "pending": more,
+                              "more": None if more else False, "count": None if more else len(entries)})
+            with patch.object(module, "query_queue", side_effect=pages):
+                return module.inventory_plan(None, current)
+
+        older = [candidate(seq, {**body, "title": str(seq)}, [])
+                 for seq in range(module.MAX_REFS, 0, -1)]
+        refs = [entry["id"] for entry in older]
+        bridge = candidate(module.MAX_REFS + 1, body, refs)
+        plan = {"id": bridge["id"], **bridge["message"]}
+        self.assertEqual(plan_for(older), plan)
+        self.assertEqual(plan_for([bridge, *older]), plan)
+        current = {**body, "title": "New current"}
+        with self.assertRaisesRegex(module.ConversionError, "refs bound"):
+            plan_for([bridge, *older], current)
+        with self.assertRaisesRegex(module.ConversionError, "refs bound"):
+            plan_for([candidate(module.MAX_REFS + 2, current, []), bridge, *older])
+
+        ahead = {**body, "rev": 2}
+        with patch.object(module, "query_queue", return_value={
+                "rows": [candidate(1, ahead, [])], "view_at": "2020-01-01T00:00:00+00:00",
+                "next": None, "pending": False, "more": False, "count": 1}):
+            with self.assertRaisesRegex(module.ConversionError, "precedes an existing projection"):
+                module.inventory_plan(None, body)
 
 
 if __name__ == "__main__":

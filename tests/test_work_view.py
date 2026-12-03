@@ -57,6 +57,7 @@ def load_view():
 
 
 VIEW = load_view()
+import convert_work as CONVERTER  # noqa: E402 (loaded with work_view)
 
 
 def row(kind, item, rev, seq, *, refs=None, author=None, **fields):
@@ -570,6 +571,56 @@ class WorkView(Fixture):
         self.assertIsNone(queue._removed("work", seed["seq"]))
         self.assertIsNone(queue._removed("work", tail["seq"]))
 
+    def test_worker_query_keeps_removed_inventory_bridge_until_all_stale_rows_are_gone(self):
+        ctx = self.context("worker")
+        queue = self.project.kernel_queues
+        created = "2020-01-01T00:00:00+00:00"
+        aged = "2020-03-01T00:00:00+00:00"
+        final = "2020-07-01T00:00:00+00:00"
+        body = row("item", ITEM_A, 1, 1)["body"]
+        stale = []
+        for rev, status in ((1, "open"), (2, "doing")):
+            snapshot = {**body, "rev": rev, "status": status}
+            identifier = CONVERTER.legacy_inventory_id(ITEM_A, rev, snapshot["status"])
+            stale.append(queue.append("work", snapshot, "host", id=identifier, now=created))
+        current = {**body, "rev": 2, "status": "doing"}
+        other = {**body, "item": ITEM_B}
+        args = item_query(ITEM_A, limit=1)
+        queue.append("work", other, "host", id=CONVERTER.inventory_id(other, []), now=created)
+        with patch("mizu.kernel.queue_query.now", return_value=created):
+            self.assertEqual(VIEW.project_query_pages(query_pages(ctx, args), ITEM_A, SCHEMA), [])
+            bridge = CONVERTER.inventory_plan(queue, current)
+            self.assertEqual(bridge["refs"], [entry["id"] for entry in reversed(stale)])
+            queue.append("work", current, "host", id=bridge["id"], refs=bridge["refs"], now=created)
+            self.assertEqual(VIEW.project_query_pages(query_pages(ctx, args), ITEM_A, SCHEMA), [current])
+            # Superseded stale candidates stay ignored while their live bridge survives.
+            queue.remove(stale[0]["id"], "operator", now=created)
+            self.assertEqual(VIEW.project_query_pages(query_pages(ctx, args), ITEM_A, SCHEMA), [current])
+            queue.remove(stale[1]["id"], "operator", now=created)
+            self.assertEqual(VIEW.project_query_pages(query_pages(ctx, args), ITEM_A, SCHEMA), [current])
+            other_pages = query_pages(ctx, item_query(ITEM_B))
+            self.assertEqual(VIEW.project_query_pages(other_pages, ITEM_B, SCHEMA), [other])
+
+        queue.remove(bridge["id"], "operator", now=created)
+        with patch("mizu.kernel.queue_query.now", return_value=aged):
+            pages = query_pages(ctx, args)
+            rows = {r["id"]: r for _, page in pages for r in page["rows"]}
+            self.assertIs(rows[bridge["id"]]["removed"], True)
+            self.assertFalse(any(not record["removed"] for record in rows.values()))
+            with self.assertRaisesRegex(VIEW.ConversionError, "removed, null"):
+                VIEW.project_query_pages(pages, ITEM_A, SCHEMA)
+            other_pages = query_pages(ctx, item_query(ITEM_B))
+            self.assertEqual(VIEW.project_query_pages(other_pages, ITEM_B, SCHEMA), [other])
+
+        with patch("mizu.kernel.queue_query.now", return_value=final):
+            for _ in range(4):
+                pages = query_pages(ctx, args)
+                if not any(page["rows"] for _, page in pages):
+                    break
+        self.assertFalse(any(page["rows"] for _, page in pages))
+        self.assertEqual(VIEW.project_query_pages(pages, ITEM_A, SCHEMA), [])
+        self.assertIsNone(queue._id_pointer(bridge["id"]))
+
     def test_fact_traversal_cannot_hide_disconnected_work_from_full_replay(self):
         queue = self.project.kernel_queues
         item = "wi_" + "d" * 32
@@ -920,7 +971,7 @@ class WorkView(Fixture):
 
     def test_projection_prefers_sealed_v2_chain_and_checks_direct_predecessor_refs(self):
         legacy = row("item", ITEM_A, 1, 1, body="old projection")
-        legacy["id"] = VIEW.inventory_message_id(ITEM_A, 1, "open")
+        legacy["id"] = CONVERTER.legacy_inventory_id(ITEM_A, 1, "open")
         seed = row("item", ITEM_A, 1, 2, body="full description")
         seed["id"] = VIEW.chain_message_id(ITEM_A, 1, "item")
         transition = row("transition", ITEM_A, 2, 3, status="doing", body="full description")
@@ -1105,7 +1156,7 @@ class ReplayRules(unittest.TestCase):
         # Archive conversion is a projection, not a live action; keep its holder.
         inventory = row("item", ITEM_B, 3, 1, author="host", status="doing",
                         holder="role:reviewer")
-        inventory["id"] = VIEW.inventory_message_id(ITEM_B, 3, "doing")
+        inventory["id"] = CONVERTER.inventory_id(inventory["body"], inventory["refs"])
         self.assertEqual(VIEW.project([inventory], SCHEMA)[0]["holder"], "role:reviewer")
 
     def test_live_wait_resolution_is_bound_and_preserves_its_holder(self):
@@ -1308,7 +1359,7 @@ class ReplayRules(unittest.TestCase):
         waiter = resolution_thread(wait, proof, seq=4)
         self.assertEqual(VIEW.project(target + waiter, SCHEMA)[0]["wait_resolution"]["evidence"], proof)
         inventory = row("item", ITEM_B, 2, 1, author="host", status="dropped")
-        inventory["id"] = VIEW.inventory_message_id(ITEM_B, 2, "dropped")
+        inventory["id"] = CONVERTER.inventory_id(inventory["body"], inventory["refs"])
         for targets in ([], target[:1]):
             with self.subTest(targets=targets), self.assertRaisesRegex(VIEW.ConversionError, "terminal work evidence"):
                 VIEW.project(targets + waiter, SCHEMA)
@@ -1322,6 +1373,9 @@ class ReplayRules(unittest.TestCase):
         inventory_proof = {"event": ITEM_B, "rev": 2, "state": "dropped",
                            "digest": hashlib.sha256(canonical(inventory_projection)).hexdigest()}
         inventory_waiter = resolution_thread(wait, inventory_proof, seq=2)
+        legacy = {**inventory, "id": CONVERTER.legacy_inventory_id(ITEM_B, 2, "dropped")}
+        with self.assertRaisesRegex(VIEW.ConversionError, "terminal work evidence"):
+            VIEW.project([legacy] + inventory_waiter, SCHEMA)
         self.assertEqual(VIEW.project([inventory] + inventory_waiter, SCHEMA)[0]["wait_resolution"]["evidence"],
                          inventory_proof)
         with self.assertRaisesRegex(VIEW.ConversionError, "missing its immediate completion"):
@@ -1339,7 +1393,7 @@ class ReplayRules(unittest.TestCase):
                          **proof_fields({}))
         completion["id"] = VIEW.legacy_chain_message_id(ITEM_B, 2, "completion")
         stale = row("item", ITEM_B, 1, 4, author="host", status="open")
-        stale["id"] = VIEW.inventory_message_id(ITEM_B, 1, "open")
+        stale["id"] = CONVERTER.inventory_id(stale["body"], stale["refs"])
         target = [seed, done, completion, stale]
         projection = VIEW.project(target, SCHEMA)[0]
         self.assertEqual((projection["rev"], projection["status"]), (2, "done"))
@@ -1647,7 +1701,7 @@ class ReplayRules(unittest.TestCase):
 
         # A partial inventory projection is not a lifecycle seed and has no wait event.
         inventory = row("item", ITEM_A, 3, 1, status="blocked")
-        inventory["id"] = VIEW.inventory_message_id(ITEM_A, 3, "blocked")
+        inventory["id"] = CONVERTER.inventory_id(inventory["body"], inventory["refs"])
         inventory_view = VIEW.project([inventory], SCHEMA)[0]
         self.assertEqual(inventory_view["status"], "blocked")
         self.assertNotIn("wait", inventory_view)
@@ -1683,7 +1737,7 @@ class ReplayRules(unittest.TestCase):
                          "body": VIEW.canonical(manifest).decode("utf-8").rstrip("\n")},
                 "refs": [gap["id"]], "queue": "work"}
         inventory = row("item", ITEM_A, 4, 4, status="doing", body="usable snapshot")
-        inventory["id"] = VIEW.inventory_message_id(ITEM_A, 4, "doing")
+        inventory["id"] = CONVERTER.inventory_id(inventory["body"], inventory["refs"])
 
         with self.assertRaisesRegex(VIEW.ConversionError, "revision gap"):
             VIEW.project([seed, gap, seal, inventory], SCHEMA)
@@ -1694,7 +1748,7 @@ class ReplayRules(unittest.TestCase):
         gap = row("transition", ITEM_A, 5, 2, status="blocked", body="gapped archive")
         gap["id"] = VIEW.legacy_chain_message_id(ITEM_A, 5, "transition")
         inventory = row("item", ITEM_A, 4, 3, status="doing", body="usable snapshot")
-        inventory["id"] = VIEW.inventory_message_id(ITEM_A, 4, "doing")
+        inventory["id"] = CONVERTER.inventory_id(inventory["body"], inventory["refs"])
 
         state = VIEW.project([seed, gap, inventory], SCHEMA)
 
@@ -1706,7 +1760,7 @@ class ReplayRules(unittest.TestCase):
     def test_non_live_message_ids_are_combined_once_for_many_events(self):
         inventory_item = f"wi_{100:032x}"
         inventory = row("item", inventory_item, 4, 1, status="doing")
-        inventory["id"] = VIEW.inventory_message_id(inventory_item, 4, "doing")
+        inventory["id"] = CONVERTER.inventory_id(inventory["body"], inventory["refs"])
         messages = [inventory]
         expected_items = {inventory_item}
         expected_revisions = {inventory_item: 4}
@@ -1739,7 +1793,7 @@ class ReplayRules(unittest.TestCase):
         transition["id"] = VIEW.legacy_chain_message_id(ITEM_A, 2, "transition")
         inventory = row("item", ITEM_A, 3, 3, status="blocked",
                         body="new current inventory")
-        inventory["id"] = VIEW.inventory_message_id(ITEM_A, 3, "blocked")
+        inventory["id"] = CONVERTER.inventory_id(inventory["body"], inventory["refs"])
 
         state = VIEW.project([seed, transition, inventory], SCHEMA)
 
@@ -1754,7 +1808,7 @@ class ReplayRules(unittest.TestCase):
         transition["id"] = VIEW.legacy_chain_message_id(ITEM_A, 2, "transition")
         inventory = row("item", ITEM_A, 3, 3, status="blocked",
                         body="new current inventory")
-        inventory["id"] = VIEW.inventory_message_id(ITEM_A, 3, "blocked")
+        inventory["id"] = CONVERTER.inventory_id(inventory["body"], inventory["refs"])
         partial = row("item", ITEM_A, 1, 4, body="partial v2 prefix")
         partial["id"] = VIEW.chain_message_id(ITEM_A, 1, "item")
 
@@ -1779,7 +1833,7 @@ class ReplayRules(unittest.TestCase):
                 "refs": [transition["id"]], "queue": "work"}
         inventory = row("item", ITEM_A, 3, 4, status="blocked",
                         body="new current inventory")
-        inventory["id"] = VIEW.inventory_message_id(ITEM_A, 3, "blocked")
+        inventory["id"] = CONVERTER.inventory_id(inventory["body"], inventory["refs"])
         partial = row("transition", ITEM_A, 3, 5, status="blocked",
                       body="partial v2 extension")
         partial["id"] = VIEW.chain_message_id(ITEM_A, 3, "transition")
@@ -1805,7 +1859,7 @@ class ReplayRules(unittest.TestCase):
                          "body": VIEW.canonical(manifest).decode("utf-8").rstrip("\n")},
                 "refs": [transition["id"]], "queue": "work"}
         inventory = row("item", ITEM_A, 2, 4, status="doing", body="full description")
-        inventory["id"] = VIEW.inventory_message_id(ITEM_A, 2, "doing")
+        inventory["id"] = CONVERTER.inventory_id(inventory["body"], inventory["refs"])
         legacy_seed = row("item", ITEM_A, 1, 5, body="legacy description")
         legacy_seed["id"] = VIEW.legacy_chain_message_id(ITEM_A, 1, "item")
         legacy_transition = row("transition", ITEM_A, 2, 6, status="doing",
@@ -1827,16 +1881,26 @@ class ReplayRules(unittest.TestCase):
         transition["id"] = VIEW.legacy_chain_message_id(ITEM_A, 2, "transition")
         inventory = row("item", ITEM_A, 2, 3, status="doing",
                         body="full description")
-        inventory["id"] = VIEW.inventory_message_id(ITEM_A, 2, "doing")
+        inventory["id"] = CONVERTER.inventory_id(inventory["body"], inventory["refs"])
 
         state = VIEW.project([seed, transition, inventory], SCHEMA)
 
         self.assertEqual((state[0]["rev"], state[0]["status"], state[0]["body"]),
                          (2, "doing", "full description"))
 
+    def test_inventory_v2_requires_exact_body_and_ordered_refs(self):
+        inventory = row("item", ITEM_A, 3, 1, status="blocked", author="host",
+                        refs=["a" * 32, "b" * 32])
+        inventory["id"] = CONVERTER.inventory_id(inventory["body"], inventory["refs"])
+        self.assertEqual(VIEW.project([inventory], SCHEMA), [inventory["body"]])
+        for changed in ({"refs": inventory["refs"][::-1]}, {"refs": []},
+                        {"body": {**inventory["body"], "title": "other"}}, {"author": "role:worker"}):
+            with self.subTest(changed=changed), self.assertRaisesRegex(VIEW.ConversionError, "author"):
+                VIEW.project([{**inventory, **changed}], SCHEMA)
+
     def test_noninitial_inventory_is_a_complete_current_view(self):
         inventory = row("item", ITEM_A, 3, 1, status="blocked", body="current view")
-        inventory["id"] = VIEW.inventory_message_id(ITEM_A, 3, "blocked")
+        inventory["id"] = CONVERTER.inventory_id(inventory["body"], inventory["refs"])
 
         state = VIEW.project([inventory], SCHEMA)
 
@@ -1898,12 +1962,12 @@ class ReplayRules(unittest.TestCase):
                                        dropped_receipt], SCHEMA)[0]["status"], "dropped")
 
         inventory = row("item", ITEM_B, 4, 4, status="done")
-        inventory["id"] = VIEW.inventory_message_id(ITEM_B, 4, "done")
+        inventory["id"] = CONVERTER.inventory_id(inventory["body"], inventory["refs"])
         self.assertEqual(VIEW.project([inventory], SCHEMA)[0]["status"], "done")
 
     def test_noninitial_inventory_survives_an_unsealed_v2_seed(self):
         inventory = row("item", ITEM_A, 3, 1, status="doing", body="current view")
-        inventory["id"] = VIEW.inventory_message_id(ITEM_A, 3, "doing")
+        inventory["id"] = CONVERTER.inventory_id(inventory["body"], inventory["refs"])
         seed = row("item", ITEM_A, 1, 2, body="partial conversion")
         seed["id"] = VIEW.chain_message_id(ITEM_A, 1, "item")
 

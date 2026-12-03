@@ -24,9 +24,18 @@ nothing here specially.
   mutually exclusive modes. Inventory mode (`PROJECT [--limit N] [--closed N]`)
   pages through every open and closed work item before appending deterministic
   `work` messages. `--limit` and `--closed` are per-page sizes (1–100; defaults
-  25 and 10), not inventory caps. Keep the source quiesced: cursors do not
-  freeze membership. Inventory fields are previews, so the result is a
-  projection, not a lossless conversion. Chain mode (`--project-root DIR
+  25 and 10), not inventory caps. Keep both the source and the work queue
+  quiesced through conversion. Inventory fields are previews, so the result
+  is a projection, not a lossless conversion. It uses a non-consuming, indexed
+  host `queue_query` (at most 64 pages per item) to find all live host-authored
+  v1/v2 inventory candidates. The v2 id binds the body and exact ordered
+  `refs` list. Those refs keep the projection's removal visible while any
+  older candidate survives. Incomplete coverage or more candidates than the
+  queue can reference fails closed before appending. An unchanged projection
+  that already links all other candidates is reused. **Re-run inventory
+  conversion once on existing projects with v1-only inventory:** those rows
+  stay archival and do not provide a replay view on their own. This does not
+  replace chain conversion or change authority. Chain mode (`--project-root DIR
   --item wi_<32hex>`) replays one stored item's creation record, numbered
   revisions and optional retirement sidecar into declared `item`, `transition`,
   `wait` and `completion` messages,
@@ -39,16 +48,15 @@ nothing here specially.
   deterministic `chain-seal` whose canonical manifest commits to the ordered
   event ids, bodies, refs, count and final id. Version-2 manifests also bind
   audited reopen markers without changing event ids or message bodies. The
-  reader validates that manifest before preferring the sealed
-  chain over older inventory/v1 projections; an unsealed prefix leaves the
-  previous complete view in use (or fails closed if no earlier view exists).
+  reader validates that manifest before preferring the sealed chain over older
+  v2 inventory or v1 chain projections. An unsealed prefix leaves the previous
+  complete view in use (or fails closed if no earlier view exists).
   The seal uses the existing `kind=transition` and `reason="chain-seal-v1"`
   fields, so the work queue schema does not change. After a sealed chain,
   ordinary live events must reference the current tail;
   the first links to the final converted event, never the seal. Forks and
-  malformed same-item links fail closed; old inventory/v1 projections stay
-  archival. After cutover, new facts must reference the v2 seed id; prior fact
-  references are not rewritten. A completion carries the canonical-JSON
+  malformed same-item links fail closed. After cutover, new facts must
+  reference the v2 seed id; prior fact references are not rewritten. A completion carries the canonical-JSON
   `proof_bundle` string beside its `proof` digest, so the
   attested evidence stays inspectable after the store is retired. The bundle
   is bounded by the durable work-item event ceiling (131593 bytes), not by
@@ -63,7 +71,8 @@ nothing here specially.
   cursors of 512 rows, validates each kernel row, authenticated author and
   declared body, then replays them into deterministic JSON sorted by item id.
   It accepts host-authored deterministic conversion rows and worker-authored
-  live rows; scoped role queries must select `author`. In lifecycle chains,
+  live rows; scoped role queries must select `author`. Only a v2 inventory id
+  matching its body and refs can provide an inventory view. In lifecycle chains,
   waits are allowed only on blocked or doing revisions and at most once per
   revision; each blocked seed or transition requires its same-revision wait
   before another event in that thread or end of history; a doing wait is

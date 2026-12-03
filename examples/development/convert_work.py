@@ -10,8 +10,9 @@ Inventory mode::
 
 ``--limit`` and ``--closed`` set open and closed page sizes (1-100, defaults
 25 and 10), not inventory caps. The CLI cursors page live inventory, not a
-frozen snapshot, so keep the source quiesced throughout. ``MIZU_CONFIG`` selects
-a non-default private config; otherwise the CLI's platform default applies.
+frozen snapshot, so keep the source and work queue quiesced throughout.
+``MIZU_CONFIG`` selects a non-default private config; otherwise the CLI's
+platform default applies.
 
 Before paging, a read-only ``mizu work-items PROJECT --audit`` must report a
 complete index with no divergence (or a provably empty source). Both sets
@@ -19,9 +20,14 @@ are then read to exact coverage through ``python3 -m mizu work-items``. The
 converter checks the page count against the audited source count and rejects
 missing or inconsistent pages before any append.
 Each current row is appended through ``python3 -m mizu queue PROJECT write work --body -``
-with a caller id and the host principal. The message id is the first 32 hex
-characters of SHA-256 over compact JSON ``[tag, item id, rev, status]``, so a
-retry with an unchanged row is idempotent under the kernel's caller-id rule.
+with a caller id and the host principal. A non-consuming host query exhausts
+at most 64 indexed pages per item, discovering existing live v1/v2 inventory
+projections. The new projection references all of them in descending queue
+sequence, within the queue's intrinsic refs bound. Its v2 id is the first 32
+hex characters of SHA-256 over canonical JSON ``[tag, body, refs]``. An existing
+current projection that already covers all other candidates is reused. Re-run
+inventory conversion once for projects with only v1 inventory projections;
+those rows alone no longer provide a replay view.
 
 Only keys declared in ``queues.toml`` ``[queues.work.schema]`` are emitted. The
 inventory exposes bounded ``description_preview``, ``scope_preview`` and
@@ -76,9 +82,11 @@ canonical JSON bytes as
 the declared `proof_bundle` string, bounded to the durable event ceiling, so a
 reader can inspect what was attested after the dedicated store is retired.
 
-Both modes only read the dedicated work-item store and change no runtime
-authority: it stays authoritative until cutover. There is no runtime
-dual-write and no product migration command.
+Inventory mode also reads the declared queue through a non-consuming indexed
+query; chain mode reads one stored history. Both append only host-authored
+archival messages and change no runtime authority: the dedicated work-item store
+remains authoritative until cutover. There is no runtime dual-write or product
+migration command.
 """
 from __future__ import annotations
 
@@ -97,7 +105,8 @@ from pathlib import Path
 QUEUE = "work"
 SCHEMA_FILE = Path(__file__).resolve().parent / "queues.toml"
 SOURCE = Path(__file__).resolve().parents[2] / "src"
-ID_TAG = "work-item-conversion-v1"
+INVENTORY_TAG = "work-item-conversion-v2"
+INVENTORY_QUERY_PAGES = 64
 CHAIN_TAG = "work-item-chain-conversion-v2"
 CHAIN_SEAL_TAG = "work-item-chain-seal-v1"
 CHAIN_SEAL_REASON = "chain-seal-v1"
@@ -118,6 +127,7 @@ MAX_DIRECTORY_ENTRIES = MAX_REVISIONS + 3
 MAX_TEXT = 4000
 MAX_TITLE = 200
 
+MESSAGE_ID = re.compile(r"[0-9a-f]{32}\Z")
 ITEM_ID = re.compile(r"wi_[0-9a-f]{32}\Z")
 ROLE = re.compile(r"[a-z][a-z0-9_-]{0,62}\Z")
 IDENTIFIER = re.compile(r"[a-z0-9][a-z0-9_-]{0,62}\Z")
@@ -135,6 +145,8 @@ if str(SOURCE) not in sys.path:
 from mizu import platform as _platform  # noqa: E402
 from mizu.config import load as _load_config  # noqa: E402
 from mizu.errors import MizuError  # noqa: E402
+from mizu.kernel.queue_query import MAX_CURSOR_CHARS, MAX_ROWS, query_queue  # noqa: E402
+from mizu.kernel.queues import MAX_REFS, QueueStore  # noqa: E402
 
 SEED_KEYS = frozenset({"id", "title", "origin", "status", "rev", "holder",
                        "created_at", "updated_at"})
@@ -163,12 +175,15 @@ def bounded(text: str) -> str:
     return text if len(text) <= ERROR_CHARS else text[:ERROR_CHARS] + "..."
 
 
+def selected_config():
+    path = os.environ.get("MIZU_CONFIG")
+    return _load_config(Path(path) if path else _platform.default_config_file())
+
+
 def configured_project_root(name: str) -> Path:
     """Resolve the same managed root used by this module's public CLI helper."""
-    config_path = os.environ.get("MIZU_CONFIG")
     try:
-        config = _load_config(Path(config_path) if config_path
-                              else _platform.default_config_file())
+        config = selected_config()
         root = (config.data / "projects" / name).resolve(strict=True)
         if not root.is_dir():
             raise OSError("configured project root is not a directory")
@@ -320,8 +335,28 @@ def _identity(tag: str, item: str, rev: object, kind: object) -> str:
     return hashlib.sha256(seed).hexdigest()[:32]
 
 
-def message_id(item: str, rev: int, status: str) -> str:
-    return _identity(ID_TAG, item, rev, status)
+def legacy_inventory_id(item: str, rev: int, status: str) -> str:
+    return _identity("work-item-conversion-v1", item, rev, status)
+
+
+def inventory_id(body: dict, refs: list[str]) -> str:
+    return hashlib.sha256(canonical([INVENTORY_TAG, body, refs])).hexdigest()[:32]
+
+
+def inventory_version(body: dict, identifier: str, refs: object) -> int:
+    """Identify an inventory envelope independently of its author."""
+    item, rev, status = body.get("item"), body.get("rev"), body.get("status")
+    if (body.get("kind") != "item" or not isinstance(item, str) or not ITEM_ID.fullmatch(item)
+            or type(rev) is not int or not 1 <= rev <= MAX_REVISIONS
+            or not isinstance(status, str) or status not in STATUSES
+            or not isinstance(body.get("title"), str) or not isinstance(refs, list) or len(refs) > MAX_REFS
+            or any(not isinstance(ref, str) or not MESSAGE_ID.fullmatch(ref) for ref in refs)):
+        return 0
+    if identifier == inventory_id(body, refs):
+        return 2
+    if not refs and identifier == legacy_inventory_id(item, rev, status):
+        return 1
+    return 0
 
 
 def chain_message_id(item: str, rev: int, kind: str) -> str:
@@ -352,7 +387,7 @@ def chain_seal_id(item: str, count: int, digest: str) -> str:
     return _identity(CHAIN_SEAL_TAG, item, count, digest)
 
 
-def message(row: object, schema: dict) -> dict:
+def inventory_body(row: object, schema: dict) -> dict:
     """Build and validate one declared inventory body; refuse any malformed row."""
     if not isinstance(row, dict):
         raise ConversionError("malformed inventory row: not an object")
@@ -389,7 +424,75 @@ def message(row: object, schema: dict) -> dict:
         raise ConversionError("undeclared work fields: " + ", ".join(sorted(unknown)))
     for name, value in body.items():
         validate(value, schema[name], name)
-    return {"id": message_id(item, rev, status), "body": body}
+    return body
+
+
+def inventory_candidates(store: QueueStore, item: str) -> dict[str, dict]:
+    """Read the complete, stable, non-consuming host view or refuse conversion."""
+    query = {"scope": {"field": "body.item", "value": item}, "count": True,
+             "where": {"op": "eq", "field": "author", "value": "host"},
+             "select": ["seq", "id", "author", "removed", "message"]}
+    cursor = view_at = last_seq = None
+    cursors, seen, candidates = set(), set(), {}
+    for _ in range(INVENTORY_QUERY_PAGES):
+        page = query_queue(store, QUEUE, "host", query=query, cursor=cursor)
+        if not isinstance(page, dict):
+            raise ConversionError("invalid inventory query page")
+        rows, stamp = page.get("rows"), page.get("view_at")
+        if (not isinstance(rows, list) or len(rows) > MAX_ROWS or "next" not in page
+                or not isinstance(stamp, str) or not stamp.strip()
+                or (view_at is not None and stamp != view_at)):
+            raise ConversionError("invalid inventory query page or view")
+        view_at = stamp
+        for row in rows:
+            if not isinstance(row, dict):
+                raise ConversionError("invalid inventory query row")
+            seq, identifier, envelope = row.get("seq"), row.get("id"), row.get("message")
+            if (type(seq) is not int or seq < 1 or (last_seq is not None and seq >= last_seq)
+                    or not isinstance(identifier, str) or not MESSAGE_ID.fullmatch(identifier)
+                    or identifier in seen or row.get("author") != "host"
+                    or row.get("removed") is not False or not isinstance(envelope, dict)
+                    or set(envelope) != {"body", "refs"}):
+                raise ConversionError("invalid or unavailable inventory query message")
+            body, refs = envelope["body"], envelope["refs"]
+            if not isinstance(body, dict) or body.get("item") != item:
+                raise ConversionError("invalid inventory query body")
+            last_seq = seq
+            seen.add(identifier)
+            if inventory_version(body, identifier, refs):
+                candidates[identifier] = envelope
+                # One current projection can cover MAX_REFS other rows.
+                if len(candidates) > MAX_REFS + 1:
+                    raise ConversionError("inventory history exceeds the queue refs bound")
+        cursor = page["next"]
+        if cursor is None:
+            if (page.get("more") is not False or page.get("pending") is not False
+                    or type(page.get("count")) is not int or page["count"] != len(seen)):
+                raise ConversionError("inventory query did not prove complete coverage")
+            return candidates
+        if (not isinstance(cursor, str) or not cursor.strip() or len(cursor) > MAX_CURSOR_CHARS
+                or cursor in cursors or page.get("pending") is not True
+                or "more" not in page or page["more"] is not None or page.get("count") is not None):
+            raise ConversionError("invalid inventory query continuation")
+        cursors.add(cursor)
+    raise ConversionError("inventory query exceeds its page bound")
+
+
+def inventory_plan(store: QueueStore, body: dict) -> dict:
+    candidates = inventory_candidates(store, body["item"])
+    if any(candidate["body"]["rev"] > body["rev"]
+           for candidate in candidates.values()):
+        raise ConversionError("inventory source revision precedes an existing projection")
+    refs = list(candidates)
+    if refs:
+        # Only the newest candidate could already reference all the others.
+        latest = candidates[refs[0]]
+        if (latest["body"] == body and latest["refs"] == refs[1:]
+                and refs[0] == inventory_id(body, latest["refs"])):
+            return {"id": refs[0], **latest}
+    if len(refs) > MAX_REFS:
+        raise ConversionError("inventory history exceeds the queue refs bound")
+    return {"id": inventory_id(body, refs), "body": body, "refs": refs}
 
 
 def _source_index_count(project: str) -> int:
@@ -1035,7 +1138,12 @@ def main(argv: list[str] | None = None) -> int:
             project = args.project
             inventory = read_inventory(project, limit=args.limit if args.limit is not None else 25,
                                        closed=args.closed if args.closed is not None else 10)
-            messages = [message(row, schema) for row in inventory]
+            bodies = [inventory_body(row, schema) for row in inventory]
+            messages = []
+            if bodies:
+                config = selected_config()
+                queue = QueueStore(configured_project_root(project), config.queues)
+                messages = [inventory_plan(queue, body) for body in bodies]
         if args.dry_run:
             for current in messages:
                 print(json.dumps(current, ensure_ascii=True, sort_keys=True))
@@ -1050,8 +1158,8 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps({"project": project, "appended": len(messages)},
                          ensure_ascii=True, sort_keys=True))
         return 0
-    except ConversionError as exc:
-        print("convert_work: " + str(exc), file=sys.stderr)
+    except (ConversionError, MizuError) as exc:
+        print("convert_work: " + bounded(exc), file=sys.stderr)
         return 1
 
 

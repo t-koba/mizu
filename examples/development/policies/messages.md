@@ -136,7 +136,7 @@ open transition releases the holder. Replay verifies only these live proofs:
   that sequence in `work` order, including any required chain seal. A prior
   terminal later reopened before the resolution does not prove it; an immutable
   terminal proof stays valid when the target reopens only after the resolution.
-  A valid archived terminal inventory projection also proves a resolution, as it
+  A valid terminal v2 inventory projection also proves a resolution, as it
   is host-validated. Active, incomplete, unsealed or missing targets do not
   prove a resolution. Sequential non-overlapping waits are allowed; overlapping
   active waits cannot both prove terminal evidence, so no separate global cycle
@@ -217,9 +217,12 @@ The declared `item` index selects only candidates for this item, including
 scheduled messages. A same-item future row has `removed: false` and
 `message: null`; replay refuses it until it is due in a fresh view. Scheduled
 messages for other items do not enter the proof, before or after delivery.
-An indexed tombstone for this item also makes replay unknown. If a retained
-historical removal has no recoverable item key, the query refuses rather than
-claiming a complete thread. The `message` projection gives the complete `body`
+An indexed tombstone for this item also makes replay unknown. A removed v2
+inventory projection remains visible as a tombstone while any older candidate
+it references survives. Standalone v1 inventory records are archival only;
+re-run inventory conversion once on existing projects that rely on them. If a
+retained historical removal has no recoverable item key, the query refuses
+rather than claiming a complete thread. The `message` projection gives the complete `body`
 and `refs` of a visible message, including list-valued fields, and creates no
 delivery fact.
 

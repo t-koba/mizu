@@ -34,13 +34,20 @@ interleaving with an incomplete generation fail closed.
 and supply the declared work schema. Queries that may contain live
 outside-fact resolutions must select the kernel ``at`` metadata. It ignores
 visible rows for other items and fails closed on removed rows or null messages
-with unavailable attribution. An exhausted query with no rows yields no view,
+with unavailable attribution, except for a removed inventory candidate that a
+later live host v2 projection for the same item supersedes: that projection
+must authenticate as host, bind its body and refs in its id, and list the
+tombstone id in its refs. A removed newest v2 projection, a malformed row, or
+an unrelated tombstone still fails closed. An exhausted query with no rows
+yields no view,
 not evidence of an absent wait.
 
 ``project(messages)`` replays kernel rows in queue order. In lifecycle chains,
 ``item`` seeds revision 1 and a ``transition`` advances exactly one revision
-and replaces the declared field set; partial inventory projections remain a
-separate fallback. A ``wait`` is valid only for ``blocked`` or
+and replaces the declared field set. A host v2 inventory projection whose id
+binds its body and refs is a separate fallback. Legacy v1 inventory rows are
+archival only; re-run inventory conversion once to make those items replayable
+as inventory. A ``wait`` is valid only for ``blocked`` or
 ``doing`` state and appears at most once per revision; each blocked seed or
 transition must be followed by its same-revision wait before any later event or
 end of thread, while a doing wait is optional. A valid wait adds its parsed
@@ -72,7 +79,7 @@ reopens a blocked revision for its current holder. Live evidence must match a
 trusted snapshot/message lookup or the exact terminal projection that is the
 target's last validated state before the resolution sequence: the selected
 ``rev``/``state``/``digest`` of a fully replayed target history proven complete
-before the resolution, including a valid archived terminal inventory
+before the resolution, including a valid terminal v2 inventory
 projection. A prior terminal later reopened before the resolution does not
 prove it; an immutable terminal proof stays valid when the target reopens only
 after the resolution. Claims against incomplete, unsealed, active or missing
@@ -87,9 +94,9 @@ is the durable work-item event ceiling, not the evidence-object ceiling.
 Duplicate message ids, unknown kinds, duplicate seeds, gaps, conflicts and
 malformed or unbounded values fail closed. A v2 chain is selected only after a
 matching post-chain seal validates; an unsealed prefix leaves the prior
-inventory/v1 view selected. Version-2 seals restore audited reopen markers for
-archival done-to-open transitions. Live challenges require a proof-bearing prior
-completion, authenticated worker author and bounded reason. Explicitly linked
+v2 inventory or v1 chain view selected. Version-2 seals restore audited reopen
+markers for archival done-to-open transitions. Live challenges require a
+proof-bearing prior completion, authenticated worker author and bounded reason. Explicitly linked
 live descendants extend a sealed chain; forks and unlinked events fail closed.
 The result is one current view per item, sorted by id, with the fields of its
 latest declared body plus parsed ``wait`` and verified ``reopen`` when present.
@@ -110,10 +117,10 @@ from pathlib import Path
 
 from convert_work import (
     CHAIN_SEAL_REASON, ConversionError, IDENTIFIER, ITEM_ID, MAX_EVENT_BYTES,
-    MAX_REOPEN_EVENTS, MAX_REOPEN_REV, MAX_REVISIONS, MAX_TEXT, bounded, canonical,
+    MAX_REOPEN_EVENTS, MAX_REOPEN_REV, MAX_REVISIONS, MAX_TEXT, MESSAGE_ID, bounded, canonical,
     chain_manifest, chain_message_id, chain_seal_id, cli,
     declaration, declared,
-    integer, legacy_chain_message_id, message_id as inventory_message_id,
+    integer, inventory_version, legacy_chain_message_id,
     origin_field, reject_constant, scope_field, validate,
 )
 
@@ -122,7 +129,6 @@ from mizu.fs import DIGEST
 QUEUE = "work"
 PAGE_LIMIT = 512
 MAX_PAGES = 64
-MESSAGE_ID = re.compile(r"[0-9a-f]{32}\Z")
 EVENT_KINDS = frozenset({"item", "transition", "wait", "completion"})
 KINDS = EVENT_KINDS
 TERMINAL = frozenset({"done", "dropped"})
@@ -882,7 +888,7 @@ def project(messages, schema=None, *, snapshot_lookup: FactLookup | None = None,
     complete before that sequence by a fully replayed target history. A prior
     terminal later reopened before the resolution does not prove it; an
     immutable terminal proof stays valid when the target reopens only after
-    the resolution. A valid archived terminal inventory projection also proves
+    the resolution. A valid terminal v2 inventory projection also proves
     a resolution. Incomplete, unsealed, active or missing targets do not.
     Validation uses bounded per-item summaries (terminal revisions plus a
     state timeline) and never rescans history per claim.
@@ -913,13 +919,17 @@ def project(messages, schema=None, *, snapshot_lookup: FactLookup | None = None,
         elif kind in EVENT_KINDS and message_id == legacy_chain_message_id(item, rev, kind):
             legacy_events.setdefault(item, []).append((row, body))
             legacy_ids.add(message_id)
-        elif (kind == "item" and
-              message_id == inventory_message_id(item, rev, body["status"])):
-            inventories.setdefault(item, []).append((row, body))
-            inventory_ids.add(message_id)
         elif kind == "transition" and body.get("reason") == CHAIN_SEAL_REASON:
             seals.setdefault(item, []).append((row, body, checked_seal(row, body)))
             seal_ids.add(message_id)
+        else:
+            version = inventory_version(body, message_id, row.get("refs"))
+            if version:
+                inventory_ids.add(message_id)
+                # A removed standalone v1 successor could expire while an
+                # older v1 projection survives, so v1 is never a fallback.
+                if version == 2:
+                    inventories.setdefault(item, []).append((row, body))
 
     non_live_ids = non_live_message_ids(v2_ids, seal_ids, legacy_ids, inventory_ids)
     for item_rows in all_items.values():
@@ -1059,7 +1069,9 @@ def project(messages, schema=None, *, snapshot_lookup: FactLookup | None = None,
             states[item] = view
             terminal_index[item] = terminals
             timeline_index[item] = timeline
-        else:
+        elif live_rows:
+            if any(row["id"] in inventory_ids for row, _ in item_rows):
+                raise ConversionError("live work events require a sealed v2 chain")
             validate_native_events(live_rows)
             proofs: list = []
             timeline: list = []
@@ -1077,7 +1089,7 @@ def project(messages, schema=None, *, snapshot_lookup: FactLookup | None = None,
     # target's last validated state before the resolution sequence. A prior
     # terminal later reopened before the resolution does not prove it; an
     # immutable terminal proof stays valid when the target reopens only after
-    # the resolution. Valid archived inventory projections also prove a
+    # the resolution. Valid terminal v2 inventory projections also prove a
     # resolution; incomplete, unsealed, active or missing targets do not. The
     # bounded per-item summaries above make each claim one terminal lookup
     # plus one timeline predecessor lookup. Sequential non-overlapping waits
@@ -1108,6 +1120,7 @@ def project_query_pages(pages: Iterable[tuple[str | None, dict]], item: str,
     expected = view_at = None
     used_cursors = set()
     rows: dict[int, dict] = {}
+    tombstones: dict[int, str] = {}
     for cursor, page in pages:
         if cursor != expected or cursor in used_cursors:
             raise ConversionError("broken work query cursor chain")
@@ -1132,7 +1145,19 @@ def project_query_pages(pages: Iterable[tuple[str | None, dict]], item: str,
             if not isinstance(raw, dict):
                 raise ConversionError("work query row is not an object")
             message = raw.get("message")
-            if raw.get("removed") is not False or message is None:
+            removed = raw.get("removed")
+            if removed is True and message is None:
+                seq = raw.get("seq")
+                identifier = raw.get("id")
+                if (type(seq) is not int or seq < 1
+                        or not isinstance(identifier, str)
+                        or not MESSAGE_ID.fullmatch(identifier)):
+                    raise ConversionError("malformed work query row")
+                if seq in rows or seq in tombstones:
+                    raise ConversionError("duplicate work query sequence")
+                tombstones[seq] = identifier
+                continue
+            if removed is not False or message is None:
                 raise ConversionError("work query row is removed, null or missing its removal flag")
             if not isinstance(message, dict) or set(message) != {"body", "refs"}:
                 raise ConversionError("malformed work query message")
@@ -1150,12 +1175,25 @@ def project_query_pages(pages: Iterable[tuple[str | None, dict]], item: str,
                 raise ConversionError("malformed work query item id")
             if candidate != item:
                 continue  # Other visible scheduled messages are not this thread.
-            if row["seq"] in rows:
+            if row["seq"] in rows or row["seq"] in tombstones:
                 raise ConversionError("duplicate work query sequence")
             rows[row["seq"]] = row
 
     if view_at is None or expected is not None:
         raise ConversionError("work query history is incomplete")
+    for tomb_seq, tomb_id in tombstones.items():
+        superseded = False
+        for seq, live in rows.items():
+            if seq <= tomb_seq or live.get("author") != "host":
+                continue
+            refs = live.get("refs")
+            if not isinstance(refs, list) or tomb_id not in refs:
+                continue
+            if inventory_version(live["body"], live["id"], refs) == 2:
+                superseded = True
+                break
+        if not superseded:
+            raise ConversionError("work query row is removed, null or missing its removal flag")
     return project([rows[seq] for seq in sorted(rows)], schema,
                    snapshot_lookup=snapshot_lookup, message_lookup=message_lookup)
 
