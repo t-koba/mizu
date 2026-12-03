@@ -1,14 +1,12 @@
 """The shipped template and example userland share the core queue model."""
 import json
-import tempfile
 from dataclasses import replace
 import tomllib
 import unittest
 from pathlib import Path
 
 import support  # noqa: F401  (puts src on the path)
-from mizu.errors import Denied
-from mizu.kernel import QueueStore, parse_queues
+from mizu.kernel import parse_queues
 
 ROOT = Path(__file__).resolve().parents[1]
 NAMES = {"proposals", "questions", "notices", "work"}
@@ -49,6 +47,7 @@ class ShippedQueueDeclarations(unittest.TestCase):
         self.assertEqual(retirements.query_indexes, ("candidate",))
         self.assertEqual(retirements.retain_days, 31)
         self.assertTrue(retirements.expire_unread)
+        self.assertEqual(retirements.expire_with_ref_targets, ("work_catalog",))
         self.assertIn("role:*", retirements.read)
         self.assertEqual(catalog.operation_retain_days, 30)
         self.assertEqual(retirements.operation_retain_days, 30)
@@ -89,41 +88,6 @@ class ShippedQueueDeclarations(unittest.TestCase):
                 self.assertEqual(fields["rev"].min, 1)
                 self.assertEqual(fields["rev"].max, 256)
                 self.assertEqual(fields["checks"].max_items, 64)
-
-    def test_catalog_retirement_expiry_releases_candidate_tombstone(self):
-        queues = declarations(ROOT / "examples/development/queues.toml")
-        old = "2020-01-01T00:00:00+00:00"
-        now = "2026-01-01T00:00:00+00:00"
-        item = "wi_" + "1" * 32
-        with tempfile.TemporaryDirectory() as directory:
-            store = QueueStore(Path(directory), queues)
-            seed = store.append("work", {"kind": "item", "item": item, "status": "open"},
-                                "role:worker", now=old)
-            completion = store.append(
-                "work", {"kind": "completion", "item": item, "status": "done"},
-                "role:worker", now=old)
-            candidate = store.append(
-                "work_catalog", {"kind": "active", "item": item,
-                                 "seed_event": seed["id"]},
-                "role:worker", now=old)
-            receipt = store.append(
-                "work_catalog_retirements",
-                {"kind": "retirement", "item": item, "seed_event": seed["id"],
-                 "candidate": candidate["id"], "completion": completion["id"]},
-                "role:worker", refs=[candidate["id"], completion["id"]], now=old)
-            store.remove(candidate["id"], "role:worker", now=old)
-            self.assertIn("removed", store.message(candidate["id"], "role:worker", now=old))
-            self.assertTrue(store._refs_to(candidate["id"]))
-
-            self.assertEqual(store.read("work_catalog_retirements", "role:worker", now=now)
-                             ["messages"], [])
-            with self.assertRaises(Denied):
-                store.message(receipt["id"], "role:worker", now=now)
-            self.assertEqual(store._refs_to(candidate["id"]), [])
-
-            store.read("work_catalog", "role:worker", now=now)
-            with self.assertRaises(Denied):
-                store.message(candidate["id"], "role:worker", now=now)
 
     def test_development_completion_policy_matches_shipped_default(self):
         config = tomllib.loads(
@@ -223,23 +187,21 @@ class ShippedQueueDeclarations(unittest.TestCase):
                 "work_catalog.existing_candidate_write",
                 "caller must separately establish source/queue equality and quiescence",
                 "planning does not write anything, prove bulk coverage or change work authority",
-                "retain_days = 31",
+                "minimum age of 31 days",
                 "`expire_unread = true`",
-                "age expiry removes an unconsumed receipt after 31 days even though readers include `role:*`",
-                "live references keep the candidate tombstone visible until that receipt expires",
-                "normal retirement then releases those outgoing refs",
-                "burst within the retention horizon can still exceed the bounded global catalog page limit",
-                "active work is never removed by age",
+                '`expire_with_ref_targets = ["work_catalog"]`',
+                "candidate tombstone in the same durable cleanup",
+                "one fresh bounded recheck of the catalog index filtered to that exact candidate id",
+                "active work never ages out",
                 "only `role:worker` may write receipts",
                 "refs` exactly `[candidate, completion]`",
                 "work-catalog-retirement-v1",
-                "yields indexed removal tombstones instead of dropping",
-                "exactly one complete, live, authenticated receipt is found by indexed `body.candidate`",
+                "exactly one complete, live, authenticated receipt by indexed `body.candidate`",
                 "terminal completion belongs to that candidate generation",
                 "older generation receipt after a valid done-to-open reopen",
                 "continued` terminal qualifies only when its exact outgoing edge replays",
-                "missing, removed, null, duplicate, malformed or incomplete receipt",
-                "at most 64 pages of up to 64 rows each"):
+                "removed, duplicate, malformed or incomplete evidence is always an error",
+                "64 pages of up to 64 rows by default"):
             with self.subTest(instruction=instruction):
                 self.assertIn(instruction, catalog)
         readme = (ROOT / "examples/development/README.md").read_text(encoding="utf-8")
@@ -247,9 +209,7 @@ class ShippedQueueDeclarations(unittest.TestCase):
         self.assertIn("The `work` queue is a projection until the stage-3 work-item lifecycle cutover",
                       flat_readme)
         self.assertIn("remain evidence or advisory indexes, never lifecycle authority", flat_readme)
-        self.assertIn("unread receipts expire despite wildcard readers", flat_readme)
-        self.assertIn("tombstones retire once their own operation-retention horizon has passed", flat_readme)
-        self.assertIn("A burst within that horizon can still exceed the bounded global page limit and fail closed",
+        self.assertIn("A burst of live candidates or still-retained receipts can exceed that bound",
                       flat_readme)
         self.assertIn("Active candidates never expire by age", flat_readme)
         self.assertIn("only the host or operator can remove conversion evidence", flat_readme)

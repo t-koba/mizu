@@ -417,18 +417,19 @@ activation revision so the old receipt cannot be mistaken for a successful
 restore. Do not interleave cleanup with a pending activation.
 
 Retirement receipts live in the separate `work_catalog_retirements` queue
-because active candidates need `retain_days = 0` while retirement evidence
-needs a finite lifetime. The queue declares `retain_days = 31` and
-`expire_unread = true`, so age expiry removes an unconsumed receipt after 31
-days even though readers include `role:*`. Its live references keep the
-candidate tombstone visible until that receipt expires; normal retirement then
-releases those outgoing refs, and the tombstone can expire once its own
-operation-retention horizon has passed. This bounds historical growth without
-weakening the reader ACL or skipping proof. A burst within the retention
-horizon can still exceed the bounded global catalog page limit, which remains a
-fail-closed result rather than a truncated discovery. Active
-work is never removed by age. Only `role:worker` may write receipts; the queue
-grants no removal or replacement. Each receipt body is exactly
+because active candidates need `retain_days = 0`, while receipts need age-based
+cleanup that remains coupled to candidate state. The queue declares a minimum
+age of 31 days and
+`expire_unread = true`, so wildcard readers do not prevent expiry.
+`expire_with_ref_targets = ["work_catalog"]` keeps the receipt live past day 31
+if its candidate is still live or its tombstone cannot yet retire. In
+particular, the candidate's removal operation has its own 30-day retention
+window, starting at removal, and any other referrer still holds the tombstone.
+When the receipt expires it releases both refs and retires the eligible
+candidate tombstone in the same durable cleanup; the `work` completion ref
+is not a retention dependency in this direction. Active work never ages out.
+Only `role:worker` may write receipts; the queue grants no removal or
+replacement. Each receipt body is exactly
 `{kind: "retirement", item: "wi_<32hex>", seed_event: "<32hex>",
 candidate: "<32hex>", completion: "<32hex>"}` with `refs` exactly
 `[candidate, completion]`, no delivery delay and no replacement. The receipt
@@ -438,26 +439,30 @@ characters of SHA-256 over canonical JSON (including the trailing LF) of
 
 `work_catalog.project_catalog(queue_query, schema, *, item=None, limit=64,
 page_limit=64)` uses granted `queue_query` calls scoped via `body.kind=active`
-for listing or `body.item` for lookup. It yields indexed removal tombstones instead of dropping
-them. An active-index tombstone is skipped only after exactly one complete,
-live, authenticated receipt is found by indexed `body.candidate`, with exact
-schema, refs, authorship, delay and replacement checks. The reader then replays
+for listing or `body.item` for lookup. The index includes removal tombstones.
+For each surviving tombstone the reader requires exactly one complete, live,
+authenticated receipt by indexed `body.candidate`, with exact schema, refs,
+authorship, delay and replacement checks. It then replays
 the exact indexed `work` thread and verifies that receipt's terminal completion
 belongs to that candidate generation, including an older generation receipt
 after a valid done-to-open reopen. `project_thread` already validates
 continuation edges, so a `continued` terminal qualifies only when its exact
-outgoing edge replays. Missing, removed, null, duplicate, malformed or
-incomplete receipt or thread evidence fails closed. It reads at most 64 pages
-of up to 64 rows each by default for catalog and retirement reads; callers
-may choose smaller positive bounds. It verifies each live candidate
+outgoing edge replays. On the first read across the expiry boundary, the
+receipt lookup itself may retire both records after the catalog pages were
+read. Only an exhausted empty receipt lookup permits one fresh bounded recheck
+of the catalog index filtered to that exact candidate id. If the id remains,
+the receipt is missing and the read fails closed; removed, duplicate, malformed
+or incomplete evidence is always an error. Each indexed lookup is limited to
+64 pages of up to 64 rows by default; callers may choose smaller positive
+bounds. A burst that exceeds the bound fails closed. It verifies each live candidate
 against the exact indexed `work` thread, using the same trusted
 snapshot/message lookups as work replay where needed. Malformed, duplicate,
 dangling or mismatched rows and incomplete evidence refuse the query rather
 than return a partial list. The `active` and `stale` lists include the candidate and its replayed `view`;
 stale rows also carry the exact validated `completion_event` for receipt
-planning. Terminal rows never count as active. Reads are
-non-consuming and do not remove rows. Catalog, retirement and thread queries
-are separate reads, not a transaction.
+planning. Terminal rows never count as active. Reads are non-consuming and
+request no removal; the kernel still runs normal retention housekeeping.
+Catalog, retirement and thread queries are separate reads, not a transaction.
 
 ## work_lineage
 

@@ -1,4 +1,5 @@
 """Exercise the advisory catalog against the real indexed queue, before cutover."""
+import datetime as dt
 import sys
 import tempfile
 import unittest
@@ -8,7 +9,7 @@ from unittest.mock import patch
 from test_work_view import ITEM_A, ITEM_B, QUEUES, SCHEMA, VIEW_SCRIPT, proof_fields, row
 
 from mizu.errors import Denied
-from mizu.kernel import parse_queues
+from mizu.kernel import parse_queues, queue_query as query_module
 from mizu.kernel.queue_query import query_queue
 from mizu.kernel.queues import QueueStore
 
@@ -293,6 +294,53 @@ class WorkCatalog(unittest.TestCase):
         self.assertEqual(self.project(item=ITEM_A), {"active": [], "stale": []})
         self.assertEqual(self.project(), {"active": [], "stale": []})
         self.assertIn((catalog.RETIREMENTS_QUEUE, {"field": "body.candidate", "value": self.catalog["id"]}, None), self.reads)
+
+    def test_first_listing_at_coupled_retirement_expiry(self):
+        def day(number):
+            return (dt.datetime(2026, 1, 1, tzinfo=dt.timezone.utc)
+                    + dt.timedelta(days=number)).isoformat()
+
+        # QUEUES and SCHEMA come from the shipped development declaration.
+        for removal_day, first_expired in ((0, 32), (3, 33)):
+            with self.subTest(removal_day=removal_day), tempfile.TemporaryDirectory() as root:
+                self.store = QueueStore(Path(root), parse_queues(QUEUES))
+                with patch.object(query_module, "now", return_value=day(0)) as clock:
+                    # A surviving entry forces the first listing to page past
+                    # the newer tombstone before proof lookups can mutate it.
+                    for request in catalog.activation_writes(event("item", ITEM_B, 1, 4)):
+                        self.write(request, now=day(0))
+                    self.write(self.catalog, now=day(0))
+                    self.write(self.seed, now=day(0))
+                    self.write(event("transition", ITEM_A, 2, 2, status="done"), now=day(0))
+                    self.write(event("completion", ITEM_A, 2, 3, status="done", **proof_fields({})),
+                               now=day(0))
+                    receipt = catalog.retirement_write(self.query, SCHEMA, ITEM_A)
+                    proof = self.write(receipt, now=day(0))
+                    candidate_id = self.catalog["id"]
+                    removal = self.store.remove(candidate_id, "role:worker", now=day(removal_day))
+                    if removal_day:
+                        clock.return_value = day(32)
+                        self.assertEqual(self.project(item=ITEM_A), {"active": [], "stale": []})
+                        self.assertEqual(self.store._message(catalog.RETIREMENTS_QUEUE, proof["seq"])["id"],
+                                         proof["id"])
+                        self.assertIsNotNone(self.store._removed(catalog.QUEUE, removal["seq"]))
+
+                    clock.return_value = day(first_expired)
+                    self.reads.clear()
+                    result = self.project(limit=1)
+                    self.assertEqual([entry["item"] for entry in result["active"]], [ITEM_B])
+                    self.assertEqual(result["stale"], [])
+                    fresh_queries = [queue for queue, _, cursor in self.reads if cursor is None]
+                    self.assertEqual(fresh_queries, [catalog.QUEUE, catalog.RETIREMENTS_QUEUE,
+                                                     catalog.QUEUE, "work"])
+                    # Observe without another retention pass on either queue.
+                    self.assertIsNone(self.store._message(catalog.RETIREMENTS_QUEUE, proof["seq"]))
+                    self.assertIsNone(self.store._removed(catalog.QUEUE, removal["seq"]))
+                    self.assertIsNone(self.store._id_pointer(candidate_id))
+                    dead_name = f"{removal['seq']:020d}.json"
+                    for phase in (0, 1):
+                        self.assertFalse((self.store.root / "queues" / catalog.QUEUE
+                                          / f"dead-{phase}" / dead_name).exists())
 
     def test_malformed_and_duplicate_receipts_refuse(self):
         self.write(self.catalog)

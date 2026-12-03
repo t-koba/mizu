@@ -176,6 +176,7 @@ class QueueDeclarations(unittest.TestCase):
         self.assertEqual((empty["tasks"].replace, empty["tasks"].remove), ((), ()))
         self.assertEqual((queues["tasks"].retain_days, queues["checks"].retain_days), (1, 30))
         self.assertFalse(queues["checks"].expire_unread)
+        self.assertEqual(queues["checks"].expire_with_ref_targets, ())
         expiring = parse_queues({**DECLARATIONS,
                                  "checks": {**DECLARATIONS["checks"], "expire_unread": True}})
         self.assertTrue(expiring["checks"].expire_unread)
@@ -235,6 +236,11 @@ class QueueDeclarations(unittest.TestCase):
             base + 'expire_unread = 1\n',
             base + 'retain_days = 0\nexpire_unread = true\n',
             base + 'retain_last = 1\nexpire_unread = true\n',
+            base + 'expire_with_ref_targets = "q"\n',
+            base + 'expire_with_ref_targets = ["missing"]\n',
+            base + 'expire_with_ref_targets = ["q", "q"]\n',
+            base + 'retain_days = 0\nexpire_with_ref_targets = ["q"]\n',
+            base + 'retain_last = 1\nexpire_with_ref_targets = ["q"]\n',
             base + 'schema = 1\n',
             base + 'schema.title = {type = "string", bogus = 1}\n',
             base + 'schema.title = {type = "money"}\n',
@@ -1220,6 +1226,73 @@ class QueueStoreTests(unittest.TestCase):
 
         with self.assertRaises(Denied):
             store.message(message["id"], "role:alpha", now=NOW)
+
+    def test_age_expiry_can_couple_to_named_ref_targets_and_replay_cleanup(self):
+        common = {"write": ["host"], "read": ["host", "role:*"], "remove": ["host"]}
+        expiring = {**common, "retain_days": 1, "expire_unread": True}
+        queues = parse_queues({
+            "coupled": {**expiring, "expire_with_ref_targets": ["target"]},
+            "plain": expiring,
+            "target": {**common, "retain_days": 0, "operation_retain_days": 2},
+            "other": {**common, "retain_days": 0},
+        })
+        root = self.root / "coupled-expiry"
+        store = QueueStore(root, queues)
+        target = store.append("target", {}, "host", now=NOW)
+        pin = store.append("other", {}, "host", refs=[target["id"]], now=NOW)
+        coupled = store.append("coupled", {}, "host", refs=[target["id"]], now=NOW)
+        unrelated = store.append("coupled", {}, "host", refs=[pin["id"]], now=NOW)
+        plain = store.append("plain", {}, "host", refs=[target["id"]], now=NOW)
+
+        store.read("plain", "host", now=SOONER)
+        store.read("coupled", "host", now=SOONER)
+        self.assertIsNone(store._message("plain", plain["seq"]))
+        self.assertIsNone(store._message("coupled", unrelated["seq"]))
+        self.assertIsNotNone(store._message("coupled", coupled["seq"]))  # live named target
+        store.remove(target["id"], "host", now=SOONER)
+        store.read("target", "host", now=LATER)
+        store.read("coupled", "host", now=LATER)
+        self.assertIsNotNone(store._message("coupled", coupled["seq"]))  # removal still retryable
+
+        store.read("target", "host", now=EVEN_LATER)
+        store.read("coupled", "host", now=EVEN_LATER)
+        self.assertIsNotNone(store._message("coupled", coupled["seq"]))  # other referrer
+        store.remove(pin["id"], "host", now=EVEN_LATER)
+        with (patch.object(store, "_retire_tombstone", side_effect=OSError("interrupted coupled cleanup")),
+              self.assertRaisesRegex(OSError, "interrupted coupled cleanup")):
+            store.read("coupled", "host", now=EVEN_LATER)
+        self.assertEqual(store._refs_to(target["id"]), [])
+        self.assertIsNotNone(store._removed("target", target["seq"]))
+        self.assertTrue(store._retire_pending(coupled["id"]))
+
+        reopened = QueueStore(root, queues)
+        reopened.read("coupled", "host", now=EVEN_LATER)  # no target sweep
+        self.assertIsNone(reopened._message("coupled", coupled["seq"]))
+        self.assertIsNone(reopened._removed("target", target["seq"]))
+        self.assertIsNone(reopened._id_pointer(target["id"]))
+        self.assertFalse(reopened._retire_pending(coupled["id"]))
+
+    def test_coupled_expiry_fails_closed_if_target_ref_index_is_missing(self):
+        common = {"write": ["host"], "read": ["host"], "remove": ["host"]}
+        queues = parse_queues({
+            "proof": {**common, "retain_days": 1, "expire_unread": True,
+                      "expire_with_ref_targets": ["target"]},
+            "target": {**common, "retain_days": 0, "operation_retain_days": 2},
+        })
+        root = self.root / "missing-target-ref-index"
+        store = QueueStore(root, queues)
+        target = store.append("target", {}, "host", now=NOW)
+        proof = store.append("proof", {}, "host", refs=[target["id"]], now=NOW)
+        store.remove(target["id"], "host", now=SOONER)
+        # Compact the target operation but leave its tombstone pinned by proof.
+        store.read("target", "host", now=EVEN_LATER)
+        self.assertIsNotNone(store._id_pointer(target["id"]))
+        (root / "queues" / "refs" / target["id"] / "to.json").unlink()
+
+        # A missing reverse index is not evidence that the source ref vanished.
+        store.read("proof", "host", now=EVEN_LATER)
+        self.assertIsNotNone(store._message("proof", proof["seq"]))
+        self.assertIsNotNone(store._id_pointer(target["id"]))
 
     def test_refused_append_does_not_poison_recovery(self):
         # checks grants host both writing and reading, so a host-authored

@@ -241,6 +241,7 @@ class Queue:
     operation_retain_days: int = DEFAULT_OPERATION_RETAIN_DAYS
     query_indexes: tuple[str, ...] = ()
     expire_unread: bool = False
+    expire_with_ref_targets: tuple[str, ...] = ()
 
 
 def _field(name: str, raw: Any, where: str, *, nested: bool = False) -> QueueField:
@@ -290,7 +291,7 @@ def parse_queues(raw: Any) -> Mapping[str, Queue]:
         _name(name, where)
         _keys(spec, frozenset({"write", "read", "wake", "retain_days", "retain_last",
                                "schema", "replace", "remove", "remove_wake", "operation_retain_days",
-                               "query_indexes", "expire_unread"}), where)
+                               "query_indexes", "expire_unread", "expire_with_ref_targets"}), where)
         write = _principals(spec.get("write"), f"{where}.write")
         read = _principals(spec.get("read"), f"{where}.read")
         wake = _principals(spec["wake"], f"{where}.wake") if "wake" in spec else ()
@@ -334,6 +335,13 @@ def parse_queues(raw: Any) -> Mapping[str, Queue]:
             raise ConfigError(f"{where}.expire_unread must be a boolean")
         if expire_unread and (days == 0 or retain_last is not None):
             raise ConfigError(f"{where}.expire_unread requires positive retain_days and no retain_last")
+        ref_targets = spec.get("expire_with_ref_targets", [])
+        if (not isinstance(ref_targets, list)
+                or any(not isinstance(target, str) or target not in raw for target in ref_targets)
+                or len(set(ref_targets)) != len(ref_targets)):
+            raise ConfigError(f"{where}.expire_with_ref_targets must list distinct declared queues")
+        if ref_targets and (days == 0 or retain_last is not None):
+            raise ConfigError(f"{where}.expire_with_ref_targets requires positive retain_days and no retain_last")
         operation_days = retention_days("operation_retain_days", DEFAULT_OPERATION_RETAIN_DAYS)
         schema = spec.get("schema", {})
         if not isinstance(schema, Mapping):
@@ -351,7 +359,7 @@ def parse_queues(raw: Any) -> Mapping[str, Queue]:
                              retain_last=retain_last, fields=MappingProxyType(fields),
                              replace=replace, remove=remove, remove_wake=remove_wake,
                              operation_retain_days=operation_days, query_indexes=tuple(sorted(indexes)),
-                             expire_unread=expire_unread)
+                             expire_unread=expire_unread, expire_with_ref_targets=tuple(ref_targets))
     return MappingProxyType(result)
 
 
@@ -1199,17 +1207,23 @@ class QueueStore:
         self._write_once(active if self._present(active) else self._dead_directory(queue, 1 - phase) / name,
                          {"id": message_id})
 
-    def _retire_tombstone(self, queue: str, seq: int, message_id: str, state: dict,
-                          stamp: dt.datetime, age: dt.timedelta) -> bool:
-        pointer = self._id_pointer(message_id)
-        if pointer is None or (pointer["queue"], pointer["seq"]) != (queue, seq):
-            return True  # replay after pointer unlink, possibly after id reuse
-        # A removed tail has no incoming referrer. Keep its tombstone while
-        # any exact outgoing target identity remains, so scoped readers cannot
-        # mistake the surviving prefix for a complete thread. Queue/seq pins
-        # keep later reuse of the same message id from extending this hold.
+    def _tombstone_eligible(self, message_id: str, pointer: dict, state: dict,
+                            stamp: dt.datetime, age: dt.timedelta, *,
+                            releasing: tuple[str, str, int] | None = None) -> bool:
+        queue, seq = pointer["queue"], pointer["seq"]
+        # A removed tail stays visible while any exact outgoing target identity
+        # remains, so scoped readers cannot mistake the surviving prefix for a
+        # complete thread. A coupled source may discount only its own ref.
+        referrers = self._refs_to(message_id)
+        if releasing is None:
+            if referrers:
+                return False
+        elif (len(referrers) != 1 or not isinstance(referrers[0], dict)
+              or (referrers[0].get("id"), referrers[0].get("queue"),
+                  referrers[0].get("seq")) != releasing):
+            return False
         if (self._present(self._body_path(queue, seq))
-                or self._retire_pending(message_id) or self._refs_to(message_id)
+                or self._retire_pending(message_id)
                 or any((target := self._id_pointer(ref)) is not None
                        and (target["queue"], target["seq"]) == (ref_queue, ref_seq)
                        for ref, ref_queue, ref_seq in pointer.get("retained_refs", ()))
@@ -1217,21 +1231,32 @@ class QueueStore:
                 or ("legacy_at" not in pointer and not {"operation", "removal"} & pointer.keys())
                 or ("legacy_at" in pointer and stamp - _instant(pointer["legacy_at"], "legacy id time") < age)
                 or any(self._pointer_operation(message_id, pointer, key, state) is not None
-                       for key in ("operation", "removal"))):
+                       for key in ("operation", "removal"))
+                or seq > self._stored_head(queue)):
+            return False
+        if not self._removed_record_present(queue, seq):
+            return True
+        fact = self._removed(queue, seq)
+        return (fact is not None and fact.get("id") == message_id
+                and bool({"removal", "legacy_at"} & pointer.keys()))
+
+    def _retire_tombstone(self, queue: str, seq: int, message_id: str, state: dict,
+                          stamp: dt.datetime, age: dt.timedelta, *, dequeue: bool = False) -> bool:
+        pointer = self._id_pointer(message_id)
+        if pointer is None or (pointer["queue"], pointer["seq"]) != (queue, seq):
+            return True  # replay after pointer unlink, possibly after id reuse
+        if not self._tombstone_eligible(message_id, pointer, state, stamp, age):
             return False
         removed_path = self.root / self._relative(queue, "removed", f"{seq:020d}.json")
-        if seq > self._stored_head(queue):
-            return False
         if self._present(removed_path):
-            fact = self._removed(queue, seq)
-            if (fact is None or fact.get("id") != message_id
-                    or not {"removal", "legacy_at"} & pointer.keys()):
-                return False  # no corrupt or ambiguous fact is evidence
             if seq > self._retained(queue):
                 self._record_pruned(queue, seq)
             self._invalidate_query_key(queue)
         self._unlink_synced(removed_path)
         self._expire_query_keys(queue, seq, seq)
+        if dequeue:
+            for phase in (0, 1):
+                self._unlink_synced(self._dead_directory(queue, phase) / f"{seq:020d}.json")
         self._unlink_synced(self.root / self._relative("ids", message_id + ".json"))
         return True
 
@@ -3033,7 +3058,7 @@ class QueueStore:
             if directory.exists():
                 sync_dir(directory)
 
-    def _finish_retirement(self, intent: Mapping) -> None:
+    def _finish_retirement(self, intent: Mapping, *, stamp: dt.datetime | None = None) -> None:
         path = self._retire_path(intent["id"])
         queue, seq = intent["queue"], intent["seq"]
         if intent.get("pruned", False):
@@ -3046,12 +3071,28 @@ class QueueStore:
             self._unlink_synced(self._replaced_path(queue, seq))
         if intent.get("replaces") is not None:
             self._unlink_replacement(intent["replaces"], "next", intent)
+        targets = self.queues[queue].expire_with_ref_targets if intent.get("pruned", False) else ()
         for ref in intent["refs"]:
             self._remove_ref(ref, intent["id"])
+            if not targets:
+                continue
+            # Run even if the ref was gone on entry (interrupted cleanup),
+            # before retiring the source intent that makes this replayable.
+            pointer = self._id_pointer(ref)
+            if pointer is None:
+                # Replay can see a target id unlink whose directory sync failed.
+                ids = self.root / self._relative("ids")
+                if ids.exists():
+                    sync_dir(ids)
+            elif (target := pointer["queue"]) in targets and not self._is_migration_pending():
+                self._retire_tombstone(target, pointer["seq"], ref, self._operation_state(target),
+                                       stamp or _instant(clock(), "now"),
+                                       dt.timedelta(days=self.queues[target].operation_retain_days),
+                                       dequeue=True)
         self._retire_pointer(intent, path)
 
     def _remove_message(self, queue: str, seq: int, message: Mapping, *,
-                        pruned: bool = True) -> None:
+                        pruned: bool = True, stamp: dt.datetime | None = None) -> None:
         """Record exact evidence before unlink and keep dependent cleanup replayable."""
         if (not isinstance(message, Mapping) or message.get("queue") != queue
                 or message.get("seq") != seq):
@@ -3088,7 +3129,7 @@ class QueueStore:
         if covered:
             # Count retention can leave a referenced body below the prefix.
             self._clear_pruned(queue, seq)
-        self._finish_retirement(intent)
+        self._finish_retirement(intent, stamp=stamp)
 
     def _remove_ref(self, target: str, message_id: str) -> None:
         entries = self._refs_to(target)
@@ -3166,7 +3207,6 @@ class QueueStore:
             cutoff = stamp - dt.timedelta(days=declaration.retain_days)
         except OverflowError:
             return
-
         def retirement_status(message: dict, seq: int) -> str:
             try:
                 if _instant(message["at"], "message time") > cutoff:
@@ -3182,6 +3222,32 @@ class QueueStore:
                             for reader in declaration.read)):
                 return "undelivered"
             return "ready"
+
+        def held(message: dict) -> bool:
+            if self._refs_to(message["id"]):
+                return True
+            if not declaration.expire_with_ref_targets:
+                return False
+            releasing = (message["id"], queue, message["seq"])
+            migration_pending = None
+            for ref in self._refs(message.get("refs", [])):
+                pointer = self._id_pointer(ref)
+                if pointer is not None and pointer["queue"] not in declaration.expire_with_ref_targets:
+                    continue
+                # Do not release a proof while identity migration makes the
+                # target's current tombstone state uncertain.
+                if migration_pending is None:
+                    migration_pending = self._is_migration_pending()
+                if migration_pending:
+                    return True
+                if pointer is None:
+                    continue
+                target = pointer["queue"]
+                age = dt.timedelta(days=self.queues[target].operation_retain_days)
+                if not self._tombstone_eligible(ref, pointer, self._operation_state(target),
+                                                stamp, age, releasing=releasing):
+                    return True
+            return False
 
         new_prefix = prefix
         prefix_examined = prefix
@@ -3205,7 +3271,7 @@ class QueueStore:
             if status != "ready":
                 hard_stop = True
                 break
-            if self._refs_to(message["id"]):
+            if held(message):
                 prefix_examined = seq
                 break
             deletable.append({key: message[key] for key in
@@ -3235,7 +3301,7 @@ class QueueStore:
                 if status == "corrupt":
                     hard_stop = True
                     break
-                if status == "ready" and not self._refs_to(message["id"]):
+                if status == "ready" and not held(message):
                     deletable.append({"queue": queue, "seq": seq, "id": message["id"],
                                       "refs": message.get("refs", [])})
                 sweep_cursor = seq + 1
@@ -3257,7 +3323,7 @@ class QueueStore:
                 status = retirement_status(message, seq)
                 if status != "ready":
                     break
-                if self._refs_to(message["id"]):
+                if held(message):
                     tail_blocked = True
                     tail_examined = seq
                     continue
@@ -3268,7 +3334,7 @@ class QueueStore:
                 tail_examined = seq
 
         for message in deletable:
-            self._remove_message(queue, message["seq"], message)
+            self._remove_message(queue, message["seq"], message, stamp=stamp)
 
         final_sweep = max(sweep_cursor, new_prefix + 1)
         if final_sweep > tail_examined:

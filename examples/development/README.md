@@ -35,18 +35,23 @@ nothing here specially.
   candidates by kind or looks them up by item using only indexed queries,
   bounded to 64 pages of at most 64 rows by default. It checks each pointer
   against the exact replayed work thread, separating validated terminal
-  candidates for explicit worker removal, and it refuses
-  any removal tombstone unless exactly one live `work_catalog_retirements`
-  receipt justifies that candidate generation. `retirement_write` freshly
+  candidates for explicit worker removal. A surviving tombstone requires
+  exactly one live `work_catalog_retirements` receipt justifying that candidate
+  generation. `retirement_write` freshly
   validates one stale candidate and plans its stable receipt, which must be
   written exactly before `queue_remove` (retry the exact id, body and refs on
   uncertainty); remove only after the exact live receipt is returned, not a
   bodyless retry receipt. The queue declares `retain_days = 31` with
-  `expire_unread = true`, so unread receipts expire despite wildcard readers.
-  Live receipts pin candidate tombstones until expiry, then release their refs;
-  tombstones retire once their own operation-retention horizon has passed. A burst within
-  that horizon can still exceed the bounded global page limit and fail closed.
-  Active candidates never expire by age.
+  `expire_unread = true`, so wildcard readers do not prevent expiry. Its
+  `expire_with_ref_targets = ["work_catalog"]` holds proof until the candidate
+  tombstone can retire under its own operation retention, with no other
+  referrer. Expiry then releases the refs and retires the tombstone together.
+  On the first listing across that boundary, an empty proof lookup triggers
+  one fresh bounded indexed recheck of the exact candidate id. If it still
+  appears, the listing fails closed, as it does on invalid proof or an
+  exceeded page bound. A burst of live candidates or still-retained receipts can
+  exceed that bound; discovery then fails closed. Active candidates never expire
+  by age.
   For cutover preparation only, `existing_candidate_write` plans or reuses
   one exact candidate request for an already-active replayable thread; it
   does not verify source/queue equality, write the candidate or establish bulk

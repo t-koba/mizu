@@ -49,7 +49,7 @@ def retirement_id(item: str, seed_event: str, candidate: str, completion: str) -
 
 
 def _indexed_rows(queue_query, queue: str, field: str, value: str, limit: int,
-                  page_limit: int, label: str):
+                  page_limit: int, label: str, *, identifier: str | None = None):
     """Yield one complete, consistently paged indexed query in descending order."""
     args = {"queue": queue, "query": {
         "scope": {"field": f"body.{field}", "value": value},
@@ -57,6 +57,8 @@ def _indexed_rows(queue_query, queue: str, field: str, value: str, limit: int,
                    "removed_at", "deliver_at", "replaces", "replaced_by", "message"],
         "limit": limit,
     }}
+    if identifier is not None:
+        args["query"]["where"] = {"op": "eq", "field": "id", "value": identifier}
     cursor = view_at = previous = None
     cursors = set()
     for _ in range(page_limit):
@@ -151,15 +153,14 @@ def _activation_generations(events):
     return seed, revisions
 
 
-def _retirement_receipt(queue_query, candidate_id: str, limit: int, page_limit: int, *,
-                        required: bool = True) -> dict | None:
+def _retirement_receipt(queue_query, candidate_id: str, limit: int, page_limit: int) -> dict | None:
     """Fetch the exactly-one live retirement receipt indexed by candidate id.
 
-    Fail closed on missing, removed, duplicate, malformed or incomplete receipt
-    evidence. Reads are bounded by the caller's page size and page limit.
+    Return None only for a complete empty lookup. Removed, duplicate, malformed
+    and incomplete evidence fail closed within the caller's query bounds.
     """
     _check_id(candidate_id, MESSAGE_ID, "retirement candidate")
-    found = []
+    found = None
     for row in _indexed_rows(queue_query, RETIREMENTS_QUEUE, "candidate", candidate_id,
                              limit, page_limit, "retirement"):
         identifier = row["id"]
@@ -188,14 +189,26 @@ def _retirement_receipt(queue_query, candidate_id: str, limit: int, page_limit: 
         if identifier != retirement_id(body["item"], body["seed_event"],
                                        body["candidate"], body["completion"]):
             raise ConversionError("retirement id does not match its body and refs")
-        if found:
+        if found is not None:
             raise ConversionError("duplicate retirement receipt")
-        found.append({"id": identifier, **body})
-    if not found:
-        if required:
+        found = {"id": identifier, **body}
+    return found
+
+
+def _catalog_scope(item):
+    return ("kind", "active") if item is None else ("item", item)
+
+
+def _tombstone_receipt(queue_query, item, candidate_id, limit, page_limit):
+    receipt = _retirement_receipt(queue_query, candidate_id, limit, page_limit)
+    if receipt is None:
+        # The proof lookup can expire both records after the first catalog
+        # read. Only a fresh, exhausted lookup of this id can establish absence.
+        field, value = _catalog_scope(item)
+        for _ in _indexed_rows(queue_query, QUEUE, field, value, limit, page_limit,
+                               "catalog recheck", identifier=candidate_id):
             raise ConversionError("retirement receipt is missing for catalog tombstone")
-        return None
-    return found[0]
+    return receipt
 
 
 def _validate_retirement(tombstone_id: str, receipt: dict, thread: dict | None) -> None:
@@ -244,7 +257,7 @@ def _validate_retirement(tombstone_id: str, receipt: dict, thread: dict | None) 
 
 
 def _candidates(queue_query, item, limit, page_limit):
-    field, value = ("kind", "active") if item is None else ("item", item)
+    field, value = _catalog_scope(item)
     items, ids, tombstones = set(), set(), set()
     for row in _indexed_rows(queue_query, QUEUE, field, value, limit, page_limit, "catalog"):
         identifier = row["id"]
@@ -315,10 +328,13 @@ def existing_candidate_write(queue_query: QueueQuery, schema: dict, item: str, *
     identifier = request["id"]
     if identifier in work_ids or any(identifier in row["refs"] for row, _ in thread["events"]):
         raise ConversionError("catalog candidate id conflicts with a work event or reference")
-    for candidate in _candidates(queue_query, item, limit, page_limit):
+    # Finish paging before receipt housekeeping can change the catalog view.
+    for candidate in list(_candidates(queue_query, item, limit, page_limit)):
         if candidate.get("tombstone"):
             tombstone_id = candidate["id"]
-            receipt = _retirement_receipt(queue_query, tombstone_id, limit, page_limit)
+            receipt = _tombstone_receipt(queue_query, item, tombstone_id, limit, page_limit)
+            if receipt is None:
+                continue
             _validate_retirement(tombstone_id, receipt, thread)
             if tombstone_id == identifier:
                 raise ConversionError("active catalog candidate id is already retired")
@@ -350,7 +366,7 @@ def retirement_write(queue_query: QueueQuery, schema: dict, item: str, *,
     if stale["item"] != item:
         raise ConversionError("catalog candidate outside requested item")
     candidate_id, seed = stale["id"], stale["seed_event"]
-    existing = _retirement_receipt(queue_query, candidate_id, limit, page_limit, required=False)
+    existing = _retirement_receipt(queue_query, candidate_id, limit, page_limit)
     if existing is not None:
         if existing["item"] != item or existing["seed_event"] != seed:
             raise ConversionError("retirement receipt does not match the stale candidate")
@@ -377,17 +393,20 @@ def project_catalog(queue_query: QueueQuery, schema: dict, *, item: str | None =
 
     A missing candidate proves nothing about work history. No results are
     returned on partial queries or invalid work; this reader performs no writes.
-    A catalog tombstone is ignored only after exactly one live retirement receipt
-    justifies its candidate generation; otherwise the read fails closed.
+    A catalog tombstone requires exactly one live retirement receipt justifying
+    its generation, unless a fresh indexed recheck confirms the id is gone.
     """
     if item is not None:
         _check_id(item, ITEM_ID, "item")
     _check_bounds(limit, page_limit)
     result = {"active": [], "stale": []}
-    for candidate in _candidates(queue_query, item, limit, page_limit):
+    # Finish paging before receipt housekeeping can change the catalog view.
+    for candidate in list(_candidates(queue_query, item, limit, page_limit)):
         if candidate.get("tombstone"):
             tombstone_id = candidate["id"]
-            receipt = _retirement_receipt(queue_query, tombstone_id, limit, page_limit)
+            receipt = _tombstone_receipt(queue_query, item, tombstone_id, limit, page_limit)
+            if receipt is None:
+                continue
             if item is not None and receipt["item"] != item:
                 raise ConversionError("catalog tombstone outside requested item")
             thread = project_thread(queue_query, receipt["item"], schema, snapshot_lookup=snapshot_lookup,

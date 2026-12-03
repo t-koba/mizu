@@ -53,9 +53,10 @@ remove_wake = false                      # default false; wake prior readers on 
 # remove = ["role:writer"]                # explicit cleanup authority; default []
 retain_days = 30                         # body age, default 30; 0 disables age-based removal
 # expire_unread = true                  # opt in to expiry without delivery facts
+# expire_with_ref_targets = ["evidence"]  # couple age expiry to refs into declared target queues
 operation_retain_days = 30               # operation age, default 30 with either body policy
 # query_indexes = ["title"]              # exact candidate scopes on declared scalar fields
-# retain_last = 1                        # keep newest N (not with wake, retain_days or expire_unread)
+# retain_last = 1                        # keep newest N (no wake or age-expiry options)
 [queues.proposals.schema]                # optional; without it the body is any bounded JSON object
 title = {type = "string", max = 200, required = true}
 body = {type = "string", max = 65536}
@@ -192,13 +193,25 @@ referrers retire. When an unreferenced message expires, normal durable
 retirement removes its body, delivery/replacement state and outgoing refs,
 allowing messages pinned only by those refs to reach their own end of life.
 
+`expire_with_ref_targets` is an optional list of distinct declared queue names
+(default `[]`); a nonempty list requires positive `retain_days` and no
+`retain_last`. It adds a condition to age expiry, independent of `expire_unread`.
+An aged source stays live while an outgoing ref into a named queue points to a
+live message or a tombstone that could not yet retire without that one ref.
+The target queue's bounded operation housekeeping must have expired the
+relevant operations; any other referrer or tombstone dependency still holds
+both records. Refs to other queues do not add this condition. When age
+retirement releases the last ref to an eligible named tombstone, the same
+replayable cleanup retires it by exact id without waiting for its queue's
+next tombstone sweep. The option changes neither access nor explicit removal.
+
 `retain_days = 0` disables age-based body removal and cannot be combined with
-`expire_unread = true`: messages stay until an authorized explicit
-`queue_remove` call. This is useful for durable userland records whose end of
-life is decided by policy rather than a date; the queue must declare an
-appropriate `remove` authority if those records are to be retired. Without one,
-bodies are intentionally permanent. Operation records remain governed
-independently by `operation_retain_days`.
+`expire_unread = true` or a nonempty `expire_with_ref_targets`. Messages stay
+until an authorized explicit `queue_remove` call. This is useful for durable
+userland records whose end of life is decided by policy rather than a date;
+the queue must declare an appropriate `remove` authority to retire those
+records. Without one, bodies are intentionally permanent. Operation records
+remain governed independently by `operation_retain_days`.
 
 Age retention is done by the kernel when it next appends to, reads, or queries
 that queue; it never runs on a timer of its own. Retention is per-queue
@@ -289,8 +302,10 @@ lock, with no timer. Retained-record work for one access never exceeds
 `MAX_RETENTION_SCAN` (256): operation maintenance (identity drain and message
 high-water discovery, operation expiry, tombstone sweep) shares its remaining
 budget with body retention, which also reconciles retirements within the same
-bound. Legacy root discovery adds only the fixed standard queue-root layout
-entries plus its allocated scan batch, independent of retained message count.
+bound. A coupled expiry check inspects only the examined source's bounded
+outgoing refs and exact target metadata; it never scans a target queue. Legacy
+root discovery adds only the fixed standard queue-root layout entries plus its
+allocated scan batch, independent of retained message count.
 A live exact-request retry need not do housekeeping. Held identities and
 blocked retirement intents rotate behind unexamined work, so neither can
 starve later cleanup. The
