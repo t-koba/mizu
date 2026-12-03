@@ -105,8 +105,9 @@ nothing here specially.
   both revisions are nonterminal; scope changes require a reason, and a closing
   transition binds the accepted scope. A worker closes work as `continued` with
   unchanged scope and content, an immediate proof-free receipt, and an outgoing
-  edge naming the exact transition. Continued work cannot reopen or satisfy
-  `object_resolved`.
+  edge naming the exact transition. By-ID reads replay object-resolution target
+  histories within a shared 64-page dependency budget; overflow refuses.
+  Continued work cannot reopen or satisfy `object_resolved`.
   The userland `project_by_id` helper returns the item and one validated
   incoming or outgoing page using only indexed queries. See the
   [work lineage protocol](policies/messages.md#work_lineage). For live and

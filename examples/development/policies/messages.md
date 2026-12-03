@@ -376,22 +376,28 @@ safe to remove that row under this lifetime rule until a separate migration
 proves its endpoints and dependents are also retired.
 
 Use `work_view.project_by_id(queue_query, item, schema, direction="outgoing",
-limit=64, cursor=None)` with the authorized, non-consuming `queue_query(args)`
-call. It returns `{"item": current_view, "lineage": {"edges": [...],
-"next": ..., "view_at": ...}}`, or `None` for an empty thread. `incoming`
-selects direct predecessors through `target_item`;
+limit=64, cursor=None, dependency_page_limit=64)` with the authorized,
+non-consuming `queue_query(args)` call. It returns `{"item": current_view,
+"lineage": {"edges": [...], "next": ..., "view_at": ...}}`, or `None` for an
+empty thread. `incoming` selects direct predecessors through `target_item`;
 `outgoing` selects direct successors through `source_item`. The reader uses
 `work_lineage.project_page` for edge rows and replays indexed `work` threads
-for the requested item and the page's endpoints. It does not list the queue or
-recursively expand a neighbor's lineage. To reach inherited origins, a caller
-repeats bounded `incoming` reads for each edge's `source_item`, paging each
-item independently and retaining a visited-id set to handle merges or cycles.
+for the requested item and the page's endpoints. For proof-bearing
+`object_resolved` waits, it also loads and replays only the referenced target
+histories, recursively following their own such proofs. Those additional
+history reads share a 64-page budget per call by default; callers may choose a
+smaller budget, and overflow refuses rather than using partial evidence. This
+is dependency proof loading, not recursive lineage expansion. To reach
+inherited origins, a caller repeats bounded `incoming` reads for each edge's
+`source_item`, paging each item independently and retaining a visited-id set
+to handle merges or cycles.
 Each read exposes that item's canonical `origin`; the adopted origin is reachable
 without a global scan or server-side transitive closure. For a continued item
 it also verifies an outgoing edge if the returned page did not already prove
 one. The optional snapshot and message lookups are the same as for work replay.
 
-The limit (1–64) is per page, not a cap on an item's edges. Pass `next`
+The lineage limit (1–64) is per page, not a cap on an item's edges. The
+object-dependency page budget accepts 0–64 and defaults to 64. Pass `next`
 unchanged with the same item, direction and limit until it is null; the
 kernel authenticates the cursor against the query and reader. Each work
 thread and the lineage page come from separate indexed reads, not a shared

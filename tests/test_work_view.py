@@ -2802,6 +2802,79 @@ class ContinuationRules(unittest.TestCase):
             with self.assertRaisesRegex(VIEW.ConversionError, "removed"):
                 VIEW.project_by_id(query, ITEM_B, SCHEMA, direction="incoming")
 
+    def test_by_id_lineage_replays_resolved_wait_dependencies(self):
+        item_c, item_d, item_e = ("wi_" + letter * 32 for letter in "cde")
+        inherited_message = "a" * 32
+        dependency = [row("item", item_d, 1, 1, author="role:worker"),
+                      row("transition", item_d, 2, 2, author="role:worker", status="dropped"),
+                      row("completion", item_d, 2, 3, author="role:worker", status="dropped",
+                          **proof_fields({}))]
+        dependency_view = VIEW.project(dependency, SCHEMA)[0]
+        wait = {"kind": "object_resolved", "subject": {"type": "work_item", "id": item_d}}
+        evidence = {"event": item_d, "rev": 2, "state": "dropped",
+                    "digest": hashlib.sha256(canonical(dependency_view)).hexdigest()}
+        target = resolution_thread(wait, evidence, item=ITEM_B, seq=4)
+        target.extend((row("transition", ITEM_B, 4, 8, author="role:worker", status="dropped"),
+                       row("completion", ITEM_B, 4, 9, author="role:worker", status="dropped",
+                           **proof_fields({}))))
+        target_view = next(view for view in VIEW.project([*dependency, *target], SCHEMA)
+                           if view["item"] == ITEM_B)
+        source_wait = {"kind": "object_resolved", "subject": {"type": "work_item", "id": ITEM_B}}
+        source_evidence = {"event": ITEM_B, "rev": 4, "state": "dropped",
+                           "digest": hashlib.sha256(canonical(target_view)).hexdigest()}
+        source = resolution_thread(source_wait, source_evidence, seq=10)
+        source[0]["body"]["origin"] = canonical(inherited_message).decode()
+        continued = row("transition", ITEM_A, 4, 14, author="role:worker", status="continued")
+        receipt = row("completion", ITEM_A, 4, 15, author="role:worker", status="continued")
+        source.extend((continued, receipt))
+        successor = row("item", item_c, 1, 16, author="role:worker",
+                        origin=canonical(ITEM_A).decode())
+        unrelated = row("item", item_e, 1, 17, author="role:worker")
+        edge = self.edge(continued, successor)
+
+        with tempfile.TemporaryDirectory() as root:
+            store = QueueStore(Path(root), parse_queues(QUEUES))
+            events = [*dependency, *target, *source, successor, unrelated]
+            for event in events:
+                store.append("work", event["body"], event["author"],
+                             id=event["id"], refs=event["refs"])
+            store.append("work_lineage", edge["message"]["body"], edge["author"],
+                         id=edge["id"], refs=edge["message"]["refs"])
+            reads = []
+
+            def query(args):
+                scope = args["query"]["scope"]["value"]
+                reads.append((args["queue"], scope))
+                return query_queue(store, args["queue"], "role:worker",
+                                   query=args["query"], cursor=args.get("cursor"))
+
+            outgoing = VIEW.project_by_id(query, ITEM_A, SCHEMA, direction="outgoing", limit=1)
+            self.assertEqual(outgoing["item"]["status"], "continued")
+            self.assertEqual(outgoing["item"]["origin"], canonical(inherited_message).decode())
+            self.assertEqual(outgoing["lineage"]["edges"], [{"id": edge["id"], **edge["message"]["body"]}])
+            self.assertIn(("work", ITEM_B), reads)
+            self.assertIn(("work", item_d), reads)
+
+            reads.clear()
+            incoming = VIEW.project_by_id(query, item_c, SCHEMA, direction="incoming", limit=1)
+            self.assertEqual(incoming["item"]["origin"], canonical(ITEM_A).decode())
+            self.assertEqual(incoming["lineage"]["edges"], [{"id": edge["id"], **edge["message"]["body"]}])
+            self.assertIn(("work", ITEM_B), reads)
+            self.assertIn(("work", item_d), reads)
+            ancestor = VIEW.project_by_id(query, ITEM_A, SCHEMA, direction="incoming", limit=1)
+            self.assertEqual(ancestor["item"]["origin"], canonical(inherited_message).decode())
+
+            reads.clear()
+            with self.assertRaisesRegex(VIEW.ConversionError, "dependency page limit"):
+                VIEW.project_by_id(query, ITEM_A, SCHEMA, dependency_page_limit=1)
+            self.assertNotIn(("work", item_d), reads)
+
+            for event in target:
+                store.remove(event["id"], "operator")
+            with self.assertRaisesRegex(VIEW.ConversionError, "removed, null|terminal work evidence"):
+                VIEW.project_by_id(query, ITEM_A, SCHEMA, direction="outgoing", limit=1)
+            self.assertEqual(VIEW.project_by_id(query, item_e, SCHEMA)["item"], unrelated["body"])
+
     def test_revised_split_merge_inherits_origins_and_preserves_done_proof(self):
         item_c, item_d, item_e = ("wi_" + letter * 32 for letter in "cde")
         adopted_message, other_message = "e" * 32, "f" * 32

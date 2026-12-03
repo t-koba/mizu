@@ -142,7 +142,7 @@ from mizu.completion_evidence import (
 )
 from mizu.errors import Denied, MizuError
 from mizu.fs import DIGEST
-from mizu.kernel.queue_query import query_queue
+from mizu.kernel.queue_query import MAX_ROWS, query_queue
 
 import work_lineage
 
@@ -1375,24 +1375,39 @@ def _require_continuations(events: StateEvents, queue_query: QueueQuery | None, 
 def project_by_id(queue_query: QueueQuery, item: str, schema: dict, *,
                   direction: str = "outgoing", limit: int = work_lineage.MAX_PAGE,
                   cursor: str | None = None, snapshot_lookup: FactLookup | None = None,
-                  message_lookup: FactLookup | None = None) -> dict | None:
+                  message_lookup: FactLookup | None = None,
+                  dependency_page_limit: int = MAX_PAGES) -> dict | None:
     """Read one item and one validated direct lineage page, or return no view.
 
-    The authorized reader supplies queue_query(args). Only exact indexed work
-    threads for the item and direct endpoints are replayed, once per call.
-    The returned lineage page's cursor continues the same direction and limit;
-    callers reach inherited origins by following incoming pages per predecessor.
+    The authorized reader supplies queue_query(args). Indexed object-resolution
+    target histories are replayed together with their dependent item; all
+    dependency reads share a bounded page budget. The returned lineage page's
+    cursor continues the same direction and limit; callers reach inherited
+    origins by following incoming pages per predecessor.
     """
-    @cache
-    def thread(endpoint):
+    if type(dependency_page_limit) is not int or not 0 <= dependency_page_limit <= MAX_PAGES:
+        raise ConversionError(f"dependency page limit must be 0-{MAX_PAGES}")
+    raw_threads = {}
+    dependency_pages = 0
+
+    def thread_rows(endpoint, *, dependency):
+        nonlocal dependency_pages
+        if endpoint in raw_threads:
+            return raw_threads[endpoint]
         args = {"queue": QUEUE, "query": {
             "scope": {"field": "body.item", "value": endpoint},
             "select": ["seq", "queue", "id", "author", "at", "removed", "message"],
+            "limit": MAX_ROWS,
         }}
 
         def pages():
+            nonlocal dependency_pages
             token = None
             for _ in range(MAX_PAGES):
+                if dependency:
+                    dependency_pages += 1
+                    if dependency_pages > dependency_page_limit:
+                        raise ConversionError("lineage object-resolution dependency page limit exceeded")
                 page = queue_query(args if token is None else {**args, "cursor": token})
                 yield token, page
                 token = page["next"]
@@ -1400,19 +1415,43 @@ def project_by_id(queue_query: QueueQuery, item: str, schema: dict, *,
                     return
             raise ConversionError(f"work query exceeds {MAX_PAGES} pages")
 
-        return _replay(_query_rows(pages(), endpoint, schema, require_queue=True), schema,
-                       snapshot_lookup=snapshot_lookup, message_lookup=message_lookup)
+        rows = _query_rows(pages(), endpoint, schema, require_queue=True)
+        raw_threads[endpoint] = rows
+        return rows
+
+    @cache
+    def thread(endpoint):
+        pending, scheduled, histories = [endpoint], {endpoint}, {}
+        while pending:
+            current = pending.pop()
+            rows = thread_rows(current, dependency=current != endpoint)
+            histories[current] = rows
+            for row in rows:
+                body = row["body"]
+                if body.get("reason") != WAIT_RESOLUTION_REASON:
+                    continue
+                bundle = checked_proof_bundle(body)
+                evidence = bundle.get("evidence") if isinstance(bundle, dict) else None
+                target = evidence.get("event") if isinstance(evidence, dict) else None
+                if isinstance(target, str) and ITEM_ID.fullmatch(target) and target not in scheduled:
+                    pending.append(target)
+                    scheduled.add(target)
+        messages = sorted((row for rows in histories.values() for row in rows),
+                          key=lambda row: row["seq"])
+        return _replay(messages, schema, snapshot_lookup=snapshot_lookup,
+                       message_lookup=message_lookup)
 
     def lookup_event(endpoint, event):
         return thread(endpoint)[1].get(event)
 
     page = _lineage_page(queue_query, lookup_event, item, direction, limit=limit, cursor=cursor)
     views, events = thread(item)
-    if not views:
+    view = next((candidate for candidate in views if candidate["item"] == item), None)
+    if view is None:
         return None
     witnessed = {edge["source_event"] for edge in page["edges"]} if direction == "outgoing" else ()
     _require_continuations(events, queue_query, lookup_event, witnessed=witnessed)
-    return {"item": views[0], "lineage": page}
+    return {"item": view, "lineage": page}
 
 
 def main(argv: list[str] | None = None) -> int:
