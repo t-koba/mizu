@@ -132,8 +132,9 @@ grant is limited to `role:worker`, `host` and `operator`, not `role:*`, preservi
 the existing host/operator grants; other roles report findings through
 `proposals` or `notices`. Use generic `queue_write` to create a native
 thread: write an `item` seed at rev 1 with a new `wi_<32hex>` item id,
-`status="open"` and no holder. Each work event gets its own caller-supplied
-32-hex message id. For each update, append one `transition` at rev+1 with a ref
+`status="open"` and no holder, **after** writing its [catalog candidate](#work_catalog).
+Each work event gets its own caller-supplied 32-hex message id. For each
+update, append one `transition` at rev+1 with a ref
 to the current thread tail; immediately follow a blocked state with its required
 same-revision `wait`, or a terminal closure with its same-revision `completion`,
 before any later event. For a `continued` split, append the edge only after its
@@ -355,6 +356,91 @@ encoding and source bounds. Decode it before using it as a reference; never
 treat the encoded field itself as an id. The kernel assigns no state or
 meaning to these messages: it stores, delivers and references them; their
 meaning is this policy.
+
+## work_catalog
+
+This is an advisory index of potentially active work, not a work ledger or
+an admission signal. Do not populate it or use it for live decisions before
+cutover. A missing pointer never proves the item or its wait is absent; the
+exact `work` thread supplies state. Do not use the catalog to infer coverage
+of converted work at cutover.
+
+After cutover the worker serializes each item's writes, including cleanup and
+reopen. Keep one live candidate per item. Its exact body is
+`{kind: "active", item: "wi_<32hex>", seed_event: "<32hex>"}` with empty `refs`,
+no delivery delay and no replacement. `seed_event` names the revision-1 event
+of the selected replayable thread, not a conversion inventory projection.
+The candidate may temporarily name its not-yet-written seed; readers treat
+that dangling pointer as incomplete. Work events must not refer back to the
+removable candidate. Use `work_catalog.activation_writes` to plan
+these ordered `queue_write` calls:
+
+1. Choose and retain the work event's stable caller id, exact body and refs.
+   Write the candidate first. Its caller id is the first 32 hex characters
+   of SHA-256 over canonical JSON (including the trailing LF) of
+   `["work-catalog-active-v1", item, seed_event, activation_rev]`. The activation
+   revision is 1 on creation and the transition revision on a live reopen.
+2. Only after the catalog write returns the exact **live** candidate, append
+   the prepared work seed (or reopen transition). A bodyless retry receipt is
+   not a live candidate. On interruption retry the exact requests in order;
+   a candidate without its seed or reopen is incomplete, not active or safe
+   to remove. Do not allocate another item, candidate or seed to bypass it.
+
+Keep the candidate through every nonterminal update. For terminal cleanup,
+use `work_catalog.retirement_write` to freshly validate the one stale candidate
+for the item and plan its stable `work_catalog_retirements` receipt, then write
+that receipt exactly before `queue_remove` on the candidate id. On an uncertain
+receipt write, retry the exact id, body and refs; the queue accepts an exact
+retry and refuses changed content under that id. If a receipt already exists,
+`retirement_write` returns that exact receipt again; do not create a second
+receipt for the same candidate after a terminal correction. Remove the
+candidate only if `queue_write` returns that exact live receipt. A bodyless
+retry receipt or uncertain result leaves the candidate in place. Verify the
+full thread and its
+immediate completion during that fresh read, and for `continued` verify the
+exact outgoing edge. Remove only a candidate returned as `stale` by that fresh
+read. No active candidate ages out. Before a valid done-to-open challenge,
+clean up any old stale candidate with its own receipt, then write the new
+catalog candidate **before** the transition. Use the original seed id and a new
+activation revision so the old receipt cannot be mistaken for a successful
+restore. Do not interleave cleanup with a pending activation.
+
+Retirement receipts live in the separate `work_catalog_retirements` queue
+because active candidates need `retain_days = 0` while retirement evidence
+needs a finite lifetime. That queue uses `retain_days = 31`, one day beyond
+the 30-day operation/tombstone retention, so receipts outlive the removal
+facts they justify; receipts expire by age and are never explicitly removed, and active
+work is never removed by age. Only `role:worker` may write receipts; the queue
+grants no removal or replacement. Each receipt body is exactly
+`{kind: "retirement", item: "wi_<32hex>", seed_event: "<32hex>",
+candidate: "<32hex>", completion: "<32hex>"}` with `refs` exactly
+`[candidate, completion]`, no delivery delay and no replacement. The receipt
+queue indexes `candidate` for proof lookup. Its id is the first 32 hex
+characters of SHA-256 over canonical JSON (including the trailing LF) of
+`["work-catalog-retirement-v1", item, seed_event, candidate, completion]`.
+
+`work_catalog.project_catalog(queue_query, schema, *, item=None, limit=64,
+page_limit=64)` uses granted `queue_query` calls scoped via `body.kind=active`
+for listing or `body.item` for lookup. It yields indexed removal tombstones instead of dropping
+them. An active-index tombstone is skipped only after exactly one complete,
+live, authenticated receipt is found by indexed `body.candidate`, with exact
+schema, refs, authorship, delay and replacement checks. The reader then replays
+the exact indexed `work` thread and verifies that receipt's terminal completion
+belongs to that candidate generation, including an older generation receipt
+after a valid done-to-open reopen. `project_thread` already validates
+continuation edges, so a `continued` terminal qualifies only when its exact
+outgoing edge replays. Missing, removed, null, duplicate, malformed or
+incomplete receipt or thread evidence fails closed. It reads at most 64 pages
+of up to 64 rows each by default for catalog and retirement reads; callers
+may choose smaller positive bounds. It verifies each live candidate
+against the exact indexed `work` thread, using the same trusted
+snapshot/message lookups as work replay where needed. Malformed, duplicate,
+dangling or mismatched rows and incomplete evidence refuse the query rather
+than return a partial list. The `active` and `stale` lists include the candidate and its replayed `view`;
+stale rows also carry the exact validated `completion_event` for receipt
+planning. Terminal rows never count as active. Reads are
+non-consuming and do not remove rows. Catalog, retirement and thread queries
+are separate reads, not a transaction.
 
 ## work_lineage
 

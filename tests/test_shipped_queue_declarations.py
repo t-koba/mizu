@@ -21,7 +21,7 @@ class ShippedQueueDeclarations(unittest.TestCase):
         shipped = declarations(ROOT / "config/config.example.toml")
         example = declarations(ROOT / "examples/development/queues.toml")
         self.assertEqual(set(shipped), NAMES)
-        self.assertEqual(set(example), NAMES | {"work_lineage"})
+        self.assertEqual(set(example), NAMES | {"work_catalog", "work_catalog_retirements", "work_lineage"})
 
         # Questions are threads: the operator may answer, with no wake list.
         self.assertEqual(shipped["questions"], example["questions"])
@@ -36,6 +36,25 @@ class ShippedQueueDeclarations(unittest.TestCase):
             write=shipped["work"].write,
             fields={**example["work"].fields, "status": shipped["work"].fields["status"]})
         self.assertEqual(shipped["work"], example_work)
+        catalog = example["work_catalog"]
+        self.assertEqual(catalog.query_indexes, ("item", "kind"))
+        self.assertEqual(catalog.retain_days, 0)
+        self.assertEqual(catalog.write, ("role:worker",))
+        self.assertEqual(catalog.remove, ("role:worker",))
+        self.assertEqual(catalog.replace, ())
+        self.assertEqual(catalog.wake, ())
+        retirements = example["work_catalog_retirements"]
+        self.assertEqual(retirements.query_indexes, ("candidate",))
+        self.assertEqual(retirements.retain_days, 31)
+        self.assertEqual(catalog.operation_retain_days, 30)
+        self.assertEqual(retirements.operation_retain_days, 30)
+        self.assertGreater(retirements.retain_days, catalog.operation_retain_days)
+        self.assertEqual(retirements.write, ("role:worker",))
+        self.assertEqual(retirements.remove, ())
+        self.assertEqual(retirements.replace, ())
+        self.assertEqual(retirements.wake, ())
+        self.assertEqual(set(retirements.fields), {"kind", "item", "seed_event", "candidate", "completion"})
+        self.assertEqual(retirements.fields["kind"].values, ("retirement",))
         self.assertEqual(example["work_lineage"].query_indexes,
                          ("source_event", "source_item", "target_item"))
         for label, queues in (("template", shipped), ("example", example)):
@@ -154,10 +173,38 @@ class ShippedQueueDeclarations(unittest.TestCase):
         self.assertIn("retry with the same id and exact body", lineage)
         self.assertIn("repeats bounded `incoming` reads", lineage)
         self.assertIn("visited-id set to handle merges or cycles", lineage)
+        catalog = " ".join(policy.split("## work_catalog", 1)[1].split("## work_lineage")[0].split()).lower()
+        for instruction in (
+                "use `work_catalog.retirement_write` to freshly validate",
+                "write that receipt exactly before `queue_remove`",
+                "remove the candidate only if `queue_write` returns that exact live receipt",
+                "bodyless retry receipt or uncertain result leaves the candidate in place",
+                "retry the exact id, body and refs",
+                "separate `work_catalog_retirements` queue",
+                "retain_days = 31",
+                "one day beyond the 30-day operation/tombstone retention",
+                "receipts expire by age and are never explicitly removed",
+                "active work is never removed by age",
+                "only `role:worker` may write receipts",
+                "refs` exactly `[candidate, completion]`",
+                "work-catalog-retirement-v1",
+                "yields indexed removal tombstones instead of dropping",
+                "exactly one complete, live, authenticated receipt is found by indexed `body.candidate`",
+                "terminal completion belongs to that candidate generation",
+                "older generation receipt after a valid done-to-open reopen",
+                "continued` terminal qualifies only when its exact outgoing edge replays",
+                "missing, removed, null, duplicate, malformed or incomplete receipt",
+                "at most 64 pages of up to 64 rows each"):
+            with self.subTest(instruction=instruction):
+                self.assertIn(instruction, catalog)
         readme = (ROOT / "examples/development/README.md").read_text(encoding="utf-8")
         flat_readme = " ".join(readme.split())
-        self.assertIn("keep `work` and `work_lineage` non-authoritative until the stage-3 work-item lifecycle cutover",
+        self.assertIn("The `work` queue is a projection until the stage-3 work-item lifecycle cutover",
                       flat_readme)
+        self.assertIn("remain evidence or advisory indexes, never lifecycle authority", flat_readme)
+        self.assertIn("Retirement receipts expire after 31 days, safely longer than the 30-day removal-operation retention",
+                      flat_readme)
+        self.assertIn("active candidates never expire by age", flat_readme)
         self.assertIn("only the host or operator can remove conversion evidence", flat_readme)
         self.assertIn("only when no conversion proof or cutover depends on it", flat_readme)
         self.assertIn("projection until the work-item lifecycle cutover", flat_readme)

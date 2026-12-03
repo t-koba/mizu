@@ -54,6 +54,33 @@ proof = {type = "digest"}
 # the emitter and replay both enforce the stricter byte bound.
 proof_bundle = {type = "string", max = 131593}
 
+[queues.work_catalog]    # advisory active candidates; unused before cutover
+write = ["role:worker"]
+read = ["role:*", "operator", "host"]
+retain_days = 0         # active candidates never age out; retire with a validated receipt
+operation_retain_days = 30 # retirement receipts outlive candidate removal tombstones
+remove = ["role:worker"]
+replace = []
+query_indexes = ["kind", "item"]
+[queues.work_catalog.schema]
+kind = {type = "string", values = ["active"], required = true}
+item = {type = "string", max = 35, required = true}
+seed_event = {type = "id", required = true}
+
+[queues.work_catalog_retirements]  # durable retirement receipts; unused before cutover
+write = ["role:worker"]
+read = ["role:*", "operator", "host"]
+retain_days = 31        # outlasts the candidate queue's 30-day operation retention
+operation_retain_days = 30
+replace = []            # receipts are immutable; exact retry reuses the deterministic id
+query_indexes = ["candidate"]
+[queues.work_catalog_retirements.schema]
+kind = {type = "string", values = ["retirement"], required = true}
+item = {type = "string", max = 35, required = true}
+seed_event = {type = "id", required = true}
+candidate = {type = "id", required = true}
+completion = {type = "id", required = true}
+
 [queues.work_lineage]    # direct continuation evidence; separate from work refs
 write = ["role:worker"]
 read = ["role:*", "operator", "host"]

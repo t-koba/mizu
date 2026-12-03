@@ -10,8 +10,11 @@ nothing here specially.
   product), `questions` (threads: what only the operator can settle, and the
   operator's answers referring to it), `notices` (operator and host facts for
   the roles), `work` (stage-3 work messages: items, transitions, waits,
-  completions and conversion seals), and `work_lineage` (direct continuation
-  edges for work closed as `continued`). At cutover, outside-fact waits stay
+  completions and conversion seals), `work_lineage` (direct continuation
+  edges for work closed as `continued`), `work_catalog` (advisory
+  active candidates, unused until cutover), and `work_catalog_retirements`
+  (durable retirement receipts for removed candidates, unused until cutover).
+  At cutover, outside-fact waits stay
   visible; `proposals` and `notices` wake the worker instead of a chosen date
   hiding the work. The `work` queue
   uses `retain_days = 0` so messages do not age out; `rev` is bounded to
@@ -28,10 +31,26 @@ nothing here specially.
   index also verifies continuation existence without scanning sibling edges.
   The work reader verifies every returned edge against exact state events; the
   edge reader does not write edges or change runtime authority.
+- `work_catalog.py` plans catalog-first creation and reopen writes, and lists
+  candidates by kind or looks them up by item using only indexed queries,
+  bounded to 64 pages of at most 64 rows by default. It checks each pointer
+  against the exact replayed work thread, separating validated terminal
+  candidates for explicit worker removal, and it refuses
+  any removal tombstone unless exactly one live `work_catalog_retirements`
+  receipt justifies that candidate generation. `retirement_write` freshly
+  validates one stale candidate and plans its stable receipt, which must be
+  written exactly before `queue_remove` (retry the exact id, body and refs on
+  uncertainty); remove only after the exact live receipt is returned, not a
+  bodyless retry receipt. Retirement receipts expire after 31 days, safely
+  longer than the 30-day removal-operation retention; active candidates never
+  expire by age.
+  The catalog does not establish work coverage, lifecycle state or readiness.
 - `policies/messages.md` says what a message in each queue means and what its
   reader does with it. Compose the current sections into relevant role
-  policies; keep `work` and `work_lineage` non-authoritative until the stage-3
-  work-item lifecycle cutover.
+  policies. The `work` queue is a projection until the stage-3 work-item
+  lifecycle cutover; `work_lineage`, `work_catalog` and
+  `work_catalog_retirements` remain evidence or advisory indexes, never
+  lifecycle authority.
 - `convert_work.py` is an operator-run, userland-only procedure with two
   mutually exclusive modes. Inventory mode (`PROJECT [--limit N] [--closed N]`)
   pages through every open and closed work item before appending deterministic

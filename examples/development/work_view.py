@@ -41,7 +41,8 @@ id, and list the exact tombstone id in its refs. A removed newest v2
 projection, malformed row or unrelated tombstone still fails closed. An
 exhausted query with no rows yields no view, not evidence of an absent wait.
 Use ``project_by_id`` when lineage evidence is needed; it reads indexed work
-histories and returns a validated direct page.
+histories and returns a validated direct page. ``project_thread`` uses the same
+indexed reads and returns the exact selected events without a lineage listing.
 
 ``project(messages)`` replays kernel rows in queue order. In lifecycle chains,
 ``item`` seeds revision 1 and a ``transition`` advances exactly one revision
@@ -860,7 +861,7 @@ def prior_complete_view(legacy: list[tuple[dict, dict]],
                         sealed: list[tuple[dict, dict]] | None = None,
                         reopen_markers: dict[str, dict] | None = None, *,
                         sealed_at: int = 0, verify_resolution=None,
-                        state_events: StateEvents) -> tuple[dict, dict, list] | None:
+                        state_events: StateEvents) -> tuple[dict, dict, list, list] | None:
     """Rank fully replayed candidates and retain their bounded evidence indexes.
 
     The terminal summary maps exact ``(rev, state, digest)`` to the sequence
@@ -901,7 +902,7 @@ def prior_complete_view(legacy: list[tuple[dict, dict]],
             index_state_events(state_events, chain)
             merge(proofs)
             merge_timeline(timeline, "legacy", 1)
-            candidates.append((view["rev"], 1, chain[-1][0]["seq"], view))
+            candidates.append((view["rev"], 1, chain[-1][0]["seq"], view, chain))
     # Each already-validated inventory row is an immutable rank-0 candidate.
     index_state_events(state_events, inventories)
     for inv_row, inv_body in inventories:
@@ -916,7 +917,7 @@ def prior_complete_view(legacy: list[tuple[dict, dict]],
                    default=None)
     if snapshot is not None:
         view = replay_item([snapshot], schema, inventory_ids)
-        candidates.append((view["rev"], 0, snapshot[0]["seq"], view))
+        candidates.append((view["rev"], 0, snapshot[0]["seq"], view, [snapshot]))
     if sealed:
         proofs = []
         sealed_timeline: list = []
@@ -926,9 +927,9 @@ def prior_complete_view(legacy: list[tuple[dict, dict]],
         index_state_events(state_events, sealed)
         merge(proofs, "sealed")
         merge_timeline(sealed_timeline, "sealed", 2, "sealed")
-        candidates.append((view["rev"], 2, sealed[-1][0]["seq"], view))
+        candidates.append((view["rev"], 2, sealed[-1][0]["seq"], view, sealed))
     if candidates:
-        _, _, _, view = max(candidates, key=lambda candidate: candidate[:3])
+        _, _, _, view, events = max(candidates, key=lambda candidate: candidate[:3])
         winner = None
         winning_timeline = []
         for proven, seq, source, rank, rev, state, digest in sorted(
@@ -945,7 +946,7 @@ def prior_complete_view(legacy: list[tuple[dict, dict]],
             selected_state = (winner[0], winner[3], winner[4])
             if not winning_timeline or winning_timeline[-1][2:] != selected_state:
                 winning_timeline.append((proven, seq, *selected_state))
-        return view, dict(terminal_union), winning_timeline
+        return view, dict(terminal_union), winning_timeline, events
     if archival_error is not None:
         raise archival_error
     return None
@@ -988,14 +989,15 @@ def project(messages, schema=None, *, snapshot_lookup: FactLookup | None = None,
     additionally need indexed outgoing evidence from ``queue_query`` with both
     endpoints in ``messages``.
     """
-    views, events = _replay(messages, declaration() if schema is None else schema,
-                            snapshot_lookup=snapshot_lookup, message_lookup=message_lookup)
+    views, events, _ = _replay(messages, declaration() if schema is None else schema,
+                               snapshot_lookup=snapshot_lookup, message_lookup=message_lookup)
     _require_continuations(events, queue_query, lambda _, event: events.get(event))
     return views
 
 
 def _replay(messages, schema: dict, *, snapshot_lookup: FactLookup | None,
-            message_lookup: FactLookup | None) -> tuple[list[dict], StateEvents]:
+            message_lookup: FactLookup | None,
+            include_selected_events: bool = False) -> tuple[list[dict], StateEvents, dict]:
     """Validate the lifecycle first, then let the reader prove continuation edges."""
     seen: set[str] = set()
     v2_events: dict[str, list[tuple[dict, dict]]] = {}
@@ -1110,6 +1112,7 @@ def _replay(messages, schema: dict, *, snapshot_lookup: FactLookup | None,
 
     states: dict[str, dict] = {}
     state_events: StateEvents = {}
+    selected_events = {}
     # Exact terminal evidence per item: (rev, state, digest) -> proven-complete seq.
     # Bounded per-item state timelines: sorted (proven, seq, rev, state, digest).
     # Both are built once per item during its own replay; validation below only
@@ -1162,10 +1165,6 @@ def _replay(messages, schema: dict, *, snapshot_lookup: FactLookup | None,
                                            state_events=state_events)
             # prior_complete_view raises when no complete candidate exists.
             assert selected is not None
-            view, terminals, timeline = selected
-            states[item] = view
-            terminal_index[item] = terminals
-            timeline_index[item] = timeline
         elif any(versions.values()):
             if live_rows:
                 raise ConversionError("live work events require a complete sealed v2/v3 chain")
@@ -1173,10 +1172,6 @@ def _replay(messages, schema: dict, *, snapshot_lookup: FactLookup | None,
                                            state_events=state_events)
             if selected is None:
                 raise ConversionError("v2/v3 work chain has no complete seal or legacy view")
-            view, terminals, timeline = selected
-            states[item] = view
-            terminal_index[item] = terminals
-            timeline_index[item] = timeline
         elif legacy or inventory:
             if live_rows:
                 raise ConversionError("live work events require a sealed converted chain")
@@ -1184,10 +1179,6 @@ def _replay(messages, schema: dict, *, snapshot_lookup: FactLookup | None,
                                            state_events=state_events)
             if selected is None:
                 raise ConversionError("work history has no complete v1 or inventory view")
-            view, terminals, timeline = selected
-            states[item] = view
-            terminal_index[item] = terminals
-            timeline_index[item] = timeline
         elif live_rows:
             if any(row["id"] in inventory_ids for row, _ in item_rows):
                 raise ConversionError("live work events require a sealed converted chain")
@@ -1199,11 +1190,15 @@ def _replay(messages, schema: dict, *, snapshot_lookup: FactLookup | None,
                                    terminal_proofs=proofs,
                                    state_timeline=timeline)
             index_state_events(state_events, live_rows)
-            states[item] = replayed
-            terminal_index[item] = {(rev, state, digest): seq
-                                    for rev, state, digest, seq in proofs}
-            timeline_index[item] = sorted((seq, seq, rev, state, digest)
-                                          for rev, state, digest, seq in timeline)
+            selected = (replayed,
+                        {(rev, state, digest): seq for rev, state, digest, seq in proofs},
+                        sorted((seq, seq, rev, state, digest)
+                               for rev, state, digest, seq in timeline), live_rows)
+        else:
+            continue
+        states[item], terminal_index[item], timeline_index[item] = selected[:3]
+        if include_selected_events:
+            selected_events[item] = selected[3]
 
     # Every object claim must name the exact terminal projection that is the
     # target's last validated state before the resolution sequence. A prior
@@ -1225,7 +1220,7 @@ def _replay(messages, schema: dict, *, snapshot_lookup: FactLookup | None,
         previous = bisect_left(timeline, (seq,)) - 1
         if previous < 0 or timeline[previous][2:] != key:
             raise ConversionError("object resolution lacks matching earlier terminal work evidence")
-    return [states[item] for item in sorted(states)], state_events
+    return [states[item] for item in sorted(states)], state_events, selected_events
 
 
 def project_query_pages(pages: Iterable[tuple[str | None, dict]], item: str,
@@ -1379,19 +1374,9 @@ def _require_continuations(events: StateEvents, queue_query: QueueQuery | None, 
             raise ConversionError("continued work has no outgoing edge for its transition")
 
 
-def project_by_id(queue_query: QueueQuery, item: str, schema: dict, *,
-                  direction: str = "outgoing", limit: int = work_lineage.MAX_PAGE,
-                  cursor: str | None = None, snapshot_lookup: FactLookup | None = None,
-                  message_lookup: FactLookup | None = None,
-                  dependency_page_limit: int = MAX_PAGES) -> dict | None:
-    """Read one item and one validated direct lineage page, or return no view.
-
-    The authorized reader supplies queue_query(args). Indexed object-resolution
-    target histories are replayed together with their dependent item; all
-    dependency reads share a bounded page budget. The returned lineage page's
-    cursor continues the same direction and limit; callers reach inherited
-    origins by following incoming pages per predecessor.
-    """
+def _indexed_threads(queue_query, schema, *, snapshot_lookup, message_lookup,
+                     dependency_page_limit, include_selected_events=False):
+    """Reuse the same indexed work reads for dependencies and lineage endpoints."""
     if type(dependency_page_limit) is not int or not 0 <= dependency_page_limit <= MAX_PAGES:
         raise ConversionError(f"dependency page limit must be 0-{MAX_PAGES}")
     raw_threads = {}
@@ -1446,13 +1431,48 @@ def project_by_id(queue_query: QueueQuery, item: str, schema: dict, *,
         messages = sorted((row for rows in histories.values() for row in rows),
                           key=lambda row: row["seq"])
         return _replay(messages, schema, snapshot_lookup=snapshot_lookup,
-                       message_lookup=message_lookup)
+                       message_lookup=message_lookup,
+                       include_selected_events=include_selected_events)
 
     def lookup_event(endpoint, event):
         return thread(endpoint)[1].get(event)
 
+    return thread, lookup_event
+
+
+def project_thread(queue_query: QueueQuery, item: str, schema: dict, *,
+                   snapshot_lookup: FactLookup | None = None,
+                   message_lookup: FactLookup | None = None) -> dict | None:
+    """Return the indexed view and its selected events after validating all proofs."""
+    thread, lookup_event = _indexed_threads(
+        queue_query, schema, snapshot_lookup=snapshot_lookup, message_lookup=message_lookup,
+        dependency_page_limit=MAX_PAGES, include_selected_events=True)
+    views, events, selected = thread(item)
+    _require_continuations(events, queue_query, lookup_event)
+    for view in views:
+        if view["item"] == item:
+            return {"item": view, "events": selected[item]}
+    return None
+
+
+def project_by_id(queue_query: QueueQuery, item: str, schema: dict, *,
+                  direction: str = "outgoing", limit: int = work_lineage.MAX_PAGE,
+                  cursor: str | None = None, snapshot_lookup: FactLookup | None = None,
+                  message_lookup: FactLookup | None = None,
+                  dependency_page_limit: int = MAX_PAGES) -> dict | None:
+    """Read one item and one validated direct lineage page, or return no view.
+
+    The authorized reader supplies queue_query(args). Indexed object-resolution
+    target histories are replayed together with their dependent item; all
+    dependency reads share a bounded page budget. The returned lineage page's
+    cursor continues the same direction and limit; callers reach inherited
+    origins by following incoming pages per predecessor.
+    """
+    thread, lookup_event = _indexed_threads(
+        queue_query, schema, snapshot_lookup=snapshot_lookup, message_lookup=message_lookup,
+        dependency_page_limit=dependency_page_limit)
     page = _lineage_page(queue_query, lookup_event, item, direction, limit=limit, cursor=cursor)
-    views, events = thread(item)
+    views, events, _ = thread(item)
     view = next((candidate for candidate in views if candidate["item"] == item), None)
     if view is None:
         return None
