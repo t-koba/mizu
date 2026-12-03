@@ -98,7 +98,8 @@ class ContextVcsPublishMixinTests(unittest.TestCase):
         before_local.assert_called_once_with()
         publication.mark_dispatch.assert_called_once_with()
         publication.complete.assert_called_once_with(
-            "intent", SHA, {"pushed": True},
+            "intent", SHA, {"pushed": True}, snapshot_id=None,
+            snapshots=context.project.snapshots,
             policy=context.config.publication_evidence)
         expected = {**receipt, "published": True, "review": [{"role": "reviewer"}],
                     "receipt": RECEIPT_PATH, "trust": "external-untrusted", "result": data}
@@ -149,10 +150,6 @@ class ContextVcsPublishMixinTests(unittest.TestCase):
         publish_via.assert_not_called()
 
 
-if __name__ == "__main__":
-    raise SystemExit(unittest.main())
-
-
 class ContextVcsPublishWakeTests(Fixture):
     """A durable role publication wakes its author; replay stays silent."""
 
@@ -168,7 +165,7 @@ class ContextVcsPublishWakeTests(Fixture):
         self.ctx = self.context("worker")
         self.ctx.snapshot = self.authored
         self.receipt = {"publication_id": self.PUB_ID, "published_sha": SHA,
-                        "approval": "message-1"}
+                        "approval": "message-1", "snapshot_id": self.authored["id"]}
         evidence = patch.object(self.ctx, "_mutation_evidence",
                                 return_value=(Mock(), Mock(return_value={"published": True})))
         evidence.start()
@@ -218,3 +215,7 @@ class ContextVcsPublishWakeTests(Fixture):
         self.ctx.snapshot = self.project.snapshots.get()
         self.publish()
         self.assertEqual(self.facts(), [])
+
+
+if __name__ == "__main__":
+    raise SystemExit(unittest.main())
