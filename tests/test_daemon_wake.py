@@ -320,6 +320,54 @@ class NativeWakeTests(unittest.TestCase):
             with patch.object(sys, "platform", platform):
                 self.assertTrue(daemon_notify.available(), platform)
 
+    def test_macos_real_kqueue_registration_error_and_empty_wait(self):
+        if not sys.platform.startswith("darwin"):
+            self.skipTest("real kqueue evidence requires macOS")
+        import select
+        from mizu import daemon_notify
+
+        flags, fflags = daemon_notify.kqueue_vnode_flags(select)
+        error_flag = select.KQ_EV_ERROR
+        zero_queue = select.kqueue()
+        self.addCleanup(zero_queue.close)
+        event_queue = select.kqueue()
+        self.addCleanup(event_queue.close)
+
+        # Keep both kqueues open before closing the descriptor, so neither can
+        # reuse its number and turn this into a valid vnode registration.
+        path = self.root / "invalid-vnode"
+        path.write_bytes(b"")
+        invalid_fd = os.open(path, os.O_RDONLY)
+        os.close(invalid_fd)
+        event = select.kevent(invalid_fd, select.KQ_FILTER_VNODE, flags, fflags, 0, 0)
+
+        def capture(call):
+            try:
+                events = call()
+            except OSError as exc:
+                return {"exception": type(exc).__name__, "errno": exc.errno,
+                        "count": 0, "events": []}
+            rows = [{"flags": int(row.flags), "filter": int(row.filter), "data": int(row.data)}
+                    for row in events[:4]]
+            return {"exception": None, "errno": None, "count": len(events), "events": rows}
+
+        zero_slot = capture(lambda: zero_queue.control([event], 0, 0))
+        zero_wait = capture(lambda: zero_queue.control([], 32, 0))
+        nonzero_slot = capture(lambda: event_queue.control([event], 1, 0))
+        nonzero_wait = capture(lambda: event_queue.control([], 32, 0))
+
+        def error_rows(result):
+            return [row for row in result["events"] if row["flags"] & error_flag]
+
+        print("MACOS_KQUEUE_PROBE " + json.dumps({
+            "zero_slot": zero_slot, "zero_wait": zero_wait,
+            "nonzero_slot": nonzero_slot, "nonzero_wait": nonzero_wait,
+        }, sort_keys=True))
+        # The zero-slot result and both empty waits are deliberately recorded,
+        # not asserted: their actual macOS behavior is the experiment's question.
+        self.assertTrue(nonzero_slot["exception"] or error_rows(nonzero_slot),
+                        "nonzero-slot registration silently lost its failure")
+
     def test_kqueue_vnode_flags_use_note_constants(self):
         from mizu import daemon_notify
         notes = {f"KQ_NOTE_{name}": 1 << number for number, name in enumerate(
