@@ -64,10 +64,11 @@ fields except for an evidenced ``mizu:wait-resolution-v1`` event. Dropped work c
 only be corrected to done. Seed ``title``,
 ``origin`` and an optional description are immutable. Scope is optional for
 legacy seeds; an existing value cannot be cleared, changes require a reason,
-and done/reopen transitions cannot change an accepted value. A legacy done
-transition may introduce its first scope only when its completion lacks
-``delivery_schema``. The seed's ``origin`` is carried
-forward, and declared ``holder`` principals are kept verbatim. A completion's
+and done/reopen transitions cannot change an accepted value. A first scope at
+``done`` is archival-only: both the transition and completion must have
+authenticated host authorship, and the completion bundle must lack
+``delivery_schema``. The seed's ``origin`` is carried forward, and declared
+``holder`` principals are kept verbatim. A completion's
 ``proof`` must come with a canonical ``proof_bundle`` string; replay parses and rehashes
 that bundle to bind the digest before accepting the completion, so the attested
 evidence stays inspectable after the dedicated store is retired. The bundle is
@@ -706,6 +707,8 @@ def replay_item(events: list[tuple[dict, dict]], schema: dict,
                 and current.get("scope") is None
                 and body.get("scope") is not None
             )
+            if legacy_done_scope_pending and row.get("author") != "host":
+                raise ConversionError("first scope at done requires an authenticated host transition")
             current = replacement
             record_state(state_timeline, current["rev"], current["status"],
                          None, row["seq"])
@@ -771,6 +774,8 @@ def replay_item(events: list[tuple[dict, dict]], schema: dict,
                     raise ConversionError("work completion has no terminal state transition")
             proof_bundle = checked_completion_bundle(body)
             if legacy_done_scope_pending:
+                if row.get("author") != "host":
+                    raise ConversionError("first scope at done requires an authenticated host completion")
                 if proof_bundle is None:
                     raise ConversionError("legacy done scope introduction lacks completion metadata")
                 if "delivery_schema" in proof_bundle:

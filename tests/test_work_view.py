@@ -932,25 +932,6 @@ class WorkView(Fixture):
             with self.subTest(name=name), self.assertRaisesRegex(VIEW.ConversionError, expected):
                 VIEW.project(events, SCHEMA)
 
-        legacy_done = row("transition", ITEM_A, 2, 2, status="done", scope=new_scope,
-                          reason="Original scope")
-        legacy_bundle = {"verification": {"passed": True, "code_digest": "a" * 64},
-                         "delivered_tree": "a" * 64}
-        legacy_completion = row("completion", ITEM_A, 2, 3, status="done", scope=new_scope,
-                                reason="Original scope", **proof_fields(legacy_bundle))
-        view = VIEW.project([seed(), legacy_done, legacy_completion], SCHEMA)[0]
-        self.assertEqual((view["status"], view["scope"]), ("done", new_scope))
-
-        delivery_bundle = {**legacy_bundle, "delivery_schema": 1}
-        delivery_completion = row("completion", ITEM_A, 2, 3, status="done", scope=new_scope,
-                                  reason="Original scope", **proof_fields(delivery_bundle))
-        with self.assertRaisesRegex(VIEW.ConversionError,
-                                    "delivery-schema completion cannot introduce accepted scope"):
-            VIEW.project([seed(), legacy_done, delivery_completion], SCHEMA)
-        with self.assertRaisesRegex(VIEW.ConversionError,
-                                    "legacy done scope introduction requires completion metadata"):
-            VIEW.project([seed(), legacy_done], SCHEMA)
-
         completed = row("transition", ITEM_A, 2, 2, status="done", scope=old_scope)
         completion = row("completion", ITEM_A, 2, 3, status="done", scope=old_scope,
                          **proof_fields({}))
@@ -977,6 +958,57 @@ class WorkView(Fixture):
                    body='{"kind":"deadline","at":"2035-01-01T00:00:00+00:00"}')
         view = VIEW.project([seed(old_scope), blocked, wait], SCHEMA)[0]
         self.assertEqual(view["scope"], old_scope)
+
+    def test_first_scope_at_done_is_for_authenticated_archives_only(self):
+        scope = "Original scope"
+        legacy_bundle = {"verification": {"passed": True, "code_digest": "a" * 64},
+                         "delivered_tree": "a" * 64}
+        delivery_bundle = {**legacy_bundle, "delivery_schema": 1}
+        seed = row("item", ITEM_A, 1, 1, author="role:worker")
+        done = row("transition", ITEM_A, 2, 2, author="role:worker", status="done",
+                   scope=scope, reason=scope)
+
+        def completion(bundle, *, rev=2, seq=3):
+            return row("completion", ITEM_A, rev, seq, author="role:worker", status="done",
+                       scope=scope, reason=scope, **proof_fields(bundle))
+
+        for bundle in (legacy_bundle, delivery_bundle):
+            with self.subTest(delivery_schema=bundle.get("delivery_schema")), self.assertRaisesRegex(
+                    VIEW.ConversionError, "first scope at done requires an authenticated host transition"):
+                VIEW.project([seed, done, completion(bundle)], SCHEMA)
+
+        scoped = row("transition", ITEM_A, 2, 2, author="role:worker", status="doing",
+                     scope=scope, reason=scope, holder="role:worker")
+        later_done = row("transition", ITEM_A, 3, 3, author="role:worker", status="done",
+                         scope=scope, reason=scope)
+        view = VIEW.project([seed, scoped, later_done, completion(delivery_bundle, rev=3, seq=4)],
+                            SCHEMA)[0]
+        self.assertEqual((view["status"], view["scope"]), ("done", scope))
+
+        def archive(bundle):
+            events, refs = [], []
+            for event in (seed, done, completion(bundle)):
+                body = event["body"]
+                identifier = VIEW.legacy_chain_message_id(ITEM_A, body["rev"], body["kind"])
+                events.append({**event, "author": "host", "id": identifier, "refs": refs})
+                refs = [identifier]
+            return events
+
+        legacy = archive(legacy_bundle)
+        view = VIEW.project(legacy, SCHEMA)[0]
+        self.assertEqual((view["status"], view["scope"]), ("done", scope))
+        with self.assertRaisesRegex(VIEW.ConversionError,
+                                    "delivery-schema completion cannot introduce accepted scope"):
+            VIEW.project(archive(delivery_bundle), SCHEMA)
+        with self.assertRaisesRegex(VIEW.ConversionError,
+                                    "legacy done scope introduction requires completion metadata"):
+            VIEW.project(legacy[:-1], SCHEMA)
+        for index, kind in ((1, "transition"), (2, "completion")):
+            without_author = [dict(event) for event in legacy]
+            del without_author[index]["author"]
+            with self.subTest(missing_author=kind), self.assertRaisesRegex(
+                    VIEW.ConversionError, f"first scope at done requires an authenticated host {kind}"):
+                VIEW.project(without_author, SCHEMA)
 
     def test_scope_replay_enforces_source_value_bounds(self):
         for name, scope in (("blank", ""), ("whitespace", "  "), ("nul", "bad\x00scope"),

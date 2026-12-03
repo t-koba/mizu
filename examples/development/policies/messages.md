@@ -72,9 +72,11 @@ revision bound clears those fields. Scope is optional for legacy seeds
 and, when present, is nonblank UTF-8 text of at most 4,000 characters.
 Transitions carry the scope in force after each change; clearing it is invalid,
 and a scope change requires a nonempty reason. A `done` transition or reopen
-cannot change an accepted scope; a legacy done transition may introduce its
-first scope only when the completion proof bundle lacks `delivery_schema`. A
-wait or completion that supplies scope must match current state.
+cannot change an accepted scope. Introducing the first scope at `done` is
+archival-only: both the transition and its completion must have authenticated
+host authorship, and the completion proof bundle must lack `delivery_schema`.
+Native worker transitions must record scope before `done` if they supply one.
+A wait or completion that supplies scope must match current state.
 
 Replay validates the completion format in digest-bound proof bundles for both
 worker and host-authored receipts. A `done` bundle with no `completion_policy`
