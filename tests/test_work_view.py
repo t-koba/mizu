@@ -3063,16 +3063,22 @@ class ContinuationRules(unittest.TestCase):
                                 for queue, scope in reads))
 
 
-class LifecycleReceiptRecovery(unittest.TestCase):
-    def test_terminal_transition_recovers_after_partial_publication(self):
-        seed_id, transition_id, completion_id = (
-            "a" * 32, "b" * 32, "c" * 32)
+class LifecycleCompanionRecovery(unittest.TestCase):
+    def test_lifecycle_companions_recover_after_partial_publication(self):
+        seed_id, blocked_id, wait_id, transition_id, completion_id = (
+            "a" * 32, "b" * 32, "c" * 32, "d" * 32, "e" * 32)
         seed = {"kind": "item", "item": ITEM_A, "rev": 1, "title": "Title",
                 "status": "open", "body": "Description", "scope": "Accepted scope"}
-        transition = {"kind": "transition", "item": ITEM_A, "rev": 2, "title": "Title",
+        blocked = {"kind": "transition", "item": ITEM_A, "rev": 2, "title": "Title",
+                   "status": "blocked", "holder": "role:worker", "body": "Description",
+                   "scope": "Accepted scope"}
+        wait = {"kind": "wait", "item": ITEM_A, "rev": 2, "title": "Title",
+                "status": "blocked", "body": json.dumps({"kind": "code_change"},
+                                                            separators=(",", ":"))}
+        transition = {"kind": "transition", "item": ITEM_A, "rev": 3, "title": "Title",
                       "status": "dropped", "body": "Description",
                       "scope": "Accepted scope", "reason": "Work abandoned"}
-        completion = {"kind": "completion", "item": ITEM_A, "rev": 2, "title": "Title",
+        completion = {"kind": "completion", "item": ITEM_A, "rev": 3, "title": "Title",
                       "status": "dropped", "body": "Description",
                       "scope": "Accepted scope", "reason": "Work abandoned"}
         with tempfile.TemporaryDirectory() as root:
@@ -3086,10 +3092,20 @@ class LifecycleReceiptRecovery(unittest.TestCase):
                                    query=args["query"], cursor=args.get("cursor"))
 
             append(seed_id, seed, [])
-            append(transition_id, transition, [seed_id])
-            with self.assertRaisesRegex(VIEW.ConversionError, "missing its immediate completion"):
+            append(blocked_id, blocked, [seed_id])
+            with self.assertRaisesRegex(VIEW.ConversionError, "missing its same-revision wait"):
                 VIEW.project_by_id(query, ITEM_A, SCHEMA)
 
+            for _ in range(2):  # an uncertain wait write retries the exact immutable message
+                append(wait_id, wait, [blocked_id])
+            with self.assertRaises(Denied):
+                append(wait_id, {**wait, "body": '{"kind":"outside_fact"}'}, [blocked_id])
+            result = VIEW.project_by_id(query, ITEM_A, SCHEMA)
+            self.assertEqual(result["item"]["wait"], {"kind": "code_change"})
+
+            append(transition_id, transition, [wait_id])
+            with self.assertRaisesRegex(VIEW.ConversionError, "missing its immediate completion"):
+                VIEW.project_by_id(query, ITEM_A, SCHEMA)
             for _ in range(2):  # an uncertain receipt write retries the exact immutable message
                 append(completion_id, completion, [transition_id])
             with self.assertRaises(Denied):
@@ -3097,16 +3113,16 @@ class LifecycleReceiptRecovery(unittest.TestCase):
                        [transition_id])
             result = VIEW.project_by_id(query, ITEM_A, SCHEMA)
             self.assertEqual(result["item"]["status"], "dropped")
-            self.assertEqual(result["item"]["rev"], 2)
+            self.assertEqual(result["item"]["rev"], 3)
             self.assertEqual(result["lineage"]["edges"], [])
             page = query_queue(store, "work", "role:worker", query={
                 "scope": {"field": "body.item", "value": ITEM_A},
                 "select": ["seq", "queue", "id", "author", "removed", "message"],
                 "limit": 10,
             })
-            self.assertEqual(len(page["rows"]), 3)
+            self.assertEqual(len(page["rows"]), 5)
             self.assertEqual({row["id"] for row in page["rows"]},
-                             {seed_id, transition_id, completion_id})
+                             {seed_id, blocked_id, wait_id, transition_id, completion_id})
 
 
 class PageRules(unittest.TestCase):
