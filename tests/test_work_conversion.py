@@ -5,6 +5,7 @@ tests use the real store and CLI; the dedicated work-item store stays
 authoritative and is never written by the conversion.
 """
 import contextlib
+import dataclasses
 import hashlib
 import importlib.util
 import io
@@ -20,7 +21,9 @@ from unittest.mock import patch
 
 import support  # noqa: F401  (puts src on the path)
 from support import Fixture, bind_delivery, write_fixture_json
+from mizu import acceptance
 from mizu.fs import canonical
+from mizu.project import Project
 from mizu.work_items import MAX_REVISIONS
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -354,6 +357,59 @@ class WorkConversion(Fixture):
         self.assertNotEqual(refused.returncode, 0)
         self.assertIn("reason digest", refused.stderr)
         self.assertEqual(self.messages(), before)
+
+    def test_dropped_to_done_correction_roundtrips_through_userland_gate(self):
+        item = self.make_item("corrected", "Corrected item", "Correction description")
+        self.store.transition(item, expected_rev=1, status="doing", actor="worker")
+        snapshot = self.make_snapshot("dropped-correction")
+        self.config = dataclasses.replace(
+            self.config, sandbox=dataclasses.replace(self.config.sandbox, check_reuse=True))
+        self.project = Project(self.config, self.project.name)
+        self.store = self.project.work_items
+        scope = acceptance.scope(self.project)
+        self.assertIsNotNone(scope)
+        acceptance._retain(self.project.root, {"schema": 1,
+            "code_digest": snapshot["code_digest"], "scope": scope, "passed": True,
+            "producer": {"kind": "verify", "id": "a" * 32, "run": "a" * 32},
+            "commands": [{"id": "b" * 32, "exit_code": 0, "reason": "exited"}]})
+        bind_delivery(self.project, item, snapshot["id"], expected_rev=2)
+        dropped = self.store.transition(item, expected_rev=3, status="dropped", actor="worker",
+                                        reason="Initially classified incorrectly")
+        correction_reason = "Restore the completed disposition"
+        done = self.store.transition(item, expected_rev=dropped["rev"], status="done",
+                                     actor="worker", reason=correction_reason,
+                                     snapshot_id=snapshot["id"])
+
+        result = self.convert_chain(item)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        rows = [row for row in self.messages() if row["body"].get("item") == item]
+        correction = next(row for row in rows if row["body"].get("kind") == "transition"
+                          and row["body"].get("rev") == done["rev"])
+        self.assertEqual(correction["body"]["status"], "done")
+        self.assertEqual(correction["body"]["reason"], correction_reason)
+        self.assertEqual(correction["body"]["snapshot"], snapshot["id"])
+        receipt = next(row for row in rows if row["body"].get("kind") == "completion"
+                       and row["body"].get("rev") == done["rev"])
+        proof_fields = ("verification", "delivered_tree", "delivery", "delivery_schema",
+                        "verification_scope", "completion_policy", "completion_evidence")
+        proof_bundle = json.loads(receipt["body"]["proof_bundle"])
+        self.assertEqual(proof_bundle, {key: done[key] for key in proof_fields
+                                       if done.get(key) is not None})
+        self.assertEqual(receipt["body"]["proof"],
+                         hashlib.sha256(canonical(proof_bundle)).hexdigest())
+
+        viewed = subprocess.run([sys.executable, str(VIEW_SCRIPT), "sample"],
+                                capture_output=True, text=True, env=self.env(), check=False)
+        self.assertEqual(viewed.returncode, 0, viewed.stderr)
+        view = json.loads(viewed.stdout)["items"][0]
+        self.assertEqual((view["status"], view["reason"], view["snapshot"]),
+                         (done["status"], done["reason"], done["snapshot_id"]))
+        gate = subprocess.run([sys.executable, str(GATE_SCRIPT), "--project-root",
+                               str(self.project.root)], capture_output=True, text=True,
+                              env=self.env(), check=False)
+        self.assertEqual(gate.returncode, 0, gate.stderr)
+        self.assertEqual(json.loads(gate.stdout), {
+            "project": self.project.name, "checked": 1, "matched": True})
 
     def test_converted_completion_proof_binds_the_stored_evidence(self):
         # Value-pin the digest independently of chain_body: a constant or
