@@ -355,10 +355,13 @@ all incident edges therefore keep the shared endpoint discoverable.
 
 The message id is the first 32 hex characters of SHA-256 over canonical JSON
 `["work-lineage-edge-v1", source_item, source_event, target_item]` (UTF-8,
-compact separators, final LF). Edges cannot be replaced. On retry, send the
-same id and exact body; changing the target event or either revision under
-that id is not a new edge. Append edges for immediate delivery.
-This example grants only `role:worker` permission to write edges if the queue
+compact separators, final LF). Edges cannot be replaced; changing the target
+event or either revision under that id is not a new edge. Ensure both exact
+work endpoints and the source's immediate continued completion exist before
+appending the edge, and append it immediately. Readers may refuse between
+appends until both completion and edge are visible. If the edge write's result
+is uncertain, retry with the same id and exact body. This example grants only
+`role:worker` permission to write edges if the queue
 declaration is loaded; no current writer uses it and it changes no existing
 work lifecycle authority or wake behavior. It is not a cutover.
 `retain_days = 0` prevents age-based edge expiry. Only `host` and `operator`

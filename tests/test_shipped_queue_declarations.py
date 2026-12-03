@@ -123,6 +123,8 @@ class ShippedQueueDeclarations(unittest.TestCase):
         lineage = " ".join(policy.split("## work_lineage", 1)[1].split()).lower()
         self.assertIn("source_event` for exact continuation proofs", lineage)
         self.assertIn("instead of walking sibling successors", lineage)
+        self.assertIn("readers may refuse between appends until both completion and edge are visible", lineage)
+        self.assertIn("retry with the same id and exact body", lineage)
         self.assertIn("repeats bounded `incoming` reads", lineage)
         self.assertIn("visited-id set to handle merges or cycles", lineage)
         readme = (ROOT / "examples/development/README.md").read_text(encoding="utf-8")

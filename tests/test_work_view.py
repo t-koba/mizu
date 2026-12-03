@@ -2680,6 +2680,39 @@ class ContinuationRules(unittest.TestCase):
         with self.assertRaisesRegex(VIEW.ConversionError, "missing its immediate completion"):
             VIEW.project([seed, close, target, after, later_receipt], SCHEMA, queue_query=query)
 
+    def test_continuation_edge_append_recovers_after_partial_publication(self):
+        seed, close, receipt = self.source()
+        target = row("item", ITEM_B, 1, 4, author="role:worker")
+        with tempfile.TemporaryDirectory() as root:
+            store = QueueStore(Path(root), parse_queues(QUEUES))
+
+            def append_work(event):
+                store.append("work", event["body"], "role:worker",
+                             id=event["id"], refs=event["refs"])
+
+            def query(args):
+                return query_queue(store, args["queue"], "role:worker",
+                                   query=args["query"], cursor=args.get("cursor"))
+
+            # An incomplete source thread is not a view.
+            append_work(target)
+            append_work(seed)
+            append_work(close)
+            with self.assertRaisesRegex(VIEW.ConversionError, "immediate completion"):
+                VIEW.project_by_id(query, ITEM_A, SCHEMA, direction="outgoing")
+            append_work(receipt)
+            # Even a completed continued thread needs its cross-queue proof.
+            with self.assertRaisesRegex(VIEW.ConversionError, "no outgoing edge"):
+                VIEW.project_by_id(query, ITEM_A, SCHEMA, direction="outgoing")
+
+            edge = self.edge(close, target)
+            body, refs = edge["message"]["body"], edge["message"]["refs"]
+            for _ in range(2):  # uncertain append retries use the same immutable identity
+                store.append("work_lineage", body, "role:worker", id=edge["id"], refs=refs)
+            result = VIEW.project_by_id(query, ITEM_A, SCHEMA, direction="outgoing")
+            self.assertEqual(result["item"]["status"], "continued")
+            self.assertEqual(result["lineage"]["edges"], [{"id": edge["id"], **body}])
+
     def test_worker_authorship_and_immutable_content_at_closure(self):
         events = self.source()
         for i in (1, 2):
