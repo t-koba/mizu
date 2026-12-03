@@ -71,10 +71,12 @@ the previous and next states are active; omitting the optional ``body``
 description clears it. Closing transitions, reopen transitions and
 completions preserve the latest content. Scope is optional for
 legacy seeds; an existing value cannot be cleared, changes require a reason,
-and done/reopen transitions cannot change an accepted value. A first scope at
-``done`` is archival-only: both the transition and completion must have
-authenticated host authorship, and the completion bundle must lack
-``delivery_schema``. The seed's ``origin`` is carried forward, and declared
+and done/reopen transitions cannot change an accepted value. A live worker
+may revise scope only when both states are nonterminal; a ``dropped`` closure
+must retain the scope already in force. A first scope at ``done`` is archival-only:
+both the transition and completion must have authenticated host authorship,
+and the completion bundle must lack ``delivery_schema``. The seed's ``origin``
+is carried forward, and declared
 ``holder`` principals are kept verbatim. A completion's
 ``proof`` must come with a canonical ``proof_bundle`` string; replay parses and rehashes
 that bundle to bind the digest before accepting the completion, so the attested
@@ -224,8 +226,8 @@ def read_messages(project: str, pages: int = MAX_PAGES) -> list[dict]:
     raise ConversionError(f"work queue exceeds {pages} pages")
 
 
-def check_transition_scope(current: dict, body: dict) -> None:
-    """Match inherited, changing and terminal scope rules from the store."""
+def check_transition_scope(current: dict, body: dict, author: str | None = None) -> None:
+    """Match accepted scope rules, including live closure boundaries."""
     previous = current.get("scope")
     following = body.get("scope")
     if body["status"] == CONTINUED and previous != following:
@@ -234,6 +236,8 @@ def check_transition_scope(current: dict, body: dict) -> None:
         raise ConversionError("work transition clears accepted scope")
     if previous == following:
         return
+    if author == "role:worker" and body["status"] == "dropped":
+        raise ConversionError("worker dropped transition changes accepted scope")
     if current["status"] == "done" or (body["status"] == "done" and previous is not None):
         raise ConversionError("done transition or reopen cannot change accepted scope")
     reason = body.get("reason")
@@ -675,7 +679,7 @@ def replay_item(events: list[tuple[dict, dict]], schema: dict,
             )
             check_immutable_fields(current, body, has_description=True,
                                    allow_content_revision=allow_content_revision)
-            check_transition_scope(current, body)
+            check_transition_scope(current, body, row.get("author"))
             resolution = checked_wait_resolution(current, row, body, verify_resolution)
             if (("proof" in body or "proof_bundle" in body) and resolution is None):
                 raise ConversionError("work transition carries completion proof fields")

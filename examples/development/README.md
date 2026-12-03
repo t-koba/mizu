@@ -85,9 +85,12 @@ nothing here specially.
   waits are allowed only on blocked or doing revisions and at most once per
   revision; each blocked seed or transition requires its same-revision wait
   before another event in that thread or end of history; a doing wait is
-  optional. A worker closes work as `continued` with unchanged scope and
-  content, an immediate proof-free receipt, and an outgoing edge naming the
-  exact transition. Continued work cannot reopen or satisfy `object_resolved`.
+  optional. A live worker may revise title, description and scope only while
+  both revisions are nonterminal; scope changes require a reason, and a closing
+  transition binds the accepted scope. A worker closes work as `continued` with
+  unchanged scope and content, an immediate proof-free receipt, and an outgoing
+  edge naming the exact transition. Continued work cannot reopen or satisfy
+  `object_resolved`.
   The userland `project_by_id` helper returns the item and one validated
   incoming or outgoing page using only indexed queries. See the
   [work lineage protocol](policies/messages.md#work_lineage). For live and

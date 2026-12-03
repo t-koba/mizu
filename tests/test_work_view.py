@@ -1028,6 +1028,36 @@ class WorkView(Fixture):
         view = VIEW.project([seed(old_scope), blocked, wait], SCHEMA)[0]
         self.assertEqual(view["scope"], old_scope)
 
+    def test_live_worker_revises_scope_before_dropped_closure(self):
+        old_scope, new_scope = "Accepted scope", "Revised scope"
+        for initial_scope, closing_scope in ((old_scope, new_scope), (None, new_scope)):
+            seed_fields = {} if initial_scope is None else {"scope": initial_scope}
+            closing_fields = {} if closing_scope is None else {"scope": closing_scope}
+            events = [
+                row("item", ITEM_A, 1, 1, author="role:worker", title="Title",
+                    **seed_fields),
+                row("transition", ITEM_A, 2, 2, author="role:worker", status="dropped",
+                    title="Title", reason="No longer needed", **closing_fields),
+                row("completion", ITEM_A, 2, 3, author="role:worker", status="dropped",
+                    title="Title", reason="No longer needed", **closing_fields),
+            ]
+            with self.subTest(initial_scope=initial_scope), self.assertRaisesRegex(
+                    VIEW.ConversionError, "worker dropped transition changes accepted scope"):
+                VIEW.project(events, SCHEMA)
+
+        events = [
+            row("item", ITEM_A, 1, 1, author="role:worker", title="Title", scope=old_scope),
+            row("transition", ITEM_A, 2, 2, author="role:worker", status="doing",
+                holder="role:worker", title="Title", scope=new_scope,
+                reason="Revise scope while active"),
+            row("transition", ITEM_A, 3, 3, author="role:worker", status="dropped",
+                title="Title", scope=new_scope, reason="No longer needed"),
+            row("completion", ITEM_A, 3, 4, author="role:worker", status="dropped",
+                title="Title", scope=new_scope, reason="No longer needed"),
+        ]
+        view = VIEW.project(events, SCHEMA)[0]
+        self.assertEqual((view["status"], view["scope"]), ("dropped", new_scope))
+
     def test_first_scope_at_done_is_for_authenticated_archives_only(self):
         scope = "Original scope"
         legacy_bundle = {"verification": {"passed": True, "code_digest": "a" * 64},

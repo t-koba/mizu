@@ -76,11 +76,12 @@ exception: a dropped completion with a normalized reason at the exhausted
 revision bound clears those fields. Scope is optional for legacy seeds
 and, when present, is nonblank UTF-8 text of at most 4,000 characters.
 Transitions carry the scope in force after each change; clearing it is invalid,
-and a scope change requires a nonempty reason. A `done` transition or reopen
-cannot change an accepted scope. Introducing the first scope at `done` is
+and a scope change requires a nonempty reason. A live worker may revise scope
+only when both the previous and next states are nonterminal; a dropped closure
+must retain the scope already in force. A `done` transition or reopen cannot
+change an accepted scope. Introducing the first scope at `done` is
 archival-only: both the transition and its completion must have authenticated
 host authorship, and the completion proof bundle must lack `delivery_schema`.
-Native worker transitions must record scope before `done` if they supply one.
 A wait or completion that supplies scope must match current state.
 
 `continued` closes an active item whose work continues elsewhere. Both the
