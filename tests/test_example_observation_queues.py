@@ -132,7 +132,7 @@ class ObservationDeclaration(unittest.TestCase):
             top.write_text(include + text, encoding="utf-8")
             config = load(top)
             self.assertEqual(set(config.queues), {
-                "proposals", "questions", "notices", "work",
+                "proposals", "questions", "notices", "work", "work_lineage",
                 "vcs_observations", "ci_observations", HEAD_QUEUE, SUMMARY_QUEUE})
             self.assertEqual(set(config.drivers),
                              {"ci_costs", "ci_head_state", "ci_summary"})

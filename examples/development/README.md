@@ -6,17 +6,23 @@ declarations and role policy text on the kernel
 includes it from its own configuration and changes it freely. The kernel reads
 nothing here specially.
 
-- `queues.toml` declares four queues: `proposals` (knowledge and ideas for the
+- `queues.toml` declares `proposals` (knowledge and ideas for the
   product), `questions` (threads: what only the operator can settle, and the
   operator's answers referring to it), `notices` (operator and host facts for
-  the roles) and `work` (stage-3 work messages: items, transitions, waits,
-  completions and conversion seals). At cutover, outside-fact waits stay visible; `proposals` and
-  `notices` wake the worker instead of a chosen date hiding the work. The queue
+  the roles), `work` (stage-3 work messages: items, transitions, waits,
+  completions and conversion seals), and `work_lineage` (direct continuation
+  edges). At cutover, outside-fact waits stay visible; `proposals` and `notices`
+  wake the worker instead of a chosen date hiding the work. The `work` queue
   uses `retain_days = 0` so messages do not age out; `rev` is bounded to
   1-256 in both shipped declarations, preserving the current lifecycle ceiling.
-  Before cutover, only the host or operator can remove conversion evidence,
+  `work_lineage` also has no age expiry and permits explicit removal only by
+  host/operator when its lineage is no longer needed as evidence. Before cutover,
+  only the host or operator can remove conversion evidence,
   and only when no conversion proof or cutover depends on it. This remains a
   projection until the work-item lifecycle cutover.
+- `work_lineage.py` validates worker-authored edges and projects one indexed
+  page of direct predecessors or successors by item id. It does not write
+  edges, replay work state, or change runtime authority.
 - `policies/messages.md` says what a message in each queue means and what its
   reader does with it. Compose the current sections into relevant role
   policies; activate its `work` section only with the stage-3 authority cutover.

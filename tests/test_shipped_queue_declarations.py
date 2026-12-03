@@ -1,4 +1,4 @@
-"""The shipped template and example userland declare the same queue model."""
+"""The shipped template and example userland share the core queue model."""
 import json
 import tomllib
 import unittest
@@ -16,13 +16,11 @@ def declarations(path):
 
 
 class ShippedQueueDeclarations(unittest.TestCase):
-    def test_template_and_example_declare_the_same_queues(self):
+    def test_template_and_example_declare_the_core_queues(self):
         shipped = declarations(ROOT / "config/config.example.toml")
         example = declarations(ROOT / "examples/development/queues.toml")
-        for label, queues in (("template", shipped), ("example", example)):
-            with self.subTest(source=label):
-                self.assertEqual(set(queues), NAMES)
-                self.assertNotIn("answers", queues)
+        self.assertEqual(set(shipped), NAMES)
+        self.assertEqual(set(example), NAMES | {"work_lineage"})
 
         # Questions are threads: the operator may answer, with no wake list.
         for name in ("questions", "work"):

@@ -53,3 +53,19 @@ proof = {type = "digest"}
 # carries the policy and up to six other fields. Schema max counts characters;
 # the emitter and replay both enforce the stricter byte bound.
 proof_bundle = {type = "string", max = 131593}
+
+[queues.work_lineage]    # direct continuation edges; never part of work replay
+write = ["role:worker"]
+read = ["role:*", "operator", "host"]
+retain_days = 0         # no age-based expiry; explicit removal only
+remove = ["host", "operator"]
+replace = []            # edges are immutable
+query_indexes = ["source_item", "target_item"]
+[queues.work_lineage.schema]
+kind = {type = "string", values = ["continuation"], required = true}
+source_item = {type = "string", max = 35, required = true}
+source_event = {type = "id", required = true}
+source_rev = {type = "integer", min = 1, max = 256, required = true}
+target_item = {type = "string", max = 35, required = true}
+target_event = {type = "id", required = true}
+target_rev = {type = "integer", min = 1, max = 256, required = true}

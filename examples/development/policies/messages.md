@@ -300,3 +300,43 @@ encoding and source bounds. Decode it before using it as a reference; never
 treat the encoded field itself as an id. The kernel assigns no state or
 meaning to these messages: it stores, delivers and references them; their
 meaning is this policy.
+
+## work_lineage
+
+A continuation edge records a direct relationship between two work states. Use
+one message per edge with exactly these body fields: `kind="continuation"`,
+`source_item`, `source_event`, `source_rev`, `target_item`, `target_event`, and
+`target_rev`. Each endpoint binds the item's id (`wi_` plus 32 lowercase hex
+characters) to its **exact work state event id** (32 lowercase hex characters)
+and revision (integer 1–256), not to the item's latest state. The projection checks the authenticated `role:worker` author and the edge
+format and identity; it does not read either event to establish that the bound
+state existed or still holds. Verify those facts against work evidence, not
+lineage. The edge never changes lifecycle, status, or readiness. `refs` must
+be empty; lineage does not use message refs for storage, delivery, or
+traversal.
+
+The message id is the first 32 hex characters of SHA-256 over canonical JSON
+`["work-lineage-edge-v1", source_item, source_event, target_item]` (UTF-8,
+compact separators, final LF). Edges cannot be replaced. On retry, send the
+same id and exact body; changing the target event or either revision under
+that id is not a new edge. Append edges for immediate delivery.
+This example grants only `role:worker` permission to write edges if the queue
+declaration is loaded; no current writer uses it and it changes no existing
+work lifecycle authority or wake behavior. It is not a cutover.
+`retain_days = 0` means there is no age-based expiry. Only `host` or
+`operator` may explicitly remove an edge, and only when its lineage is no
+longer needed as evidence.
+
+Use `work_lineage.project_page(queue_query, item, direction, limit=64,
+cursor=None)` with the authorized, non-consuming `queue_query(args)` call.
+`incoming` selects direct predecessors through the `target_item` index;
+`outgoing` selects direct successors through `source_item`. The helper queries
+one exact item id and returns `edges` (each edge id and its body fields),
+`next`, and `view_at`. It uses no queue or work-item listing. The limit (1–64)
+is per page, not a cap on an item's edges. Pass `next` unchanged with the
+same item, direction, and limit until it is null. The kernel authenticates the
+opaque cursor against the original query and reader. No background traversal
+or retry is started; stop by not requesting another page. Retry a busy read
+with the same arguments, or restart from the first page if the cursor is stale.
+A removed, not-yet-visible, malformed, or out-of-scope candidate refuses the
+page; a refusal is not evidence of absent lineage.
