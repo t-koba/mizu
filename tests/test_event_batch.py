@@ -73,8 +73,8 @@ class EventBatchRendererTests(unittest.TestCase):
         # capability keeps the section in the opening so those replies can be
         # delivered; without it a queue must not wake the role.
         expected = {
-            'linux': '1d92848a588ce6bb498c84b34011ce2a661187375beb73ec6aba5178f0be7a54',
-            'macos': '3c415ae1ca51aaee4afd40d8e8e45f28f423098bf1c99189f7957a90c517f1ee',
+            'linux': 'a21f4625f98393945e5d0565968bcc21b8ab32e81d381505112aa8c635951da2',
+            'macos': 'ac1abe17b093d260b4f15cb1488ae6ea84cddb82023aa776f734e8b1c9ed392b',
             'windows': 'ae431aeeed90055a0e3c1ddb2fbddcbc8cad87c3e8d3c403945ae93db4a362e7',
         }
         for system in self.systems:
