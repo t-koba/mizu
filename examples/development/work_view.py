@@ -13,7 +13,8 @@ page that still reports ``more`` is a refusal, never a partial view.
 ``convert_work.py``.
 
 Queue-backed readers require authenticated ``author`` metadata alongside the
-integer ``seq``, 32-hex ``id`` and object ``body``; every body is checked against
+integer ``seq``, 32-hex ``id`` and object ``body``; live outside-fact resolutions
+also require trusted event and message timestamps. Every body is checked against
 ``queues.toml``
 ``[queues.work.schema]``, including undeclared keys. The reader selects only
 v2 events covered by the latest valid post-chain ``chain-seal`` manifest; an
@@ -30,10 +31,11 @@ interleaving with an incomplete generation fail closed.
 ``project_query_pages(pages, item, schema)`` replays role-authorized
 ``queue_query`` results for one item without CLI or configuration access. Pass
 ``(cursor_used, result)`` pairs for one unchanged query from start to exhaustion
-and supply the declared work schema. It ignores visible rows for other items,
-but fails closed on any removed row or null message whose attribution is
-unavailable. An exhausted query with no rows yields no view, not evidence of an
-absent wait.
+and supply the declared work schema. Queries that may contain live
+outside-fact resolutions must select the kernel ``at`` metadata. It ignores
+visible rows for other items and fails closed on removed rows or null messages
+with unavailable attribution. An exhausted query with no rows yields no view,
+not evidence of an absent wait.
 
 ``project(messages)`` replays kernel rows in queue order. In lifecycle chains,
 ``item`` seeds revision 1 and a ``transition`` advances exactly one revision
@@ -45,9 +47,9 @@ end of thread, while a doing wait is optional. A valid wait adds its parsed
 object under ``wait``. A terminal transition requires an immediate
 same-revision ``completion`` receipt. Done receipts require a digest-bound proof
 bundle; dropped receipts may be reason-only. A receipt cannot rewrite existing
-terminal state, though it may add snapshot/check evidence where the transition
-left those fields absent. The sole state-changing exception is exhausted
-retirement: a dropped completion with a reason at ``MAX_REVISIONS`` and no
+terminal state and must repeat any snapshot/check fields already present. The
+sole state-changing exception is exhausted retirement: a dropped completion
+with a reason at ``MAX_REVISIONS`` and no
 proof fields.
 A done item reopens only through an audited challenge; that transition cannot
 retain holder/snapshot state, while transitions omit completion proof
@@ -95,6 +97,7 @@ latest declared body plus parsed ``wait`` and verified ``reopen`` when present.
 from __future__ import annotations
 
 import argparse
+import datetime as dt
 import hashlib
 import json
 import os
@@ -462,6 +465,19 @@ def is_digest(value) -> bool:
     return isinstance(value, str) and DIGEST.fullmatch(value) is not None
 
 
+def checked_instant(value, source: str) -> dt.datetime:
+    """Parse one bounded, timezone-aware kernel timestamp or fail closed."""
+    if not isinstance(value, str) or len(value) > 64:
+        raise ConversionError(f"{source} timestamp is unavailable")
+    try:
+        instant = dt.datetime.fromisoformat(value)
+    except (ValueError, OverflowError):
+        instant = None
+    if instant is None or instant.tzinfo is None or instant.utcoffset() is None:
+        raise ConversionError(f"{source} timestamp is unavailable")
+    return instant
+
+
 def terminal_digest_of(view: dict) -> str:
     """SHA-256 of one terminal projection's canonical JSON (with trailing LF)."""
     return hashlib.sha256(canonical(view)).hexdigest()
@@ -519,7 +535,7 @@ def checked_wait_resolution(current: dict, row: dict, body: dict,
             raise ConversionError("live wait resolution was not authored by its holder")
         if verify_resolution is None:
             raise ConversionError("live wait resolution verifier is unavailable")
-        verify_resolution(wait, evidence, row["seq"])
+        verify_resolution(wait, evidence, row)
     return bundle
 
 
@@ -854,8 +870,11 @@ def project(messages, schema=None, *, snapshot_lookup: FactLookup | None = None,
     """Replay work history with optional trusted exact-id lookups.
 
     The snapshot lookup returns a retained binding (``id``, ``code_digest``);
-    the message lookup returns an authenticated, readable queue message envelope.
-    Both return None or raise when they cannot establish the fact. These inputs
+    the message lookup returns an authenticated, readable queue message envelope
+    including its kernel ``at`` and optional ``deliver_at`` timestamps. For a
+    live outside fact, both those times and the work event's ``at`` must be
+    strictly ordered before accepting the resolution. Both lookups return None
+    or raise when they cannot establish the fact. These inputs
     must come from trusted storage or results, not from the worker's proof.
     Object evidence requires the target's complete work thread in ``messages``:
     the exact ``rev``/``state``/``digest`` terminal projection that is the
@@ -918,7 +937,7 @@ def project(messages, schema=None, *, snapshot_lookup: FactLookup | None = None,
     # resolution sequence and terminal reference for validation below.
     object_claims: list[tuple[int, dict]] = []
 
-    def verify_resolution(wait, evidence, seq):
+    def verify_resolution(wait, evidence, resolution_row):
         kind = wait.get("kind")
         if kind == "code_change":
             baseline = wait.get("digest")
@@ -947,6 +966,14 @@ def project(messages, schema=None, *, snapshot_lookup: FactLookup | None = None,
                     or message.get("removed", False) is not False
                     or not isinstance(body, dict) or body.get("body") != observation):
                 raise ConversionError("outside-fact resolution message does not match the wait")
+            message_at = checked_instant(message.get("at"), "outside-fact message")
+            resolution_at = checked_instant(resolution_row.get("at"),
+                                            "outside-fact resolution")
+            deliver_at = message.get("deliver_at")
+            due_at = (message_at if deliver_at is None else
+                      checked_instant(deliver_at, "outside-fact delivery"))
+            if message_at >= resolution_at or due_at >= resolution_at:
+                raise ConversionError("outside-fact message was not available before the resolution")
         elif kind == "object_resolved":
             target = evidence.get("event")
             if (set(evidence) != {"event", "digest", "rev", "state"}
@@ -957,7 +984,7 @@ def project(messages, schema=None, *, snapshot_lookup: FactLookup | None = None,
                     or not 1 <= evidence["rev"] <= MAX_REVISIONS
                     or evidence["state"] not in ("done", "dropped")):
                 raise ConversionError("object resolution lacks its matching terminal reference")
-            object_claims.append((seq, evidence))
+            object_claims.append((resolution_row["seq"], evidence))
         else:
             raise ConversionError("unsupported live wait resolution kind")
 
@@ -1115,7 +1142,8 @@ def project_query_pages(pages: Iterable[tuple[str | None, dict]], item: str,
             ):
                 raise ConversionError("malformed work query message refs")
             row = check_row({"seq": raw.get("seq"), "id": raw.get("id"),
-                             "author": raw.get("author"), **message}, len(rows),
+                             "author": raw.get("author"), "at": raw.get("at"),
+                             **message}, len(rows),
                             require_author=True)
             candidate = row["body"].get("item")
             if not isinstance(candidate, str) or not ITEM_ID.fullmatch(candidate):

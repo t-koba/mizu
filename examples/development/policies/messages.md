@@ -119,8 +119,12 @@ open transition releases the holder. Replay verifies only these live proofs:
 - `outside_fact`: exact evidence `{queue, message_id}` naming a 32-hex id in
   the queue declared by the wait. The trusted reader must be able to read the
   actual message; it must be authored by `host` or `operator`, and its
-  `body.body` text must equal the wait's `observation` verbatim. Replay proves
-  what the message says and who sent it, not independent truth of the outside
+  `body.body` text must equal the wait's `observation` verbatim. The message's
+  kernel `at` and optional `deliver_at`, and the resolution work event's `at`,
+  must be aware timestamps proving the message existed and was due strictly
+  before the resolution. Missing, malformed, equal or later times fail closed;
+  queue-local sequences are not compared. Replay proves what the message says,
+  who sent it and when it was available, not independent truth of the outside
   fact. A role-authored proposal may prompt reevaluation, but does not establish
   an outside fact.
 - `object_resolved`: the wait's `subject` is `{type: "work_item", id: ITEM_ID}`.
@@ -235,10 +239,12 @@ messages. A missing or other author makes the thread fail closed.
 The pure `project` and `project_query_pages` helpers accept optional
 `snapshot_lookup(id)` and `message_lookup(id)` callbacks. Supply trusted facts
 from authorized reads: the retained `{id, code_digest}` binding or the
-actual queue message envelope. The message lookup must enforce the declared
-queue's read ACL; replay verifies its exact id, queue, author, and observation.
-Return `None` or raise when a fact cannot be established; replay won't accept
-it. A single-item query cannot prove an
+actual queue message envelope, including kernel `at` and optional `deliver_at`.
+The message lookup must enforce the declared queue's read ACL; replay verifies
+its exact id, queue, author, observation and event-time ordering. A single-item
+query that may replay live outside-fact resolutions must select the work row's
+`at` metadata. Return `None` or raise when a fact cannot be established; replay
+won't accept it. A single-item query cannot prove an
 object resolution: use `project` with complete authenticated work histories
 for both the waiter and its dependencies.
 

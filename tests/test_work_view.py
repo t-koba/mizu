@@ -5,6 +5,7 @@ and non-consuming role query replay through a worker Context. Unit tests cover
 replay refusals and page boundaries.
 """
 import contextlib
+import datetime as dt
 import hashlib
 import importlib.util
 import io
@@ -33,6 +34,11 @@ SCHEMA = tomllib.loads(
 )["queues"]["work"]["schema"]
 ITEM_A = "wi_" + "a" * 32
 ITEM_B = "wi_" + "b" * 32
+EVENT_EPOCH = dt.datetime(2035, 1, 1, tzinfo=dt.timezone.utc)
+
+
+def event_time(seq):
+    return (EVENT_EPOCH + dt.timedelta(seconds=seq)).isoformat(timespec="seconds")
 
 
 def load_view():
@@ -90,13 +96,16 @@ def proof_fields(bundle):
 def resolution_thread(wait, evidence, *, item=ITEM_A, seq=1):
     bundle = {"wait_rev": 2, "wait_digest": hashlib.sha256(canonical(wait)).hexdigest(),
               "evidence": evidence}
-    return [row("item", item, 1, seq, author="role:worker"),
-            row("transition", item, 2, seq + 1, author="role:worker",
-                status="blocked", holder="role:worker"),
-            row("wait", item, 2, seq + 2, author="role:worker", status="blocked",
-                body=json.dumps(wait)),
-            row("transition", item, 3, seq + 3, author="role:worker", holder="role:worker",
-                reason=VIEW.WAIT_RESOLUTION_REASON, **proof_fields(bundle))]
+    events = [row("item", item, 1, seq, author="role:worker"),
+              row("transition", item, 2, seq + 1, author="role:worker",
+                  status="blocked", holder="role:worker"),
+              row("wait", item, 2, seq + 2, author="role:worker", status="blocked",
+                  body=json.dumps(wait)),
+              row("transition", item, 3, seq + 3, author="role:worker", holder="role:worker",
+                  reason=VIEW.WAIT_RESOLUTION_REASON, **proof_fields(bundle))]
+    for event in events:
+        event["at"] = event_time(event["seq"])
+    return events
 
 
 class WorkView(Fixture):
@@ -334,14 +343,16 @@ class WorkView(Fixture):
         changed = self.make_snapshot("after-change")
         queue = self.project.kernel_queues
         observation = "Release installed"
-        notice = queue.append("notices", {"body": observation}, "host")
+        notice = queue.append("notices", {"body": observation}, "host",
+                              now="2020-01-01T00:00:00+00:00")
         code = resolution_thread({"kind": "code_change", "digest": baseline["code_digest"]},
                                  {"snapshot_id": changed["id"], "code_digest": changed["code_digest"]})
         outside = resolution_thread({"kind": "outside_fact", "queue": "notices",
                                      "observation": observation},
                                     {"queue": "notices", "message_id": notice["id"]}, item=ITEM_B, seq=5)
         for event in code + outside:
-            queue.append("work", event["body"], "role:worker", id=event["id"], refs=event["refs"])
+            queue.append("work", event["body"], "role:worker", id=event["id"], refs=event["refs"],
+                         now="2020-01-01T00:00:01+00:00")
 
         before = self.seed_fingerprint()
         self.assertFalse(queue.delivered("notices", notice["seq"], "operator"))
@@ -353,11 +364,21 @@ class WorkView(Fixture):
         self.assertEqual(self.seed_fingerprint(), before)
         self.assertFalse(queue.delivered("notices", notice["seq"], "operator"))
 
-        pages = query_pages(self.context("worker"), item_query(ITEM_B, limit=2))
+        pages = query_pages(self.context("worker"), item_query(
+            ITEM_B, limit=2, select=("seq", "id", "author", "at", "removed", "message")))
         with self.assertRaisesRegex(VIEW.ConversionError, "source is unavailable"):
             VIEW.project_query_pages(pages, ITEM_B, SCHEMA)
         self.assertEqual(VIEW.project_query_pages(pages, ITEM_B, SCHEMA,
                                                 message_lookup={notice["id"]: notice}.get), [views[1]])
+        without_event_time = [
+            (cursor, {**page, "rows": [
+                {key: value for key, value in entry.items() if key != "at"}
+                for entry in page["rows"]]})
+            for cursor, page in pages
+        ]
+        with self.assertRaisesRegex(VIEW.ConversionError, "timestamp is unavailable"):
+            VIEW.project_query_pages(without_event_time, ITEM_B, SCHEMA,
+                                     message_lookup={notice["id"]: notice}.get)
 
     def test_worker_query_replays_a_sealed_chain_without_delivery(self):
         ctx = self.context("worker")  # Uses shipped queues capability and work read ACL.
@@ -1107,10 +1128,13 @@ class ReplayRules(unittest.TestCase):
                 fields.update(proof_fields(proof))
             resolution = row("transition", ITEM_A, 3, 4, author="role:worker",
                              status="open", **fields)
-            return [seed, blocked, wait, resolution]
+            events = [seed, blocked, wait, resolution]
+            for event in events:
+                event["at"] = event_time(event["seq"])
+            return events
 
         notice = {"queue": "notices", "id": "a" * 32, "author": "operator",
-                  "body": {"body": wait_value["observation"]}}
+                  "at": event_time(1), "body": {"body": wait_value["observation"]}}
         state = VIEW.project(thread(), SCHEMA, message_lookup={notice["id"]: notice}.get)[0]
         self.assertEqual((state["status"], state["holder"], state["wait_resolution"]),
                          ("open", "role:worker", bundle))
@@ -1175,7 +1199,7 @@ class ReplayRules(unittest.TestCase):
         evidence = {"queue": "notices", "message_id": message_id}
         events = resolution_thread(wait, evidence)
         notice = {"queue": "notices", "id": message_id, "author": "host",
-                  "body": {"body": wait["observation"]}}
+                  "at": event_time(1), "body": {"body": wait["observation"]}}
         for patch_fields in ({"queue": "proposals"}, {"id": "b" * 32}, {"author": "role:worker"},
                              {"author": None}, {"removed": {}}, {"body": {"body": "Other release"}}):
             with self.subTest(patch_fields=patch_fields):
@@ -1189,9 +1213,31 @@ class ReplayRules(unittest.TestCase):
 
         # A wait may name another declared queue. The trusted lookup enforces
         # queue ACLs; replay checks the exact queue, author, and observation.
+        resolution_at = events[-1]["at"]
+        for unavailable in (
+            {**notice, "deliver_at": event_time(5)},
+            {**notice, "deliver_at": resolution_at},
+            {**notice, "at": event_time(5)},
+        ):
+            with self.subTest(unavailable=unavailable):
+                with self.assertRaisesRegex(VIEW.ConversionError, "not available before"):
+                    VIEW.project(events, SCHEMA, message_lookup=lambda _key: unavailable)
+
+        without_message_time = {key: value for key, value in notice.items() if key != "at"}
+        with self.assertRaisesRegex(VIEW.ConversionError, "timestamp is unavailable"):
+            VIEW.project(events, SCHEMA,
+                         message_lookup=lambda _key: without_message_time)
+        without_event_time = list(events)
+        without_event_time[-1] = {key: value for key, value in events[-1].items()
+                                  if key != "at"}
+        with self.assertRaisesRegex(VIEW.ConversionError, "timestamp is unavailable"):
+            VIEW.project(without_event_time, SCHEMA,
+                         message_lookup={message_id: notice}.get)
+
         proposal_wait = {"kind": "outside_fact", "queue": "proposals",
                          "observation": "Release installed"}
         proposal_message = {"queue": "proposals", "id": message_id, "author": "host",
+                            "at": event_time(1),
                             "body": {"title": "Release", "body": "Release installed"}}
         proposal = resolution_thread(proposal_wait,
                                      {"queue": "proposals", "message_id": message_id}, seq=5)
