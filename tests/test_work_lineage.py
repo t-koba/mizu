@@ -2,6 +2,7 @@
 import importlib.util
 import tempfile
 import tomllib
+from dataclasses import replace
 import unittest
 from pathlib import Path
 from unittest.mock import Mock
@@ -70,12 +71,16 @@ class LineagePages(unittest.TestCase):
         self.assertEqual(declaration.query_indexes, ("source_item", "target_item"))
         self.assertEqual(declaration.retain_days, 0)
         self.assertEqual(declaration.write, ("role:worker",))
-        self.assertEqual(declaration.remove, ("host", "operator"))
+        self.assertEqual(declaration.remove, ())
         self.assertEqual(declaration.replace, ())
         self.assertEqual(declaration.wake, ())
 
+        # Simulate an older/misconfigured declaration only to test fail-closed
+        # tombstone handling and stale cursor rejection.
+        mutable_declarations = dict(declarations)
+        mutable_declarations["work_lineage"] = replace(declaration, remove=("host", "operator"))
         with tempfile.TemporaryDirectory() as root:
-            store = QueueStore(Path(root), declarations)
+            store = QueueStore(Path(root), mutable_declarations)
 
             def append(body):
                 identifier = LINEAGE.edge_id(body["source_item"], body["source_event"], body["target_item"])
@@ -112,8 +117,21 @@ class LineagePages(unittest.TestCase):
             with self.assertRaises(Denied):
                 store.remove(ac["id"], "role:worker")
             store.remove(ac["id"], "operator")
+            with self.assertRaises(Denied):
+                LINEAGE.project_page(query, A, "outgoing", limit=1, cursor=first["next"])
             with self.assertRaisesRegex(ValueError, "removed lineage row"):
                 LINEAGE.project_page(query, A, "outgoing")
+
+    def test_shipped_lineage_edges_cannot_be_removed(self):
+        declarations = parse_queues(tomllib.loads((EXAMPLE / "queues.toml").read_text())["queues"])
+        body = EDGE
+        identifier = LINEAGE.edge_id(body["source_item"], body["source_event"], body["target_item"])
+        with tempfile.TemporaryDirectory() as root:
+            store = QueueStore(Path(root), declarations)
+            store.append("work_lineage", body, "role:worker", id=identifier, refs=[])
+            for actor in ("host", "operator"):
+                with self.subTest(actor=actor), self.assertRaises(Denied):
+                    store.remove(identifier, actor)
 
     def test_refuses_invalid_requests_before_query(self):
         query = Mock()

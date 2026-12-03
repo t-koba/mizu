@@ -340,9 +340,10 @@ that id is not a new edge. Append edges for immediate delivery.
 This example grants only `role:worker` permission to write edges if the queue
 declaration is loaded; no current writer uses it and it changes no existing
 work lifecycle authority or wake behavior. It is not a cutover.
-`retain_days = 0` means there is no age-based expiry. Only `host` or
-`operator` may explicitly remove an edge, and only when its lineage is no
-longer needed as evidence.
+`retain_days = 0` and the absence of a removal grant keep lineage edges
+durable. Preserve the referenced work endpoint events as well. A tombstone
+from a different or older declaration is unknown evidence: readers refuse it
+rather than skipping it or treating its eventual expiry as proof of absence.
 
 Use `work_view.project_by_id(queue_query, item, schema, direction="outgoing",
 limit=64, cursor=None)` with the authorized, non-consuming `queue_query(args)`
