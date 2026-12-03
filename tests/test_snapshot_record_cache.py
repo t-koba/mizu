@@ -134,10 +134,13 @@ class SnapshotRecordCacheTests(unittest.TestCase):
                     with self.assertRaises(SnapshotNotDescendant):
                         snapshot_store._descendant_distance_from(parent["id"])(parent["id"])
             validated_ids = Counter(call.args[0] for call in validate.call_args_list)
-            # Each traversal asks for both manifests twice per iteration.
-            expected = 6 if _platform.IS_WINDOWS else 1
-            self.assertEqual(validated_ids[parent["id"]], expected)
-            self.assertEqual(validated_ids[child["id"]], expected)
+            # The descendant check reads both records; the same-ID negative
+            # check reads only the parent before refusing. Windows deliberately
+            # validates every read, while other hosts reuse each immutable file.
+            expected_parent = 6 if _platform.IS_WINDOWS else 1
+            expected_child = 3 if _platform.IS_WINDOWS else 1
+            self.assertEqual(validated_ids[parent["id"]], expected_parent)
+            self.assertEqual(validated_ids[child["id"]], expected_child)
 
     def test_windows_keeps_the_full_read_and_validation(self):
         with tempfile.TemporaryDirectory() as directory:
