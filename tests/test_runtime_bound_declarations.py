@@ -695,6 +695,12 @@ DECLARATIONS = {
         'MAX_RETENTION_SCAN': (
             '256', 'mechanism',
             'kernel queues / bounded retention work per append or read, never a timer'),
+        'MAX_QUERY_INDEX_SCAN': (
+            '64', 'mechanism',
+            'kernel queues / bounded sequence backfill per scoped query'),
+        'MAX_QUERY_INDEXES': (
+            '128', 'safety',
+            'kernel queues / cap configured scalar indexes to bound per-message index work and retained keys'),
         'MAX_RETAIN_LAST': (
             '64', 'mechanism',
             'kernel queues / bounded count for writer-owned retain-last observation queues'),
@@ -2061,6 +2067,12 @@ SYMBOLIC_RANGE_ARGUMENTS = {
     ('kernel/query.py', 'evaluate', 0, 0): (
         "len(plan['order']) - 1", 'mechanism',
         'query ordering / reverse stable-sort pass begins at the last declared order key'),
+    ('kernel/queues.py', 'QueueStore._cover_query_index', 0, 0): (
+        'start + 1', 'mechanism',
+        'queue query index / resume at the first sequence beyond the indexed coverage'),
+    ('kernel/queues.py', 'QueueStore._cover_query_index', 1, 0): (
+        'stop + 1', 'mechanism',
+        'queue query index / stop at the inclusive end of the bounded backfill window'),
     ('kernel/queues.py', 'QueueStore._expire_operations', 0, 0): (
         "state.pop('compact_from')", 'mechanism',
         'kernel queues / first operation in the durable bounded compaction range'),
@@ -2100,8 +2112,8 @@ SYMBOLIC_RANGE_ARGUMENTS = {
         'min(head - declaration.retain_last, prefix + budget) + 1', 'mechanism',
         'kernel queues / count retention window ends at the bounded derived stop sequence'),
     ('kernel/queue_query.py', '_SequenceSource.iter_after', 0, 0): (
-        'self._start(after)', 'mechanism',
-        'kernel queue query / resume sequence iteration from the authenticated continuation'),
+        'start', 'mechanism',
+        'kernel queue query / iterate from the start derived from the authenticated continuation'),
     ('kernel/queue_query.py', '_SequenceSource.iter_after', 1, 0): (
         'self.retention.seq', 'mechanism',
         'kernel queue query / stop before the durable retained-prefix boundary'),
