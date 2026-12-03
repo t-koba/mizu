@@ -34,14 +34,14 @@ interleaving with an incomplete generation fail closed.
 and supply the declared work schema. Queries that may contain live
 outside-fact resolutions must select the kernel ``at`` metadata. It ignores
 visible rows for other items and fails closed on removed rows or null messages
-with unavailable attribution, except for a removed inventory candidate that a
-later live host v2 projection for the same item supersedes: that projection
-must authenticate as host, bind its body and refs in its id, and list the
-tombstone id in its refs. A removed newest v2 projection, a malformed row, or
-an unrelated tombstone still fails closed. An exhausted query with no rows
-yields no view,
-not evidence of an absent wait. Use ``project_by_id`` when lineage evidence is
-needed; it reads indexed work histories and returns a validated direct page.
+with unavailable attribution, except for an older inventory or archival-chain
+candidate explicitly superseded by a later live host v2 projection for the same
+item. That projection must authenticate as host, bind its body and refs in its
+id, and list the exact tombstone id in its refs. A removed newest v2
+projection, malformed row or unrelated tombstone still fails closed. An
+exhausted query with no rows yields no view, not evidence of an absent wait.
+Use ``project_by_id`` when lineage evidence is needed; it reads indexed work
+histories and returns a validated direct page.
 
 ``project(messages)`` replays kernel rows in queue order. In lifecycle chains,
 ``item`` seeds revision 1 and a ``transition`` advances exactly one revision

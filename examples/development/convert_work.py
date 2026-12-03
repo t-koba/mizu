@@ -21,11 +21,12 @@ converter checks the page count against the audited source count and rejects
 missing or inconsistent pages before any append.
 Each current row is appended through ``python3 -m mizu queue PROJECT write work --body -``
 with a caller id and the host principal. A non-consuming host query exhausts
-at most 64 indexed pages per item, discovering existing live v1/v2 inventory
-projections. The new projection references all of them in descending queue
-sequence, within the queue's intrinsic refs bound. Its v2 id is the first 32
-hex characters of SHA-256 over canonical JSON ``[tag, body, refs]``. An existing
-current projection that already covers all other candidates is reused. Re-run
+at most 64 indexed pages per item, discovering existing inventory projections
+and archival chain events/seals that replay could select. The new projection
+references these candidates in descending queue sequence, within the queue's
+intrinsic refs bound. Its v2 id is the first 32 hex characters of SHA-256 over
+canonical JSON ``[tag, body, refs]``. An existing current projection that
+already covers all other candidates is reused. Re-run
 inventory conversion once for projects with only v1 inventory projections;
 those rows alone no longer provide a replay view.
 
@@ -136,6 +137,7 @@ DIGEST = re.compile(r"[0-9a-f]{64}\Z")
 REVISION_FILE = re.compile(r"(?:[2-9]|[1-9][0-9]{1,2})\.json\Z")
 TEMP_FILE = re.compile(r"\.new-[A-Za-z0-9_]{8}\Z")
 STATUSES = frozenset({"open", "doing", "blocked", "done", "dropped"})
+CHAIN_EVENT_KINDS = frozenset({"item", "transition", "wait", "completion"})
 MAX_ORIGIN_MESSAGE_CHARS = 4096
 MAX_SCOPE_CHARS = 4000
 PREVIEW_KEYS = frozenset({"description_preview", "scope_preview", "reason_preview"})
@@ -427,8 +429,22 @@ def inventory_body(row: object, schema: dict) -> dict:
     return body
 
 
+def _archival_chain_candidate(body: dict, identifier: str) -> bool:
+    """Identify host-authored event ids or seals that can anchor replay fallback."""
+    item, rev, kind = body.get("item"), body.get("rev"), body.get("kind")
+    if not isinstance(item, str) or ITEM_ID.fullmatch(item) is None:
+        return False
+    if kind == "transition" and body.get("reason") == CHAIN_SEAL_REASON:
+        return True
+    if (isinstance(kind, str) and type(rev) is int and 1 <= rev <= MAX_REVISIONS
+            and kind in CHAIN_EVENT_KINDS):
+        return identifier in (legacy_chain_message_id(item, rev, kind),
+                              chain_message_id(item, rev, kind))
+    return False
+
+
 def inventory_candidates(store: QueueStore, item: str) -> dict[str, dict]:
-    """Read the complete, stable, non-consuming host view or refuse conversion."""
+    """Read every older host projection or archival chain row a replay may select."""
     query = {"scope": {"field": "body.item", "value": item}, "count": True,
              "where": {"op": "eq", "field": "author", "value": "host"},
              "select": ["seq", "id", "author", "removed", "message"]}
@@ -459,7 +475,8 @@ def inventory_candidates(store: QueueStore, item: str) -> dict[str, dict]:
                 raise ConversionError("invalid inventory query body")
             last_seq = seq
             seen.add(identifier)
-            if inventory_version(body, identifier, refs):
+            if (inventory_version(body, identifier, refs)
+                    or _archival_chain_candidate(body, identifier)):
                 candidates[identifier] = envelope
                 # One current projection can cover MAX_REFS other rows.
                 if len(candidates) > MAX_REFS + 1:

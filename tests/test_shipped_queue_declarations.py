@@ -99,7 +99,9 @@ class ShippedQueueDeclarations(unittest.TestCase):
             "select": ["seq", "id", "author", "at", "removed", "message"],
         })
         self.assertIn("complete `body` and `refs`", work)
-        self.assertIn("an indexed tombstone for this item also makes replay unknown", work)
+        self.assertIn("an indexed tombstone for this item makes replay unknown unless a later live", work)
+        self.assertIn("v1/v2 archival chain events or seals", work)
+        self.assertIn("if the refs bound cannot cover every candidate", work)
         self.assertIn("creates no delivery fact", work)
         self.assertIn("keep the exact same query and pass each returned `next`", work)
         self.assertIn("require the same `view_at` throughout", work)

@@ -255,10 +255,16 @@ The declared `item` index selects only candidates for this item, including
 scheduled messages. A same-item future row has `removed: false` and
 `message: null`; replay refuses it until it is due in a fresh view. Scheduled
 messages for other items do not enter the proof, before or after delivery.
-An indexed tombstone for this item also makes replay unknown. A removed v2
-inventory projection remains visible as a tombstone while any older candidate
-it references survives. Standalone v1 inventory records are archival only;
-re-run inventory conversion once on existing projects that rely on them. If a
+An indexed tombstone for this item makes replay unknown unless a later live
+v2 inventory projection explicitly references it and supersedes that archived
+candidate. A v2 inventory projection references the exact ids of older
+host-authored v1/v2 inventory projections and v1/v2 archival chain events or
+seals that replay could select. Its removal tombstone stays visible while any
+referenced candidate identity survives, so an older complete chain cannot
+reappear after the bridge
+ages out. If the refs bound cannot cover every candidate, conversion refuses
+before appending. Standalone v1 inventory records are archival only; re-run
+inventory conversion once on existing projects that rely on them. If a
 retained historical removal has no recoverable item key, the query refuses
 rather than claiming a complete thread. The `message` projection gives the complete `body`
 and `refs` of a visible message, including list-valued fields, and creates no

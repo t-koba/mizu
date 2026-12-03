@@ -38,10 +38,11 @@ nothing here specially.
   25 and 10), not inventory caps. Keep both the source and the work queue
   quiesced through conversion. Inventory fields are previews, so the result
   is a projection, not a lossless conversion. It uses a non-consuming, indexed
-  host `queue_query` (at most 64 pages per item) to find all live host-authored
-  v1/v2 inventory candidates. The v2 id binds the body and exact ordered
-  `refs` list. Those refs keep the projection's removal visible while any
-  older candidate survives. Incomplete coverage or more candidates than the
+  host `queue_query` (at most 64 pages per item) to find every older host-authored
+  v1/v2 inventory projection and v1/v2 archival chain event or seal that replay
+  could select. The v2 id binds the body and exact ordered `refs` list. Those
+  refs keep a removed projection's tombstone visible while any older candidate
+  identity survives. Incomplete coverage or more candidates than the
   queue can reference fails closed before appending. An unchanged projection
   that already links all other candidates is reused. **Re-run inventory
   conversion once on existing projects with v1-only inventory:** those rows

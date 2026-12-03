@@ -16,6 +16,7 @@ import sys
 import tempfile
 import tomllib
 import unittest
+from dataclasses import replace
 from pathlib import Path
 from unittest.mock import call, patch
 
@@ -667,6 +668,122 @@ class WorkView(Fixture):
         self.assertFalse(any(page["rows"] for _, page in pages))
         self.assertEqual(VIEW.project_query_pages(pages, ITEM_A, SCHEMA), [])
         self.assertIsNone(queue._id_pointer(bridge["id"]))
+
+    def test_inventory_bridge_holds_archival_chains_and_independent_projections(self):
+        ctx = self.context("worker")
+        queue = self.project.kernel_queues
+        queue.queues["work"] = replace(queue.queues["work"], operation_retain_days=1)
+        created = "2035-01-01T00:00:00+00:00"
+        removed = "2035-01-01T00:00:01+00:00"
+        aged = "2035-01-03T00:00:00+00:00"
+        v2_retirement = "2035-01-05T00:00:00+00:00"
+        final = "2035-01-08T00:00:00+00:00"
+
+        seed_body = {"kind": "item", "item": ITEM_A, "rev": 1,
+                     "title": "Archival chain", "status": "open"}
+        seed_id = VIEW.legacy_chain_message_id(ITEM_A, 1, "item")
+        queue.append("work", seed_body, "host", id=seed_id, refs=[], now=created)
+        transition_body = {"kind": "transition", "item": ITEM_A, "rev": 2,
+                           "title": "Archival chain", "status": "doing"}
+        transition_id = VIEW.legacy_chain_message_id(ITEM_A, 2, "transition")
+        queue.append("work", transition_body, "host", id=transition_id,
+                     refs=[seed_id], now=created)
+
+        sealed_seed = {"kind": "item", "item": ITEM_A, "rev": 1,
+                       "title": "Sealed chain", "status": "open"}
+        sealed_seed_id = VIEW.chain_message_id(ITEM_A, 1, "item")
+        sealed_transition = {"kind": "transition", "item": ITEM_A, "rev": 2,
+                             "title": "Sealed chain", "status": "doing"}
+        sealed_transition_id = VIEW.chain_message_id(ITEM_A, 2, "transition")
+        sealed_events = [
+            {"id": sealed_seed_id, "body": sealed_seed, "refs": []},
+            {"id": sealed_transition_id, "body": sealed_transition,
+             "refs": [sealed_seed_id]},
+        ]
+        manifest = VIEW.chain_manifest(sealed_events)
+        for event in sealed_events:
+            queue.append("work", event["body"], "host", id=event["id"],
+                         refs=event["refs"], now=created)
+        seal_body = {"kind": "transition", "item": ITEM_A, "rev": 2,
+                     "title": "Sealed chain", "status": "doing",
+                     "reason": VIEW.CHAIN_SEAL_REASON,
+                     "body": canonical(manifest).decode("utf-8").rstrip("\n")}
+        seal_id = VIEW.chain_seal_id(ITEM_A, manifest["count"], manifest["digest"])
+        queue.append("work", seal_body, "host", id=seal_id,
+                     refs=[sealed_transition_id], now=created)
+
+        stale = []
+        for rev, status in ((1, "open"), (2, "doing")):
+            body = {"kind": "item", "item": ITEM_A, "rev": rev,
+                    "title": f"Independent projection {rev}", "status": status}
+            identifier = CONVERTER.inventory_id(body, [])
+            stale.append(queue.append("work", body, "host", id=identifier,
+                                      refs=[], now=created))
+        other = {"kind": "item", "item": ITEM_B, "rev": 1,
+                 "title": "Unrelated", "status": "open"}
+        other_id = CONVERTER.inventory_id(other, [])
+        queue.append("work", other, "host", id=other_id, refs=[], now=created)
+        current = {"kind": "item", "item": ITEM_A, "rev": 3,
+                   "title": "Current projection", "status": "open"}
+        with patch("mizu.kernel.queue_query.now", return_value=created):
+            bridge = CONVERTER.inventory_plan(queue, current)
+        expected_refs = {seed_id, transition_id, sealed_seed_id, sealed_transition_id,
+                         seal_id, *(entry["id"] for entry in stale)}
+        self.assertEqual(set(bridge["refs"]), expected_refs)
+        queue.append("work", bridge["body"], "host", id=bridge["id"],
+                     refs=bridge["refs"], now=created)
+        with patch("mizu.kernel.queue_query.now", return_value=created):
+            self.assertEqual(CONVERTER.inventory_plan(queue, current), bridge)
+        args = item_query(ITEM_A, limit=1)
+        other_args = item_query(ITEM_B, limit=1)
+        with patch("mizu.kernel.queue_query.now", return_value=created):
+            self.assertEqual(VIEW.project_query_pages(query_pages(ctx, args), ITEM_A, SCHEMA),
+                             [current])
+            queue.remove(stale[0]["id"], "operator", now=removed)
+            self.assertEqual(VIEW.project_query_pages(query_pages(ctx, args), ITEM_A, SCHEMA),
+                             [current])
+            self.assertEqual(VIEW.project_query_pages(query_pages(ctx, other_args), ITEM_B, SCHEMA),
+                             [other])
+        queue.remove(bridge["id"], "operator", now=removed)
+
+        with patch("mizu.kernel.queue_query.now", return_value=aged):
+            for _ in range(4):
+                pages = query_pages(ctx, args)
+            self.assertTrue(any(
+                row["id"] == bridge["id"] and row["removed"] is True
+                for _, page in pages for row in page["rows"]))
+            with self.assertRaisesRegex(VIEW.ConversionError, "removed, null"):
+                VIEW.project_query_pages(pages, ITEM_A, SCHEMA)
+            self.assertEqual(VIEW.project_query_pages(query_pages(ctx, other_args), ITEM_B, SCHEMA),
+                             [other])
+
+        for identifier in (seal_id, sealed_transition_id, sealed_seed_id,
+                           transition_id, seed_id):
+            queue.remove(identifier, "operator", now=aged)
+        with patch("mizu.kernel.queue_query.now", return_value=v2_retirement):
+            for _ in range(4):
+                pages = query_pages(ctx, args)
+            self.assertTrue(any(
+                row["id"] == bridge["id"] and row["removed"] is True
+                for _, page in pages for row in page["rows"]))
+            with self.assertRaisesRegex(VIEW.ConversionError, "removed, null"):
+                VIEW.project_query_pages(pages, ITEM_A, SCHEMA)
+            self.assertEqual(VIEW.project_query_pages(query_pages(ctx, other_args), ITEM_B, SCHEMA),
+                             [other])
+
+        queue.remove(stale[1]["id"], "operator", now=v2_retirement)
+        with patch("mizu.kernel.queue_query.now", return_value=final):
+            for _ in range(8):
+                pages = query_pages(ctx, args)
+                if not any(page["rows"] for _, page in pages):
+                    break
+            self.assertFalse(any(page["rows"] for _, page in pages))
+            self.assertEqual(VIEW.project_query_pages(pages, ITEM_A, SCHEMA), [])
+            self.assertEqual(VIEW.project_query_pages(query_pages(ctx, other_args), ITEM_B, SCHEMA),
+                             [other])
+        retired_ids = {bridge["id"], seed_id, transition_id, sealed_seed_id,
+                       sealed_transition_id, seal_id, *(entry["id"] for entry in stale)}
+        self.assertTrue(all(queue._id_pointer(identifier) is None for identifier in retired_ids))
 
     def test_fact_traversal_cannot_hide_disconnected_work_from_full_replay(self):
         queue = self.project.kernel_queues
