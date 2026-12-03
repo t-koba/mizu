@@ -850,16 +850,27 @@ def _execute(config, args):
     return handler(config, project, args)
 
 
+def _emit_json(value, stream, *, indent=None) -> None:
+    """Write machine JSON as UTF-8, independent of the console encoding."""
+    data = (json.dumps(value, ensure_ascii=False, indent=indent) + "\n").encode("utf-8")
+    binary = getattr(stream, "buffer", None)
+    if binary is None:
+        stream.write(data.decode("utf-8"))
+    else:
+        binary.write(data)
+        stream.flush()
+
+
 def main(argv=None) -> int:
     try:
         _platform.set_umask()
         args = parser().parse_args(argv)
         result = execute(args)
         if result is not None:
-            print(json.dumps(result, ensure_ascii=False, indent=2))
+            _emit_json(result, sys.stdout, indent=2)
         return 1 if isinstance(result, dict) and result.get("ok") is False else 0
     except KeyboardInterrupt:
         return 130
     except (MizuError, OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
-        print(json.dumps({"error": str(exc), "type": type(exc).__name__}, ensure_ascii=False), file=sys.stderr)
+        _emit_json({"error": str(exc), "type": type(exc).__name__}, sys.stderr)
         return getattr(exc, "code", 1)

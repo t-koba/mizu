@@ -76,17 +76,18 @@ class WorkConversion(Fixture):
         variables = dict(os.environ)
         variables["MIZU_CONFIG"] = str(self.file)
         variables["PYTHONPATH"] = str(ROOT / "src") + os.pathsep + variables.get("PYTHONPATH", "")
+        # Keep the child locale intact to exercise UTF-8 machine output.
         return variables
 
     def convert(self, *args):
         return subprocess.run([sys.executable, str(SCRIPT), "sample", *args],
-                              capture_output=True, text=True, env=self.env(),
+                              capture_output=True, text=True, encoding="utf-8", env=self.env(),
                               check=False)
 
     def cli_json(self, *args):
         result = subprocess.run(
             [sys.executable, "-m", "mizu", "--config", str(self.file), *args],
-            capture_output=True, text=True, env=self.env(), check=True)
+            capture_output=True, text=True, encoding="utf-8", env=self.env(), check=True)
         return json.loads(result.stdout)
 
     def messages(self):
@@ -267,7 +268,7 @@ class WorkConversion(Fixture):
         return subprocess.run(
             [sys.executable, str(SCRIPT), "--project-root", str(self.project.root),
              "--item", item, *args],
-            capture_output=True, text=True, env=self.env(), check=False)
+            capture_output=True, text=True, encoding="utf-8", env=self.env(), check=False)
 
     def test_chain_conversion_carries_origin_as_canonical_json(self):
         message_id = "a" * 32
@@ -441,12 +442,12 @@ class WorkConversion(Fixture):
         converted = self.convert_chain(item)
         self.assertEqual(converted.returncode, 0, converted.stderr)
         viewed = subprocess.run([sys.executable, str(VIEW_SCRIPT), "sample"],
-                                capture_output=True, text=True, env=self.env(), check=False)
+                                capture_output=True, text=True, encoding="utf-8", env=self.env(), check=False)
         self.assertEqual(viewed.returncode, 0, viewed.stderr)
         view = json.loads(viewed.stdout)["items"][0]
         self.assertEqual(view["wait_resolution"], bundle)
         gate = subprocess.run([sys.executable, str(GATE_SCRIPT), "--project-root",
-                               str(self.project.root)], capture_output=True, text=True,
+                               str(self.project.root)], capture_output=True, text=True, encoding="utf-8",
                               env=self.env(), check=False)
         self.assertEqual(gate.returncode, 0, gate.stderr)
         self.assertEqual(json.loads(gate.stdout), {
@@ -494,13 +495,13 @@ class WorkConversion(Fixture):
                          hashlib.sha256(canonical(proof_bundle)).hexdigest())
 
         viewed = subprocess.run([sys.executable, str(VIEW_SCRIPT), "sample"],
-                                capture_output=True, text=True, env=self.env(), check=False)
+                                capture_output=True, text=True, encoding="utf-8", env=self.env(), check=False)
         self.assertEqual(viewed.returncode, 0, viewed.stderr)
         view = json.loads(viewed.stdout)["items"][0]
         self.assertEqual((view["status"], view["reason"], view["snapshot"]),
                          (done["status"], done["reason"], done["snapshot_id"]))
         gate = subprocess.run([sys.executable, str(GATE_SCRIPT), "--project-root",
-                               str(self.project.root)], capture_output=True, text=True,
+                               str(self.project.root)], capture_output=True, text=True, encoding="utf-8",
                               env=self.env(), check=False)
         self.assertEqual(gate.returncode, 0, gate.stderr)
         self.assertEqual(json.loads(gate.stdout), {
@@ -619,7 +620,7 @@ class WorkConversion(Fixture):
         self.assertEqual(by_event[(6, "completion")]["snapshot"],
                          by_event[(6, "transition")]["snapshot"])
         viewed = subprocess.run([sys.executable, str(VIEW_SCRIPT), "sample"],
-                                capture_output=True, text=True, env=self.env(), check=False)
+                                capture_output=True, text=True, encoding="utf-8", env=self.env(), check=False)
         self.assertEqual(viewed.returncode, 0, viewed.stderr)
         view = json.loads(viewed.stdout)["items"][0]
         self.assertEqual(view["snapshot"], by_event[(6, "transition")]["snapshot"])
@@ -669,7 +670,7 @@ class WorkConversion(Fixture):
         self.assertEqual(retained.get("refs", []), [])
 
         viewed = subprocess.run([sys.executable, str(VIEW_SCRIPT), "sample"],
-                                capture_output=True, text=True, env=self.env(), check=False)
+                                capture_output=True, text=True, encoding="utf-8", env=self.env(), check=False)
         self.assertEqual(viewed.returncode, 0, viewed.stderr)
         state = json.loads(viewed.stdout)["items"]
         self.assertEqual(len(state), 1)
@@ -889,14 +890,14 @@ class WorkConversion(Fixture):
             self.project.kernel_queues.append("work", row["body"], "host",
                                               id=row["id"], refs=row.get("refs", []))
         viewed = subprocess.run([sys.executable, str(VIEW_SCRIPT), "sample"],
-                                capture_output=True, text=True, env=self.env(), check=False)
+                                capture_output=True, text=True, encoding="utf-8", env=self.env(), check=False)
         self.assertEqual(viewed.returncode, 0, viewed.stderr)
         view = json.loads(viewed.stdout)["items"][0]
         self.assertEqual((view["status"], view["rev"], view["reason"]),
                          ("dropped", MAX_REVISIONS, reason))
         self.assertNotIn("snapshot", view)
         gate = subprocess.run([sys.executable, str(GATE_SCRIPT), "--project-root",
-                               str(self.project.root)], capture_output=True, text=True,
+                               str(self.project.root)], capture_output=True, text=True, encoding="utf-8",
                               env=self.env(), check=False)
         self.assertEqual(gate.returncode, 0, gate.stderr)
         self.assertEqual(json.loads(gate.stdout), {
