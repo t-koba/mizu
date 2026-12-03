@@ -1912,6 +1912,9 @@ PARAMETER_DEFAULTS = {
         '8192', 'safety', 'fs / fallback bounded text preview, callers may narrow or override'),
     ('pi_durable_store.py', 'project_context', 'max_bytes'): (
         '65536', 'policy', 'Pi durable store / caller-selected summary truncation marker threshold, not a read cap'),
+    ('kernel/queues.py', 'QueueStore._retention_json', 'limit'): (
+        '512', 'safety',
+        'kernel queues / cap reads of internal retention-marker and cursor JSON'),
     ('protocol.py', 'text', 'maximum'): (
         '32768', 'safety', 'protocol / default schema string validation ceiling'),
     ('protocol.py', 'array', 'maximum'): (
