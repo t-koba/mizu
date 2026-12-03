@@ -42,6 +42,15 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
         with:
           python-version: ${{ matrix.python }}
+      # The full-suite relay deliberately bounds middle output. Run this one
+      # macOS-only probe first so its sanitized platform observations stay visible.
+      - name: Capture real macOS kqueue probe output
+        if: runner.os == 'macOS'
+        run: |
+          temporary="$(mktemp -d)"
+          trap 'rm -rf "$temporary"' EXIT
+          python scripts/check_unittest.py "$temporary/failures.jsonl" \
+            --test-id test_daemon_wake.NativeWakeTests.test_macos_real_kqueue_registration_error_and_empty_wait
       - name: Offline core and transport contracts
         # Offline runners do not provision the operator-owned Pi SDKs, so the
         # SDK, namespace, durable, and reasoning-replay gates are waived here;

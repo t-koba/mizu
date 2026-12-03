@@ -333,14 +333,6 @@ class NativeWakeTests(unittest.TestCase):
         event_queue = select.kqueue()
         self.addCleanup(event_queue.close)
 
-        # Keep both kqueues open before closing the descriptor, so neither can
-        # reuse its number and turn this into a valid vnode registration.
-        path = self.root / "invalid-vnode"
-        path.write_bytes(b"")
-        invalid_fd = os.open(path, os.O_RDONLY)
-        os.close(invalid_fd)
-        event = select.kevent(invalid_fd, select.KQ_FILTER_VNODE, flags, fflags, 0, 0)
-
         def capture(call):
             try:
                 events = call()
@@ -351,10 +343,19 @@ class NativeWakeTests(unittest.TestCase):
                     for row in events[:4]]
             return {"exception": None, "errno": None, "count": len(events), "events": rows}
 
-        zero_slot = capture(lambda: zero_queue.control([event], 0, 0))
-        zero_wait = capture(lambda: zero_queue.control([], 32, 0))
-        nonzero_slot = capture(lambda: event_queue.control([event], 1, 0))
-        nonzero_wait = capture(lambda: event_queue.control([], 32, 0))
+        # Keep both kqueues open before closing the descriptor, so neither can
+        # reuse its number and turn this into a valid vnode registration.
+        with tempfile.TemporaryDirectory(prefix="kqueue-probe-") as directory:
+            path = Path(directory) / "invalid-vnode"
+            path.write_bytes(b"")
+            invalid_fd = os.open(path, os.O_RDONLY)
+            os.close(invalid_fd)
+            event = select.kevent(invalid_fd, select.KQ_FILTER_VNODE, flags, fflags, 0, 0)
+
+            zero_slot = capture(lambda: zero_queue.control([event], 0, 0))
+            zero_wait = capture(lambda: zero_queue.control([], 32, 0))
+            nonzero_slot = capture(lambda: event_queue.control([event], 1, 0))
+            nonzero_wait = capture(lambda: event_queue.control([], 32, 0))
 
         def error_rows(result):
             return [row for row in result["events"] if row["flags"] & error_flag]
