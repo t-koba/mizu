@@ -79,6 +79,21 @@ class ShippedQueueDeclarations(unittest.TestCase):
         self.assertIn("a `done` transition needs a delivery binding", work)
         self.assertIn("`holder_attestation_v1` is an explicit per-role opt-in", work)
 
+    def test_live_work_authoring_procedure_is_cutover_gated_and_ordered(self):
+        policy = (ROOT / "examples/development/policies/messages.md").read_text(encoding="utf-8")
+        work = " ".join(policy.split("## work", 1)[1].split()).lower()
+        for instruction in (
+                "before cutover, only host-authored conversion messages go in `work`",
+                "use generic `queue_write` to create a native thread",
+                '`status="open"` and no holder',
+                "stable 32-hex caller id for every event and its exact predecessor `refs`",
+                "immediately follow a blocked state with its required same-revision `wait`, or a terminal closure with its same-revision `completion`, before any later event",
+                "for a `continued` split, append the edge only after its exact source transition and completion and target state exist",
+                "retry the same id, body and refs",
+                "role policy chooses statuses, wait criteria and completion procedure; replay establishes authenticated record evidence"):
+            with self.subTest(instruction=instruction):
+                self.assertIn(instruction, work)
+
     def test_outside_fact_work_waits_use_visible_messages_and_waking_queues(self):
         sources = (ROOT / "config/config.example.toml",
                    ROOT / "examples/development/queues.toml")
