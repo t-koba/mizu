@@ -65,7 +65,14 @@ revision. Every blocked seed or transition must be followed by its same-revision
 wait before another event in that thread or its end; a doing wait is optional.
 The reader refuses missing, duplicate or out-of-state waits. Every closing
 transition must be followed immediately by one `completion` receipt at the same
-revision. A done receipt must carry a canonical digest-bound proof bundle;
+revision. Live authors append them as separate queue writes: choose and supply a
+stable 32-hex caller id for each event and include its exact predecessor `refs`.
+If a write outcome is uncertain, retry the same id, body and refs; the queue
+accepts an exact retry and refuses changed content or refs under that id. A
+terminal transition without its receipt is deliberately not a complete view, so
+do not append a later event for that item until the receipt is confirmed. This
+is idempotent append recovery, not a multi-message transaction. A done receipt
+must carry a canonical digest-bound proof bundle;
 no receipt can rewrite the transition's status, reason, scope, holder, title or
 description. A receipt must repeat every snapshot/checks field present on the
 transition unchanged; it may add these fields only when the transition omitted

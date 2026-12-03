@@ -3063,6 +3063,52 @@ class ContinuationRules(unittest.TestCase):
                                 for queue, scope in reads))
 
 
+class LifecycleReceiptRecovery(unittest.TestCase):
+    def test_terminal_transition_recovers_after_partial_publication(self):
+        seed_id, transition_id, completion_id = (
+            "a" * 32, "b" * 32, "c" * 32)
+        seed = {"kind": "item", "item": ITEM_A, "rev": 1, "title": "Title",
+                "status": "open", "body": "Description", "scope": "Accepted scope"}
+        transition = {"kind": "transition", "item": ITEM_A, "rev": 2, "title": "Title",
+                      "status": "dropped", "body": "Description",
+                      "scope": "Accepted scope", "reason": "Work abandoned"}
+        completion = {"kind": "completion", "item": ITEM_A, "rev": 2, "title": "Title",
+                      "status": "dropped", "body": "Description",
+                      "scope": "Accepted scope", "reason": "Work abandoned"}
+        with tempfile.TemporaryDirectory() as root:
+            store = QueueStore(Path(root), parse_queues(QUEUES))
+
+            def append(identifier, body, refs):
+                return store.append("work", body, "role:worker", id=identifier, refs=refs)
+
+            def query(args):
+                return query_queue(store, args["queue"], "role:worker",
+                                   query=args["query"], cursor=args.get("cursor"))
+
+            append(seed_id, seed, [])
+            append(transition_id, transition, [seed_id])
+            with self.assertRaisesRegex(VIEW.ConversionError, "missing its immediate completion"):
+                VIEW.project_by_id(query, ITEM_A, SCHEMA)
+
+            for _ in range(2):  # an uncertain receipt write retries the exact immutable message
+                append(completion_id, completion, [transition_id])
+            with self.assertRaises(Denied):
+                append(completion_id, {**completion, "reason": "Changed content"},
+                       [transition_id])
+            result = VIEW.project_by_id(query, ITEM_A, SCHEMA)
+            self.assertEqual(result["item"]["status"], "dropped")
+            self.assertEqual(result["item"]["rev"], 2)
+            self.assertEqual(result["lineage"]["edges"], [])
+            page = query_queue(store, "work", "role:worker", query={
+                "scope": {"field": "body.item", "value": ITEM_A},
+                "select": ["seq", "queue", "id", "author", "removed", "message"],
+                "limit": 10,
+            })
+            self.assertEqual(len(page["rows"]), 3)
+            self.assertEqual({row["id"] for row in page["rows"]},
+                             {seed_id, transition_id, completion_id})
+
+
 class PageRules(unittest.TestCase):
     def test_reads_explicit_cursors_and_bounded_pages(self):
         first = row("item", ITEM_A, 1, 1, author="role:worker")
