@@ -39,14 +39,15 @@ account; it needs no reply.
 
 ## work
 
-This is the queue-authoritative work protocol for stage 3. Until cutover,
-`work` messages are conversion evidence and the dedicated store remains
-authoritative; legacy wait objects are preserved without being reinterpreted.
+This is the queue-authoritative work protocol for stage 3. Until cutover, use
+`work` only for host-authored conversion evidence; the dedicated store remains
+authoritative, and legacy wait objects are preserved without being
+reinterpreted. Existing native live rows, if any, remain non-authoritative.
 A work item is a message. The declared `rev` range is 1-256, preserving the
 current store ceiling; both shipped queue schemas enforce it before replay.
-Native live threads, even before cutover when they are present, use a linear
-reference chain. The seed has no work predecessor; each transition, wait or
-completion refers to the immediately preceding work message whose state it
+Replay still requires native live threads, even before cutover, to use a
+linear reference chain. The seed has no work predecessor; each transition,
+wait or completion refers to the immediately preceding work message it
 changes. Only a live outside-fact resolution adds a second ref, as described
 below. Replay verifies these links so
 unlinked events and forks are refused rather than creating a view a fact reader
