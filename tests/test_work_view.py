@@ -22,6 +22,7 @@ import support  # noqa: F401  (puts src on the path)
 from support import Fixture, bind_delivery
 from mizu.completion_evidence import HOLDER_ATTESTATION, MAX_EVIDENCE_BYTES
 from mizu.config import load
+from mizu.errors import Denied
 from mizu.fs import canonical
 from mizu.project import Project
 from mizu.work_items import MAX_EVENT_BYTES, MAX_REVISIONS
@@ -106,6 +107,8 @@ def resolution_thread(wait, evidence, *, item=ITEM_A, seq=1):
                   reason=VIEW.WAIT_RESOLUTION_REASON, **proof_fields(bundle))]
     for event in events:
         event["at"] = event_time(event["seq"])
+    if wait["kind"] == "outside_fact":
+        events[-1]["refs"].append(evidence["message_id"])
     return events
 
 
@@ -344,8 +347,9 @@ class WorkView(Fixture):
         changed = self.make_snapshot("after-change")
         queue = self.project.kernel_queues
         observation = "Release installed"
+        # The fact commits first even though its request timestamp is later.
         notice = queue.append("notices", {"body": observation}, "host",
-                              now="2020-01-01T00:00:00+00:00")
+                              now="2020-01-01T00:00:02+00:00")
         code = resolution_thread({"kind": "code_change", "digest": baseline["code_digest"]},
                                  {"snapshot_id": changed["id"], "code_digest": changed["code_digest"]})
         outside = resolution_thread({"kind": "outside_fact", "queue": "notices",
@@ -380,6 +384,42 @@ class WorkView(Fixture):
         with self.assertRaisesRegex(VIEW.ConversionError, "timestamp is unavailable"):
             VIEW.project_query_pages(without_event_time, ITEM_B, SCHEMA,
                                      message_lookup={notice["id"]: notice}.get)
+
+    def test_outside_fact_cannot_prove_resolution_committed_before_it(self):
+        queue = self.project.kernel_queues
+        message_id = "a" * 32
+        wait = {"kind": "outside_fact", "queue": "notices", "observation": "Release installed"}
+        *history, resolution = resolution_thread(wait, {"queue": "notices", "message_id": message_id})
+        for event in history:
+            queue.append("work", event["body"], "role:worker", id=event["id"], refs=event["refs"],
+                         now=event["at"])
+
+        def resolve(refs):
+            queue.append("work", resolution["body"], "role:worker", id=resolution["id"],
+                         refs=refs, now=resolution["at"])
+
+        queue_lock = queue._locked
+
+        @contextlib.contextmanager
+        def commit_resolution_first():
+            # Pause the notice append at shared-lock entry, after sampling its
+            # request time. The resolution gets the real lock first.
+            clock.return_value = event_time(5)
+            with patch.object(queue, "_locked", queue_lock):
+                with self.assertRaisesRegex(Denied, "not a message the actor may read"):
+                    resolve(resolution["refs"])
+                resolve(resolution["refs"][:-1])
+            with queue_lock():
+                yield
+
+        with patch("mizu.kernel.queues.clock", return_value=event_time(3)) as clock:
+            with patch.object(queue, "_locked", commit_resolution_first):
+                notice = queue.append("notices", {"body": wait["observation"]}, "host", id=message_id)
+        committed_resolution = queue.message(resolution["id"], "role:worker")
+        self.assertLess(notice["at"], committed_resolution["at"])
+        result = self.view()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("lacks its matching message reference", result.stderr)
 
     def test_worker_query_replays_a_sealed_chain_without_delivery(self):
         ctx = self.context("worker")  # Uses shipped queues capability and work read ACL.
@@ -1177,8 +1217,11 @@ class ReplayRules(unittest.TestCase):
             fields = {"reason": reason, "holder": holder}
             if include_proof:
                 fields.update(proof_fields(proof))
+            refs = [wait["id"]]
+            if reason == VIEW.WAIT_RESOLUTION_REASON:
+                refs.append(bundle["evidence"]["message_id"])
             resolution = row("transition", ITEM_A, 3, 4, author="role:worker",
-                             status="open", **fields)
+                             refs=refs, status="open", **fields)
             events = [seed, blocked, wait, resolution]
             for event in events:
                 event["at"] = event_time(event["seq"])
@@ -1230,6 +1273,9 @@ class ReplayRules(unittest.TestCase):
         events = resolution_thread(wait, evidence)
         state = VIEW.project(events, SCHEMA, snapshot_lookup=lookup)[0]
         self.assertEqual(state["wait_resolution"]["evidence"], evidence)
+        with self.assertRaisesRegex(VIEW.ConversionError, "only an outside-fact resolution"):
+            VIEW.project([*events[:-1], {**events[-1], "refs": [events[-2]["id"], "a" * 32]}],
+                         SCHEMA, snapshot_lookup=lookup)
         for bad_wait, bad_evidence in (
             (wait, {"claim": "Trust me"}), (wait, {"code_digest": changed}),
             (wait, {**evidence, "extra": "unbound"}), (wait, {**evidence, "snapshot_id": "bad"}),
@@ -1262,29 +1308,15 @@ class ReplayRules(unittest.TestCase):
         with self.assertRaisesRegex(VIEW.ConversionError, "message does not match"):
             VIEW.project(wrong_queue, SCHEMA, message_lookup={message_id: notice}.get)
 
+        predecessor = events[-2]["id"]
+        for refs in ([predecessor], [predecessor, "b" * 32]):
+            with self.subTest(refs=refs), self.assertRaisesRegex(
+                    VIEW.ConversionError, "lacks its matching message reference"):
+                VIEW.project([*events[:-1], {**events[-1], "refs": refs}], SCHEMA,
+                             message_lookup={message_id: notice}.get)
+
         # A wait may name another declared queue. The trusted lookup enforces
         # queue ACLs; replay checks the exact queue, author, and observation.
-        resolution_at = events[-1]["at"]
-        for unavailable in (
-            {**notice, "deliver_at": event_time(5)},
-            {**notice, "deliver_at": resolution_at},
-            {**notice, "at": event_time(5)},
-        ):
-            with self.subTest(unavailable=unavailable):
-                with self.assertRaisesRegex(VIEW.ConversionError, "not available before"):
-                    VIEW.project(events, SCHEMA, message_lookup=lambda _key: unavailable)
-
-        without_message_time = {key: value for key, value in notice.items() if key != "at"}
-        with self.assertRaisesRegex(VIEW.ConversionError, "timestamp is unavailable"):
-            VIEW.project(events, SCHEMA,
-                         message_lookup=lambda _key: without_message_time)
-        without_event_time = list(events)
-        without_event_time[-1] = {key: value for key, value in events[-1].items()
-                                  if key != "at"}
-        with self.assertRaisesRegex(VIEW.ConversionError, "timestamp is unavailable"):
-            VIEW.project(without_event_time, SCHEMA,
-                         message_lookup={message_id: notice}.get)
-
         proposal_wait = {"kind": "outside_fact", "queue": "proposals",
                          "observation": "Release installed"}
         proposal_message = {"queue": "proposals", "id": message_id, "author": "host",
@@ -1295,6 +1327,28 @@ class ReplayRules(unittest.TestCase):
         self.assertEqual(VIEW.project(proposal, SCHEMA,
                                       message_lookup={message_id: proposal_message}.get)[0]
                          ["wait_resolution"]["evidence"]["queue"], "proposals")
+
+    def test_outside_fact_checks_explicit_delivery_against_the_resolution_request(self):
+        wait = {"kind": "outside_fact", "queue": "notices", "observation": "Release installed"}
+        message_id = "a" * 32
+        events = resolution_thread(wait, {"queue": "notices", "message_id": message_id})
+        notice = {"queue": "notices", "id": message_id, "author": "host",
+                  "at": event_time(1), "body": {"body": wait["observation"]}}
+        due = {**notice, "deliver_at": event_time(3)}
+        self.assertEqual(VIEW.project(events, SCHEMA, message_lookup={message_id: due}.get)[0]
+                         ["status"], "open")
+        for deliver_at, error in ((events[-1]["at"], "not available before"),
+                                  (event_time(5), "not available before"),
+                                  ("unknown", "delivery timestamp is unavailable")):
+            with self.subTest(deliver_at=deliver_at), self.assertRaisesRegex(VIEW.ConversionError, error):
+                VIEW.project(events, SCHEMA, message_lookup=lambda _key: {**notice, "deliver_at": deliver_at})
+        for bad_at in (None, "2035-01-01T00:00:00"):
+            with self.subTest(at=bad_at):
+                with self.assertRaisesRegex(VIEW.ConversionError, "message timestamp is unavailable"):
+                    VIEW.project(events, SCHEMA, message_lookup=lambda _key: {**notice, "at": bad_at})
+                with self.assertRaisesRegex(VIEW.ConversionError, "resolution timestamp is unavailable"):
+                    VIEW.project([*events[:-1], {**events[-1], "at": bad_at}], SCHEMA,
+                                 message_lookup={message_id: notice}.get)
 
     def test_live_resolution_refuses_absent_and_failed_sources_and_unknown_kinds(self):
         def unavailable(_key):
@@ -1317,19 +1371,27 @@ class ReplayRules(unittest.TestCase):
 
     def test_archived_wait_resolution_remains_a_projection(self):
         # The source's historical facts need not have survived archival conversion.
-        events = resolution_thread({"kind": "code_change"}, {"legacy": "archival evidence"})
-        previous = []
-        for event in events:
-            body = event["body"]
-            event.update(author="host", refs=previous,
-                         id=VIEW.legacy_chain_message_id(ITEM_A, body["rev"], body["kind"]))
-            previous = [event["id"]]
-        state = VIEW.project(events, SCHEMA)[0]
-        self.assertEqual(state["wait_resolution"]["evidence"], {"legacy": "archival evidence"})
+        for wait, evidence in (
+            ({"kind": "code_change"}, {"legacy": "archival evidence"}),
+            ({"kind": "outside_fact", "queue": "notices", "observation": "Release installed"},
+             {"queue": "notices", "message_id": "a" * 32}),
+        ):
+            with self.subTest(kind=wait["kind"]):
+                events = resolution_thread(wait, evidence)
+                previous = []
+                for event in events:
+                    body = event["body"]
+                    event.update(author="host", refs=previous,
+                                 id=VIEW.legacy_chain_message_id(ITEM_A, body["rev"], body["kind"]))
+                    event.pop("at")
+                    previous = [event["id"]]
+                state = VIEW.project(events, SCHEMA)[0]
+                self.assertEqual(state["wait_resolution"]["evidence"], evidence)
 
     def test_live_resolution_extending_a_sealed_archive_still_requires_facts(self):
-        evidence = {"snapshot_id": "b" * 64, "code_digest": "c" * 64}
-        *archive, live = resolution_thread({"kind": "code_change", "digest": "a" * 64}, evidence)
+        wait = {"kind": "outside_fact", "queue": "notices", "observation": "Release installed"}
+        message_id = "a" * 32
+        *archive, live = resolution_thread(wait, {"queue": "notices", "message_id": message_id})
         previous = []
         for event in archive:
             body = event["body"]
@@ -1340,13 +1402,13 @@ class ReplayRules(unittest.TestCase):
         seal = row("transition", ITEM_A, 2, 4, author="host", status="blocked", refs=previous,
                    reason=VIEW.CHAIN_SEAL_REASON, body=canonical(manifest).decode().rstrip("\n"))
         seal["id"] = VIEW.chain_seal_id(ITEM_A, manifest["count"], manifest["digest"])
-        live.update(seq=5, refs=previous)
+        live.update(seq=5, refs=[*previous, message_id])
         events = [*archive, seal, live]
         with self.assertRaisesRegex(VIEW.ConversionError, "source is unavailable"):
             VIEW.project(events, SCHEMA)
-        lookup = {evidence["snapshot_id"]: {"id": evidence["snapshot_id"],
-                                            "code_digest": evidence["code_digest"]}}.get
-        self.assertEqual(VIEW.project(events, SCHEMA, snapshot_lookup=lookup)[0]["status"], "open")
+        notice = {"queue": "notices", "id": message_id, "author": "host",
+                  "at": event_time(1), "body": {"body": wait["observation"]}}
+        self.assertEqual(VIEW.project(events, SCHEMA, message_lookup={message_id: notice}.get)[0]["status"], "open")
 
     def test_object_resolution_requires_an_earlier_fully_replayed_terminal_target(self):
         target = [row("item", ITEM_B, 1, 1, author="role:worker"),

@@ -46,8 +46,9 @@ A work item is a message. The declared `rev` range is 1-256, preserving the
 current store ceiling; both shipped queue schemas enforce it before replay.
 Native live threads, even before cutover when they are present, use a linear
 reference chain. The seed has no work predecessor; each transition, wait or
-completion refers to exactly the immediately preceding work message whose
-state it changes. Replay verifies these links so
+completion refers to the immediately preceding work message whose state it
+changes. Only a live outside-fact resolution adds a second ref, as described
+below. Replay verifies these links so
 unlinked events and forks are refused rather than creating a view a fact reader
 cannot traverse. Replay permits a done-to-open edge only with an audited
 challenge and allows a dropped item to be corrected only to done. Seed title,
@@ -119,11 +120,16 @@ open transition releases the holder. Replay verifies only these live proofs:
 - `outside_fact`: exact evidence `{queue, message_id}` naming a 32-hex id in
   the queue declared by the wait. The trusted reader must be able to read the
   actual message; it must be authored by `host` or `operator`, and its
-  `body.body` text must equal the wait's `observation` verbatim. The message's
-  kernel `at` and optional `deliver_at`, and the resolution work event's `at`,
-  must be aware timestamps proving the message existed and was due strictly
-  before the resolution. Missing, malformed, equal or later times fail closed;
-  queue-local sequences are not compared. Replay proves what the message says,
+  `body.body` text must equal the wait's `observation` verbatim. In addition to
+  its work predecessor, the live resolution must put that exact `message_id`
+  in its `refs`. The queue validates refs under the shared append lock, so the
+  ref proves the message existed before the resolution was appended. The
+  message and resolution `at` values must both be valid timezone-aware
+  timestamps, but they are sampled before locking and do not establish commit
+  order. An immediate message needs no further timing proof. If the message
+  has an explicit `deliver_at`, it must be a valid timezone-aware timestamp
+  strictly earlier than the resolution's `at`; equal or later does not prove it
+  was due before the resolution request. Replay proves what the message says,
   who sent it and when it was available, not independent truth of the outside
   fact. A role-authored proposal may prompt reevaluation, but does not establish
   an outside fact.
@@ -164,9 +170,10 @@ that boundary; retain an earlier complete view or fail closed if none exists.
 The reserved seal is metadata, not a lifecycle transition; ignore it when
 replaying item state. Live work must not use the reserved reason.
 After a sealed v2 chain, a live transition, wait or completion uses its ordinary
-caller id and exactly one `refs` entry naming the current state-changing tail:
+caller id and a predecessor ref naming the current state-changing tail:
 the final converted event for the first live message, then the preceding live
-event for each later message. Never link a live event to the seal. This forms a
+event for each later message. The only additional ref is the fact ref for a
+live outside-fact resolution. Never link a live event to the seal. This forms a
 single linear descendant chain; a fork, unlinked same-item event, duplicate seed
 or event interleaved with a conversion generation makes replay fail closed.
 Deterministic inventory/v1 rows remain archival, not live descendants.
@@ -209,7 +216,7 @@ with the item id:
 ```json
 {
   "scope": {"field": "body.item", "value": "ITEM_ID"},
-  "select": ["seq", "id", "author", "removed", "message"]
+  "select": ["seq", "id", "author", "at", "removed", "message"]
 }
 ```
 
@@ -244,10 +251,10 @@ The pure `project` and `project_query_pages` helpers accept optional
 from authorized reads: the retained `{id, code_digest}` binding or the
 actual queue message envelope, including kernel `at` and optional `deliver_at`.
 The message lookup must enforce the declared queue's read ACL; replay verifies
-its exact id, queue, author, observation and event-time ordering. A single-item
-query that may replay live outside-fact resolutions must select the work row's
-`at` metadata. Return `None` or raise when a fact cannot be established; replay
-won't accept it. A single-item query cannot prove an
+its exact id, queue, author, observation, ref and any explicit delivery time.
+A single-item query that may replay live outside-fact resolutions must select
+the work row's `at` metadata. Return `None` or raise when a fact cannot be
+established; replay won't accept it. A single-item query cannot prove an
 object resolution: use `project` with complete authenticated work histories
 for both the waiter and its dependencies.
 

@@ -14,7 +14,7 @@ page that still reports ``more`` is a refusal, never a partial view.
 
 Queue-backed readers require authenticated ``author`` metadata alongside the
 integer ``seq``, 32-hex ``id`` and object ``body``; live outside-fact resolutions
-also require trusted event and message timestamps. Every body is checked against
+also require an authenticated fact ref and trusted timestamps. Every body is checked against
 ``queues.toml``
 ``[queues.work.schema]``, including undeclared keys. The reader selects only
 v2 events covered by the latest valid post-chain ``chain-seal`` manifest; an
@@ -393,6 +393,17 @@ def validate_sealed_events(
     return reopen_map(manifest)
 
 
+def follows_live_predecessor(row: dict, body: dict, previous: str) -> bool:
+    refs = row.get("refs", [])
+    # Only a live outside-fact resolution can carry a second ref. Its exact
+    # evidence is checked during replay, once the bound wait is known.
+    return refs == [previous] or (
+        row.get("author") == "role:worker" and body["kind"] == "transition"
+        and body.get("reason") == WAIT_RESOLUTION_REASON and isinstance(refs, list)
+        and len(refs) == 2 and refs.count(previous) == 1
+    )
+
+
 def validate_native_events(events: list[tuple[dict, dict]]) -> None:
     """Require ordinary work messages to form one predecessor-linked thread."""
     previous = None
@@ -405,7 +416,7 @@ def validate_native_events(events: list[tuple[dict, dict]]) -> None:
         else:
             if previous is None:
                 raise ConversionError("native work event has no seed")
-            if row.get("refs", []) != [previous]:
+            if not follows_live_predecessor(row, body, previous):
                 raise ConversionError(
                     "native work event refs do not follow the previous event")
         previous = row["id"]
@@ -878,8 +889,9 @@ def project(messages, schema=None, *, snapshot_lookup: FactLookup | None = None,
     The snapshot lookup returns a retained binding (``id``, ``code_digest``);
     the message lookup returns an authenticated, readable queue message envelope
     including its kernel ``at`` and optional ``deliver_at`` timestamps. For a
-    live outside fact, both those times and the work event's ``at`` must be
-    strictly ordered before accepting the resolution. Both lookups return None
+    live outside fact, an authenticated work event ref proves prior existence;
+    an explicit ``deliver_at`` must precede the work event's ``at``. Request
+    timestamps do not prove commit order. Both lookups return None
     or raise when they cannot establish the fact. These inputs
     must come from trusted storage or results, not from the worker's proof.
     Object evidence requires the target's complete work thread in ``messages``:
@@ -949,6 +961,9 @@ def project(messages, schema=None, *, snapshot_lookup: FactLookup | None = None,
 
     def verify_resolution(wait, evidence, resolution_row):
         kind = wait.get("kind")
+        refs = resolution_row.get("refs", [])
+        if kind != "outside_fact" and len(refs) != 1:
+            raise ConversionError("only an outside-fact resolution may carry a second ref")
         if kind == "code_change":
             baseline = wait.get("digest")
             if (set(evidence) != {"snapshot_id", "code_digest"}
@@ -966,7 +981,7 @@ def project(messages, schema=None, *, snapshot_lookup: FactLookup | None = None,
             if (set(evidence) != {"queue", "message_id"}
                     or not isinstance(queue, str) or not queue
                     or evidence["queue"] != queue or not isinstance(message_id, str)
-                    or not MESSAGE_ID.fullmatch(message_id)
+                    or not MESSAGE_ID.fullmatch(message_id) or len(refs) != 2 or message_id not in refs
                     or not isinstance(observation, str) or not observation.strip()):
                 raise ConversionError("outside-fact resolution lacks its matching message reference")
             message = lookup_fact(message_lookup, message_id, "outside-fact")
@@ -976,13 +991,12 @@ def project(messages, schema=None, *, snapshot_lookup: FactLookup | None = None,
                     or message.get("removed", False) is not False
                     or not isinstance(body, dict) or body.get("body") != observation):
                 raise ConversionError("outside-fact resolution message does not match the wait")
-            message_at = checked_instant(message.get("at"), "outside-fact message")
-            resolution_at = checked_instant(resolution_row.get("at"),
-                                            "outside-fact resolution")
+            checked_instant(message.get("at"), "outside-fact message")
+            resolution_at = checked_instant(resolution_row.get("at"), "outside-fact resolution")
+            # The queue validates refs under its shared lock. For an explicit
+            # delay, the pre-lock request time is a conservative due cutoff.
             deliver_at = message.get("deliver_at")
-            due_at = (message_at if deliver_at is None else
-                      checked_instant(deliver_at, "outside-fact delivery"))
-            if message_at >= resolution_at or due_at >= resolution_at:
+            if deliver_at is not None and checked_instant(deliver_at, "outside-fact delivery") >= resolution_at:
                 raise ConversionError("outside-fact message was not available before the resolution")
         elif kind == "object_resolved":
             target = evidence.get("event")
@@ -1033,7 +1047,7 @@ def project(messages, schema=None, *, snapshot_lookup: FactLookup | None = None,
             for live_row, live_body in sorted(live_rows, key=lambda value: value[0]["seq"]):
                 if live_body["kind"] == "item":
                     raise ConversionError("live work event cannot reseed a sealed v2 item")
-                if live_row.get("refs", []) != [tail]:
+                if not follows_live_predecessor(live_row, live_body, tail):
                     raise ConversionError("live work event refs do not extend the sealed v2 chain")
                 tail = live_row["id"]
             candidate_ids = {row["id"] for row, _ in chain}

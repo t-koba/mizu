@@ -77,7 +77,8 @@ class ShippedQueueDeclarations(unittest.TestCase):
         self.assertIn("do not remove a message while its item is open", work)
         self.assertIn("once `work` is authoritative", work)
         self.assertIn("native live threads, even before cutover", work)
-        self.assertIn("each transition, wait or completion refers to exactly the immediately", work)
+        self.assertIn("each transition, wait or completion refers to the immediately preceding work message", work)
+        self.assertIn("only a live outside-fact resolution adds a second ref", work)
         self.assertIn("include the seed message's id in `refs`", work)
         self.assertIn("this delivers that direct message, not its descendant", work)
         self.assertIn("the `work_view.py` cli is an operator-run proof reader", work)
@@ -87,7 +88,7 @@ class ShippedQueueDeclarations(unittest.TestCase):
         query = json.loads(policy.split("```json\n", 1)[1].split("```", 1)[0])
         self.assertEqual(query, {
             "scope": {"field": "body.item", "value": "ITEM_ID"},
-            "select": ["seq", "id", "author", "removed", "message"],
+            "select": ["seq", "id", "author", "at", "removed", "message"],
         })
         self.assertIn("complete `body` and `refs`", work)
         self.assertIn("an indexed tombstone for this item also makes replay unknown", work)
