@@ -1,10 +1,12 @@
 """Offline worker IPC regressions: real child/process, cache-seeded fetches.
 
-Fetch media tests mock only HTTPS transport; decoders run as real children.
+Decoder tests use a fake OCI CLI and real pipelines; they do not test rootless isolation.
 """
 import dataclasses
 import http.client
 import io
+import json
+import os
 import subprocess
 import sys
 import time
@@ -17,7 +19,7 @@ from support import Fixture
 from mizu.errors import ConfigError, Denied
 from mizu.config import MAX_INCLUDE_BYTES, load
 from mizu.fs import PREVIEW_BYTES, canonical, digest, now, read_json, write_json
-from mizu.process import environment
+from mizu.process import environment, run
 from mizu.protocol import DEFINITIONS
 from mizu.web import (FETCH_CACHE_SCHEMA_VERSION, PROBE_RESPONSE_HEADERS_MAX,
                       PROBE_RESPONSE_NAME_MAX, PROBE_RESPONSE_VALUE_MAX, RESPONSE_MEDIA_MAX, Web)
@@ -31,6 +33,46 @@ URL = "https://example.org/document"
 RAW = b"%PDF-1.4\nhello from a document\n"
 DECODE = [sys.executable, "-c", "import sys; sys.stdout.write('decoded:' + sys.stdin.read())"]
 UPPER = [sys.executable, "-c", "import sys; sys.stdout.write(sys.stdin.read().upper())"]
+
+
+
+def fake_decoder_https(media=MEDIA, raw=RAW):
+    class Connection(FakeConnection):
+        def getresponse(self):
+            return FakeResponse(200, [("Content-Type", media)], raw)
+
+    return patch.multiple("mizu.web", PinnedHTTPS=Connection, public_addresses=lambda *a: ["fake-address"])
+
+
+FAKE_OCI = r"""
+import json, os, subprocess, sys, time
+from pathlib import Path
+
+root = Path(__file__).parent
+args = sys.argv[2:]
+with (root / 'oci-log').open('a') as f:
+    f.write(json.dumps([os.getppid(), args]) + '\n')
+if args[:2] == ['image', 'inspect']:
+    print('{}')
+elif args[0] == 'run':
+    if (root / 'reject-network').exists():
+        sys.stderr.write('runtime refused network isolation\n' * 300)
+        sys.exit(125)
+    name = args[args.index('--name') + 1]
+    holding = (root / 'hold-container').exists()
+    if holding and hasattr(os, 'getpgrp'):
+        (root / 'launcher-group').write_text(str(os.getpgrp()))
+    (root / name).touch()
+    if holding:
+        time.sleep(20)
+        sys.exit(99)
+    entry = next(i for i, x in enumerate(args) if x.startswith('--entrypoint='))
+    sys.exit(subprocess.run([args[entry].split('=', 1)[1], *args[entry + 2:]]).returncode)
+elif args[:3] == ['rm', '--force', '--ignore']:
+    (root / args[-1]).unlink(missing_ok=True)
+else:
+    sys.exit(125)
+"""
 
 
 class WebWorkerTests(Fixture):
@@ -266,21 +308,34 @@ class FetchDecoderTests(Fixture):
 
     def setUp(self):
         super().setUp()
-        cache = self.root / "cache"
-        receipts = self.root / "receipts"
-        cache.mkdir()
-        receipts.mkdir()
+        runtime = self.root / "fake-oci.py"
+        runtime.write_text(FAKE_OCI)
+        self.config = dataclasses.replace(self.config, sandbox=dataclasses.replace(
+            self.config.sandbox, executable="podman", namespace_helper=(sys.executable, str(runtime)),
+            image="sha256:" + "a" * 64, network="host", env={"OPERATOR_ENV": "value"},
+            mounts=({"source": str(self.root), "target": "/extra"},)))
+        self.context_for_web = self.context()
         self.settings = {**self.config.web, "hosts": ["example.org"], "cache_seconds": 1800}
-        self.web = Web(self.settings, cache, receipts)
+        self.web = self.context_for_web.web
+        self.web.settings = self.settings
 
     def fetch(self, media=MEDIA, raw=RAW, url=URL):
-        class Connection(FakeConnection):
-            def getresponse(self):
-                return FakeResponse(200, [("Content-Type", media)], raw)
-
-        with patch("mizu.web.PinnedHTTPS", Connection), \
-             patch("mizu.web.public_addresses", return_value=["fake-address"]):
+        with fake_decoder_https(media, raw):
             return self.web.fetch(url)
+
+    def worker(self, operation, value, cancel=lambda: False, raw=RAW):
+        config = dataclasses.replace(self.config, web=self.web.settings)
+        context = self.context_for_web
+        # Keep the real subprocess and IPC; replace only its HTTPS transport.
+        code = (f"import sys; sys.path.insert(0, {str(Path(__file__).resolve().parent)!r})\n"
+                "from test_web_worker import fake_decoder_https\n"
+                "from mizu.web_worker import main\n"
+                f"with fake_decoder_https(raw={raw!r}): raise SystemExit(main())\n")
+        with patch("mizu.web_worker.run", side_effect=lambda argv, **kw: run([argv[0], "-c", code], **kw)):
+            return context._bounded_web_operation(config, context.run_dir, operation, value, cancel, context.role.name)
+
+    def oci_calls(self):
+        return [json.loads(line) for line in (self.root / "oci-log").read_text().splitlines()]
 
     def declare(self, command):
         self.web.settings = {**self.settings, "decoders": {MEDIA: command}}
@@ -297,6 +352,71 @@ class FetchDecoderTests(Fixture):
         self.assertEqual(cached["text"], expected)
         self.assertEqual(cached["decoder"], DECODE)
         self.assertEqual(self.web.replay(first["receipt_id"], "fetch"), first)
+
+    def test_worker_decoder_receives_exact_bytes_with_network_none(self):
+        raw = b"\x00\xff\r\n%PDF\x81"
+        self.declare([sys.executable, "-c", "import sys; print(sys.stdin.buffer.read().hex())"])
+        result = self.worker("fetch", URL, raw=raw)
+        self.assertEqual(result["text"], raw.hex() + "\n")
+        self.assertEqual(self.web.raw_source(result["receipt_id"])[1]["sha256"], digest(raw))
+        (_, inspect), (owner, launch), (cleanup_owner, removal) = self.oci_calls()
+        self.assertEqual(inspect, ["image", "inspect", self.config.sandbox.image])
+        self.assertEqual([flag for flag in launch if flag.startswith("--network")], ["--network=none"])
+        self.assertIn("--interactive", launch)
+        self.assertNotIn("--volume", launch)
+        self.assertNotIn("--mount", launch)
+        self.assertNotIn("OPERATOR_ENV=value", launch)
+        self.assertEqual(cleanup_owner, owner)
+        self.assertEqual(removal, ["rm", "--force", "--ignore", launch[launch.index("--name") + 1]])
+        self.assertFalse(list(self.root.glob("mizu-web-*")))
+        self.assertFalse(list((self.context_for_web.run_dir / "commands").glob("mizu-web-*")))
+
+    def test_worker_reports_unavailable_boundary_without_host_fallback(self):
+        log = self.root / "decoder-calls"
+        self.declare(self.labelled_decoder(log))
+        for missing_image in (True, False):
+            with self.subTest(missing_image=missing_image):
+                original = self.config
+                if missing_image:
+                    self.config = dataclasses.replace(original, sandbox=dataclasses.replace(original.sandbox, image=""))
+                else:
+                    (self.root / "reject-network").touch()
+                try:
+                    with self.assertRaisesRegex(Denied, "Decoder isolation unavailable for application/pdf"):
+                        self.worker("fetch", URL)
+                finally:
+                    self.config = original
+                self.assertFalse(log.exists())
+                self.assertFalse(self.web.cache.exists())
+        self.assertEqual([args[0] for _, args in self.oci_calls()], ["image", "run", "rm"])
+
+    def test_context_removes_only_the_decoder_container_after_worker_cancellation(self):
+        self.declare(DECODE)
+        (self.root / "hold-container").touch()
+        unrelated = self.root / "other-container"
+        unrelated.touch()
+        with self.assertRaisesRegex(Denied, r"Web operation failed \(cancelled\)"):
+            self.worker("fetch", URL, cancel=lambda: bool(list(self.root.glob("mizu-web-*"))))
+        (_, _), (worker_pid, launch), (cleanup_owner, removal) = self.oci_calls()
+        self.assertNotEqual(worker_pid, os.getpid())
+        if hasattr(os, "getpgrp"):
+            self.assertEqual(int((self.root / "launcher-group").read_text()), worker_pid)
+        self.assertEqual(cleanup_owner, os.getpid())
+        self.assertEqual(removal, ["rm", "--force", "--ignore", launch[launch.index("--name") + 1]])
+        self.assertTrue(unrelated.exists())
+        self.assertFalse(list(self.root.glob("mizu-web-*")))
+        self.assertFalse(list((self.context_for_web.run_dir / "commands").glob("mizu-web-*")))
+
+    def test_feed_search_and_updates_use_the_decoder_boundary(self):
+        self.declare([sys.executable, "-c", "import sys; sys.stdout.buffer.write(sys.stdin.buffer.read()[1:])"])
+        self.web.settings = {**self.web.settings, "feeds": [URL], "cache_seconds": 0}
+        raw = (b'\xff<rss><channel><item><guid>one</guid><title>one</title>'
+               b'<link>https://example.org/one</link></item></channel></rss>')
+        self.assertEqual(self.worker("search", "one", raw=raw)["results"][0]["title"], "one")
+        self.assertEqual(self.worker("feed_updates", URL, raw=raw)["entries"][0]["title"], "one")
+        launches = [args for _, args in self.oci_calls() if args[0] == "run"]
+        self.assertEqual(len(launches), 2)
+        self.assertTrue(all("--network=none" in launch for launch in launches))
 
     def test_undeclared_media_is_refused_and_named(self):
         self.assertEqual(self.config.web["decoders"], {})
@@ -431,7 +551,10 @@ class FetchDecoderTests(Fixture):
         legacy = source.rename(self.web.receipts / legacy_id)
         write_json(legacy / "receipt.json", record)
         self.declare(UPPER)  # Current settings differ from the recorded declaration.
-        self.assertEqual(self.web.replay(legacy_id, "fetch")["text"], first["text"])
+        self.assertEqual(self.context_for_web._op_fetch({"receipt_id": legacy_id})["text"], first["text"])
+        launches = [args for _, args in self.oci_calls() if args[0] == "run"]
+        self.assertEqual(len(launches), 2)
+        self.assertTrue(all("--network=none" in launch for launch in launches))
         self.assertEqual(log.read_text(), "call\ncall\n")
 
     def invalid_decoder(self):

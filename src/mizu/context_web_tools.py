@@ -15,7 +15,7 @@ from .web_worker import bounded
 
 class ContextWebToolsMixin:
     def _bounded_web_operation(self, *args):
-        return bounded(*args)
+        return bounded(*args, project=self.project.root)
 
     def _op_fetch(self, args: dict) -> dict:
         return web_operations.fetch(self, args)

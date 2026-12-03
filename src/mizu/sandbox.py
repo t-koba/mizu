@@ -7,6 +7,8 @@ Network isolation is policy, not a hardcoded ban: `[sandbox] network` defaults
 to `none` and any other value is passed to the runtime explicitly, with the
 choice recorded per command. Read-only root, dropped capabilities,
 no-new-privileges, user mapping and seccomp floors stay fixed regardless.
+The workspace-free argv path always runs networkless with no operator mounts
+or environment additions.
 
 The container interior is always Linux, so probes stay identical on every
 host. The host side speaks generic OCI CLI (`podman` or `docker` via
@@ -211,17 +213,28 @@ def remove_argv(config: Config, name: str) -> list[str] | None:
 def remove_leftover(config: Config, name: str, env: dict[str, str]) -> str | None:
     """Remove one container by exact name without `--ignore`. Returns stderr
     on failure, None on success or when already absent."""
-    listed = run([*runtime_base(config), "ps", "--all", "--filter", f"name={name}",
+    listed = run([*runtime_base(config), "ps", "--all", "--filter", f"name=^/{name}$",
                   "--format", "{{.ID}}"],
                  timeout=config.sandbox.cleanup_timeout_seconds, maximum=8192, env=env)
-    if listed.exit_code != 0:
-        return stop_note(listed) or listed.stderr
+    if listed.reason != "exited" or listed.exit_code != 0:
+        return stop_note(listed) or listed.stderr or listed.reason
     if not listed.stdout.split():
         return None
     removed = run([*runtime_base(config), "rm", "--force", name],
                   timeout=config.sandbox.cleanup_timeout_seconds, maximum=8192, env=env)
-    if removed.exit_code != 0:
-        return stop_note(removed) or removed.stderr
+    if removed.reason != "exited" or removed.exit_code != 0:
+        return stop_note(removed) or removed.stderr or removed.reason
+    return None
+
+
+def remove_container(config: Config, name: str, env: dict[str, str]) -> str | None:
+    """Remove only the owner's named container; return a bounded error if it fails."""
+    argv = remove_argv(config, name)
+    if argv is None:
+        return remove_leftover(config, name, env)
+    result = run(argv, timeout=config.sandbox.cleanup_timeout_seconds, maximum=8192, env=env)
+    if result.reason != "exited" or result.exit_code != 0:
+        return stop_note(result) or result.stderr or result.reason
     return None
 
 
@@ -334,7 +347,7 @@ class Sandbox:
                     "--env", "PYTHONDONTWRITEBYTECODE=1", "--env", "PYTHONPYCACHEPREFIX=/tmp/pycache"]
         return command
 
-    def argv(self, name: str, workspace: Path, script: str, *, writable: bool,
+    def argv(self, name: str, workspace: Path | None, script: str | tuple[str, ...], *, writable: bool,
              experiment: bool = False, source_receipt: str | None = None,
              scratch_paths: tuple[str, ...] = ()) -> list[str]:
         """Build the container argv from fixed floors plus policy selections.
@@ -344,7 +357,9 @@ class Sandbox:
         selections (network, entrypoint, entrypoint_args, mounts, env) come from `[sandbox]`
         and are recorded per command. Trust: config only, never model input.
         Retry: none (argv construction). Evidence: argv-adjacent record in
-        execute(). Failure: ConfigError for missing image/paths.
+        execute(). With no workspace, direct argv uses a fixed networkless
+        policy and inherits no workspace grants. Failure: ConfigError for
+        missing image/paths.
         """
         cfg = self.config.sandbox
         scratch_paths = scratch_selection(self.config, scratch_paths)
@@ -355,6 +370,9 @@ class Sandbox:
             raise Denied("Experiment source requires a valid fetch receipt ID")
         if not cfg.image:
             raise ConfigError("Build and pin sandbox.image before running commands")
+        if workspace is None:
+            return [*self._fixed_floor(name), "--network=none", "--interactive", "--workdir", "/tmp",
+                    "--entrypoint=" + script[0], cfg.image, *script[1:]]
         source = str(workspace.resolve())
         linux = _platform.IS_LINUX
         # `-v` splits on `:` and `--mount` on `,`; reject the delimiter in use
@@ -394,11 +412,27 @@ class Sandbox:
         command.extend(["--entrypoint", cfg.entrypoint, cfg.image, *cfg.entrypoint_args, "-c", script])
         return command
 
-    def execute(self, workspace: Path, script: str, *, writable: bool,
+    def execute(self, workspace: Path | None, script: str | tuple[str, ...], *, writable: bool,
                 experiment: bool = False, timeout: int | None = None,
-                source_receipt: str | None = None, scratch_paths: tuple[str, ...] = ()) -> dict:
-        if not isinstance(script, str) or not script.strip() or len(script.encode()) > SCRIPT_MAX:
+                source_receipt: str | None = None, scratch_paths: tuple[str, ...] = (),
+                input_data: bytes = b"", owner_marker: Path | None = None) -> dict:
+        """Run a workspace script, or trusted argv with raw stdin and no workspace.
+
+        A supervising worker owner may reserve one container name via an empty
+        marker path. It is created before launch and removed on successful
+        cleanup; after killing/reaping the worker the owner can recover it by
+        exact name. The marker and direct argv are host inputs, not tool fields.
+        """
+        direct = workspace is None
+        if direct:
+            if (writable or experiment or source_receipt is not None or scratch_paths
+                    or not isinstance(script, tuple) or not script
+                    or any(not isinstance(arg, str) or not arg or "\0" in arg for arg in script)):
+                raise Denied("Workspace-free execution requires explicit argv and stdin only")
+        elif not isinstance(script, str) or not script.strip() or len(script.encode()) > SCRIPT_MAX:
             raise Denied("Command must be nonempty and at most 64 KiB")
+        if owner_marker is not None and not direct:
+            raise Denied("An external owner marker requires workspace-free execution")
         if source_receipt is not None and not experiment:
             raise Denied("source_receipt is only available to experiments")
         # Clamp an explicit timeout to the configured command deadline.
@@ -413,20 +447,22 @@ class Sandbox:
             _, source_metadata = web.raw_source(source_receipt)
         scratch_paths = scratch_selection(self.config, scratch_paths)
         operation = uuid.uuid4().hex
-        name = f"mizu-{self.label}-{operation[:12]}"
+        name = owner_marker.name if owner_marker is not None else f"mizu-{self.label}-{operation[:12]}"
         env = runtime_env(self.config)
         record = {"id": operation, "kind": "experiment" if experiment else "command",
-                  "role": self.role, "created_at": now(), "script": script,
+                  "role": self.role, "created_at": now(), "script": "" if direct else script,
                   "image": self.config.sandbox.image, "container": name,
-                  "network": self.config.sandbox.network, "writable": writable and not experiment,
-                  "entrypoint": self.config.sandbox.entrypoint,
-                  "entrypoint_args": list(self.config.sandbox.entrypoint_args),
+                  "network": "none" if direct else self.config.sandbox.network,
+                  "writable": writable and not experiment,
+                  "entrypoint": script[0] if direct else self.config.sandbox.entrypoint,
+                  "entrypoint_args": list(script[1:] if direct else self.config.sandbox.entrypoint_args),
                   "mounts": [{"source": m["source"], "target": m["target"]}
-                             for m in self.config.sandbox.mounts],
-                  "env_keys": sorted(self.config.sandbox.env)}
+                             for m in (() if direct else self.config.sandbox.mounts)],
+                  "env_keys": [] if direct else sorted(self.config.sandbox.env)}
         if scratch_paths:
             record["scratch_paths"] = list(scratch_paths)
         write_json(self.run_dir / "commands" / f"{operation}.started.json", record)
+        launched = False
         try:
             assert_no_checkpoint(self.config, env)
             argv = self.argv(name, workspace, script, writable=writable,
@@ -440,24 +476,23 @@ class Sandbox:
                 record["source"] = metadata
                 record["source_trust"] = "external-untrusted"
                 write_json(self.run_dir / "commands" / f"{operation}.started.json", record)
-            result = run(argv,
-                         timeout=timeout, maximum=self.config.limits.output_bytes, cancel=self.cancel, env=env)
+            if owner_marker is not None:
+                owner_marker.touch(exist_ok=False)
+            launched = True
+            result = run(argv, timeout=timeout, maximum=self.config.limits.output_bytes,
+                         cancel=self.cancel, env=env, input_data=input_data,
+                         inherit_group=owner_marker is not None)
             record.update(dataclasses.asdict(result))
         except OSError as exc:
             record.update(dataclasses.asdict(Result(None, "", str(exc), "process_error", 0)))
         finally:
             # Killing only the launcher is insufficient: remove the container itself.
-            ignored = remove_argv(self.config, name)
-            if ignored is not None:
-                cleanup = run(ignored, timeout=self.config.sandbox.cleanup_timeout_seconds,
-                              maximum=8192, env=env)
-                if cleanup.exit_code != 0:
-                    # The removal did not succeed, so it is never read as done.
-                    record["cleanup_error"] = stop_note(cleanup) or cleanup.stderr
-            else:
-                error = remove_leftover(self.config, name, env)
+            if launched or not direct:
+                error = remove_container(self.config, name, env)
                 if error:
                     record["cleanup_error"] = error
+                elif owner_marker is not None:
+                    owner_marker.unlink()
         record["finished_at"] = now()
         write_json(self.run_dir / "commands" / f"{operation}.json", record)
         if record.get("cleanup_error"):

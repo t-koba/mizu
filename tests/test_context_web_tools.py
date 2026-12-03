@@ -47,8 +47,9 @@ class ContextWebToolsTests(unittest.TestCase):
     def test_bounded_operation_reaches_web_worker(self):
         with patch("mizu.context_web_tools.bounded") as bounded:
             bounded.return_value = {"record": 1}
-            result = ContextWebToolsMixin._bounded_web_operation(Mock(), "arg", "value")
-        bounded.assert_called_once_with("arg", "value")
+            context = Mock()
+            result = ContextWebToolsMixin._bounded_web_operation(context, "arg", "value")
+        bounded.assert_called_once_with("arg", "value", project=context.project.root)
         self.assertEqual(result, {"record": 1})
 
 

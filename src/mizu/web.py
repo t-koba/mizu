@@ -13,14 +13,15 @@ import ssl
 import time
 import urllib.parse
 import xml.etree.ElementTree as ET
+from collections.abc import Callable
 from html.parser import HTMLParser
 from pathlib import Path
 
 from . import __version__
-from .errors import Denied
+from .errors import ConfigError, Denied
 from .fs import DIGEST, atomic_write, canonical, digest, loads_finite, now, read_json, safe_read, write_json
 from .process import (
-    ADAPTER_DIAGNOSTIC_BYTES_DEFAULT, adapter_failure_diagnostic, run,
+    ADAPTER_DIAGNOSTIC_BYTES_DEFAULT, Result, adapter_failure_diagnostic, run,
 )
 
 #: Retained search candidates across adapter and feeds. Matches the tool
@@ -81,7 +82,10 @@ class Text(HTMLParser):
             self.parts.append(data)
 
 
-def decode_fetch(raw: bytes, media: str, settings: dict | None = None) -> str:
+Decoder = Callable[[list[str], bytes, dict], Result]
+
+
+def decode_fetch(raw: bytes, media: str, settings: dict | None = None, *, decoder: Decoder | None = None) -> str:
     """Decode raw bytes once, under the web timeout and output bounds.
 
     A declared decoder receives the exact raw bytes on stdin and its stdout
@@ -92,11 +96,16 @@ def decode_fetch(raw: bytes, media: str, settings: dict | None = None) -> str:
     command = ((settings or {}).get("decoders") or {}).get(media)
     if command:
         label = media[:RESPONSE_MEDIA_MAX]
+        unavailable = f"Decoder isolation unavailable for {label} (requires pinned sandbox.image and network=none)"
+        if decoder is None:
+            raise Denied(unavailable)
         try:
-            result = run(command, timeout=settings["timeout_seconds"],
-                         maximum=settings["max_bytes"], input_data=raw)
-        except (OSError, ValueError) as exc:
-            raise Denied(f"Decoder for {label} failed to start") from exc
+            result = decoder(command, raw, settings)
+        except (ConfigError, Denied, OSError, ValueError) as exc:
+            raise Denied(unavailable) from exc
+        # OCI uses exit 125 for runtime/setup failures.
+        if result.exit_code == 125 or result.reason == "process_error":
+            raise Denied(unavailable)
         if result.reason == "exited" and type(result.exit_code) is int and result.exit_code != 0:
             diagnostic = adapter_failure_diagnostic(
                 result, source=f"web decoder for {label}",
@@ -292,8 +301,9 @@ def _feed_root(source: str):
 
 
 class Web:
-    def __init__(self, settings: dict, cache: Path, receipts: Path, role: str = ""):
+    def __init__(self, settings: dict, cache: Path, receipts: Path, role: str = "", *, decoder: Decoder | None = None):
         self.settings, self.cache, self.receipts, self.role = settings, cache, receipts, role
+        self.decoder = decoder
 
     def _scope(self) -> str:
         # Bind content-addressed records to this evidence area, not a shared cache.
@@ -417,7 +427,7 @@ class Web:
                 # Legacy receipts without a decoded artifact use the recorded
                 # declaration, never the decoder currently configured.
                 settings = {**self.settings, "decoders": {media: decoder} if decoder else {}}
-                result["text"] = decode_fetch(raw, media, settings)
+                result["text"] = decode_fetch(raw, media, settings, decoder=self.decoder)
         if kind == "search":
             return {**result, "result_id": identity}
         return {**result, "id": identity, "receipt_id": identity}
@@ -503,7 +513,7 @@ class Web:
                 decoder = decoders.get(media)
                 if media and not (media.startswith("text/") or media in BUILTIN_TEXT_MEDIA) and not decoder:
                     raise Denied(f"Media type {media[:RESPONSE_MEDIA_MAX]} is unsupported: no decoder is declared")
-                text = decode_fetch(raw, media, self.settings)
+                text = decode_fetch(raw, media, self.settings, decoder=self.decoder)
                 receipt = {"id": digest((original + "\n" + digest(raw) + "\n" + str(time.time_ns())).encode()),
                            "url": original, "final_url": url, "retrieved_at": now(),
                            "retrieved_epoch": time.time(), "sha256": digest(raw),

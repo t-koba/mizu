@@ -1863,7 +1863,7 @@ CALLS = {
             '8192', 'safety', 'sandbox / bounded leftover-container list output'),
         ('remove_leftover', 'run', 'maximum', 1): (
             '8192', 'safety', 'sandbox / bounded leftover-container removal output'),
-        ('Sandbox.execute', 'run', 'maximum', 0): (
+        ('remove_container', 'run', 'maximum', 0): (
             '8192', 'safety', 'sandbox / bounded cleanup output read'),
         ('_remove_containers', 'run', 'maximum', 0): (
             '65536', 'safety', 'sandbox / bounded project-container list output'),

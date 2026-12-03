@@ -356,8 +356,8 @@ def spawn(argv, **kwargs):
         kernel.CloseHandle(job)
         raise
 
-def terminate_process(process: "subprocess.Popen", grace: float = 1.0) -> None:
-    """Signal a spawned group on POSIX, terminate/kill on Windows.
+def terminate_process(process: "subprocess.Popen", grace: float = 1.0, *, group: bool = True) -> None:
+    """Signal a spawned group (or only its process) on POSIX, terminate/kill on Windows.
 
     Schema/bounds: SIGTERM, wait `grace`, SIGKILL, wait up to 5s.
     Trust: local process only. Retry: none. Evidence: none.
@@ -367,15 +367,16 @@ def terminate_process(process: "subprocess.Popen", grace: float = 1.0) -> None:
 
     killpg = getattr(os, "killpg", None)
     if killpg is not None:
+        send = (lambda sig: killpg(process.pid, sig)) if group else process.send_signal
         with contextlib.suppress(ProcessLookupError, PermissionError, OSError):
-            killpg(process.pid, _signal.SIGTERM)
+            send(_signal.SIGTERM)
         if process.poll() is None:
             try:
                 process.wait(timeout=grace)
             except subprocess.TimeoutExpired:
                 pass
         with contextlib.suppress(ProcessLookupError, PermissionError, OSError):
-            killpg(process.pid, _signal.SIGKILL)
+            send(_signal.SIGKILL)
         with contextlib.suppress(subprocess.TimeoutExpired, OSError):
             process.wait(timeout=.2 if grace == 0 else 5)
         return

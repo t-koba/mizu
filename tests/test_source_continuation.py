@@ -37,7 +37,7 @@ class SourceContinuationTests(Fixture):
         self.enterContext(patch('mizu.web.PinnedHTTPS', Connection))
         self.enterContext(patch('mizu.web.public_addresses', return_value=['fake-address']))
 
-    def dispatch(self, config, run_dir, operation, value, cancel, role):
+    def dispatch(self, config, run_dir, operation, value, cancel, role, *, project):
         return getattr(self.web, operation)(value)
 
     def test_fetch_paging_uses_first_raw_response_only(self):

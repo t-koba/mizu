@@ -226,7 +226,8 @@ def send_bounded(process, data: bytes, *, deadline: float, cancel: Callable[[], 
 
 def run(argv: Sequence[str], *, timeout: float | Callable[[], float | None], maximum: int,
         cwd: Path | None = None, env: dict[str, str] | None = None,
-        cancel: Callable[[], bool] = lambda: False, input_data: bytes = b"") -> Result:
+        cancel: Callable[[], bool] = lambda: False, input_data: bytes = b"",
+        inherit_group: bool = False) -> Result:
     """Bound input/output/exit by one deadline, then stop and reap locally.
 
     timeout is seconds, or a host callable returning an absolute monotonic
@@ -236,6 +237,8 @@ def run(argv: Sequence[str], *, timeout: float | Callable[[], float | None], max
     Raw polling pipes avoid buffered read locks, including when detached
     descendants retain pipe handles. POSIX signals the original process group;
     containment of escaped descendants requires the configured OCI boundary.
+    A nested trusted launcher can stay in its POSIX worker group so the
+    outer owner can still stop it; local stop then signals only the launcher.
     Windows uses the kill-on-close Job and cancellable synchronous writes.
 
     The decided outcome is returned, never raised away. A run reports
@@ -253,10 +256,14 @@ def run(argv: Sequence[str], *, timeout: float | Callable[[], float | None], max
         return Result(None, "", "", "timeout", 0.0)
     deadline_at = timeout if callable(timeout) else lambda: started + timeout
     output = {"stdout": bytearray(), "stderr": bytearray()}
+    popen = _platform.popen_kwargs()
+    share_group = inherit_group and _platform.IS_POSIX
+    if share_group:
+        popen["start_new_session"] = False
     process = _platform.spawn(list(argv), cwd=cwd, env=environment() if env is None else env,
                              stdin=subprocess.PIPE if input_data else subprocess.DEVNULL,
                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=0,
-                             **_platform.popen_kwargs())
+                             **popen)
     stop, truncated = threading.Event(), threading.Event()
     changed = threading.Event()
     output_lock = threading.Lock()
@@ -323,7 +330,10 @@ def run(argv: Sequence[str], *, timeout: float | Callable[[], float | None], max
             changed.clear()
     finally:
         stop.set()
-        terminate(process, grace=0)
+        if share_group:
+            _platform.terminate_process(process, grace=0, group=False)
+        else:
+            terminate(process, grace=0)
         try:
             survivors = _stop_io(stop, threads)
         finally:

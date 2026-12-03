@@ -91,6 +91,7 @@ from . import vcs as _vcs
 # source_commit keeps its established runtime re-export seam.
 from .publication import source_commit
 from .web import Web
+from .web_worker import sandbox_decoder
 # Deferred-fault classification belongs to the protocol owner; runtime keeps
 # the established re-export seam for existing callers and tests.
 from .context_protocol import INFRA_WAIT, is_deferred, is_infra_wait
@@ -385,7 +386,9 @@ class Context(ContextFinishMixin, ContextDriverMixin, ContextLifecycleMixin,
         self.ephemeral = False
         self.exec_session = None
         self.sandbox = Sandbox(config, project.root, role.name, run_dir, cancel=self.tools_cancelled)
-        self.web = Web(config.web, config.data / "web-cache", run_dir / "sources", role.name)
+        self.web = Web(config.web, config.data / "web-cache", run_dir / "sources", role.name,
+                       decoder=sandbox_decoder(config.sandbox, project.root, run_dir, role.name,
+                                               cancel=self.tools_cancelled))
 
     def _protocol_inputs(self, operation: str, arguments: dict) -> context_protocol.ProtocolInputs:
         """Compose one host call's inputs from live gate and state holders."""
