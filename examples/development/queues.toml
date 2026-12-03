@@ -43,7 +43,7 @@ body = {type = "string", max = 32768}
 origin = {type = "string", max = 4096}
 scope = {type = "string", max = 32768}
 reason = {type = "string", max = 16384}
-status = {type = "string", values = ["open", "doing", "blocked", "done", "dropped"]}
+status = {type = "string", values = ["open", "doing", "blocked", "done", "dropped", "continued"]}
 holder = {type = "principal"}
 snapshot = {type = "digest"}
 checks = {type = "list", item = {type = "string", max = 256}, max_items = 64}
@@ -54,7 +54,7 @@ proof = {type = "digest"}
 # the emitter and replay both enforce the stricter byte bound.
 proof_bundle = {type = "string", max = 131593}
 
-[queues.work_lineage]    # direct continuation edges; never part of work replay
+[queues.work_lineage]    # direct continuation evidence; separate from work refs
 write = ["role:worker"]
 read = ["role:*", "operator", "host"]
 retain_days = 0         # no age-based expiry; explicit removal only

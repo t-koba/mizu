@@ -11,21 +11,24 @@ nothing here specially.
   operator's answers referring to it), `notices` (operator and host facts for
   the roles), `work` (stage-3 work messages: items, transitions, waits,
   completions and conversion seals), and `work_lineage` (direct continuation
-  edges). At cutover, outside-fact waits stay visible; `proposals` and `notices`
-  wake the worker instead of a chosen date hiding the work. The `work` queue
+  edges for work closed as `continued`). At cutover, outside-fact waits stay
+  visible; `proposals` and `notices` wake the worker instead of a chosen date
+  hiding the work. The `work` queue
   uses `retain_days = 0` so messages do not age out; `rev` is bounded to
   1-256 in both shipped declarations, preserving the current lifecycle ceiling.
   `work_lineage` also has no age expiry and permits explicit removal only by
-  host/operator when its lineage is no longer needed as evidence. Before cutover,
-  only the host or operator can remove conversion evidence,
+  host/operator when its lineage is no longer needed as evidence. Before
+  cutover, only the host or operator can remove conversion evidence,
   and only when no conversion proof or cutover depends on it. This remains a
   projection until the work-item lifecycle cutover.
 - `work_lineage.py` validates worker-authored edges and projects one indexed
-  page of direct predecessors or successors by item id. It does not write
-  edges, replay work state, or change runtime authority.
+  page of direct predecessors or successors by item id. The work reader
+  verifies the page against exact state events; the edge reader does not
+  write edges or change runtime authority.
 - `policies/messages.md` says what a message in each queue means and what its
   reader does with it. Compose the current sections into relevant role
-  policies; activate its `work` section only with the stage-3 authority cutover.
+  policies; keep `work` and `work_lineage` non-authoritative until the stage-3
+  work-item lifecycle cutover.
 - `convert_work.py` is an operator-run, userland-only procedure with two
   mutually exclusive modes. Inventory mode (`PROJECT [--limit N] [--closed N]`)
   pages through every open and closed work item before appending deterministic
@@ -82,7 +85,13 @@ nothing here specially.
   waits are allowed only on blocked or doing revisions and at most once per
   revision; each blocked seed or transition requires its same-revision wait
   before another event in that thread or end of history; a doing wait is
-  optional. For live and archived `done` receipts, replay checks the recorded
+  optional. A worker closes work as `continued` with unchanged scope and
+  content, an immediate proof-free receipt, and an outgoing edge naming the
+  exact transition. Continued work cannot reopen or satisfy `object_resolved`.
+  The userland `project_by_id` helper returns the item and one validated
+  incoming or outgoing page using only indexed queries. See the
+  [work lineage protocol](policies/messages.md#work_lineage). For live and
+  archived `done` receipts, replay checks the recorded
   completion format: `verified_snapshot_v1` is the default when policy is
   omitted and forbids non-null inline evidence; `holder_attestation_v1`
   requires a finite JSON object with a nonblank `statement`, depth at most 32

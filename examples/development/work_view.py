@@ -40,7 +40,8 @@ must authenticate as host, bind its body and refs in its id, and list the
 tombstone id in its refs. A removed newest v2 projection, a malformed row, or
 an unrelated tombstone still fails closed. An exhausted query with no rows
 yields no view,
-not evidence of an absent wait.
+not evidence of an absent wait. Use ``project_by_id`` when lineage evidence is
+needed; it reads indexed work histories and returns a validated direct page.
 
 ``project(messages)`` replays kernel rows in queue order. In lifecycle chains,
 ``item`` seeds revision 1 and a ``transition`` advances exactly one revision
@@ -51,12 +52,14 @@ as inventory. A ``wait`` is valid only for ``blocked`` or
 ``doing`` state and appears at most once per revision; each blocked seed or
 transition must be followed by its same-revision wait before any later event or
 end of thread, while a doing wait is optional. A valid wait adds its parsed
-object under ``wait``. A terminal transition requires an immediate
+object under ``wait``. A closed transition requires an immediate
 same-revision ``completion`` receipt. Done receipts require a digest-bound proof
 bundle with a supported completion format; dropped receipts may be reason-only
-and cannot carry completion policy or evidence fields. A receipt cannot rewrite
-existing terminal state and must repeat any snapshot/check fields already
-present. The sole state-changing exception is exhausted retirement: a dropped
+and cannot carry completion policy or evidence fields. Continued requires
+an authenticated worker transition and receipt, unchanged scope and content,
+no proof fields, and an exact outgoing lineage edge. It cannot transition again
+or prove ``object_resolved``. A receipt cannot rewrite existing closed state
+and must repeat any snapshot/check fields already present. The sole state-changing exception is exhausted retirement: a dropped
 completion with a reason at ``MAX_REVISIONS`` and no proof fields.
 A done item reopens only through an audited challenge; that transition cannot
 retain holder/snapshot state, while transitions omit completion proof
@@ -64,8 +67,8 @@ fields except for an evidenced ``mizu:wait-resolution-v1`` event. Dropped work c
 only be corrected to done. A seed's ``origin`` is immutable. Host-authored
 archival history preserves title and optional description exactly; an
 authenticated live ``role:worker`` transition may revise them only when both
-the previous and next states are nonterminal; omitting the optional ``body``
-description clears it. Terminal transitions, reopen transitions and
+the previous and next states are active; omitting the optional ``body``
+description clears it. Closing transitions, reopen transitions and
 completions preserve the latest content. Scope is optional for
 legacy seeds; an existing value cannot be cleared, changes require a reason,
 and done/reopen transitions cannot change an accepted value. A first scope at
@@ -133,17 +136,24 @@ from convert_work import (
 from mizu.completion_evidence import (
     HOLDER_ATTESTATION, VERIFIED_SNAPSHOT, recorded_policy, validate_attestation,
 )
-from mizu.errors import Denied
+from mizu.errors import Denied, MizuError
 from mizu.fs import DIGEST
+from mizu.kernel.queue_query import query_queue
+
+import work_lineage
 
 QUEUE = "work"
 PAGE_LIMIT = 512
 MAX_PAGES = 64
 EVENT_KINDS = frozenset({"item", "transition", "wait", "completion"})
 KINDS = EVENT_KINDS
-TERMINAL = frozenset({"done", "dropped"})
+TERMINAL = frozenset({"done", "dropped"})  # States that can prove object_resolved.
+CONTINUED = "continued"
+CLOSED = TERMINAL | {CONTINUED}
 WAIT_RESOLUTION_REASON = "mizu:wait-resolution-v1"
 FactLookup = Callable[[str], dict | None]
+QueueQuery = Callable[[dict], dict]
+StateEvents = dict[str, tuple[dict, dict]]
 
 
 class Parser(argparse.ArgumentParser):
@@ -165,6 +175,8 @@ def check_row(row: object, index: int, *, require_author: bool = False) -> dict:
     """Check one kernel row's shape before its body is interpreted."""
     if not isinstance(row, dict):
         raise ConversionError(f"queue row {index} is not an object")
+    if row.get("removed", False) is not False or row.get("queue", QUEUE) != QUEUE:
+        raise ConversionError(f"queue row {index} is removed or is not a work row")
     if type(row.get("seq")) is not int or row["seq"] < 1:
         raise ConversionError(f"queue row {index} has an invalid sequence")
     identifier = row.get("id")
@@ -216,6 +228,8 @@ def check_transition_scope(current: dict, body: dict) -> None:
     """Match inherited, changing and terminal scope rules from the store."""
     previous = current.get("scope")
     following = body.get("scope")
+    if body["status"] == CONTINUED and previous != following:
+        raise ConversionError("continued transition cannot introduce or change scope")
     if previous is not None and following is None:
         raise ConversionError("work transition clears accepted scope")
     if previous == following:
@@ -312,6 +326,11 @@ def checked_body(row: dict, schema: dict) -> dict:
         raise ConversionError("malformed work message revision")
     if "title" not in body or "status" not in body:
         raise ConversionError("work message lacks title or status")
+    if body["status"] == CONTINUED:
+        if row.get("author") != "role:worker" or body["kind"] not in {"transition", "completion"}:
+            raise ConversionError("continued requires a worker-authored transition and completion")
+        if {"proof", "proof_bundle", "completion_policy", "completion_evidence"} & body.keys():
+            raise ConversionError("continued events cannot carry completion proof fields")
     return body
 
 
@@ -609,11 +628,11 @@ def replay_item(events: list[tuple[dict, dict]], schema: dict,
     used_reopens = set()
     legacy_done_scope_pending = False
     blocked_wait_pending = False
-    terminal_completion_pending = False
+    closing_receipt_pending = False
     wait_seen = False
     for row, body in events:
         kind, rev = body["kind"], body["rev"]
-        if terminal_completion_pending and kind != "completion":
+        if closing_receipt_pending and kind != "completion":
             raise ConversionError("terminal transition is missing its immediate completion")
         if legacy_done_scope_pending and kind != "completion":
             raise ConversionError("legacy done scope introduction requires completion metadata")
@@ -645,12 +664,14 @@ def replay_item(events: list[tuple[dict, dict]], schema: dict,
         elif kind == "transition":
             if current is None:
                 raise ConversionError("work transition has no seed")
+            if current["status"] == CONTINUED:
+                raise ConversionError("continued work cannot transition again")
             if rev != current["rev"] + 1:
                 raise ConversionError("work transition revision gap")
             allow_content_revision = (
                 row.get("author") == "role:worker"
-                and current["status"] not in TERMINAL
-                and body["status"] not in TERMINAL
+                and current["status"] not in CLOSED
+                and body["status"] not in CLOSED
             )
             check_immutable_fields(current, body, has_description=True,
                                    allow_content_revision=allow_content_revision)
@@ -722,10 +743,11 @@ def replay_item(events: list[tuple[dict, dict]], schema: dict,
             if legacy_done_scope_pending and row.get("author") != "host":
                 raise ConversionError("first scope at done requires an authenticated host transition")
             current = replacement
-            record_state(state_timeline, current["rev"], current["status"],
-                         None, row["seq"])
+            if current["status"] != CONTINUED:  # Record closure only after the receipt.
+                record_state(state_timeline, current["rev"], current["status"],
+                             None, row["seq"])
             blocked_wait_pending = current["status"] == "blocked"
-            terminal_completion_pending = current["status"] in TERMINAL
+            closing_receipt_pending = current["status"] in CLOSED
             wait_seen = False
         elif kind == "wait":
             if current is None:
@@ -755,11 +777,11 @@ def replay_item(events: list[tuple[dict, dict]], schema: dict,
                 raise ConversionError("live work completion cannot claim a holder")
             if rev != current["rev"]:
                 raise ConversionError("work completion revision mismatch")
-            if body["status"] not in TERMINAL:
+            if body["status"] not in CLOSED:
                 raise ConversionError("work completion status is not terminal")
             if current.get("kind") == "completion":
                 raise ConversionError("duplicate work completion")
-            if current["status"] in TERMINAL:
+            if current["status"] in CLOSED:
                 if body["status"] != current["status"]:
                     raise ConversionError("work completion disagrees with terminal state")
                 for name in ("title", "body", "scope", "reason", "holder"):
@@ -806,16 +828,17 @@ def replay_item(events: list[tuple[dict, dict]], schema: dict,
                     updated.pop(name, None)
             updated.pop("wait", None)
             current = updated
-            digest = record_terminal(terminal_proofs, current["rev"], current["status"],
-                                     current, row["seq"])
+            digest = (record_terminal(terminal_proofs, current["rev"], current["status"],
+                                      current, row["seq"])
+                      if current["status"] in TERMINAL else None)
             record_state(state_timeline, current["rev"], current["status"],
                          digest, row["seq"])
-            terminal_completion_pending = False
+            closing_receipt_pending = False
     if legacy_done_scope_pending:
         raise ConversionError("legacy done scope introduction requires completion metadata")
     if blocked_wait_pending:
         raise ConversionError("blocked work state is missing its same-revision wait")
-    if terminal_completion_pending:
+    if closing_receipt_pending:
         raise ConversionError("terminal transition is missing its immediate completion")
     if set(reopen_markers) != used_reopens:
         raise ConversionError("chain-seal contains an unmatched completion reopen marker")
@@ -829,7 +852,8 @@ def prior_complete_view(legacy: list[tuple[dict, dict]],
                         schema: dict, inventory_ids: set[str],
                         sealed: list[tuple[dict, dict]] | None = None,
                         reopen_markers: dict[str, dict] | None = None, *,
-                        sealed_at: int = 0, verify_resolution=None) -> tuple[dict, dict, list] | None:
+                        sealed_at: int = 0, verify_resolution=None,
+                        state_events: StateEvents) -> tuple[dict, dict, list] | None:
     """Rank fully replayed candidates and retain their bounded evidence indexes.
 
     The terminal summary maps exact ``(rev, state, digest)`` to the sequence
@@ -867,10 +891,12 @@ def prior_complete_view(legacy: list[tuple[dict, dict]],
         except ConversionError as exc:
             archival_error = exc
         else:
+            index_state_events(state_events, chain)
             merge(proofs)
             merge_timeline(timeline, "legacy", 1)
             candidates.append((view["rev"], 1, chain[-1][0]["seq"], view))
     # Each already-validated inventory row is an immutable rank-0 candidate.
+    index_state_events(state_events, inventories)
     for inv_row, inv_body in inventories:
         state = inv_body["status"]
         digest = terminal_digest_of(inv_body) if state in TERMINAL else None
@@ -890,6 +916,7 @@ def prior_complete_view(legacy: list[tuple[dict, dict]],
         view = replay_item(sealed, schema, inventory_ids, reopen_markers,
                            verify_resolution=verify_resolution, terminal_proofs=proofs,
                            state_timeline=sealed_timeline)
+        index_state_events(state_events, sealed)
         merge(proofs, "sealed")
         merge_timeline(sealed_timeline, "sealed", 2, "sealed")
         candidates.append((view["rev"], 2, sealed[-1][0]["seq"], view))
@@ -923,8 +950,14 @@ def non_live_message_ids(v2_ids: set[str], seal_ids: set[str],
     return set().union(v2_ids, seal_ids, legacy_ids, inventory_ids)
 
 
+def index_state_events(index: StateEvents, events: Iterable[tuple[dict, dict]]) -> None:
+    """Index exact states from fully replayed candidates, not waits or seals."""
+    index.update((row["id"], (row, body)) for row, body in events if body["kind"] != "wait")
+
+
 def project(messages, schema=None, *, snapshot_lookup: FactLookup | None = None,
-            message_lookup: FactLookup | None = None) -> list[dict]:
+            message_lookup: FactLookup | None = None,
+            queue_query: QueueQuery | None = None) -> list[dict]:
     """Replay work history with optional trusted exact-id lookups.
 
     The snapshot lookup returns a retained binding (``id``, ``code_digest``);
@@ -944,9 +977,19 @@ def project(messages, schema=None, *, snapshot_lookup: FactLookup | None = None,
     the resolution. A valid terminal v2 inventory projection also proves
     a resolution. Incomplete, unsealed, active or missing targets do not.
     Validation uses bounded per-item summaries (terminal revisions plus a
-    state timeline) and never rescans history per claim.
+    state timeline) and never rescans history per claim. Continued transitions
+    additionally need indexed outgoing evidence from ``queue_query`` with both
+    endpoints in ``messages``.
     """
-    schema = declaration() if schema is None else schema
+    views, events = _replay(messages, declaration() if schema is None else schema,
+                            snapshot_lookup=snapshot_lookup, message_lookup=message_lookup)
+    _require_continuations(events, queue_query, lambda _, event: events.get(event))
+    return views
+
+
+def _replay(messages, schema: dict, *, snapshot_lookup: FactLookup | None,
+            message_lookup: FactLookup | None) -> tuple[list[dict], StateEvents]:
+    """Validate the lifecycle first, then let the reader prove continuation edges."""
     seen: set[str] = set()
     v2_events: dict[str, list[tuple[dict, dict]]] = {}
     seals: dict[str, list[tuple[dict, dict, dict]]] = {}
@@ -1054,6 +1097,7 @@ def project(messages, schema=None, *, snapshot_lookup: FactLookup | None = None,
             raise ConversionError("unsupported live wait resolution kind")
 
     states: dict[str, dict] = {}
+    state_events: StateEvents = {}
     # Exact terminal evidence per item: (rev, state, digest) -> proven-complete seq.
     # Bounded per-item state timelines: sorted (proven, seq, rev, state, digest).
     # Both are built once per item during its own replay; validation below only
@@ -1097,7 +1141,8 @@ def project(messages, schema=None, *, snapshot_lookup: FactLookup | None = None,
                          if row["id"] in candidate_ids]
             selected = prior_complete_view(legacy, inventory, schema, inventory_ids,
                                            candidate, markers, sealed_at=seal_row["seq"],
-                                           verify_resolution=verify_resolution)
+                                           verify_resolution=verify_resolution,
+                                           state_events=state_events)
             # prior_complete_view raises when no complete candidate exists.
             assert selected is not None
             view, terminals, timeline = selected
@@ -1107,7 +1152,8 @@ def project(messages, schema=None, *, snapshot_lookup: FactLookup | None = None,
         elif events:
             if live_rows:
                 raise ConversionError("live work events require a complete sealed v2 chain")
-            selected = prior_complete_view(legacy, inventory, schema, inventory_ids)
+            selected = prior_complete_view(legacy, inventory, schema, inventory_ids,
+                                           state_events=state_events)
             if selected is None:
                 raise ConversionError("v2 work chain has no complete seal or legacy view")
             view, terminals, timeline = selected
@@ -1117,7 +1163,8 @@ def project(messages, schema=None, *, snapshot_lookup: FactLookup | None = None,
         elif legacy or inventory:
             if live_rows:
                 raise ConversionError("live work events require a sealed v2 chain")
-            selected = prior_complete_view(legacy, inventory, schema, inventory_ids)
+            selected = prior_complete_view(legacy, inventory, schema, inventory_ids,
+                                           state_events=state_events)
             if selected is None:
                 raise ConversionError("work history has no complete v1 or inventory view")
             view, terminals, timeline = selected
@@ -1134,6 +1181,7 @@ def project(messages, schema=None, *, snapshot_lookup: FactLookup | None = None,
                                    verify_resolution=verify_resolution,
                                    terminal_proofs=proofs,
                                    state_timeline=timeline)
+            index_state_events(state_events, live_rows)
             states[item] = replayed
             terminal_index[item] = {(rev, state, digest): seq
                                     for rev, state, digest, seq in proofs}
@@ -1160,13 +1208,19 @@ def project(messages, schema=None, *, snapshot_lookup: FactLookup | None = None,
         previous = bisect_left(timeline, (seq,)) - 1
         if previous < 0 or timeline[previous][2:] != key:
             raise ConversionError("object resolution lacks matching earlier terminal work evidence")
-    return [states[item] for item in sorted(states)]
+    return [states[item] for item in sorted(states)], state_events
 
 
 def project_query_pages(pages: Iterable[tuple[str | None, dict]], item: str,
                         schema: dict, *, snapshot_lookup: FactLookup | None = None,
                         message_lookup: FactLookup | None = None) -> list[dict]:
     """Replay one complete query thread using the same trusted external lookups."""
+    return project(_query_rows(pages, item, schema), schema,
+                   snapshot_lookup=snapshot_lookup, message_lookup=message_lookup)
+
+
+def _query_rows(pages: Iterable[tuple[str | None, dict]], item: str, schema: dict, *,
+                require_queue: bool = False) -> list[dict]:
     if not isinstance(item, str) or not ITEM_ID.fullmatch(item):
         raise ConversionError("malformed work item id")
     if not isinstance(schema, dict):
@@ -1176,7 +1230,9 @@ def project_query_pages(pages: Iterable[tuple[str | None, dict]], item: str,
     used_cursors = set()
     rows: dict[int, dict] = {}
     tombstones: dict[int, str] = {}
-    for cursor, page in pages:
+    for page_number, (cursor, page) in enumerate(pages, 1):
+        if page_number > MAX_PAGES:
+            raise ConversionError(f"work query exceeds {MAX_PAGES} pages")
         if cursor != expected or cursor in used_cursors:
             raise ConversionError("broken work query cursor chain")
         used_cursors.add(cursor)
@@ -1223,8 +1279,8 @@ def project_query_pages(pages: Iterable[tuple[str | None, dict]], item: str,
                 raise ConversionError("malformed work query message refs")
             row = check_row({"seq": raw.get("seq"), "id": raw.get("id"),
                              "author": raw.get("author"), "at": raw.get("at"),
-                             **message}, len(rows),
-                            require_author=True)
+                             "queue": raw.get("queue") if require_queue else raw.get("queue", QUEUE),
+                             "removed": removed, **message}, len(rows), require_author=True)
             candidate = row["body"].get("item")
             if not isinstance(candidate, str) or not ITEM_ID.fullmatch(candidate):
                 raise ConversionError("malformed work query item id")
@@ -1249,8 +1305,96 @@ def project_query_pages(pages: Iterable[tuple[str | None, dict]], item: str,
                 break
         if not superseded:
             raise ConversionError("work query row is removed, null or missing its removal flag")
-    return project([rows[seq] for seq in sorted(rows)], schema,
-                   snapshot_lookup=snapshot_lookup, message_lookup=message_lookup)
+    return [rows[seq] for seq in sorted(rows)]
+
+
+def _lineage_page(queue_query, lookup_event, item, direction, **options) -> dict:
+    """Check a direct page against exact events from validated work threads."""
+    try:
+        page = work_lineage.project_page(queue_query, item, direction, **options)
+    except ValueError as exc:
+        raise ConversionError(str(exc)) from exc
+    for edge in page["edges"]:
+        for end in ("source", "target"):
+            endpoint, event, rev = (edge[f"{end}_{field}"] for field in ("item", "event", "rev"))
+            match = lookup_event(endpoint, event)
+            if match is None:
+                raise ConversionError(f"lineage {end} event has no validated work state")
+            row, body = match
+            if (row["id"] != event or body["item"] != endpoint or body["rev"] != rev
+                    or row.get("author") not in ("role:worker", "host")):
+                raise ConversionError(f"lineage {end} event does not match its authenticated work state")
+            if end == "source" and (row["author"], body["kind"], body["status"]) != (
+                    "role:worker", "transition", CONTINUED):
+                raise ConversionError("lineage source event is not a worker continued transition")
+    return page
+
+
+def _require_continuations(events: StateEvents, queue_query: QueueQuery | None, lookup_event,
+                          *, witnessed=()) -> None:
+    """Prove existence without materializing or capping a successor list."""
+    for event, (_, body) in events.items():
+        if body["status"] != CONTINUED or body["kind"] != "transition" or event in witnessed:
+            continue
+        if queue_query is None:
+            raise ConversionError("continued work requires a lineage query")
+        cursor, view_at, seen = None, None, set()
+        while True:
+            page = _lineage_page(queue_query, lookup_event, body["item"], "outgoing",
+                                 limit=1, cursor=cursor)
+            if view_at is not None and page["view_at"] != view_at:
+                raise ConversionError("inconsistent lineage query view_at")
+            view_at = page["view_at"]
+            if any(edge["source_event"] == event for edge in page["edges"]):
+                break
+            cursor = page["next"]
+            if cursor is None:
+                raise ConversionError("continued work has no outgoing edge for its transition")
+            if cursor in seen:
+                raise ConversionError("broken lineage query cursor chain")
+            seen.add(cursor)
+
+
+def project_by_id(queue_query: QueueQuery, item: str, schema: dict, *,
+                  direction: str = "outgoing", limit: int = work_lineage.MAX_PAGE,
+                  cursor: str | None = None, snapshot_lookup: FactLookup | None = None,
+                  message_lookup: FactLookup | None = None) -> dict | None:
+    """Read one item and one validated direct lineage page, or return no view.
+
+    The authorized reader supplies queue_query(args). Only exact indexed work
+    threads for the item and direct endpoints are replayed, once per call.
+    The returned lineage page's cursor continues the same direction and limit.
+    """
+    @cache
+    def thread(endpoint):
+        args = {"queue": QUEUE, "query": {
+            "scope": {"field": "body.item", "value": endpoint},
+            "select": ["seq", "queue", "id", "author", "at", "removed", "message"],
+        }}
+
+        def pages():
+            token = None
+            for _ in range(MAX_PAGES):
+                page = queue_query(args if token is None else {**args, "cursor": token})
+                yield token, page
+                token = page["next"]
+                if token is None:
+                    return
+            raise ConversionError(f"work query exceeds {MAX_PAGES} pages")
+
+        return _replay(_query_rows(pages(), endpoint, schema, require_queue=True), schema,
+                       snapshot_lookup=snapshot_lookup, message_lookup=message_lookup)
+
+    def lookup_event(endpoint, event):
+        return thread(endpoint)[1].get(event)
+
+    page = _lineage_page(queue_query, lookup_event, item, direction, limit=limit, cursor=cursor)
+    views, events = thread(item)
+    if not views:
+        return None
+    witnessed = {edge["source_event"] for edge in page["edges"]} if direction == "outgoing" else ()
+    _require_continuations(events, queue_query, lookup_event, witnessed=witnessed)
+    return {"item": views[0], "lineage": page}
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -1274,11 +1418,14 @@ def main(argv: list[str] | None = None) -> int:
 
         items = project(read_messages(args.project, pages), schema,
                         snapshot_lookup=lambda key: fact_project().snapshots.binding(key),
-                        message_lookup=lambda key: fact_project().kernel_queues.message(key, "operator"))
+                        message_lookup=lambda key: fact_project().kernel_queues.message(key, "operator"),
+                        queue_query=lambda args: query_queue(
+                            fact_project().kernel_queues, args["queue"], "operator",
+                            query=args["query"], cursor=args.get("cursor")))
         print(json.dumps({"project": args.project, "items": items},
                          ensure_ascii=True, sort_keys=True, allow_nan=False))
         return 0
-    except ConversionError as exc:
+    except (ConversionError, MizuError) as exc:
         print("work_view: " + bounded(str(exc)), file=sys.stderr)
         return 1
 

@@ -1,5 +1,6 @@
 """The shipped template and example userland share the core queue model."""
 import json
+from dataclasses import replace
 import tomllib
 import unittest
 from pathlib import Path
@@ -23,9 +24,16 @@ class ShippedQueueDeclarations(unittest.TestCase):
         self.assertEqual(set(example), NAMES | {"work_lineage"})
 
         # Questions are threads: the operator may answer, with no wake list.
-        for name in ("questions", "work"):
-            with self.subTest(queue=name):
-                self.assertEqual(shipped[name], example[name])
+        self.assertEqual(shipped["questions"], example["questions"])
+        # The development example adds continued only to userland work policy.
+        self.assertEqual(shipped["work"].fields["status"].values,
+                         ("open", "doing", "blocked", "done", "dropped"))
+        self.assertEqual(example["work"].fields["status"].values,
+                         ("open", "doing", "blocked", "done", "dropped", "continued"))
+        example_work = replace(
+            example["work"],
+            fields={**example["work"].fields, "status": shipped["work"].fields["status"]})
+        self.assertEqual(shipped["work"], example_work)
         for label, queues in (("template", shipped), ("example", example)):
             with self.subTest(source=label):
                 self.assertEqual(queues["work"].retain_days, 0)
@@ -44,8 +52,10 @@ class ShippedQueueDeclarations(unittest.TestCase):
             with self.subTest(source=label):
                 self.assertEqual(fields["kind"].values,
                                  ("item", "transition", "wait", "completion"))
-                self.assertEqual(fields["status"].values,
-                                 ("open", "doing", "blocked", "done", "dropped"))
+                expected = ("open", "doing", "blocked", "done", "dropped")
+                if label == "example":
+                    expected += ("continued",)
+                self.assertEqual(fields["status"].values, expected)
                 self.assertEqual(fields["holder"].type, "principal")
                 self.assertEqual(fields["body"].type, "string")
                 self.assertEqual(fields["body"].max, 32768)
@@ -105,7 +115,7 @@ class ShippedQueueDeclarations(unittest.TestCase):
         self.assertIn("reminder to re-read", work)
         readme = (ROOT / "examples/development/README.md").read_text(encoding="utf-8")
         flat_readme = " ".join(readme.split())
-        self.assertIn("activate its `work` section only with the stage-3 authority cutover",
+        self.assertIn("keep `work` and `work_lineage` non-authoritative until the stage-3 work-item lifecycle cutover",
                       flat_readme)
         self.assertIn("only the host or operator can remove conversion evidence", flat_readme)
         self.assertIn("only when no conversion proof or cutover depends on it", flat_readme)

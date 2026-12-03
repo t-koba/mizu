@@ -13,6 +13,7 @@ import json
 import os
 import subprocess
 import sys
+import tempfile
 import tomllib
 import unittest
 from pathlib import Path
@@ -26,15 +27,19 @@ from mizu.completion_evidence import (
 from mizu.config import load
 from mizu.errors import Denied
 from mizu.fs import canonical
+from mizu.kernel import parse_queues
+from mizu.kernel.queue_query import query_queue
+from mizu.kernel.queues import QueueStore
 from mizu.project import Project
 from mizu.work_items import MAX_EVENT_BYTES, MAX_REVISIONS
 
 ROOT = Path(__file__).resolve().parents[1]
 VIEW_SCRIPT = ROOT / "examples" / "development" / "work_view.py"
 CONVERT_SCRIPT = ROOT / "examples" / "development" / "convert_work.py"
-SCHEMA = tomllib.loads(
+QUEUES = tomllib.loads(
     (ROOT / "examples" / "development" / "queues.toml").read_text(encoding="utf-8")
-)["queues"]["work"]["schema"]
+)["queues"]
+SCHEMA = QUEUES["work"]["schema"]
 ITEM_A = "wi_" + "a" * 32
 ITEM_B = "wi_" + "b" * 32
 EVENT_EPOCH = dt.datetime(2035, 1, 1, tzinfo=dt.timezone.utc)
@@ -2399,6 +2404,184 @@ class ReplayRules(unittest.TestCase):
                                                status="done", **proof_fields({}))], SCHEMA)), 1)
 
 
+class ContinuationRules(unittest.TestCase):
+    @staticmethod
+    def source(item=ITEM_A, seq=1):
+        fields = {"author": "role:worker", "body": "Description", "scope": "Accepted scope"}
+        return [row(kind, item, rev, seq + i, status=status, **fields)
+                for i, (kind, rev, status) in enumerate((
+                    ("item", 1, "open"), ("transition", 2, "continued"),
+                    ("completion", 2, "continued")))]
+
+    @staticmethod
+    def edge(source, target, **changes):
+        body = {"kind": "continuation", **{
+            f"{end}_{field}": value
+            for end, event in (("source", source), ("target", target))
+            for field, value in (("item", event["body"]["item"]), ("event", event["id"]),
+                                 ("rev", event["body"]["rev"]))}, **changes}
+        identifier = VIEW.work_lineage.edge_id(body["source_item"], body["source_event"], body["target_item"])
+        return {"id": identifier, "queue": "work_lineage", "author": "role:worker",
+                "message": {"body": body, "refs": []}, "seq": 1, "removed": False}
+
+    @staticmethod
+    def page(*edges, **fields):
+        return {"rows": list(edges), "view_at": event_time(0), "more": False,
+                "pending": False, "next": None, **fields}
+
+    def test_continued_requires_a_valid_receipt_and_exact_outgoing_edge(self):
+        seed, close, receipt = self.source()
+        target = row("item", ITEM_B, 1, 4, author="role:worker")
+        edge = self.edge(close, target)
+        events = [seed, close, receipt, target]
+        query = lambda _: self.page(edge)
+        view = VIEW.project(events, SCHEMA, queue_query=query)[0]
+        self.assertEqual(view, receipt["body"])
+        with self.assertRaisesRegex(VIEW.ConversionError, "requires a lineage query"):
+            VIEW.project(events, SCHEMA)
+        with self.assertRaisesRegex(VIEW.ConversionError, "no outgoing edge"):
+            VIEW.project(events, SCHEMA, queue_query=lambda _: self.page())
+        with self.assertRaisesRegex(VIEW.ConversionError, "missing its immediate completion"):
+            VIEW.project([seed, close, target], SCHEMA, queue_query=query)
+        cases = [({"rev": 3}, "revision mismatch"), ({"status": "dropped"}, "disagrees"),
+                 (proof_fields({"completion_policy": VERIFIED_SNAPSHOT}), "proof fields"),
+                 ({"scope": "Changed scope"}, "changes accepted scope"),
+                 ({"body": "Changed description"}, "immutable description")]
+        for fields, error in cases:
+            with self.subTest(fields=fields), self.assertRaisesRegex(VIEW.ConversionError, error):
+                VIEW.project([seed, close, {**receipt, "body": {**receipt["body"], **fields}}, target],
+                             SCHEMA, queue_query=query)
+        for status in ("open", "doing", "done", "dropped", "continued"):
+            after = row("transition", ITEM_A, 3, 5, status=status, author="role:worker", refs=[receipt["id"]])
+            with self.subTest(status=status), self.assertRaisesRegex(VIEW.ConversionError, "cannot transition again"):
+                VIEW.project([*events, after], SCHEMA, queue_query=query)
+        after = row("transition", ITEM_A, 3, 5, status="open", author="role:worker", refs=[close["id"]])
+        later_receipt = {**receipt, "seq": 6, "refs": [after["id"]]}
+        with self.assertRaisesRegex(VIEW.ConversionError, "missing its immediate completion"):
+            VIEW.project([seed, close, target, after, later_receipt], SCHEMA, queue_query=query)
+
+    def test_worker_authorship_and_immutable_content_at_closure(self):
+        events = self.source()
+        for i in (1, 2):
+            for author in (None, "host", "operator", "role:reviewer"):
+                altered = events.copy()
+                altered[i] = {**events[i], "author": author}
+                with self.subTest(i=i, author=author), self.assertRaisesRegex(VIEW.ConversionError, "worker-authored"):
+                    VIEW.project(altered, SCHEMA)
+        seed, close, receipt = events
+        cases = [({**seed, "body": {k: v for k, v in seed["body"].items() if k != "scope"}}, close,
+                  "cannot introduce or change scope"),
+                 (seed, {**close, "body": {**close["body"], "scope": "Changed", "reason": "New scope"}},
+                  "cannot introduce or change scope"),
+                 (seed, {**close, "body": {**close["body"], "title": "Changed"}}, "immutable title"),
+                 (seed, {**close, "body": {k: v for k, v in close["body"].items() if k != "body"}},
+                  "immutable description"),
+                 (seed, {**close, "refs": [seed["id"], "0" * 32]}, "refs do not follow")]
+        for initial, closing, error in cases:
+            with self.subTest(error=error), self.assertRaisesRegex(VIEW.ConversionError, error):
+                VIEW.project([initial, closing, receipt], SCHEMA)
+        with self.assertRaisesRegex(VIEW.ConversionError, "no terminal state transition"):
+            VIEW.project([seed, {**receipt, "body": {**receipt["body"], "rev": 1}, "refs": [seed["id"]]}], SCHEMA)
+
+    def test_endpoints_must_be_exact_validated_work_state_events(self):
+        seed, close, receipt = self.source()
+        target = row("item", ITEM_B, 1, 4, author="role:worker")
+        doing = row("transition", ITEM_B, 2, 5, status="doing", holder="role:worker", author="role:worker")
+        wait = row("wait", ITEM_B, 2, 6, status="doing", body='{"kind":"code_change"}', author="role:worker")
+        events = [seed, close, receipt, target, doing, wait]
+        good = self.edge(close, target)  # Historical, not the current target revision.
+        empty = self.page(next="token", pending=True, more=None)
+        self.assertEqual(VIEW.project(events, SCHEMA, queue_query=lambda args:
+                                      self.page(good) if "cursor" in args else empty)[0]["status"], "continued")
+        cases = [(self.edge(seed, target), "not a worker continued transition"),
+                 (self.edge(receipt, target), "not a worker continued transition"),
+                 (self.edge(close, target, source_rev=1), "source event does not match"),
+                 (self.edge(close, target, source_event="0" * 32), "source event has no validated"),
+                 (self.edge(close, target, target_rev=2), "target event does not match"),
+                 (self.edge(close, target, target_event=seed["id"]), "target event does not match"),
+                 (self.edge(close, wait), "target event has no validated"),
+                 (self.edge(close, target, target_event="0" * 32), "target event has no validated")]
+        for edge, error in cases:
+            with self.subTest(edge=edge), self.assertRaisesRegex(VIEW.ConversionError, error):
+                VIEW.project(events, SCHEMA, queue_query=lambda _: self.page(edge))
+        malformed = {**doing, "refs": [close["id"]]}
+        with self.assertRaisesRegex(VIEW.ConversionError, "refs do not follow"):
+            VIEW.project([seed, close, receipt, target, malformed], SCHEMA,
+                         queue_query=lambda _: self.page(self.edge(close, malformed)))
+
+    def test_endpoint_from_conversion_requires_its_seal(self):
+        events = self.source()
+        inventory = row("item", ITEM_B, 1, 4, author="host")
+        inventory["id"] = CONVERTER.inventory_id(inventory["body"], [])
+        converted = row("item", ITEM_B, 1, 5, author="host")
+        converted["id"] = VIEW.chain_message_id(ITEM_B, 1, "item")
+        material = [{k: converted[k] for k in ("id", "body", "refs")}]
+        manifest = CONVERTER.chain_manifest(material)
+        seal = row("transition", ITEM_B, 1, 6, author="host", refs=[converted["id"]],
+                   reason=VIEW.CHAIN_SEAL_REASON, body=canonical(manifest).decode().rstrip("\n"))
+        seal["id"] = CONVERTER.chain_seal_id(ITEM_B, manifest["count"], manifest["digest"])
+        query = lambda _: self.page(self.edge(events[1], converted))
+        with self.assertRaisesRegex(VIEW.ConversionError, "target event has no validated"):
+            VIEW.project([*events, inventory, converted], SCHEMA, queue_query=query)
+        self.assertEqual(VIEW.project([*events, inventory, converted, seal], SCHEMA,
+                                      queue_query=query)[0]["status"], "continued")
+
+    def test_continued_is_never_object_resolution_evidence(self):
+        source = self.source()
+        target = row("item", ITEM_B, 1, 4, author="role:worker")
+        edge = self.edge(source[1], target)
+        wait = {"kind": "object_resolved", "subject": {"type": "work_item", "id": ITEM_A}}
+        digest = VIEW.terminal_digest_of(source[-1]["body"])
+        for state, error in (("continued", "matching terminal reference"),
+                             ("done", "matching earlier terminal work evidence"),
+                             ("dropped", "matching earlier terminal work evidence")):
+            resolution = resolution_thread(wait, {"event": ITEM_A, "rev": 2, "state": state,
+                                                  "digest": digest}, item="wi_" + "c" * 32, seq=5)
+            with self.subTest(state=state), self.assertRaisesRegex(VIEW.ConversionError, error):
+                VIEW.project([*source, target, *resolution], SCHEMA, queue_query=lambda _: self.page(edge))
+
+    def test_indexed_by_id_pages_split_merge_and_refuse_removed_evidence(self):
+        a = self.source()
+        b = self.source(ITEM_B, seq=4)
+        c = row("item", "wi_" + "c" * 32, 1, 7, author="role:worker")
+        ab, ac, bc = self.edge(a[1], b[0]), self.edge(a[1], c), self.edge(b[1], c)
+        with tempfile.TemporaryDirectory() as root:
+            store = QueueStore(Path(root), parse_queues(QUEUES))
+            for event in [*a, *b, c]:
+                store.append("work", event["body"], event["author"], id=event["id"], refs=event["refs"])
+            for edge in (ab, ac, bc):
+                store.append("work_lineage", edge["message"]["body"], edge["author"], id=edge["id"], refs=[])
+
+            reads = []
+
+            def query(args):
+                reads.append((args["queue"], args["query"]["scope"]["value"]))
+                return query_queue(store, args["queue"], "role:worker", query=args["query"], cursor=args.get("cursor"))
+
+            for item, direction, expected, neighbor in (
+                    (ITEM_A, "outgoing", (ac, ab), c["body"]["item"]),
+                    (c["body"]["item"], "incoming", (bc, ac), ITEM_B)):
+                with self.subTest(direction=direction):
+                    reads.clear()
+                    first = VIEW.project_by_id(query, item, SCHEMA, direction=direction, limit=1)
+                    self.assertEqual(set(reads), {("work_lineage", item), ("work", item), ("work", neighbor)})
+                    self.assertEqual(len(reads), 3)
+                    self.assertEqual(first["item"], (a[-1] if item == ITEM_A else c)["body"])
+                    cursor = first["lineage"]["next"]
+                    self.assertIsInstance(cursor, str)
+                    second = VIEW.project_by_id(query, item, SCHEMA, direction=direction, limit=1, cursor=cursor)
+                    for view, edge in zip((first, second), expected):
+                        self.assertEqual(view["lineage"]["edges"], [{"id": edge["id"], **edge["message"]["body"]}])
+                    self.assertIsNone(second["lineage"]["next"])
+                    self.assertEqual(first["lineage"]["view_at"], second["lineage"]["view_at"])
+            store.remove(c["id"], "operator")
+            with self.assertRaisesRegex(VIEW.ConversionError, "removed"):
+                VIEW.project_by_id(query, ITEM_A, SCHEMA, limit=1)
+            store.remove(a[1]["id"], "operator")
+            with self.assertRaisesRegex(VIEW.ConversionError, "removed"):
+                VIEW.project_by_id(query, ITEM_B, SCHEMA, direction="incoming")
+
+
 class PageRules(unittest.TestCase):
     def test_reads_explicit_cursors_and_bounded_pages(self):
         first = row("item", ITEM_A, 1, 1, author="role:worker")
@@ -2496,6 +2679,39 @@ class QueryPageRules(unittest.TestCase):
         missing = {key: value for key, value in seed.items() if key != "author"}
         with self.assertRaisesRegex(VIEW.ConversionError, "no authenticated author"):
             VIEW.project_query_pages([(None, self.final_page(missing))], ITEM_A, SCHEMA)
+
+    def test_by_id_work_threads_require_the_selected_queue_identity(self):
+        seed = row("item", ITEM_A, 1, 1, author="role:worker")
+        for queue in ("other", None):
+            raw = {"seq": seed["seq"], "id": seed["id"], "author": seed["author"],
+                   "removed": False, "message": {"body": seed["body"], "refs": seed["refs"]}}
+            if queue is not None:
+                raw["queue"] = queue
+
+            def query(args):
+                if args["queue"] == "work_lineage":
+                    return self.final_page()
+                return {"rows": [raw], "view_at": self.stamp, "next": None,
+                        "pending": False, "more": False}
+
+            with self.subTest(queue=queue), self.assertRaisesRegex(
+                    VIEW.ConversionError, "not a work row"):
+                VIEW.project_by_id(query, ITEM_A, SCHEMA)
+
+    def test_by_id_bounds_each_work_thread_to_max_pages(self):
+        calls = 0
+
+        def query(args):
+            nonlocal calls
+            if args["queue"] == "work_lineage":
+                return self.final_page()
+            calls += 1
+            return {"rows": [], "view_at": self.stamp, "next": str(calls),
+                    "pending": True, "more": None}
+
+        with self.assertRaisesRegex(VIEW.ConversionError, "work query exceeds 64 pages"):
+            VIEW.project_by_id(query, ITEM_A, SCHEMA)
+        self.assertEqual(calls, VIEW.MAX_PAGES)
 
     def test_refuses_malformed_or_incomplete_cursor_chains(self):
         last = self.final_page(self.seed_row())

@@ -1,7 +1,7 @@
 """Validate worker-authored continuation edges and read one indexed page.
 
 Only use authentic queue_query metadata, not author claims from message bodies.
-This projection does not replay or resolve either endpoint's work state.
+This is the storage projection; work_view validates the exact work endpoints.
 """
 from __future__ import annotations
 

@@ -54,18 +54,19 @@ cannot traverse. Replay permits a done-to-open edge only with an audited
 challenge and allows a dropped item to be corrected only to done. Origin is
 immutable. Host-authored archival chains preserve title and optional description
 exactly; an authenticated live `role:worker` transition may revise them only
-when both its previous and next states are nonterminal. Its optional `body`
-description is cleared when omitted. Terminal transitions, reopens and
+when both its previous and next states are active (`open`, `doing`, `blocked`).
+Its optional `body` description is cleared when omitted. Terminal transitions,
+reopens and
 completions preserve the latest content, and any repeated origin must match
 the seed. A wait message's `body` is its wait object, not a new item
 description. It is
 valid only while the current status is `blocked` or `doing`, at most once per
 revision. Every blocked seed or transition must be followed by its same-revision
 wait before another event in that thread or its end; a doing wait is optional.
-The reader refuses missing, duplicate or out-of-state waits. Every terminal
+The reader refuses missing, duplicate or out-of-state waits. Every closing
 transition must be followed immediately by one `completion` receipt at the same
-revision; a done receipt must carry a canonical digest-bound proof bundle and
-cannot rewrite the transition's status, reason, scope, holder, title or
+revision. A done receipt must carry a canonical digest-bound proof bundle;
+no receipt can rewrite the transition's status, reason, scope, holder, title or
 description. A receipt must repeat every snapshot/checks field present on the
 transition unchanged; it may add these fields only when the transition omitted
 them. Dropped receipts need no proof bundle and must not carry either completion
@@ -81,6 +82,16 @@ archival-only: both the transition and its completion must have authenticated
 host authorship, and the completion proof bundle must lack `delivery_schema`.
 Native worker transitions must record scope before `done` if they supply one.
 A wait or completion that supplies scope must match current state.
+
+`continued` closes an active item whose work continues elsewhere. Both the
+transition and its immediate same-revision `completion` must authenticate as
+`role:worker`. The transition releases the holder and cannot introduce, clear,
+or revise scope or change the title or description. Neither event carries
+`proof`, `proof_bundle`, completion policy or completion evidence. The item
+cannot reopen or transition again. Replay requires at least one validated
+outgoing [continuation edge](#work_lineage) naming that exact transition, not
+its receipt. `continued` is neither `done` nor `dropped` and cannot satisfy
+`object_resolved`.
 
 Replay validates the completion format in digest-bound proof bundles for both
 worker and host-authored receipts. A `done` bundle with no `completion_policy`
@@ -106,7 +117,7 @@ author is checked by userland replay, and any live event not authored by the
 worker refuses the view. A native live seed starts open and unheld. Each
 live transition's holder follows the source rule for its status: `doing` assigns
 `role:worker`, `blocked` keeps an existing holder or assigns `role:worker`, and
-ordinary open or terminal transitions release the holder. An evidenced
+ordinary open or closing transitions release the holder. An evidenced
 `mizu:wait-resolution-v1` event is the sole blocked-to-open exception and keeps
 the holder. A worker cannot transition an open item held by another principal.
 Live wait overlays cannot change the holder, and completion metadata cannot
@@ -273,9 +284,12 @@ The message lookup must enforce the declared queue's read ACL; replay verifies
 its exact id, queue, author, observation, ref and any explicit delivery time.
 A single-item query that may replay live outside-fact resolutions must select
 the work row's `at` metadata. Return `None` or raise when a fact cannot be
-established; replay won't accept it. A single-item query cannot prove an
-object resolution: use `project` with complete authenticated work histories
-for both the waiter and its dependencies.
+established; replay won't accept it. Scoped replay cannot prove an object
+resolution: use `project` with complete authenticated work histories for both
+the waiter and its dependencies. For
+continuation evidence, use the [indexed by-ID reader](#work_lineage), or pass an
+indexed `queue_query` to `project` along with both endpoints' authenticated work
+histories.
 
 The `work_view.py` CLI is an operator-run proof reader, not available to
 sandboxed roles. It verifies snapshot bindings and reads wait-source messages
@@ -308,12 +322,15 @@ one message per edge with exactly these body fields: `kind="continuation"`,
 `source_item`, `source_event`, `source_rev`, `target_item`, `target_event`, and
 `target_rev`. Each endpoint binds the item's id (`wi_` plus 32 lowercase hex
 characters) to its **exact work state event id** (32 lowercase hex characters)
-and revision (integer 1–256), not to the item's latest state. The projection checks the authenticated `role:worker` author and the edge
-format and identity; it does not read either event to establish that the bound
-state existed or still holds. Verify those facts against work evidence, not
-lineage. The edge never changes lifecycle, status, or readiness. `refs` must
-be empty; lineage does not use message refs for storage, delivery, or
-traversal.
+and revision (integer 1–256), not to the item's latest state. The edge must
+have authenticated `role:worker` authorship. Work replay verifies the exact
+source is a worker-authored `continued` transition with a valid completion
+receipt. The exact target must be a validated `item`, `transition` or
+`completion` state event, never a wait, seal or unsealed conversion prefix.
+Missing, removed, mismatched or malformed endpoint evidence refuses the page.
+An edge does not set either item's status. Its `refs` must be empty. Do not put
+lineage links in `work.refs`; these still record the linear lifecycle thread
+and the existing outside-fact references.
 
 The message id is the first 32 hex characters of SHA-256 over canonical JSON
 `["work-lineage-edge-v1", source_item, source_event, target_item]` (UTF-8,
@@ -327,16 +344,24 @@ work lifecycle authority or wake behavior. It is not a cutover.
 `operator` may explicitly remove an edge, and only when its lineage is no
 longer needed as evidence.
 
-Use `work_lineage.project_page(queue_query, item, direction, limit=64,
-cursor=None)` with the authorized, non-consuming `queue_query(args)` call.
-`incoming` selects direct predecessors through the `target_item` index;
-`outgoing` selects direct successors through `source_item`. The helper queries
-one exact item id and returns `edges` (each edge id and its body fields),
-`next`, and `view_at`. It uses no queue or work-item listing. The limit (1–64)
-is per page, not a cap on an item's edges. Pass `next` unchanged with the
-same item, direction, and limit until it is null. The kernel authenticates the
-opaque cursor against the original query and reader. No background traversal
-or retry is started; stop by not requesting another page. Retry a busy read
-with the same arguments, or restart from the first page if the cursor is stale.
+Use `work_view.project_by_id(queue_query, item, schema, direction="outgoing",
+limit=64, cursor=None)` with the authorized, non-consuming `queue_query(args)`
+call. It returns `{"item": current_view, "lineage": {"edges": [...],
+"next": ..., "view_at": ...}}`, or `None` for an empty thread. `incoming`
+selects direct predecessors through `target_item`;
+`outgoing` selects direct successors through `source_item`. The reader uses
+`work_lineage.project_page` for edge rows and replays indexed `work` threads
+for the requested item and the page's endpoints. It does not list the queue or
+follow a neighbor's lineage. For a continued item it also verifies an outgoing
+edge if the returned page did not already prove one. The optional snapshot and
+message lookups are the same as for work replay.
+
+The limit (1–64) is per page, not a cap on an item's edges. Pass `next`
+unchanged with the same item, direction and limit until it is null; the
+kernel authenticates the cursor against the query and reader. Each work
+thread and the lineage page come from separate indexed reads, not a shared
+transaction. No background traversal or retry is started. Retry a busy read
+with the same arguments or restart from the first page if the cursor is stale.
 A removed, not-yet-visible, malformed, or out-of-scope candidate refuses the
-page; a refusal is not evidence of absent lineage.
+page; a refusal is not evidence of absent lineage. `work_lineage.project_page`
+on its own checks only row shape, identity, and authorship, not work state.
