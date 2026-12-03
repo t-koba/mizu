@@ -182,10 +182,14 @@ open transition releases the holder. Replay verifies only these live proofs:
 
 Replay refuses a live resolution if its kind is unsupported, a required source
 is absent or unavailable, or the source does not establish the exact proof.
-This does not re-verify archived host projections. A completion reopen cannot
-retain a holder or snapshot claim; the prior proof remains on its earlier
-completion event. A live challenge is attributed to
-the authenticated worker row;
+Chain conversion preserves a validated source `wait_resolution` in the same
+wait-bound bundle; host-authored archived bundles are checked for binding, not
+independently re-evaluated against their original evidence sources. Histories
+with these proof-bearing transitions use v3 event ids throughout the chain, so
+append-only queues never reuse old ids for changed bodies; earlier v2 chains
+remain archival candidates. A completion reopen cannot retain a holder or
+snapshot claim; the prior proof remains on its earlier completion event. A live
+challenge is attributed to the authenticated worker row;
 queue metadata never impersonates the original actor. Author identity is not
 an action permission: the work role's policy must authorize a reopen, and replay
 does not infer allowlist membership. The seal caller id is derived from the
@@ -193,15 +197,15 @@ item, count and digest using the `work-item-chain-seal-v1` identity tag.
 Version 1's digest is SHA-256 over canonical JSON bytes for the ordered array
 of converted `{id, body, refs}` event records. Version 2 hashes the canonical
 object containing that `events` array and its `reopens` tuples. Both use the
-canonical trailing LF and treat an absent event `refs` as `[]`. A v2 chain is
-complete only when
-its deterministic seal follows the last event and its count, digest, final id
-and predecessor links all validate. Do not apply a visible v2 prefix without
-that boundary; retain an earlier complete view or fail closed if none exists.
+canonical trailing LF and treat an absent event `refs` as `[]`. A v2 chain or
+proof-bearing v3 chain is complete only when its deterministic seal follows
+the last event and its count, digest, final id and predecessor links all
+validate. Do not apply a visible converted prefix without that boundary; retain
+an earlier complete view or fail closed if none exists.
 The reserved seal is metadata, not a lifecycle transition; ignore it when
 replaying item state. Live work must not use the reserved reason.
-After a sealed v2 chain, a live transition, wait or completion uses its ordinary
-caller id and a predecessor ref naming the current state-changing tail:
+After a sealed converted chain, a live transition, wait or completion uses its
+ordinary caller id and a predecessor ref naming the current state-changing tail:
 the final converted event for the first live message, then the preceding live
 event for each later message. The only additional ref is the fact ref for a
 live outside-fact resolution. Never link a live event to the seal. This forms a

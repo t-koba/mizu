@@ -5,6 +5,7 @@ tests use the real store and CLI; the dedicated work-item store stays
 authoritative and is never written by the conversion.
 """
 import contextlib
+import copy
 import dataclasses
 import hashlib
 import importlib.util
@@ -357,6 +358,100 @@ class WorkConversion(Fixture):
         self.assertNotEqual(refused.returncode, 0)
         self.assertIn("reason digest", refused.stderr)
         self.assertEqual(self.messages(), before)
+
+    def test_code_change_resolution_roundtrips_through_userland_gate(self):
+        from mizu import work_item_resolution
+
+        self.assertEqual(load_script().MAX_WAIT_RESOLUTION_BYTES,
+                         work_item_resolution.MAX_RESOLUTION_BYTES)
+        item = self.make_item("resolved-wait", "Resolved wait", "Wait resolution description",
+                              scope="Wait resolution scope")
+        blocked = self.store.transition(item, expected_rev=1, status="blocked", actor="worker",
+                                        wait={"kind": "code_change"})
+        (self.project.workspace / "wait-resolution-change.txt").write_text(
+            "a later source snapshot", encoding="utf-8")
+        snapshot = self.make_snapshot("wait-resolution")
+        work_item_resolution.reconcile(self.project, "worker", limit=10)
+        opened = self.store.get(item)
+        resolution = opened["wait_resolution"]
+        self.assertEqual((opened["status"], opened["holder"], opened["rev"]),
+                         ("open", "worker", blocked["rev"] + 1))
+        self.assertEqual(resolution["wait_rev"], blocked["rev"])
+        self.assertEqual(resolution["wait_digest"],
+                         hashlib.sha256(canonical(blocked["wait"])).hexdigest())
+        self.assertEqual(resolution["evidence"], {
+            "snapshot_id": snapshot["id"], "code_digest": snapshot["code_digest"]})
+
+        revision_path = self.project.root / "work-items" / item / f"{opened['rev']}.json"
+        original_revision = revision_path.read_bytes()
+        corruptions = (
+            ("wait digest", lambda value: value.update(wait_digest="0" * 64),
+             "wait resolution binding"),
+            ("resolution kind", lambda value: value.update(kind="superseded"),
+             "wait resolution evidence"),
+        )
+        for label, corrupt, expected in corruptions:
+            with self.subTest(corruption=label):
+                corrupted = json.loads(original_revision)
+                corrupt(corrupted["wait_resolution"])
+                revision_path.write_bytes(canonical(corrupted))
+                refused = self.convert_chain(item, "--dry-run")
+                self.assertNotEqual(refused.returncode, 0)
+                self.assertIn(expected, refused.stderr)
+        revision_path.write_bytes(original_revision)
+
+        before_files = self.seed_fingerprint()
+        result = self.convert_chain(item, "--dry-run")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        rows = [json.loads(line) for line in result.stdout.splitlines()]
+        transition = next(row for row in rows if row["body"].get("kind") == "transition"
+                          and row["body"].get("rev") == opened["rev"])
+        self.assertEqual(transition["body"]["reason"], "mizu:wait-resolution-v1")
+        bundle = json.loads(transition["body"]["proof_bundle"])
+        self.assertEqual(bundle, {key: resolution[key]
+                                  for key in ("wait_rev", "wait_digest", "evidence")})
+        self.assertEqual(transition["body"]["proof"],
+                         hashlib.sha256(canonical(bundle)).hexdigest())
+
+        converter = load_script()
+        self.assertEqual(rows[0]["id"], converter.chain_message_id_v3(item, 1, "item"))
+        old_events = []
+        for row in rows[:-1]:
+            body = copy.deepcopy(row["body"])
+            if body.get("kind") == "transition" and body.get("rev") == opened["rev"]:
+                body["reason"] = opened["reason"]
+                body.pop("proof", None)
+                body.pop("proof_bundle", None)
+            identifier = converter.chain_message_id(item, body["rev"], body["kind"])
+            refs = [] if not old_events else [old_events[-1]["id"]]
+            old_events.append({"id": identifier, "body": body, "refs": refs})
+        old_manifest = converter.chain_manifest(old_events)
+        old_seal_body = copy.deepcopy(rows[-1]["body"])
+        old_seal_body["body"] = converter.canonical(old_manifest).decode("utf-8").rstrip("\n")
+        old_rows = old_events + [{
+            "id": converter.chain_seal_id(item, old_manifest["count"], old_manifest["digest"]),
+            "body": old_seal_body, "refs": [old_events[-1]["id"]],
+        }]
+        for row in old_rows:
+            self.project.kernel_queues.append("work", row["body"], "host",
+                                              id=row["id"], refs=row["refs"])
+
+        # Re-conversion must use fresh ids for the changed proof-bearing bodies;
+        # old append-only v2 rows remain valid archival evidence.
+        converted = self.convert_chain(item)
+        self.assertEqual(converted.returncode, 0, converted.stderr)
+        viewed = subprocess.run([sys.executable, str(VIEW_SCRIPT), "sample"],
+                                capture_output=True, text=True, env=self.env(), check=False)
+        self.assertEqual(viewed.returncode, 0, viewed.stderr)
+        view = json.loads(viewed.stdout)["items"][0]
+        self.assertEqual(view["wait_resolution"], bundle)
+        gate = subprocess.run([sys.executable, str(GATE_SCRIPT), "--project-root",
+                               str(self.project.root)], capture_output=True, text=True,
+                              env=self.env(), check=False)
+        self.assertEqual(gate.returncode, 0, gate.stderr)
+        self.assertEqual(json.loads(gate.stdout), {
+            "project": self.project.name, "checked": 1, "matched": True})
+        self.assertEqual(self.seed_fingerprint(), before_files)
 
     def test_dropped_to_done_correction_roundtrips_through_userland_gate(self):
         item = self.make_item("corrected", "Corrected item", "Correction description")

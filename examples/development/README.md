@@ -55,21 +55,28 @@ nothing here specially.
   item's provenance as a canonical-JSON `origin`. Before reading the chain or
   writing queue messages, it requires DIR to resolve to the project selected
   by `MIZU_CONFIG` (or the platform default), preventing same-name config
-  mismatches. Full-chain events use versioned v2 ids and link each event to its
-  predecessor. Only after every event is appended, the converter adds a
-  deterministic `chain-seal` whose canonical manifest commits to the ordered
+  mismatches. Full-chain events use versioned v2 ids; when a validated source
+  `wait_resolution` adds proof fields, the converter uses a distinct v3 id
+  generation so append-only queues retain older v2 bodies. Events link to their
+  predecessor. A validated source `wait_resolution` becomes a
+  `reason="mizu:wait-resolution-v1"` transition with a canonical `proof_bundle`
+  carrying `wait_rev`, `wait_digest` and `evidence`; replay verifies the binding
+  to the preceding wait, but does not independently re-evaluate the source fact.
+  Only after every event is appended, the converter adds a deterministic
+  `chain-seal` whose canonical manifest commits to the ordered
   event ids, bodies, refs, count and final id. Version-2 manifests also bind
-  audited reopen markers without changing event ids or message bodies. The
-  reader validates that manifest before preferring the sealed chain over older
-  v2 inventory or v1 chain projections. An unsealed prefix leaves the previous
-  complete view in use (or fails closed if no earlier view exists).
+  audited reopen markers as seal metadata, without adding event messages. The
+  reader validates that manifest before preferring the newest complete converted
+  chain over older chain, inventory or v1 projections. An unsealed prefix leaves
+  the previous complete view in use (or fails closed if no earlier view exists).
   The seal uses the existing `kind=transition` and `reason="chain-seal-v1"`
   fields, so the work queue schema does not change. After a sealed chain,
   ordinary live events must reference the current tail;
   the first links to the final converted event, never the seal. Forks and
-  malformed same-item links fail closed. After cutover, new facts must
-  reference the v2 seed id; prior fact references are not rewritten. A completion carries the canonical-JSON
-  `proof_bundle` string beside its `proof` digest, so the
+  malformed same-item links fail closed. After cutover, new facts use the selected
+  converted chain identity (v2 or v3); prior fact references are not rewritten.
+  A completion carries the canonical-JSON `proof_bundle` string beside its
+  `proof` digest, so the
   attested evidence stays inspectable after the store is retired. The bundle
   is bounded by the durable work-item event ceiling (131593 bytes), not by
   the 65536-byte completion-evidence object ceiling it contains, so a

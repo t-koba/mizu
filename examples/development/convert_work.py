@@ -64,19 +64,20 @@ unsafe directory entries, matching the store's fail-closed replay rule. Ids
 are SHA-256 over compact JSON ``[chain tag, item id, revision, kind]`` (first
 32 hex characters), with a v2 tag distinct from inventory and earlier chain
 ids, so adding references does not change any existing v1 retry fingerprint.
-Each event after the seed directly references the preceding v2 event, making
-transitions, waits and completions discoverable with ``message_refs``. The
-userland ``work_view.py`` selects this v2 chain for an item when present and
-ignores its older inventory/v1 projections without deleting them. Version-2
-seal manifests bind each audited completion reopen's event id, revision,
-challenger and reason digest; the reopen event body and id stay unchanged, so
+Histories carrying a source ``wait_resolution`` use a distinct v3 tag for all
+chain events, because appending proof changes their bodies. Each event after
+the seed directly references its predecessor, making transitions, waits and
+completions discoverable with ``message_refs``. The userland ``work_view.py``
+selects the newest complete v2/v3 chain for an item and keeps older
+projections archival without deleting them. Version-2 seal manifests bind each
+audited completion reopen's event id, revision, challenger and reason digest; the reopen event body and id stay unchanged, so
 retrying an already-emitted chain remains safe. Older version-1 seals remain
 readable, but a markerless done-to-open history cannot pass replay. After a
-cutover, new facts must reference the v2 seed message id; existing facts are
-not rewritten. Store-only bookkeeping without a declared counterpart
-(timestamps, ordinary transition actors and delivery-binding details) is not
-renamed or invented; declared completion proof fields are carried by the event
-mapping. A completion reopen's original challenger is the explicit exception
+cutover, new facts use the selected converted chain identity (v2 or v3);
+existing facts are not rewritten. Store-only bookkeeping without a declared
+counterpart (timestamps, ordinary transition actors and delivery-binding
+details) is not renamed or invented; declared completion proof fields are
+carried by the event mapping. A completion reopen's original challenger is the explicit exception
 carried in the seal. A completion carries both the canonical SHA-256 digest
 of its seven-field completion-proof bundle as `proof` and that bundle's
 canonical JSON bytes as
@@ -109,8 +110,10 @@ SOURCE = Path(__file__).resolve().parents[2] / "src"
 INVENTORY_TAG = "work-item-conversion-v2"
 INVENTORY_QUERY_PAGES = 64
 CHAIN_TAG = "work-item-chain-conversion-v2"
+RESOLVED_CHAIN_TAG = "work-item-chain-conversion-v3"
 CHAIN_SEAL_TAG = "work-item-chain-seal-v1"
 CHAIN_SEAL_REASON = "chain-seal-v1"
+WAIT_RESOLUTION_REASON = "mizu:wait-resolution-v1"
 ERROR_CHARS = 600
 INVENTORY_PAGE_ROWS = 100
 INVENTORY_CURSOR_CHARS = 128
@@ -124,6 +127,8 @@ MAX_REOPEN_REV = 252
 # Two source revisions per challenge bound tuples inside the declared seal body.
 MAX_REOPEN_EVENTS = MAX_REVISIONS // 2
 MAX_WAIT_BYTES = 4096
+# Canonical source wait-resolution record bound, including its proof envelope.
+MAX_WAIT_RESOLUTION_BYTES = 521
 MAX_DIRECTORY_ENTRIES = MAX_REVISIONS + 3
 MAX_TEXT = 4000
 MAX_TITLE = 200
@@ -365,6 +370,11 @@ def chain_message_id(item: str, rev: int, kind: str) -> str:
     return _identity(CHAIN_TAG, item, rev, kind)
 
 
+def chain_message_id_v3(item: str, rev: int, kind: str) -> str:
+    """Use fresh identities when proof-bearing resolution bodies are added."""
+    return _identity(RESOLVED_CHAIN_TAG, item, rev, kind)
+
+
 def legacy_chain_message_id(item: str, rev: int, kind: str) -> str:
     return _identity("work-item-chain-conversion-v1", item, rev, kind)
 
@@ -439,7 +449,8 @@ def _archival_chain_candidate(body: dict, identifier: str) -> bool:
     if (isinstance(kind, str) and type(rev) is int and 1 <= rev <= MAX_REVISIONS
             and kind in CHAIN_EVENT_KINDS):
         return identifier in (legacy_chain_message_id(item, rev, kind),
-                              chain_message_id(item, rev, kind))
+                              chain_message_id(item, rev, kind),
+                              chain_message_id_v3(item, rev, kind))
     return False
 
 
@@ -843,6 +854,64 @@ def validate_creation(creation: dict, item: str) -> dict:
     return validate_seed(creation["work_item"], item, imported=kind == "imported")
 
 
+def validate_wait_resolution(value: object, previous: dict, record: dict) -> None:
+    """Check the immutable source binding before projecting its proof bundle."""
+    fields = {"wait_rev", "wait_digest", "kind", "evidence", "resolved_at"}
+    wait = previous.get("wait")
+    if (not isinstance(value, dict) or set(value) != fields
+            or previous["status"] != "blocked" or record["status"] != "open"
+            or not isinstance(wait, dict) or record["wait"] is not None
+            or previous["holder"] is None or record["holder"] != previous["holder"]
+            or record["actor"] != previous["holder"]
+            or type(value["wait_rev"]) is not int or value["wait_rev"] != previous["rev"]
+            or value["kind"] not in ("due", "superseded")
+            or not isinstance(value["evidence"], dict) or not value["evidence"]
+            or value["resolved_at"] != record["updated_at"]
+            or any(record.get(key) != previous.get(key)
+                   for key in ("scope", "delivery", "smoke_refs"))):
+        raise ConversionError("wait resolution binding is invalid")
+    try:
+        encoded = canonical(value)
+        wait_digest = hashlib.sha256(canonical(wait)).hexdigest()
+    except (ValueError, TypeError, RecursionError, UnicodeError) as exc:
+        raise ConversionError("wait resolution cannot be encoded: " + bounded(exc)) from exc
+    if value["wait_digest"] != wait_digest or len(encoded) > MAX_WAIT_RESOLUTION_BYTES:
+        raise ConversionError("wait resolution binding or byte bound is invalid")
+
+    evidence = value["evidence"]
+    wait_kind = wait.get("kind")
+    if wait_kind == "code_change":
+        valid_evidence = (
+            value["kind"] == "due" and set(evidence) == {"snapshot_id", "code_digest"}
+            and all(isinstance(evidence[name], str) and DIGEST.fullmatch(evidence[name])
+                    for name in ("snapshot_id", "code_digest"))
+            and evidence["code_digest"] != wait.get("digest"))
+    elif wait_kind == "object_resolved":
+        subject = wait.get("subject")
+        valid_evidence = (
+            value["kind"] == "due"
+            and set(evidence) == {"event", "digest", "rev", "state"}
+            and isinstance(subject, dict) and evidence["event"] == subject.get("id")
+            and isinstance(evidence["event"], str) and ITEM_ID.fullmatch(evidence["event"])
+            and isinstance(evidence["digest"], str) and DIGEST.fullmatch(evidence["digest"])
+            and type(evidence["rev"]) is int and 1 <= evidence["rev"] <= MAX_REVISIONS
+            and evidence["state"] in ("done", "dropped"))
+    elif wait_kind == "publication_ci":
+        delivery = previous.get("delivery")
+        valid_evidence = (
+            value["kind"] == "superseded" and set(evidence) == {
+                "snapshot_id", "code_digest", "publication_id", "receipt_digest"}
+            and all(isinstance(evidence[name], str) and DIGEST.fullmatch(evidence[name])
+                    for name in ("snapshot_id", "code_digest", "publication_id", "receipt_digest"))
+            and isinstance(delivery, dict)
+            and evidence["code_digest"] not in (wait.get("code_digest"),
+                                                delivery.get("code_digest")))
+    else:
+        valid_evidence = False
+    if not valid_evidence:
+        raise ConversionError("wait resolution evidence does not match its wait")
+
+
 def validate_revision(record: dict, previous: dict, item: str, rev: int) -> None:
     keys = frozenset(record)
     if (not REVISION_KEYS <= keys or not keys <= (REVISION_KEYS | REVISION_OPTIONAL)
@@ -889,6 +958,8 @@ def validate_revision(record: dict, previous: dict, item: str, rev: int) -> None
         raise ConversionError("revision smoke_refs are malformed")
     if "blocked_since" in record and record["blocked_since"] is not None:
         timestamp(record["blocked_since"], "revision blocked_since")
+    if "wait_resolution" in record:
+        validate_wait_resolution(record["wait_resolution"], previous, record)
     reopening = "reopen" in record
     done_to_open = previous["status"] == "done" and record["status"] == "open"
     if reopening != done_to_open:
@@ -990,7 +1061,9 @@ def chain_body(record: dict, item: str, rev: int, kind: str, schema: dict,
         if len(encoded) > MAX_ORIGIN_MESSAGE_CHARS:
             raise ConversionError("work-item origin exceeds its declared field")
         body["origin"] = encoded
-    if reason is not None:
+    if kind == "transition" and "wait_resolution" in record:
+        body["reason"] = WAIT_RESOLUTION_REASON
+    elif reason is not None:
         body["reason"] = reason
     elif record.get("reason") is not None:
         body["reason"] = record["reason"]
@@ -1004,22 +1077,25 @@ def chain_body(record: dict, item: str, rev: int, kind: str, schema: dict,
             body["snapshot"] = record["snapshot_id"]
         if "checks" in record and record["checks"] is not None:
             body["checks"] = record["checks"]
-        if kind == "completion":
+        bundle = None
+        if kind == "transition" and "wait_resolution" in record:
+            resolution = record["wait_resolution"]
+            bundle = {name: resolution[name] for name in ("wait_rev", "wait_digest", "evidence")}
+        elif kind == "completion":
             bundle = {name: record[name] for name in (
                 "verification", "delivered_tree", "delivery", "delivery_schema",
                 "verification_scope", "completion_policy", "completion_evidence",
             ) if record.get(name) is not None}
+        if bundle is not None:
             try:
                 encoded = canonical(bundle)
             except (ValueError, TypeError, RecursionError, UnicodeError) as exc:
-                raise ConversionError("completion proof bundle cannot be encoded: "
+                raise ConversionError("work proof bundle cannot be encoded: "
                                       + bounded(exc)) from exc
-            # The 65536-byte product ceiling applies to the evidence object
-            # alone; this field also carries the policy and up to six other
-            # fields, so bound it by the durable event ceiling instead. A
-            # maximum-size valid attestation must still convert.
+            # Completion bundles include more than the bounded evidence object;
+            # both bundle forms fit the durable source event ceiling.
             if len(encoded) > MAX_EVENT_BYTES:
-                raise ConversionError("completion proof bundle exceeds its byte bound")
+                raise ConversionError("work proof bundle exceeds its byte bound")
             body["proof"] = hashlib.sha256(encoded).hexdigest()
             body["proof_bundle"] = encoded.decode("utf-8")
 
@@ -1045,12 +1121,15 @@ def chain_plan(root: Path, item: str, schema: dict) -> tuple[str, list[dict]]:
     messages = []
     reopens = []
     previous_id = None
+    message_id = (chain_message_id_v3 if any("wait_resolution" in record
+                                                   for record in chain)
+                  else chain_message_id)
 
     def append(record: dict, kind: str, **kwargs) -> None:
         nonlocal previous_id
         rev = kwargs.pop("rev", record["rev"])
         body = chain_body(record, item, rev, kind, schema, **kwargs)
-        current = {"id": chain_message_id(item, rev, kind), "body": body}
+        current = {"id": message_id(item, rev, kind), "body": body}
         if previous_id is not None:
             current["refs"] = [previous_id]
         messages.append(current)

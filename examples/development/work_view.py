@@ -14,15 +14,15 @@ page that still reports ``more`` is a refusal, never a partial view.
 
 Queue-backed readers require authenticated ``author`` metadata alongside the
 integer ``seq``, 32-hex ``id`` and object ``body``; live outside-fact resolutions
-also require an authenticated fact ref and trusted timestamps. Every body is checked against
-``queues.toml``
-``[queues.work.schema]``, including undeclared keys. The reader selects only
-v2 events covered by the latest valid post-chain ``chain-seal`` manifest; an
-unsealed prefix leaves the previous complete view in use, or fails closed
-when no prior view exists. A seal verifies the converted manifest and links,
-not lifecycle completeness: replay the full sealed/live chain before ranking it
-against archival views, and refuse invalid live history even when inventory is
-newer. Invalid v1 archival chains are excluded; use another valid complete
+also require an authenticated fact ref and trusted timestamps. Every body is
+checked against ``queues.toml`` ``[queues.work.schema]``, including undeclared
+keys. The reader selects only
+v2 events or proof-bearing v3 events covered by the latest valid post-chain
+``chain-seal`` manifest; an unsealed prefix leaves the previous complete
+view in use, or fails closed when no prior view exists. A seal verifies the
+converted manifest and links, not lifecycle completeness: replay the full
+sealed/live chain before ranking it against archival views, and refuse invalid
+live history even when inventory is newer. Invalid v1 archival chains are excluded; use another valid complete
 candidate or refuse if none remains. Native ordinary-id threads must
 form a linear chain from the seed; after conversion, live descendants continue
 from the final converted event. Forks, disconnected rows, malformed refs and
@@ -103,14 +103,16 @@ overlays cannot change the
 holder, and completion metadata cannot claim one.
 Host-authored archival rows remain projections and keep their recorded holder.
 Duplicate message ids, unknown kinds, duplicate seeds, gaps, conflicts and
-malformed or unbounded values fail closed. A v2 chain is selected only after a
-matching post-chain seal validates; an unsealed prefix leaves the prior
-v2 inventory or v1 chain view selected. Version-2 seals restore audited reopen
-markers for archival done-to-open transitions. Live challenges require a
-proof-bearing prior completion, authenticated worker author and bounded reason. Explicitly linked
-live descendants extend a sealed chain; forks and unlinked events fail closed.
+malformed or unbounded values fail closed. A v2 or proof-bearing v3 chain is
+selected only after a matching post-chain seal validates; an unsealed prefix
+leaves the prior v2 inventory or v1 chain view selected. Version-2 seals
+restore audited reopen markers for archival done-to-open transitions. Live
+challenges require a proof-bearing prior completion, authenticated worker
+author and bounded reason. Explicitly linked live descendants extend a sealed
+chain; forks and unlinked events fail closed.
 The result is one current view per item, sorted by id, with the fields of its
-latest declared body plus parsed ``wait`` and verified ``reopen`` when present.
+latest declared body plus parsed ``wait``, bound ``wait_resolution`` and
+verified ``reopen`` when present.
 """
 from __future__ import annotations
 
@@ -127,10 +129,10 @@ from functools import cache
 from pathlib import Path
 
 from convert_work import (
-    CHAIN_SEAL_REASON, ConversionError, IDENTIFIER, ITEM_ID, MAX_EVENT_BYTES,
-    MAX_REOPEN_EVENTS, MAX_REOPEN_REV, MAX_REVISIONS, MAX_TEXT, MESSAGE_ID, bounded, canonical,
-    chain_manifest, chain_message_id, chain_seal_id, cli,
-    declaration, declared,
+    CHAIN_SEAL_REASON, WAIT_RESOLUTION_REASON, ConversionError, IDENTIFIER, ITEM_ID,
+    MAX_EVENT_BYTES, MAX_REOPEN_EVENTS, MAX_REOPEN_REV, MAX_REVISIONS, MAX_TEXT,
+    MESSAGE_ID, bounded, canonical, chain_manifest, chain_message_id,
+    chain_message_id_v3, chain_seal_id, cli, declaration, declared,
     integer, inventory_version, legacy_chain_message_id,
     origin_field, reject_constant, scope_field, validate,
 )
@@ -152,7 +154,6 @@ KINDS = EVENT_KINDS
 TERMINAL = frozenset({"done", "dropped"})  # States that can prove object_resolved.
 CONTINUED = "continued"
 CLOSED = TERMINAL | {CONTINUED}
-WAIT_RESOLUTION_REASON = "mizu:wait-resolution-v1"
 FactLookup = Callable[[str], dict | None]
 QueueQuery = Callable[[dict], dict]
 StateEvents = dict[str, tuple[dict, dict]]
@@ -377,7 +378,9 @@ def checked_seal(row: dict, body: dict) -> dict:
                     or type(challenged_rev) is not int or not isinstance(challenger, str)
                     or not IDENTIFIER.fullmatch(challenger) or not isinstance(reason_digest, str)
                     or not re.fullmatch(r"[0-9a-f]{64}", reason_digest)
-                    or identifier != chain_message_id(body["item"], event_rev, "transition")
+                    or identifier not in (
+                            chain_message_id(body["item"], event_rev, "transition"),
+                            chain_message_id_v3(body["item"], event_rev, "transition"))
                     or identifier in seen):
                 raise ConversionError("malformed chain-seal reopen values")
             previous_rev = event_rev
@@ -402,7 +405,7 @@ def reopen_map(manifest: dict) -> dict[str, dict]:
 
 def validate_sealed_events(
         seal: tuple[dict, dict, dict], events: list[tuple[dict, dict]]) -> dict[str, dict]:
-    """Check a seal against every earlier v2 event for its item."""
+    """Check a seal against every earlier event in its converted generation."""
     row, body, manifest = seal
     ordered = sorted(events, key=lambda entry: entry[0]["seq"])
     if not ordered or len(ordered) != manifest["count"]:
@@ -411,9 +414,9 @@ def validate_sealed_events(
     for event_row, event_body in ordered:
         expected = [] if previous is None else [previous]
         if event_row.get("refs", []) != expected:
-            raise ConversionError("v2 work chain refs do not follow the previous event")
+            raise ConversionError("converted work chain refs do not follow the previous event")
         if previous is None and (event_body["kind"] != "item" or event_body["rev"] != 1):
-            raise ConversionError("v2 work chain does not begin at its seed")
+            raise ConversionError("converted work chain does not begin at its seed")
         previous = event_row["id"]
     last_row, last_body = ordered[-1]
     if (row["seq"] <= last_row["seq"] or manifest["last"] != last_row["id"]
@@ -948,10 +951,10 @@ def prior_complete_view(legacy: list[tuple[dict, dict]],
     return None
 
 
-def non_live_message_ids(v2_ids: set[str], seal_ids: set[str],
+def non_live_message_ids(v2_ids: set[str], v3_ids: set[str], seal_ids: set[str],
                          legacy_ids: set[str], inventory_ids: set[str]) -> set[str]:
-    """Combine already classified message ids once before native-row filtering."""
-    return set().union(v2_ids, seal_ids, legacy_ids, inventory_ids)
+    """Combine already classified archive ids once before native-row filtering."""
+    return set().union(v2_ids, v3_ids, seal_ids, legacy_ids, inventory_ids)
 
 
 def index_state_events(index: StateEvents, events: Iterable[tuple[dict, dict]]) -> None:
@@ -996,10 +999,12 @@ def _replay(messages, schema: dict, *, snapshot_lookup: FactLookup | None,
     """Validate the lifecycle first, then let the reader prove continuation edges."""
     seen: set[str] = set()
     v2_events: dict[str, list[tuple[dict, dict]]] = {}
+    v3_events: dict[str, list[tuple[dict, dict]]] = {}
     seals: dict[str, list[tuple[dict, dict, dict]]] = {}
     legacy_events: dict[str, list[tuple[dict, dict]]] = {}
     inventories: dict[str, list[tuple[dict, dict]]] = {}
     v2_ids: set[str] = set()
+    v3_ids: set[str] = set()
     seal_ids: set[str] = set()
     legacy_ids: set[str] = set()
     inventory_ids: set[str] = set()
@@ -1013,7 +1018,10 @@ def _replay(messages, schema: dict, *, snapshot_lookup: FactLookup | None,
         body = checked_body(row, schema)
         item, rev, kind = body["item"], body["rev"], body["kind"]
         all_items.setdefault(item, []).append((row, body))
-        if kind in EVENT_KINDS and message_id == chain_message_id(item, rev, kind):
+        if kind in EVENT_KINDS and message_id == chain_message_id_v3(item, rev, kind):
+            v3_events.setdefault(item, []).append((row, body))
+            v3_ids.add(message_id)
+        elif kind in EVENT_KINDS and message_id == chain_message_id(item, rev, kind):
             v2_events.setdefault(item, []).append((row, body))
             v2_ids.add(message_id)
         elif kind in EVENT_KINDS and message_id == legacy_chain_message_id(item, rev, kind):
@@ -1031,7 +1039,7 @@ def _replay(messages, schema: dict, *, snapshot_lookup: FactLookup | None,
                 if version == 2:
                     inventories.setdefault(item, []).append((row, body))
 
-    non_live_ids = non_live_message_ids(v2_ids, seal_ids, legacy_ids, inventory_ids)
+    non_live_ids = non_live_message_ids(v2_ids, v3_ids, seal_ids, legacy_ids, inventory_ids)
     for item_rows in all_items.values():
         for row, _body in item_rows:
             author = row.get("author")
@@ -1111,12 +1119,15 @@ def _replay(messages, schema: dict, *, snapshot_lookup: FactLookup | None,
     timeline_index: dict[str, list] = {}
     items = set(all_items) | set(seals)
     for item in sorted(items):
-        events = v2_events.get(item, [])
+        versions = {2: v2_events.get(item, []), 3: v3_events.get(item, [])}
         complete = []
         for seal in seals.get(item, []):
+            last_id = seal[2]["last"]
+            version = 3 if last_id in v3_ids else 2 if last_id in v2_ids else 0
+            events = versions.get(version, [])
             before = [(row, body) for row, body in events if row["seq"] < seal[0]["seq"]]
             markers = validate_sealed_events(seal, before)
-            complete.append((seal, markers))
+            complete.append((seal, markers, events, version))
         item_rows = all_items.get(item, [])
         live_rows = [(row, body) for row, body in item_rows
                      if body["kind"] in EVENT_KINDS
@@ -1124,20 +1135,22 @@ def _replay(messages, schema: dict, *, snapshot_lookup: FactLookup | None,
         legacy = legacy_events.get(item, [])
         inventory = inventories.get(item, [])
         if complete:
-            latest, markers = max(complete, key=lambda value: value[0][0]["seq"])
+            latest, markers, events, version = max(
+                complete, key=lambda value: value[0][0]["seq"])
             seal_row = latest[0]
             chain = [(row, body) for row, body in events if row["seq"] < seal_row["seq"]]
-            unsealed_v2 = [row for row, _ in events if row["seq"] > seal_row["seq"]]
-            if live_rows and unsealed_v2:
-                raise ConversionError("live work events intersect an incomplete v2 generation")
+            unsealed = [row for row, _ in events if row["seq"] > seal_row["seq"]]
+            if live_rows and unsealed:
+                raise ConversionError(
+                    f"live work events intersect an incomplete v{version} generation")
             if any(row["seq"] <= seal_row["seq"] for row, _ in live_rows):
                 raise ConversionError("live work event precedes the sealed boundary")
             tail = chain[-1][0]["id"]
             for live_row, live_body in sorted(live_rows, key=lambda value: value[0]["seq"]):
                 if live_body["kind"] == "item":
-                    raise ConversionError("live work event cannot reseed a sealed v2 item")
+                    raise ConversionError("live work event cannot reseed a sealed converted item")
                 if not follows_live_predecessor(live_row, live_body, tail):
-                    raise ConversionError("live work event refs do not extend the sealed v2 chain")
+                    raise ConversionError("live work event refs do not extend the sealed converted chain")
                 tail = live_row["id"]
             candidate_ids = {row["id"] for row, _ in chain}
             candidate_ids.update(row["id"] for row, _ in live_rows)
@@ -1153,20 +1166,20 @@ def _replay(messages, schema: dict, *, snapshot_lookup: FactLookup | None,
             states[item] = view
             terminal_index[item] = terminals
             timeline_index[item] = timeline
-        elif events:
+        elif any(versions.values()):
             if live_rows:
-                raise ConversionError("live work events require a complete sealed v2 chain")
+                raise ConversionError("live work events require a complete sealed v2/v3 chain")
             selected = prior_complete_view(legacy, inventory, schema, inventory_ids,
                                            state_events=state_events)
             if selected is None:
-                raise ConversionError("v2 work chain has no complete seal or legacy view")
+                raise ConversionError("v2/v3 work chain has no complete seal or legacy view")
             view, terminals, timeline = selected
             states[item] = view
             terminal_index[item] = terminals
             timeline_index[item] = timeline
         elif legacy or inventory:
             if live_rows:
-                raise ConversionError("live work events require a sealed v2 chain")
+                raise ConversionError("live work events require a sealed converted chain")
             selected = prior_complete_view(legacy, inventory, schema, inventory_ids,
                                            state_events=state_events)
             if selected is None:
@@ -1177,7 +1190,7 @@ def _replay(messages, schema: dict, *, snapshot_lookup: FactLookup | None,
             timeline_index[item] = timeline
         elif live_rows:
             if any(row["id"] in inventory_ids for row, _ in item_rows):
-                raise ConversionError("live work events require a sealed v2 chain")
+                raise ConversionError("live work events require a sealed converted chain")
             validate_native_events(live_rows)
             proofs: list = []
             timeline: list = []

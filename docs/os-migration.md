@@ -70,25 +70,27 @@ projection, not a lossless conversion. The later chain slice adds a separate
 operator-run mode that reads one item's creation record, whole revision chain
 and optional retirement sidecar directly from the store and emits full-text
 item, transition, wait and completion messages within the declared schema.
-These chain messages use versioned v2 ids and each event after the seed refers
-to its predecessor, so linked history is discoverable without changing retry
-fingerprints for already-emitted v1 rows. The converter appends a deterministic
+These chain messages use versioned v2 ids; histories with proof-bearing
+wait resolutions use a distinct v3 id generation so append-only queues do not
+reuse ids for changed bodies. Each event after the seed refers to its predecessor,
+so linked history is discoverable without changing retry fingerprints for
+already-emitted v1 rows. The converter appends a deterministic
 `chain-seal` metadata message, using existing `kind=transition` and the
 reserved `reason="chain-seal-v1"` fields, only after every event. Its canonical
 manifest commits to the ordered event ids, bodies and refs, their count, and the
 final id. Version-2 manifests additionally bind archived completion-reopen
-markers (event id, challenged revision, challenger and reason digest) without
-changing event ids or message bodies. The proof reader validates these markers
-before selecting the v2 chain. An interrupted
-prefix therefore leaves the previous complete inventory/v1 view in use, or
-fails closed if no earlier view exists; a seal is conversion metadata, never a
+markers (event id, challenged revision, challenger and reason digest) as seal
+metadata without adding event messages. The proof reader validates these
+markers before selecting the converted chain. An interrupted
+prefix therefore leaves the previous complete converted or inventory/v1 view
+in use, or fails closed if no earlier view exists; a seal is conversion metadata, never a
 lifecycle event. Live transitions, waits and completions after a sealed chain
 use ordinary ids and exactly one ref to the current event tail (the final
 converted event first, then each preceding live event); they never ref the seal.
 Forks, malformed links or live events interleaved with an incomplete conversion
 fail closed, while deterministic inventory/v1 projections remain archival.
-After cutover, new facts must refer to the v2 seed id; old fact
-references are not rewritten. Neither slice changes runtime authority before
+After cutover, new facts use the selected converted chain identity (v2 or v3);
+old fact references are not rewritten. Neither slice changes runtime authority before
 cutover.
 A separate operator-run proof reader,
 `examples/development/work_view.py`, pages the declared `work` messages through
