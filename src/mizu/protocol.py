@@ -746,7 +746,7 @@ DEFINITIONS = {
                     "(incoming referrers: on {id: to_id}, optionally filter nested author == A; fields "
                     "to_id/from_id/from_queue/from_seq/author, metadata only, pending referrers "
                     "discoverable with no body and no delivery credit) "
-                    "and 'deliveries' (your own facts: join must anchor on {id: msg_id} or {seq: seq}; "
+                    "and 'deliveries' (your own facts: either {id: msg_id} or {seq: seq} is the join anchor; "
                     "additional equalities filter the indexed fact; fields msg_id/queue/seq/principal/unit/at, "
                     "read-only) support unanswered/undelivered "
                     "anti-joins with scalar-only nested filters; other relations, orders and nested joins "
