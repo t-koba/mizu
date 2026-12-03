@@ -52,8 +52,8 @@ def _serialize(value: dict) -> bytes | None:
         return None
 
 
-def _candidate(rule: Any, observed: Mapping[str, int]) -> tuple[str, dict, int] | None:
-    """Validate one declaration against observed facts without changing either."""
+def _candidate(rule: Any, observed: Mapping[str, int] | None) -> tuple[str, dict, int] | None:
+    """Validate one declaration, also requiring a match if facts are supplied."""
     try:
         if not isinstance(rule, Mapping) or set(rule) != _RULE_KEYS:
             return None
@@ -61,7 +61,8 @@ def _candidate(rule: Any, observed: Mapping[str, int]) -> tuple[str, dict, int] 
             rule["name"], rule["fact"], rule["at_least"], rule["action"])
         if not _name(name, MAX_RULE_NAME_CHARS) or not _name(fact, MAX_FACT_NAME_CHARS):
             return None
-        if not _count(at_least, MAX_AT_LEAST) or observed.get(fact, 0) < at_least:
+        if (not _count(at_least, MAX_AT_LEAST)
+                or (observed is not None and observed.get(fact, 0) < at_least)):
             return None
         if not isinstance(action, dict):
             return None
@@ -71,6 +72,11 @@ def _candidate(rule: Any, observed: Mapping[str, int]) -> tuple[str, dict, int] 
         return name, action, len(encoded)
     except Exception:
         return None
+
+
+def valid_rule(rule: Any) -> bool:
+    """Check a rule declaration against the same schema and bounds as selection."""
+    return _candidate(rule, None) is not None
 
 
 def select(facts: Mapping[Any, Any], rules: Sequence[Any]) -> list[dict]:

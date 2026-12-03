@@ -410,6 +410,43 @@ required). Operator tooling that concatenates configs
   escapes, cycles, bound breaches, duplicates, or unknown keys in any
   fragment. Existing configs without `include` load unchanged.
 
+## Reaction rules
+
+The top-level `reaction_rules` array is operator policy. Omitting it uses the
+following default; an explicit array replaces it, so `reaction_rules = []`
+disables missing-finish rotation.
+
+```toml
+reaction_rules = [
+    { name = "missing_finish_rotation", fact = "consecutive_missing_finish", at_least = 2, action = { kind = "rotate" } },
+]
+```
+
+Declare up to 256 rules. Each rule has exactly `name`, `fact`, `at_least`, and
+`action`. Names are unique; each name and fact is a string of 1–64 characters.
+`at_least` is an integer from 0 through 9,223,372,036,854,775,807 (not a
+boolean); a missing or invalid fact counts as zero. `action` is an opaque
+table encodable as finite JSON, at most 16 KiB in compact UTF-8 JSON.
+Malformed, duplicate, or oversized declarations fail configuration loading
+with `ConfigError`. Selection is synchronous and does not retry or enqueue work.
+
+On an already admitted persistent-session dispatch, Mizu uses the first
+matching rule on `consecutive_missing_finish` with the action `{ kind = "rotate" }`.
+Other facts and actions are not used for session rotation. Change `at_least` in
+that declaration to change the threshold. Rotation still requires actionable
+open or doing work without an unresolved wait; it never admits a dispatch or
+rotates for an empty or fully blocked queue. It bumps the session generation
+and records `missing-finish units N >=T` in `rotation.json` and in
+`prompt_projection.json` under `rotation`.
+
+The fact counts consecutive units that exhaust `missing_finish_followups`
+without a sealed finish, up to 1,073,741,824. A seal, another kind of failure, a bounded
+drain/deadline/authority outcome, or an infrastructure defer resets the streak.
+The default threshold of 2 is below the default `max_failures` of 3. The
+configured failure-pause policy is independent and still applies after rotation.
+To migrate an existing config, remove `[limits] missing_finish_recovery_after`
+and put its value in `at_least` in the top-level rule.
+
 ## Limits
 
 Work-item creation has no project-wide backlog cap. Direct creation and
@@ -471,7 +508,6 @@ See [check jobs](check-jobs.md) for the exact lifecycle, safety and backup limit
 | `safe_point_yield_quantum` | Completed supported driver units between cooperative preemption opportunities (0–1000; default 0 disables preemption). Claude units are `query`; Codex units are `turn`; these are adapter-specific and not cross-provider-equivalent. A nonzero value still requires a verified live FIFO waiter and a proven quiescent checkpoint; the finish-only seal preserves its model-selected outcome except where existing run-bound policy records `bounded`, and only a published `continue` seal receives a durable continuation intent. Unsupported drivers and ambiguous queue state do not yield. Before sealing, a durable workspace fence prevents takeover after failure; only exact publication/continuation commitment clears it. The original role may recover with a single bounded read/finish-only dispatch under normal admission (see operations). This does not change ordinary `continue`, drain/deadline handling, or FIFO admission. |
 | `missing_finish_followups` | Extra bounded turns after a managed engine normally returns without `mizu_finish` (0–3; default 1; 0 keeps fail-fast behavior). If the return made no Mizu or engine tool calls, the continuation retains the role's full grant and tells it to begin the requested work; after any tool call, the continuation remains finish-only to prevent repeating completed work. Every new query/turn/request uses existing admission, per-run and daily budgets, and the same absolute deadlines. The active session continues only within this work unit; ephemeral sessions stay run-local. Provider/transport/protocol errors and explicit cancellation are never relabeled or retried |
 | `missing_finish_counts_as_failure` | Whether exhausting the missing-finish follow-ups increments the consecutive-failure counter (boolean; default `true`, preserving today's behavior). Scoped only to this terminal missing-finish outcome; it does not change selector `counts_as_failure` rules |
-| `missing_finish_recovery_after` | Consecutive missing-finish failures (unit ends without a sealed finish after exhausting `missing_finish_followups`) before a persistent session is rotated to a fresh conversation on its next already-admitted dispatch with unblocked open work (1–100; default 2, strictly below the default `max_failures` = 3 threshold). It never schedules a run and never bypasses admission; a fully blocked/empty open-work queue never rotates. A sealed unit, a non-missing-finish failure, a bounded drain/deadline/authority outcome, or an infra-wait defer resets the streak to 0 (persisted as `consecutive_missing_finish` in the role health record). Rotation reuses the session-generation mechanism (bumps generation so the old conversation is retired and the next dispatch starts fresh); `rotation.json` and `prompt_projection.json: rotation` record the `missing-finish units N >= threshold` reason. If the rotated session also fails, the configured `max_failures` reaction still records a durable scoped pause when `failure_pause_scope` is `role` or `project`. |
 | `output_bytes` | Maximum captured stdout/stderr per command (1–1,073,741,824 bytes; default 262,144) |
 | `file_bytes` | Maximum complete-file byte size admitted by `read` and retained-evidence records; default 8 MiB. The `started.json` authorization record is additionally capped at 64 KiB. Admitted files are paged in 8,192-character responses, with `content_id` verification across pages. The same bound limits one captured file: a workspace file above it refuses a writable role's `finish` and names the path and the size, so the writer can remove or ignore it and finish again |
 | `project_goal_bytes` | Operator-selected maximum UTF-8 byte size for `PROJECT.md` (default 65,536 / 64 KiB; integer 1–1,073,741,824). Normal reads, project imports and restore validation use the same limit before reading and after decoding. Raising it admits larger operator goals into prompts and increases corresponding read and memory use. Snapshot manifests embed the captured goal; retention audits stream it in bounded chunks, accepting up to the supported 1 GiB UTF-8 goal maximum independently of today's setting. The file-size ceiling is 1 MiB plus six times that maximum for worst-case JSON escaping, not an allocation budget; all non-goal JSON (including whitespace) shares a separate 1 MiB allowance. Other reference JSON retains its 1 MiB cap, and validated scans retain only fields needed for retention. |

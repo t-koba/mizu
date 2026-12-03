@@ -13,6 +13,7 @@ from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any, Mapping
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+from . import reaction_rules
 from .errors import ConfigError, Denied
 from .fs import ID, READ_PAGE_CHARS, canonical, relative_parts, lock_policy
 from .platform import LOCK_RETRY_INTERVAL_MS, LOCK_TIMEOUT, PIPE_POLL_INTERVAL_MS, pipe_poll_policy
@@ -396,7 +397,7 @@ def _merge_into(base: dict, fragment: dict, origin: Path, origins: dict[str, Pat
 #: Root keys accepted at the document level.
 ROOT_KEYS = frozenset({
     "data_dir", "engines", "timezone", "limits", "sandbox", "profiles", "roles",
-    "services", "editor",
+    "services", "editor", "reaction_rules",
     "consult_role", "delegate_role", "web", "vcs", "materialize", "tool_effects", "exclude",
     "selectors", "include", "workspace_cache",
     "record_kinds", "usage", "scheduler_evidence",
@@ -561,13 +562,6 @@ class Limits:
     missing_finish_followups: int = 1
     #: Whether exhausting those turns increments the consecutive-failure counter.
     missing_finish_counts_as_failure: bool = True
-    #: Consecutive missing-finish failures before a persistent session is
-    #: rotated to a fresh conversation on its next already-admitted dispatch
-    #: with unblocked open work (1-100; default 2, strictly below the default
-    #: failure-brake threshold). It never schedules a run; a fully
-    #: blocked/empty queue never rotates. A sealed or otherwise
-    #: non-missing-finish unit resets the streak.
-    missing_finish_recovery_after: int = 2
     output_bytes: int = 262144
     #: Operator-selected maximum UTF-8 bytes in a project goal file.
     project_goal_bytes: int = 65536
@@ -715,7 +709,6 @@ _LIMIT_RANGES = {"selection_max_interval_seconds": (1, TOML_INTEGER_MAX),
                  "no_progress_backoff_seconds": (0, MAX_NO_PROGRESS_BACKOFF_SECONDS),
                  "missing_finish_followups": (0, 3),
                  "safe_point_yield_quantum": (0, 1000),
-                 "missing_finish_recovery_after": (1, 100),
                  "free_disk_mb": (0, 1073741824),
                  "requests_per_run": (1, 1073741824),
                  "tools_per_run": (1, 1073741824),
@@ -1593,6 +1586,7 @@ class Config:
     vcs: dict
     materialize: dict
     exclude: tuple[str, ...]
+    reaction_rules: tuple[dict, ...]
     selectors: dict = dataclasses.field(default_factory=dict)
     tzinfo: dt.tzinfo | None = None
 
@@ -1695,6 +1689,23 @@ def _validate_review_capabilities(name, workspace, capabilities):
         raise ConfigError(
             f"Role {name}: review_verdict requires an independent read-only role "
             "with finish and without delegate or vcs_publish (publication.reviewer_role)")
+
+
+def _reaction_rule_config(value: Any) -> tuple[dict, ...]:
+    if value is None:  # TOML has no null; only omission uses the default.
+        value = [{"name": "missing_finish_rotation", "fact": "consecutive_missing_finish",
+                  "at_least": 2, "action": {"kind": "rotate"}}]
+    if not isinstance(value, list) or len(value) > reaction_rules.MAX_RULES:
+        raise ConfigError(f"reaction_rules must be an array of at most {reaction_rules.MAX_RULES} rules")
+    names = set()
+    for index, rule in enumerate(value):
+        if not reaction_rules.valid_rule(rule):
+            raise ConfigError(f"Invalid or oversized reaction_rules[{index}]; "
+                              "expected name, fact, at_least and action")
+        if rule["name"] in names:
+            raise ConfigError(f"Duplicate name in reaction_rules[{index}]: {rule['name']!r}")
+        names.add(rule["name"])
+    return tuple(value)
 
 
 def load(file: Path) -> Config:
@@ -2336,7 +2347,8 @@ def load(file: Path) -> Config:
                   environments, limits, sandbox, doctor_policy(data.get("doctor", {})),
                   profiles, roles, consult_role, delegate_role, timezone, web, vcs, mat,
                   strings(data.get("exclude", [".git", ".pi", ".env", ".env.*", ".venv",
-                                                "node_modules", "__pycache__", "*.pyc", "*.pyo", ".pytest_cache"]), "exclude"), selectors,
+                                                "node_modules", "__pycache__", "*.pyc", "*.pyo", ".pytest_cache"]), "exclude"),
+                  reaction_rules=_reaction_rule_config(data.get("reaction_rules")), selectors=selectors,
                   workspace_cache=workspace_cache_policy(data.get("workspace_cache", {})), record_kinds=kinds,
                   queues=queues,
                   persistent=persistent,

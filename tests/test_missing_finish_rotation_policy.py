@@ -1,11 +1,4 @@
-"""Missing-finish session rotation is decided by the kernel-neutral evaluator.
-
-The caller declares one opaque rule from the validated config threshold, lets
-``reaction_rules.select`` match the observed missing-finish fact against it and
-interprets the selected action only at this boundary. No kernel source compares
-a streak with a threshold to rotate a session.
-"""
-import dataclasses
+"""Session rotation uses declared policy, observed facts and a ready-work guard."""
 import inspect
 import re
 from pathlib import Path
@@ -14,11 +7,12 @@ from unittest import mock
 import support  # noqa: F401 -- puts src on sys.path for the standalone unittest run
 
 from mizu import reaction_rules, snapshot, unit_prompts
+from mizu.config import load
 from mizu.engine_config import effective, save_session, session_generation, session_record
+from mizu.errors import ConfigError
 from mizu.fs import write_json
-from mizu.run_health import MISSING_FINISH_COUNT_FACT, outcome_facts
-from mizu.snapshot import missing_finish_streak
-from mizu.unit_prompts import _missing_finish_rotation_rule, session_prompt
+from mizu.run_health import FAILURE_COUNT_FACT, MISSING_FINISH_COUNT_FACT, outcome_facts
+from mizu.unit_prompts import session_prompt
 
 
 MIZU = Path(__file__).resolve().parents[1] / "src" / "mizu"
@@ -28,13 +22,6 @@ HEALTH = Path("health") / "worker.json"
 # the seam this policy test protects.
 COMPARISON = re.compile(
     r"(?:streak|consecutive_missing_finish)\s*>=\s*(?:threshold|after|\w+)")
-
-
-def seed_open_work(project):
-    """Create ready work so the rotation's admission-independent guard passes."""
-    return project.work_items.create(
-        idempotency_key="rotation-policy", title="Rotate the session",
-        actor="worker")["record"]["work_item"]["id"]
 
 
 def save_worker_session(fixture):
@@ -48,21 +35,33 @@ def save_worker_session(fixture):
 
 class MissingFinishRotationPolicyTests(support.Fixture):
 
-    def configured(self, **limits):
-        return dataclasses.replace(
-            self.config,
-            limits=dataclasses.replace(self.config.limits, **limits))
+    def setUp(self):
+        super().setUp()
+        self.raw = self.file.read_text()
+        self.without_rules, count = re.subn(
+            r"(?ms)^reaction_rules = \[\n.*?^\]\n", "", self.raw)
+        self.assertEqual(count, 1)
 
-    def prompt(self, *, config=None, health=None, ready=True):
+    def configured(self, expression=None):
+        self.file.write_text(self.without_rules if expression is None else
+                             f"reaction_rules = {expression}\n{self.without_rules}")
+        return load(self.file)
+
+    def declaration(self, threshold="2", *, name="custom", fact=MISSING_FINISH_COUNT_FACT,
+                    action='{ kind = "rotate" }'):
+        return (f'{{ name = "{name}", fact = "{fact}", '
+                f'at_least = {threshold}, action = {action} }}')
+
+    def prompt(self, *, config=None, health, ready=True):
         """Run session_prompt over a saved session with one optional health fact."""
         if config is not None:
             self.config = config
             self.project.config = config
         if ready:
-            seed_open_work(self.project)
+            self.project.work_items.create(
+                idempotency_key="rotation-policy", title="Rotate the session", actor="worker")
         path = save_worker_session(self)
-        if health is not None:
-            write_json(self.project.root / HEALTH, health)
+        write_json(self.project.root / HEALTH, health)
         ctx = self.context("worker")
         return path, session_prompt(ctx, ctx.role, ctx.run_dir)
 
@@ -80,87 +79,89 @@ class MissingFinishRotationPolicyTests(support.Fixture):
             with self.subTest(source=path.name):
                 self.assertIsNone(COMPARISON.search(path.read_text()))
 
-    def test_rule_declares_fact_threshold_and_action(self):
-        config = self.configured(missing_finish_recovery_after=3)
-        self.assertEqual(_missing_finish_rotation_rule(config),
-                         {"name": "missing_finish_rotation",
-                          "fact": MISSING_FINISH_COUNT_FACT, "at_least": 3,
-                          "action": {"kind": "rotate"}})
-        ceiling = _missing_finish_rotation_rule(
-            self.configured(missing_finish_recovery_after=reaction_rules.MAX_AT_LEAST))
-        self.assertEqual(ceiling["at_least"], reaction_rules.MAX_AT_LEAST)
-
-    def test_evaluator_receives_declared_rule_and_outcome_facts(self):
-        config = self.configured(missing_finish_recovery_after=2)
-        health = {MISSING_FINISH_COUNT_FACT: 2}
-        with mock.patch.object(reaction_rules, "select",
-                               wraps=reaction_rules.select) as select:
-            _, result = self.prompt(config=config, health=health)
-        select.assert_called_once_with(
-            outcome_facts(health), [_missing_finish_rotation_rule(config)])
-        self.assertIsNotNone(result[3])
-
-    def test_at_threshold_rotates_and_below_does_not_with_preserved_reason(self):
-        config = self.configured(missing_finish_recovery_after=2)
-        _, below = self.prompt(config=config,
-                               health={MISSING_FINISH_COUNT_FACT: 1})
+    def test_default_uses_declared_rule_and_outcome_facts(self):
+        config = self.configured()
+        rule = {"name": "missing_finish_rotation", "fact": MISSING_FINISH_COUNT_FACT,
+                "at_least": 2, "action": {"kind": "rotate"}}
+        self.assertEqual(config.reaction_rules, (rule,))
+        self.assertEqual(self.config.reaction_rules, config.reaction_rules)
+        _, below = self.prompt(config=config, health={MISSING_FINISH_COUNT_FACT: 1})
         self.assertIsNone(below[3])
-        path, due = self.prompt(config=config,
-                                health={MISSING_FINISH_COUNT_FACT: 2})
-        self.assertIsNotNone(due[3])
+        health = {MISSING_FINISH_COUNT_FACT: 2}
+        with mock.patch.object(reaction_rules, "select", wraps=reaction_rules.select) as select:
+            path, due = self.prompt(config=config, health=health)
+        select.assert_called_once_with(outcome_facts(health), (rule,))
         self.assertTrue(due[3]["rotated"])
         self.assertEqual(due[3]["reason"], "missing-finish units 2 >=2")
         self.assertFalse(path.exists())
         self.assertEqual(session_generation(path.parent), 1)
 
-    def test_custom_threshold_keeps_the_reason_string_exact(self):
-        config = self.configured(missing_finish_recovery_after=3)
-        _, below = self.prompt(config=config,
-                               health={MISSING_FINISH_COUNT_FACT: 2})
+    def test_custom_threshold_keeps_reason_from_first_matching_rotation_rule(self):
+        config = self.configured(f"[{self.declaration('3')}]")
+        _, below = self.prompt(config=config, health={MISSING_FINISH_COUNT_FACT: 2})
         self.assertIsNone(below[3])
-        _, due = self.prompt(config=config,
-                             health={MISSING_FINISH_COUNT_FACT: 3})
+
+        rules = ", ".join((self.declaration("1", name="unrelated", fact=FAILURE_COUNT_FACT),
+                           self.declaration("1", name="foreign", action='{ kind = "pause" }'),
+                           self.declaration("4", name="not_due"), self.declaration("3"),
+                           self.declaration("2", name="also_due")))
+        config = self.configured(f"[{rules}]")
+        health = {FAILURE_COUNT_FACT: 4, MISSING_FINISH_COUNT_FACT: 3}
+        _, due = self.prompt(config=config, health=health)
         self.assertEqual(due[3]["reason"], "missing-finish units 3 >=3")
 
-    def test_malformed_threshold_has_no_rule_and_never_rotates(self):
-        for value in (0, -1, True, False, "2", 1.5, None, 1 << 63, [], {}, object()):
-            with self.subTest(value=repr(value)):
-                self.assertIsNone(_missing_finish_rotation_rule(
-                    self.configured(missing_finish_recovery_after=value)))
-        for config in (None, [], object()):
-            with self.subTest(config=type(config).__name__):
-                self.assertIsNone(_missing_finish_rotation_rule(config))
+    def test_empty_array_disables_rotation(self):
+        config = self.configured("[]")
+        self.assertEqual(config.reaction_rules, ())
+        path, result = self.prompt(config=config, health={MISSING_FINISH_COUNT_FACT: 10})
+        self.assertIsNone(result[3])
+        self.assertTrue(path.exists())
+        self.assertEqual(session_generation(path.parent), 0)
 
-        class Hostile:
-            @property
-            def limits(self):
-                raise RuntimeError("unreadable")
+    def test_malformed_or_oversized_config_is_rejected(self):
+        good = self.declaration()
+        long_fact = "f" * (reaction_rules.MAX_FACT_NAME_CHARS + 1)
+        large_action = '{ payload = "' + 'x' * reaction_rules.MAX_ACTION_BYTES + '" }'
+        invalid = (
+            "true", "[42]", '[{ name = "incomplete" }]', f"[{good}, {good}]",
+            *[f"[{self.declaration(value)}]" for value in
+              ("-1", "true", '"2"', "2.0", str(reaction_rules.MAX_AT_LEAST + 1))],
+            f"[{self.declaration(name='')}]",
+            f"[{self.declaration(fact=long_fact)}]",
+            f"[{self.declaration(action='[]')}]",
+            f"[{self.declaration(action=large_action)}]",
+            "[" + ",".join([good] * (reaction_rules.MAX_RULES + 1)) + "]",
+        )
+        for index, expression in enumerate(invalid):
+            with self.subTest(index=index), self.assertRaisesRegex(ConfigError, "reaction_rules"):
+                self.configured(expression)
+        for boundary in (0, reaction_rules.MAX_AT_LEAST):
+            with self.subTest(boundary=boundary):
+                config = self.configured(f"[{self.declaration(str(boundary))}]")
+                self.assertEqual(config.reaction_rules[0]["at_least"], boundary)
 
-        self.assertIsNone(_missing_finish_rotation_rule(Hostile()))
-        for value in (0, -1, True, "2", 1 << 63):
-            with self.subTest(rotation=value):
-                config = self.configured(missing_finish_recovery_after=value)
-                _, result = self.prompt(
-                    config=config, health={MISSING_FINISH_COUNT_FACT: 1})
-                self.assertIsNone(result[3])
+    def test_obsolete_scalar_is_not_accepted(self):
+        self.file.write_text(self.raw.replace(
+            "\n[limits]\n", "\n[limits]\nmissing_finish_recovery_after = 2\n"))
+        with self.assertRaisesRegex(ConfigError, "missing_finish_recovery_after"):
+            load(self.file)
+
+    def test_still_requires_ready_work(self):
+        config = self.configured()
+        path, result = self.prompt(
+            config=config, health={MISSING_FINISH_COUNT_FACT: 2}, ready=False)
+        self.assertIsNone(result[3])
+        self.assertTrue(path.exists())
+        self.assertEqual(session_generation(path.parent), 0)
 
     def test_malformed_or_foreign_selected_action_fails_closed(self):
-        config = self.configured(missing_finish_recovery_after=1)
-        health = {MISSING_FINISH_COUNT_FACT: 1}
+        health = {MISSING_FINISH_COUNT_FACT: 2}
         for action in (None, [], {}, "rotate", {"kind": "pause"},
                        {"kind": None}, {"kind": 1}, {"action": "rotate"}):
             with self.subTest(action=action), mock.patch.object(
                     reaction_rules, "select", return_value=[action]):
-                _, result = self.prompt(config=config, health=health)
+                _, result = self.prompt(health=health)
                 self.assertIsNone(result[3])
-
-    def test_still_requires_ready_work(self):
-        config = self.configured(missing_finish_recovery_after=1)
-        _, result = self.prompt(config=config, ready=False,
-                                health={MISSING_FINISH_COUNT_FACT: 2})
-        self.assertIsNone(result[3])
-        self.assertEqual(
-            missing_finish_streak({MISSING_FINISH_COUNT_FACT: 2}), 2)
 
 
 if __name__ == "__main__":

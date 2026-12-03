@@ -3,9 +3,8 @@ import dataclasses
 import json
 
 from support import Fixture, ScriptDriver
-from mizu.config import load
 from mizu.engine_config import effective, session_generation, session_record, save_session
-from mizu.errors import ConfigError, MissingFinish, ProtocolError
+from mizu.errors import MissingFinish, ProtocolError
 from mizu.fs import read_json, write_json
 from mizu.runtime import Engine
 from mizu.scoped_pause import is_paused, read_pauses
@@ -191,27 +190,3 @@ class MissingFinishRecoveryTests(Fixture):
         self.assertEqual([r["name"] for r in pauses], ["failure-project"])
         self.assertFalse(self.project.control()["paused"])
         self.assertNotIn("pause_cause", self.project.control())
-
-    def test_threshold_validation_rejects_out_of_range(self):
-        raw = self.file.read_text()
-        if "missing_finish_recovery_after" in raw:
-            template = raw
-        else:
-            template = raw.replace(
-                "missing_finish_counts_as_failure = true",
-                "missing_finish_counts_as_failure = true\nmissing_finish_recovery_after = 2")
-            self.file.write_text(template)
-            raw = template
-        for invalid in ("0", "101", "-1"):
-            candidate = raw.replace(
-                "missing_finish_recovery_after = 2",
-                f"missing_finish_recovery_after = {invalid}")
-            self.file.write_text(candidate)
-            with self.assertRaises(ConfigError):
-                load(self.file)
-        boundary = raw.replace("missing_finish_recovery_after = 2", "missing_finish_recovery_after = 100")
-        self.file.write_text(boundary)
-        self.assertEqual(load(self.file).limits.missing_finish_recovery_after, 100)
-        self.file.write_text(raw.replace("missing_finish_recovery_after = 2", "missing_finish_recovery_after = 2")
-                              if "missing_finish_recovery_after = 2" in raw else raw)
-        self.assertEqual(load(self.file).limits.missing_finish_recovery_after, 2)

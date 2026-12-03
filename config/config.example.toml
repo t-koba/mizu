@@ -17,6 +17,12 @@ consult_role = "consult"
 # delegate_role = ""
 exclude = [".git", ".pi", ".env", ".env.*", ".venv", "node_modules", "__pycache__", "*.pyc", "*.pyo", ".pytest_cache"]
 
+# Rotate a persistent session on its next admitted dispatch with ready work
+# after two consecutive missing finishes. Set reaction_rules = [] to disable.
+reaction_rules = [
+    { name = "missing_finish_rotation", fact = "consecutive_missing_finish", at_least = 2, action = { kind = "rotate" } },
+]
+
 # Read-only report detail/sample budgets; defaults shown, not hard maxima.
 # Strict integers up to the TOML/Python collection-index range (not resource budgets).
 # runs_scanned and finish_rate_runs_scanned leave one index for a truncation candidate.
@@ -270,7 +276,6 @@ pipe_poll_interval_ms = 100
 # Opt-in run-local record-lock diagnostics on Engine/CLI stderr (journal for
 # scheduled units); no collection or extra output when disabled.
 lock_diagnostics = false
-missing_finish_recovery_after = 2 # Consecutive missing-finish failures before a persistent session is rotated (1-100; default 2, below max_failures).
 role_state_bytes = 4096        # Maximum canonical JSON bytes for a new replacement record (1024-65536; default 4096).
 # Existing records remain readable up to the supported 65536-byte ceiling.
 tool_response_bytes = 32768 # Maximum canonical-JSON bytes of one model-facing tool response; a larger result returns a first page with result_cursor/next_offset (4096-1048576; default 32768).

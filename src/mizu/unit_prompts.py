@@ -36,7 +36,7 @@ from .fs import DIGEST, canonical, digest, read_json
 from .protocol import DEFINITIONS, _writer_continuation_contract, tool_definitions
 from .report import previous as _previous_report
 from .run_health import MISSING_FINISH_COUNT_FACT, outcome_facts
-from .snapshot import missing_finish_streak, no_progress_recovery_due
+from .snapshot import no_progress_recovery_due
 from .work_readiness import _has_ready_work
 
 if TYPE_CHECKING:  # pragma: no cover - annotations only, never a runtime cycle.
@@ -734,24 +734,6 @@ def prompt_delta_for(context: Context, *, grant_transition: dict | None = None,
                       ensure_ascii=False)
 
 
-def _missing_finish_rotation_rule(config):
-    """Translate the validated missing-finish threshold into one opaque rule.
-
-    The caller owns the meaning of the action descriptor; the evaluator only
-    matches the named fact against ``at_least``. Malformed input yields no
-    rule, so a bad configuration cannot rotate a session. Never raises.
-    """
-    try:
-        after = config.limits.missing_finish_recovery_after
-        if type(after) is not int or not 0 < after <= reaction_rules.MAX_AT_LEAST:
-            return None
-        return {"name": "missing_finish_rotation",
-                "fact": MISSING_FINISH_COUNT_FACT, "at_least": after,
-                "action": {"kind": "rotate"}}
-    except Exception:
-        return None
-
-
 def session_prompt(context: Context, role, run_dir: Path) -> tuple:
     """Choose the full or delta prompt for this dispatch.
 
@@ -765,14 +747,12 @@ def session_prompt(context: Context, role, run_dir: Path) -> tuple:
     due rotation, which propagates so the unit fails before model dispatch
     instead of admitting the old conversation. No-progress recovery also
     rotates a due persistent session before dispatch, even if its session
-    record is missing. Missing-finish recovery likewise rotates a persistent
-    session whose consecutive-missing-finish streak reached
-    ``[limits] missing_finish_recovery_after`` when the filtered ready-work
-    scan still shows actionable (open/doing) work without structured waits;
-    a queue with no ready work never rotates. Evidence: rotations write
-    ``rotation.json``; dispatches record the mode in ``prompt_projection.json``;
-    failed rotations are stored
-    in the run ``error.json`` by the Engine caller. Failure: a due rotation removes
+    record is missing. A configured missing-finish ``rotate`` reaction also
+    rotates a persistent session, but only when the filtered ready-work scan
+    shows actionable (open/doing) work without structured waits.
+    Evidence: rotations write ``rotation.json``; dispatches record the mode
+    in ``prompt_projection.json``; the Engine records failed rotations in the
+    run ``error.json``. Failure: a due rotation removes
     ``session.json`` so the next dispatch mints a fresh provider session
     while the published snapshot and composed policy reload unchanged; a
     missing record otherwise takes the full prompt.
@@ -799,30 +779,30 @@ def session_prompt(context: Context, role, run_dir: Path) -> tuple:
     recovery_reason = (
         f"no-progress units {progress['no_progress_count']} "
         f">={context.config.limits.no_progress_recovery_after}") if recovery_due else None
-    missing_recovery_due = False
     missing_reason = None
     try:
-        health_record = read_json(context.project.root / "health" / f"{context.role.name}.json", {})
-        if isinstance(health_record, dict):
-            rule = _missing_finish_rotation_rule(context.config)
-            selected = reaction_rules.select(
-                outcome_facts(health_record), [rule] if rule else [])
-            if any(isinstance(action, dict) and action.get("kind") == "rotate"
-                   for action in selected):
-                streak = missing_finish_streak(health_record)
-                if _has_ready_work(context.project, context.role):
-                    missing_recovery_due = True
-                    missing_reason = (
-                        f"missing-finish units {streak} "
-                        f">={context.config.limits.missing_finish_recovery_after}")
+        rules = context.config.reaction_rules
+        if rules:
+            health = read_json(context.project.root / "health" / f"{context.role.name}.json", {})
+            if isinstance(health, dict):
+                facts = outcome_facts(health)
+                # Keep each selection tied to its declaration for the audit reason.
+                for rule in rules:
+                    if rule["fact"] != MISSING_FINISH_COUNT_FACT:
+                        continue
+                    if reaction_rules.select(facts, (rule,)) != [{"kind": "rotate"}]:
+                        continue
+                    if _has_ready_work(context.project, context.role):
+                        streak = facts.get(MISSING_FINISH_COUNT_FACT, 0)
+                        missing_reason = f"missing-finish units {streak} >={rule['at_least']}"
+                    break
     except Exception:
-        missing_recovery_due = False
         missing_reason = None
     if saved is None:
         if recovery_due:
             record = rotate_session(path, run_dir, recovery_reason)
             return prompt_for(context), "full", key, record, session_dir
-        if missing_recovery_due:
+        if missing_reason:
             record = rotate_session(path, run_dir, missing_reason)
             return prompt_for(context), "full", key, record, session_dir
         return prompt_for(context), "full", key, None, session_dir
@@ -840,7 +820,7 @@ def session_prompt(context: Context, role, run_dir: Path) -> tuple:
     if recovery_due:
         record = rotate_session(path, run_dir, recovery_reason)
         return prompt_for(context), "full", key, record, session_dir
-    if missing_recovery_due:
+    if missing_reason:
         record = rotate_session(path, run_dir, missing_reason)
         return prompt_for(context), "full", key, record, session_dir
     context.previous_state_session_dir = session_dir
