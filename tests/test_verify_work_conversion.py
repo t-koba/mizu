@@ -385,6 +385,11 @@ class GateRules(unittest.TestCase):
         )
         for other in changed:
             with self.subTest(body=other["body"]):
+                if "proof_bundle" not in other["body"]:
+                    with self.assertRaisesRegex(
+                            GATE.ConversionError, "done completion has no digest-bound proof bundle"):
+                        GATE.project([seed, terminal, other], SCHEMA)
+                    continue
                 queue_view = GATE.project([seed, terminal, other], SCHEMA)
                 with self.assertRaisesRegex(GATE.ConversionError, "does not reproduce"):
                     GATE.compare_views(store_view, queue_view, [ITEM_A])

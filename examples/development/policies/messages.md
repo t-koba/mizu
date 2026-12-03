@@ -106,12 +106,43 @@ as `reopen`. Transitions cannot carry completion `proof`/`proof_bundle`
 fields except for `reason="mizu:wait-resolution-v1"` on a blocked-to-open
 resolution. Its canonical `proof_bundle` contains the current `wait_rev`,
 a `wait_digest` computed as SHA-256 over the canonical wait JSON, and a nonempty
-evidence object; `proof` is SHA-256 over the canonical bundle bytes. Replay requires the
-same holder, unchanged scope and, for an outside-fact wait, the expected queue
-and a 32-hex message id. Only the current holder may resolve a live wait; an
-ordinary open transition releases the holder. A reopen also cannot retain a
-holder or snapshot claim; the prior proof remains on its earlier completion
-event. A live challenge is attributed to
+evidence object; `proof` is SHA-256 over the canonical bundle bytes. The bundle
+binds the claim to the wait; it does not establish the fact. Only the current
+holder may resolve a live wait, with the same holder and scope; an ordinary
+open transition releases the holder. Replay verifies only these live proofs:
+
+- `code_change`: exact evidence `{snapshot_id, code_digest}`. Both are 64-hex
+  identities. The retained snapshot binding must match both and its digest
+  must differ from the wait's `digest` baseline. This proves a retained binding
+  with different code, not that the snapshot was published or verified.
+- `outside_fact`: exact evidence `{queue, message_id}` naming a 32-hex id in
+  the queue declared by the wait. The trusted reader must be able to read the
+  actual message; it must be authored by `host` or `operator`, and its
+  `body.body` text must equal the wait's `observation` verbatim. Replay proves
+  what the message says and who sent it, not independent truth of the outside
+  fact. A role-authored proposal may prompt reevaluation, but does not establish
+  an outside fact.
+- `object_resolved`: the wait's `subject` is `{type: "work_item", id: ITEM_ID}`.
+  Evidence `{event, rev, state, digest}` names the same item in `event`, and
+  binds the exact terminal projection's revision, `done` or `dropped`
+  state, and SHA-256 of its canonical replayed JSON (including the trailing LF).
+  The target thread must fully replay so that projection is the target's last
+  validated state before the resolution sequence and is proven complete before
+  that sequence in `work` order, including any required chain seal. A prior
+  terminal later reopened before the resolution does not prove it; an immutable
+  terminal proof stays valid when the target reopens only after the resolution.
+  A valid archived terminal inventory projection also proves a resolution, as it
+  is host-validated. Active, incomplete, unsealed or missing targets do not
+  prove a resolution. Sequential non-overlapping waits are allowed; overlapping
+  active waits cannot both prove terminal evidence, so no separate global cycle
+  check is needed. Validation uses bounded per-item summaries (terminal
+  revisions plus a state timeline) and never rescans history per claim.
+
+Replay refuses a live resolution if its kind is unsupported, a required source
+is absent or unavailable, or the source does not establish the exact proof.
+This does not re-verify archived host projections. A completion reopen cannot
+retain a holder or snapshot claim; the prior proof remains on its earlier
+completion event. A live challenge is attributed to
 the authenticated worker row;
 queue metadata never impersonates the original actor. Author identity is not
 an action permission: the work role's policy must authorize a reopen, and replay
@@ -146,8 +177,10 @@ complete candidate or refuse if none remains.
 
 In this example, an outside-fact wait is an immediately delivered `kind=wait`
 message whose `body` is a string containing JSON text for an object describing
-the fact, its source, the queue expected to carry it (usually `proposals` or
-`notices`), and the observation that triggers reevaluation. The `work` schema
+the fact, its source, the queue expected to carry it, and the `observation`
+that triggers reevaluation. Only a matching host/operator-authored message
+in the named queue can prove a live resolution; a role-authored proposal can
+still prompt reevaluation. The `work` schema
 declares this field as a string: encode the object as JSON text when writing
 the message, and decode that string before interpreting it. These are userland
 fields, not kernel schema. Do not set `deliver_at` to guess when an external
@@ -198,9 +231,21 @@ replay helper requires this author fact. It accepts `host` only for
 deterministic conversion archive rows and `role:worker` for ordinary live work
 messages. A missing or other author makes the thread fail closed.
 
+The pure `project` and `project_query_pages` helpers accept optional
+`snapshot_lookup(id)` and `message_lookup(id)` callbacks. Supply trusted facts
+from authorized reads: the retained `{id, code_digest}` binding or the
+actual queue message envelope. The message lookup must enforce the declared
+queue's read ACL; replay verifies its exact id, queue, author, and observation.
+Return `None` or raise when a fact cannot be established; replay won't accept
+it. A single-item query cannot prove an
+object resolution: use `project` with complete authenticated work histories
+for both the waiter and its dependencies.
+
 The `work_view.py` CLI is an operator-run proof reader, not available to
-sandboxed roles. A worker uses only its explicit query grant, never the CLI
-or host configuration. `message_refs` exposes reachable edges, not an exhaustive
+sandboxed roles. It verifies snapshot bindings and reads wait-source messages
+by id without crediting delivery or changing work lifecycle state. A worker uses
+only granted reads, never the CLI or host configuration. `message_refs`
+exposes reachable edges, not an exhaustive
 item listing; traversal and partial queue reads do not establish the current
 wait. A missing query grant, a failed or incomplete cursor chain, a removed
 row or null `message`, an inconsistent page, or no valid replay leaves history

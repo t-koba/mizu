@@ -87,6 +87,18 @@ def proof_fields(bundle):
             "proof_bundle": encoded}
 
 
+def resolution_thread(wait, evidence, *, item=ITEM_A, seq=1):
+    bundle = {"wait_rev": 2, "wait_digest": hashlib.sha256(canonical(wait)).hexdigest(),
+              "evidence": evidence}
+    return [row("item", item, 1, seq, author="role:worker"),
+            row("transition", item, 2, seq + 1, author="role:worker",
+                status="blocked", holder="role:worker"),
+            row("wait", item, 2, seq + 2, author="role:worker", status="blocked",
+                body=json.dumps(wait)),
+            row("transition", item, 3, seq + 3, author="role:worker", holder="role:worker",
+                reason=VIEW.WAIT_RESOLUTION_REASON, **proof_fields(bundle))]
+
+
 class WorkView(Fixture):
     def setUp(self):
         super().setUp()
@@ -315,6 +327,37 @@ class WorkView(Fixture):
         self.assertEqual(view["proof_bundle"], canonical(bundle).decode("utf-8"))
         self.assertEqual(bundle["completion_policy"], HOLDER_ATTESTATION)
         self.assertEqual(bundle["completion_evidence"], evidence)
+
+    def test_cli_reads_wait_facts_from_fixture_storage(self):
+        baseline = self.make_snapshot("before-change")
+        (self.project.workspace / "change.txt").write_text("changed", encoding="utf-8")
+        changed = self.make_snapshot("after-change")
+        queue = self.project.kernel_queues
+        observation = "Release installed"
+        notice = queue.append("notices", {"body": observation}, "host")
+        code = resolution_thread({"kind": "code_change", "digest": baseline["code_digest"]},
+                                 {"snapshot_id": changed["id"], "code_digest": changed["code_digest"]})
+        outside = resolution_thread({"kind": "outside_fact", "queue": "notices",
+                                     "observation": observation},
+                                    {"queue": "notices", "message_id": notice["id"]}, item=ITEM_B, seq=5)
+        for event in code + outside:
+            queue.append("work", event["body"], "role:worker", id=event["id"], refs=event["refs"])
+
+        before = self.seed_fingerprint()
+        self.assertFalse(queue.delivered("notices", notice["seq"], "operator"))
+        result = self.view()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        views = json.loads(result.stdout)["items"]
+        self.assertEqual([(v["item"], v["status"], v["holder"]) for v in views],
+                         [(item, "open", "role:worker") for item in (ITEM_A, ITEM_B)])
+        self.assertEqual(self.seed_fingerprint(), before)
+        self.assertFalse(queue.delivered("notices", notice["seq"], "operator"))
+
+        pages = query_pages(self.context("worker"), item_query(ITEM_B, limit=2))
+        with self.assertRaisesRegex(VIEW.ConversionError, "source is unavailable"):
+            VIEW.project_query_pages(pages, ITEM_B, SCHEMA)
+        self.assertEqual(VIEW.project_query_pages(pages, ITEM_B, SCHEMA,
+                                                message_lookup={notice["id"]: notice}.get), [views[1]])
 
     def test_worker_query_replays_a_sealed_chain_without_delivery(self):
         ctx = self.context("worker")  # Uses shipped queues capability and work read ACL.
@@ -1066,7 +1109,9 @@ class ReplayRules(unittest.TestCase):
                              status="open", **fields)
             return [seed, blocked, wait, resolution]
 
-        state = VIEW.project(thread(), SCHEMA)[0]
+        notice = {"queue": "notices", "id": "a" * 32, "author": "operator",
+                  "body": {"body": wait_value["observation"]}}
+        state = VIEW.project(thread(), SCHEMA, message_lookup={notice["id"]: notice}.get)[0]
         self.assertEqual((state["status"], state["holder"], state["wait_resolution"]),
                          ("open", "role:worker", bundle))
         for name, bad, error in (
@@ -1100,6 +1145,362 @@ class ReplayRules(unittest.TestCase):
         with self.assertRaisesRegex(VIEW.ConversionError, "not authored by its holder"):
             VIEW.checked_wait_resolution(foreign_holder, {"author": "role:worker"},
                                          foreign_body)
+
+    def test_code_change_resolution_requires_a_matching_retained_binding(self):
+        baseline, changed, snapshot_id = "a" * 64, "b" * 64, "c" * 64
+        wait = {"kind": "code_change", "digest": baseline}
+        evidence = {"snapshot_id": snapshot_id, "code_digest": changed}
+        binding = {"id": snapshot_id, "code_digest": changed}
+        lookup = {snapshot_id: binding}.get
+        events = resolution_thread(wait, evidence)
+        state = VIEW.project(events, SCHEMA, snapshot_lookup=lookup)[0]
+        self.assertEqual(state["wait_resolution"]["evidence"], evidence)
+        for bad_wait, bad_evidence in (
+            (wait, {"claim": "Trust me"}), (wait, {"code_digest": changed}),
+            (wait, {**evidence, "extra": "unbound"}), (wait, {**evidence, "snapshot_id": "bad"}),
+            (wait, {**evidence, "code_digest": baseline}), ({"kind": "code_change"}, evidence),
+        ):
+            with self.subTest(wait=bad_wait, evidence=bad_evidence):
+                with self.assertRaisesRegex(VIEW.ConversionError, "does not identify changed code"):
+                    VIEW.project(resolution_thread(bad_wait, bad_evidence), SCHEMA, snapshot_lookup=lookup)
+        for fact, error in ((None, "fact is missing"),
+                            ({**binding, "id": "d" * 64}, "binding mismatch"),
+                            ({**binding, "code_digest": "d" * 64}, "binding mismatch")):
+            with self.subTest(fact=fact), self.assertRaisesRegex(VIEW.ConversionError, error):
+                VIEW.project(events, SCHEMA, snapshot_lookup=lambda key: fact)
+
+    def test_outside_fact_requires_an_exact_authorized_message_in_its_queue(self):
+        wait = {"kind": "outside_fact", "queue": "notices", "observation": "Release installed"}
+        message_id = "a" * 32
+        evidence = {"queue": "notices", "message_id": message_id}
+        events = resolution_thread(wait, evidence)
+        notice = {"queue": "notices", "id": message_id, "author": "host",
+                  "body": {"body": wait["observation"]}}
+        for patch_fields in ({"queue": "proposals"}, {"id": "b" * 32}, {"author": "role:worker"},
+                             {"author": None}, {"removed": {}}, {"body": {"body": "Other release"}}):
+            with self.subTest(patch_fields=patch_fields):
+                with self.assertRaisesRegex(VIEW.ConversionError, "message does not match"):
+                    VIEW.project(events, SCHEMA, message_lookup=lambda key: {**notice, **patch_fields})
+        with self.assertRaisesRegex(VIEW.ConversionError, "fact is missing"):
+            VIEW.project(events, SCHEMA, message_lookup={}.get)
+        wrong_queue = resolution_thread({**wait, "queue": "proposals"}, {**evidence, "queue": "proposals"})
+        with self.assertRaisesRegex(VIEW.ConversionError, "message does not match"):
+            VIEW.project(wrong_queue, SCHEMA, message_lookup={message_id: notice}.get)
+
+        # A wait may name another declared queue. The trusted lookup enforces
+        # queue ACLs; replay checks the exact queue, author, and observation.
+        proposal_wait = {"kind": "outside_fact", "queue": "proposals",
+                         "observation": "Release installed"}
+        proposal_message = {"queue": "proposals", "id": message_id, "author": "host",
+                            "body": {"title": "Release", "body": "Release installed"}}
+        proposal = resolution_thread(proposal_wait,
+                                     {"queue": "proposals", "message_id": message_id}, seq=5)
+        self.assertEqual(VIEW.project(proposal, SCHEMA,
+                                      message_lookup={message_id: proposal_message}.get)[0]
+                         ["wait_resolution"]["evidence"]["queue"], "proposals")
+
+    def test_live_resolution_refuses_absent_and_failed_sources_and_unknown_kinds(self):
+        def unavailable(_key):
+            raise RuntimeError("private diagnostics")
+
+        for key, wait, evidence in (
+            ("snapshot_lookup", {"kind": "code_change", "digest": "a" * 64},
+             {"snapshot_id": "b" * 64, "code_digest": "c" * 64}),
+            ("message_lookup", {"kind": "outside_fact", "queue": "notices", "observation": "Fact"},
+             {"queue": "notices", "message_id": "a" * 32}),
+        ):
+            events = resolution_thread(wait, evidence)
+            for lookup in (None, unavailable):
+                with self.subTest(key=key, lookup=lookup):
+                    with self.assertRaisesRegex(VIEW.ConversionError, "source is unavailable$"):
+                        VIEW.project(events, SCHEMA, **{key: lookup})
+        for kind in ("deadline", "unknown"):
+            with self.subTest(kind=kind), self.assertRaisesRegex(VIEW.ConversionError, "unsupported live wait"):
+                VIEW.project(resolution_thread({"kind": kind}, {"claim": "observed"}), SCHEMA)
+
+    def test_archived_wait_resolution_remains_a_projection(self):
+        # The source's historical facts need not have survived archival conversion.
+        events = resolution_thread({"kind": "code_change"}, {"legacy": "archival evidence"})
+        previous = []
+        for event in events:
+            body = event["body"]
+            event.update(author="host", refs=previous,
+                         id=VIEW.legacy_chain_message_id(ITEM_A, body["rev"], body["kind"]))
+            previous = [event["id"]]
+        state = VIEW.project(events, SCHEMA)[0]
+        self.assertEqual(state["wait_resolution"]["evidence"], {"legacy": "archival evidence"})
+
+    def test_live_resolution_extending_a_sealed_archive_still_requires_facts(self):
+        evidence = {"snapshot_id": "b" * 64, "code_digest": "c" * 64}
+        *archive, live = resolution_thread({"kind": "code_change", "digest": "a" * 64}, evidence)
+        previous = []
+        for event in archive:
+            body = event["body"]
+            event.update(author="host", refs=previous,
+                         id=VIEW.chain_message_id(ITEM_A, body["rev"], body["kind"]))
+            previous = [event["id"]]
+        manifest = VIEW.chain_manifest(archive)
+        seal = row("transition", ITEM_A, 2, 4, author="host", status="blocked", refs=previous,
+                   reason=VIEW.CHAIN_SEAL_REASON, body=canonical(manifest).decode().rstrip("\n"))
+        seal["id"] = VIEW.chain_seal_id(ITEM_A, manifest["count"], manifest["digest"])
+        live.update(seq=5, refs=previous)
+        events = [*archive, seal, live]
+        with self.assertRaisesRegex(VIEW.ConversionError, "source is unavailable"):
+            VIEW.project(events, SCHEMA)
+        lookup = {evidence["snapshot_id"]: {"id": evidence["snapshot_id"],
+                                            "code_digest": evidence["code_digest"]}}.get
+        self.assertEqual(VIEW.project(events, SCHEMA, snapshot_lookup=lookup)[0]["status"], "open")
+
+    def test_object_resolution_requires_an_earlier_fully_replayed_terminal_target(self):
+        target = [row("item", ITEM_B, 1, 1, author="role:worker"),
+                  row("transition", ITEM_B, 2, 2, author="role:worker", status="dropped"),
+                  row("completion", ITEM_B, 2, 3, author="role:worker", status="dropped")]
+        wait = {"kind": "object_resolved", "subject": {"type": "work_item", "id": ITEM_B}}
+        projection = VIEW.project(target, SCHEMA)[0]
+        proof = {"event": ITEM_B, "rev": 2, "state": "dropped",
+                 "digest": hashlib.sha256(canonical(projection)).hexdigest()}
+        waiter = resolution_thread(wait, proof, seq=4)
+        self.assertEqual(VIEW.project(target + waiter, SCHEMA)[0]["wait_resolution"]["evidence"], proof)
+        inventory = row("item", ITEM_B, 2, 1, author="host", status="dropped")
+        inventory["id"] = VIEW.inventory_message_id(ITEM_B, 2, "dropped")
+        for targets in ([], target[:1]):
+            with self.subTest(targets=targets), self.assertRaisesRegex(VIEW.ConversionError, "terminal work evidence"):
+                VIEW.project(targets + waiter, SCHEMA)
+        # An inventory projection carries a different canonical digest, so the
+        # native proof does not match it.
+        with self.assertRaisesRegex(VIEW.ConversionError, "terminal work evidence"):
+            VIEW.project([inventory] + waiter, SCHEMA)
+        # The same archived inventory with its own exact digest does prove it:
+        # inventory snapshots are host-validated projections.
+        inventory_projection = VIEW.project([inventory], SCHEMA)[0]
+        inventory_proof = {"event": ITEM_B, "rev": 2, "state": "dropped",
+                           "digest": hashlib.sha256(canonical(inventory_projection)).hexdigest()}
+        inventory_waiter = resolution_thread(wait, inventory_proof, seq=2)
+        self.assertEqual(VIEW.project([inventory] + inventory_waiter, SCHEMA)[0]["wait_resolution"]["evidence"],
+                         inventory_proof)
+        with self.assertRaisesRegex(VIEW.ConversionError, "missing its immediate completion"):
+            VIEW.project(target[:2] + waiter, SCHEMA)
+        for bad in ({"digest": "0" * 64}, {"state": "done"}, {"rev": 3}):
+            with self.subTest(bad=bad), self.assertRaisesRegex(VIEW.ConversionError, "terminal work evidence"):
+                VIEW.project(target + resolution_thread(wait, {**proof, **bad}, seq=4), SCHEMA)
+
+    def test_object_resolution_uses_ranked_legacy_view_over_stale_inventory(self):
+        seed = row("item", ITEM_B, 1, 1, author="host")
+        seed["id"] = VIEW.legacy_chain_message_id(ITEM_B, 1, "item")
+        done = row("transition", ITEM_B, 2, 2, author="host", status="done")
+        done["id"] = VIEW.legacy_chain_message_id(ITEM_B, 2, "transition")
+        completion = row("completion", ITEM_B, 2, 3, author="host", status="done",
+                         **proof_fields({}))
+        completion["id"] = VIEW.legacy_chain_message_id(ITEM_B, 2, "completion")
+        stale = row("item", ITEM_B, 1, 4, author="host", status="open")
+        stale["id"] = VIEW.inventory_message_id(ITEM_B, 1, "open")
+        target = [seed, done, completion, stale]
+        projection = VIEW.project(target, SCHEMA)[0]
+        self.assertEqual((projection["rev"], projection["status"]), (2, "done"))
+
+        wait = {"kind": "object_resolved",
+                "subject": {"type": "work_item", "id": ITEM_B}}
+        proof = {"event": ITEM_B, "rev": 2, "state": "done",
+                 "digest": hashlib.sha256(canonical(projection)).hexdigest()}
+        waiter = resolution_thread(wait, proof, seq=5)
+        views = VIEW.project(target + waiter, SCHEMA)
+        resolved = next(view for view in views if view["item"] == ITEM_A)
+        self.assertEqual(resolved["wait_resolution"]["evidence"], proof)
+
+    def test_object_resolution_rejects_historical_terminal_reopened_before_resolution(self):
+        seed = row("item", ITEM_B, 1, 1, author="role:worker")
+        done = row("transition", ITEM_B, 2, 2, author="role:worker", status="done")
+        completion = row("completion", ITEM_B, 2, 3, author="role:worker", status="done",
+                         **proof_fields({}))
+        prefix = [seed, done, completion]
+        projection = VIEW.project(prefix, SCHEMA)[0]
+        proof = {"event": ITEM_B, "rev": 2, "state": "done",
+                 "digest": hashlib.sha256(canonical(projection)).hexdigest()}
+        reopen = row("transition", ITEM_B, 3, 4, author="role:worker", status="open",
+                     reason="reopen for historical proof")
+        target = prefix + [reopen]
+        reopened = VIEW.project(target, SCHEMA)[0]
+        self.assertEqual((reopened["status"], reopened["rev"]), ("open", 3))
+        wait = {"kind": "object_resolved", "subject": {"type": "work_item", "id": ITEM_B}}
+        waiter = resolution_thread(wait, proof, seq=5)
+        # The target's last validated state before the resolution is open,
+        # so the prior terminal proof cannot authorize it.
+        with self.assertRaisesRegex(VIEW.ConversionError, "terminal work evidence"):
+            VIEW.project(target + waiter, SCHEMA)
+        # The later open revision itself is not terminal evidence.
+        bad = {**proof, "rev": 3}
+        with self.assertRaisesRegex(VIEW.ConversionError, "terminal work evidence"):
+            VIEW.project(target + resolution_thread(wait, bad, seq=5), SCHEMA)
+
+    def test_object_resolution_accepts_immutable_terminal_when_target_reopens_after_resolution(self):
+        seed = row("item", ITEM_B, 1, 1, author="role:worker")
+        done = row("transition", ITEM_B, 2, 2, author="role:worker", status="done")
+        completion = row("completion", ITEM_B, 2, 3, author="role:worker", status="done",
+                         **proof_fields({}))
+        prefix = [seed, done, completion]
+        projection = VIEW.project(prefix, SCHEMA)[0]
+        proof = {"event": ITEM_B, "rev": 2, "state": "done",
+                 "digest": hashlib.sha256(canonical(projection)).hexdigest()}
+        wait = {"kind": "object_resolved", "subject": {"type": "work_item", "id": ITEM_B}}
+        waiter = resolution_thread(wait, proof, seq=4)
+        reopen = row("transition", ITEM_B, 3, 8, author="role:worker", status="open",
+                     reason="reopen after historical proof")
+        events = sorted(prefix + waiter + [reopen], key=lambda entry: entry["seq"])
+        by_item: dict[str, list] = {}
+        for entry in events:
+            by_item.setdefault(entry["body"]["item"], []).append(entry)
+        for lineage in by_item.values():
+            previous = None
+            for entry in sorted(lineage, key=lambda entry: entry["seq"]):
+                entry["refs"] = [] if previous is None else [previous]
+                previous = entry["id"]
+        resolved = VIEW.project(events, SCHEMA)
+        waiter_view = [view for view in resolved if view["item"] == ITEM_A][0]
+        self.assertEqual(waiter_view["wait_resolution"]["evidence"], proof)
+        # The later open revision itself is still not terminal evidence.
+        bad = {**proof, "rev": 3}
+        bad_waiter = resolution_thread(wait, bad, seq=4)
+        bad_events = sorted(prefix + bad_waiter + [reopen], key=lambda entry: entry["seq"])
+        # Repair refs for the fresh bad thread before replay.
+        fresh: dict[str, list] = {}
+        for entry in bad_events:
+            fresh.setdefault(entry["body"]["item"], []).append(entry)
+        for lineage in fresh.values():
+            previous = None
+            for entry in sorted(lineage, key=lambda entry: entry["seq"]):
+                entry["refs"] = [] if previous is None else [previous]
+                previous = entry["id"]
+        with self.assertRaisesRegex(VIEW.ConversionError, "terminal work evidence"):
+            VIEW.project(bad_events, SCHEMA)
+
+    def test_object_resolution_cannot_use_mutually_dependent_terminal_evidence(self):
+        def end(item, seq):
+            return [row(kind, item, 4, at, author="role:worker", status="dropped")
+                    for kind, at in (("transition", seq), ("completion", seq + 1))]
+
+        def waiting(item, target, seq, completion):
+            wait = {"kind": "object_resolved", "subject": {"type": "work_item", "id": target}}
+            proof = {"event": target, "rev": 4, "state": "dropped",
+                     "digest": hashlib.sha256(canonical(completion["body"])).hexdigest()}
+            return resolution_thread(wait, proof, item=item, seq=seq)
+
+        a_tail, b_tail = end(ITEM_A, 5), end(ITEM_B, 11)
+        events = (waiting(ITEM_A, ITEM_B, 1, b_tail[-1]) + a_tail
+                  + waiting(ITEM_B, ITEM_A, 7, a_tail[-1]) + b_tail)
+        with self.assertRaisesRegex(VIEW.ConversionError, "earlier terminal work evidence"):
+            VIEW.project(events, SCHEMA)
+
+    def test_object_resolution_allows_sequential_non_overlapping_waits(self):
+        # A waits on B, resolves, becomes terminal; then B waits on A and
+        # resolves. The waits never overlap, so both prove. A global
+        # historical cycle check would falsely reject this; the timeline
+        # accepts it because each target is last-terminal at its resolution.
+        b_seed = row("item", ITEM_B, 1, 1, author="role:worker")
+        b_done = row("transition", ITEM_B, 2, 2, author="role:worker", status="done")
+        b_comp = row("completion", ITEM_B, 2, 3, author="role:worker", status="done",
+                     **proof_fields({}))
+        b_projection = VIEW.project([b_seed, b_done, b_comp], SCHEMA)[0]
+        b_digest = hashlib.sha256(canonical(b_projection)).hexdigest()
+        wait_ab = {"kind": "object_resolved", "subject": {"type": "work_item", "id": ITEM_B}}
+        proof_ab = {"event": ITEM_B, "rev": 2, "state": "done", "digest": b_digest}
+        a_waiter = resolution_thread(wait_ab, proof_ab, seq=4, item=ITEM_A)
+        a_done = row("transition", ITEM_A, 4, 8, author="role:worker", status="done")
+        a_comp = row("completion", ITEM_A, 4, 9, author="role:worker", status="done",
+                     **proof_fields({}))
+        interim = sorted([b_seed, b_done, b_comp] + a_waiter + [a_done, a_comp],
+                         key=lambda entry: entry["seq"])
+        repaired: dict[str, list] = {}
+        for entry in interim:
+            repaired.setdefault(entry["body"]["item"], []).append(entry)
+        for lineage in repaired.values():
+            previous = None
+            for entry in sorted(lineage, key=lambda entry: entry["seq"]):
+                entry["refs"] = [] if previous is None else [previous]
+                previous = entry["id"]
+        interim_views = VIEW.project(interim, SCHEMA)
+        a_projection = [view for view in interim_views if view["item"] == ITEM_A][0]
+        self.assertEqual((a_projection["status"], a_projection["rev"]), ("done", 4))
+        a_digest = hashlib.sha256(canonical(a_projection)).hexdigest()
+        wait_ba = {"kind": "object_resolved", "subject": {"type": "work_item", "id": ITEM_A}}
+        proof_ba = {"event": ITEM_A, "rev": 4, "state": "done", "digest": a_digest}
+        bundle_ba = {"wait_rev": 4,
+                     "wait_digest": hashlib.sha256(canonical(wait_ba)).hexdigest(),
+                     "evidence": proof_ba}
+        b_reopen = row("transition", ITEM_B, 3, 10, author="role:worker", status="open",
+                       reason="reopen b for sequential wait")
+        b_blocked = row("transition", ITEM_B, 4, 11, author="role:worker",
+                        status="blocked", holder="role:worker")
+        b_wait = row("wait", ITEM_B, 4, 12, author="role:worker", status="blocked",
+                     body=json.dumps(wait_ba))
+        b_res = row("transition", ITEM_B, 5, 13, author="role:worker", holder="role:worker",
+                    status="open", reason=VIEW.WAIT_RESOLUTION_REASON,
+                    **proof_fields(bundle_ba))
+        events = sorted(interim + [b_reopen, b_blocked, b_wait, b_res],
+                        key=lambda entry: entry["seq"])
+        repaired = {}
+        for entry in events:
+            repaired.setdefault(entry["body"]["item"], []).append(entry)
+        for lineage in repaired.values():
+            previous = None
+            for entry in sorted(lineage, key=lambda entry: entry["seq"]):
+                entry["refs"] = [] if previous is None else [previous]
+                previous = entry["id"]
+        views = VIEW.project(events, SCHEMA)
+        waiter_view = [view for view in views if view["item"] == ITEM_B][0]
+        self.assertEqual(waiter_view["wait_resolution"]["evidence"], proof_ba)
+
+    def test_object_resolution_rejects_overlapping_active_waits(self):
+        # Both completions precede both resolutions, yet the waits overlap:
+        # at the second resolution the target's last validated state is open,
+        # not the claimed terminal. Timeline validation rejects the overlap
+        # without a separate global cycle check.
+        def terminal_digest(item):
+            seed = row("item", item, 1, 1, author="role:worker")
+            done = row("transition", item, 2, 2, author="role:worker", status="done")
+            completion = row("completion", item, 2, 3, author="role:worker",
+                             status="done", **proof_fields({}))
+            projection = VIEW.project([seed, done, completion], SCHEMA)[0]
+            return hashlib.sha256(canonical(projection)).hexdigest()
+
+        digest_a, digest_b = terminal_digest(ITEM_A), terminal_digest(ITEM_B)
+
+        def cycled(item, waits_on, digest, seqs):
+            seed_at, done_at, comp_at, reopen_at, blocked_at, wait_at, res_at = seqs
+            seed = row("item", item, 1, seed_at, author="role:worker")
+            done = row("transition", item, 2, done_at, author="role:worker", status="done")
+            completion = row("completion", item, 2, comp_at, author="role:worker",
+                             status="done", **proof_fields({}))
+            reopen = row("transition", item, 3, reopen_at, author="role:worker",
+                         status="open", reason=f"reopen {item[-4:]}")
+            wait_obj = {"kind": "object_resolved",
+                        "subject": {"type": "work_item", "id": waits_on}}
+            evidence = {"event": waits_on, "rev": 2, "state": "done", "digest": digest}
+            bundle = {"wait_rev": 4,
+                      "wait_digest": hashlib.sha256(canonical(wait_obj)).hexdigest(),
+                      "evidence": evidence}
+            blocked = row("transition", item, 4, blocked_at, author="role:worker",
+                          status="blocked", holder="role:worker")
+            wait = row("wait", item, 4, wait_at, author="role:worker",
+                       status="blocked", body=json.dumps(wait_obj))
+            resolution = row("transition", item, 5, res_at, author="role:worker",
+                             holder="role:worker", status="open",
+                             reason=VIEW.WAIT_RESOLUTION_REASON, **proof_fields(bundle))
+            return [seed, done, completion, reopen, blocked, wait, resolution]
+
+        rows_a = cycled(ITEM_A, ITEM_B, digest_b, [1, 2, 3, 7, 8, 9, 10])
+        rows_b = cycled(ITEM_B, ITEM_A, digest_a, [4, 5, 6, 11, 12, 13, 14])
+        events = sorted(rows_a + rows_b, key=lambda entry: entry["seq"])
+        # Repair native predecessor links per item after interleaving.
+        by_item: dict[str, list] = {}
+        for entry in events:
+            by_item.setdefault(entry["body"]["item"], []).append(entry)
+        for lineage in by_item.values():
+            previous = None
+            for entry in sorted(lineage, key=lambda entry: entry["seq"]):
+                entry["refs"] = [] if previous is None else [previous]
+                previous = entry["id"]
+        with self.assertRaisesRegex(VIEW.ConversionError, "terminal work evidence"):
+            VIEW.project(events, SCHEMA)
 
     def test_live_worker_cannot_take_another_roles_held_open_item(self):
         def history(holder):

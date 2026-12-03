@@ -66,8 +66,18 @@ seeds start open and unheld. For live ``role:worker`` transitions, ``doing``
 assigns ``role:worker``, ``blocked`` retains the existing holder or assigns
 ``role:worker``, and ordinary open or terminal transitions release the holder.
 An evidenced ``mizu:wait-resolution-v1`` transition is the sole exception: it
-reopens a blocked revision for its current holder. A worker cannot transition
-an open item held by another principal. Live wait overlays cannot change the
+reopens a blocked revision for its current holder. Live evidence must match a
+trusted snapshot/message lookup or the exact terminal projection that is the
+target's last validated state before the resolution sequence: the selected
+``rev``/``state``/``digest`` of a fully replayed target history proven complete
+before the resolution, including a valid archived terminal inventory
+projection. A prior terminal later reopened before the resolution does not
+prove it; an immutable terminal proof stays valid when the target reopens only
+after the resolution. Claims against incomplete, unsealed, active or missing
+targets fail closed. Sequential non-overlapping waits are allowed; overlapping
+active waits cannot both prove terminal evidence.
+A worker cannot transition an open item held by another principal. Live wait
+overlays cannot change the
 holder, and completion metadata cannot claim one.
 Host-authored archival rows remain projections and keep their recorded holder.
 Its byte bound
@@ -87,9 +97,13 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import re
 import sys
-from collections.abc import Iterable
+from bisect import bisect_left
+from collections.abc import Callable, Iterable
+from functools import cache
+from pathlib import Path
 
 from convert_work import (
     CHAIN_SEAL_REASON, ConversionError, IDENTIFIER, ITEM_ID, MAX_EVENT_BYTES,
@@ -100,6 +114,8 @@ from convert_work import (
     origin_field, reject_constant, scope_field, validate,
 )
 
+from mizu.fs import DIGEST
+
 QUEUE = "work"
 PAGE_LIMIT = 512
 MAX_PAGES = 64
@@ -108,6 +124,7 @@ EVENT_KINDS = frozenset({"item", "transition", "wait", "completion"})
 KINDS = EVENT_KINDS
 TERMINAL = frozenset({"done", "dropped"})
 WAIT_RESOLUTION_REASON = "mizu:wait-resolution-v1"
+FactLookup = Callable[[str], dict | None]
 
 
 class Parser(argparse.ArgumentParser):
@@ -428,7 +445,45 @@ def checked_proof_bundle(body: dict) -> dict | None:
     return bundle
 
 
-def checked_wait_resolution(current: dict, row: dict, body: dict) -> dict | None:
+def lookup_fact(lookup: FactLookup | None, key: str, kind: str) -> dict:
+    """Read a trusted exact-key fact without exposing source errors."""
+    if lookup is None:
+        raise ConversionError(f"{kind} resolution fact source is unavailable")
+    try:
+        fact = lookup(key)
+    except Exception:
+        raise ConversionError(f"{kind} resolution fact source is unavailable") from None
+    if not isinstance(fact, dict):
+        raise ConversionError(f"{kind} resolution fact is missing")
+    return fact
+
+
+def is_digest(value) -> bool:
+    return isinstance(value, str) and DIGEST.fullmatch(value) is not None
+
+
+def terminal_digest_of(view: dict) -> str:
+    """SHA-256 of one terminal projection's canonical JSON (with trailing LF)."""
+    return hashlib.sha256(canonical(view)).hexdigest()
+
+
+def record_terminal(proofs: list | None, rev: int, state: str, view: dict, seq: int) -> str:
+    """Append one fully replayed terminal projection and return its digest."""
+    digest = terminal_digest_of(view)
+    if proofs is not None:
+        proofs.append((rev, state, digest, seq))
+    return digest
+
+
+def record_state(timeline: list | None, rev: int, state: str, digest: str | None,
+                 seq: int) -> None:
+    """Append a bounded state fact; only completed terminal states need a digest."""
+    if timeline is not None:
+        timeline.append((rev, state, digest, seq))
+
+
+def checked_wait_resolution(current: dict, row: dict, body: dict,
+                            verify_resolution=None) -> dict | None:
     """Verify a live resolution's exact wait binding and bounded evidence bundle."""
     has_proof = "proof" in body or "proof_bundle" in body
     marked = body.get("reason") == WAIT_RESOLUTION_REASON
@@ -459,15 +514,30 @@ def checked_wait_resolution(current: dict, row: dict, body: dict) -> dict | None
             or not isinstance(evidence.get("message_id"), str)
             or not MESSAGE_ID.fullmatch(evidence["message_id"])):
         raise ConversionError("outside-fact resolution lacks its matching message reference")
-    if row.get("author") == "role:worker" and current.get("holder") != row["author"]:
-        raise ConversionError("live wait resolution was not authored by its holder")
+    if row.get("author") == "role:worker":
+        if current.get("holder") != row["author"]:
+            raise ConversionError("live wait resolution was not authored by its holder")
+        if verify_resolution is None:
+            raise ConversionError("live wait resolution verifier is unavailable")
+        verify_resolution(wait, evidence, row["seq"])
     return bundle
 
 
 def replay_item(events: list[tuple[dict, dict]], schema: dict,
                 inventory_ids: set[str],
-                reopen_markers: dict[str, dict] | None = None) -> dict:
-    """Replay one candidate and verify every completion challenge marker."""
+                reopen_markers: dict[str, dict] | None = None, *,
+                verify_resolution=None, terminal_proofs: list | None = None,
+                state_timeline: list | None = None) -> dict:
+    """Replay one candidate and verify every completion challenge marker.
+
+    When ``terminal_proofs`` is given, every fully replayed terminal
+    projection is appended as ``(rev, state, digest, seq)`` in replay order.
+    When ``state_timeline`` is given, every fully replayed state is appended
+    as ``(rev, state, digest, seq)`` in replay order. Both summaries stay
+    bounded by the candidate's own events (at most its revisions) and let
+    callers validate exact terminal-at-resolution evidence without rescanning
+    history per claim.
+    """
     current = None
     reopen_markers = {} if reopen_markers is None else reopen_markers
     used_reopens = set()
@@ -490,6 +560,11 @@ def replay_item(events: list[tuple[dict, dict]], schema: dict,
             # Inventory projections do not carry lifecycle events such as waits.
             blocked_wait_pending = False
             wait_seen = False
+            digest = (record_terminal(terminal_proofs, current["rev"], current["status"],
+                                      current, row["seq"])
+                      if current["status"] in TERMINAL else None)
+            record_state(state_timeline, current["rev"], current["status"],
+                         digest, row["seq"])
         elif kind == "item":
             if current is not None:
                 raise ConversionError("duplicate work item seed")
@@ -497,6 +572,8 @@ def replay_item(events: list[tuple[dict, dict]], schema: dict,
                 raise ConversionError("work item seed is not at revision 1")
             check_live_seed(row, body)
             current = dict(body)
+            record_state(state_timeline, current["rev"], current["status"],
+                         None, row["seq"])
             blocked_wait_pending = current["status"] == "blocked"
             wait_seen = False
         elif kind == "transition":
@@ -506,7 +583,7 @@ def replay_item(events: list[tuple[dict, dict]], schema: dict,
                 raise ConversionError("work transition revision gap")
             check_immutable_fields(current, body, has_description=True)
             check_transition_scope(current, body)
-            resolution = checked_wait_resolution(current, row, body)
+            resolution = checked_wait_resolution(current, row, body, verify_resolution)
             if (("proof" in body or "proof_bundle" in body) and resolution is None):
                 raise ConversionError("work transition carries completion proof fields")
             previous_status = current["status"]
@@ -571,6 +648,8 @@ def replay_item(events: list[tuple[dict, dict]], schema: dict,
                 and body.get("scope") is not None
             )
             current = replacement
+            record_state(state_timeline, current["rev"], current["status"],
+                         None, row["seq"])
             blocked_wait_pending = current["status"] == "blocked"
             terminal_completion_pending = current["status"] in TERMINAL
             wait_seen = False
@@ -589,6 +668,8 @@ def replay_item(events: list[tuple[dict, dict]], schema: dict,
             if body["status"] != current["status"]:
                 raise ConversionError("work wait disagrees with the current status")
             current = {**current, "wait": parsed_wait(body.get("body"), schema)}
+            record_state(state_timeline, current["rev"], current["status"],
+                         None, row["seq"])
             blocked_wait_pending = False
             wait_seen = True
         else:
@@ -648,6 +729,10 @@ def replay_item(events: list[tuple[dict, dict]], schema: dict,
                     updated.pop(name, None)
             updated.pop("wait", None)
             current = updated
+            digest = record_terminal(terminal_proofs, current["rev"], current["status"],
+                                     current, row["seq"])
+            record_state(state_timeline, current["rev"], current["status"],
+                         digest, row["seq"])
             terminal_completion_pending = False
     if legacy_done_scope_pending:
         raise ConversionError("legacy done scope introduction requires completion metadata")
@@ -666,18 +751,56 @@ def prior_complete_view(legacy: list[tuple[dict, dict]],
                         inventories: list[tuple[dict, dict]],
                         schema: dict, inventory_ids: set[str],
                         sealed: list[tuple[dict, dict]] | None = None,
-                        reopen_markers: dict[str, dict] | None = None) -> dict | None:
-    """Rank only candidates whose full lifecycle replay has succeeded."""
+                        reopen_markers: dict[str, dict] | None = None, *,
+                        sealed_at: int = 0, verify_resolution=None) -> tuple[dict, dict, list] | None:
+    """Rank fully replayed candidates and retain their bounded evidence indexes.
+
+    The terminal summary maps exact ``(rev, state, digest)`` to the sequence
+    that proves completion (at least the seal when a sealed chain is required).
+    The state timeline records only the winning candidate at each point, using
+    the same revision/source/sequence ranking as the current view. It stores
+    ``(proven, seq, rev, state, digest)`` so object evidence can validate its
+    target's exact state without rescanning history per claim.
+    """
     candidates = []
     archival_error = None
+    terminal_union: dict[tuple, int] = {}
+    timeline_events: list = []
+
+    def merge(proofs: list, effective: str | None = None) -> None:
+        for rev, state, digest, seq in proofs:
+            proven = max(seq, sealed_at) if effective == "sealed" else seq
+            key = (rev, state, digest)
+            previous = terminal_union.get(key)
+            terminal_union[key] = proven if previous is None else min(previous, proven)
+
+    def merge_timeline(timeline: list, source: str, rank: int,
+                       effective: str | None = None) -> None:
+        for rev, state, digest, seq in timeline:
+            proven = max(seq, sealed_at) if effective == "sealed" else seq
+            timeline_events.append((proven, seq, source, rank, rev, state, digest))
+
     chain = legacy if any(body["kind"] == "item" for _, body in legacy) else []
     if chain:
+        proofs: list = []
+        timeline: list = []
         try:
-            view = replay_item(chain, schema, inventory_ids)
+            view = replay_item(chain, schema, inventory_ids, terminal_proofs=proofs,
+                               state_timeline=timeline)
         except ConversionError as exc:
             archival_error = exc
         else:
+            merge(proofs)
+            merge_timeline(timeline, "legacy", 1)
             candidates.append((view["rev"], 1, chain[-1][0]["seq"], view))
+    # Each already-validated inventory row is an immutable rank-0 candidate.
+    for inv_row, inv_body in inventories:
+        state = inv_body["status"]
+        digest = terminal_digest_of(inv_body) if state in TERMINAL else None
+        if digest is not None:
+            merge([(inv_body["rev"], state, digest, inv_row["seq"])])
+        timeline_events.append((inv_row["seq"], inv_row["seq"], inv_row["id"], 0,
+                                inv_body["rev"], state, digest))
     snapshot = max(inventories,
                    key=lambda value: (value[1]["rev"], value[0]["seq"]),
                    default=None)
@@ -685,10 +808,33 @@ def prior_complete_view(legacy: list[tuple[dict, dict]],
         view = replay_item([snapshot], schema, inventory_ids)
         candidates.append((view["rev"], 0, snapshot[0]["seq"], view))
     if sealed:
-        view = replay_item(sealed, schema, inventory_ids, reopen_markers)
+        proofs = []
+        sealed_timeline: list = []
+        view = replay_item(sealed, schema, inventory_ids, reopen_markers,
+                           verify_resolution=verify_resolution, terminal_proofs=proofs,
+                           state_timeline=sealed_timeline)
+        merge(proofs, "sealed")
+        merge_timeline(sealed_timeline, "sealed", 2, "sealed")
         candidates.append((view["rev"], 2, sealed[-1][0]["seq"], view))
     if candidates:
-        return max(candidates, key=lambda candidate: candidate[:3])[3]
+        _, _, _, view = max(candidates, key=lambda candidate: candidate[:3])
+        winner = None
+        winning_timeline = []
+        for proven, seq, source, rank, rev, state, digest in sorted(
+                timeline_events, key=lambda value: (value[0], value[1])):
+            # A terminal transition is provisional until its immediate
+            # completion receipt; it cannot become the selected state yet.
+            if state in TERMINAL and digest is None:
+                continue
+            candidate = (rev, rank, seq, state, digest)
+            # A validated candidate only advances revisions/sequences, so its
+            # ranking key is monotone and the winner never needs a full rescan.
+            if winner is None or candidate[:3] > winner[:3]:
+                winner = candidate
+            selected_state = (winner[0], winner[3], winner[4])
+            if not winning_timeline or winning_timeline[-1][2:] != selected_state:
+                winning_timeline.append((proven, seq, *selected_state))
+        return view, dict(terminal_union), winning_timeline
     if archival_error is not None:
         raise archival_error
     return None
@@ -700,8 +846,25 @@ def non_live_message_ids(v2_ids: set[str], seal_ids: set[str],
     return set().union(v2_ids, seal_ids, legacy_ids, inventory_ids)
 
 
-def project(messages, schema=None) -> list[dict]:
-    """Replay complete sealed chains and ordinary work rows into current views."""
+def project(messages, schema=None, *, snapshot_lookup: FactLookup | None = None,
+            message_lookup: FactLookup | None = None) -> list[dict]:
+    """Replay work history with optional trusted exact-id lookups.
+
+    The snapshot lookup returns a retained binding (``id``, ``code_digest``);
+    the message lookup returns an authenticated, readable queue message envelope.
+    Both return None or raise when they cannot establish the fact. These inputs
+    must come from trusted storage or results, not from the worker's proof.
+    Object evidence requires the target's complete work thread in ``messages``:
+    the exact ``rev``/``state``/``digest`` terminal projection that is the
+    target's last validated state before the resolution sequence, proven
+    complete before that sequence by a fully replayed target history. A prior
+    terminal later reopened before the resolution does not prove it; an
+    immutable terminal proof stays valid when the target reopens only after
+    the resolution. A valid archived terminal inventory projection also proves
+    a resolution. Incomplete, unsealed, active or missing targets do not.
+    Validation uses bounded per-item summaries (terminal revisions plus a
+    state timeline) and never rescans history per claim.
+    """
     schema = declaration() if schema is None else schema
     seen: set[str] = set()
     v2_events: dict[str, list[tuple[dict, dict]]] = {}
@@ -748,7 +911,61 @@ def project(messages, schema=None) -> list[dict]:
             if author != expected_author:
                 raise ConversionError(
                     "work message author does not match its archival/live writer policy")
+    # Bounded per-item terminal summaries. Each object claim records its
+    # resolution sequence and terminal reference for validation below.
+    object_claims: list[tuple[int, dict]] = []
+
+    def verify_resolution(wait, evidence, seq):
+        kind = wait.get("kind")
+        if kind == "code_change":
+            baseline = wait.get("digest")
+            if (set(evidence) != {"snapshot_id", "code_digest"}
+                    or not all(is_digest(value) for value in evidence.values())
+                    or not is_digest(baseline) or evidence["code_digest"] == baseline):
+                raise ConversionError("code-change resolution does not identify changed code")
+            snapshot_id = evidence["snapshot_id"]
+            binding = lookup_fact(snapshot_lookup, snapshot_id, "code-change")
+            if binding.get("id") != snapshot_id or binding.get("code_digest") != evidence["code_digest"]:
+                raise ConversionError("code-change resolution snapshot binding mismatch")
+        elif kind == "outside_fact":
+            observation = wait.get("observation")
+            message_id = evidence.get("message_id")
+            queue = wait.get("queue")
+            if (set(evidence) != {"queue", "message_id"}
+                    or not isinstance(queue, str) or not queue
+                    or evidence["queue"] != queue or not isinstance(message_id, str)
+                    or not MESSAGE_ID.fullmatch(message_id)
+                    or not isinstance(observation, str) or not observation.strip()):
+                raise ConversionError("outside-fact resolution lacks its matching message reference")
+            message = lookup_fact(message_lookup, message_id, "outside-fact")
+            body = message.get("body")
+            if (message.get("id") != message_id or message.get("queue") != queue
+                    or message.get("author") not in ("operator", "host")
+                    or message.get("removed", False) is not False
+                    or not isinstance(body, dict) or body.get("body") != observation):
+                raise ConversionError("outside-fact resolution message does not match the wait")
+        elif kind == "object_resolved":
+            target = evidence.get("event")
+            if (set(evidence) != {"event", "digest", "rev", "state"}
+                    or not isinstance(target, str) or not ITEM_ID.fullmatch(target)
+                    or wait.get("subject") != {"type": "work_item", "id": target}
+                    or not is_digest(evidence["digest"])
+                    or type(evidence["rev"]) is not int
+                    or not 1 <= evidence["rev"] <= MAX_REVISIONS
+                    or evidence["state"] not in ("done", "dropped")):
+                raise ConversionError("object resolution lacks its matching terminal reference")
+            object_claims.append((seq, evidence))
+        else:
+            raise ConversionError("unsupported live wait resolution kind")
+
     states: dict[str, dict] = {}
+    # Exact terminal evidence per item: (rev, state, digest) -> proven-complete seq.
+    # Bounded per-item state timelines: sorted (proven, seq, rev, state, digest).
+    # Both are built once per item during its own replay; validation below only
+    # looks up the claimed revisions and their timeline predecessor, never
+    # rescanning history per claim.
+    terminal_index: dict[str, dict[tuple, int]] = {}
+    timeline_index: dict[str, list] = {}
     items = set(all_items) | set(seals)
     for item in sorted(items):
         events = v2_events.get(item, [])
@@ -783,30 +1000,76 @@ def project(messages, schema=None) -> list[dict]:
             candidate_ids.update(row["id"] for row, _ in live_rows)
             candidate = [(row, body) for row, body in item_rows
                          if row["id"] in candidate_ids]
-            view = prior_complete_view(legacy, inventory, schema, inventory_ids,
-                                       candidate, markers)
+            selected = prior_complete_view(legacy, inventory, schema, inventory_ids,
+                                           candidate, markers, sealed_at=seal_row["seq"],
+                                           verify_resolution=verify_resolution)
+            # prior_complete_view raises when no complete candidate exists.
+            assert selected is not None
+            view, terminals, timeline = selected
+            states[item] = view
+            terminal_index[item] = terminals
+            timeline_index[item] = timeline
         elif events:
             if live_rows:
                 raise ConversionError("live work events require a complete sealed v2 chain")
-            view = prior_complete_view(legacy, inventory, schema, inventory_ids)
-            if view is None:
+            selected = prior_complete_view(legacy, inventory, schema, inventory_ids)
+            if selected is None:
                 raise ConversionError("v2 work chain has no complete seal or legacy view")
+            view, terminals, timeline = selected
+            states[item] = view
+            terminal_index[item] = terminals
+            timeline_index[item] = timeline
         elif legacy or inventory:
             if live_rows:
                 raise ConversionError("live work events require a sealed v2 chain")
-            view = prior_complete_view(legacy, inventory, schema, inventory_ids)
-            if view is None:
+            selected = prior_complete_view(legacy, inventory, schema, inventory_ids)
+            if selected is None:
                 raise ConversionError("work history has no complete v1 or inventory view")
+            view, terminals, timeline = selected
+            states[item] = view
+            terminal_index[item] = terminals
+            timeline_index[item] = timeline
         else:
             validate_native_events(live_rows)
-            view = replay_item(live_rows, schema, inventory_ids)
-        states[item] = view
+            proofs: list = []
+            timeline: list = []
+            replayed = replay_item(live_rows, schema, inventory_ids,
+                                   verify_resolution=verify_resolution,
+                                   terminal_proofs=proofs,
+                                   state_timeline=timeline)
+            states[item] = replayed
+            terminal_index[item] = {(rev, state, digest): seq
+                                    for rev, state, digest, seq in proofs}
+            timeline_index[item] = sorted((seq, seq, rev, state, digest)
+                                          for rev, state, digest, seq in timeline)
+
+    # Every object claim must name the exact terminal projection that is the
+    # target's last validated state before the resolution sequence. A prior
+    # terminal later reopened before the resolution does not prove it; an
+    # immutable terminal proof stays valid when the target reopens only after
+    # the resolution. Valid archived inventory projections also prove a
+    # resolution; incomplete, unsealed, active or missing targets do not. The
+    # bounded per-item summaries above make each claim one terminal lookup
+    # plus one timeline predecessor lookup. Sequential non-overlapping waits
+    # are allowed: overlapping active waits cannot both prove terminal
+    # evidence, so no separate global cycle check is needed.
+    for seq, evidence in object_claims:
+        target = evidence["event"]
+        key = (evidence["rev"], evidence["state"], evidence["digest"])
+        proven = terminal_index.get(target, {}).get(key)
+        if proven is None or proven >= seq:
+            raise ConversionError("object resolution lacks matching earlier terminal work evidence")
+        timeline = timeline_index.get(target, [])
+        previous = bisect_left(timeline, (seq,)) - 1
+        if previous < 0 or timeline[previous][2:] != key:
+            raise ConversionError("object resolution lacks matching earlier terminal work evidence")
     return [states[item] for item in sorted(states)]
 
 
 def project_query_pages(pages: Iterable[tuple[str | None, dict]], item: str,
-                        schema: dict) -> list[dict]:
-    """Replay a complete same-query cursor chain, or refuse inconsistent history."""
+                        schema: dict, *, snapshot_lookup: FactLookup | None = None,
+                        message_lookup: FactLookup | None = None) -> list[dict]:
+    """Replay one complete query thread using the same trusted external lookups."""
     if not isinstance(item, str) or not ITEM_ID.fullmatch(item):
         raise ConversionError("malformed work item id")
     if not isinstance(schema, dict):
@@ -862,7 +1125,8 @@ def project_query_pages(pages: Iterable[tuple[str | None, dict]], item: str,
 
     if view_at is None or expected is not None:
         raise ConversionError("work query history is incomplete")
-    return project([rows[seq] for seq in sorted(rows)], schema)
+    return project([rows[seq] for seq in sorted(rows)], schema,
+                   snapshot_lookup=snapshot_lookup, message_lookup=message_lookup)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -873,7 +1137,20 @@ def main(argv: list[str] | None = None) -> int:
         pages = integer(args.pages if args.pages is not None else MAX_PAGES,
                         1, MAX_PAGES, "--pages")
         schema = declaration()
-        items = project(read_messages(args.project, pages), schema)
+
+        @cache
+        def fact_project():
+            from mizu import platform
+            from mizu.config import load
+            from mizu.project import Project
+
+            config_path = os.environ.get("MIZU_CONFIG")
+            config = load(Path(config_path) if config_path else platform.default_config_file())
+            return Project(config, args.project, read_only=True)
+
+        items = project(read_messages(args.project, pages), schema,
+                        snapshot_lookup=lambda key: fact_project().snapshots.binding(key),
+                        message_lookup=lambda key: fact_project().kernel_queues.message(key, "operator"))
         print(json.dumps({"project": args.project, "items": items},
                          ensure_ascii=True, sort_keys=True, allow_nan=False))
         return 0
