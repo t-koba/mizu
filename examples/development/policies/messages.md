@@ -116,24 +116,34 @@ Once `work` is authoritative, preserve these direct links
 throughout the thread. A wait is visible work context, not a kernel wait state
 or a gate that hides the item.
 
-Before cutover, the host converter appends conversion evidence; any native
-live thread remains non-authoritative. At cutover, `role:worker` is the sole
-live work-message writer in this example. The work queue grant is limited to
-`role:worker`, `host` and `operator`, not `role:*`, preserving the existing
-host/operator grants; other roles report findings through `proposals` or
-`notices`. The queue schema is unchanged, and replay still checks authenticated
-authorship: a native live event not authored by the worker refuses the view.
-A native live seed starts open and unheld. Each
-live transition's holder follows the source rule for its status: `doing` assigns
-`role:worker`, `blocked` keeps an existing holder or assigns `role:worker`, and
-ordinary open or closing transitions release the holder. An evidenced
-`mizu:wait-resolution-v1` event is the sole blocked-to-open exception and keeps
-the holder. A worker cannot transition an open item held by another principal.
-Live wait overlays cannot change the holder, and completion metadata cannot
-claim one. These checks apply
-to authenticated live worker rows; host-authored deterministic inventory/v1/v2
-messages and chain seals remain archival conversion evidence, never live
-descendants, with their recorded holder kept as data.
+Before cutover, only host-authored conversion messages go in `work`; the
+dedicated store remains authoritative and the queue is a projection, not a live
+ledger. At cutover, `role:worker`
+becomes the sole live work-message writer in this example. The work queue
+grant is limited to `role:worker`, `host` and `operator`, not `role:*`, preserving
+the existing host/operator grants; other roles report findings through
+`proposals` or `notices`. Use generic `queue_write` to create a native
+thread: write an `item` seed at rev 1 with a new `wi_<32hex>` item id,
+`status="open"` and no holder. Each work event gets its own caller-supplied
+32-hex message id. For each update, append one `transition` at rev+1 with a ref
+to the current thread tail; immediately follow a blocked state with its required
+same-revision `wait`, or a terminal closure with its same-revision `completion`,
+before any later event. For a `continued` split, append the edge only after its
+exact source transition and completion and target state exist. On an uncertain
+write, use the exact retry rules above. Role policy chooses statuses, wait
+criteria and completion procedure; replay establishes authenticated record
+evidence and checks its format. The schema stays generic, and replay refuses a
+native live event not authored by the worker. Each live transition's holder
+follows its source rule:
+`doing` assigns `role:worker`, `blocked` keeps an existing holder or assigns
+`role:worker`, and ordinary open or closing transitions release the holder. An
+evidenced `mizu:wait-resolution-v1` event is the sole blocked-to-open exception
+and keeps the holder. A worker cannot transition an open item held by another
+principal. Live wait overlays cannot change the holder, and completion metadata
+cannot claim one. These checks apply to authenticated live worker rows;
+host-authored deterministic inventory/v1/v2 messages and chain seals remain
+archival conversion evidence, never live descendants, with their recorded
+holder kept as data.
 The deterministic conversion seal is a userland metadata message encoded with
 the existing schema: `kind=transition`, the reserved `reason="chain-seal-v1"`,
 a canonical JSON `body` containing manifest `version`, `count`, `last` and
