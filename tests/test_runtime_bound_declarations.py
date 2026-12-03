@@ -1293,6 +1293,9 @@ GATE_DECLARATIONS = {
             'install staging / bounded abandoned-directory reaping per run'),
     },
     'check_unittest.py': {
+        'DEFAULT_SHARD_COUNT': (
+            '2', 'configured policy',
+            'test sharding / default count for explicit shard selection; --test-shard-count overrides'),
         'TIMING_SIDECAR_MAX_BYTES': (
             '1000000', 'safety', 'gate timing artifact / bounded sidecar read'),
         'TIMING_MAX_SECONDS': (
