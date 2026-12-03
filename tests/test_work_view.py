@@ -2613,20 +2613,45 @@ class ContinuationRules(unittest.TestCase):
             with self.assertRaisesRegex(VIEW.ConversionError, "removed"):
                 VIEW.project_by_id(query, ITEM_B, SCHEMA, direction="incoming")
 
-    def test_origins_are_reachable_through_bounded_predecessor_pages(self):
-        item_d = "wi_" + "d" * 32
-        item_c = "wi_" + "c" * 32
+    def test_revised_split_merge_inherits_origins_and_preserves_done_proof(self):
+        item_c, item_d, item_e = ("wi_" + letter * 32 for letter in "cde")
         adopted_message, other_message = "e" * 32, "f" * 32
-        a = self.source(ITEM_A, origin=adopted_message)
-        c = row("item", item_c, 1, 4, author="role:worker", origin=canonical(item_d).decode())
+        a = [
+            row("item", ITEM_A, 1, 1, author="role:worker", title="Initial title",
+                body="Initial description", scope="Accepted scope",
+                origin=canonical(adopted_message).decode()),
+            row("transition", ITEM_A, 2, 2, author="role:worker", status="doing",
+                holder="role:worker", title="Revised title", body="Revised description",
+                scope="Accepted scope", reason="Revise the active work"),
+            row("transition", ITEM_A, 3, 3, author="role:worker", status="continued",
+                title="Revised title", body="Revised description", scope="Accepted scope"),
+            row("completion", ITEM_A, 3, 4, author="role:worker", status="continued",
+                title="Revised title", body="Revised description", scope="Accepted scope"),
+        ]
         b = self.source(ITEM_B, seq=5, origin=ITEM_A)
-        d = self.source(item_d, seq=8, origin=other_message)
-        edges = (self.edge(a[1], b[0]), self.edge(a[1], d[0]),
-                 self.edge(b[1], c), self.edge(d[1], c))
+        c = row("item", item_c, 1, 8, author="role:worker", title="Split successor",
+                body="C description", origin=canonical(ITEM_A).decode())
+        d = self.source(item_d, seq=9, origin=other_message)
+        e = [
+            row("item", item_e, 1, 12, author="role:worker", title="Merged successor",
+                body="Merged description", origin=canonical(ITEM_B).decode()),
+            row("transition", item_e, 2, 13, author="role:worker", status="doing",
+                holder="role:worker", title="Merged successor", body="Merged description",
+                reason="Take up merged work"),
+            row("transition", item_e, 3, 14, author="role:worker", status="done",
+                title="Merged successor", body="Merged description", reason="Finish merged work"),
+            row("completion", item_e, 3, 15, author="role:worker", status="done",
+                title="Merged successor", body="Merged description", reason="Finish merged work",
+                **proof_fields({})),
+        ]
+        # A splits into B and C; B and the pre-existing D merge into E.
+        edges = (self.edge(a[2], b[0]), self.edge(a[2], c),
+                 self.edge(b[1], e[0]), self.edge(d[1], e[0]))
+        events = [*a, *b, c, *d, *e]
 
         with tempfile.TemporaryDirectory() as root:
             store = QueueStore(Path(root), parse_queues(QUEUES))
-            for event in [*a, c, *b, *d]:
+            for event in events:
                 store.append("work", event["body"], event["author"],
                              id=event["id"], refs=event["refs"])
             for edge in edges:
@@ -2640,34 +2665,55 @@ class ContinuationRules(unittest.TestCase):
                 return query_queue(store, args["queue"], "role:worker",
                                    query=args["query"], cursor=args.get("cursor"))
 
-            pending, visited, origins = [item_c], set(), set()
-            while pending:
-                item = pending.pop()
-                if item in visited:
-                    continue
-                visited.add(item)
-                cursor = stamp = None
-                while True:
-                    view = VIEW.project_by_id(query, item, SCHEMA, direction="incoming",
-                                              limit=1, cursor=cursor)
-                    self.assertIsNotNone(view)
-                    self.assertNotEqual(view["item"]["status"], "dropped")
-                    origins.add(json.loads(view["item"]["origin"]))
-                    page = view["lineage"]
-                    self.assertLessEqual(len(page["edges"]), 1)
-                    if stamp is not None:
-                        self.assertEqual(page["view_at"], stamp)
-                    stamp = page["view_at"]
-                    pending.extend(edge["source_item"] for edge in page["edges"])
-                    cursor = page["next"]
-                    if cursor is None:
-                        break
+            projected = VIEW.project(events, SCHEMA, queue_query=query)
+            by_item = {view["item"]: view for view in projected}
+            self.assertEqual(by_item[ITEM_A]["title"], "Revised title")
+            self.assertEqual(by_item[ITEM_A]["body"], "Revised description")
+            self.assertEqual(by_item[ITEM_A]["status"], "continued")
+            self.assertEqual(by_item[item_e]["status"], "done")
+            self.assertEqual(by_item[item_e]["proof"], e[-1]["body"]["proof"])
+            self.assertEqual(by_item[item_e]["proof_bundle"], canonical({}).decode())
+            self.assertTrue(all(view["status"] != "dropped" for view in projected))
 
-            self.assertEqual(visited, {ITEM_A, ITEM_B, item_d, item_c})
-            self.assertIn(adopted_message, origins)
-            self.assertIn(other_message, origins)
+            def inherited_from(final_item):
+                pending, visited, origins = [final_item], set(), set()
+                while pending:
+                    item = pending.pop()
+                    if item in visited:
+                        continue
+                    visited.add(item)
+                    cursor = stamp = None
+                    while True:
+                        view = VIEW.project_by_id(query, item, SCHEMA, direction="incoming",
+                                                  limit=1, cursor=cursor)
+                        self.assertIsNotNone(view)
+                        self.assertNotEqual(view["item"]["status"], "dropped")
+                        if item == ITEM_A:
+                            self.assertEqual(view["item"]["title"], "Revised title")
+                            self.assertEqual(view["item"]["body"], "Revised description")
+                        origin = view["item"].get("origin")
+                        if origin is not None:
+                            origins.add(json.loads(origin))
+                        page = view["lineage"]
+                        if stamp is not None:
+                            self.assertEqual(page["view_at"], stamp)
+                        stamp = page["view_at"]
+                        pending.extend(edge["source_item"] for edge in page["edges"])
+                        cursor = page["next"]
+                        if cursor is None:
+                            break
+                return visited, origins
+
+            c_visited, c_origins = inherited_from(item_c)
+            e_visited, e_origins = inherited_from(item_e)
+            self.assertEqual(c_visited, {ITEM_A, item_c})
+            self.assertEqual(e_visited, {ITEM_A, ITEM_B, item_d, item_e})
+            self.assertIn(adopted_message, c_origins)
+            self.assertIn(adopted_message, e_origins)
+            self.assertIn(other_message, e_origins)
             self.assertTrue(all(queue in ("work", "work_lineage") for queue, _ in reads))
-            self.assertTrue(any(queue == "work_lineage" and scope == item_c for queue, scope in reads))
+            self.assertTrue(any(queue == "work_lineage" and scope == item_e
+                                for queue, scope in reads))
 
 
 class PageRules(unittest.TestCase):
