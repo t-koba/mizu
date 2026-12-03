@@ -46,8 +46,14 @@ nothing here specially.
   queue can reference fails closed before appending. An unchanged projection
   that already links all other candidates is reused. **Re-run inventory
   conversion once on existing projects with v1-only inventory:** those rows
-  stay archival and do not provide a replay view on their own. This does not
-  replace chain conversion or change authority. Chain mode (`--project-root DIR
+  stay archival and do not provide a replay view on their own. Before removing
+  a preexisting v2 projection, inspect the `--dry-run` plan and run conversion
+  normally while the old row is still live; the plan must have a new id and refs
+  containing that row and every older replayable candidate. The new bridge keeps
+  those tombstones visible. If the plan reuses the old id or exceeds the refs
+  bound, keep the existing row: removing it first can expose older state after
+  its tombstone expires. This does not replace chain conversion or change
+  authority. Chain mode (`--project-root DIR
   --item wi_<32hex>`) replays one stored item's creation record, numbered
   revisions and optional retirement sidecar into declared `item`, `transition`,
   `wait` and `completion` messages,

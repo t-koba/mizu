@@ -235,10 +235,14 @@ fact will become true, and do not change the item to `blocked` merely because
 that fact is absent. Both shipped `work` declarations use `retain_days = 0`, so
 messages do not expire by age; before cutover, only `host` and `operator` may
 explicitly remove conversion messages, and only when no conversion proof or
-cutover depends on them. At cutover, an unresolved thread stays until policy
-retires it. Any later worker removal grant is also policy: do not remove a
-message while its item is open or its history is still needed for provenance,
-review or another retained work proof.
+cutover depends on them. Before retiring a preexisting v2 inventory projection,
+inspect a dry-run conversion plan and apply a normal conversion that appends a
+new bridge referencing the old row and every older replayable candidate. If no
+new id is planned or the refs bound is exceeded, keep the row; removing it
+first can expose an older state when its tombstone expires. At cutover, an
+unresolved thread stays until policy retires it. Any later worker removal grant
+is also policy: do not remove a message while its item is open or its history is
+still needed for provenance, review or another retained work proof.
 
 `proposals` and `notices` wake `role:worker`. Once `work` is authoritative, an
 outside fact about a specific item should include the seed message's id in

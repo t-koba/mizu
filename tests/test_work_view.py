@@ -785,6 +785,76 @@ class WorkView(Fixture):
                        sealed_transition_id, seal_id, *(entry["id"] for entry in stale)}
         self.assertTrue(all(queue._id_pointer(identifier) is None for identifier in retired_ids))
 
+    def test_preexisting_v2_projection_gets_a_bridge_before_retirement(self):
+        queue = self.project.kernel_queues
+        queue.queues["work"] = replace(queue.queues["work"], operation_retain_days=1)
+        ctx = self.context("worker")
+        item = "wi_" + "c" * 32
+        created = "2035-02-01T00:00:00+00:00"
+        removed = "2035-02-01T00:00:01+00:00"
+        aged = "2035-02-03T00:00:00+00:00"
+        retired = "2035-02-05T00:00:00+00:00"
+        final = "2035-02-08T00:00:00+00:00"
+
+        older = {"kind": "item", "item": item, "rev": 1,
+                 "title": "Older source view", "status": "open"}
+        older_id = VIEW.legacy_chain_message_id(item, 1, "item")
+        queue.append("work", older, "host", id=older_id, refs=[], now=created)
+        current = {"kind": "item", "item": item, "rev": 2,
+                   "title": "Existing v2 projection", "status": "doing"}
+        old_id = CONVERTER.inventory_id(current, [])
+        old = queue.append("work", current, "host", id=old_id, refs=[], now=created)
+        self.assertEqual(old["refs"], [])
+        self.assertNotIn(older_id, old["refs"])
+        other = {"kind": "item", "item": ITEM_B, "rev": 1,
+                 "title": "Unrelated", "status": "open"}
+        other_id = CONVERTER.inventory_id(other, [])
+        queue.append("work", other, "host", id=other_id, refs=[], now=created)
+
+        args = item_query(item, limit=1)
+        other_args = item_query(ITEM_B, limit=1)
+        with patch("mizu.kernel.queue_query.now", return_value=created):
+            self.assertEqual(VIEW.project_query_pages(query_pages(ctx, args), item, SCHEMA),
+                             [current])
+            self.assertEqual(CONVERTER.inventory_version(current, old_id, old["refs"]), 2)
+            bridge = CONVERTER.inventory_plan(queue, current)
+        self.assertNotEqual(bridge["id"], old_id)
+        self.assertEqual(set(bridge["refs"]), {old_id, older_id})
+        queue.append("work", bridge["body"], "host", id=bridge["id"],
+                     refs=bridge["refs"], now=created)
+
+        with patch("mizu.kernel.queue_query.now", return_value=created):
+            queue.remove(old_id, "operator", now=removed)
+            self.assertEqual(VIEW.project_query_pages(query_pages(ctx, args), item, SCHEMA),
+                             [current])
+            queue.remove(older_id, "operator", now=removed)
+            self.assertEqual(VIEW.project_query_pages(query_pages(ctx, args), item, SCHEMA),
+                             [current])
+            self.assertEqual(VIEW.project_query_pages(query_pages(ctx, other_args), ITEM_B, SCHEMA),
+                             [other])
+
+        with patch("mizu.kernel.queue_query.now", return_value=aged):
+            pages = query_pages(ctx, args)
+            self.assertEqual(VIEW.project_query_pages(pages, item, SCHEMA), [current])
+            visible_tombstones = {row["id"] for _, page in pages for row in page["rows"]
+                                  if row["removed"] is True}
+            self.assertTrue({old_id, older_id} <= visible_tombstones)
+            self.assertEqual(VIEW.project_query_pages(query_pages(ctx, other_args), ITEM_B, SCHEMA),
+                             [other])
+
+        queue.remove(bridge["id"], "operator", now=retired)
+        with patch("mizu.kernel.queue_query.now", return_value=final):
+            for _ in range(8):
+                pages = query_pages(ctx, args)
+                if not any(page["rows"] for _, page in pages):
+                    break
+            self.assertFalse(any(page["rows"] for _, page in pages))
+            self.assertEqual(VIEW.project_query_pages(pages, item, SCHEMA), [])
+            self.assertEqual(VIEW.project_query_pages(query_pages(ctx, other_args), ITEM_B, SCHEMA),
+                             [other])
+        self.assertTrue(all(queue._id_pointer(identifier) is None
+                            for identifier in (bridge["id"], old_id, older_id)))
+
     def test_fact_traversal_cannot_hide_disconnected_work_from_full_replay(self):
         queue = self.project.kernel_queues
         item = "wi_" + "d" * 32
