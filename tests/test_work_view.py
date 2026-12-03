@@ -635,7 +635,9 @@ class WorkView(Fixture):
     def test_worker_query_keeps_removed_inventory_bridge_until_all_stale_rows_are_gone(self):
         ctx = self.context("worker")
         queue = self.project.kernel_queues
+        queue.queues["work"] = replace(queue.queues["work"], operation_retain_days=30)
         created = "2020-01-01T00:00:00+00:00"
+        target_removed = "2020-02-15T00:00:00+00:00"
         aged = "2020-03-01T00:00:00+00:00"
         final = "2020-07-01T00:00:00+00:00"
         body = row("item", ITEM_A, 1, 1)["body"]
@@ -657,15 +659,19 @@ class WorkView(Fixture):
             # Superseded stale candidates stay ignored while their live bridge survives.
             queue.remove(stale[0]["id"], "operator", now=created)
             self.assertEqual(VIEW.project_query_pages(query_pages(ctx, args), ITEM_A, SCHEMA), [current])
-            queue.remove(stale[1]["id"], "operator", now=created)
-            self.assertEqual(VIEW.project_query_pages(query_pages(ctx, args), ITEM_A, SCHEMA), [current])
             other_pages = query_pages(ctx, item_query(ITEM_B))
             self.assertEqual(VIEW.project_query_pages(other_pages, ITEM_B, SCHEMA), [other])
 
+        # Expire one target before the bridge, but let the second target's
+        # newer removal keep its identity alive at the first aged query.
         queue.remove(bridge["id"], "operator", now=created)
+        queue.remove(stale[1]["id"], "operator", now=target_removed)
         with patch("mizu.kernel.queue_query.now", return_value=aged):
-            pages = query_pages(ctx, args)
+            pages = query_pages_after_retention(ctx, args)
             rows = {r["id"]: r for _, page in pages for r in page["rows"]}
+            self.assertIsNone(queue._id_pointer(stale[0]["id"]))
+            self.assertIsNotNone(queue._id_pointer(stale[1]["id"]))
+            self.assertIs(rows[stale[1]["id"]]["removed"], True)
             self.assertIs(rows[bridge["id"]]["removed"], True)
             self.assertFalse(any(not record["removed"] for record in rows.values()))
             with self.assertRaisesRegex(VIEW.ConversionError, "removed, null"):
@@ -675,12 +681,13 @@ class WorkView(Fixture):
 
         with patch("mizu.kernel.queue_query.now", return_value=final):
             for _ in range(4):
-                pages = query_pages(ctx, args)
+                pages = query_pages_after_retention(ctx, args)
                 if not any(page["rows"] for _, page in pages):
                     break
         self.assertFalse(any(page["rows"] for _, page in pages))
         self.assertEqual(VIEW.project_query_pages(pages, ITEM_A, SCHEMA), [])
         self.assertIsNone(queue._id_pointer(bridge["id"]))
+        self.assertIsNone(queue._id_pointer(stale[1]["id"]))
 
     def test_inventory_bridge_holds_archival_chains_and_independent_projections(self):
         ctx = self.context("worker")
