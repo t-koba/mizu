@@ -60,7 +60,7 @@ read = ["role:*", "operator", "host"]
 retain_days = 0         # lineage evidence has no age-based expiry
 remove = ["host", "operator"] # endpoint refs keep removed-edge tombstones until history retires
 replace = []            # edges are immutable
-query_indexes = ["source_item", "target_item"]
+query_indexes = ["source_item", "target_item", "source_event"]
 [queues.work_lineage.schema]
 kind = {type = "string", values = ["continuation"], required = true}
 source_item = {type = "string", max = 35, required = true}

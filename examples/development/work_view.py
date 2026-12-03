@@ -1325,13 +1325,12 @@ def _query_rows(pages: Iterable[tuple[str | None, dict]], item: str, schema: dic
     return [rows[seq] for seq in sorted(rows)]
 
 
-def _lineage_page(queue_query, lookup_event, item, direction, **options) -> dict:
-    """Check a direct page against exact events from validated work threads."""
-    try:
-        page = work_lineage.project_page(queue_query, item, direction, **options)
-    except ValueError as exc:
-        raise ConversionError(str(exc)) from exc
-    for edge in page["edges"]:
+def _validate_lineage_edges(edges, lookup_event, *, source_item=None, source_event=None):
+    for edge in edges:
+        if source_item is not None and edge["source_item"] != source_item:
+            raise ConversionError("lineage source item does not match the continued item")
+        if source_event is not None and edge["source_event"] != source_event:
+            raise ConversionError("lineage source event does not match the continued event")
         for end in ("source", "target"):
             endpoint, event, rev = (edge[f"{end}_{field}"] for field in ("item", "event", "rev"))
             match = lookup_event(endpoint, event)
@@ -1344,32 +1343,40 @@ def _lineage_page(queue_query, lookup_event, item, direction, **options) -> dict
             if end == "source" and (row["author"], body["kind"], body["status"]) != (
                     "role:worker", "transition", CONTINUED):
                 raise ConversionError("lineage source event is not a worker continued transition")
+
+
+def _lineage_page(queue_query, lookup_event, item, direction, **options) -> dict:
+    """Check a direct page against exact events from validated work threads."""
+    try:
+        page = work_lineage.project_page(queue_query, item, direction, **options)
+    except ValueError as exc:
+        raise ConversionError(str(exc)) from exc
+    _validate_lineage_edges(page["edges"], lookup_event)
+    return page
+
+
+def _lineage_source_event(queue_query, lookup_event, item, event) -> dict:
+    """Prove a continuation using the source-event index, not sibling scans."""
+    try:
+        page = work_lineage.project_source_event(queue_query, event)
+    except ValueError as exc:
+        raise ConversionError(str(exc)) from exc
+    _validate_lineage_edges(page["edges"], lookup_event,
+                            source_item=item, source_event=event)
     return page
 
 
 def _require_continuations(events: StateEvents, queue_query: QueueQuery | None, lookup_event,
                           *, witnessed=()) -> None:
-    """Prove existence without materializing or capping a successor list."""
+    """Prove each exact continuation through its indexed source-event edge."""
     for event, (_, body) in events.items():
         if body["status"] != CONTINUED or body["kind"] != "transition" or event in witnessed:
             continue
         if queue_query is None:
             raise ConversionError("continued work requires a lineage query")
-        cursor, view_at, seen = None, None, set()
-        while True:
-            page = _lineage_page(queue_query, lookup_event, body["item"], "outgoing",
-                                 limit=1, cursor=cursor)
-            if view_at is not None and page["view_at"] != view_at:
-                raise ConversionError("inconsistent lineage query view_at")
-            view_at = page["view_at"]
-            if any(edge["source_event"] == event for edge in page["edges"]):
-                break
-            cursor = page["next"]
-            if cursor is None:
-                raise ConversionError("continued work has no outgoing edge for its transition")
-            if cursor in seen:
-                raise ConversionError("broken lineage query cursor chain")
-            seen.add(cursor)
+        page = _lineage_source_event(queue_query, lookup_event, body["item"], event)
+        if not page["edges"]:
+            raise ConversionError("continued work has no outgoing edge for its transition")
 
 
 def project_by_id(queue_query: QueueQuery, item: str, schema: dict, *,

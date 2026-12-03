@@ -34,6 +34,8 @@ class ShippedQueueDeclarations(unittest.TestCase):
             example["work"],
             fields={**example["work"].fields, "status": shipped["work"].fields["status"]})
         self.assertEqual(shipped["work"], example_work)
+        self.assertEqual(example["work_lineage"].query_indexes,
+                         ("source_event", "source_item", "target_item"))
         for label, queues in (("template", shipped), ("example", example)):
             with self.subTest(source=label):
                 self.assertEqual(queues["work"].retain_days, 0)
@@ -116,6 +118,8 @@ class ShippedQueueDeclarations(unittest.TestCase):
         self.assertIn("invalid archival v1 chain is excluded", work)
         self.assertIn("reminder to re-read", work)
         lineage = " ".join(policy.split("## work_lineage", 1)[1].split()).lower()
+        self.assertIn("source_event` for exact continuation proofs", lineage)
+        self.assertIn("instead of walking sibling successors", lineage)
         self.assertIn("repeats bounded `incoming` reads", lineage)
         self.assertIn("visited-id set to handle merges or cycles", lineage)
         readme = (ROOT / "examples/development/README.md").read_text(encoding="utf-8")

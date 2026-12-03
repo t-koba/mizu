@@ -72,7 +72,7 @@ class LineagePages(unittest.TestCase):
     def test_indexes_page_direct_edges_and_pin_cursor_to_endpoint(self):
         declarations = parse_queues(tomllib.loads((EXAMPLE / "queues.toml").read_text())["queues"])
         declaration = declarations["work_lineage"]
-        self.assertEqual(declaration.query_indexes, ("source_item", "target_item"))
+        self.assertEqual(declaration.query_indexes, ("source_event", "source_item", "target_item"))
         self.assertEqual(declaration.retain_days, 0)
         self.assertEqual(declaration.write, ("role:worker",))
         self.assertEqual(declaration.remove, ("host", "operator"))
@@ -128,6 +128,42 @@ class LineagePages(unittest.TestCase):
                 LINEAGE.project_page(query, A, "outgoing", limit=1, cursor=first["next"])
             with self.assertRaisesRegex(ValueError, "removed lineage row"):
                 LINEAGE.project_page(query, A, "outgoing")
+
+    def test_source_event_lookup_uses_exact_index_and_one_page(self):
+        declarations = parse_queues(tomllib.loads((EXAMPLE / "queues.toml").read_text())["queues"])
+        with tempfile.TemporaryDirectory() as root:
+            store = QueueStore(Path(root), declarations)
+            other_event = "3" * 32
+            for item, event in ((A, SOURCE), (B, TARGET), (C, other_event)):
+                store.append("work", {"kind": "item", "item": item, "rev": 1,
+                                       "title": "Title", "status": "open"},
+                             "role:worker", id=event, refs=[])
+
+            for target, target_event in ((B, TARGET), (C, other_event)):
+                body = {**EDGE, "target_item": target, "target_event": target_event}
+                identifier = LINEAGE.edge_id(A, SOURCE, target)
+                store.append("work_lineage", body, "role:worker", id=identifier,
+                             refs=[SOURCE, target_event])
+
+            def query(args):
+                return query_queue(store, args["queue"], "role:worker",
+                                   query=args["query"], cursor=args.get("cursor"))
+
+            read = Mock(side_effect=query)
+            result = LINEAGE.project_source_event(read, SOURCE)
+            read.assert_called_once()
+            self.assertEqual(read.call_args.args[0]["query"]["scope"],
+                             {"field": "body.source_event", "value": SOURCE})
+            self.assertEqual(read.call_args.args[0]["query"]["limit"], 1)
+            self.assertEqual(len(result["edges"]), 1)
+            self.assertEqual(result["edges"][0]["source_event"], SOURCE)
+            self.assertIsInstance(result["next"], str)
+            self.assertEqual(LINEAGE.project_source_event(query, "4" * 32)["edges"], [])
+
+        incomplete = Mock(return_value=page(next="more", pending=True, more=None))
+        with self.assertRaisesRegex(ValueError, "source-event lineage query is incomplete"):
+            LINEAGE.project_source_event(incomplete, SOURCE)
+        incomplete.assert_called_once()
 
     def test_removed_edge_lifetime_tracks_exact_endpoint_history(self):
         declarations = dict(parse_queues(tomllib.loads((EXAMPLE / "queues.toml").read_text())["queues"]))

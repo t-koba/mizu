@@ -1,4 +1,4 @@
-"""Validate worker-authored continuation edges and read one indexed page.
+"""Validate worker-authored continuation edges and indexed proof reads.
 
 Only use authentic queue_query metadata, not author claims from message bodies.
 Each edge's kernel refs pin its exact endpoint events; work_view validates those
@@ -70,24 +70,10 @@ def _valid_cursor(cursor: object) -> bool:
     return isinstance(cursor, str) and len(cursor) <= MAX_CURSOR and bool(cursor.strip())
 
 
-def project_page(queue_query: Callable[[dict], dict], item: str, direction: str, *,
-                 limit: int = MAX_PAGE, cursor: str | None = None) -> dict:
-    """Use one trusted queue_query(args) call; return edges, next and view_at.
-
-    Pass the returned next with the same item, direction and limit. The queue
-    authenticates the opaque cursor, including its binding to the query scope.
-    """
-    _check_id(item, ITEM_ID, "item")
-    if direction not in ("incoming", "outgoing"):
-        raise ValueError("lineage direction must be incoming or outgoing")
-    if type(limit) is not int or not 1 <= limit <= MAX_PAGE:
-        raise ValueError("invalid lineage page limit")
-    if cursor is not None and not _valid_cursor(cursor):
-        raise ValueError("invalid lineage page cursor")
-
-    endpoint = "target_item" if direction == "incoming" else "source_item"
+def _project_query_page(queue_query: Callable[[dict], dict], field: str, value: str, *,
+                        limit: int, cursor: str | None) -> dict:
     args = {"queue": QUEUE, "query": {
-        "scope": {"field": f"body.{endpoint}", "value": item},
+        "scope": {"field": f"body.{field}", "value": value},
         "select": ["seq", "queue", "id", "author", "removed", "message"],
         "limit": limit,
     }}
@@ -113,7 +99,7 @@ def project_page(queue_query: Callable[[dict], dict], item: str, direction: str,
     edges, seen, previous = [], set(), None
     for row in page["rows"]:
         edge = validate_edge(row)
-        if edge[endpoint] != item:
+        if edge[field] != value:
             raise ValueError("lineage edge outside requested scope")
         seq = row.get("seq")
         if (type(seq) is not int or seq < 1 or (previous is not None and seq >= previous)
@@ -123,3 +109,35 @@ def project_page(queue_query: Callable[[dict], dict], item: str, direction: str,
         seen.add(edge["id"])
         edges.append(edge)
     return {"edges": edges, "next": next_cursor, "view_at": page["view_at"]}
+
+
+def project_page(queue_query: Callable[[dict], dict], item: str, direction: str, *,
+                 limit: int = MAX_PAGE, cursor: str | None = None) -> dict:
+    """Use one trusted queue_query(args) call; return edges, next and view_at.
+
+    Pass the returned next with the same item, direction and limit. The queue
+    authenticates the opaque cursor, including its binding to the query scope.
+    """
+    _check_id(item, ITEM_ID, "item")
+    if direction not in ("incoming", "outgoing"):
+        raise ValueError("lineage direction must be incoming or outgoing")
+    if type(limit) is not int or not 1 <= limit <= MAX_PAGE:
+        raise ValueError("invalid lineage page limit")
+    if cursor is not None and not _valid_cursor(cursor):
+        raise ValueError("invalid lineage page cursor")
+    endpoint = "target_item" if direction == "incoming" else "source_item"
+    return _project_query_page(queue_query, endpoint, item, limit=limit, cursor=cursor)
+
+
+def project_source_event(queue_query: Callable[[dict], dict], source_event: str) -> dict:
+    """Read one indexed edge for an exact continued source event.
+
+    A visible row proves existence even when more sibling targets follow. An
+    empty page with a cursor is incomplete evidence and fails closed.
+    """
+    _check_id(source_event, MESSAGE_ID, "source_event")
+    page = _project_query_page(queue_query, "source_event", source_event,
+                               limit=1, cursor=None)
+    if not page["edges"] and page["next"] is not None:
+        raise ValueError("source-event lineage query is incomplete")
+    return page

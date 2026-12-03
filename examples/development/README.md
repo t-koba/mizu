@@ -24,9 +24,10 @@ nothing here specially.
   and only when no conversion proof or cutover depends on it. This remains a
   projection until the work-item lifecycle cutover.
 - `work_lineage.py` validates worker-authored edges and projects one indexed
-  page of direct predecessors or successors by item id. The work reader
-  verifies the page against exact state events; the edge reader does not
-  write edges or change runtime authority.
+  page of direct predecessors or successors by item id. Its `source_event`
+  index also verifies continuation existence without scanning sibling edges.
+  The work reader verifies every returned edge against exact state events; the
+  edge reader does not write edges or change runtime authority.
 - `policies/messages.md` says what a message in each queue means and what its
   reader does with it. Compose the current sections into relevant role
   policies; keep `work` and `work_lineage` non-authoritative until the stage-3

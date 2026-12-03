@@ -395,9 +395,15 @@ Each read exposes that item's canonical `origin`; the adopted origin is reachabl
 without a global scan or server-side transitive closure. For a continued item
 it also verifies an outgoing edge if the returned page did not already prove
 one. The optional snapshot and message lookups are the same as for work replay.
+The declaration indexes `source_item` and `target_item` for direct pages, plus
+`source_event` for exact continuation proofs. When the requested page does not
+already prove a continued transition, the reader checks one indexed edge for
+that exact source event instead of walking sibling successors. An empty
+incomplete source-event page refuses rather than proving absence.
 
-The lineage limit (1–64) is per page, not a cap on an item's edges. The
-object-dependency page budget accepts 0–64 and defaults to 64. Pass `next`
+The lineage limit (1–64) is per page, not a cap on an item's edges. Exact
+source-event existence checks use one row and do not enumerate sibling edges.
+The object-dependency page budget accepts 0–64 and defaults to 64. Pass `next`
 unchanged with the same item, direction and limit until it is null; the
 kernel authenticates the cursor against the query and reader. Each work
 thread and the lineage page come from separate indexed reads, not a shared

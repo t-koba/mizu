@@ -2710,9 +2710,9 @@ class ContinuationRules(unittest.TestCase):
         wait = row("wait", ITEM_B, 2, 6, status="doing", body='{"kind":"code_change"}', author="role:worker")
         events = [seed, close, receipt, target, doing, wait]
         good = self.edge(close, target)  # Historical, not the current target revision.
-        empty = self.page(next="token", pending=True, more=None)
-        self.assertEqual(VIEW.project(events, SCHEMA, queue_query=lambda args:
-                                      self.page(good) if "cursor" in args else empty)[0]["status"], "continued")
+        self.assertEqual(VIEW.project(events, SCHEMA,
+                                      queue_query=lambda _args: self.page(good))[0]["status"],
+                         "continued")
         cases = [(self.edge(seed, target), "not a worker continued transition"),
                  (self.edge(receipt, target), "not a worker continued transition"),
                  (self.edge(close, target, source_rev=1), "source event does not match"),
@@ -2721,9 +2721,16 @@ class ContinuationRules(unittest.TestCase):
                  (self.edge(close, target, target_event=seed["id"]), "target event does not match"),
                  (self.edge(close, wait), "target event has no validated"),
                  (self.edge(close, target, target_event="0" * 32), "target event has no validated")]
+        state_events = {event["id"]: (event, event["body"])
+                        for event in (seed, close, receipt, target, doing)}
+
+        def lookup_event(_endpoint, event):
+            return state_events.get(event)
+
         for edge, error in cases:
             with self.subTest(edge=edge), self.assertRaisesRegex(VIEW.ConversionError, error):
-                VIEW.project(events, SCHEMA, queue_query=lambda _: self.page(edge))
+                VIEW._lineage_page(lambda _args: self.page(edge), lookup_event,
+                                   ITEM_A, "outgoing")
         malformed = {**doing, "refs": [close["id"]]}
         with self.assertRaisesRegex(VIEW.ConversionError, "refs do not follow"):
             VIEW.project([seed, close, receipt, target, malformed], SCHEMA,
@@ -2874,6 +2881,51 @@ class ContinuationRules(unittest.TestCase):
             with self.assertRaisesRegex(VIEW.ConversionError, "removed, null|terminal work evidence"):
                 VIEW.project_by_id(query, ITEM_A, SCHEMA, direction="outgoing", limit=1)
             self.assertEqual(VIEW.project_by_id(query, item_e, SCHEMA)["item"], unrelated["body"])
+
+    def test_continuation_proofs_query_by_source_event_not_sibling_page(self):
+        source_old = row("transition", ITEM_A, 2, 1, status="continued", author="role:worker")
+        source_new = row("transition", ITEM_A, 2, 2, status="continued", author="role:worker")
+        sources = (source_old, source_new)
+        events = {event["id"]: (event, event["body"]) for event in sources}
+        lookup = {event["id"]: (event, event["body"]) for event in sources}
+        with tempfile.TemporaryDirectory() as root:
+            store = QueueStore(Path(root), parse_queues(QUEUES))
+            for event in sources:
+                store.append("work", event["body"], "role:worker", id=event["id"], refs=event["refs"])
+
+            older_target = row("item", ITEM_B, 1, 3, author="role:worker")
+            store.append("work", older_target["body"], "role:worker", id=older_target["id"], refs=[])
+            lookup[older_target["id"]] = (older_target, older_target["body"])
+            older_edge = self.edge(source_old, older_target)
+            store.append("work_lineage", older_edge["message"]["body"], "role:worker",
+                         id=older_edge["id"], refs=older_edge["message"]["refs"])
+
+            for index in range(100):
+                target_item = f"wi_{index + 100:032x}"
+                target = row("item", target_item, 1, index + 10, author="role:worker")
+                store.append("work", target["body"], "role:worker", id=target["id"], refs=[])
+                lookup[target["id"]] = (target, target["body"])
+                edge = self.edge(source_new, target)
+                store.append("work_lineage", edge["message"]["body"], "role:worker",
+                             id=edge["id"], refs=edge["message"]["refs"])
+
+            reads = []
+
+            def query(args):
+                scope = args["query"]["scope"]
+                reads.append(scope)
+                return query_queue(store, args["queue"], "role:worker",
+                                   query=args["query"], cursor=args.get("cursor"))
+
+            def lookup_event(endpoint, event):
+                result = lookup.get(event)
+                return result if result is not None and result[1]["item"] == endpoint else None
+
+            VIEW._require_continuations(events, query, lookup_event)
+
+        self.assertEqual(len(reads), 2)
+        self.assertEqual({scope["field"] for scope in reads}, {"body.source_event"})
+        self.assertEqual({scope["value"] for scope in reads}, {source_old["id"], source_new["id"]})
 
     def test_revised_split_merge_inherits_origins_and_preserves_done_proof(self):
         item_c, item_d, item_e = ("wi_" + letter * 32 for letter in "cde")
