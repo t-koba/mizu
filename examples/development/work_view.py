@@ -1363,7 +1363,8 @@ def project_by_id(queue_query: QueueQuery, item: str, schema: dict, *,
 
     The authorized reader supplies queue_query(args). Only exact indexed work
     threads for the item and direct endpoints are replayed, once per call.
-    The returned lineage page's cursor continues the same direction and limit.
+    The returned lineage page's cursor continues the same direction and limit;
+    callers reach inherited origins by following incoming pages per predecessor.
     """
     @cache
     def thread(endpoint):

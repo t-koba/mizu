@@ -113,6 +113,9 @@ class ShippedQueueDeclarations(unittest.TestCase):
         self.assertIn("invalid sealed/live history refuses even against newer inventory", work)
         self.assertIn("invalid archival v1 chain is excluded", work)
         self.assertIn("reminder to re-read", work)
+        lineage = " ".join(policy.split("## work_lineage", 1)[1].split()).lower()
+        self.assertIn("repeats bounded `incoming` reads", lineage)
+        self.assertIn("visited-id set to handle merges or cycles", lineage)
         readme = (ROOT / "examples/development/README.md").read_text(encoding="utf-8")
         flat_readme = " ".join(readme.split())
         self.assertIn("keep `work` and `work_lineage` non-authoritative until the stage-3 work-item lifecycle cutover",

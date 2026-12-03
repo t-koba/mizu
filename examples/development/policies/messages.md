@@ -352,9 +352,13 @@ selects direct predecessors through `target_item`;
 `outgoing` selects direct successors through `source_item`. The reader uses
 `work_lineage.project_page` for edge rows and replays indexed `work` threads
 for the requested item and the page's endpoints. It does not list the queue or
-follow a neighbor's lineage. For a continued item it also verifies an outgoing
-edge if the returned page did not already prove one. The optional snapshot and
-message lookups are the same as for work replay.
+recursively expand a neighbor's lineage. To reach inherited origins, a caller
+repeats bounded `incoming` reads for each edge's `source_item`, paging each
+item independently and retaining a visited-id set to handle merges or cycles.
+Each read exposes that item's canonical `origin`; the adopted origin is reachable
+without a global scan or server-side transitive closure. For a continued item
+it also verifies an outgoing edge if the returned page did not already prove
+one. The optional snapshot and message lookups are the same as for work replay.
 
 The limit (1–64) is per page, not a cap on an item's edges. Pass `next`
 unchanged with the same item, direction and limit until it is null; the

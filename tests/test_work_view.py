@@ -2406,8 +2406,10 @@ class ReplayRules(unittest.TestCase):
 
 class ContinuationRules(unittest.TestCase):
     @staticmethod
-    def source(item=ITEM_A, seq=1):
+    def source(item=ITEM_A, seq=1, origin=None):
         fields = {"author": "role:worker", "body": "Description", "scope": "Accepted scope"}
+        if origin is not None:
+            fields["origin"] = canonical(origin).decode()
         return [row(kind, item, rev, seq + i, status=status, **fields)
                 for i, (kind, rev, status) in enumerate((
                     ("item", 1, "open"), ("transition", 2, "continued"),
@@ -2580,6 +2582,62 @@ class ContinuationRules(unittest.TestCase):
             store.remove(a[1]["id"], "operator")
             with self.assertRaisesRegex(VIEW.ConversionError, "removed"):
                 VIEW.project_by_id(query, ITEM_B, SCHEMA, direction="incoming")
+
+    def test_origins_are_reachable_through_bounded_predecessor_pages(self):
+        item_d = "wi_" + "d" * 32
+        item_c = "wi_" + "c" * 32
+        adopted_message, other_message = "e" * 32, "f" * 32
+        a = self.source(ITEM_A, origin=adopted_message)
+        c = row("item", item_c, 1, 4, author="role:worker", origin=canonical(item_d).decode())
+        b = self.source(ITEM_B, seq=5, origin=ITEM_A)
+        d = self.source(item_d, seq=8, origin=other_message)
+        edges = (self.edge(a[1], b[0]), self.edge(a[1], d[0]),
+                 self.edge(b[1], c), self.edge(d[1], c))
+
+        with tempfile.TemporaryDirectory() as root:
+            store = QueueStore(Path(root), parse_queues(QUEUES))
+            for event in [*a, c, *b, *d]:
+                store.append("work", event["body"], event["author"],
+                             id=event["id"], refs=event["refs"])
+            for edge in edges:
+                store.append("work_lineage", edge["message"]["body"], edge["author"],
+                             id=edge["id"], refs=[])
+
+            reads = []
+
+            def query(args):
+                reads.append((args["queue"], args["query"]["scope"]["value"]))
+                return query_queue(store, args["queue"], "role:worker",
+                                   query=args["query"], cursor=args.get("cursor"))
+
+            pending, visited, origins = [item_c], set(), set()
+            while pending:
+                item = pending.pop()
+                if item in visited:
+                    continue
+                visited.add(item)
+                cursor = stamp = None
+                while True:
+                    view = VIEW.project_by_id(query, item, SCHEMA, direction="incoming",
+                                              limit=1, cursor=cursor)
+                    self.assertIsNotNone(view)
+                    self.assertNotEqual(view["item"]["status"], "dropped")
+                    origins.add(json.loads(view["item"]["origin"]))
+                    page = view["lineage"]
+                    self.assertLessEqual(len(page["edges"]), 1)
+                    if stamp is not None:
+                        self.assertEqual(page["view_at"], stamp)
+                    stamp = page["view_at"]
+                    pending.extend(edge["source_item"] for edge in page["edges"])
+                    cursor = page["next"]
+                    if cursor is None:
+                        break
+
+            self.assertEqual(visited, {ITEM_A, ITEM_B, item_d, item_c})
+            self.assertIn(adopted_message, origins)
+            self.assertIn(other_message, origins)
+            self.assertTrue(all(queue in ("work", "work_lineage") for queue, _ in reads))
+            self.assertTrue(any(queue == "work_lineage" and scope == item_c for queue, scope in reads))
 
 
 class PageRules(unittest.TestCase):
