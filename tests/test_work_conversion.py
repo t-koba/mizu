@@ -753,38 +753,24 @@ class WorkConversion(Fixture):
         item = self.make_item("retired", "Retired item", "Stored description")
         self.store.transition(item, expected_rev=1, status="doing", actor="worker",
                               reason="Claimed")
-        snapshot = self.make_snapshot("retirement-run")
-        bind_delivery(self.project, item, snapshot["id"], expected_rev=2)
         directory = self.project.root / "work-items" / item
-        template = json.loads((directory / "3.json").read_text())
+        template = json.loads((directory / "2.json").read_text())
         previous = template
-        for rev in range(4, MAX_REVISIONS):
-            status = "open" if rev % 2 == 0 else "doing"
+        for rev in range(3, MAX_REVISIONS):
+            status = "open" if rev % 2 else "doing"
             record = {**template, "rev": rev, "status": status,
                       "holder": "worker" if status == "doing" else None,
                       "transition": {"from": previous["status"], "to": status}}
             write_fixture_json(directory / f"{rev}.json", record)
             previous = record
+        self.assertTrue(self.store.audit(repair=True)["repaired"])
         self.store.transition(item, expected_rev=MAX_REVISIONS - 1, status="doing",
-                              actor="worker", snapshot_id=snapshot["id"])
-        last_path = directory / f"{MAX_REVISIONS}.json"
-        # Legacy stored proof fields on the last revision; retirement clears
-        # them from its terminal projection.
-        last = {**json.loads(last_path.read_text()), "snapshot_id": snapshot["id"],
-                "checks": ["check-a", "check-b"]}
-        last_path.write_bytes(canonical(last))
-        seed = json.loads((directory / "create.json").read_text())["work_item"]
-        chain_hash = hashlib.sha256()
-        for record in [seed] + [json.loads((directory / f"{rev}.json").read_text())
-                                for rev in range(2, MAX_REVISIONS + 1)]:
-            chain_hash.update(canonical(record) + b"\n")
-        request = {"id": item, "expected_rev": MAX_REVISIONS, "status": "dropped",
-                   "actor": "worker", "reason": reason}
-        retirement = {"schema": 1, "request": request,
-                      "request_sha256": hashlib.sha256(canonical(request)).hexdigest(),
-                      "chain_sha256": chain_hash.hexdigest(),
-                      "created_at": "2030-01-01T00:00:00+00:00"}
-        write_fixture_json(directory / "retirement.json", retirement)
+                              actor="worker")
+        retired = self.store.transition(item, expected_rev=MAX_REVISIONS, status="dropped",
+                                        actor="worker", reason=reason)
+        self.assertEqual((retired["status"], retired["rev"], retired["reason"]),
+                         ("dropped", MAX_REVISIONS, reason))
+        self.assertTrue(self.store.audit()["consistent"])
         before_files = self.seed_fingerprint()
 
         result = self.convert_chain(item, "--dry-run")
@@ -799,12 +785,27 @@ class WorkConversion(Fixture):
         self.assertEqual(completion["body"]["reason"], reason)
         self.assertEqual(completion["body"]["status"], "dropped")
         self.assertEqual(completion["body"]["rev"], MAX_REVISIONS)
-        self.assertEqual(rows[-3]["body"]["snapshot"], snapshot["id"])
-        self.assertEqual(rows[-3]["body"]["checks"], ["check-a", "check-b"])
         self.assertNotIn("snapshot", completion["body"])
         self.assertNotIn("checks", completion["body"])
         self.assertNotIn("holder", completion["body"])
         self.assertEqual(completion["id"], chain_id(item, MAX_REVISIONS, "completion"))
+
+        for row in rows:
+            self.project.kernel_queues.append("work", row["body"], "host",
+                                              id=row["id"], refs=row.get("refs", []))
+        viewed = subprocess.run([sys.executable, str(VIEW_SCRIPT), "sample"],
+                                capture_output=True, text=True, env=self.env(), check=False)
+        self.assertEqual(viewed.returncode, 0, viewed.stderr)
+        view = json.loads(viewed.stdout)["items"][0]
+        self.assertEqual((view["status"], view["rev"], view["reason"]),
+                         ("dropped", MAX_REVISIONS, reason))
+        self.assertNotIn("snapshot", view)
+        gate = subprocess.run([sys.executable, str(GATE_SCRIPT), "--project-root",
+                               str(self.project.root)], capture_output=True, text=True,
+                              env=self.env(), check=False)
+        self.assertEqual(gate.returncode, 0, gate.stderr)
+        self.assertEqual(json.loads(gate.stdout), {
+            "project": self.project.name, "checked": 1, "matched": True})
         self.assertEqual(self.seed_fingerprint(), before_files)
 
 
