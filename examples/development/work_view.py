@@ -61,8 +61,12 @@ completion with a reason at ``MAX_REVISIONS`` and no proof fields.
 A done item reopens only through an audited challenge; that transition cannot
 retain holder/snapshot state, while transitions omit completion proof
 fields except for an evidenced ``mizu:wait-resolution-v1`` event. Dropped work can
-only be corrected to done. Seed ``title``,
-``origin`` and an optional description are immutable. Scope is optional for
+only be corrected to done. A seed's ``origin`` is immutable. Host-authored
+archival history preserves title and optional description exactly; an
+authenticated live ``role:worker`` transition may revise them only when both
+the previous and next states are nonterminal; omitting the optional ``body``
+description clears it. Terminal transitions, reopen transitions and
+completions preserve the latest content. Scope is optional for
 legacy seeds; an existing value cannot be cleared, changes require a reason,
 and done/reopen transitions cannot change an accepted value. A first scope at
 ``done`` is archival-only: both the transition and completion must have
@@ -260,14 +264,16 @@ def check_live_wait_holder(current: dict, row: dict, body: dict) -> None:
         raise ConversionError("live work wait changes holder state")
 
 
-def check_immutable_fields(current: dict, body: dict, *, has_description: bool) -> None:
-    """Require each non-seed event to preserve immutable seed fields."""
-    if body["title"] != current["title"]:
+def check_immutable_fields(current: dict, body: dict, *, has_description: bool,
+                           allow_content_revision: bool = False) -> None:
+    """Preserve source fields except on an explicitly allowed live revision."""
+    if not allow_content_revision and body["title"] != current["title"]:
         raise ConversionError("work message changes the immutable title")
     if "origin" in body and ("origin" not in current or body["origin"] != current["origin"]):
         raise ConversionError("work message changes the immutable origin")
-    if has_description and (("body" in current) != ("body" in body)
-                            or body.get("body") != current.get("body")):
+    if (has_description and not allow_content_revision
+            and (("body" in current) != ("body" in body)
+                 or body.get("body") != current.get("body"))):
         raise ConversionError("work message changes the immutable description")
 
 
@@ -641,7 +647,13 @@ def replay_item(events: list[tuple[dict, dict]], schema: dict,
                 raise ConversionError("work transition has no seed")
             if rev != current["rev"] + 1:
                 raise ConversionError("work transition revision gap")
-            check_immutable_fields(current, body, has_description=True)
+            allow_content_revision = (
+                row.get("author") == "role:worker"
+                and current["status"] not in TERMINAL
+                and body["status"] not in TERMINAL
+            )
+            check_immutable_fields(current, body, has_description=True,
+                                   allow_content_revision=allow_content_revision)
             check_transition_scope(current, body)
             resolution = checked_wait_resolution(current, row, body, verify_resolution)
             if (("proof" in body or "proof_bundle" in body) and resolution is None):

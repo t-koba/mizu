@@ -877,6 +877,70 @@ class WorkView(Fixture):
         self.assertEqual(view["origin"], origin)
         self.assertEqual(view["body"], description)
 
+    def test_live_worker_can_revise_content_between_nonterminal_states(self):
+        events = [
+            row("item", ITEM_A, 1, 1, author="role:worker", title="Initial",
+                body="Initial description"),
+            row("transition", ITEM_A, 2, 2, author="role:worker", status="doing",
+                holder="role:worker", title="Revised", body="Revised description"),
+            row("transition", ITEM_A, 3, 3, author="role:worker", status="doing",
+                holder="role:worker", title="Final"),
+        ]
+        view = VIEW.project(events, SCHEMA)[0]
+        self.assertEqual(view["title"], "Final")
+        self.assertNotIn("body", view)  # an optional description can be cleared
+
+        closed = events + [
+            row("transition", ITEM_A, 4, 4, author="role:worker", status="dropped",
+                title="Final", reason="No longer needed"),
+            row("completion", ITEM_A, 4, 5, author="role:worker", status="dropped",
+                title="Final", reason="No longer needed"),
+        ]
+        closed_view = VIEW.project(closed, SCHEMA)[0]
+        self.assertEqual((closed_view["status"], closed_view["title"]), ("dropped", "Final"))
+        self.assertNotIn("body", closed_view)
+
+        added = [
+            row("item", ITEM_B, 1, 1, author="role:worker", title="No description"),
+            row("transition", ITEM_B, 2, 2, author="role:worker", status="doing",
+                holder="role:worker", body="Added description"),
+        ]
+        self.assertEqual(VIEW.project(added, SCHEMA)[0]["body"], "Added description")
+
+    def test_content_revisions_remain_live_nonterminal_only(self):
+        description = "Original description"
+        cases = [
+            ("worker origin", [
+                row("item", ITEM_A, 1, 1, author="role:worker", title="Original",
+                    origin=canonical("old-origin").decode(), body=description),
+                row("transition", ITEM_A, 2, 2, author="role:worker", status="doing",
+                    holder="role:worker", title="Revised", origin=canonical("new-origin").decode(),
+                    body="Revised description")], "immutable origin"),
+            ("terminal worker title", [
+                row("item", ITEM_A, 1, 1, author="role:worker", title="Original",
+                    body=description),
+                row("transition", ITEM_A, 2, 2, author="role:worker", status="dropped",
+                    title="Changed", body=description, reason="No longer needed")],
+             "immutable title"),
+            ("terminal worker description", [
+                row("item", ITEM_A, 1, 1, author="role:worker", title="Original",
+                    body=description),
+                row("transition", ITEM_A, 2, 2, author="role:worker", status="dropped",
+                    title="Original", body="Changed", reason="No longer needed")],
+             "immutable description"),
+            ("completion title", [
+                row("item", ITEM_A, 1, 1, author="role:worker", title="Original",
+                    body=description),
+                row("transition", ITEM_A, 2, 2, author="role:worker", status="dropped",
+                    title="Original", body=description, reason="No longer needed"),
+                row("completion", ITEM_A, 2, 3, author="role:worker", status="dropped",
+                    title="Changed", body=description, reason="No longer needed")],
+             "immutable title"),
+        ]
+        for name, events, expected in cases:
+            with self.subTest(name=name), self.assertRaisesRegex(VIEW.ConversionError, expected):
+                VIEW.project(events, SCHEMA)
+
     def test_origin_requires_canonical_bounded_source_value(self):
         good_string = canonical("source message").decode("utf-8")
         good_object = canonical({"message": "a" * 32}).decode("utf-8")

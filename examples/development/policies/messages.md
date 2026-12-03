@@ -51,10 +51,14 @@ changes. Only a live outside-fact resolution adds a second ref, as described
 below. Replay verifies these links so
 unlinked events and forks are refused rather than creating a view a fact reader
 cannot traverse. Replay permits a done-to-open edge only with an audited
-challenge and allows a dropped item to be corrected only to done. Seed title,
-origin and optional description are immutable: transitions and completions must
-preserve the title and description, and any repeated origin must match the seed.
-A wait message's `body` is its wait object, not a new item description. It is
+challenge and allows a dropped item to be corrected only to done. Origin is
+immutable. Host-authored archival chains preserve title and optional description
+exactly; an authenticated live `role:worker` transition may revise them only
+when both its previous and next states are nonterminal. Its optional `body`
+description is cleared when omitted. Terminal transitions, reopens and
+completions preserve the latest content, and any repeated origin must match
+the seed. A wait message's `body` is its wait object, not a new item
+description. It is
 valid only while the current status is `blocked` or `doing`, at most once per
 revision. Every blocked seed or transition must be followed by its same-revision
 wait before another event in that thread or its end; a doing wait is optional.
