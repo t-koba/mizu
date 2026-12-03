@@ -20,7 +20,9 @@ from unittest.mock import call, patch
 
 import support  # noqa: F401  (puts src on the path)
 from support import Fixture, bind_delivery
-from mizu.completion_evidence import HOLDER_ATTESTATION, MAX_EVIDENCE_BYTES
+from mizu.completion_evidence import (
+    HOLDER_ATTESTATION, MAX_EVIDENCE_BYTES, MAX_EVIDENCE_DEPTH, VERIFIED_SNAPSHOT,
+)
 from mizu.config import load
 from mizu.errors import Denied
 from mizu.fs import canonical
@@ -2127,8 +2129,13 @@ class ReplayRules(unittest.TestCase):
         seed = row("item", ITEM_A, 1, 1)
         done = row("transition", ITEM_A, 2, 2, status="done")
         valid = proof_fields({"statement": "Attested", "attachment": {"name": "log"}})
+        # This JSON number overflows to infinity on parsing; its raw digest still matches.
+        nonfinite = ('{"completion_evidence":{"statement":"ok","value":1e999},'
+                     f'"completion_policy":"{HOLDER_ATTESTATION}"}}\n')
         cases = (
             ({"proof": valid["proof"]}, "bundle is missing"),
+            ({"proof": hashlib.sha256(nonfinite.encode()).hexdigest(), "proof_bundle": nonfinite},
+             "malformed work proof bundle"),
             ({**valid, "proof_bundle": "{"}, "malformed work proof bundle"),
             ({**valid, "proof_bundle": '{"statement":"Changed"}\n'}, "does not match"),
             ({**valid, "proof_bundle": '{"statement": "Attested", "attachment": {"name": "log"}}'},
@@ -2144,6 +2151,82 @@ class ReplayRules(unittest.TestCase):
                                                   **fields)], SCHEMA)
                 self.assertIn(expected, str(caught.exception))
                 self.assertLessEqual(len(str(caught.exception)), 1024)
+
+    def test_done_completion_rejects_invalid_completion_formats(self):
+        seed = row("item", ITEM_A, 1, 1, author="role:worker")
+        done = row("transition", ITEM_A, 2, 2, status="done", author="role:worker")
+        attested = {"completion_policy": HOLDER_ATTESTATION}
+        evidence = {"statement": "Attested"}
+        deep = None
+        for _ in range(MAX_EVIDENCE_DEPTH):
+            deep = [deep]
+        overhead = len(canonical({"statement": ""}))
+        oversized = {"statement": "é" + "a" * (MAX_EVIDENCE_BYTES - overhead - 1)}
+        cases = (
+            ({"completion_policy": "unknown_v1"}, "unknown completion contract"),
+            ({"completion_policy": VERIFIED_SNAPSHOT, "completion_evidence": evidence}, "inline evidence"),
+            ({"completion_evidence": evidence}, "inline evidence"),
+            (attested, "evidence object is required"),
+            ({**attested, "completion_evidence": [evidence]}, "evidence object is required"),
+            ({**attested, "completion_evidence": {"statement": " \t"}}, r"evidence\.statement is required"),
+            ({**attested, "completion_evidence": {**evidence, "attachment": deep}}, "format depth"),
+            ({**attested, "completion_evidence": oversized}, "exceeds maximum_evidence_bytes"),
+        )
+        for bundle, error in cases:
+            with self.subTest(error=error), self.assertRaisesRegex(VIEW.ConversionError, error):
+                completion = row("completion", ITEM_A, 2, 3, status="done",
+                                 author="role:worker", **proof_fields(bundle))
+                VIEW.project([seed, done, completion], SCHEMA)
+
+    def test_holder_attestation_accepts_exact_evidence_size_and_depth_limits(self):
+        nested = None
+        for _ in range(MAX_EVIDENCE_DEPTH - 1):
+            nested = [nested]
+        empty = {"statement": "", "nested": nested}
+        evidence = {"statement": "a" * (MAX_EVIDENCE_BYTES - len(canonical(empty))),
+                    "nested": nested}
+        self.assertEqual(len(canonical(evidence)), MAX_EVIDENCE_BYTES)
+        bundle = {"completion_policy": HOLDER_ATTESTATION, "completion_evidence": evidence}
+        fields = proof_fields(bundle)
+        self.assertLessEqual(len(fields["proof_bundle"].encode("utf-8")), MAX_EVENT_BYTES)
+        seed = row("item", ITEM_A, 1, 1, author="role:worker")
+        done = row("transition", ITEM_A, 2, 2, status="done", author="role:worker")
+        receipt = row("completion", ITEM_A, 2, 3, status="done", author="role:worker", **fields)
+        self.assertEqual(VIEW.project([seed, done, receipt], SCHEMA)[0]["status"], "done")
+
+    def test_dropped_completion_rejects_either_completion_field_even_if_null(self):
+        seed = row("item", ITEM_A, 1, 1, author="role:worker")
+        dropped = row("transition", ITEM_A, 2, 2, status="dropped", author="role:worker",
+                      reason="Superseded")
+        receipt = row("completion", ITEM_A, 2, 3, status="dropped", author="role:worker",
+                      reason="Superseded")
+        self.assertEqual(VIEW.project([seed, dropped, receipt], SCHEMA)[0]["status"], "dropped")
+        for field in ("completion_policy", "completion_evidence"):
+            bad = {**receipt, "body": {**receipt["body"], **proof_fields({field: None})}}
+            with self.subTest(field=field), self.assertRaisesRegex(VIEW.ConversionError, "only done"):
+                VIEW.project([seed, dropped, bad], SCHEMA)
+
+    def test_host_legacy_completion_checks_format_without_requiring_receipts(self):
+        events = [row("item", ITEM_A, 1, 1, author="host"),
+                  row("transition", ITEM_A, 2, 2, status="done", author="host"),
+                  row("completion", ITEM_A, 2, 3, status="done", author="host")]
+        refs = []
+        for event in events:
+            body = event["body"]
+            event.update(id=VIEW.legacy_chain_message_id(ITEM_A, body["rev"], body["kind"]), refs=refs)
+            refs = [event["id"]]
+        # Replay does not need historical verification receipts or role policy.
+        for metadata in ({}, {"completion_policy": VERIFIED_SNAPSHOT},
+                         {"completion_policy": VERIFIED_SNAPSHOT, "completion_evidence": None}):
+            with self.subTest(metadata=metadata):
+                fields = proof_fields({"verification": {"archived": True}, **metadata})
+                events[-1]["body"].update(fields)
+                state = VIEW.project(events, SCHEMA)[0]
+                self.assertEqual((state["kind"], state["status"], state["proof_bundle"]),
+                                 ("completion", "done", fields["proof_bundle"]))
+        events[-1]["body"].update(proof_fields({"completion_policy": "unknown_v1"}))
+        with self.assertRaisesRegex(VIEW.ConversionError, "unknown completion contract"):
+            VIEW.project(events, SCHEMA)
 
     def test_replay_refuses_a_lone_surrogate_proof_bundle(self):
         seed = row("item", ITEM_A, 1, 1)

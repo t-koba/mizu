@@ -53,11 +53,11 @@ transition must be followed by its same-revision wait before any later event or
 end of thread, while a doing wait is optional. A valid wait adds its parsed
 object under ``wait``. A terminal transition requires an immediate
 same-revision ``completion`` receipt. Done receipts require a digest-bound proof
-bundle; dropped receipts may be reason-only. A receipt cannot rewrite existing
-terminal state and must repeat any snapshot/check fields already present. The
-sole state-changing exception is exhausted retirement: a dropped completion
-with a reason at ``MAX_REVISIONS`` and no
-proof fields.
+bundle with a supported completion format; dropped receipts may be reason-only
+and cannot carry completion policy or evidence fields. A receipt cannot rewrite
+existing terminal state and must repeat any snapshot/check fields already
+present. The sole state-changing exception is exhausted retirement: a dropped
+completion with a reason at ``MAX_REVISIONS`` and no proof fields.
 A done item reopens only through an audited challenge; that transition cannot
 retain holder/snapshot state, while transitions omit completion proof
 fields except for an evidenced ``mizu:wait-resolution-v1`` event. Dropped work can
@@ -70,8 +70,11 @@ transition may introduce its first scope only when its completion lacks
 forward, and declared ``holder`` principals are kept verbatim. A completion's
 ``proof`` must come with a canonical ``proof_bundle`` string; replay parses and rehashes
 that bundle to bind the digest before accepting the completion, so the attested
-evidence stays inspectable after the dedicated store is retired. Native live
-seeds start open and unheld. For live ``role:worker`` transitions, ``doing``
+evidence stays inspectable after the dedicated store is retired. The bundle is
+bounded by the durable work-item event ceiling, not the evidence-object ceiling.
+Completion replay checks format, not role policy selection, snapshot receipts
+or CI. Native live seeds start open and unheld. For live ``role:worker``
+transitions, ``doing``
 assigns ``role:worker``, ``blocked`` retains the existing holder or assigns
 ``role:worker``, and ordinary open or terminal transitions release the holder.
 An evidenced ``mizu:wait-resolution-v1`` transition is the sole exception: it
@@ -89,8 +92,6 @@ A worker cannot transition an open item held by another principal. Live wait
 overlays cannot change the
 holder, and completion metadata cannot claim one.
 Host-authored archival rows remain projections and keep their recorded holder.
-Its byte bound
-is the durable work-item event ceiling, not the evidence-object ceiling.
 Duplicate message ids, unknown kinds, duplicate seeds, gaps, conflicts and
 malformed or unbounded values fail closed. A v2 chain is selected only after a
 matching post-chain seal validates; an unsealed prefix leaves the prior
@@ -124,6 +125,10 @@ from convert_work import (
     origin_field, reject_constant, scope_field, validate,
 )
 
+from mizu.completion_evidence import (
+    HOLDER_ATTESTATION, VERIFIED_SNAPSHOT, recorded_policy, validate_attestation,
+)
+from mizu.errors import Denied
 from mizu.fs import DIGEST
 
 QUEUE = "work"
@@ -465,6 +470,27 @@ def checked_proof_bundle(body: dict) -> dict | None:
     return bundle
 
 
+def checked_completion_bundle(body: dict) -> dict | None:
+    """Check the recorded format, without re-verifying the underlying result."""
+    bundle = checked_proof_bundle(body)
+    if body["status"] != "done":
+        if bundle is not None and {"completion_policy", "completion_evidence"}.intersection(bundle):
+            raise ConversionError("only done completions carry completion policy and evidence")
+        return bundle
+    if bundle is None:
+        raise ConversionError("done completion has no digest-bound proof bundle")
+    evidence = bundle.get("completion_evidence")
+    try:
+        policy = recorded_policy(bundle)
+        if policy == HOLDER_ATTESTATION:
+            validate_attestation(evidence)
+    except Denied as exc:
+        raise ConversionError(str(exc)) from exc
+    if policy == VERIFIED_SNAPSHOT and evidence is not None:
+        raise ConversionError(f"{policy}: inline evidence is not accepted")
+    return bundle
+
+
 def lookup_fact(lookup: FactLookup | None, key: str, kind: str) -> dict:
     """Read a trusted exact-key fact without exposing source errors."""
     if lookup is None:
@@ -743,9 +769,7 @@ def replay_item(events: list[tuple[dict, dict]], schema: dict,
                 )
                 if not retirement:
                     raise ConversionError("work completion has no terminal state transition")
-            proof_bundle = checked_proof_bundle(body)
-            if body["status"] == "done" and proof_bundle is None:
-                raise ConversionError("done completion has no digest-bound proof bundle")
+            proof_bundle = checked_completion_bundle(body)
             if legacy_done_scope_pending:
                 if proof_bundle is None:
                     raise ConversionError("legacy done scope introduction lacks completion metadata")

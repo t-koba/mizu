@@ -76,9 +76,16 @@ nothing here specially.
   waits are allowed only on blocked or doing revisions and at most once per
   revision; each blocked seed or transition requires its same-revision wait
   before another event in that thread or end of history; a doing wait is
-  optional. Explicit cursors include
-  rows already delivered to the host: reads record delivery facts but do not
-  change work-item authority. A final page still reporting `more` is refused.
+  optional. For live and archived `done` receipts, replay checks the recorded
+  completion format: `verified_snapshot_v1` is the default when policy is
+  omitted and forbids non-null inline evidence; `holder_attestation_v1`
+  requires a finite JSON object with a nonblank `statement`, depth at most 32
+  and canonical size at most 65,536 bytes for the evidence object alone.
+  Unknown policies and completion policy/evidence fields on non-done receipts
+  are refused. Replay does not check role policy selection, retained snapshot
+  receipts or CI for completion. Explicit cursors include rows already
+  delivered to the host: reads record delivery facts but do not change
+  work-item authority. A final page still reporting `more` is refused.
 - `verify_work_conversion.py` is the operator-run pre-cutover gate:
   `python3 examples/development/verify_work_conversion.py --project-root DIR [--pages N]`
   (`--pages` bounds queue reads to 1–64 pages, default 64). Before audit or

@@ -64,7 +64,8 @@ revision; a done receipt must carry a canonical digest-bound proof bundle and
 cannot rewrite the transition's status, reason, scope, holder, title or
 description. A receipt must repeat every snapshot/checks field present on the
 transition unchanged; it may add these fields only when the transition omitted
-them. Dropped receipts need no proof bundle. Outside exhausted retirement, a
+them. Dropped receipts need no proof bundle and must not carry either completion
+policy or evidence field, even if null. Outside exhausted retirement, a
 completion cannot create or change terminal state. Retirement is the sole
 exception: a dropped completion with a normalized reason at the exhausted
 revision bound clears those fields. Scope is optional for legacy seeds
@@ -74,6 +75,18 @@ and a scope change requires a nonempty reason. A `done` transition or reopen
 cannot change an accepted scope; a legacy done transition may introduce its
 first scope only when the completion proof bundle lacks `delivery_schema`. A
 wait or completion that supplies scope must match current state.
+
+Replay validates the completion format in digest-bound proof bundles for both
+worker and host-authored receipts. A `done` bundle with no `completion_policy`
+uses `verified_snapshot_v1`, including legacy archives without inline evidence.
+This format rejects non-null `completion_evidence`. The only other supported
+format, `holder_attestation_v1`, requires a finite JSON evidence object with a
+nonblank `statement`, maximum depth 32 and canonical size at most 65,536 bytes
+for the evidence object alone. The complete bundle retains its separate
+131,593-byte event ceiling. Unknown completion policies fail closed. This
+format check does not validate role policy selection, retained completion
+snapshot receipts or CI results.
+
 Once `work` is authoritative, preserve these direct links
 throughout the thread. A wait is visible work context, not a kernel wait state
 or a gate that hides the item.
