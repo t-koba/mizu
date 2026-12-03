@@ -113,6 +113,13 @@ for the evidence object alone. The complete bundle retains its separate
 format check does not validate role policy selection, retained completion
 snapshot receipts or CI results.
 
+For the shipped development configuration, `role:worker` uses
+`verified_snapshot_v1` by default: a `done` transition needs a delivery binding
+for the current scope to a retained snapshot with passing digest-bound
+verification. `holder_attestation_v1` is an explicit per-role opt-in; replay
+validates bundle format but does not choose the role policy or establish
+retained-snapshot and CI facts.
+
 Once `work` is authoritative, preserve these direct links
 throughout the thread. A wait is visible work context, not a kernel wait state
 or a gate that hides the item.

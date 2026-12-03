@@ -67,6 +67,18 @@ class ShippedQueueDeclarations(unittest.TestCase):
                 self.assertEqual(fields["rev"].max, 256)
                 self.assertEqual(fields["checks"].max_items, 64)
 
+    def test_development_completion_policy_matches_shipped_default(self):
+        config = tomllib.loads(
+            (ROOT / "config/config.example.toml").read_text(encoding="utf-8"))
+        work = " ".join(
+            (ROOT / "examples/development/policies/messages.md")
+            .read_text(encoding="utf-8").split("## work", 1)[1].split())
+        default = config["completion_evidence"]["default"]
+        self.assertEqual(default, "verified_snapshot_v1")
+        self.assertIn(f"`role:worker` uses `{default}` by default", work)
+        self.assertIn("a `done` transition needs a delivery binding", work)
+        self.assertIn("`holder_attestation_v1` is an explicit per-role opt-in", work)
+
     def test_outside_fact_work_waits_use_visible_messages_and_waking_queues(self):
         sources = (ROOT / "config/config.example.toml",
                    ROOT / "examples/development/queues.toml")
