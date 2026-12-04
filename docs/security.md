@@ -73,6 +73,15 @@ later read or run. Each consumer, what it trusts, and the gate:
 | VCS tooling | Writer-shaped `.git/config`, attributes, diff drivers, or nested `*.git` bare repos honored by host `git` | `.git` excluded from snapshots, operator-owned VCS commands and destinations, host git refuses bare-repo discovery unless explicitly allowlisted (`safe.bareRepository=explicit`); review the published tree before opening or executing anything from it |
 | Control plane (host bridge) | Nothing model-supplied | Per-run 256-bit token plus loopback-only bind and strict shape checks (`hmac.compare_digest`, `src/mizu/bridge.py`); never trust a client-supplied `Host` header. This token-and-peer design avoids the CVE-2026-82533 class (Host-header trust with loopback left open) |
 
+## Model-facing search results
+
+`search` labels results `external-untrusted` to state that their source is not
+trusted as policy. The label is informative: it does not neutralize hostile
+text or constrain how a model interprets it. Each later tool dispatch checks
+the role's capability; the target tool validates its arguments, and QueueStore
+enforces the configured writer ACL and message schema before a queue append.
+The label itself grants no tool authority.
+
 ## What is trusted
 
 The operator account, OS kernel, filesystem, release source, installed Pi/npm
