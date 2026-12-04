@@ -22,7 +22,15 @@ class MissingPublicationReceipt(Denied):
 
 
 class MissingPublicationPrerequisite(MissingPublicationReceipt):
-    """A receipt exists but its required product intent or dispatch is absent."""
+    """A product receipt exists but its required intent or dispatch is absent.
+
+    ``partial_receipt`` is validated content for historical binding checks only;
+    it is never a complete publication proof or authority.
+    """
+
+    def __init__(self, message, *, partial_receipt=None):
+        super().__init__(message)
+        self.partial_receipt = partial_receipt
 
 
 class SnapshotConflict(MizuError):

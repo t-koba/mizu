@@ -669,7 +669,8 @@ class Publication:
                                      (("intent", intent), ("dispatch", dispatched))
                                      if value is None)
                 raise MissingPublicationPrerequisite(
-                    f"Publication receipt prerequisites missing ({missing}): {publication_id}")
+                    f"Publication receipt prerequisites missing ({missing}): {publication_id}",
+                    partial_receipt=deepcopy(receipt))
             validated = receipt
         with _VALIDATED_RECEIPTS_LOCK:
             _VALIDATED_RECEIPTS[key] = deepcopy(validated)

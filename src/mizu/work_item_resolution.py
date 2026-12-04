@@ -4,7 +4,7 @@ from __future__ import annotations
 import datetime as dt
 
 from .errors import (Busy, ConfigError, Denied, LimitExceeded,
-                     MissingPublicationReceipt)
+                     MissingPublicationPrerequisite, MissingPublicationReceipt)
 from .fs import DIGEST, canonical, digest
 from .snapshot import SnapshotNotDescendant
 
@@ -123,16 +123,26 @@ def validate(store, previous, record, *, allow_missing_proof=False):
         store.snapshots.require_descendant(delivery['snapshot_id'], snapshot['id'])
         store.snapshots.require_descendant(wait['snapshot_id'], snapshot['id'])
         from .publication import Publication
+        incomplete = False
         try:
             receipt = Publication.read_receipt(store.root, evidence['publication_id'])
+        except MissingPublicationPrerequisite as exc:
+            if not allow_missing_proof:
+                raise
+            receipt = exc.partial_receipt
+            if not isinstance(receipt, dict):
+                raise Denied('Missing publication prerequisite lacks a validated receipt')
+            incomplete = True
         except MissingPublicationReceipt:
             if allow_missing_proof:
-                return  # Historical replay stays readable; this proof grants no new authority.
+                return  # No receipt remains to compare; the record grants no authority.
             raise
         if (receipt['branch'] != wait['branch'] or receipt['code_digest'] != snapshot['code_digest']
                 or receipt.get('snapshot_id', snapshot['id']) != snapshot['id']
                 or digest(canonical(receipt)) != evidence['receipt_digest']):
             raise Denied('Wait resolution publication mismatch')
+        if incomplete:
+            return  # A matching partial receipt keeps history readable, never authoritative.
     else:
         raise Denied('Unsupported automatic wait resolution')
 

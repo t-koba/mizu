@@ -187,6 +187,24 @@ class WaitResolutionTests(Fixture):
         with self.assertRaisesRegex(Denied, 'Invalid publication receipt'):
             self.store.explain(item['id'], limit=10)
 
+    def test_missing_dispatch_does_not_mask_a_changed_published_sha(self):
+        item, _, receipt, _ = self.recorded_publication_supersession('missing-dispatch-sha-change')
+        store = Publication._receipt_store_for_id(self.project.root, receipt['publication_id'])
+        store.path('dispatch').unlink()
+        store.path('receipt').write_text(json.dumps({**receipt, 'published_sha': 'c' * 40}),
+                                         encoding='utf-8')
+        with self.assertRaisesRegex(Denied, 'Wait resolution publication mismatch'):
+            self.store.explain(item['id'], limit=10)
+
+    def test_missing_intent_does_not_mask_a_changed_snapshot_binding(self):
+        item, _, receipt, _ = self.recorded_publication_supersession('missing-intent-snapshot-change')
+        store = Publication._receipt_store_for_id(self.project.root, receipt['publication_id'])
+        store.path('intent').unlink()
+        store.path('receipt').write_text(json.dumps({**receipt, 'snapshot_id': 'f' * 64}),
+                                         encoding='utf-8')
+        with self.assertRaisesRegex(Denied, 'Wait resolution publication mismatch'):
+            self.store.explain(item['id'], limit=10)
+
     def test_missing_dispatch_never_resolves_a_new_publication_wait(self):
         item = self.block(key='incomplete-dispatch-wait', kind='publication_ci')
         target = self.snapshot('incomplete-dispatch-descendant')

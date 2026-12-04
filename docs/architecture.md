@@ -835,9 +835,11 @@ validate a completed immutable publication receipt at registration and on stored
 binding the recorded branch and published SHA; absent receipts and missing
 product prerequisites (intent or dispatch) remain distinct unresolved states.
 Historical work-item replay tolerates only these absent-proof states so old
-work remains readable and repairable; they never resolve a wait or authorize a
-new resolution. New wait registration and resolution require a complete receipt,
-while malformed or conflicting evidence remains refused. The
+work remains readable and repairable. If a product receipt remains, replay still
+checks its recorded digest and wait/snapshot binding before tolerating a missing
+intent or dispatch; mismatches remain refused. Missing or matching incomplete
+proof never authorizes a new resolution, and new wait registration and resolution
+require a complete receipt. The
 snapshot-bound form instead derives the immutable digest and
 pins `vcs.ci_branch` before a receipt exists; the host requires a unique validated
 matching receipt before querying its exact SHA. Unknown or ambiguous evidence
