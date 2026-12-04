@@ -711,8 +711,8 @@ class WorkItems:
             raise Denied("verified_snapshot_v1: Completion acceptance receipt code or scope mismatch")
 
     def _validate_transition(self, previous: dict, record: dict, *, verify_snapshots: bool = True,
-                             allow_missing_receipt: bool = False) -> None:
-        """Validate transitions; only historical replay tolerates absent receipt bytes."""
+                             allow_missing_proof: bool = False) -> None:
+        """Validate transitions; only history replay tolerates absent proof bytes."""
         fields = set(record) - {"smoke_refs", "blocked_since", "wait_resolution",
                                 "completion_policy", "completion_evidence", "reopen"}
         policy = recorded_policy(record)
@@ -804,7 +804,7 @@ class WorkItems:
         resolved = "wait_resolution" in record
         if resolved:
             from .work_item_resolution import validate
-            validate(self, previous, record, allow_missing_receipt=allow_missing_receipt)
+            validate(self, previous, record, allow_missing_proof=allow_missing_proof)
         holder = (previous["holder"] if resolved else actor if status == "doing" else
                   (previous["holder"] or actor) if status == "blocked" else None)
         if (any(record[key] != previous[key] for key in ("id", "title", "origin", "created_at")
@@ -828,7 +828,7 @@ class WorkItems:
             try:
                 self._stored_wait(record["wait"])
             except MissingPublicationReceipt:
-                if not allow_missing_receipt:
+                if not allow_missing_proof:
                     raise
         elif record["wait"] is not None:
             raise Denied("Only blocked or doing work items carry waits")
@@ -899,7 +899,7 @@ class WorkItems:
         for revision in range(2, len(revisions) + 2):
             record = self._read(f"work-items/{item_id}/{revision}.json")
             self._validate_transition(current, record, verify_snapshots=verify_snapshots,
-                                      allow_missing_receipt=True)
+                                      allow_missing_proof=True)
             blocked_since = blocked_start(blocked_since, record)
             if "blocked_since" in record and record["blocked_since"] != blocked_since:
                 raise Denied("Blocked start does not match work-item history")

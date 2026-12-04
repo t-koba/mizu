@@ -55,7 +55,8 @@ from pathlib import Path
 
 from . import lineage, process
 from .config import PublicationEvidence
-from .errors import Denied, LimitExceeded, MissingPublicationReceipt
+from .errors import (Denied, LimitExceeded, MissingPublicationPrerequisite,
+                     MissingPublicationReceipt)
 from .fs import (DIGEST, canonical, digest, identifier, loads_finite,
                  lock as kernel_lock, mkdir, now, safe_read, sync_dir, write_json)
 
@@ -409,6 +410,51 @@ def _external_record(record, publication_id: str) -> dict:
     return record
 
 
+def _check_product_binding(record, publication_id, *, receipt=False):
+    """Validate a product intent, or a self-bound receipt if intent is absent."""
+    from .vcs import PUBLISH_OPS, check_branch
+    schema = record.get("schema")
+    if schema == 1:
+        fields = {"source_commit", "code_digest", "branch", "op", "schema",
+                  "publication_id", "approval", "run"}
+        identity_keys = ("source_commit", "code_digest", "branch", "op")
+    elif schema == PROJECTION_SCHEMA:
+        fields = {"source_commit", "code_digest", "branch", "op", "schema",
+                  "publication_id", "approval", "run", *PROJECTION_KEYS}
+        identity_keys = ("source_commit", "code_digest", "branch", "op", *PROJECTION_KEYS)
+    else:
+        label = "receipt" if receipt else "intent"
+        raise Denied(f"Invalid publication {label}: {publication_id}")
+    optional = {"lineage", "snapshot_id"} if receipt else set()
+    expected = fields | ({"published_sha"} if receipt else set())
+    if set(record) - optional != expected:
+        label = "receipt" if receipt else "intent"
+        raise Denied(f"Invalid publication {label}: {publication_id}")
+    identity = {key: record[key] for key in identity_keys}
+    if (record.get("publication_id") != publication_id
+            or not isinstance(identity["source_commit"], str)
+            or not SHA.fullmatch(identity["source_commit"])
+            or not isinstance(identity["code_digest"], str)
+            or not DIGEST.fullmatch(identity["code_digest"])
+            or not isinstance(identity["op"], str) or identity["op"] not in PUBLISH_OPS
+            or digest(canonical(identity)) != publication_id):
+        raise Denied(f"Invalid publication identity: {publication_id}")
+    check_branch(identity["branch"])
+    if schema == PROJECTION_SCHEMA:
+        _check_projection(record["projection_schema"], record["projection_algorithm"],
+                          record["projection_digest"])
+    identifier(record["approval"])
+    identifier(record["run"])
+    if receipt:
+        if (not isinstance(record["published_sha"], str)
+                or not SHA.fullmatch(record["published_sha"])):
+            raise Denied(f"Invalid publication receipt: {publication_id}")
+        if "snapshot_id" in record:
+            if schema != PROJECTION_SCHEMA:
+                raise Denied("Invalid product publication snapshot binding")
+            _check_snapshot_id(record["snapshot_id"])
+
+
 def _check_product_receipt(intent, receipt):
     published_sha = receipt.get("published_sha")
     if (not isinstance(published_sha, str) or not SHA.fullmatch(published_sha)
@@ -546,9 +592,11 @@ class Publication:
     def read_receipt(cls, project_root: Path, publication_id: str) -> dict:
         """Read and validate one completed receipt by its stable ID.
 
-        This is a bounded, no-follow read only: an absent receipt raises
-        ``MissingPublicationReceipt`` (a denied, unresolved state), and uncertain
-        evidence is refused; nothing is reconstructed from a branch head. Repeated
+        This bounded no-follow read raises ``MissingPublicationReceipt`` when
+        receipt bytes are absent and its ``MissingPublicationPrerequisite``
+        subtype when product intent or dispatch is absent. Malformed or conflicting
+        evidence remains ``Denied``; nothing is reconstructed from a branch head.
+        Repeated
         reads of unchanged bytes reuse the bounded validation cache of
         ``_validated_receipt``; metadata changes alone never authorize reuse.
         """
@@ -597,51 +645,31 @@ class Publication:
             external = _parse_record(raws["external"], "external", publication_id)
             validated = _external_record(external, publication_id)
         else:
-            if raws.get("receipt") is None:
-                raise MissingPublicationReceipt(
-                    f"Publication receipt unavailable or unresolved: {publication_id}")
             def parse(kind):
                 return (_parse_record(raws[kind], kind, publication_id)
                         if raws[kind] is not None else None)
             intent = parse("intent")
             dispatched = parse("dispatch")
             receipt = parse("receipt")
-            if intent is None or dispatched is None:
-                raise Denied(f"Publication receipt unavailable or unresolved: {publication_id}")
-            from .vcs import PUBLISH_OPS, check_branch
-            if intent.get("schema") == 1:
-                fields = {"source_commit", "code_digest", "branch", "op", "schema",
-                          "publication_id", "approval", "run"}
-                identity_keys = ("source_commit", "code_digest", "branch", "op")
-            elif intent.get("schema") == PROJECTION_SCHEMA:
-                fields = {"source_commit", "code_digest", "branch", "op", "schema",
-                          "publication_id", "approval", "run",
-                          "projection_schema", "projection_algorithm", "projection_digest"}
-                identity_keys = ("source_commit", "code_digest", "branch", "op",
-                                 "projection_schema", "projection_algorithm", "projection_digest")
-            else:
-                raise Denied(f"Invalid publication intent: {publication_id}")
-            if set(intent) != fields:
-                raise Denied(f"Invalid publication intent: {publication_id}")
-            identity = {key: intent[key] for key in identity_keys}
-            if ("projection_schema" in identity):
-                _check_projection(identity["projection_schema"],
-                                  identity["projection_algorithm"],
-                                  identity["projection_digest"])
-            if (intent.get("publication_id") != publication_id
-                    or not isinstance(identity["source_commit"], str)
-                    or not SHA.fullmatch(identity["source_commit"])
-                    or not isinstance(identity["code_digest"], str)
-                    or not DIGEST.fullmatch(identity["code_digest"])
-                    or not isinstance(identity["op"], str) or identity["op"] not in PUBLISH_OPS
-                    or digest(canonical(identity)) != publication_id):
-                raise Denied(f"Invalid publication identity: {publication_id}")
-            check_branch(identity["branch"])
-            identifier(intent["approval"])
-            identifier(intent["run"])
-            if dispatched != {"publication_id": publication_id}:
+            if intent is not None:
+                _check_product_binding(intent, publication_id)
+            if dispatched is not None and dispatched != {"publication_id": publication_id}:
                 raise Denied(f"Invalid publication dispatch marker: {publication_id}")
-            _check_product_receipt(intent, receipt)
+            if receipt is None:
+                raise MissingPublicationReceipt(
+                    f"Publication receipt unavailable or unresolved: {publication_id}")
+            if intent is None:
+                # Validate all structure and the receipt's self-bound identity;
+                # this is not a reconstructed intent or a usable proof.
+                _check_product_binding(receipt, publication_id, receipt=True)
+            else:
+                _check_product_receipt(intent, receipt)
+            if intent is None or dispatched is None:
+                missing = ", ".join(name for name, value in
+                                     (("intent", intent), ("dispatch", dispatched))
+                                     if value is None)
+                raise MissingPublicationPrerequisite(
+                    f"Publication receipt prerequisites missing ({missing}): {publication_id}")
             validated = receipt
         with _VALIDATED_RECEIPTS_LOCK:
             _VALIDATED_RECEIPTS[key] = deepcopy(validated)

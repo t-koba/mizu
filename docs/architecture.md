@@ -832,8 +832,13 @@ fail closed on uncertain traversal; missing is impossible only when established.
 the host event path only to wake the holder; they never change item status.
 Receipt-ID CI waits
 validate a completed immutable publication receipt at registration and on stored reads,
-binding the recorded branch and published SHA; absent or uncertain receipts
-are refused. The snapshot-bound form instead derives the immutable digest and
+binding the recorded branch and published SHA; absent receipts and missing
+product prerequisites (intent or dispatch) remain distinct unresolved states.
+Historical work-item replay tolerates only these absent-proof states so old
+work remains readable and repairable; they never resolve a wait or authorize a
+new resolution. New wait registration and resolution require a complete receipt,
+while malformed or conflicting evidence remains refused. The
+snapshot-bound form instead derives the immutable digest and
 pins `vcs.ci_branch` before a receipt exists; the host requires a unique validated
 matching receipt before querying its exact SHA. Unknown or ambiguous evidence
 remains pending, never a refusal/supersession inference. See [exact-SHA CI waits](scheduling.md#exact-sha-work-item-ci-waits)

@@ -10,7 +10,8 @@ from unittest.mock import patch
 from support import Fixture, ScriptDriver, bind_delivery, index_items, forget_ledger
 from mizu import work_item_resolution as resolution, work_order
 from mizu.distribution import public_source_identity
-from mizu.errors import Busy, ConfigError, Denied, LimitExceeded
+from mizu.errors import (Busy, ConfigError, Denied, LimitExceeded,
+                         MissingPublicationPrerequisite, MissingPublicationReceipt)
 from mizu.fs import PREVIEW_BYTES, canonical, digest, read_json
 from support import history_write_json as write_json
 from mizu.project import Project, check_project_settings
@@ -60,6 +61,15 @@ class WaitResolutionTests(Fixture):
     def reconcile(self, *, role='worker', limit=20):
         resolution.reconcile(self.project, role, limit=limit)
 
+    def recorded_publication_supersession(self, key):
+        item = self.block(key=key, kind='publication_ci')
+        target = self.snapshot(f'{key}-descendant')
+        receipt = self.receipt(target)
+        self.reconcile()
+        opened = self.store.get(item['id'])
+        self.assertEqual(opened['status'], 'open')
+        return item, target, receipt, opened
+
     def progress_handoff(self):
         """A valid immediate handoff lets delivery tests retain ready work."""
         def finish(context, *_):
@@ -108,21 +118,100 @@ class WaitResolutionTests(Fixture):
             self.assertEqual(self.store.get(item['id']), opened)
 
     def test_missing_supersession_receipt_keeps_history_readable_and_movable(self):
-        item = self.block(kind='publication_ci')
-        target = self.snapshot('published descendant')
-        receipt = self.receipt(target)
-        self.reconcile()
-        opened = self.store.get(item['id'])
-        self.assertEqual(opened['status'], 'open')
-        self.assertEqual(opened['wait_resolution']['evidence']['publication_id'],
-                         receipt['publication_id'])
-
+        item, _, receipt, opened = self.recorded_publication_supersession('missing-receipt')
         store = Publication._receipt_store_for_id(self.project.root, receipt['publication_id'])
         store.path('receipt').unlink()
+        with self.assertRaises(MissingPublicationReceipt) as caught:
+            Publication.read_receipt(self.project.root, receipt['publication_id'])
+        self.assertIs(type(caught.exception), MissingPublicationReceipt)
         self.assertEqual(self.store.explain(item['id'], limit=10)['history'][-1], opened)
         claimed = self.store.transition(item['id'], expected_rev=opened['rev'],
                                         status='doing', actor='worker')
         self.assertEqual(claimed['status'], 'doing')
+
+    def test_missing_supersession_intent_keeps_history_readable_and_movable(self):
+        item, _, receipt, opened = self.recorded_publication_supersession('missing-intent')
+        store = Publication._receipt_store_for_id(self.project.root, receipt['publication_id'])
+        store.path('intent').unlink()
+        with self.assertRaises(MissingPublicationPrerequisite) as caught:
+            Publication.read_receipt(self.project.root, receipt['publication_id'])
+        self.assertIn('intent', str(caught.exception))
+        self.assertEqual(self.store.explain(item['id'], limit=10)['history'][-1], opened)
+        claimed = self.store.transition(item['id'], expected_rev=opened['rev'],
+                                        status='doing', actor='worker')
+        self.assertEqual(claimed['status'], 'doing')
+
+    def test_missing_supersession_dispatch_keeps_history_readable_and_movable(self):
+        item, _, receipt, opened = self.recorded_publication_supersession('missing-dispatch')
+        seed = self.store.create(actor='worker', idempotency_key='missing-dispatch-liveness',
+                                 title='Observe exact receipt liveness')['record']['work_item']
+        ci_waiter = self.store.transition(
+            seed['id'], expected_rev=seed['rev'], status='blocked', actor='worker',
+            wait={'kind': 'ci', 'publication_id': receipt['publication_id'], 'checks': ['unit']})
+        store = Publication._receipt_store_for_id(self.project.root, receipt['publication_id'])
+        store.path('dispatch').unlink()
+        from mizu.work_item_waits import liveness
+        current_waiter = self.store.get(ci_waiter['id'])
+        unresolved = liveness(self.store, current_waiter['wait'], None, item=current_waiter)
+        self.assertEqual((unresolved['state'], unresolved['reason']),
+                         ('unknown', 'publication_prerequisite_missing'))
+        with self.assertRaises(MissingPublicationPrerequisite) as caught:
+            Publication.read_receipt(self.project.root, receipt['publication_id'])
+        self.assertIn('dispatch', str(caught.exception))
+        self.assertEqual(self.store.explain(item['id'], limit=10)['history'][-1], opened)
+        claimed = self.store.transition(item['id'], expected_rev=opened['rev'],
+                                        status='doing', actor='worker')
+        self.assertEqual(claimed['status'], 'doing')
+        seed = self.store.create(actor='worker', idempotency_key='missing-dispatch-write',
+                                 title='Require a complete receipt')['record']['work_item']
+        with self.assertRaises(MissingPublicationPrerequisite):
+            self.store.transition(seed['id'], expected_rev=seed['rev'], status='blocked',
+                                  actor='worker', wait={'kind': 'ci',
+                                  'publication_id': receipt['publication_id'], 'checks': ['unit']})
+
+    def test_missing_intent_does_not_hide_a_mismatched_receipt(self):
+        item, _, receipt, _ = self.recorded_publication_supersession('missing-intent-mismatch')
+        store = Publication._receipt_store_for_id(self.project.root, receipt['publication_id'])
+        store.path('intent').unlink()
+        store.path('receipt').write_text(json.dumps({**receipt, 'code_digest': '0' * 64}),
+                                         encoding='utf-8')
+        with self.assertRaisesRegex(Denied, 'Invalid publication identity'):
+            self.store.explain(item['id'], limit=10)
+
+    def test_missing_dispatch_does_not_hide_a_mismatched_receipt(self):
+        item, _, receipt, _ = self.recorded_publication_supersession('missing-dispatch-mismatch')
+        store = Publication._receipt_store_for_id(self.project.root, receipt['publication_id'])
+        store.path('dispatch').unlink()
+        store.path('receipt').write_text(json.dumps({**receipt, 'code_digest': '0' * 64}),
+                                         encoding='utf-8')
+        with self.assertRaisesRegex(Denied, 'Invalid publication receipt'):
+            self.store.explain(item['id'], limit=10)
+
+    def test_missing_dispatch_never_resolves_a_new_publication_wait(self):
+        item = self.block(key='incomplete-dispatch-wait', kind='publication_ci')
+        target = self.snapshot('incomplete-dispatch-descendant')
+        receipt = self.receipt(target)
+        store = Publication._receipt_store_for_id(self.project.root, receipt['publication_id'])
+        store.path('dispatch').unlink()
+        self.reconcile()
+        current = self.store.get(item['id'])
+        self.assertEqual(current, item)
+        self.assertNotIn('wait_resolution', current)
+
+    def test_malformed_dispatch_is_not_tolerated_as_a_missing_prerequisite(self):
+        item, _, receipt, _ = self.recorded_publication_supersession('malformed-dispatch')
+        store = Publication._receipt_store_for_id(self.project.root, receipt['publication_id'])
+        store.path('dispatch').write_text('{}', encoding='utf-8')
+        with self.assertRaisesRegex(Denied, 'Invalid publication dispatch marker'):
+            self.store.explain(item['id'], limit=10)
+
+    def test_missing_receipt_does_not_hide_corrupt_dispatch(self):
+        item, _, receipt, _ = self.recorded_publication_supersession('missing-receipt-corrupt-dispatch')
+        store = Publication._receipt_store_for_id(self.project.root, receipt['publication_id'])
+        store.path('receipt').unlink()
+        store.path('dispatch').write_text('{}', encoding='utf-8')
+        with self.assertRaisesRegex(Denied, 'Invalid publication dispatch marker'):
+            self.store.explain(item['id'], limit=10)
 
     def test_reconcile_requires_a_positive_page_limit(self):
         with self.assertRaises(Denied):

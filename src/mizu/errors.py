@@ -18,7 +18,11 @@ class Denied(MizuError):
 
 
 class MissingPublicationReceipt(Denied):
-    """An exact publication ID has no durable receipt bytes; it is unresolved, not valid."""
+    """An exact publication proof is absent or incomplete, never valid authority."""
+
+
+class MissingPublicationPrerequisite(MissingPublicationReceipt):
+    """A receipt exists but its required product intent or dispatch is absent."""
 
 
 class SnapshotConflict(MizuError):

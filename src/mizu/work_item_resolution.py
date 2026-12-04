@@ -62,8 +62,8 @@ def observe(store, item, *, receipt_cache=None, receipt_keys=None):
     return None
 
 
-def validate(store, previous, record, *, allow_missing_receipt=False):
-    """Replay proof structure; only history replay tolerates absent receipt bytes."""
+def validate(store, previous, record, *, allow_missing_proof=False):
+    """Replay proof structure; only history replay tolerates absent publication proof."""
     value = record['wait_resolution']
     wait = previous.get('wait')
     if (not isinstance(value, dict)
@@ -93,8 +93,9 @@ def validate(store, previous, record, *, allow_missing_receipt=False):
     try:
         wait = store._stored_wait(wait)
     except MissingPublicationReceipt:
-        if not allow_missing_receipt:
+        if not allow_missing_proof:
             raise
+        # Preserve the exact stored condition; absent proof cannot resolve it.
         wait = previous['wait']
     evidence = value['evidence']
     if wait['kind'] == 'object_resolved':
@@ -125,8 +126,8 @@ def validate(store, previous, record, *, allow_missing_receipt=False):
         try:
             receipt = Publication.read_receipt(store.root, evidence['publication_id'])
         except MissingPublicationReceipt:
-            if allow_missing_receipt:
-                return  # Historical proof is unresolved, never authority for a new transition.
+            if allow_missing_proof:
+                return  # Historical replay stays readable; this proof grants no new authority.
             raise
         if (receipt['branch'] != wait['branch'] or receipt['code_digest'] != snapshot['code_digest']
                 or receipt.get('snapshot_id', snapshot['id']) != snapshot['id']
