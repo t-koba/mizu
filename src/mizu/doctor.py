@@ -19,6 +19,7 @@ from .errors import ConfigError, Denied, LimitExceeded, MizuError
 from .fs import digest, identifier, mkdir, safe_read
 from .pi import credentials
 from .process import run, stop_note
+from .project import queue_identity_migration_report
 from .sandbox import CHECKPOINT_ANNOTATION, CHECKPOINT_INSPECT_MAXIMUM, Sandbox, ensure_single, inspect_text_has_valueless_env, inspect_text_is_checkpoint, runtime_base, runtime_env
 # The host-relative bound's shape and the record it is derived from are
 # re-exported here: the installed-adapter contract check and the
@@ -429,6 +430,7 @@ RESOURCE
     else:
         checks.append({"name": "real sandbox smoke", "status": "not_run", "details": "Run doctor --sandbox explicitly"})
     return {"ok": all(c["status"] != "fail" for c in checks), "checks": checks,
+            "queue_identity_migration": queue_identity_migration_report(config),
             "live_pi": "Not tested by doctor. Run smoke --live explicitly; it incurs provider usage."}
 
 

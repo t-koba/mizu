@@ -23,6 +23,7 @@ from mizu.distribution import source_manifest as distribution_manifest
 from mizu.config import load
 from mizu.errors import Busy, Denied, MizuError
 from mizu.fs import canonical, digest, sync_dir, lock, mkdir, now, read_json, reuse_owned_locks, write_json
+from mizu.project import managed_projects, queue_identity_migration_report
 
 
 def source_files():
@@ -153,15 +154,6 @@ def command(argv, *, cwd=None, timeout=600):
     subprocess.run(list(map(str, argv)), cwd=cwd, check=True, timeout=timeout, stdin=subprocess.DEVNULL, stdout=sys.stderr)
 
 
-def managed_projects(config) -> list[Path]:
-    """Managed project directories under the configured data directory."""
-    directory = config.data / "projects"
-    if not directory.is_dir() or directory.is_symlink():
-        return []
-    return sorted(path for path in directory.iterdir()
-                  if not path.name.startswith(".") and path.is_dir() and not path.is_symlink())
-
-
 @contextlib.contextmanager
 def stopped(config_file: Path):
     with contextlib.ExitStack() as stack:
@@ -287,7 +279,8 @@ def promote(args, release: Path):
     if launcher.exists() or launcher.is_symlink():
         if not launcher.is_symlink() or prefix not in launcher.resolve().parents:
             raise Denied("Refusing to replace an unrelated mizu command")
-    with stopped(args.config):
+    with stopped(args.config) as (config, projects):
+        migration_report = queue_identity_migration_report(config, projects=projects)
         current = args.prefix / "current"
         recover_link(current)
         old = current.resolve() if current.is_symlink() else None
@@ -309,6 +302,7 @@ def promote(args, release: Path):
             shutil.rmtree(old)
     result = {
         "status": "promoted", "release": str(release),
+        "queue_identity_migration": migration_report,
         "note": "Services remain stopped. Run doctor/smoke, then explicitly start and arm. "
                 "Only code was switched; data, side effects and budgets are unchanged.",
     }
@@ -316,6 +310,18 @@ def promote(args, release: Path):
         result["mode_change"] = {"from": old_mode, "to": new_mode}
         result["note"] += " Agent runtime availability changed; re-run doctor and smoke before arming."
     return result
+
+
+def staged_migration_report(config_file: Path) -> dict:
+    """Read configuration for the preview, without requiring it to stage code."""
+    try:
+        if not config_file.exists():
+            return queue_identity_migration_report(None)
+        if config_file.is_file():
+            return queue_identity_migration_report(load(config_file))
+    except (MizuError, OSError, ValueError, TypeError, RuntimeError):
+        pass  # Do not expose config errors that may contain private paths.
+    return {"status": "unavailable", "projects": {}}
 
 
 def stage(args):
@@ -388,12 +394,13 @@ def stage(args):
                 shutil.rmtree(temporary)
     current = args.prefix / "current"
     activate = args.activate or (not current.exists() and not args.stage_only)
-    result = promote(args, release) if activate else {"status": "staged", "release": str(release)}
-    if not args.config.exists() and activate:
-        pi_command = None
-        if not args.core_only:
-            pi_command = json.dumps([node])
-        result["configuration"] = configure(args.config, pi_command)
+    if activate:
+        result = promote(args, release)
+        if not args.config.exists():
+            result["configuration"] = configure(args.config, None if args.core_only else json.dumps([node]))
+    else:
+        result = {"status": "staged", "release": str(release),
+                  "queue_identity_migration": staged_migration_report(args.config)}
     result["mode"] = "core-only; no agent runtime installed" if args.core_only else "Pi installed; live validation still required"
     return result
 
@@ -402,7 +409,7 @@ def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--prefix", type=Path, default=Path.home() / ".local/share/mizu", help="Release storage prefix")
     p.add_argument("--bin-dir", type=Path, default=Path.home() / ".local/bin", help="Directory for the mizu launcher link")
-    p.add_argument("--config", type=Path, default=_platform.default_config_file(), help="Private config file to create on activation")
+    p.add_argument("--config", type=Path, default=_platform.default_config_file(), help="Private config file to read for reporting or create on activation")
     p.add_argument("--core-only", action="store_true", help="Offline core installation, without Pi or permission to run agents")
     p.add_argument("--allow-install-scripts", action="store_true", help="Permit dependency lifecycle scripts under npm's own policy after reviewing the lock")
     p.add_argument("--allow-mode-change", action="store_true", help="Permit promotion across core-only/pi modes after review")

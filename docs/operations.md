@@ -1015,14 +1015,32 @@ mizu smoke --live
 Use the candidate release's installer. With the configured projects stopped,
 promotion verifies the staged manifest and dependency locks before switching
 `current` and the `mizu` launcher. An unreadable or incomplete verification
-blocks promotion. The promotion result reports only `status`, `release` and a
-`note`, and a `mode_change` field with `from`/`to` when the installer changes
-the agent runtime mode: promotion switches code only. It does not touch project data, run a
-data conversion, or change budgets and side effects; services stay stopped
+blocks promotion. The result includes `mode_change` (`from`/`to`) when the
+installer changes the agent runtime mode. Promotion switches code only; it
+leaves project data, budgets and side effects unchanged. Services stay stopped
 until you start and arm them explicitly.
 
-Promotion never migrates stored data. If you want a checkpoint before
-upgrading, take one yourself with the [backup and restore](#バックアップと復元)
+`mizu doctor` and the installer (staging, including `--stage-only`, and
+promotion) include an advisory `queue_identity_migration` object. Its
+`projects` map is keyed by project name, not path. Each entry has `status`
+(`pending`, `complete`, `not_started`, `not_applicable` or `unavailable`) and
+nullable `progress`. Pending progress gives `legacy_ids_remaining` and
+`next_sequence_by_queue`; `phase: "not_started"` means the migration has yet
+to record a cursor. The report itself is `available` with an empty map if
+there are no projects, `not_configured` if the installer has no configuration,
+or `unavailable` if it cannot read the configuration for a preview or
+inspect the project inventory.
+
+The report uses local project directories and configured queue names. It
+skips hidden, invalidly named and linked project roots. For each project it
+checks metadata and reads at most one migration record (512-byte record limit),
+not queue messages. It does not retry reads, advance migration, or affect
+doctor success or promotion checks. Use `--stage-only` to inspect progress
+without switching `current`, even on a first install. The running daemon, not
+the installer, owns migration, so progress can change between reports.
+
+If you want a checkpoint before upgrading, take one yourself with the
+[backup and restore](#バックアップと復元)
 procedure: pause the affected projects and run `mizu backup PROJECT FILE
 --verify` for each, then keep the archives outside the tree for the rollback
 window. These archives contain private code and evidence; protect them as you

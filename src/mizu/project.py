@@ -739,6 +739,51 @@ def _discard_project_stage(stage: Path, identities: dict[Path, tuple[int, int]],
     shutil.rmtree(stage, ignore_errors=ignore_errors)
 
 
+def managed_projects(config: Config) -> list[Path]:
+    """Managed project directories under the configured data directory."""
+    directory = config.data / "projects"
+    if not directory.is_dir() or directory.is_symlink():
+        return []
+    return sorted(path for path in directory.iterdir()
+                  if not path.name.startswith(".") and path.is_dir() and not path.is_symlink())
+
+
+def queue_identity_migration_report(config: Config | None, *, projects: list[Path] | None = None) -> dict:
+    """Observe migration progress without opening Projects or taking project locks.
+
+    Promotion can supply the inventory it already used for its stop checks.
+    This report is advisory and uses only safe project names and queue facts.
+    """
+    if config is None:
+        return {"status": "not_configured", "projects": {}}
+
+    def real_directory(path: Path) -> bool:
+        entry = path.lstat()
+        return (stat.S_ISDIR(entry.st_mode)
+                and not getattr(entry, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT)
+
+    try:
+        if not all(real_directory(path) for path in (config.data, config.data / "projects")):
+            return {"status": "unavailable", "projects": {}}
+        if projects is None:
+            projects = managed_projects(config)
+    except FileNotFoundError:
+        projects = []
+    except OSError:
+        return {"status": "unavailable", "projects": {}}
+
+    states = {}
+    for root in projects:
+        if not ID.fullmatch(root.name):
+            continue
+        try:
+            if real_directory(root):
+                states[root.name] = QueueStore(root, config.queues).identity_migration_status()
+        except (MizuError, OSError, ValueError, TypeError, RecursionError):
+            states[root.name] = {"status": "unavailable", "progress": None}
+    return {"status": "available", "projects": states}
+
+
 def _project_root(config: Config, name: str, smoke_root: Path | None) -> Path:
     if smoke_root is None:
         return config.data / "projects" / name

@@ -789,7 +789,7 @@ else:
             write_json(release / 'installation.json', {'mode': 'core-only'})
         (prefix / 'current').symlink_to(old, target_is_directory=True)
         args = SimpleNamespace(prefix=prefix, bin_dir=self.root / 'bin', config=self.file)
-        with patch.object(installer, 'verify_release'), patch.object(installer, 'command'), patch.object(installer, 'stopped', return_value=contextlib.nullcontext()):
+        with patch.object(installer, 'verify_release'), patch.object(installer, 'command'), patch.object(installer, 'stopped', return_value=contextlib.nullcontext((None, []))):
             installer.promote(args, new)
         self.assertEqual((prefix / 'current').resolve(), new.resolve())
         self.assertEqual((args.bin_dir / 'mizu').resolve(), (new / 'bin/mizu').resolve())
