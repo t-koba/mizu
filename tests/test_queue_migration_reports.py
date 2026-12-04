@@ -108,13 +108,15 @@ read = ["operator"]
         stage = self.install("--stage-only")
         self.assertEqual(stage["status"], "staged")
         self.assertEqual(stage["queue_identity_migration"], report)
-        self.assertEqual(self.current.readlink(), old)
+        self.assertTrue(self.current.is_symlink())
+        self.assertTrue(self.current.samefile(old))
         self.assertEqual(project_tree(), before)
 
         promoted = self.install("--promote", stage["release"])
         self.assertEqual(promoted["status"], "promoted")
         self.assertEqual(promoted["queue_identity_migration"], report)
-        self.assertEqual(self.current.readlink(), Path(stage["release"]))
+        self.assertTrue(self.current.is_symlink())
+        self.assertTrue(self.current.samefile(Path(stage["release"])))
         self.assertEqual(project_tree(), before)
 
     def test_empty_and_unavailable_config_preview_does_not_activate(self):
