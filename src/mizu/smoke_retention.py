@@ -377,7 +377,11 @@ def _report(metadata: Metadata, smoke_id: str, pair: Path, manifest: dict) -> di
 
 
 def read_pair(metadata: Metadata, smoke_id: str, *, path: Path | None = None):
+    if not isinstance(smoke_id, str) or not SMOKE_ID.fullmatch(smoke_id):
+        raise Denied("Invalid smoke pair ID")
     pair = path or metadata.data / "validation" / "pairs" / smoke_id
+    if not directory(pair, optional=True):
+        raise Denied(f"Smoke pair {smoke_id} is not retained")
     names = {p.name for p in entries(pair, 4)}
     manifest = _manifest(metadata, smoke_id, pair)
     expected = {"manifest.json", "report.json"} | ({"project"} if manifest["project"] is not None else set())

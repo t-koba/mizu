@@ -271,8 +271,24 @@ class SmokeRetentionTests(unittest.TestCase):
         self.assertTrue((legacy.parent / 'smoke-0123456789abcdef.project').is_dir())
         self.assertEqual((legacy.parent / 'smoke-probe-policy.md').read_text(), 'fixed')
 
+    def test_missing_smoke_pair_names_id_without_exposing_path(self):
+        with self.assertRaisesRegex(Denied, "Invalid smoke pair ID"):
+            retention.read_pair(retention.Metadata(self.data), "../outside")
+        _, work = self.owner()
+        with self.assertRaisesRegex(Denied, f"Smoke pair {self.a} is not retained") as error:
+            work.create(idempotency_key="missing-pair", title="Task", actor="worker",
+                        smoke_refs=[self.a])
+        self.assertNotIn(str(self.data), str(error.exception))
+        self.assertFalse((self.data / "validation" / "pairs" / self.a).exists())
+        item = work.create(idempotency_key="no-pair", title="No smoke ref", actor="worker")[
+            "record"]["work_item"]
+        self.assertEqual(item.get("smoke_refs", []), [])
 
-
+    def test_missing_smoke_pair_diagnostic_does_not_mask_corruption(self):
+        pair = self.pair()
+        (pair / "manifest.json").write_text("{}")
+        with self.assertRaisesRegex(Denied, "Unknown or incomplete smoke manifest"):
+            retention.read_pair(retention.Metadata(self.data), self.a)
 
     def test_same_status_ref_update_is_a_cas_revision(self):
         self.pair()
