@@ -273,8 +273,18 @@ class ShippedQueueDeclarations(unittest.TestCase):
                 flat = " ".join(text.split())
                 self.assertNotIn("questions, questions", flat)
                 if name == "docs/architecture.md":
-                    self.assertIn("proposals, decisions, questions carrying their answers, "
-                                  "notices and receipts", flat)
+                    self.assertIn(
+                        "proposal, decision, question, answer, notice and receipt flows now use declared queues and policy text",
+                        flat,
+                    )
+                    self.assertIn(
+                        "Stage 3 is not complete: the dedicated work-item ledger, waits, completion rules and readiness projection remain in `src/mizu`",
+                        flat,
+                    )
+                    self.assertIn(
+                        "the example converter and replay gate prepare and verify queue data but do not switch runtime authority",
+                        flat,
+                    )
 
 
 if __name__ == "__main__":
