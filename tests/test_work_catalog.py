@@ -1,5 +1,8 @@
 """Exercise the advisory catalog against the real indexed queue, before cutover."""
+import base64
 import datetime as dt
+import hashlib
+import json
 import sys
 import tempfile
 import unittest
@@ -10,12 +13,12 @@ from test_work_view import ITEM_A, ITEM_B, QUEUES, SCHEMA, VIEW_SCRIPT, proof_fi
 
 from mizu.errors import Denied
 from mizu.kernel import parse_queues, queue_query as query_module
-from mizu.kernel.queue_query import query_queue
+from mizu.kernel.queue_query import MAX_BYTES as QUERY_MAX_BYTES, query_queue
 from mizu.kernel.queues import QueueStore
 
 with patch("sys.path", [str(VIEW_SCRIPT.parent), *sys.path]):
     import work_catalog as catalog
-    from convert_work import inventory_id
+    from convert_work import canonical, inventory_id
     from work_lineage import edge_id
 
 
@@ -24,12 +27,25 @@ def event(kind, item, rev, seq, **fields):
     return {key: raw[key] for key in ("queue", "body", "id", "refs")}
 
 
+EMPTY = {"active": [], "stale": [], "incomplete": [], "coverage_incomplete": False}
+
+
+def _flatten(writes):
+    chunks, candidate, work = writes
+    return (*chunks, candidate, work)
+
+
+def _write_all(test, writes):
+    for request in _flatten(writes):
+        test.write(request)
+
+
 class WorkCatalog(unittest.TestCase):
     def setUp(self):
         root = self.enterContext(tempfile.TemporaryDirectory())
         self.store = QueueStore(Path(root), parse_queues(QUEUES))
         self.reads = []
-        self.catalog, self.seed = catalog.activation_writes(event("item", ITEM_A, 1, 1))
+        self.chunks, self.catalog, self.seed = catalog.activation_writes(event("item", ITEM_A, 1, 1), SCHEMA)
 
     def write(self, args, **options):
         return self.store.append(args["queue"], args["body"], "role:worker", id=args["id"],
@@ -116,9 +132,9 @@ class WorkCatalog(unittest.TestCase):
 
     def test_item_lookup_rejects_a_tombstone_outside_its_index_scope(self):
         seed = event("item", ITEM_B, 1, 1)
-        for request in catalog.activation_writes(seed):
-            self.write(request)
-        self.write(seed)
+        _, candidate, seed = catalog.activation_writes(seed, SCHEMA)
+        self.write(candidate)
+        self.assertEqual(self.write(seed), self.write(seed))
         self.write(event("transition", ITEM_B, 2, 2, status="done"))
         completion = self.write(event("completion", ITEM_B, 2, 3, status="done", **proof_fields({})))
         receipt = catalog.retirement_write(self.query, SCHEMA, ITEM_B)
@@ -141,26 +157,26 @@ class WorkCatalog(unittest.TestCase):
         for request in (None, {}, {"queue": "work", "body": None},
                         {"queue": "work", "id": "a" * 32, "body": {"kind": "item"}}):
             with self.subTest(request=request), self.assertRaises(catalog.ConversionError):
-                catalog.activation_writes(request)
+                catalog.activation_writes(request, SCHEMA)
         malformed_seed = {**self.seed, "refs": ["b" * 32]}
         with self.assertRaisesRegex(catalog.ConversionError, "unreferenced revision-1 seed"):
-            catalog.activation_writes(malformed_seed)
+            catalog.activation_writes(malformed_seed, SCHEMA)
         inventory_body = {"kind": "item", "item": ITEM_A, "rev": 1,
                           "status": "open", "title": "Imported item"}
         inventory = {"queue": "work", "id": inventory_id(inventory_body, []),
                      "body": inventory_body, "refs": []}
         with self.assertRaisesRegex(catalog.ConversionError, "conversion inventory"):
-            catalog.activation_writes(inventory)
+            catalog.activation_writes(inventory, SCHEMA)
         malformed_reopen = event("transition", ITEM_A, 2, 2, refs=[])
         with self.assertRaisesRegex(catalog.ConversionError, "referenced transition"):
-            catalog.activation_writes(malformed_reopen, seed_event=self.seed["id"])
-        colliding_reopen = event("transition", ITEM_A, 2, 2, refs=[self.seed["id"]])
+            catalog.activation_writes(malformed_reopen, SCHEMA, seed_event=self.seed["id"])
+        colliding_reopen = event("transition", ITEM_A, 2, 2, refs=[self.seed["id"]], reason="Challenge")
         colliding_reopen["id"] = catalog.catalog_id(ITEM_A, self.seed["id"], 2)
         with self.assertRaisesRegex(catalog.ConversionError, "conflicts with its work event"):
-            catalog.activation_writes(colliding_reopen, seed_event=self.seed["id"])
+            catalog.activation_writes(colliding_reopen, SCHEMA, seed_event=self.seed["id"])
 
     def test_listing_pages_kind_index_and_replays_only_candidates(self):
-        for write in catalog.activation_writes(event("item", ITEM_B, 1, 2)):
+        for write in _flatten(catalog.activation_writes(event("item", ITEM_B, 1, 2), SCHEMA)):
             self.write(write)
         self.write(self.catalog)
         self.write(self.seed)
@@ -176,14 +192,18 @@ class WorkCatalog(unittest.TestCase):
                             for scope, _ in catalog_reads))
         self.assertIsNone(catalog_reads[0][1])
         self.assertTrue(all(cursor for _, cursor in catalog_reads[1:]))
-        self.assertEqual([(queue, scope) for queue, scope, _ in self.reads if queue != "work_catalog"],
+        self.assertEqual([(queue, scope) for queue, scope, _ in self.reads
+                          if queue not in (catalog.QUEUE, catalog.ACTIVATIONS_QUEUE)],
                          [("work", {"field": "body.item", "value": item}) for item in (ITEM_A, ITEM_B)])
+        self.assertTrue(any(queue == catalog.ACTIVATIONS_QUEUE
+                            and scope == {"field": "body.kind", "value": "activation"}
+                            for queue, scope, _ in self.reads))
         self.reads.clear()
         self.assertEqual(self.project(item=ITEM_B)["active"], result["active"][1:])
         self.assertEqual(self.reads[0], ("work_catalog", {"field": "body.item", "value": ITEM_B}, None))
 
     def test_listing_enforces_a_total_page_budget(self):
-        for write in catalog.activation_writes(event("item", ITEM_B, 1, 2)):
+        for write in _flatten(catalog.activation_writes(event("item", ITEM_B, 1, 2), SCHEMA)):
             self.write(write)
         self.write(self.catalog)
         self.write(self.seed)
@@ -194,20 +214,206 @@ class WorkCatalog(unittest.TestCase):
         with self.assertRaisesRegex(catalog.ConversionError, "page limit must be"):
             self.project(page_limit=0)
 
-    def test_partial_creation_survives_age_and_retries_exactly(self):
-        first = self.write(self.catalog, now="2000-01-01T00:00:00+00:00")
-        with self.assertRaisesRegex(catalog.ConversionError, "dangling catalog candidate"):
-            self.project()
-        with self.assertRaisesRegex(Denied, "different content"):
-            self.write({**self.catalog, "body": {**self.catalog["body"], "seed_event": "f" * 32}})
-        writes = catalog.activation_writes(self.seed)
-        self.assertEqual(self.write(writes[0]), first)
-        self.write(writes[1])
-        for write in writes:
-            self.write(write)
+    def recover(self, item):
+        return catalog.recover_activation(self.query, SCHEMA, item)
+
+    def test_partial_creation_survives_age_and_recovers_without_event_context(self):
+        self.write(self.catalog)
+        self.write(self.seed)
+
+        def interrupt():
+            work = event("item", ITEM_B, 1, 2, body="Unicode \N{SNOWMAN} and JSON escaping \n")
+            chunks, candidate, work = catalog.activation_writes(work, SCHEMA)
+            old = "2000-01-01T00:00:00+00:00"
+            chunk_ids = [self.write(chunk, now=old)["id"] for chunk in chunks]
+            return (chunk_ids, self.write(candidate, now=old)["id"],
+                    hashlib.sha256(canonical(work)).digest())
+
+        chunk_ids, candidate_id, exact_digest = interrupt()
+        intent_id = chunk_ids[0]
         result = self.project()
-        self.assertEqual([(entry["id"], entry["seed_event"]) for entry in result["active"]],
-                         [(first["id"], self.seed["id"])])
+        self.assertEqual([entry["item"] for entry in result["active"]], [ITEM_A])
+        self.assertEqual(result["stale"], [])
+        self.assertTrue(result["coverage_incomplete"])
+        gap, = result["incomplete"]
+        self.assertEqual((gap["item"], gap["id"], gap["reason"], gap["recoverable"]),
+                         (ITEM_B, candidate_id, "missing_work", True))
+        plan = self.recover(ITEM_B)
+        self.assertIsNone(plan["remove"])
+        *plan_chunks, candidate, work = plan["writes"]
+        self.assertEqual(([chunk["id"] for chunk in plan_chunks], candidate["id"]), (chunk_ids, candidate_id))
+        self.assertEqual(hashlib.sha256(canonical(work)).digest(), exact_digest)
+        with self.assertRaisesRegex(Denied, "different content"):
+            self.write({**candidate, "body": {**candidate["body"], "seed_event": "f" * 32}})
+        with self.assertRaisesRegex(Denied, "different content"):
+            changed = {**work, "body": {**work["body"], "title": "Changed"}}
+            changed_chunks, _, _ = catalog.activation_writes(changed, SCHEMA)
+            self.write(changed_chunks[0])
+        written = [self.write(request) for request in plan["writes"]]
+        verified = self.recover(ITEM_B)
+        self.assertEqual(verified["remove"], [{"id": chunk_id} for chunk_id in chunk_ids])
+        self.assertEqual(verified["writes"], ())
+        self.assertEqual([self.write(request) for request in verified["writes"]], [])
+        for removal in verified["remove"]:
+            self.store.remove(removal["id"], "role:worker")
+        self.assertIsNone(self.recover(ITEM_B))
+        with self.assertRaisesRegex(Denied, "removed and cannot be reused while reserved"):
+            self.write(plan_chunks[0])
+        result = self.project()
+        self.assertFalse(result["coverage_incomplete"])
+        self.assertEqual(result["incomplete"], [])
+        self.assertEqual({entry["item"] for entry in result["active"]}, {ITEM_A, ITEM_B})
+
+    def test_intent_only_and_candidate_only_are_both_incomplete(self):
+        self.write(self.catalog)
+        chunks, candidate, work = catalog.activation_writes(event("item", ITEM_B, 1, 2), SCHEMA)
+        for chunk in chunks:
+            self.write(chunk)
+        result = self.project()
+        self.assertEqual(result["active"], [])
+        self.assertTrue(result["coverage_incomplete"])
+        self.assertEqual({entry["item"]: (entry["reason"], entry["recoverable"])
+                          for entry in result["incomplete"]},
+                         {ITEM_A: ("missing_work", False), ITEM_B: ("missing_candidate", True)})
+        self.assertIsNone(self.recover(ITEM_A))
+        plan = self.recover(ITEM_B)
+        self.assertIsNone(plan["remove"])
+        *plan_chunks, plan_candidate, plan_work = plan["writes"]
+        self.assertEqual((plan_candidate["id"], plan_work["id"]), (candidate["id"], work["id"]))
+        self.assertEqual([chunk["id"] for chunk in plan_chunks], [chunk["id"] for chunk in chunks])
+        for request in plan["writes"]:
+            self.write(request)
+        recovered = self.recover(ITEM_B)
+        self.assertEqual(recovered["writes"], ())
+        self.assertEqual(recovered["remove"], [{"id": chunk["id"]} for chunk in chunks])
+        self.assertFalse(self.project(item=ITEM_B)["coverage_incomplete"])
+
+    def test_conflicting_or_malformed_intent_fails_closed(self):
+        self.write(self.catalog)
+        for chunk in self.chunks:
+            self.write(chunk)
+
+        # Global discovery checks only small metadata, never payload.
+        for changes, error in (({"candidate": "f" * 32}, "does not match"),
+                               ({"part": 7}, "part outside its count"),):
+            def corrupt_meta(args, _changes=changes):
+                page = self.query(args)
+                if args["queue"] == catalog.ACTIVATIONS_QUEUE and page["rows"]:
+                    row = page["rows"][0]
+                    # Metadata rows carry body.* fields without message/chunk.
+                    if "message" in row and isinstance(row.get("message"), dict):
+                        row["message"]["body"].update(_changes)
+                    else:
+                        for key, value in _changes.items():
+                            row[f"body.{key}"] = value
+                return page
+
+            with self.subTest(error=error), self.assertRaisesRegex(catalog.ConversionError, error):
+                catalog.project_catalog(corrupt_meta, SCHEMA)
+        # Payload validation happens only in the single-item recovery helper.
+        undeclared = {**self.seed, "body": {**self.seed["body"], "unknown": "field"}}
+        with self.assertRaisesRegex(catalog.ConversionError, "undeclared work fields"):
+            catalog.activation_writes(undeclared, SCHEMA)
+        raw = canonical(undeclared)
+        invalid_schema = base64.b64encode(raw).decode("ascii")
+        invalid_digest = hashlib.sha256(raw).hexdigest()
+        for changes, error in (({"chunk": "!!!!"}, "encoding"),
+                               ({"chunk": invalid_schema, "digest": invalid_digest}, "undeclared work fields"),
+                               ({"candidate": "f" * 32}, "does not match"),
+                               ({"chunk": "A" * (catalog.CHUNK_CHARS + 4)}, "size bound")):
+            def corrupt_payload(args, _changes=changes):
+                page = self.query(args)
+                if args["queue"] == catalog.ACTIVATIONS_QUEUE and page["rows"]:
+                    for row in page["rows"]:
+                        if "message" in row and isinstance(row.get("message"), dict):
+                            row["message"]["body"].update(_changes)
+                return page
+
+            with self.subTest(error=error), self.assertRaisesRegex(catalog.ConversionError, error):
+                catalog.recover_activation(corrupt_payload, SCHEMA, ITEM_A)
+        self.write({**self.seed, "body": {**self.seed["body"], "title": "Conflicting work"}})
+        with self.assertRaisesRegex(catalog.ConversionError, "conflicts with its exact intent"):
+            self.recover(ITEM_A)
+        other_chunks, _, _ = catalog.activation_writes(event("item", ITEM_A, 1, 9), SCHEMA)
+        for chunk in other_chunks:
+            self.write(chunk)
+        with self.assertRaisesRegex(catalog.ConversionError, "conflicting catalog activation intents"):
+            self.project(limit=1)
+
+    def test_two_intents_cannot_claim_the_same_work_id(self):
+        for chunk in self.chunks:
+            self.write(chunk)
+        conflicting_chunks, _, _ = catalog.activation_writes(event("item", ITEM_B, 1, 1), SCHEMA)
+        for chunk in conflicting_chunks:
+            self.write(chunk)
+        with self.assertRaisesRegex(catalog.ConversionError, "conflicting request ids"):
+            self.project()
+
+    def test_recovery_rejects_conflicting_live_candidate(self):
+        work = event("item", ITEM_A, 1, 1)
+        chunks, candidate, _ = catalog.activation_writes(work, SCHEMA)
+        for request in chunks:
+            self.write(request)
+        conflicting = catalog._candidate_write(ITEM_A, "a" * 32, 1)
+        self.write(conflicting)
+        with self.assertRaisesRegex(catalog.ConversionError, "conflicts with the live catalog candidate"):
+            self.recover(ITEM_A)
+
+    def test_recovery_fails_closed_on_unproved_retired_candidate(self):
+        work = event("item", ITEM_A, 1, 1)
+        chunks, candidate, _ = catalog.activation_writes(work, SCHEMA)
+        for request in chunks:
+            self.write(request)
+        self.write(candidate)
+        self.store.remove(candidate["id"], "role:worker")
+        with self.assertRaisesRegex(catalog.ConversionError, "retirement receipt is missing"):
+            self.recover(ITEM_A)
+
+    def test_activation_request_ids_cannot_overlap_between_items(self):
+        first = event("item", ITEM_A, 1, 1)
+        first_chunks, first_candidate, _ = catalog.activation_writes(first, SCHEMA)
+        second = event("item", ITEM_B, 1, 2)
+        second["id"] = first_candidate["id"]
+        second_chunks, _, _ = catalog.activation_writes(second, SCHEMA)
+        for request in (*first_chunks, *second_chunks):
+            self.write(request)
+        with self.assertRaisesRegex(catalog.ConversionError, "conflicting request ids"):
+            self.project()
+
+    def test_large_schema_valid_intent_fits_bounded_chunk_queries(self):
+        # Maximize the work schema's large text/list fields to exercise chunking.
+        face = "\N{GRINNING FACE}"
+        work = event("item", ITEM_A, 1, 1, body=face * 32768, scope=face * 4000,
+                     reason=face * 16384, title=face * 200, checks=[face * 256] * 64,
+                     origin=canonical("x" * 512).decode("utf-8"))
+        chunks, candidate, work = catalog.activation_writes(work, SCHEMA)
+        raw = canonical(work)
+        encoded_len = len(base64.b64encode(raw))
+        self.assertGreater(encoded_len, 245760)
+        self.assertLessEqual(len(raw), catalog.MAX_REQUEST_BYTES)
+        self.assertGreater(len(chunks), 1)
+        self.assertLessEqual(len(chunks), catalog.MAX_PARTS)
+        for chunk in chunks:
+            self.assertLessEqual(len(chunk["body"]["chunk"]), catalog.CHUNK_CHARS)
+            self.assertEqual(len(chunk["body"]["chunk"]) % 4, 0)
+            self.assertEqual(chunk["id"], catalog.activation_chunk_id(candidate["id"], chunk["body"]["part"]))
+            self.write(chunk)
+        # Each exact chunk with its message fits one bounded query page.
+        selected = ["seq", "queue", "id", "author", "removed", "removed_by",
+                    "removed_at", "deliver_at", "replaces", "replaced_by", "message"]
+        for chunk in chunks:
+            page = self.query({"queue": catalog.ACTIVATIONS_QUEUE,
+                               "query": {"scope": {"field": "body.candidate", "value": candidate["id"]},
+                                         "where": {"op": "eq", "field": "id", "value": chunk["id"]},
+                                         "select": selected, "limit": 1}})
+            self.assertEqual([row["id"] for row in page["rows"]], [chunk["id"]])
+            self.assertLessEqual(len(json.dumps(page).encode("utf-8")), QUERY_MAX_BYTES)
+        plan = self.recover(ITEM_A)
+        self.assertIsNone(plan["remove"])
+        *plan_chunks, plan_candidate, plan_work = plan["writes"]
+        self.assertEqual([c["id"] for c in plan_chunks], [c["id"] for c in chunks])
+        self.assertEqual(plan_candidate["id"], candidate["id"])
+        self.assertEqual(plan_work, work)
 
     def test_terminal_cleanup_and_reopen_use_distinct_catalog_generations(self):
         self.write(self.catalog)
@@ -239,17 +445,27 @@ class WorkCatalog(unittest.TestCase):
             self.write({**receipt, "body": {**receipt["body"], "completion": "f" * 32}})
         self.store.remove(stale["id"], "role:worker")
         self.assertNotIn("body", self.write(self.catalog))  # old caller id is still reserved
-        self.assertEqual(self.project(item=ITEM_A), {"active": [], "stale": []})
-        self.assertEqual(self.project(), {"active": [], "stale": []})
+        self.assertEqual(self.project(item=ITEM_A), EMPTY)
+        self.assertEqual(self.project(), EMPTY)
         reopen = event("transition", ITEM_A, 4, 5, reason="Challenge completion")
-        restore, transition = catalog.activation_writes(reopen, seed_event=self.seed["id"])
+        chunks, restore, transition = catalog.activation_writes(reopen, SCHEMA, seed_event=self.seed["id"])
         self.assertNotEqual(restore["id"], stale["id"])
         self.assertEqual(restore["body"], self.catalog["body"])
+        for chunk in chunks:
+            self.write(chunk)
         self.write(restore)
-        with self.assertRaisesRegex(catalog.ConversionError, "incomplete catalog reopen"):
-            self.project(item=ITEM_A)
-        self.write(restore)
-        self.write(transition)
+        del reopen, transition
+        pending = self.project(item=ITEM_A)
+        self.assertEqual(pending["active"], [])
+        self.assertTrue(pending["coverage_incomplete"])
+        self.assertTrue(pending["incomplete"][0]["recoverable"])
+        plan = self.recover(ITEM_A)
+        self.assertIsNone(plan["remove"])
+        for request in plan["writes"]:
+            self.write(request)
+        recovered = self.recover(ITEM_A)
+        self.assertEqual(recovered["writes"], ())
+        self.assertEqual(recovered["remove"], [{"id": chunk["id"]} for chunk in chunks])
         self.write(event("transition", ITEM_A, 5, 6, status="doing", holder="role:worker"))
         active, = self.project(item=ITEM_A)["active"]
         self.assertEqual((active["id"], active["view"]["rev"]), (restore["id"], 5))
@@ -268,7 +484,7 @@ class WorkCatalog(unittest.TestCase):
         self.assertEqual(catalog.retirement_write(self.query, SCHEMA, ITEM_A), receipt)
         self.assertEqual(self.write(receipt), stored)
         self.store.remove(self.catalog["id"], "role:worker")
-        self.assertEqual(self.project(item=ITEM_A), {"active": [], "stale": []})
+        self.assertEqual(self.project(item=ITEM_A), EMPTY)
 
     def test_removal_without_receipt_refuses(self):
         self.write(self.catalog)
@@ -291,8 +507,8 @@ class WorkCatalog(unittest.TestCase):
         receipt = self.retire(ITEM_A)
         self.assertEqual(receipt["body"]["completion"], completion["id"])
         self.store.remove(self.catalog["id"], "role:worker")
-        self.assertEqual(self.project(item=ITEM_A), {"active": [], "stale": []})
-        self.assertEqual(self.project(), {"active": [], "stale": []})
+        self.assertEqual(self.project(item=ITEM_A), EMPTY)
+        self.assertEqual(self.project(), EMPTY)
         self.assertIn((catalog.RETIREMENTS_QUEUE, {"field": "body.candidate", "value": self.catalog["id"]}, None), self.reads)
 
     def test_first_listing_at_coupled_retirement_expiry(self):
@@ -307,7 +523,7 @@ class WorkCatalog(unittest.TestCase):
                 with patch.object(query_module, "now", return_value=day(0)) as clock:
                     # A surviving entry forces the first listing to page past
                     # the newer tombstone before proof lookups can mutate it.
-                    for request in catalog.activation_writes(event("item", ITEM_B, 1, 4)):
+                    for request in _flatten(catalog.activation_writes(event("item", ITEM_B, 1, 4), SCHEMA)):
                         self.write(request, now=day(0))
                     self.write(self.catalog, now=day(0))
                     self.write(self.seed, now=day(0))
@@ -320,7 +536,7 @@ class WorkCatalog(unittest.TestCase):
                     removal = self.store.remove(candidate_id, "role:worker", now=day(removal_day))
                     if removal_day:
                         clock.return_value = day(32)
-                        self.assertEqual(self.project(item=ITEM_A), {"active": [], "stale": []})
+                        self.assertEqual(self.project(item=ITEM_A), EMPTY)
                         self.assertEqual(self.store._message(catalog.RETIREMENTS_QUEUE, proof["seq"])["id"],
                                          proof["id"])
                         self.assertIsNotNone(self.store._removed(catalog.QUEUE, removal["seq"]))
@@ -331,8 +547,8 @@ class WorkCatalog(unittest.TestCase):
                     self.assertEqual([entry["item"] for entry in result["active"]], [ITEM_B])
                     self.assertEqual(result["stale"], [])
                     fresh_queries = [queue for queue, _, cursor in self.reads if cursor is None]
-                    self.assertEqual(fresh_queries, [catalog.QUEUE, catalog.RETIREMENTS_QUEUE,
-                                                     catalog.QUEUE, "work"])
+                    self.assertEqual(fresh_queries, [catalog.QUEUE, catalog.ACTIVATIONS_QUEUE,
+                                                     catalog.RETIREMENTS_QUEUE, catalog.QUEUE, "work"])
                     # Observe without another retention pass on either queue.
                     self.assertIsNone(self.store._message(catalog.RETIREMENTS_QUEUE, proof["seq"]))
                     self.assertIsNone(self.store._removed(catalog.QUEUE, removal["seq"]))
@@ -350,7 +566,7 @@ class WorkCatalog(unittest.TestCase):
         receipt = catalog.retirement_write(self.query, SCHEMA, ITEM_A)
         self.write(receipt)
         self.store.remove(self.catalog["id"], "role:worker")
-        self.assertEqual(self.project(item=ITEM_A), {"active": [], "stale": []})
+        self.assertEqual(self.project(item=ITEM_A), EMPTY)
         cases = [
             ("pin the exact candidate", lambda row: {**row, "message": {**row["message"], "refs": []}}),
             ("requires an exact body", lambda row: {**row, "message": None}),
@@ -378,8 +594,9 @@ class WorkCatalog(unittest.TestCase):
         with self.assertRaisesRegex(catalog.ConversionError, "removed"):
             catalog.project_catalog(removed_receipt, SCHEMA, item=ITEM_A)
         # Duplicate receipts are written before removal, when the candidate is still live.
-        for write in catalog.activation_writes(event("item", ITEM_B, 1, 9)):
-            self.write(write)
+        _, candidate, seed = catalog.activation_writes(event("item", ITEM_B, 1, 9), SCHEMA)
+        self.write(candidate)
+        self.write(seed)
         self.write(event("transition", ITEM_B, 2, 10, status="done"))
         self.write(event("completion", ITEM_B, 2, 11, status="done", **proof_fields({})))
         second_receipt = catalog.retirement_write(self.query, SCHEMA, ITEM_B)
@@ -413,9 +630,9 @@ class WorkCatalog(unittest.TestCase):
         first_receipt = self.retire(ITEM_A)
         self.assertEqual(first_receipt["body"]["completion"], first_completion["id"])
         self.store.remove(self.catalog["id"], "role:worker")
-        self.assertEqual(self.project(item=ITEM_A), {"active": [], "stale": []})
+        self.assertEqual(self.project(item=ITEM_A), EMPTY)
         reopen = event("transition", ITEM_A, 3, 4, reason="Challenge completion")
-        restore, transition = catalog.activation_writes(reopen, seed_event=self.seed["id"])
+        _, restore, transition = catalog.activation_writes(reopen, SCHEMA, seed_event=self.seed["id"])
         self.assertNotEqual(restore["id"], self.catalog["id"])
         self.write(transition)
         self.write(event("transition", ITEM_A, 4, 5, status="doing", holder="role:worker"))
@@ -439,8 +656,8 @@ class WorkCatalog(unittest.TestCase):
         self.write({"queue": "work_lineage", "body": edge, "id": edge_id(ITEM_A, edge["source_event"], ITEM_B), "refs": [edge["source_event"], target["id"]]})
         receipt = self.retire(ITEM_A)
         self.store.remove(self.catalog["id"], "role:worker")
-        self.assertEqual(self.project(item=ITEM_A), {"active": [], "stale": []})
-        self.assertEqual(self.project(), {"active": [], "stale": []})
+        self.assertEqual(self.project(item=ITEM_A), EMPTY)
+        self.assertEqual(self.project(), EMPTY)
 
     def test_duplicate_candidates_across_pages_are_rejected(self):
         self.write({**self.catalog, "id": catalog.catalog_id(ITEM_A, self.seed["id"], 3)})
@@ -490,3 +707,206 @@ class WorkCatalog(unittest.TestCase):
             with self.subTest(changes=changes), self.assertRaisesRegex(
                     catalog.ConversionError, "authorized worker removal"):
                 catalog.project_catalog(unauthorized_removal, SCHEMA)
+
+    def test_complete_candidate_only_recovers_after_context_loss(self):
+        # Multi-chunk candidate-only interruption: lose caller context, recover exact.
+        face = "\N{GRINNING FACE}"
+        work = event("item", ITEM_B, 1, 2, body=face * 32768, scope=face * 4000,
+                     reason=face * 4000, title=face * 200, checks=[face * 256] * 64)
+        chunks, candidate, work = catalog.activation_writes(work, SCHEMA)
+        self.assertGreater(len(chunks), 1)
+        # Write chunks and candidate, lose context (no work yet).
+        for chunk in chunks:
+            self.write(chunk)
+        self.write(candidate)
+        del work
+        # Caller context is lost; recovery must reconstruct exact ordered retries.
+        plan = self.recover(ITEM_B)
+        self.assertIsNone(plan["remove"])
+        *recovered_chunks, recovered_candidate, recovered_work = plan["writes"]
+        self.assertEqual([c["id"] for c in recovered_chunks], [c["id"] for c in chunks])
+        self.assertEqual(recovered_candidate["id"], candidate["id"])
+        self.assertEqual(recovered_candidate, candidate)
+        # Exact retry of stored chunks succeeds idempotently.
+        for request in plan["writes"]:
+            self.write(request)
+        verified = self.recover(ITEM_B)
+        self.assertEqual(verified["writes"], ())
+        self.assertEqual(verified["remove"], [{"id": c["id"]} for c in chunks])
+        for removal in verified["remove"]:
+            self.store.remove(removal["id"], "role:worker")
+        self.assertIsNone(self.recover(ITEM_B))
+        result = self.project()
+        self.assertTrue(any(entry["item"] == ITEM_B for entry in result["active"]))
+
+    def test_partial_intent_does_not_hide_verified_item(self):
+        # ITEM_A is independently verified; ITEM_B has only a partial intent.
+        self.write(self.catalog)
+        self.write(self.seed)
+        face = "\N{GRINNING FACE}"
+        work = event("item", ITEM_B, 1, 2, body=face * 32768, scope=face * 4000,
+                     reason=face * 4000, checks=[face * 256] * 64)
+        chunks, candidate, work = catalog.activation_writes(work, SCHEMA)
+        self.assertGreater(len(chunks), 1)
+        # Write only the first chunk: partial, never active.
+        self.write(chunks[0])
+        result = self.project()
+        self.assertEqual([entry["item"] for entry in result["active"]], [ITEM_A])
+        self.assertTrue(result["coverage_incomplete"])
+        gaps = {entry["item"]: entry for entry in result["incomplete"]}
+        self.assertIn(ITEM_B, gaps)
+        # Partial without candidate reports missing_candidate; never active.
+        self.assertEqual(gaps[ITEM_B]["reason"], "missing_candidate")
+        self.assertFalse(gaps[ITEM_B]["recoverable"])
+        # Recovery cannot reassemble a partial intent.
+        with self.assertRaisesRegex(catalog.ConversionError, "incomplete"):
+            self.recover(ITEM_B)
+        # Verified item stays discoverable per-item as well.
+        self.assertEqual([entry["item"] for entry in self.project(item=ITEM_A)["active"]], [ITEM_A])
+
+    def test_orphan_intent_with_verified_item_stays_visible(self):
+        self.write(self.catalog)
+        self.write(self.seed)
+        chunks, candidate, work = catalog.activation_writes(event("item", ITEM_B, 1, 2), SCHEMA)
+        for chunk in chunks:
+            self.write(chunk)
+        # Orphan: chunks without candidate or work.
+        result = self.project()
+        self.assertEqual([entry["item"] for entry in result["active"]], [ITEM_A])
+        self.assertTrue(result["coverage_incomplete"])
+        gap = next(entry for entry in result["incomplete"] if entry["item"] == ITEM_B)
+        self.assertEqual((gap["reason"], gap["recoverable"]), ("missing_candidate", True))
+
+    def test_work_present_with_missing_candidate_and_partial_cleanup(self):
+        # Write chunks and work but skip the candidate (orphan verified).
+        face = "\N{GRINNING FACE}"
+        big = event("item", ITEM_B, 1, 2, body=face * 32768, scope=face * 4000,
+                    reason=face * 1000, checks=[face * 200] * 32)
+        chunks, candidate, work = catalog.activation_writes(big, SCHEMA)
+        self.assertGreater(len(chunks), 1)
+        for chunk in chunks:
+            self.write(chunk)
+        self.write(work)
+        # Simulate interrupted cleanup while the candidate write was lost.
+        self.store.remove(chunks[0]["id"], "role:worker")
+        result = self.project()
+        self.assertEqual([entry["item"] for entry in result["active"]], [])
+        self.assertTrue(result["coverage_incomplete"])
+        gap, = [entry for entry in result["incomplete"] if entry["item"] == ITEM_B]
+        self.assertEqual((gap["reason"], gap["recoverable"]), ("missing_candidate", True))
+        plan = self.recover(ITEM_B)
+        # The exact work event proves this partial intent; recover the candidate
+        # and remove only remaining chunks, never reusing the removed part id.
+        self.assertEqual(plan["writes"], (candidate,))
+        self.assertEqual(plan["remove"], [{"id": chunk["id"]} for chunk in chunks[1:]])
+        self.assertNotIn(chunks[0]["id"], [r["id"] for r in plan["remove"]])
+        for request in plan["writes"]:
+            self.write(request)
+        # Candidate is now present and work already verified: only removals.
+        plan2 = self.recover(ITEM_B)
+        self.assertEqual(plan2["writes"], ())
+        self.assertEqual(plan2["remove"], [{"id": chunk["id"]} for chunk in chunks[1:]])
+        for removal in plan2["remove"]:
+            self.store.remove(removal["id"], "role:worker")
+        self.assertIsNone(self.recover(ITEM_B))
+        self.assertEqual([entry["item"] for entry in self.project()["active"]], [ITEM_B])
+
+    def test_malformed_chunks_rejected(self):
+        self.write(self.catalog)
+        self.write(self.seed)
+        face = "\N{GRINNING FACE}"
+        work = event("item", ITEM_B, 1, 2, body=face * 32768, scope=face * 4000,
+                     reason=face * 2000, checks=[face * 200] * 32)
+        chunks, candidate, work = catalog.activation_writes(work, SCHEMA)
+        self.assertGreater(len(chunks), 1)
+        for chunk in chunks:
+            self.write(chunk)
+        # Corrupt chunk framing: not divisible by 4.
+        def bad_framing(args):
+            page = self.query(args)
+            if args["queue"] == catalog.ACTIVATIONS_QUEUE and page["rows"]:
+                for row in page["rows"]:
+                    if "message" in row and isinstance(row.get("message"), dict):
+                        row["message"]["body"]["chunk"] = "ABC"
+            return page
+        with self.assertRaisesRegex(catalog.ConversionError, "size bound|encoding"):
+            catalog.recover_activation(bad_framing, SCHEMA, ITEM_B)
+        # Corrupt digest: valid hex but mismatched.
+        def bad_digest(args):
+            page = self.query(args)
+            if args["queue"] == catalog.ACTIVATIONS_QUEUE and page["rows"]:
+                for row in page["rows"]:
+                    if "message" in row and isinstance(row.get("message"), dict):
+                        row["message"]["body"]["digest"] = "0" * 64
+            return page
+        with self.assertRaisesRegex(catalog.ConversionError, "does not match"):
+            catalog.recover_activation(bad_digest, SCHEMA, ITEM_B)
+        # Corrupt part index: duplicate part.
+        def duplicate_part(args):
+            page = self.query(args)
+            if args["queue"] == catalog.ACTIVATIONS_QUEUE and page["rows"]:
+                for row in page["rows"]:
+                    if "message" in row and isinstance(row.get("message"), dict):
+                        row["message"]["body"]["part"] = 0
+                        row["id"] = catalog.activation_chunk_id(candidate["id"], 0)
+            return page
+        # Single-chunk duplicate is still detected via grouping or id mismatch.
+        with self.assertRaisesRegex(catalog.ConversionError, "duplicate|does not match|conflicting"):
+            catalog.recover_activation(duplicate_part, SCHEMA, ITEM_B)
+        # Global discovery still fails closed for ambiguous metadata.
+        def ambiguous(args):
+            page = self.query(args)
+            if args["queue"] == catalog.ACTIVATIONS_QUEUE and page["rows"]:
+                row = page["rows"][0]
+                if "message" not in row:
+                    row["body.candidate"] = "f" * 32
+            return page
+        with self.assertRaisesRegex(catalog.ConversionError, "does not match"):
+            catalog.project_catalog(ambiguous, SCHEMA)
+
+    def test_page_bounded_metadata_listing(self):
+        # Global discovery must not fetch payloads; each chunk with message fits the page.
+        face = "\N{GRINNING FACE}"
+        work = event("item", ITEM_B, 1, 2, body=face * 20000, scope=face * 2000)
+        chunks, candidate, work = catalog.activation_writes(work, SCHEMA)
+        for chunk in chunks:
+            self.write(chunk)
+        self.write(self.catalog)
+        self.write(self.seed)
+        self.reads.clear()
+        result = self.project()
+        self.assertTrue(result["coverage_incomplete"])
+        # All activation reads for discovery select only small metadata.
+        for queue, scope, cursor in self.reads:
+            if queue != catalog.ACTIVATIONS_QUEUE:
+                continue
+            # The test harness records scope; select is asserted via direct query.
+            self.assertIn(scope["field"], ("body.kind", "body.item"))
+        # Directly verify the metadata select excludes message and chunk.
+        from mizu.kernel.queue_query import MAX_BYTES as _MAX_BYTES
+        import json as _json
+        page = query_queue(self.store, catalog.ACTIVATIONS_QUEUE, "role:worker",
+                           query={"scope": {"field": "body.kind", "value": "activation"},
+                                  "select": catalog.ACTIVATION_METADATA_SELECT, "limit": 64})
+        for row in page["rows"]:
+            self.assertNotIn("message", row)
+            self.assertNotIn("body.chunk", row)
+        # Each exact chunk query with message fits the page.
+        for chunk in chunks:
+            exact = query_queue(self.store, catalog.ACTIVATIONS_QUEUE, "role:worker",
+                                query={"scope": {"field": "body.candidate", "value": candidate["id"]},
+                                       "select": ["seq", "queue", "id", "author", "removed", "removed_by",
+                                                  "removed_at", "deliver_at", "replaces", "replaced_by", "message"],
+                                       "limit": 64})
+            self.assertTrue(exact["rows"])
+            self.assertLessEqual(len(_json.dumps(exact).encode("utf-8")), _MAX_BYTES)
+
+    def test_operator_and_host_can_read_activations(self):
+        chunks, candidate, work = catalog.activation_writes(event("item", ITEM_B, 1, 2), SCHEMA)
+        for chunk in chunks:
+            self.write(chunk)
+        for actor in ("operator", "host", "role:worker", "role:auditor"):
+            page = query_queue(self.store, catalog.ACTIVATIONS_QUEUE, actor,
+                               query={"scope": {"field": "body.item", "value": ITEM_B},
+                                      "select": catalog.ACTIVATION_METADATA_SELECT, "limit": 64})
+            self.assertTrue(page["rows"])

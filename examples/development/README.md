@@ -12,8 +12,10 @@ nothing here specially.
   the roles), `work` (stage-3 work messages: items, transitions, waits,
   completions and conversion seals), `work_lineage` (direct continuation
   edges for work closed as `continued`), `work_catalog` (advisory
-  active candidates, unused until cutover), and `work_catalog_retirements`
-  (durable retirement receipts for removed candidates, unused until cutover).
+  active candidates), `work_catalog_activations` (durable requests for
+  interrupted activation recovery), and `work_catalog_retirements` (retirement
+  receipts for removed candidates). The three catalog queues are unused until
+  cutover.
   At cutover, outside-fact waits stay
   visible; `proposals` and `notices` wake the worker instead of a chosen date
   hiding the work. The `work` queue
@@ -31,11 +33,28 @@ nothing here specially.
   index also verifies continuation existence without scanning sibling edges.
   The work reader verifies every returned edge against exact state events; the
   edge reader does not write edges or change runtime authority.
-- `work_catalog.py` plans catalog-first creation and reopen writes, and lists
-  candidates by kind or looks them up by item using only indexed queries,
-  bounded to 64 pages of at most 64 rows by default. It checks each pointer
-  against the exact replayed work thread, separating validated terminal
-  candidates for explicit worker removal. A surviving tombstone requires
+- `work_catalog.py` plans creation and reopen in chunk → candidate → work
+  order. The prepared request is stored as bounded Base64 chunks (192 KiB,
+  divisible by 4, at most 8 per request) so each exact chunk with `message`
+  fits a 256-KiB query page and any kernel-writable request fits. Chunk ids
+  bind candidate+part, each chunk repeats `item`, `seed_event`, `candidate`,
+  `event_id`, `part`/`count` and the full-request digest. `recover_activation`
+  uses the durable worker-authored chunks to reconstruct exact retries without
+  caller context and permits explicit removal only after the exact work event
+  is validated against its `event_id` and digest (recovering a missing
+  candidate from metadata when needed); removed part ids are never reused.
+  Live chunks do not age out; their removal tombstones are retained for 30
+  days. Global discovery queries only small chunk metadata (no `message`, no
+  `chunk`) via kind/item/candidate indexes, bounded to 64 pages of at most 64
+  rows per lookup; only the single-item recovery helper fetches payloads. It
+  keeps verified candidates visible alongside explicit incomplete coverage
+  (`missing_work` or `missing_candidate` with `recoverable` and
+  `coverage_incomplete`). `recoverable` is a bounded metadata hint; the
+  single-item helper validates payloads and the exact event before returning
+  retries or removals. Discovery fails closed on malformed, conflicting or
+  unexhausted metadata (payload failures stay scoped to recovery so unproved
+  work is never active). It never writes. Validated terminal candidates are
+  listed separately for worker removal. A surviving candidate tombstone requires
   exactly one live `work_catalog_retirements` receipt justifying that candidate
   generation. `retirement_write` freshly
   validates one stale candidate and plans its stable receipt, which must be
@@ -60,9 +79,8 @@ nothing here specially.
 - `policies/messages.md` says what a message in each queue means and what its
   reader does with it. Compose the current sections into relevant role
   policies. The `work` queue is a projection until the stage-3 work-item
-  lifecycle cutover; `work_lineage`, `work_catalog` and
-  `work_catalog_retirements` remain evidence or advisory indexes, never
-  lifecycle authority.
+  lifecycle cutover; `work_lineage` and the three catalog queues remain
+  evidence or advisory indexes, never lifecycle authority.
 - `convert_work.py` is an operator-run, userland-only procedure with two
   mutually exclusive modes. Inventory mode (`PROJECT [--limit N] [--closed N]`)
   pages through every open and closed work item before appending deterministic

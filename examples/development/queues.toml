@@ -67,6 +67,25 @@ kind = {type = "string", values = ["active"], required = true}
 item = {type = "string", max = 35, required = true}
 seed_event = {type = "id", required = true}
 
+[queues.work_catalog_activations]  # pending exact work writes; unused before cutover
+write = ["role:worker"]
+read = ["role:*", "operator", "host"]
+retain_days = 0         # remove only after the exact work event is verified
+operation_retain_days = 30
+remove = ["role:worker"]
+replace = []
+query_indexes = ["kind", "item", "candidate"]
+[queues.work_catalog_activations.schema]
+kind = {type = "string", values = ["activation"], required = true}
+item = {type = "string", max = 35, required = true}
+seed_event = {type = "id", required = true}
+candidate = {type = "id", required = true}
+event_id = {type = "id", required = true}
+part = {type = "integer", min = 0, max = 7, required = true}
+count = {type = "integer", min = 1, max = 8, required = true}
+digest = {type = "digest", required = true}
+chunk = {type = "string", max = 196608, required = true} # 192 KiB Base64, divisible by 4; each exact chunk with message fits a 256-KiB query page
+
 [queues.work_catalog_retirements]  # durable retirement receipts; unused before cutover
 write = ["role:worker"]
 read = ["role:*", "operator", "host"]

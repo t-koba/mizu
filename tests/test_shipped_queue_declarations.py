@@ -21,7 +21,8 @@ class ShippedQueueDeclarations(unittest.TestCase):
         shipped = declarations(ROOT / "config/config.example.toml")
         example = declarations(ROOT / "examples/development/queues.toml")
         self.assertEqual(set(shipped), NAMES)
-        self.assertEqual(set(example), NAMES | {"work_catalog", "work_catalog_retirements", "work_lineage"})
+        self.assertEqual(set(example), NAMES | {"work_catalog", "work_catalog_activations",
+                                                "work_catalog_retirements", "work_lineage"})
 
         # Questions are threads: the operator may answer, with no wake list.
         self.assertEqual(shipped["questions"], example["questions"])
@@ -43,6 +44,23 @@ class ShippedQueueDeclarations(unittest.TestCase):
         self.assertEqual(catalog.remove, ("role:worker",))
         self.assertEqual(catalog.replace, ())
         self.assertEqual(catalog.wake, ())
+        activations = example["work_catalog_activations"]
+        self.assertEqual(activations.query_indexes, ("candidate", "item", "kind"))
+        self.assertEqual(activations.retain_days, 0)
+        self.assertEqual(activations.operation_retain_days, 30)
+        self.assertEqual(set(activations.read), {"role:*", "operator", "host"})
+        self.assertEqual(activations.write, ("role:worker",))
+        self.assertEqual(activations.remove, ("role:worker",))
+        self.assertEqual(activations.replace, ())
+        self.assertEqual(activations.wake, ())
+        self.assertEqual(set(activations.fields), {"kind", "item", "seed_event", "candidate", "event_id", "part", "count", "digest", "chunk"})
+        self.assertEqual(activations.fields["kind"].values, ("activation",))
+        self.assertEqual(activations.fields["chunk"].max, 196608)
+        self.assertEqual(activations.fields["part"].min, 0)
+        self.assertEqual(activations.fields["part"].max, 7)
+        self.assertEqual(activations.fields["count"].min, 1)
+        self.assertEqual(activations.fields["count"].max, 8)
+        self.assertEqual(activations.fields["digest"].type, "digest")
         retirements = example["work_catalog_retirements"]
         self.assertEqual(retirements.query_indexes, ("candidate",))
         self.assertEqual(retirements.retain_days, 31)
