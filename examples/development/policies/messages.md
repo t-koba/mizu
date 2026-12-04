@@ -373,7 +373,7 @@ generation, including the exact same request when that live candidate already
 exists. It refuses missing, closed or inventory-only threads and incomplete or
 conflicting evidence. The caller must separately establish source/queue equality
 and quiescence; this planner does neither. Planning does not write anything,
-prove coverage or change work authority.
+prove bulk coverage or change work authority.
 
 For a pre-cutover proof, run `verify_work_conversion.py --project-root DIR
 --catalog-coverage` with the indexed work and catalog queues declared and
