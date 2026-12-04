@@ -74,18 +74,18 @@ def _progress_record(snapshot: dict, role_name: str, selected: tuple[str, ...],
     advances the streak; progress or a genuine input change restarts it. The
     outcome never decides whether input changed.
 
-    ``ready_work`` is the bounded ``page_ready(limit=1)`` existence probe
-    taken at writer run completion (True/False) or None when that probe was
-    unreadable. An explicit value produces a schema-2 record; omission keeps
-    the legacy schema-1 shape for direct callers without an observation.
-    An explicit ready_work_signature produces schema 3 and binds the ready-set
-    event baseline. It normally reflects the unit input; a complete empty
-    finish-time page may reanchor it so the unit's own dispositions do not
-    trigger a redundant wake. Schemas 4–5 add exact wait-resolution delivery
-    receipts. Schema 8 adds the bounded finish inventory and pending held-fact
-    count to a current schema-2–5 base. Historical schemas 6–7 remain readable;
-    new finish records do not carry wait-conversion diagnostics. Schema 9
-    adds the separate deadline delivery receipts to schema 8.
+    Current sealed writer records (schema 8, or 9 with deadline delivery
+    receipts) derive ``ready_work`` from the bounded full role-scoped finish
+    inventory: True for nonempty, False for empty, and None for unknown.
+    Schema 8 stores that inventory and the pending held-fact count on a
+    schema-2–5 base. Legacy schema 2 stores the existence observation without
+    the inventory. That observation came from a one-row probe or, if the probe
+    was unreadable, a validated nonempty parking inventory. Schema 1 has no
+    observation. Schema 3 adds ``ready_work_signature`` for the ready-set event
+    baseline. It normally reflects the unit input; a complete empty finish-time
+    page may reanchor it so the unit's own dispositions do not trigger a redundant
+    wake. Schemas 4–5 add exact wait-resolution delivery receipts. Schemas 6–7
+    remain readable; new finish records do not carry wait-conversion diagnostics.
     """
     obligations_digest = _NO_OBLIGATIONS_DIGEST
     has_progress = any(signals.get(name, False) for name in selected)

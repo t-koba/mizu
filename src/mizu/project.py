@@ -65,14 +65,14 @@ def session_persistence_scope(config: Config, role_name: str | None) -> str:
 def idle_with_open_work(snapshot: dict, config=None, role_name: str | None = None) -> dict:
     """Project the recorded idle-with-open-work diagnostic from durable facts.
 
-    The published snapshot carries the outcome and progress record. Schema-2
-    progress also carries the ready-work existence observation bound at writer
-    completion: True from one bounded ``page_ready(limit=1)`` probe, or from a
-    validated complete inventory on a parking wait/blocked finish even when
-    that probe was unreadable; False from a readable empty probe, and None only
-    when no such observation was available. No live ledger read happens here, so
-    later work creation, drops, or due transitions cannot retroactively mark
-    the old run idle. No work-item ids, titles or descriptions are included.
+    The published snapshot carries the outcome and progress record. Current
+    writer records (schema 8 or 9) derive ``ready_work`` from the bounded full
+    role-scoped finish inventory: True for nonempty, False for empty, and None
+    for unknown. Legacy schemas 2 and 3 also carry the existence observation,
+    historically from a one-row probe or a validated nonempty parking inventory
+    if the probe was unreadable. No live ledger read happens here, so later work
+    creation, drops, or due transitions cannot retroactively mark the old run
+    idle. The diagnostic includes no work-item ids, titles or descriptions.
 
     Malformed or missing facts fail closed with a naming reason. Schema-1
     progress is readable but predates the observation. Only the configured

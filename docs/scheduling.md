@@ -652,35 +652,29 @@ check mechanically counts runs or closes a hypothesis.
 ### Idle-with-open-work diagnostic
 
 `Project.status()` carries a bounded `idle_with_open_work` diagnostic of a
-recorded ready-work observation, not a live admission decision. Historical
-parked snapshots remain diagnosable; new parking finishes must first satisfy
-the complete-empty-inventory invariant above. It is
-active only when the published snapshot's outcome is `wait` or `continue`
-with a no-progress record (`has_progress` false) while the ready-work
-observation recorded at writer run completion is true. That observation is
-one bounded existence probe (`page_ready(limit=1)`) taken before the run's
-snapshot is created and stored immutably in the progress record (schema 2 or 3)
-(`ready_work` True from the probe or a validated parking inventory, False
-from a readable empty probe, null only when neither was available);
-Open work counts as ready only with a free doing slot; doing items with a
-pending wait are held. Held doing and blocked items whose releaser is due,
-absent, or confidently impossible count as ready. `done` and `bounded` never
-count, progress (`has_progress` true) clears it, and a recorded false leaves it
-inactive.
-The value is recorded at finish: later work creation, drops, or due
-transitions never change the published run's diagnostic; only a newer writer
-run with its own observation moves it. Read-only runs create no snapshot and
-never move it.
+recorded ready-work observation, not a live admission decision. It is active
+only when the published snapshot's outcome has the configured `idle` effect
+(`wait` and `continue` by default), `has_progress` is false, and `ready_work`
+is true. `done` never qualifies. Open work counts as ready only with a free
+doing slot; held doing and blocked items count when their releaser is due,
+absent, or confidently impossible.
 
-The durable record is the published snapshot itself (outcome plus progress
-with the schema-2/3 `ready_work` observation); no new durable file or lock is
-introduced, so immutable snapshots, FIFO order, lock semantics, transitions,
-no-progress recovery and publication contracts are unchanged. The recorded
-value carries no work-item ids, titles or descriptions — only existence. A
-recorded unknown reads as inactive (`unreadable_work_state`), as do a legacy
-snapshot without a progress record and schema-1 progress without the observation
-(`legacy_no_progress_record`). Malformed progress is rejected by the existing
-snapshot validator; it cannot produce an active diagnostic.
+Current sealed writer progress (schema 8, or 9 with deadline delivery receipts)
+records `ready_work` from the bounded full role-scoped finish inventory above:
+true when nonempty, false when empty, and null when unknown. An unknown inventory
+is not retried and does not prevent sealing. Legacy schemas 2 and 3 remain
+readable: they record existence from a one-row probe, with a validated nonempty
+parking inventory able to establish true if that probe was unreadable. Schema 3
+also records the ready-set event baseline signature, distinct from existence.
+
+The diagnostic exposes only existence, not the inventory's work-item IDs,
+titles, or descriptions. It reads the published snapshot, so later work
+creation, drops, or due transitions never change the recorded observation.
+Read-only runs create no snapshot and never move it. A recorded unknown is
+inactive (`unreadable_work_state` for an idle-eligible outcome with no progress),
+as are missing progress and schema-1 progress without the observation
+(`legacy_no_progress_record`). Malformed progress cannot produce an active
+diagnostic.
 
 ### Exact-SHA work-item CI waits
 

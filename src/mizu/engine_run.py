@@ -764,12 +764,14 @@ class EngineRunMixin:
                         verification = {**verification, "passed": False, "invalidated": "code changed or final snapshot is unrepresentable"}
                     if finished["outcome"] == "done" and not (verification and verification["passed"]):
                         raise Denied("Code changed after verification; completion refused")
-                    # Diagnostic existence probe; parking was already checked before seal.
-                    try:
-                        ready_work_at_finish = bool(project.work_items.page_ready(
-                            limit=1, role_name=role_name)["items"])
-                    except (Denied, OSError):
-                        ready_work_at_finish = None
+                    ready_work_at_finish = None
+                    if not getattr(context, "_finish_ready_recorded", False):
+                        # Fallback only when finish facts were not recorded.
+                        try:
+                            ready_work_at_finish = bool(project.work_items.page_ready(
+                                limit=1, role_name=role_name)["items"])
+                        except (Denied, OSError):
+                            pass
                     progress = context._finish_progress(
                         captured, finished, ready_work=ready_work_at_finish)
                     snapshot = project.snapshots.create(

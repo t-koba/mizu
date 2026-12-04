@@ -1,6 +1,7 @@
 """Idle-with-open-work diagnostic: recorded-at-finish observation, never live-joined."""
 import dataclasses
-from unittest.mock import patch
+from contextlib import ExitStack
+from unittest.mock import Mock, patch
 
 from support import Fixture, ScriptDriver
 from mizu.config import outcome_effects
@@ -9,6 +10,7 @@ from mizu.fs import now
 from mizu.project import idle_with_open_work
 from mizu.runtime import Engine, _progress_record
 from mizu.snapshot import PROGRESS_SIGNALS, progress_projection, validate_progress
+from mizu.work_items import MAX_OPEN_PAGE_ROWS
 
 
 class IdleWithOpenWorkTests(Fixture):
@@ -70,15 +72,20 @@ class IdleWithOpenWorkTests(Fixture):
         self.project.snapshots.publish(created)
         return self.project.snapshots.get()
 
-    def run_writer(self, outcome="wait", with_progress=False, state="Parked\nNext: Inspect ready work"):
+    def run_writer(self, outcome="wait", with_progress=False, state="Parked\nNext: Inspect ready work",
+                   *, finish_page=None):
         self.ensure_baseline()
         def finish(ctx, prompt, profile):
             if with_progress:
                 (ctx.workspace / "progress.py").write_text("VALUE = 1\n")
+            if finish_page is not None:
+                # Leave the opening reads alone; observe finish through publication.
+                finish_patches.enter_context(patch.object(self.project.work_items, "page_ready", finish_page))
             ctx.handle("finish", {"outcome": outcome, "summary": "Writer finished",
                                   "state": state,
                                   **({"next_step": "Inspect ready work"} if outcome == "continue" else {})})
-        Engine(self.config, driver=ScriptDriver(finish)).run(self.project, "worker")
+        with ExitStack() as finish_patches:
+            Engine(self.config, driver=ScriptDriver(finish)).run(self.project, "worker")
         return self.project.snapshots.get()
 
     # --- recorded diagnostic basics ---
@@ -278,25 +285,36 @@ class IdleWithOpenWorkTests(Fixture):
         with self.assertRaises(Denied):
             validate_progress({**progress, "recorded_at": at_timestamp_limit + "1"})
 
-    def test_writer_run_binds_true_and_single_row_probe(self):
-        self.item("ready-at-finish")
-        seen = {}
+    def test_wait_records_one_full_inventory_and_marks_idle(self):
+        ids = [self.item(key)["id"] for key in ("first-ready", "second-ready")]
         real = self.project.work_items.page_ready
+        pages = []
 
-        def probe(*, limit=25, **kwargs):
-            seen["limit"] = limit
-            return real(limit=limit, **kwargs)
+        def capture(**kwargs):
+            page = real(**kwargs)
+            pages.append(page)
+            return page
 
-        with patch.object(self.project.work_items, "page_ready", side_effect=probe):
-            snap = self.run_writer("continue", with_progress=True)
-        self.assertEqual(seen.get("limit"), 1)
-        self.assertEqual(snap["progress"]["schema"], 8)
-        self.assertIs(snap["progress"]["ready_work"], True)
-        self.assertEqual(snap["progress"]["ready_inventory"]["status"], "observed")
+        probe = Mock(side_effect=capture)
+        snap = self.run_writer("wait", state=self.ensure_baseline()["state"], finish_page=probe)
+        probe.assert_called_once_with(limit=MAX_OPEN_PAGE_ROWS, role_name="worker")
+        self.assertEqual(snap["outcome"], "wait")
+        progress = snap["progress"]
+        self.assertEqual(progress["schema"], 8)
+        self.assertNotIn("wait_conversion", progress)
+        self.assertIs(progress["has_progress"], False)
+        self.assertIs(progress["ready_work"], True)
+        page, = pages
+        self.assertEqual(progress["ready_inventory"], {
+            "status": "observed",
+            **{key: page[key] for key in ("total", "items", "signature", "coverage_complete", "unknown_blocked")},
+        })
+        self.assertCountEqual([row["id"] for row in progress["ready_inventory"]["items"]], ids)
         idle = self.status_idle()
-        self.assertFalse(idle["active"])
-        self.assertEqual(idle["reason"], "has_progress")
+        self.assertTrue(idle["active"])
+        self.assertEqual(idle["reason"], "no_progress_with_ready_work")
         self.assertEqual(idle["snapshot"], snap["id"])
+        self.assertIs(idle["ready_work"], True)
 
     def test_writer_run_binds_false_when_queue_empty(self):
         snap = self.run_writer("continue")
@@ -304,27 +322,6 @@ class IdleWithOpenWorkTests(Fixture):
         idle = self.status_idle()
         self.assertFalse(idle["active"])
         self.assertEqual(idle["reason"], "no_ready_work")
-
-    def test_writer_run_uses_full_inventory_when_diagnostic_probe_unreadable(self):
-        self.item("ready-but-unreadable")
-        real = self.project.work_items.page_ready
-
-        def unreadable_finish_probe(*, limit=25, **kwargs):
-            if limit == 1:
-                raise Denied("unsafe")
-            return real(limit=limit, **kwargs)
-
-        with patch.object(self.project.work_items, "page_ready", side_effect=unreadable_finish_probe):
-            snap = self.run_writer("continue", with_progress=True)
-        self.assertEqual(snap["progress"]["schema"], 8)
-        self.assertNotIn("wait_conversion", snap["progress"])
-        # The full bounded page is the finish fact; a failing one-row probe
-        # cannot downgrade it to unknown.
-        self.assertIs(snap["progress"]["ready_work"], True)
-        self.assertEqual(snap["progress"]["ready_inventory"]["status"], "observed")
-        idle = self.status_idle()
-        self.assertFalse(idle["active"])
-        self.assertEqual(idle["reason"], "has_progress")
 
     def test_status_performs_no_live_probe(self):
         snap = self.run_writer("wait")
@@ -398,24 +395,20 @@ class IdleWithOpenWorkTests(Fixture):
         # Read-only run created no snapshot.
         self.assertEqual(self.project.snapshots.get()["id"], snap["id"])
 
-    def test_unreadable_full_inventory_at_finish_stays_unknown_after_later_changes(self):
+    def test_unreadable_full_inventory_stays_unknown_and_is_not_retried(self):
         self.item("ready-unreadable")
-        from mizu.work_items import MAX_OPEN_PAGE_ROWS
-        real = self.project.work_items.page_ready
-
-        def unreadable_finish_probe(*, limit=25, role_name=None, **kwargs):
-            if limit == MAX_OPEN_PAGE_ROWS:
-                raise OSError("gone")
-            return real(limit=limit, role_name=role_name, **kwargs)
-
-        with patch.object(self.project.work_items, "page_ready", side_effect=unreadable_finish_probe):
-            snap = self.run_writer("continue", with_progress=True)
-        self.assertIs(snap["progress"]["ready_work"], None)
+        probe = Mock(side_effect=OSError("gone"))
+        snap = self.run_writer("wait", state=self.ensure_baseline()["state"], finish_page=probe)
+        probe.assert_called_once_with(limit=MAX_OPEN_PAGE_ROWS, role_name="worker")
+        self.assertEqual(snap["outcome"], "wait")
+        self.assertEqual(snap["progress"]["schema"], 8)
+        self.assertIsNone(snap["progress"]["ready_work"])
         self.assertEqual(snap["progress"]["ready_inventory"], {"status": "unknown"})
-        self.assertEqual(self.status_idle()["reason"], "has_progress")
+        before = self.status_idle()
+        self.assertFalse(before["active"])
+        self.assertEqual(before["reason"], "unreadable_work_state")
+        self.assertIsNone(before["ready_work"])
+        self.assertEqual(before["snapshot"], snap["id"])
         # Later ledger changes do not resolve the recorded unknown.
         self.item("later-work")
-        idle = self.status_idle()
-        self.assertEqual(idle["reason"], "has_progress")
-        self.assertIsNone(idle["ready_work"])
-        self.assertEqual(idle["snapshot"], snap["id"])
+        self.assertEqual(self.status_idle(), before)
