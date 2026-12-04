@@ -413,8 +413,9 @@ def _abort_receipts(queue_query, item, limit, page_limit, *, attempt=None):
     field, value = ("kind", "abort") if item is None else ("item", item)
     identifier = None
     if attempt is not None:
-        field, value = "candidate", attempt["candidate"]
-        identifier = activation_abort_id(value, attempt["event_id"])
+        # Keep tombstones visible without scanning receipts for other attempts at this candidate.
+        field, value = "event_id", attempt["event_id"]
+        identifier = activation_abort_id(attempt["candidate"], value)
     live, tombstones, seen = {}, set(), set()
     where = _LIVE if identifier is None else {"op": "eq", "field": "id", "value": identifier}
     for row in _indexed_rows(queue_query, ABORTS_QUEUE, field, value, limit, page_limit,
@@ -434,7 +435,8 @@ def _abort_receipts(queue_query, item, limit, page_limit, *, attempt=None):
         metadata = _attempt_metadata(body)
         item_val = metadata["item"]
         if (metadata["count"] < 2 or (item is not None and item_val != item)
-                or (attempt is not None and metadata["candidate"] != value)
+                or (attempt is not None and (metadata["candidate"] != attempt["candidate"]
+                                             or metadata["event_id"] != attempt["event_id"]))
                 or receipt_id != _abort_request(metadata)["id"] or message["refs"] != []):
             raise ConversionError("catalog activation abort receipt does not match its id, body or refs")
         if item_val in live:

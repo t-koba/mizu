@@ -912,6 +912,28 @@ class WorkCatalog(unittest.TestCase):
         self.assertTrue(default_page["rows"])
         self.assertIs(default_page["rows"][0]["removed"], True)
 
+    def test_exact_abort_query_skips_newer_same_candidate_tombstones(self):
+        attempt = {
+            "item": ITEM_A, "seed_event": self.seed["id"], "candidate": self.catalog["id"],
+            "event_id": self.seed["id"], "count": 2, "digest": "a" * 64,
+        }
+        receipt = catalog._abort_request(attempt)
+        self.write(receipt)
+        for serial in range(2, QUERY_MAX_ROWS + 3):
+            newer = catalog._abort_request({**attempt, "event_id": f"{serial:032x}"})
+            self.write(newer)
+            self.store.remove(newer["id"], "role:worker")
+
+        def lookup(**identity):
+            return catalog._abort_receipts(self.query, ITEM_A, limit=QUERY_MAX_ROWS, page_limit=1,
+                                           attempt={**attempt, **identity})
+
+        self.assertEqual(lookup(), ({ITEM_A: attempt}, set()))
+        self.store.remove(receipt["id"], "role:worker")
+        self.assertEqual(lookup(), ({}, {receipt["id"]}))
+        self.assertEqual(lookup(candidate=self.seed["id"]), ({}, set()))
+        self.assertEqual(lookup(event_id="f" * 32), ({}, set()))
+
     def partial_abort_fixture(self, *, complete=False):
         work = event("item", ITEM_B, 1, 2, body="\N{GRINNING FACE}" * 32768,
                      scope="\N{GRINNING FACE}" * 4000, checks=["\N{GRINNING FACE}" * 256] * 10)
