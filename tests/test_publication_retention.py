@@ -11,9 +11,9 @@ from unittest.mock import patch
 
 import mizu.fs
 
-from support import Fixture, set_project_target
+from support import Fixture, bind_delivery, set_project_target
 from mizu.cli import execute, parser
-from mizu import ci_requests, ci_waits, publication_retention
+from mizu import ci_requests, ci_waits, publication_retention, work_item_resolution
 from mizu.config import CiRequestEvidence, PublicationEvidence, load
 from mizu.ci_requests import CiRequests, request_id
 from mizu.distribution import public_source_identity
@@ -297,6 +297,64 @@ class CollectionTests(RetentionFixture):
         with patch.object(store, "_rows", side_effect=AssertionError("shared scan used")):
             page = store.matching([pinned["publication_id"]], not_before=dt.date(2026, 3, 1))
         self.assertEqual(page, {"items": [identity], "incomplete": False})
+
+    def test_ended_ci_wait_keeps_its_receipt_while_unrelated_receipts_retire(self):
+        self.policy = PublicationEvidence(record_limit=10)
+        exact = self.record(1)
+        item = self.block("ended-ci-wait", {
+            "kind": "ci", "publication_id": exact["publication_id"], "checks": ["unit"]})
+        item_id = item["id"]
+        opened = self.project.work_items.transition(
+            item_id, expected_rev=2, status="open", actor="worker", reason="Pause work")
+
+        unrelated = self.record(2)
+        newest = self.record(3)
+        self.assertEqual(self.ids(), {exact["publication_id"], newest["publication_id"]})
+        self.assertNotIn(unrelated["publication_id"], self.ids())
+        self.assertEqual(Publication.read_receipt(self.root, exact["publication_id"]), exact)
+        self.assertEqual(self.project.work_items.get(item_id), opened)
+        claimed = self.project.work_items.transition(
+            item_id, expected_rev=opened["rev"], status="doing", actor="worker")
+        self.assertEqual(claimed["status"], "doing")
+
+    def test_unbound_supersession_receipt_stays_replayable_after_history_rollover(self):
+        self.policy = PublicationEvidence(record_limit=10)
+        snapshots = self.project.snapshots
+        snapshots.history_index = 8
+        baseline = snapshots.get()
+        store = self.project.work_items
+        seed = store.create(actor="worker", idempotency_key="unbound-proof",
+                            title="Wait for a published descendant")["record"]["work_item"]
+        bind_delivery(self.project, seed["id"], baseline["id"])
+        store.transition(seed["id"], expected_rev=3, status="blocked", actor="worker",
+                         wait={"kind": "publication_ci", "snapshot_id": baseline["id"],
+                               "checks": ["unit"]})
+
+        def publish_snapshot(label):
+            (self.project.workspace / "retention-snapshot.txt").write_text(label, encoding="utf-8")
+            capture = snapshots.capture_files(self.project.workspace)
+            child = snapshots.create(capture, goal="Goal", state="State", run=None,
+                                     outcome="wait", summary=label)
+            snapshots.publish(child)
+            return child
+
+        target = publish_snapshot("unbound receipt target")
+        receipt = self.record(1, code=target["code_digest"])
+        work_item_resolution.reconcile(self.project, "worker", limit=10)
+        opened = store.get(seed["id"])
+        self.assertEqual(opened["status"], "open")
+        self.assertEqual(opened["wait_resolution"]["evidence"]["publication_id"],
+                         receipt["publication_id"])
+        self.assertNotIn("snapshot_id", receipt)
+
+        for number in range(8):
+            publish_snapshot(f"roll past target {number}")
+        self.assertNotIn(target["id"], snapshots._history_ids())
+        unrelated = self.record(2)
+        newest = self.record(3)
+        self.assertEqual(self.ids(), {receipt["publication_id"], newest["publication_id"]})
+        self.assertNotIn(unrelated["publication_id"], self.ids())
+        self.assertEqual(store.get(seed["id"]), opened)
 
     def test_unreferenced_receipt_retires_below_the_record_bound_on_an_ordinary_write(self):
         self.policy = PublicationEvidence(record_limit=10)

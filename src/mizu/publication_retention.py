@@ -5,9 +5,9 @@ local APIs, that nothing references it. References come from retained
 snapshots (exact code digest, any branch), pending CI requests (exact
 publication ID), pending work-item waits (exact CI or proposal-merge publication
 ID, a publication CI wait's branch/digest, or a snapshot-bearing receipt for
-its branch and a strict descendant), recorded supersession proofs using an
-exact receipt, a lineage observation bound to the configured promotion target,
-and the newest receipt of each branch.
+its branch and a strict descendant), every durable work-item history dependency
+on an exact receipt, a lineage observation bound to the configured promotion
+target, and the newest receipt of each branch.
 The incoming receipt is always in that reference set.
 
 Schema: the writer index keeps schema 3 (``entries``/``keys``/``stamp``/
@@ -183,20 +183,23 @@ def _waits(items, policy):
         raise Uncertain from exc
 
 
-def _resolution_receipts(items, policy, exact_victims):
-    """Recorded supersession proofs must stay replayable after the wait ends."""
+def _history_receipts(items, policy, candidates):
+    """Exact receipts still named by replayable work-item history."""
     pinned, read = set(), 0
     for item_id, _, revisions in items._iter_items(recover=False, name_limit=policy.name_processing_limit):
         for record in items._iter_chain(item_id, history_revisions=revisions):
             read += 1
             if read > policy.record_limit:
                 raise Uncertain
-            evidence = (record.get("wait_resolution") or {}).get("evidence") or {}
-            publication_id = evidence.get("publication_id")
-            if publication_id in exact_victims:
-                pinned.add(publication_id)
-                if pinned == exact_victims:
-                    return pinned
+            wait = record.get("wait")
+            evidence = (record.get("wait_resolution") or {}).get("evidence")
+            for value in (wait, evidence):
+                publication_id = (value.get("publication_id")
+                                  if isinstance(value, dict) else None)
+                if publication_id in candidates:
+                    pinned.add(publication_id)
+                    if pinned == candidates:
+                        return pinned
     return pinned
 
 
@@ -323,13 +326,15 @@ def _references(store, policy, candidates):
     pinned.update(candidate["id"] for candidate in candidates
                   if (candidate["entry"]["branch"], candidate["entry"]["code_digest"]) in wait_keys)
 
-    exact_victims = {candidate["id"] for candidate in candidates
-                     if candidate["id"] not in pinned and "snapshot_id" in candidate["record"]}
-    if exact_victims:
+    history_candidates = {candidate["id"] for candidate in candidates
+                          if candidate["id"] not in pinned}
+    if history_candidates:
         try:
-            pinned.update(_resolution_receipts(items, policy, exact_victims))
+            pinned.update(_history_receipts(items, policy, history_candidates))
         except (Busy, Uncertain, *UNCERTAIN):
-            pinned.update(exact_victims)
+            # If bounded history discovery cannot prove non-reference, do not
+            # retire any receipt it might still name.
+            pinned.update(history_candidates)
 
     target = _project_lineage_target(project_root)
     if target is not None:
