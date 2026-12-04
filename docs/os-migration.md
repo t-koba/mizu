@@ -6,6 +6,17 @@ is complete: the proposal, decision, question, answer, notice and receipt
 machinery was deleted from `src/mizu`, and those flows are declared queues and
 policy text. A stage is complete only when its dedicated code is deleted.
 
+Stage 3 is **not complete**. `Project.work_items` and the `src/mizu/work_items.py`,
+`work_item_*`, and completion modules still own the authoritative lifecycle;
+readiness and prompt projections still consume that store. The development
+queue converter, replay view, and verification gate are pre-cutover preparation,
+not a runtime switch or dual-write path. Completion requires an explicit,
+verified cutover to the declared work queue and deletion of the dedicated
+lifecycle implementation. Before any external push or pull request for that
+cutover, the repository rule in `AGENTS.md` requires an accepted human
+`GO <branch>` approval bound to the exact code digest; reviewer approval and CI
+are separate evidence and do not substitute for that approval.
+
 Stage 5 is **not complete**. Three slices have been delivered: the
 `[vcs] default_branch` policy removed the hardcoded `"main"` literals from
 kernel behaviour, the `ci_head_state` prompt facts moved to an observation
@@ -213,15 +224,22 @@ cutover.
 | 6. Child units and the writer | Child units started asynchronously, their result appended to a queue; workspace write is a resource with one holder | Delegation and consultation as role configuration; work order, continuation and parking rules as policy | delegation/consult special cases, work_order, continuations, `workspace == "write"` behavioural branches |
 | 7. Text and periphery | Unit openings and tool descriptions state facts only | Behavioural guidance in role policy files | instructional prompt text, installer source testing, smoke retention and `smoke_refs` in record schemas |
 
-## Invariants kept throughout
+## Invariants and cutover boundary
 
 Authentication of authors, append-only history, fail-closed validation,
 bounded reads, sandbox isolation, grants, budgets and the single-holder
-property of a writable workspace are kernel integrity and stay. States, waits
-and completion are userland policy over queue messages; the kernel enforces
-only integrity and bounds.
+property of a writable workspace are kernel integrity and stay. The stage-3
+target is to express lifecycle state, waits and completion as userland policy
+over declared queue messages, with the kernel enforcing only integrity and
+bounds. That target is not yet the current authority: the dedicated
+`Project.work_items` ledger and its lifecycle code remain in use until the
+verified, approved cutover lands.
 
-## Done
+## End-state acceptance criteria
+
+These are migration goals, not claims that all stages have landed. In particular,
+stage 3 remains incomplete while the dedicated work-item ledger is authoritative,
+and stage 5 remains incomplete as described above.
 
 - An idle deployment's daemons use near-zero CPU regardless of how many
   messages are retained; they wake only on messages in queues that wake them

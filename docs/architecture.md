@@ -17,10 +17,13 @@ tools; it names no role, queue, message kind, state or workflow and keeps no
 record state. Roles, what each queue carries and what a reader does with it,
 what completion or publication requires, and what models are told are
 deployment configuration and policy. [os-migration.md](os-migration.md) records
-the stages that removed the built-in workflow: proposals, decisions, questions
-carrying their answers, notices and receipts are now queues, work items and host
-records, and role policy text. A Markdown policy explains which work to choose; it cannot
-grant capabilities or change limits.
+completed and pending migration stages. The proposal, decision, question,
+answer, notice and receipt flows now use declared queues and policy text. Stage
+3 is not complete: the dedicated work-item ledger, waits, completion rules and
+readiness projection remain in `src/mizu`; the example converter and replay
+gate prepare and verify queue data but do not switch runtime authority. A
+Markdown policy explains which work to choose; it cannot grant capabilities or
+change limits.
 
 The trusted computing base consists of the host OS kernel, the operator account,
 Python, the Mizu release, Node/Pi/CLIs and their installed dependencies, the
