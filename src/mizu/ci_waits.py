@@ -756,8 +756,13 @@ def _delivery_id(item_id, rev):
     return f"ci-wait:{item_id}:{rev}"
 
 
-def retire_waiter(store, item):
-    """After supersession commits under records.lock, release the delivery only."""
+def retire_waiter(store, item, *, replay=False):
+    """Release only a superseded receipt-pinned CI delivery.
+
+    Replay callers have reconstructed the supersession from the append-only
+    item history; flush that history directory before writing the release
+    witness so a crash cannot retire a waiter whose superseding event vanished.
+    """
     if item["status"] not in ("blocked", "doing") or (item.get("wait") or {}).get("kind") != "ci":
         return
     shared = shared_store(store)
@@ -770,6 +775,10 @@ def retire_waiter(store, item):
         observed = _terminal_observation(store, item)
         if observed is None or not isinstance(observed[1], str):
             return
+        if replay:
+            # A visible supersession may have been interrupted before its
+            # directory sync. Make the history proof durable before deletion.
+            sync_dir(store.root / "work-items" / item["id"])
         _, computed = observed
         holder = item["holder"]
         entry = Delivery(holder, identity, computed, _token(holder, identity, computed))

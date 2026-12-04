@@ -264,9 +264,13 @@ receipt bindings; unresolved receipt effects are never replayed.
 
 ### Receipt-pinned delivery retirement
 
-After the work-item writer commits a superseding revision, it retires only the
-old receipt-pinned `ci.wait` delivery (`kind: ci` wait). It validates the exact
-projection against the old wait evidence. When no registered manifest pins it,
+After a work-item revision or exhaustion sidecar commits, the writer retires
+the superseded receipt-pinned `ci.wait` delivery (`kind: ci` wait). If interrupted,
+a later transition or stale CAS retries cleanup of older waiters using only
+that item's validated history. The stale CAS still appends no revision. An exact
+exhaustion-retirement retry also retries cleanup of the waiter superseded by
+the sidecar, without rewriting it. The writer validates each exact projection
+against its old wait evidence. When no registered manifest pins it,
 the writer removes its sole holder acknowledgement receipt, if any, before
 removing the envelope. Acknowledgement alone cannot authorize removal, and stale
 acknowledgement tokens remain invalid even while a manifest pins the envelope.
@@ -280,9 +284,9 @@ subdirectory pins one manifest binding; `retired`, if present, stores the exact
 hex acknowledgement token as a supersession witness, not as authority to ack.
 Registration writes pins before the forward record; terminal closure releases
 pins before unlinking that durable forward record. The forward record is the
-sole recovery key: an interrupted unpin/retirement replays from it, so it is
-removed only after per-pin and retirement directory syncs complete. The last pin
-release completes a deferred retirement. Supersession checks only run IDs in
+recovery key for an interrupted manifest close, so it is removed only after
+per-pin and retirement directory syncs complete. The last pin release completes
+a deferred retirement. Supersession checks only run IDs in
 that delivery's reference group: an absent forward row proves a pre-dispatch
 orphan because registration cannot dispatch before the row commits; a present,
 corrupt or mismatched row keeps its pin. A failed registration without a forward

@@ -67,21 +67,24 @@ def project(current, record):
 
 def retire(store, item_id, *, expected_rev, status, actor, reason, history_revisions,
            wait, snapshot_id, scope, smoke_refs):
-    """Caller holds the ordinary transition locks; exact replay writes nothing."""
+    """Caller holds the transition locks; exact replay only retries CI cleanup."""
     req = request(item_id, expected_rev, status, actor, reason)
     if any(value is not None for value in (wait, snapshot_id, scope, smoke_refs)):
         raise Denied("Retirement cannot change scope, evidence, references or waits")
     state = {}
+    superseded_ci = []
     current = None
-    for current in store._iter_chain(item_id, history_revisions=history_revisions, retirement=state):
+    for current in store._iter_chain(item_id, history_revisions=history_revisions,
+                                     retirement=state, superseded_ci=superseded_ci):
         pass
     from .work_items import MAX_REVISIONS
     if current["rev"] != MAX_REVISIONS or current["status"] not in ("open", "doing", "blocked"):
         raise Denied("Retirement requires an exhausted nonterminal work item")
     if current["status"] == "open" and current["holder"] not in (None, actor):
         raise Denied("Held-open work belongs to its holder")
-    record = state.get("record")
-    if record is not None:
+    record = state["record"]
+    replay = record is not None
+    if replay:
         if record["request"] != req:
             raise Denied("Work-item retirement conflicts with the committed request")
     else:
@@ -91,7 +94,8 @@ def retire(store, item_id, *, expected_rev, status, actor, reason, history_revis
             raise LimitExceeded("Work-item retirement exceeds byte bound")
         from .smoke_refs import require_pairs
         require_pairs(store.root, current.get("smoke_refs", []))
-        projected = project(current, record)  # Refuse an unreadable projection before committing.
+    projected = project(current, record)  # Refuse an unreadable projection before committing.
+    if not replay:
         from .work_item_events import terminal_marker, validate_terminal_payload
         validate_terminal_payload(store, projected)
         marker = terminal_marker(store)
@@ -100,7 +104,8 @@ def retire(store, item_id, *, expected_rev, status, actor, reason, history_revis
         from .work_item_events import index_terminal
         index_terminal(store, projected, marker=marker)
         store._publish_wake()
-        from .ci_waits import retire_waiter
-        retire_waiter(store, current)
-        return projected
-    return project(current, record)
+    from .ci_waits import retire_waiter
+    retire_waiter(store, current, replay=replay)
+    for waiter in superseded_ci:
+        retire_waiter(store, waiter, replay=True)
+    return projected

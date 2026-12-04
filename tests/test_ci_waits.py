@@ -645,6 +645,118 @@ class CiWaitTests(CiWaitFixture):
                                              actor="worker", wait=self.wait)
                 self.poll()
 
+    def _receipted_wait(self):
+        self.poll()
+        context = self.delivery_context()
+        entry, = context.ci_wait_manifest
+        self.acknowledge_delivery(context)
+        shared = ci_waits.shared_store(self.store)
+        envelope = self.project.root / shared.record_name(entry.record_id)
+        receipt = self.project.root / shared._receipt_name(entry.role, entry.record_id)
+        self.assertTrue(envelope.is_file() and receipt.is_file())
+        return context, envelope, receipt
+
+    def _interrupted_ci_supersession(self):
+        seed = self.store.create(actor="worker", idempotency_key="interruption",
+                                 title="Observe CI")["record"]["work_item"]
+        self.store.transition(seed["id"], expected_rev=1, status="doing", actor="worker", wait=self.wait)
+        old, envelope, receipt = self._receipted_wait()
+        retry = {"expected_rev": 2, "status": "doing", "actor": "worker",
+                 "wait": {**self.wait, "checks": ["unit"]}}
+        with patch.object(ci_waits, "retire_waiter", side_effect=OSError("interrupted after commit")):
+            with self.assertRaisesRegex(OSError, "interrupted after commit"):
+                self.store.transition(seed["id"], **retry)
+        current = self.store.get(seed["id"])
+        self.assertEqual(current["rev"], 3)
+        self.assertTrue(envelope.is_file() and receipt.is_file())
+        return current, retry, old, envelope, receipt
+
+    def _check_ci_retirement_replay(self, *, stale_retry):
+        current, retry, old, envelope, receipt = self._interrupted_ci_supersession()
+        shared = ci_waits.shared_store(self.store)
+        with patch.object(type(shared), "records", side_effect=AssertionError("scanned shared records")):
+            if stale_retry:
+                self.poll()
+                before, = self.delivery_context().wait_events
+                live_envelope = self.project.root / shared.record_name(before["record_id"])
+                live_bytes = live_envelope.read_bytes()
+                with self.assertRaisesRegex(Denied, "Work item changed"):
+                    self.store.transition(current["id"], **retry)
+                self.assertEqual(self.store.get(current["id"]), current)
+                self.assertEqual(live_envelope.read_bytes(), live_bytes)
+                self.assertEqual(ci_waits.pending(self.store, "worker"), [before])
+            else:
+                current = self.store.transition(current["id"], expected_rev=current["rev"],
+                                                status="doing", actor="worker", wait=self.wait)
+                self.poll()
+        self.assertFalse(envelope.exists())
+        self.assertFalse(receipt.exists())
+        fresh = self.delivery_context()
+        event, = fresh.wait_events
+        self.assertEqual(event["rev"], current["rev"])
+        with self.assertRaises(Denied):
+            self.acknowledge_delivery(old)
+        self.assertEqual(ci_waits.pending(self.store, "worker"), [event])
+        self.acknowledge_delivery(fresh)
+        self.assertFalse(ci_waits.pending(self.store, "worker"))
+
+    def test_stale_cas_replays_retirement_missed_after_commit(self):
+        self._check_ci_retirement_replay(stale_retry=True)
+
+    def test_later_transition_replays_retirement_missed_after_commit(self):
+        self._check_ci_retirement_replay(stale_retry=False)
+
+    def test_suppressed_retirement_io_error_replays_on_later_transition(self):
+        seed = self.store.create(actor="worker", idempotency_key="suppressed-retire",
+                                 title="Observe CI")["record"]["work_item"]
+        current = self.store.transition(seed["id"], expected_rev=1, status="doing",
+                                        actor="worker", wait=self.wait)
+        old, envelope, receipt = self._receipted_wait()
+        original = delivery_settlement.retire_ci
+        calls = 0
+
+        def fail_once(*args, **kwargs):
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                raise OSError("temporary retirement failure")
+            return original(*args, **kwargs)
+
+        with patch.object(delivery_settlement, "retire_ci", side_effect=fail_once):
+            current = self.store.transition(current["id"], expected_rev=current["rev"],
+                                            status="blocked", actor="worker",
+                                            wait={**self.wait, "checks": ["unit"]})
+            self.assertEqual(current["rev"], 3)
+            self.assertTrue(envelope.is_file() and receipt.is_file())
+            current = self.store.transition(current["id"], expected_rev=current["rev"],
+                                            status="open", actor="worker",
+                                            reason="receipt_route_terminal: continue after CI")
+        self.assertEqual(calls, 2)
+        self.assertFalse(envelope.exists())
+        self.assertFalse(receipt.exists())
+        with self.assertRaises(Denied):
+            self.acknowledge_delivery(old)
+        self.assertEqual(self.store.current(current["id"]), current)
+
+    def test_exact_exhausted_retirement_replays_missed_ci_cleanup(self):
+        # Exercise the real exhaustion path with a short, validated chain.
+        with patch("mizu.work_items.MAX_REVISIONS", 3):
+            current, _, _, old_envelope, old_receipt = self._interrupted_ci_supersession()
+            _, envelope, receipt = self._receipted_wait()
+            retire = {"expected_rev": 3, "status": "dropped", "actor": "worker", "reason": "Exhausted"}
+            with patch.object(ci_waits, "retire_waiter", side_effect=OSError("interrupted after retirement")):
+                with self.assertRaisesRegex(OSError, "interrupted after retirement"):
+                    self.store.transition(current["id"], **retire)
+            retired = self.store.get(current["id"])
+            self.assertEqual(retired["status"], "dropped")
+            paths = (old_envelope, old_receipt, envelope, receipt)
+            self.assertTrue(all(path.is_file() for path in paths))
+            with self.assertRaisesRegex(Denied, "conflicts with the committed request"):
+                self.store.transition(current["id"], **{**retire, "reason": "Different request"})
+            self.assertTrue(all(path.is_file() for path in paths))
+            self.assertEqual(self.store.transition(current["id"], **retire), retired)
+            self.assertFalse(any(path.exists() for path in paths))
+
     def test_registered_live_context_held_through_supersession(self):
         item = self.block()
         shared = ci_waits.shared_store(self.store)

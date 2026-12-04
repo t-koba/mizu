@@ -871,7 +871,8 @@ class WorkItems:
                 or record.get("verification_scope") is not None):
             raise Denied("Only completed work items carry snapshot evidence")
 
-    def _iter_chain(self, item_id: str, *, history_revisions=_HISTORY_UNSET, retirement=None, verify_snapshots: bool = True):
+    def _iter_chain(self, item_id: str, *, history_revisions=_HISTORY_UNSET, retirement=None,
+                    verify_snapshots: bool = True, superseded_ci=None):
         """Replay and validate one append-only chain, yielding one record at a time.
 
         The seed and each revision are immutable full-state records. Callers may
@@ -879,6 +880,8 @@ class WorkItems:
         materializes the complete history. On exhaustion, validate the terminal
         sidecar separately; never yield it as an invented revision. Optional
         retirement collects that validated record and the full chain hash.
+        Optional superseded_ci collects just the prior receipt-pinned waiters;
+        writers may use it only after the replay succeeds in full.
         Status-only callers may skip superseded delivery snapshot reads, not
         chain/field validation or the current active binding. Done completion
         proofs always validate their recorded versioned contract.
@@ -900,6 +903,10 @@ class WorkItems:
             blocked_since = blocked_start(blocked_since, record)
             if "blocked_since" in record and record["blocked_since"] != blocked_since:
                 raise Denied("Blocked start does not match work-item history")
+            if (superseded_ci is not None and current["status"] in ("blocked", "doing")
+                    and (current.get("wait") or {}).get("kind") == "ci"):
+                superseded_ci.append({key: current[key] for key in
+                                      ("id", "rev", "status", "holder", "updated_at", "wait")})
             current = record
             chain_hash.update(canonical(current) + b"\n")
             yield current
@@ -916,11 +923,13 @@ class WorkItems:
                                   verify_current_delivery=verify_current_delivery)[0]
 
     def _current_hold(self, item_id: str, *, history_revisions=_HISTORY_UNSET, verify_snapshots: bool = True,
-                      verify_current_delivery: bool = False, blocked_waiter=None) -> tuple:
+                      verify_current_delivery: bool = False, blocked_waiter=None, superseded_ci=None) -> tuple:
         """Replay a chain into (current record, doing start, blocked start).
 
         The optional waiter receives the current blocked record with its
-        derived start, so a writer cannot hide a stale prior waiter.
+        derived start, so a writer cannot hide a stale prior waiter. Optional
+        superseded_ci collects earlier receipt-pinned wait revisions for a
+        transition writer to replay after validating the complete chain.
         """
         since = None
         blocked_since = None
@@ -929,7 +938,7 @@ class WorkItems:
         last_transition = None
         retirement = {}
         for current in self._iter_chain(item_id, history_revisions=history_revisions, retirement=retirement,
-                                        verify_snapshots=verify_snapshots):
+                                        verify_snapshots=verify_snapshots, superseded_ci=superseded_ci):
             if previous is not None:
                 last_transition = (previous, current)
             previous = current
@@ -2038,9 +2047,11 @@ class WorkItems:
         copies valid embedded proof or
         pins an independently retained acceptance receipt by immutable ID.
         All validation precedes the exclusive atomic
-        write. Stale CAS writes nothing; cancellation/process death releases
-        the shared project lock.
+        write. Stale CAS appends nothing but can replay CI delivery retirement;
+        cancellation/process death releases the shared project lock.
         """
+        from .ci_waits import retire_waiter
+
         policy = self.completion_evidence.for_actor(actor)
         if evidence is not None and status != "done":
             raise Denied(f"{policy}: inline evidence is accepted only for done")
@@ -2077,11 +2088,15 @@ class WorkItems:
                     history_revisions=history_revisions, wait=wait, snapshot_id=snapshot_id,
                     scope=scope, smoke_refs=smoke_refs)
             blocked_waiter = {}
+            superseded_ci = []
             current, _, blocked = self._current_hold(
-                item_id, history_revisions=history_revisions, blocked_waiter=blocked_waiter)
+                item_id, history_revisions=history_revisions, blocked_waiter=blocked_waiter,
+                superseded_ci=superseded_ci)
             if blocked is not None:
                 current = {**current, "blocked_since": blocked}
             if current["rev"] != expected_rev:
+                for waiter in superseded_ci:
+                    retire_waiter(self, waiter, replay=True)
                 raise Denied("Work item changed; re-read before transitioning")
             resolution = None
             if (status == "done" and policy == HOLDER_ATTESTATION
@@ -2269,8 +2284,9 @@ class WorkItems:
             with self.committing([item_id]):
                 write_json(self.root / "work-items" / item_id / f"{record['rev']}.json",
                            record, exclusive=True)
-            from .ci_waits import retire_waiter
             retire_waiter(self, current)
+            for waiter in superseded_ci:
+                retire_waiter(self, waiter, replay=True)
             if status in ("done", "dropped"):
                 from .work_item_events import index_terminal
                 index_terminal(self, record, marker=marker)
