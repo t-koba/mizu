@@ -15,7 +15,7 @@ from test_check_offline import CHECK, CHILD, ROOT
 
 
 RUNNER = ROOT / 'scripts/check_unittest.py'
-SHARDS = [(shard, count) for count in (2, 3) for shard in range(count)]
+SHARDS = [(shard, count) for count in (2, 3, 4) for shard in range(count)]
 
 
 def expected_ids(ids, shard, count):
@@ -66,7 +66,7 @@ class TestIdShardTests(unittest.TestCase):
         self.assertNotIn('unknown_test', ids)
         self.assertEqual(len(ids), len(set(ids)))
         reversed_suite = unittest.TestSuite(reversed(cases))
-        for count in (2, 3):
+        for count in (2, 3, 4):
             seen = set()
             for shard in range(count):
                 with self.subTest(count=count, shard=shard):
@@ -231,12 +231,13 @@ class WindowsShardWorkflowTests(unittest.TestCase):
         core_matrix = core.split('      matrix:\n', 1)[1].split('    steps:\n', 1)[0]
         full_windows = re.findall(r'- os: windows-latest\n            python: "([\d.]+)"\n'
                                   r'            shard: "(\d)"\n', core_matrix)
-        self.assertEqual(full_windows, [('3.14', '0'), ('3.14', '1'), ('3.14', '2')])
-        self.assertEqual(core_matrix.count('windows-latest'), 3)
+        self.assertEqual(full_windows, [('3.14', '0'), ('3.14', '1'),
+                                           ('3.14', '2'), ('3.14', '3')])
+        self.assertEqual(core_matrix.count('windows-latest'), 4)
         self.assertEqual(re.findall(r'- os: macos-latest\n            python: "([\d.]+)"', core_matrix),
                          ['3.14'])
         self.assertNotIn('--suite-child-timeout', core)
-        self.assertIn("format('--test-shard {0} --test-shard-count 3 ', matrix.shard)", core)
+        self.assertIn("format('--test-shard {0} --test-shard-count 4 ', matrix.shard)", core)
         self.assertNotIn('continue-on-error', core)
 
         compat_matrix = compatibility.split('      matrix:\n', 1)[1].split('    steps:\n', 1)[0]
