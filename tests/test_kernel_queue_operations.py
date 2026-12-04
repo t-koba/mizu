@@ -373,6 +373,43 @@ class QueueOperations(unittest.TestCase):
             self.read(4)
         self.assertEqual(self.store._operation_state("notes")["floor"], 2)
 
+    def test_idle_identity_migration_owner_creates_no_queue_state(self):
+        root = self.root / "idle-migration"
+        store = QueueStore(root, self.store.queues)
+        self.assertTrue(store.maintain_identity_migration(now=at(1)))
+        self.assertFalse((root / "queues").exists())
+        self.assertFalse((root / "locks").exists())
+
+    def test_identity_migration_owner_rejects_unsafe_queue_root(self):
+        root = self.root / "unsafe-queue-root"
+        root.mkdir()
+        marker = root / "queues"
+        marker.write_text("leave unchanged", encoding="utf-8")
+        store = QueueStore(root, self.store.queues)
+        with self.assertRaisesRegex(Denied, "Unsafe queue metadata directory"):
+            store.maintain_identity_migration(now=at(1))
+        self.assertEqual(marker.read_text(encoding="utf-8"), "leave unchanged")
+
+    def test_identity_migration_owner_progresses_without_queue_traffic(self):
+        self.legacy()
+        status = self.store.identity_migration_status()
+        self.assertEqual(status["status"], "pending")
+        self.assertEqual(status["progress"]["phase"], "not_started")
+
+        with patch.object(kernel, "MAX_RETENTION_SCAN", 8):
+            done = False
+            for steps in range(1, 13):
+                done = self.store.maintain_identity_migration(now=at(2))
+                status = self.store.identity_migration_status()
+                if done:
+                    break
+                self.assertEqual(status["status"], "pending")
+                self.assertIn("next_sequence_by_queue", status["progress"])
+        self.assertTrue(done)
+        self.assertGreater(steps, 1)
+        self.assertEqual(status, {"status": "complete", "progress": None})
+        self.assertFalse(self.store._is_migration_pending())
+
     def test_completed_identity_migration_does_not_bind_queue_set(self):
         root = self.root / "removed-declaration"
         spec = {"write": ["host"], "read": ["host"]}

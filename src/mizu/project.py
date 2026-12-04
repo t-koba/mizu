@@ -14,7 +14,7 @@ from pathlib import Path
 from .budget import Budget
 from .config import (Config, ProjectImport, _lineage_target, keys, outcome_effects, strings,
                      wait_ci_request_roles, wait_writer_roles)
-from .errors import ConfigError, Denied, LimitExceeded
+from .errors import ConfigError, Denied, LimitExceeded, MizuError
 from .fs import ID, SCRIPT_MAX, atomic_write, identifier, lock, mkdir, now, read_json, safe_read, sync_dir, write_json
 from .check_job_index import CHECK_JOBS, CheckJobSource
 from .kernel import QueueStore
@@ -291,16 +291,39 @@ class Project:
     def effective_verification(self, snapshot):
         return self.effective_verification_projection(snapshot)[0]
 
-    def queue_status(self) -> dict:
-        """Per declared queue: its last sequence and, where the operator reads
-        it, the operator's due unacknowledged count. Never acknowledges."""
+    def queue_identity_migration_status(self) -> dict:
+        """Read-only, fail-closed progress for the per-project identity migration."""
+        try:
+            return self.kernel_queues.identity_migration_status()
+        except (MizuError, OSError, ValueError, TypeError, RecursionError) as exc:
+            reason = str(exc) if isinstance(exc, MizuError) else type(exc).__name__
+            return {"status": "unavailable", "reason": reason[:256] or type(exc).__name__}
+
+    def queue_status(self, migration: dict | None = None) -> dict:
+        """Per declared queue sequence and due facts; never acknowledges."""
         store = self.kernel_queues
+        migration = self.queue_identity_migration_status() if migration is None else migration
+        migration_status = migration.get("status")
         result = {}
         for name, queue in self.config.queues.items():
             row = {"head": store._head(name)}
             if allows(queue.read, "operator"):
-                facts = store.pending(name, "operator", newest=0)
-                row.update(operator_due=facts["count"], operator_due_more=facts["more"])
+                if migration_status == "pending":
+                    row.update(operator_due=None, operator_due_more=None,
+                               operator_due_status="migration_pending")
+                elif migration_status == "unavailable":
+                    row.update(operator_due=None, operator_due_more=None,
+                               operator_due_status="unavailable")
+                else:
+                    try:
+                        facts = store.pending(name, "operator", newest=0)
+                        row.update(operator_due=facts["count"], operator_due_more=facts["more"],
+                                   operator_due_status="current")
+                    except (MizuError, OSError, ValueError, TypeError) as exc:
+                        detail = str(exc) if isinstance(exc, MizuError) else type(exc).__name__
+                        row.update(operator_due=None, operator_due_more=None,
+                                   operator_due_status="unavailable",
+                                   operator_due_error=detail[:256] or type(exc).__name__)
             result[name] = row
         return result
 
@@ -362,6 +385,7 @@ class Project:
         except _scoped_pause.UnreadablePauseState:
             scoped_pauses = []
             scoped_pause_unreadable = True
+        queue_migration = self.queue_identity_migration_status()
         return {"project": self.name, "control": self.control(), "snapshot": snapshot["id"],
                 "code_digest": snapshot["code_digest"], "created_at": snapshot["created_at"],
                 "outcome": snapshot["outcome"], "summary": snapshot["summary"],
@@ -397,7 +421,8 @@ class Project:
                 "selection": project_status(self.config, self),
                 "health": {p.stem: read_json(p) for p in (self.root / "health").glob("*.json") if not p.is_symlink()},
                 "active": {p.stem: read_json(p) for p in (self.root / "active").glob("*.json") if not p.is_symlink()},
-                "queues": self.queue_status(),
+                "queue_identity_migration": queue_migration,
+                "queues": self.queue_status(migration=queue_migration),
                 "work_order": self.work_order_status(),
                 "blocked_work": blocked_work,
                 "budget": {"used_requests": budget["used"], "limit_requests": budget["limit"],

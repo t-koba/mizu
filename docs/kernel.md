@@ -35,10 +35,12 @@ Rules for kernel code:
   of a writable workspace (a resource property, not a role type).
 - Model-facing text states facts: which tools exist, what each does, what an
   outcome causes. Instructions about behaviour belong to role policy files.
-- The kernel does no work on a fixed cadence. A daemon sleeps until a message
-  arrives in a queue that wakes it or the earliest delayed message becomes
-  due. External systems that cannot notify the host are observed by a driver;
-  the cost of an unchanged observation is one bounded driver call.
+- The kernel does no work on a fixed idle cadence. A daemon sleeps until a
+  message arrives in a queue that wakes it or the earliest delayed message
+  becomes due. The one-time bounded queue-identity migration is an explicit
+  exception: while pending, its owner schedules maintenance passes. External
+  systems that cannot notify the host are observed by a driver; the cost of an
+  unchanged observation is one bounded driver call.
 
 ## Queues
 
@@ -347,6 +349,13 @@ completed migration metadata does not pin later declarations. Removed queues
 remain inaccessible, and live references to them still fail closed. Old pending
 intents with known requests replay into the journal; corrupt or conflicting
 metadata never licenses reuse or an unexplained gap.
+
+The resident project daemon advances one bounded identity-discovery pass
+independently of queue traffic, including while the project is paused or
+disarmed. A pending scan schedules another pass after one second; normal queue
+operations may also advance it. Project status reports the migration state and
+next sequence cursors, and marks operator due counts unavailable while the
+migration still holds queue history behind its write gate.
 
 ## Host writers
 

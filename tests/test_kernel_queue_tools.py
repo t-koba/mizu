@@ -65,6 +65,25 @@ class QueueTools(Fixture):
                                           queues=parse_queues(QUEUES))
         self.project = Project(self.config, self.project.name)
 
+    def test_project_status_reports_pending_identity_migration_progress(self):
+        queues = {**QUEUES, "notes": {**QUEUES["notes"],
+                                      "read": [*QUEUES["notes"]["read"], "operator"]}}
+        config = dataclasses.replace(self.config, queues=parse_queues(queues))
+        project = Project(config, self.project.name)
+        store = project.kernel_queues
+        store.append("notes", {"title": "legacy"}, "operator")
+        atomic_write(project.root / "queues" / "identity-migration.json", canonical({
+            "at": "2026-12-04T00:00:00+00:00", "done": False, "scan": {"notes": 1},
+        }))
+
+        status = project.status()
+        migration = status["queue_identity_migration"]
+        self.assertEqual(migration["status"], "pending")
+        self.assertEqual(migration["progress"]["next_sequence_by_queue"], {"notes": 1})
+        self.assertTrue(migration["progress"]["legacy_ids_remaining"] is False)
+        self.assertEqual(status["queues"]["notes"]["operator_due_status"], "migration_pending")
+        self.assertIsNone(status["queues"]["notes"]["operator_due"])
+
     def granted(self, name="worker"):
         return self.context(name)
 

@@ -901,6 +901,53 @@ class DaemonRuntimeOwnershipTests(Fixture):
                 stopper.join()
             self.assertLessEqual(loads[0], 2, loads[0])
 
+    def test_queue_migration_baseline_ignores_only_its_own_root_hint(self):
+        baseline = (("config", "old-config"), ("queues", "old-queues"), ("wake", "old-wake"))
+        latest = (("config", "new-config"), ("queues", "new-queues"), ("wake", "new-wake"))
+        self.assertEqual(daemon_runtime._queue_migration_baseline(baseline, latest),
+                         (baseline[0], latest[1], baseline[2]))
+
+    def test_pending_queue_migration_sets_a_bounded_wake_deadline(self):
+        mono, wall = 1000.0, 2000.0
+        with (patch.object(daemon_runtime.time, "monotonic", return_value=mono),
+              patch.object(daemon_runtime.time, "time", return_value=wall),
+              patch("mizu.probes.next_deadline", return_value=None)):
+            self.assertEqual(daemon_runtime._wake_deadline(
+                self.config, None, "sample", "worker", 0.0,
+                queue_migration_pending=True),
+                mono + daemon_runtime.QUEUE_IDENTITY_MIGRATION_RETRY_SECONDS)
+
+    def test_daemon_advances_queue_migration_while_project_is_paused(self):
+        stop = threading.Event()
+        deadlines = []
+        store = self.project.kernel_queues
+
+        def wait_until(_stop, _root, _baseline, deadline, **_kwargs):
+            deadlines.append(deadline)
+            stop.set()
+            return "deadline"
+
+        with (patch.object(daemon_runtime.threading, "Event", return_value=stop),
+              patch.object(daemon_runtime.signal, "signal"),
+              patch.object(daemon_runtime, "lock", return_value=nullcontext()),
+              patch.object(daemon_runtime, "load", return_value=self.config),
+              patch.object(daemon_runtime, "Project", return_value=self.project),
+              patch.object(self.project, "control", return_value={"armed": False, "paused": True}),
+              patch.object(store, "maintain_identity_migration", return_value=False) as maintain,
+              patch.object(daemon_runtime, "vcs_poll_enabled", return_value=False),
+              patch.object(daemon_runtime.queue_facts, "next_delivery_at", return_value=None),
+              patch.object(daemon_runtime.check_jobs, "deferral", return_value=None),
+              patch.object(daemon_runtime.daemon_wake, "fingerprint", return_value=("stable",)),
+              patch.object(daemon_runtime.daemon_wake, "wait", side_effect=wait_until),
+              patch("builtins.print")):
+            daemon_runtime.daemon(self.config, "sample", "worker")
+        maintain.assert_called_once_with()
+        self.assertEqual(len(deadlines), 1)
+        self.assertIsNotNone(deadlines[0])
+        self.assertAlmostEqual(deadlines[0] - time.monotonic(),
+                               daemon_runtime.QUEUE_IDENTITY_MIGRATION_RETRY_SECONDS,
+                               delta=0.25)
+
     def test_only_real_facts_bound_the_wait_without_an_idle_tick(self):
         config = dataclasses.replace(
             self.config,

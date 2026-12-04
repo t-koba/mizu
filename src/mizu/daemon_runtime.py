@@ -35,6 +35,8 @@ from .work_item_waits import next_deadline as next_work_item_deadline
 
 #: Shared per-project poll lock name (state filename lives in ci_observation).
 POLL_LOCK_NAME = "vcs-poll.lock"
+#: Wake a resident project daemon only while bounded queue migration is pending.
+QUEUE_IDENTITY_MIGRATION_RETRY_SECONDS = 1.0
 
 
 def now_iso() -> str:
@@ -136,6 +138,14 @@ def _config_stamp(config) -> tuple:
         return ()
 
 
+def _queue_migration_baseline(baseline, latest):
+    """Ignore this pass's queue-root mtime while preserving every other hint."""
+    queue_row = next((row for row in latest if row[0] == "queues"), None)
+    if queue_row is None:
+        return baseline
+    return tuple(queue_row if row[0] == "queues" else row for row in baseline)
+
+
 def _wait_already_met(project, role_name):
     """Whether a wake fact for the role is already true when its unit ends.
 
@@ -152,11 +162,12 @@ def _wait_already_met(project, role_name):
 
 def _wake_deadline(config, project, name, role_name, ordinary_after,
                    baseline=(), delivery_cache=None,
-                   pause_wake_cache=None) -> float | None:
+                   pause_wake_cache=None, queue_migration_pending=False) -> float | None:
     """Earliest monotonic instant at which a quiet daemon re-checks state.
 
     Every deadline comes from a real fact with no watched-file write: cooldown,
-    delayed delivery, probe eligibility, an explicit wait or a check wait.
+    delayed delivery, probe eligibility, an explicit wait, a check wait, or an
+    active queue identity migration's bounded retry.
     Writers publish a fingerprint change for every other state change, so there
     is no fixed idle re-evaluation. Wall-clock facts are converted to the
     monotonic clock exactly once, at computation time.
@@ -169,6 +180,10 @@ def _wake_deadline(config, project, name, role_name, ordinary_after,
     now_mono = time.monotonic()
     now_wall = time.time()
     candidates: list[float] = []
+    if queue_migration_pending:
+        # Migration owns a real bounded maintenance pass even when no queue
+        # writer or reader changes the watched project state.
+        candidates.append(now_mono + QUEUE_IDENTITY_MIGRATION_RETRY_SECONDS)
     if ordinary_after > now_mono:
         candidates.append(ordinary_after)
     control = {}
@@ -327,6 +342,7 @@ def daemon(config: Config, name: str, role_name: str) -> None:
             # the queue wakes this daemon instead of a wait deadline hours away.
             admission_wait = False
             while not stop.is_set():
+                queue_migration_pending = False
                 # Arm before the first state read: anything that changes during
                 # the read/render/pass leaves a fingerprint difference that ends
                 # the wait immediately, so no wake is lost between look and sleep.
@@ -358,6 +374,18 @@ def daemon(config: Config, name: str, role_name: str) -> None:
                         project = Project(config, name)
                     else:
                         project.refresh_settings()
+                    try:
+                        queue_migration_pending = not project.kernel_queues.maintain_identity_migration()
+                    except (OSError, ValueError, TypeError):
+                        queue_migration_pending = True
+                        latest = daemon_wake.fingerprint(
+                            project.root, config_path, config_files=input_files)
+                        baseline = _queue_migration_baseline(baseline, latest)
+                        raise
+                    if queue_migration_pending:
+                        latest = daemon_wake.fingerprint(
+                            project.root, config_path, config_files=input_files)
+                        baseline = _queue_migration_baseline(baseline, latest)
                     role = config.roles[role_name]
                     policy = getattr(role, "daemon_policy", None)
                     if policy not in DAEMON_POLICIES:
@@ -430,7 +458,7 @@ def daemon(config: Config, name: str, role_name: str) -> None:
                 root = project.root if project is not None else None
                 deadline = _wake_deadline(config, project, name, role_name,
                                           ordinary_after, baseline, delivery_cache,
-                                          pause_wake_cache)
+                                          pause_wake_cache, queue_migration_pending)
                 fallback_poll = role_event_poll_seconds(config.roles[role_name])
                 reason = daemon_wake.wait(stop, root, baseline, deadline,
                                           config_file=config_path,

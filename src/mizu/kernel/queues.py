@@ -1022,31 +1022,24 @@ class QueueStore:
         except FileNotFoundError:
             return []
 
-    def _migrate_identities(self, stamp: dt.datetime, budget: int) -> tuple[bool, int]:
-        """Drain the frozen legacy directory and discover captured message high-water.
+    def _queue_directory_exists(self) -> bool:
+        path = self.root / self._relative()
+        try:
+            entry = path.lstat()
+        except FileNotFoundError:
+            return False
+        if (not stat.S_ISDIR(entry.st_mode)
+                or getattr(entry, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT):
+            raise Denied("Unsafe queue metadata directory")
+        return True
 
-        Bounded, replayable migration over every captured sequence (including
-        count-retained history): each pass examines at most ``budget`` slots
-        across legacy ids and message sequences. It reconstructs missing id
-        pointers with migration grace, verifies known identities and
-        operation/relationship metadata, and never releases a new caller id
-        until discovery completes.
-        """
-        name = self._relative("identity-migration.json")
-        state = self._retention_json(name, "Corrupt queue identity migration")
-        current, legacy = (self.root / self._relative(part) for part in ("ids", "ids-legacy"))
+    def _identity_migration_state(self) -> dict | None:
+        if not self._queue_directory_exists():
+            return None
+        state = self._retention_json(self._relative("identity-migration.json"),
+                                     "Corrupt queue identity migration")
         if state is None:
-            if any(path.is_symlink() or (path.exists() and not path.is_dir())
-                   for path in (current, legacy)):
-                raise Denied("Unsafe queue identity directory")
-            if current.exists() and not legacy.exists():
-                current.rename(legacy)
-                sync_dir(legacy.parent)
-            scan = {queue: 1 for queue in sorted(self.queues)}
-            state = {"at": stamp.isoformat(timespec="seconds"), "done": False, "scan": scan}
-            if not legacy.exists() and all(self._stored_head(q) < 1 for q in scan):
-                state["done"] = True
-            atomic_write(self.root / name, canonical(state))
+            return None
         if (not isinstance(state, dict) or set(state) - {"at", "done", "scan"}
                 or not {"at", "done"} <= set(state)
                 or type(state["done"]) is not bool):
@@ -1060,6 +1053,96 @@ class QueueStore:
                 if (not isinstance(queue, str) or not NAME.fullmatch(queue)
                         or type(nxt) is not int or not 1 <= nxt <= INTEGER_LIMIT + 1):
                     raise Denied("Corrupt queue identity migration")
+        return state
+
+    def _identity_migration_required(self) -> bool:
+        if not self._queue_directory_exists():
+            return False
+        current, legacy = (self.root / self._relative(part) for part in ("ids", "ids-legacy"))
+        if self._present(current) or self._present(legacy):
+            return True
+        return any(self._present(self.root / self._relative(queue, part))
+                   for queue in self.queues for part in ("head.json", "messages"))
+
+    def identity_migration_status(self) -> dict:
+        """Read-only migration state and bounded-scan progress for project status."""
+        state = self._identity_migration_state()
+        legacy = self.root / self._relative("ids-legacy")
+        if state is None:
+            pending = self._identity_migration_required()
+            status = "pending" if pending else "not_started" if self.queues else "not_applicable"
+            progress = ({"phase": "not_started", "legacy_ids_remaining": self._present(legacy),
+                         "next_sequence_by_queue": {}} if pending else None)
+            return {"status": status, "progress": progress}
+        if state["done"]:
+            if self._present(legacy):
+                raise Denied("Unexpected legacy queue identities after migration")
+            return {"status": "complete", "progress": None}
+        scan = state.get("scan")
+        scan = {} if scan is None else scan
+        if any(queue not in self.queues for queue in scan):
+            raise Denied("Corrupt queue identity migration")
+        return {"status": "pending",
+                "progress": {"legacy_ids_remaining": self._present(legacy),
+                             "next_sequence_by_queue": dict(scan)}}
+
+    def _identity_migration_needs_maintenance(self, state: dict | None = None) -> bool:
+        if state is None:
+            state = self._identity_migration_state()
+        if state is None:
+            return self._identity_migration_required()
+        if state["done"]:
+            if self._present(self.root / self._relative("ids-legacy")):
+                raise Denied("Unexpected legacy queue identities after migration")
+            return "scan" in state
+        return True
+
+    def maintain_identity_migration(self, *, now: str | None = None) -> bool:
+        """Advance one bounded identity-discovery pass without queue traffic.
+
+        The project daemon calls this even while the project is paused or
+        disarmed. Ordinary queue operations keep their existing opportunistic
+        progress; this owner path ensures quiet stores cannot stay write-gated.
+        """
+        if not self._identity_migration_needs_maintenance():
+            return True
+        stamp = _instant(now, "now") if now is not None else _instant(clock(), "now")
+        try:
+            with self._locked(migrate=False):
+                state = self._identity_migration_state()
+                if not self._identity_migration_needs_maintenance(state):
+                    return True
+                done, _ = self._migrate_identities(stamp, max(1, MAX_RETENTION_SCAN // 8))
+                return done
+        except Busy:
+            return False
+
+    def _migrate_identities(self, stamp: dt.datetime, budget: int) -> tuple[bool, int]:
+        """Drain the frozen legacy directory and discover captured message high-water.
+
+        Bounded, replayable migration over every captured sequence (including
+        count-retained history): each pass examines at most ``budget`` slots
+        across legacy ids and message sequences. It reconstructs missing id
+        pointers with migration grace, verifies known identities and
+        operation/relationship metadata, and never releases a new caller id
+        until discovery completes.
+        """
+        name = self._relative("identity-migration.json")
+        state = self._identity_migration_state()
+        current, legacy = (self.root / self._relative(part) for part in ("ids", "ids-legacy"))
+        if state is None:
+            if any(path.is_symlink() or (path.exists() and not path.is_dir())
+                   for path in (current, legacy)):
+                raise Denied("Unsafe queue identity directory")
+            if current.exists() and not legacy.exists():
+                current.rename(legacy)
+                sync_dir(legacy.parent)
+            scan = {queue: 1 for queue in sorted(self.queues)}
+            state = {"at": stamp.isoformat(timespec="seconds"), "done": False, "scan": scan}
+            if not legacy.exists() and all(self._stored_head(q) < 1 for q in scan):
+                state["done"] = True
+            atomic_write(self.root / name, canonical(state))
+        scan = state.get("scan")
         if state["done"]:
             if self._present(legacy):
                 raise Denied("Unexpected legacy queue identities after migration")
