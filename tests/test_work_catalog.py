@@ -13,7 +13,9 @@ from test_work_view import ITEM_A, ITEM_B, QUEUES, SCHEMA, VIEW_SCRIPT, proof_fi
 
 from mizu.errors import Denied
 from mizu.kernel import parse_queues, queue_query as query_module
-from mizu.kernel.queue_query import MAX_BYTES as QUERY_MAX_BYTES, query_queue
+from mizu.kernel.queue_query import (
+    MAX_BYTES as QUERY_MAX_BYTES, MAX_ROWS as QUERY_MAX_ROWS, query_queue,
+)
 from mizu.kernel.queues import QueueStore
 
 with patch("sys.path", [str(VIEW_SCRIPT.parent), *sys.path]):
@@ -875,6 +877,40 @@ class WorkCatalog(unittest.TestCase):
         fresh = event("item", ITEM_B, 1, 6)
         _write_all(self, self.plan(fresh, **bounds))
         self.assertCountEqual([entry["item"] for entry in self.project(**bounds)["active"]], [ITEM_A, ITEM_B])
+
+    def test_live_abort_query_skips_more_removed_receipts_than_page_budget(self):
+        for serial in range(QUERY_MAX_ROWS + 1):
+            candidate = f"{serial + 1:032x}"
+            event_id = f"{serial + 0x1001:032x}"
+            seed_event = f"{serial + 0x2001:032x}"
+            identifier = catalog.activation_abort_id(candidate, event_id)
+            request = {
+                "queue": catalog.ABORTS_QUEUE,
+                "id": identifier,
+                "refs": [],
+                "body": {
+                    "kind": "abort", "item": ITEM_B, "seed_event": seed_event,
+                    "candidate": candidate, "event_id": event_id, "count": 2,
+                    "digest": "a" * 64,
+                },
+            }
+            self.assertEqual(self.write(request)["id"], identifier)
+            self.store.remove(identifier, "role:worker")
+
+        live, tombstones = catalog._abort_receipts(
+            self.query, None, limit=QUERY_MAX_ROWS, page_limit=1)
+        self.assertEqual(live, {})
+        self.assertEqual(tombstones, set())
+
+        default_page = self.query({
+            "queue": catalog.ABORTS_QUEUE,
+            "query": {
+                "scope": {"field": "body.kind", "value": "abort"},
+                "select": ["seq", "id", "removed"], "limit": 1,
+            },
+        })
+        self.assertTrue(default_page["rows"])
+        self.assertIs(default_page["rows"][0]["removed"], True)
 
     def partial_abort_fixture(self, *, complete=False):
         work = event("item", ITEM_B, 1, 2, body="\N{GRINNING FACE}" * 32768,
