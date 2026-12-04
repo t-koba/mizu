@@ -398,6 +398,11 @@ DECLARATIONS = {
             '32', 'safety',
             'CI waits / bounded observed-check rows per diagnostic projection'),
     },
+    'daemon_runtime.py': {
+        'QUEUE_IDENTITY_MIGRATION_RETRY_SECONDS': (
+            '1.0', 'mechanism',
+            'daemon runtime / re-wake pending bounded queue identity maintenance without requiring unrelated queue traffic'),
+    },
     'delegation_jobs.py': {
         '_INTENT_NULL_OVERHEAD': (
             '14', 'format',
