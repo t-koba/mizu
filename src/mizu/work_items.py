@@ -2269,6 +2269,8 @@ class WorkItems:
             with self.committing([item_id]):
                 write_json(self.root / "work-items" / item_id / f"{record['rev']}.json",
                            record, exclusive=True)
+            from .ci_waits import retire_waiter
+            retire_waiter(self, current)
             if status in ("done", "dropped"):
                 from .work_item_events import index_terminal
                 index_terminal(self, record, marker=marker)

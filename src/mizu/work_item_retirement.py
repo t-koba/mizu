@@ -100,5 +100,7 @@ def retire(store, item_id, *, expected_rev, status, actor, reason, history_revis
         from .work_item_events import index_terminal
         index_terminal(store, projected, marker=marker)
         store._publish_wake()
+        from .ci_waits import retire_waiter
+        retire_waiter(store, current)
         return projected
     return project(current, record)

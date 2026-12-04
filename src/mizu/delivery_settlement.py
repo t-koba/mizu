@@ -12,12 +12,15 @@ import re
 import stat
 
 from .errors import Denied, LimitExceeded
-from .fs import ATOMIC_WRITE_TEMP_PREFIX, MAX_FRAME, atomic_write, canonical, digest, identifier, loads_finite, safe_read, sync_dir
-from .shared_records import MANIFEST_ROWS, Delivery, SharedRecords
+from .fs import (ATOMIC_WRITE_TEMP_PREFIX, MAX_FRAME, atomic_write, canonical, digest, identifier,
+                 loads_finite, lock, reuse_owned_locks, safe_read, sync_dir)
+from .shared_records import MANIFEST_ROWS, RECORD_BYTES, Delivery, SharedRecords
 
 DIRECTORY = 'delivery-settlements'
 #: Delivery families settled per run: receipt-pinned CI and proposal waits.
 FAMILIES = ('ci', 'proposal')
+_CI_REFERENCES = "shared-record-receipts/ci-wait-references"
+_CI_INDEXED = b"1\n"
 _RUN = re.compile(r'[0-9a-f]{32}\Z')
 _FIELDS = {'schema', 'run', 'role', 'manifests', 'selected', 'effects', 'closed', 'finalized'}
 _STATES = {'unresolved', 'succeeded', 'not-selected', 'check-join', 'bounded'}
@@ -110,6 +113,150 @@ def _write(root, row, *, exclusive=False):
     atomic_write(path, raw, exclusive=exclusive)
 
 
+def _ci_reference_name(record_id):
+    return f"{_CI_REFERENCES}/{digest(record_id.encode())}"
+
+
+def _pin_ci(shared, run, record_id):
+    # The caller validated the run ID using _path or _decode. A pin is a
+    # directory entry; create and sync it before committing the forward record.
+    name = _ci_reference_name(record_id)
+    shared._parents(f"{name}/{run}/entry", create=True)
+    sync_dir(shared.root / name)
+
+
+def _index_ci(shared):
+    """Enroll pre-index registrations once under records.lock, not on hot reads."""
+    from .storage_runs import Scan
+
+    name = f"{_CI_REFERENCES}/indexed"
+    raw = shared._read(name, len(_CI_INDEXED))
+    if raw == _CI_INDEXED:
+        return
+    if raw is not None:
+        raise Denied("Invalid CI delivery reference index")
+    for row in _registrations(shared.root, Scan(shared.root)):
+        if not isinstance(row, str):
+            for entry in row['manifests']['ci']:
+                _pin_ci(shared, row['run'], entry['record_id'])
+    shared._parents(name, create=True)
+    atomic_write(shared.root / name, _CI_INDEXED, exclusive=True)
+
+
+def _retire_unpinned_ci(shared, name, entry):
+    marker = f"{name}/retired"
+    binding = entry.ack_token.encode()
+    raw = shared._read(marker, len(binding))
+    if raw is not None and raw != binding:
+        raise Denied("Retired CI delivery binding mismatch")
+    if not shared._parents(f"{name}/entry"):
+        # The digest directory is already gone: retirement completed and its
+        # removal was the last durable step. Persist the parent once more so a
+        # crash between rmdir and its sync remains replayable.
+        try:
+            sync_dir((shared.root / name).parent)
+        except FileNotFoundError:
+            pass
+        return
+    from .storage_runs import Scan
+    observed = [path.name for path in Scan(shared.root).children(shared.root / name)]
+    candidates = [ref_name for ref_name in observed if ref_name != "retired"]
+    if candidates:
+        # Reclaim interrupted pre-dispatch pins without scanning historical
+        # SharedRecords: register holds records.lock across pin plus forward
+        # row, so a pin whose run has no durable forward row never backed
+        # dispatch. Only this retired delivery's run IDs are inspected. A
+        # forward row that exists and lists this record backs a live
+        # registration; corrupt, uncertain or unlisted evidence retains.
+        remaining = []
+        for run in candidates:
+            if not _RUN.fullmatch(run):
+                remaining.append(run)
+                continue
+            forward = shared.root / DIRECTORY / (run + ".json")
+            try:
+                forward.lstat()
+            except FileNotFoundError:
+                pin = shared.root / name / run
+                try:
+                    pin.rmdir()
+                except FileNotFoundError:
+                    pass
+                except OSError:
+                    remaining.append(run)
+                    continue
+                try:
+                    sync_dir(pin.parent)
+                except FileNotFoundError:
+                    pass
+                continue
+            except OSError:
+                remaining.append(run)
+                continue
+            remaining.append(run)
+        for run in remaining:
+            if not _RUN.fullmatch(run):
+                return
+            try:
+                row = _read(shared.root, run)
+            except (Denied, LimitExceeded, OSError, ValueError, TypeError, KeyError,
+                    RecursionError):
+                return
+            try:
+                listed = any(raw_entry["record_id"] == entry.record_id
+                             for raw_entry in row["manifests"]["ci"])
+            except (TypeError, KeyError):
+                return
+            if listed:
+                return
+            return
+    if raw is not None:
+        shared._retire(entry.record_id, writer="host.ci", role=entry.role,
+                      expected_digest=entry.record_digest)
+        (shared.root / marker).unlink()
+    (shared.root / name).rmdir()
+    sync_dir((shared.root / name).parent)
+
+
+def retire_ci(shared, entry):
+    """Record a committed waiter supersession, under records.lock."""
+    _index_ci(shared)
+    name = _ci_reference_name(entry.record_id)
+    marker = f"{name}/retired"
+    binding = entry.ack_token.encode()
+    if shared._read(marker, len(binding)) is None:
+        shared._parents(marker, create=True)
+        atomic_write(shared.root / marker, binding, exclusive=True)
+    _retire_unpinned_ci(shared, name, entry)
+
+
+def _discard_ci_pin(root, shared, run, entry):
+    """Remove one run pin and complete deferred retirement where unblocked."""
+    name = _ci_reference_name(entry.record_id)
+    if shared._parents(f"{name}/entry"):
+        pin = root / name / run
+        try:
+            pin.rmdir()
+        except FileNotFoundError:
+            pass
+        try:
+            sync_dir(pin.parent)
+        except FileNotFoundError:
+            pass
+    # Also replay cleanup when the group is already absent. Its parent may
+    # still need a directory flush after an earlier rmdir/sync interruption.
+    _retire_unpinned_ci(shared, name, entry)
+
+
+def _unpin_ci(root, row):
+    from .ci_waits import _shared_store
+
+    shared = _shared_store(root)
+    for raw in row['manifests']['ci']:
+        entry = Delivery(**raw)
+        _discard_ci_pin(root, shared, row['run'], entry)
+
+
 def register(context):
     manifests = {'ci': context.ci_wait_manifest}
     if context.proposal_wait_manifest:
@@ -124,10 +271,70 @@ def register(context):
            'effects': {family: {e.ack_token: 'unresolved' for e in entries}
                        for family, entries in manifests.items()},
            'closed': False, 'finalized': False}
-    # Set before publication: even an ambiguous registration failure must not
-    # erase a pin. No dispatch is permitted unless this write returns.
-    context.delivery_settlement_run = context.run_dir.name
-    _write(context.project.root, row, exclusive=True)
+    root = context.project.root
+    _path(root, row['run'])
+    with lock(root / "locks" / "records.lock"):
+        shared = SharedRecords(root)
+        for entry in manifests['ci']:
+            raw = shared._read(shared.record_name(entry.record_id), RECORD_BYTES)
+            if raw is None or digest(raw) != entry.record_digest:
+                raise Denied("Missing or changed CI delivery at registration")
+        pinned: list = []
+        try:
+            for entry in manifests['ci']:
+                _pin_ci(shared, row['run'], entry.record_id)
+                pinned.append(entry)
+            # Set before publication: an ambiguous write must not erase a pin.
+            # Dispatch is permitted only after the forward record commits.
+            context.delivery_settlement_run = row['run']
+            _write(root, row, exclusive=True)
+        except BaseException:
+            # A failed registration must not leave pins without a forward
+            # record: without that sole recovery record a later unpin has no
+            # replay key and the envelope could stay pinned forever. When the
+            # forward record is absent the pins just created are orphans; undo
+            # only this run's directories and complete a deferred retirement
+            # that is now unblocked. An ambiguous write that did commit keeps
+            # both the run binding and its pins for the normal close path.
+            try:
+                path = _path(root, row['run'])
+                try:
+                    path.lstat()
+                    committed = True
+                except FileNotFoundError:
+                    committed = False
+                except OSError:
+                    # Uncertain: retain pins rather than risk removing a
+                    # committed recovery record's only references.
+                    committed = True
+                if not committed:
+                    from .ci_waits import _shared_store as _ci_shared_store
+
+                    discard_shared = _ci_shared_store(root)
+                    for entry in pinned:
+                        try:
+                            _discard_ci_pin(root, discard_shared, row['run'], entry)
+                        except (Denied, LimitExceeded, OSError, ValueError):
+                            # Best effort: retain rather than mask the
+                            # original registration failure with cleanup noise.
+                            # A remaining orphan without a forward record
+                            # stays fail-closed until repaired by hand.
+                            pass
+                    if getattr(context, 'delivery_settlement_run', None) == row['run']:
+                        try:
+                            delattr(context, 'delivery_settlement_run')
+                        except AttributeError:
+                            pass
+                    # Persist orphan removal before the caller retries: a crash
+                    # between rmdir and its sync is covered by the per-pin
+                    # directory syncs above, not by a missing forward record.
+                    try:
+                        sync_dir(root / _CI_REFERENCES)
+                    except OSError:
+                        pass
+            except BaseException:
+                pass
+            raise
 
 
 def _owned(context):
@@ -199,17 +406,25 @@ def terminal(row):
 def cleanup(root, run):
     """Exact idempotent replay after the durable terminal boundary only."""
     path = _path(root, run)
-    try:
-        path.lstat()
-    except FileNotFoundError:
-        return
-    row = _read(root, run)
-    if terminal(row):
-        # A prior writer may have died/errored after rename but before its
-        # directory flush. Re-establish that boundary before releasing the pin.
-        sync_dir(path.parent)
-        path.unlink()
-        sync_dir(path.parent)
+    with lock(root / "locks" / "records.lock"):
+        try:
+            path.lstat()
+        except FileNotFoundError:
+            return
+        row = _read(root, run)
+        if terminal(row):
+            # Recover an ambiguous terminal write before releasing any pin,
+            # then release pins before removing the sole recovery record. A
+            # crash during unpin/retirement replays from this forward row;
+            # deleting it first would strand pins and envelopes with no key.
+            # Backup checks each persisted forward registration, including
+            # terminal leftovers, so release stays covered until it is gone.
+            sync_dir(path.parent)
+            _unpin_ci(root, row)
+            # The release above is durably complete (per-pin and retirement
+            # directory syncs); only then remove the recovery record.
+            path.unlink()
+            sync_dir(path.parent)
 
 
 def closed(context):
@@ -225,6 +440,17 @@ def closed(context):
         cleanup(context.project.root, row['run'])
 
 
+def _registrations(root, scan):
+    for path in scan.children(root / DIRECTORY):
+        raw = scan.raw(path)
+        if path.name.startswith(ATOMIC_WRITE_TEMP_PREFIX):
+            yield path.name
+        elif path.suffix != '.json' or not _RUN.fullmatch(path.stem):
+            raise Denied('Unknown delivery settlement registry entry')
+        else:
+            yield _decode(raw, path.stem)
+
+
 def inventory(root, scan):
     """Use maintenance's existing aggregate entry/byte budgets, never truncate.
 
@@ -233,15 +459,10 @@ def inventory(root, scan):
     already-committed quarantine deletion. Backup retains these raw bytes.
     """
     pins, settled, temporary = set(), [], []
-    for path in scan.children(root / DIRECTORY):
-        raw = scan.raw(path)
-        if path.name.startswith(ATOMIC_WRITE_TEMP_PREFIX):
-            temporary.append(path.name)
-            continue
-        if path.suffix != '.json' or not _RUN.fullmatch(path.stem):
-            raise Denied('Unknown delivery settlement registry entry')
-        row = _decode(raw, path.stem)
-        if terminal(row):
+    for row in _registrations(root, scan):
+        if isinstance(row, str):
+            temporary.append(row)
+        elif terminal(row):
             settled.append(row['run'])
         else:
             pins.add(row['run'])
@@ -324,8 +545,9 @@ def recover(root, settled, temporary):
     not a committed registration or update; it cannot authorize dispatch. Its
     bytes/shape were charged and checked by inventory before any cleanup.
     """
-    for run in settled:
-        cleanup(root, run)
+    with reuse_owned_locks((root / "locks" / "records.lock",)):
+        for run in settled:
+            cleanup(root, run)
     for name in temporary:
         (root / DIRECTORY / name).unlink()
     if temporary:

@@ -197,7 +197,7 @@ Keep each kind's existing event-time meaning, including the blocked revision's `
 
 | Family | Authority and authenticated writer | Delivery and acknowledgement | Bounds and retention |
 |---|---|---|---|
-| Receipt-pinned CI waits | `ci_waits` owns the current blocked work item, immutable wait evidence and receipt validation; `host.ci` writes `ci.wait` records. | Only the matching current holder receives a due terminal result or exact publication notice. The host freezes a role/record/digest manifest; `finish.ack_events` selects exact tokens after a durable successful result. Waking never transitions the item or closes a wait. | Wait evidence is create-only and capped at 128 KiB; pages are bounded to ten rows (API maximum 100) or the 1 MiB frame. Work-item history and shared records are retained permanently. |
+| Receipt-pinned CI waits | `ci_waits` owns the current blocked work item, immutable wait evidence and receipt validation; `host.ci` writes `ci.wait` records. | Only the matching current holder receives a due terminal result or exact publication notice. The host freezes a role/record/digest manifest; `finish.ack_events` selects exact tokens after a durable successful result. Waking never transitions the item or closes a wait. | Wait evidence is create-only and capped at 128 KiB; pages are bounded to ten rows (API maximum 100) or the 1 MiB frame. Work-item history and source evidence remain; retired receipt-pinned delivery envelopes and their holder receipts are removed. |
 | Declared host publisher outcomes | `host_records` validates declared `record_kinds` variants; `publisher.cli` is the only authorized writer. | Envelope identity binds the exact snapshot and outcome; no model grant or role route is involved. | Declarations require permanent retention; records are create-only and bounded by the kind declaration. |
 | Exact acknowledgement receipts | The host store holds `{role, record_id, record_digest, acknowledged_at}` receipts. | Acknowledgement is explicit, role-bound and replay-safe; reading a record never acknowledges it. | Receipt files are bounded to 2 KiB and retained with the records they acknowledge. |
 
@@ -252,52 +252,49 @@ filter. Generated `index.html` and
 reproducible run `input`/`controller` trees remain excluded. No role-facing
 read/write tool or grant is added.
 
-Registration, updates and Context closure use existing execution exclusions;
-maintenance uses its existing quiescent exclusions. No new cross-store lock or
-source-lock/receipt-lock ordering is introduced. Atomic file publication uses
-`fs.atomic_write`'s existing platform durability guarantees (no stronger Windows
-power-loss claim). After a crash between terminal settlement and unlink, normal
-storage-prune apply revalidates the exact record, flushes its directory and
-replays cleanup idempotently before retiring run evidence. Recognized uncommitted
-atomic-write temporaries never authorize dispatch and are removed under those
-same maintenance exclusions after a complete bounded scan. There is no replay
-of unresolved receipt effects and no SharedRecords collector or deletion path.
+Registration, updates and Context closure use existing execution exclusions.
+Before dispatch, registration also uses `records.lock` to verify each CI
+manifest digest and pin it against retirement. Maintenance uses its quiescent
+exclusions. Atomic file publication uses `fs.atomic_write`'s existing platform
+durability guarantees (no stronger Windows power-loss claim). Storage-prune
+apply retries terminal registration cleanup before pruning run evidence and
+removes recognized uncommitted staging files after a complete bounded scan.
+Backup still validates each persisted registration's exact record and success
+receipt bindings; unresolved receipt effects are never replayed.
 
-### Reference and release inventory
+### Receipt-pinned delivery retirement
 
-`SharedRecords` has no delete/prune operation, so no stored kind is currently
-reclaimable. Operator and host record declarations require permanent retention.
-Runtime delivery pins cover the CI-wait family above; they establish only
-the execution lifetime boundary, not a complete source/receipt reference graph.
-Reads and acknowledgements retain their existing per-family source-current
-semantics. Other host consumers of `freeze()` must provide an exact lifetime
-owner before any future source-specific release can reclaim their records.
+After the work-item writer commits a superseding revision, it retires only the
+old receipt-pinned `ci.wait` delivery (`kind: ci` wait). It validates the exact
+projection against the old wait evidence. When no registered manifest pins it,
+the writer removes its sole holder acknowledgement receipt, if any, before
+removing the envelope. Acknowledgement alone cannot authorize removal, and stale
+acknowledgement tokens remain invalid even while a manifest pins the envelope.
+Work-item history, exact CI evidence and publication receipts are not removed.
+Snapshot-bound delivery, proposal delivery and declared host outcomes are not
+eligible for this release path. There is no general SharedRecords deletion API.
 
-| Kind or family | Authoritative references | Current release path |
-|---|---|---|
-| `ci.wait` | Work-item ID/revision/holder, retained wait evidence, exact receipt and live unit manifest. | Work-item and wait histories remain; no release hook. |
-| Declared host snapshot/outcome records | Exact snapshot IDs in the subject and payload, which storage GC treats as roots; exact receipts and live manifests. | Host declarations require permanent retention; no source release hook exists. |
-| Per-role acknowledgement receipts | Exact role, record ID and record digest; acknowledgement is audit evidence, not a release signal. | No receipt-deletion path exists; keep the record while any receipt remains. |
-
-Backups include `shared-records`, `shared-record-receipts` and runtime delivery
-settlements; restoring an archive may reintroduce its captured files. Mizu does
-not enumerate or manage external archive paths, so archive retention/deletion is
-operator-owned and is not part of the live managed-project reference graph.
-Restore reconstructs managed state from the archive. **No current kind is proven eligible for
-deletion, and no collector exists.**
-
-A future release path must be source-owned and exact: each eligible kind needs a
-documented release condition that accounts for source history, active manifests,
-receipts and audit obligations, plus a lock boundary that prevents concurrent
-writers from losing references. Add reference tracking only for a concrete kind
-with proven releasable records, and keep work proportional to changed references;
-do not add a generic deletion API or global reverse index speculatively. Source
-owners must commit new references before a source transition can rely on them
-and release them only after that transition commits. Incomplete, corrupt,
-ambiguous, unsafe or over-budget evidence keeps the data. Unsupported kinds
-remain permanent. External archives are outside this predicate; restoring
-one can reintroduce its captured managed state. Acknowledgement time and a global
-TTL never authorize deletion.
+The host-only reverse references live under
+`shared-record-receipts/ci-wait-references/<SHA-256 of record ID>/`. A run-ID
+subdirectory pins one manifest binding; `retired`, if present, stores the exact
+hex acknowledgement token as a supersession witness, not as authority to ack.
+Registration writes pins before the forward record; terminal closure releases
+pins before unlinking that durable forward record. The forward record is the
+sole recovery key: an interrupted unpin/retirement replays from it, so it is
+removed only after per-pin and retirement directory syncs complete. The last pin
+release completes a deferred retirement. Supersession checks only run IDs in
+that delivery's reference group: an absent forward row proves a pre-dispatch
+orphan because registration cannot dispatch before the row commits; a present,
+corrupt or mismatched row keeps its pin. A failed registration without a forward
+record also undoes only its own run pins (completing a now-unblocked deferred
+retirement where safe) and never touches live manifests; an ambiguous write that
+did commit keeps its pins for the normal close path. The fixed `indexed` marker
+certifies enrollment of older registrations using one pass under the existing
+maintenance scan bounds. Subsequent work is keyed by the changed waiter or
+closing manifest; no historical shared-record sweep occurs. Uncertain, unsafe or
+interrupted updates may retain copies rather than release evidence with an
+unproven lifetime. Archive deletion is operator-owned; restore may reintroduce
+the files captured in an older archive.
 
 ## Resolved CI policy
 

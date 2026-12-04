@@ -16,13 +16,13 @@ import uuid
 from dataclasses import asdict
 from time import time
 
-from . import ci_ancestry, held_fact_events, lineage, vcs
+from . import ci_ancestry, delivery_settlement, held_fact_events, lineage, vcs
 from .ci_requests import CiRequests
 from .errors import Busy, ConfigError, Denied, LimitExceeded, MissingPublicationReceipt
 from .fs import (DIGEST, MAX_FRAME, PREVIEW_BYTES, canonical, digest, identifier, loads_finite, lock,
                  mkdir, reuse_owned_locks, safe_read, sync_dir, touch_directory, write_json)
 from .fs import now as observed_now
-from .shared_records import RECORD_BYTES, RECEIPT_BYTES, KindPolicy, SharedRecords, _token
+from .shared_records import RECORD_BYTES, RECEIPT_BYTES, Delivery, KindPolicy, SharedRecords, _token
 from .publication import Publication, SHA
 from .snapshot import SnapshotNotDescendant, SnapshotProofWindow
 from .vcs import _reject_terminal_controls, parse_status_checks
@@ -744,12 +744,40 @@ def _delivery_candidates(store, item, *, sync=False, receipt_keys=None):
 def shared_store(store):
     # Generic record bound only. The per-source 128 KiB evidence limit stays at
     # poll/write (canonical source record); no smaller aggregate cap is added.
-    return SharedRecords(store.root, {"ci.wait": KindPolicy(
+    return _shared_store(store.root)
+
+
+def _shared_store(root):
+    return SharedRecords(root, {"ci.wait": KindPolicy(
         frozenset({"host.ci"}), _validate_record, maximum=RECORD_BYTES)})
 
 
+def _delivery_id(item_id, rev):
+    return f"ci-wait:{item_id}:{rev}"
+
+
+def retire_waiter(store, item):
+    """After supersession commits under records.lock, release the delivery only."""
+    if item["status"] not in ("blocked", "doing") or (item.get("wait") or {}).get("kind") != "ci":
+        return
+    shared = shared_store(store)
+    identity = _delivery_id(item["id"], item["rev"])
+    # A corrupt or uncertain projection is retained, not allowed to turn a
+    # successful immutable work-item append into a rejected transition.
+    with contextlib.suppress(Denied, LimitExceeded, OSError, ValueError):
+        if shared._read(shared.record_name(identity), RECORD_BYTES) is None:
+            return
+        observed = _terminal_observation(store, item)
+        if observed is None or not isinstance(observed[1], str):
+            return
+        _, computed = observed
+        holder = item["holder"]
+        entry = Delivery(holder, identity, computed, _token(holder, identity, computed))
+        delivery_settlement.retire_ci(shared, entry)
+
+
 def _envelope(item, event):
-    identity = f"ci-wait:{item['id']}:{item['rev']}"
+    identity = _delivery_id(item["id"], item["rev"])
     if event.get("kind") == "publication_recorded":
         identity += ":publication-delivered-v1"
     elif "ancestry_distance" in event:
@@ -771,7 +799,7 @@ def _legacy_acknowledged(shared, envelope):
     if "snapshot_relation" not in event:
         return False
     subject = envelope["subject"]
-    base = f"ci-wait:{subject['work_item']}:{subject['rev']}"
+    base = _delivery_id(subject["work_item"], subject["rev"])
     current = {key: value for key, value in event.items()
                if key not in {"evidence_digest", "ancestry_distance"}}
     if "ancestry_distance" in event:

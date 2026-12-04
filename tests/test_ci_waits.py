@@ -10,7 +10,7 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 
 from support import Fixture, ScriptDriver, without_blocked_age, forget_ledger
-from mizu import acceptance, ci_requests, ci_waits, held_fact_events, vcs
+from mizu import acceptance, ci_requests, ci_waits, delivery_settlement, held_fact_events, vcs
 from mizu.config import PublicationEvidence
 from mizu.errors import Denied, LimitExceeded
 from mizu.fs import PREVIEW_BYTES, canonical, digest, read_json
@@ -595,6 +595,274 @@ class CiWaitTests(CiWaitFixture):
         with self.assertRaises(Denied):
             self.acknowledge_delivery(old_context, old)
         self.assertEqual(ci_waits.pending(self.store, "reviewer"), fresh)
+
+    def test_superseded_receipt_wait_retires_only_after_last_delivery_pin(self):
+        independent = self.block("independent", actor="reviewer")
+        item = self.block()
+        shared = ci_waits.shared_store(self.store)
+        self.poll()
+        independent_delivery = self.delivery_context("reviewer").wait_events
+        survivor, = independent_delivery
+        self.assertEqual(survivor["work_item"], independent["id"])
+        survivor_path = self.project.root / shared.record_name(survivor["record_id"])
+        survivor_bytes = survivor_path.read_bytes()
+        for pin_count in (1, 0, 2):
+            old = self.delivery_context()
+            entry, = old.ci_wait_manifest
+            record = self.project.root / shared.record_name(entry.record_id)
+            receipt = self.project.root / shared._receipt_name(entry.role, entry.record_id)
+            evidence = ci_waits._path(self.store, item)
+            evidence_bytes = evidence.read_bytes()
+            pins = [self.delivery_context() for _ in range(pin_count)]
+            for pin in pins:
+                delivery_settlement.register(pin)
+            self.acknowledge_delivery(old)
+            self.assertTrue(record.is_file() and receipt.is_file())
+            with patch.object(type(shared), "records", side_effect=AssertionError("scanned shared records")):
+                opened = self.store.transition(item["id"], expected_rev=item["rev"], status="open", actor="worker",
+                                               reason="receipt_route_terminal: continue after CI")
+            for pin in pins:
+                self.assertTrue(record.is_file() and receipt.is_file())
+                with self.assertRaisesRegex(Denied, "waiter revision or holder changed"):
+                    self.acknowledge_delivery(pin)
+                delivery_settlement.begin(pin, {"ack_events": []})
+                delivery_settlement.finalized(pin)
+                pin.closed = True
+                delivery_settlement.closed(pin)
+            self.assertFalse(record.exists())
+            self.assertFalse(receipt.exists())
+            with self.assertRaises(Denied):
+                self.acknowledge_delivery(old)
+            with self.assertRaisesRegex(Denied, "Missing or changed CI delivery"):
+                delivery_settlement.register(old)
+            self.assertEqual(evidence.read_bytes(), evidence_bytes)
+            self.assertEqual(Publication.read_receipt(self.project.root, self.publication.id), self.receipt)
+            self.assertEqual(survivor_path.read_bytes(), survivor_bytes)
+            self.assertEqual(ci_waits.pending(self.store, "reviewer"), independent_delivery)
+            self.assertEqual(self.store.current(independent["id"]), independent)
+            if pin_count != 2:
+                item = self.store.transition(item["id"], expected_rev=opened["rev"], status="blocked",
+                                             actor="worker", wait=self.wait)
+                self.poll()
+
+    def test_registered_live_context_held_through_supersession(self):
+        item = self.block()
+        shared = ci_waits.shared_store(self.store)
+        self.poll()
+        live = self.delivery_context()
+        delivery_settlement.register(live)
+        entry, = live.ci_wait_manifest
+        record = self.project.root / shared.record_name(entry.record_id)
+        receipt = self.project.root / shared._receipt_name(entry.role, entry.record_id)
+        evidence = ci_waits._path(self.store, item)
+        evidence_bytes = evidence.read_bytes()
+        self.acknowledge_delivery(live)
+        self.assertTrue(record.is_file() and receipt.is_file())
+        settlement_path = (self.project.root / delivery_settlement.DIRECTORY
+                           / (live.run_dir.name + ".json"))
+        self.assertTrue(settlement_path.is_file())
+        # A supersession commits the retired witness but the live pin blocks
+        # release; no global shared-record scan is used.
+        with patch.object(type(shared), "records", side_effect=AssertionError("scanned shared records")):
+            opened = self.store.transition(item["id"], expected_rev=item["rev"], status="open", actor="worker",
+                                           reason="receipt_route_terminal: continue after CI")
+        self.assertTrue(record.is_file() and receipt.is_file())
+        self.assertTrue(settlement_path.is_file())
+        # The live manifest still pins the envelope, but its token is stale:
+        # the waiter revision moved, so a replayed ack must stay denied.
+        with self.assertRaisesRegex(Denied, "waiter revision or holder changed"):
+            self.acknowledge_delivery(live)
+        # Terminal close of the live execution releases the sole pin and
+        # completes the deferred retirement.
+        delivery_settlement.begin(live, {"ack_events": [entry.ack_token]})
+        delivery_settlement.succeeded(live, "ci")
+        delivery_settlement.finalized(live)
+        live.closed = True
+        with patch.object(type(shared), "records", side_effect=AssertionError("scanned shared records")):
+            delivery_settlement.closed(live)
+        self.assertFalse(settlement_path.exists())
+        self.assertFalse(record.exists())
+        self.assertFalse(receipt.exists())
+        with self.assertRaises(Denied):
+            self.acknowledge_delivery(live)
+        with self.assertRaisesRegex(Denied, "Missing or changed CI delivery"):
+            delivery_settlement.register(live)
+        self.assertEqual(evidence.read_bytes(), evidence_bytes)
+        self.assertEqual(Publication.read_receipt(self.project.root, self.publication.id), self.receipt)
+
+    def test_interrupted_unpin_replays_from_forward_record(self):
+        item = self.block()
+        shared = ci_waits.shared_store(self.store)
+        self.poll()
+        live = self.delivery_context()
+        delivery_settlement.register(live)
+        entry, = live.ci_wait_manifest
+        record = self.project.root / shared.record_name(entry.record_id)
+        receipt = self.project.root / shared._receipt_name(entry.role, entry.record_id)
+        pin = (self.project.root / delivery_settlement._ci_reference_name(entry.record_id)
+               / live.run_dir.name)
+        settlement_path = (self.project.root / delivery_settlement.DIRECTORY
+                           / (live.run_dir.name + ".json"))
+        self.acknowledge_delivery(live)
+        with patch.object(type(shared), "records", side_effect=AssertionError("scanned shared records")):
+            self.store.transition(item["id"], expected_rev=item["rev"], status="open", actor="worker",
+                                  reason="receipt_route_terminal: continue after CI")
+        self.assertTrue(pin.is_dir())
+        self.assertTrue(record.is_file() and receipt.is_file())
+        delivery_settlement.begin(live, {"ack_events": [entry.ack_token]})
+        delivery_settlement.succeeded(live, "ci")
+        delivery_settlement.finalized(live)
+        live.closed = True
+        original_unpin = delivery_settlement._unpin_ci
+        calls = []
+        def failing_unpin(root, row):
+            if not calls:
+                calls.append(1)
+                raise OSError("injected unpin failure")
+            return original_unpin(root, row)
+        with patch.object(delivery_settlement, "_unpin_ci", side_effect=failing_unpin):
+            with self.assertRaises(OSError):
+                delivery_settlement.closed(live)
+        # The interrupted release must keep its recovery record: the forward
+        # row, pin and envelope all remain for a replay without a global scan.
+        self.assertTrue(settlement_path.is_file())
+        self.assertTrue(pin.is_dir())
+        self.assertTrue(record.is_file() and receipt.is_file())
+        self.assertEqual(calls, [1])
+        with patch.object(type(shared), "records", side_effect=AssertionError("scanned shared records")):
+            delivery_settlement.cleanup(self.project.root, live.run_dir.name)
+        self.assertFalse(settlement_path.exists())
+        self.assertFalse(pin.exists())
+        self.assertFalse(record.exists())
+        self.assertFalse(receipt.exists())
+        # A second replay after durable release is a no-op.
+        with patch.object(type(shared), "records", side_effect=AssertionError("scanned shared records")):
+            delivery_settlement.cleanup(self.project.root, live.run_dir.name)
+        self.assertFalse(settlement_path.exists())
+        with self.assertRaises(Denied):
+            self.acknowledge_delivery(live)
+
+    def test_interrupted_retirement_directory_sync_replays_before_forward_unlink(self):
+        item = self.block()
+        shared = ci_waits.shared_store(self.store)
+        self.poll()
+        live = self.delivery_context()
+        delivery_settlement.register(live)
+        entry, = live.ci_wait_manifest
+        record = self.project.root / shared.record_name(entry.record_id)
+        receipt = self.project.root / shared._receipt_name(entry.role, entry.record_id)
+        ref_parent = self.project.root / delivery_settlement._CI_REFERENCES
+        group = self.project.root / delivery_settlement._ci_reference_name(entry.record_id)
+        settlement_path = (self.project.root / delivery_settlement.DIRECTORY
+                           / (live.run_dir.name + ".json"))
+        self.acknowledge_delivery(live)
+        self.store.transition(item["id"], expected_rev=item["rev"], status="open", actor="worker",
+                              reason="receipt_route_terminal: continue after CI")
+        delivery_settlement.begin(live, {"ack_events": [entry.ack_token]})
+        delivery_settlement.succeeded(live, "ci")
+        delivery_settlement.finalized(live)
+        live.closed = True
+        original_sync = delivery_settlement.sync_dir
+
+        def fail_reference_parent(path):
+            if Path(path) == ref_parent:
+                raise OSError("injected retirement directory sync failure")
+            return original_sync(path)
+
+        with patch.object(delivery_settlement, "sync_dir", side_effect=fail_reference_parent):
+            with self.assertRaisesRegex(OSError, "retirement directory sync"):
+                delivery_settlement.closed(live)
+        # Source deletion is durable, but the forward registration remains the
+        # replay key until the reference-directory absence is flushed.
+        self.assertTrue(settlement_path.is_file())
+        self.assertFalse(group.exists())
+        self.assertFalse(record.exists())
+        self.assertFalse(receipt.exists())
+        replayed = []
+
+        def observe_retry_sync(path):
+            if Path(path) == ref_parent:
+                replayed.append(Path(path))
+            return original_sync(path)
+
+        with patch.object(delivery_settlement, "sync_dir", side_effect=observe_retry_sync):
+            delivery_settlement.cleanup(self.project.root, live.run_dir.name)
+        self.assertEqual(replayed, [ref_parent])
+        self.assertFalse(settlement_path.exists())
+        self.assertFalse(group.exists())
+
+    def test_failed_registration_leaves_no_orphan_pins(self):
+        item = self.block()
+        shared = ci_waits.shared_store(self.store)
+        self.poll()
+        ctx = self.delivery_context()
+        entry, = ctx.ci_wait_manifest
+        record = self.project.root / shared.record_name(entry.record_id)
+        pin = (self.project.root / delivery_settlement._ci_reference_name(entry.record_id)
+               / ctx.run_dir.name)
+        settlement_path = (self.project.root / delivery_settlement.DIRECTORY
+                           / (ctx.run_dir.name + ".json"))
+        self.assertTrue(record.is_file())
+        self.assertFalse(pin.exists())
+        self.assertFalse(settlement_path.exists())
+        with patch.object(delivery_settlement, "_write", side_effect=OSError("injected write failure")):
+            with self.assertRaises(OSError):
+                delivery_settlement.register(ctx)
+        # Without a forward record the just-created pin is an orphan: it must
+        # be undone where safe, never left to block a later retirement.
+        self.assertFalse(settlement_path.exists())
+        self.assertFalse(pin.exists())
+        self.assertIsNone(getattr(ctx, "delivery_settlement_run", None))
+        self.assertTrue(record.is_file())
+        # A later registration for the same manifest succeeds and pins again.
+        delivery_settlement.register(ctx)
+        self.assertTrue(settlement_path.is_file())
+        self.assertTrue(pin.is_dir())
+        self.assertTrue(record.is_file())
+        # Supersession while pinned retains, then terminal close releases.
+        self.acknowledge_delivery(ctx)
+        with patch.object(type(shared), "records", side_effect=AssertionError("scanned shared records")):
+            self.store.transition(item["id"], expected_rev=item["rev"], status="open", actor="worker",
+                                  reason="receipt_route_terminal: continue after CI")
+        self.assertTrue(record.is_file())
+        delivery_settlement.begin(ctx, {"ack_events": [entry.ack_token]})
+        delivery_settlement.succeeded(ctx, "ci")
+        delivery_settlement.finalized(ctx)
+        ctx.closed = True
+        with patch.object(type(shared), "records", side_effect=AssertionError("scanned shared records")):
+            delivery_settlement.closed(ctx)
+        self.assertFalse(record.exists())
+
+    def test_interrupted_predispatch_pin_reclaimed_on_supersession(self):
+        item = self.block()
+        shared = ci_waits.shared_store(self.store)
+        self.poll()
+        ctx = self.delivery_context()
+        entry, = ctx.ci_wait_manifest
+        record = self.project.root / shared.record_name(entry.record_id)
+        receipt = self.project.root / shared._receipt_name(entry.role, entry.record_id)
+        group = self.project.root / delivery_settlement._ci_reference_name(entry.record_id)
+        orphan_run = uuid.uuid4().hex
+        forward = (self.project.root / delivery_settlement.DIRECTORY
+                   / (orphan_run + ".json"))
+        self.assertTrue(record.is_file())
+        self.assertFalse(forward.exists())
+        # Simulate a crash between reverse-index pin and forward-row commit:
+        # the pin exists without any durable forward registration.
+        delivery_settlement._pin_ci(shared, orphan_run, entry.record_id)
+        orphan_pin = group / orphan_run
+        self.assertTrue(orphan_pin.is_dir())
+        self.assertFalse(forward.exists())
+        # Supersession must reclaim the interrupted pin using only this
+        # delivery's run IDs, never a historical SharedRecords scan.
+        with patch.object(type(shared), "records", side_effect=AssertionError("scanned shared records")):
+            self.store.transition(item["id"], expected_rev=item["rev"], status="open", actor="worker",
+                                  reason="receipt_route_terminal: continue after CI")
+        self.assertFalse(orphan_pin.exists())
+        self.assertFalse(group.exists())
+        self.assertFalse(record.exists())
+        self.assertFalse(receipt.exists())
+        self.assertFalse(forward.exists())
 
     def test_poll_streams_duplicate_waiters_without_retaining_a_waiter_list(self):
         template = self.block()

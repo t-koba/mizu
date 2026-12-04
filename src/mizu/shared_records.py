@@ -18,7 +18,9 @@ acknowledgement selections. This module grants no routing or source authority.
 
 Canonical JSON (fs.canonical, including its final newline) is the evidence: reads
 recompute its SHA-256; callers pin that digest in deliveries/retrieval. Files are
-create-only, bounded, and never repaired.
+create-only, bounded, and never repaired. The source writer may retire an
+exact record and its known recipient receipt only after releasing all delivery
+references, serialized with publication and acknowledgement.
 Canonical files are sharded by the record ID's first component under
 ``shared-records/<namespace>/``; long namespace components use a bounded digest
 directory. This generic store has no index or timestamp cursor; source-specific
@@ -278,6 +280,32 @@ class SharedRecords:
         if expected_digest is not None and computed != expected_digest:
             raise Denied("Shared record digest mismatch")
         return envelope, computed
+
+    def _retire(self, record_id: str, *, writer: str, role: str, expected_digest: str) -> None:
+        """Remove one exact record and its sole possible receipt, under the source lock.
+
+        The host caller owns liveness and must establish that no manifest still
+        needs this record and no other role could have received it. An exact
+        retry after removal is a no-op. Invalid data is never removed.
+        """
+        _token(role, record_id, expected_digest)
+        name, receipt = self.record_name(record_id), self._receipt_name(role, record_id)
+        if self._read(name, RECORD_BYTES) is None:
+            if self._read(receipt, RECEIPT_BYTES) is not None:
+                raise Denied("Shared record receipt has no record")
+            if self._parents(name):
+                sync_dir((self.root / name).parent)
+            return
+        envelope, computed = self.get(record_id, expected_digest=expected_digest)
+        if envelope["writer"] != writer:
+            raise Denied("Shared record authenticated writer mismatch")
+        if self.received(role, record_id, computed):
+            (self.root / receipt).unlink()
+        # Persist receipt removal (also on retry) before removing its record.
+        if self._parents(receipt):
+            sync_dir((self.root / receipt).parent)
+        (self.root / name).unlink()
+        sync_dir((self.root / name).parent)
 
     def records(self, *, namespace: str | None = None, scan_limit: int | None = None,
                 scan_progress: ScanProgress | None = None):
