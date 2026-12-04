@@ -94,7 +94,7 @@ retain_days = 0         # explicitly remove only after no live chunks remain
 operation_retain_days = 30
 remove = ["role:worker"]
 replace = []
-query_indexes = ["kind", "item", "candidate", "event_id"]
+query_indexes = ["kind", "item", "candidate"]
 query_live_indexes = ["kind", "item"]
 [queues.work_catalog_activation_aborts.schema]
 kind = {type = "string", values = ["abort"], required = true}

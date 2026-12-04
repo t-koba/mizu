@@ -51,7 +51,15 @@ class WorkCatalog(unittest.TestCase):
         self.reads.clear()
 
     def plan(self, work, schema=SCHEMA, **options):
-        return catalog.activation_writes(self.query, work, schema, **options)
+        return catalog.activation_writes(self.query, work, schema, message_lookup=self.message, **options)
+
+    def message(self, identifier):
+        try:
+            return self.store.message(identifier, "role:worker")
+        except Denied as exc:
+            if exc.args != (f"No message {identifier}",):
+                raise
+            return None
 
     def write(self, args, **options):
         return self.store.append(args["queue"], args["body"], "role:worker", id=args["id"],
@@ -63,10 +71,11 @@ class WorkCatalog(unittest.TestCase):
                            cursor=args.get("cursor"))
 
     def project(self, **options):
+        options.setdefault("message_lookup", self.message)
         return catalog.project_catalog(self.query, SCHEMA, **options)
 
     def retire(self, item):
-        receipt = catalog.retirement_write(self.query, SCHEMA, item)
+        receipt = catalog.retirement_write(self.query, SCHEMA, item, message_lookup=self.message)
         first = self.write(receipt)
         self.assertEqual(first["id"], receipt["id"])
         self.assertEqual(first["body"], receipt["body"])
@@ -143,7 +152,7 @@ class WorkCatalog(unittest.TestCase):
         self.assertEqual(self.write(seed), self.write(seed))
         self.write(event("transition", ITEM_B, 2, 2, status="done"))
         completion = self.write(event("completion", ITEM_B, 2, 3, status="done", **proof_fields({})))
-        receipt = catalog.retirement_write(self.query, SCHEMA, ITEM_B)
+        receipt = catalog.retirement_write(self.query, SCHEMA, ITEM_B, message_lookup=self.message)
         self.write(receipt)
         self.store.remove(receipt["refs"][0], "role:worker")
 
@@ -157,7 +166,7 @@ class WorkCatalog(unittest.TestCase):
 
         self.assertEqual(receipt["body"]["completion"], completion["id"])
         with self.assertRaisesRegex(catalog.ConversionError, "tombstone outside requested item"):
-            catalog.project_catalog(wrong_scope, SCHEMA, item=ITEM_A)
+            catalog.project_catalog(wrong_scope, SCHEMA, item=ITEM_A, message_lookup=self.message)
 
     def test_activation_planning_rejects_malformed_or_unlinked_requests(self):
         for request in (None, {}, {"queue": "work", "body": None},
@@ -221,8 +230,9 @@ class WorkCatalog(unittest.TestCase):
         with self.assertRaisesRegex(catalog.ConversionError, "page limit must be"):
             self.project(page_limit=0)
 
-    def recover(self, item):
-        return catalog.recover_activation(self.query, SCHEMA, item)
+    def recover(self, item, **options):
+        options.setdefault("message_lookup", self.message)
+        return catalog.recover_activation(self.query, SCHEMA, item, **options)
 
     def test_partial_creation_survives_age_and_recovers_without_event_context(self):
         self.write(self.catalog)
@@ -316,7 +326,7 @@ class WorkCatalog(unittest.TestCase):
                 return page
 
             with self.subTest(error=error), self.assertRaisesRegex(catalog.ConversionError, error):
-                catalog.project_catalog(corrupt_meta, SCHEMA)
+                catalog.project_catalog(corrupt_meta, SCHEMA, message_lookup=self.message)
         # Payload validation happens only in the single-item recovery helper.
         undeclared = {**self.seed, "body": {**self.seed["body"], "unknown": "field"}}
         with self.assertRaisesRegex(catalog.ConversionError, "undeclared work fields"):
@@ -337,7 +347,7 @@ class WorkCatalog(unittest.TestCase):
                 return page
 
             with self.subTest(error=error), self.assertRaisesRegex(catalog.ConversionError, error):
-                catalog.recover_activation(corrupt_payload, SCHEMA, ITEM_A)
+                catalog.recover_activation(corrupt_payload, SCHEMA, ITEM_A, message_lookup=self.message)
         self.write({**self.seed, "body": {**self.seed["body"], "title": "Conflicting work"}})
         with self.assertRaisesRegex(catalog.ConversionError, "conflicts with its exact intent"):
             self.recover(ITEM_A)
@@ -438,7 +448,7 @@ class WorkCatalog(unittest.TestCase):
         self.assertEqual(stale["id"], self.catalog["id"])
         with self.assertRaises(Denied):
             self.store.remove(stale["id"], "operator")
-        receipt = catalog.retirement_write(self.query, SCHEMA, ITEM_A)
+        receipt = catalog.retirement_write(self.query, SCHEMA, ITEM_A, message_lookup=self.message)
         self.assertEqual(receipt["queue"], catalog.RETIREMENTS_QUEUE)
         self.assertEqual(receipt["refs"], [stale["id"], completion["id"]])
         self.assertEqual(receipt["body"], {"kind": "retirement", "item": ITEM_A, "seed_event": self.seed["id"], "candidate": stale["id"], "completion": completion["id"]})
@@ -483,12 +493,12 @@ class WorkCatalog(unittest.TestCase):
         self.write(self.seed)
         self.write(event("transition", ITEM_A, 2, 2, status="dropped", reason="Initially dropped"))
         dropped = self.write(event("completion", ITEM_A, 2, 3, status="dropped", reason="Initially dropped"))
-        receipt = catalog.retirement_write(self.query, SCHEMA, ITEM_A)
+        receipt = catalog.retirement_write(self.query, SCHEMA, ITEM_A, message_lookup=self.message)
         self.assertEqual(receipt["body"]["completion"], dropped["id"])
         stored = self.write(receipt)
         self.write(event("transition", ITEM_A, 3, 4, status="done", reason="Corrected outcome"))
         self.write(event("completion", ITEM_A, 3, 5, status="done", **proof_fields({})))
-        self.assertEqual(catalog.retirement_write(self.query, SCHEMA, ITEM_A), receipt)
+        self.assertEqual(catalog.retirement_write(self.query, SCHEMA, ITEM_A, message_lookup=self.message), receipt)
         self.assertEqual(self.write(receipt), stored)
         self.store.remove(self.catalog["id"], "role:worker")
         self.assertEqual(self.project(item=ITEM_A), EMPTY)
@@ -537,7 +547,7 @@ class WorkCatalog(unittest.TestCase):
                     self.write(event("transition", ITEM_A, 2, 2, status="done"), now=day(0))
                     self.write(event("completion", ITEM_A, 2, 3, status="done", **proof_fields({})),
                                now=day(0))
-                    receipt = catalog.retirement_write(self.query, SCHEMA, ITEM_A)
+                    receipt = catalog.retirement_write(self.query, SCHEMA, ITEM_A, message_lookup=self.message)
                     proof = self.write(receipt, now=day(0))
                     candidate_id = self.catalog["id"]
                     removal = self.store.remove(candidate_id, "role:worker", now=day(removal_day))
@@ -555,7 +565,7 @@ class WorkCatalog(unittest.TestCase):
                     self.assertEqual(result["stale"], [])
                     fresh_queries = [queue for queue, _, cursor in self.reads if cursor is None]
                     self.assertEqual(fresh_queries, [catalog.QUEUE, catalog.ABORTS_QUEUE,
-                                                     catalog.ACTIVATIONS_QUEUE, catalog.ABORTS_QUEUE,
+                                                     catalog.ACTIVATIONS_QUEUE,
                                                      catalog.RETIREMENTS_QUEUE, catalog.QUEUE, "work"])
                     # Observe without another retention pass on either queue.
                     self.assertIsNone(self.store._message(catalog.RETIREMENTS_QUEUE, proof["seq"]))
@@ -571,7 +581,7 @@ class WorkCatalog(unittest.TestCase):
         self.write(self.seed)
         self.write(event("transition", ITEM_A, 2, 2, status="done"))
         self.write(event("completion", ITEM_A, 2, 3, status="done", **proof_fields({})))
-        receipt = catalog.retirement_write(self.query, SCHEMA, ITEM_A)
+        receipt = catalog.retirement_write(self.query, SCHEMA, ITEM_A, message_lookup=self.message)
         self.write(receipt)
         self.store.remove(self.catalog["id"], "role:worker")
         self.assertEqual(self.project(item=ITEM_A), EMPTY)
@@ -591,7 +601,7 @@ class WorkCatalog(unittest.TestCase):
                         page["rows"] = [_mutate(dict(page["rows"][0]))]
                     return page
                 with self.assertRaisesRegex(catalog.ConversionError, error):
-                    catalog.project_catalog(corrupted, SCHEMA, item=ITEM_A)
+                    catalog.project_catalog(corrupted, SCHEMA, item=ITEM_A, message_lookup=self.message)
         def removed_receipt(args):
             page = self.query(args)
             if args["queue"] == catalog.RETIREMENTS_QUEUE and page["rows"]:
@@ -600,14 +610,14 @@ class WorkCatalog(unittest.TestCase):
                 page["rows"] = [row]
             return page
         with self.assertRaisesRegex(catalog.ConversionError, "removed"):
-            catalog.project_catalog(removed_receipt, SCHEMA, item=ITEM_A)
+            catalog.project_catalog(removed_receipt, SCHEMA, item=ITEM_A, message_lookup=self.message)
         # Duplicate receipts are written before removal, when the candidate is still live.
         _, candidate, seed = self.plan(event("item", ITEM_B, 1, 9), SCHEMA)
         self.write(candidate)
         self.write(seed)
         self.write(event("transition", ITEM_B, 2, 10, status="done"))
         self.write(event("completion", ITEM_B, 2, 11, status="done", **proof_fields({})))
-        second_receipt = catalog.retirement_write(self.query, SCHEMA, ITEM_B)
+        second_receipt = catalog.retirement_write(self.query, SCHEMA, ITEM_B, message_lookup=self.message)
         self.write(second_receipt)
         duplicate_body = {"kind": "retirement", "item": ITEM_B, "seed_event": second_receipt["body"]["seed_event"], "candidate": second_receipt["body"]["candidate"], "completion": second_receipt["body"]["seed_event"]}
         duplicate = {"queue": catalog.RETIREMENTS_QUEUE, "id": catalog.retirement_id(ITEM_B, duplicate_body["seed_event"], duplicate_body["candidate"], duplicate_body["completion"]), "refs": [duplicate_body["candidate"], duplicate_body["completion"]], "body": duplicate_body}
@@ -621,7 +631,7 @@ class WorkCatalog(unittest.TestCase):
         self.write(self.seed)
         self.write(event("transition", ITEM_A, 2, 2, status="doing", holder="role:worker"))
         with self.assertRaisesRegex(catalog.ConversionError, "active item cannot be retired"):
-            catalog.retirement_write(self.query, SCHEMA, ITEM_A)
+            catalog.retirement_write(self.query, SCHEMA, ITEM_A, message_lookup=self.message)
         fake_completion = self.seed["id"]
         body = {"kind": "retirement", "item": ITEM_A, "seed_event": self.seed["id"], "candidate": self.catalog["id"], "completion": fake_completion}
         receipt = {"queue": catalog.RETIREMENTS_QUEUE, "id": catalog.retirement_id(ITEM_A, self.seed["id"], self.catalog["id"], fake_completion), "refs": [self.catalog["id"], fake_completion], "body": body}
@@ -658,7 +668,7 @@ class WorkCatalog(unittest.TestCase):
         self.write(event("transition", ITEM_A, 2, 2, status="continued"))
         self.write(event("completion", ITEM_A, 2, 3, status="continued"))
         with self.assertRaisesRegex(catalog.ConversionError, "no outgoing edge"):
-            catalog.retirement_write(self.query, SCHEMA, ITEM_A)
+            catalog.retirement_write(self.query, SCHEMA, ITEM_A, message_lookup=self.message)
         target = self.write(event("item", ITEM_B, 1, 4))
         edge = {"kind": "continuation", "source_item": ITEM_A, "source_event": "00000000000000000000000000000002", "source_rev": 2, "target_item": ITEM_B, "target_event": target["id"], "target_rev": 1}
         self.write({"queue": "work_lineage", "body": edge, "id": edge_id(ITEM_A, edge["source_event"], ITEM_B), "refs": [edge["source_event"], target["id"]]})
@@ -672,7 +682,7 @@ class WorkCatalog(unittest.TestCase):
         self.write(self.catalog)
         self.write(self.seed)
         with self.assertRaisesRegex(catalog.ConversionError, "duplicate catalog candidate"):
-            catalog.project_catalog(self.query, SCHEMA, limit=1)
+            catalog.project_catalog(self.query, SCHEMA, limit=1, message_lookup=self.message)
         with self.assertRaisesRegex(catalog.ConversionError, "exceeds 1 pages"):
             self.plan_existing(limit=1, page_limit=1)
         with self.assertRaisesRegex(catalog.ConversionError, "duplicate catalog candidate"):
@@ -697,7 +707,7 @@ class WorkCatalog(unittest.TestCase):
                 ({"message": {"body": {**self.catalog["body"], "seed_event": "f" * 32}, "refs": []}},
                  "seed does not match")):
             with self.subTest(changes=changes), self.assertRaisesRegex(catalog.ConversionError, error):
-                catalog.project_catalog(corrupt(**changes), SCHEMA)
+                catalog.project_catalog(corrupt(**changes), SCHEMA, message_lookup=self.message)
         self.store.remove(self.seed["id"], "operator")
         with self.assertRaisesRegex(catalog.ConversionError, "removed, null"):
             self.project()
@@ -714,7 +724,7 @@ class WorkCatalog(unittest.TestCase):
 
             with self.subTest(changes=changes), self.assertRaisesRegex(
                     catalog.ConversionError, "authorized worker removal"):
-                catalog.project_catalog(unauthorized_removal, SCHEMA)
+                catalog.project_catalog(unauthorized_removal, SCHEMA, message_lookup=self.message)
 
     def test_complete_candidate_only_recovers_after_context_loss(self):
         # Multi-chunk candidate-only interruption: lose caller context, recover exact.
@@ -773,6 +783,7 @@ class WorkCatalog(unittest.TestCase):
         self.assertEqual([entry["item"] for entry in self.project(item=ITEM_A)["active"]], [ITEM_A])
 
     def abort(self, item=ITEM_B, **options):
+        options.setdefault("message_lookup", self.message)
         return catalog.abort_activation(self.query, SCHEMA, item, **options)
 
     def test_abort_and_restart_after_each_partial_chunk_write_and_removal(self):
@@ -868,7 +879,7 @@ class WorkCatalog(unittest.TestCase):
             receipt, = self.abort(**bounds)["writes"]
             self.write(receipt)
             for expected in (chunks[0]["id"], receipt["id"]):
-                cleanup = catalog.recover_activation(self.query, SCHEMA, ITEM_B, **bounds)
+                cleanup = catalog.recover_activation(self.query, SCHEMA, ITEM_B, message_lookup=self.message, **bounds)
                 self.assertEqual(cleanup, {"writes": (), "remove": [{"id": expected}]})
                 self.store.remove(expected, "role:worker")
             self.assertEqual(self.project(**bounds), baseline)
@@ -897,10 +908,7 @@ class WorkCatalog(unittest.TestCase):
             self.assertEqual(self.write(request)["id"], identifier)
             self.store.remove(identifier, "role:worker")
 
-        live, tombstones = catalog._abort_receipts(
-            self.query, None, limit=QUERY_MAX_ROWS, page_limit=1)
-        self.assertEqual(live, {})
-        self.assertEqual(tombstones, set())
+        self.assertEqual(catalog._abort_receipts(self.query, None, limit=QUERY_MAX_ROWS, page_limit=1), {})
 
         default_page = self.query({
             "queue": catalog.ABORTS_QUEUE,
@@ -912,27 +920,184 @@ class WorkCatalog(unittest.TestCase):
         self.assertTrue(default_page["rows"])
         self.assertIs(default_page["rows"][0]["removed"], True)
 
-    def test_exact_abort_query_skips_newer_same_candidate_tombstones(self):
-        attempt = {
-            "item": ITEM_A, "seed_event": self.seed["id"], "candidate": self.catalog["id"],
-            "event_id": self.seed["id"], "count": 2, "digest": "a" * 64,
-        }
+    def test_exact_abort_lookup_ignores_both_axes_of_newer_tombstones(self):
+        work = event("transition", ITEM_A, 3, 4, reason="Challenge completion")
+        options = {"seed_event": self.seed["id"], "limit": QUERY_MAX_ROWS, "page_limit": 1}
+        chunks, candidate, _ = self.plan(work, **options)
+        # A retry may shrink its payload; the receipt still binds the same attempt.
+        attempt = {**chunks[0]["body"], "count": 2, "digest": "a" * 64}
         receipt = catalog._abort_request(attempt)
         self.write(receipt)
-        for serial in range(2, QUERY_MAX_ROWS + 3):
-            newer = catalog._abort_request({**attempt, "event_id": f"{serial:032x}"})
+        for field in ("event_id", "candidate"):
+            for serial in range(0x100, 0x101 + QUERY_MAX_ROWS):
+                newer = catalog._abort_request({**attempt, field: f"{serial:032x}"})
+                self.write(newer)
+                self.store.remove(newer["id"], "role:worker")
+
+        for state in ("live", "removed"):
+            with self.subTest(state=state), patch.object(self.store, "message", wraps=self.store.message) as lookup:
+                if state == "removed":
+                    self.store.remove(receipt["id"], "role:worker")
+                self.reads.clear()
+                with self.assertRaisesRegex(catalog.ConversionError, "attempt was aborted"):
+                    self.plan(work, **options)
+                lookup.assert_called_once_with(receipt["id"], "role:worker")
+                self.assertEqual(self.reads, [])
+
+        # A fresh event can start and resume an intent for the same candidate.
+        fresh = {**work, "id": "f" * 32}
+        plan = self.plan(fresh, **options)
+        self.assertEqual(plan[1], candidate)
+        self.write(plan[0][0])
+        self.assertEqual(self.plan(fresh, **options), plan)
+
+    def test_exact_chunk_lookup_survives_candidate_backlog(self):
+        seed = self.seed["id"]
+        reopen = event("transition", ITEM_A, 3, 4, body="\x01" * 32768, reason="Challenge completion")
+        candidate = catalog.catalog_id(ITEM_A, seed, 3)
+        oldest = catalog.activation_chunk_id(candidate, reopen["id"], 0)
+        # Populate the retained state of cleaned partial reopens, oldest first.
+        # Each attempt shares a candidate but has a fresh work event and abort id.
+        for serial in range(QUERY_MAX_ROWS + 2):
+            work = reopen if serial == 0 else {**reopen, "id": f"{0x100 + serial:032x}"}
+            (first, _), _, _ = catalog._activation_writes(work, SCHEMA, seed_event=seed)
+            receipt = catalog._abort_request(first["body"])
+            self.write(first)
+            self.write(receipt)
+            self.store.remove(first["id"], "role:worker")
+            self.store.remove(receipt["id"], "role:worker")
+
+        # A new attempt needs only the live discovery page and its own exact ids.
+        fresh = {**reopen, "id": "f" * 32}
+        self.reads.clear()
+        with patch.object(self.store, "message", wraps=self.store.message) as lookup:
+            chunks, restore, _ = self.plan(fresh, seed_event=seed, limit=QUERY_MAX_ROWS, page_limit=1)
+            self.assertEqual(restore["id"], candidate)
+            self.assertEqual(lookup.call_count, 1 + len(chunks))
+        activation_reads = [(scope, cursor) for queue, scope, cursor in self.reads
+                            if queue == catalog.ACTIVATIONS_QUEUE]
+        self.assertEqual(activation_reads, [({"field": "body.item", "value": ITEM_A}, None)])
+
+        # An exact read of the oldest retained part needs just one point lookup.
+        with patch.object(self.store, "message", wraps=self.store.message) as lookup:
+            self.assertEqual(catalog._attempt_tombstones(self.message, {oldest}), {oldest})
+            lookup.assert_called_once_with(oldest, "role:worker")
+
+    def test_missing_chunk_lookup_requires_absence_or_authorized_removal(self):
+        first, = self.chunks
+        identifier = first["id"]
+        self.write(first)
+
+        def omit_chunk(args):
+            page = self.query(args)
+            return {**page, "rows": []} if args["queue"] == catalog.ACTIVATIONS_QUEUE else page
+
+        with self.assertRaisesRegex(catalog.ConversionError, "live.*missing from the indexed query"):
+            catalog.activation_writes(omit_chunk, self.seed, SCHEMA, message_lookup=self.message)
+
+        removed = self.store.remove(identifier, "role:worker")
+        read_message = self.message
+        for fact, error in (
+            (removed, "chunk ids have already been removed"),
+            ({**removed, "queue": "work"}, "out-of-scope"),
+            ({**removed, "id": self.seed["id"]}, "out-of-scope"),
+            ({**removed, "seq": True}, "out-of-scope"),
+            ({**removed, "removed": False}, "authorized worker removal"),
+            ({**removed, "removed": {**removed["removed"], "by": "host"}}, "authorized worker removal"),
+            ({**removed, "removed": {**removed["removed"], "id": self.seed["id"]}}, "authorized worker removal"),
+            ({**removed, "removed": {**removed["removed"], "at": "invalid"}}, "removal time"),
+        ):
+            with self.subTest(fact=fact), self.assertRaisesRegex(catalog.ConversionError, error):
+                catalog.activation_writes(self.query, self.seed, SCHEMA, message_lookup=(
+                    lambda key: fact if key == identifier else read_message(key)))
+
+        def denied(key):
+            if key == identifier:
+                raise Denied("point read denied")
+            return read_message(key)
+
+        with self.assertRaisesRegex(catalog.ConversionError, "chunk lookup is unavailable"):
+            catalog.activation_writes(self.query, self.seed, SCHEMA, message_lookup=denied)
+
+    def test_exact_abort_lookup_fails_closed_when_unavailable(self):
+        with self.assertRaisesRegex(catalog.ConversionError, "abort lookup is unavailable"):
+            catalog.activation_writes(self.query, self.seed, SCHEMA)
+        for denial in ("Message is not due yet", f"No message {self.seed['id']}"):
+            with self.subTest(denial=denial), patch.object(self.store, "message", side_effect=Denied(denial)):
+                with self.assertRaisesRegex(catalog.ConversionError, "abort lookup is unavailable"):
+                    self.plan(self.seed)
+        self.assertEqual(self.reads, [])
+
+    def test_abort_tombstone_point_read_survives_candidate_backlogs(self):
+        chunks, candidate, work = self.partial_abort_fixture()
+        receipt, = self.abort()["writes"]
+        self.write(receipt)
+        abort_id = receipt["id"]
+        self.store.remove(abort_id, "role:worker")
+        base = receipt["body"]
+        for serial in range(0x200, 0x201 + QUERY_MAX_ROWS):
+            newer = catalog._abort_request({**base, "event_id": f"{serial:032x}"})
             self.write(newer)
             self.store.remove(newer["id"], "role:worker")
+        for serial in range(0x300, 0x301 + QUERY_MAX_ROWS):
+            newer = catalog._abort_request({**base, "candidate": f"{serial:032x}"})
+            self.write(newer)
+            self.store.remove(newer["id"], "role:worker")
+        bounds = {"limit": QUERY_MAX_ROWS, "page_limit": 1}
+        for reader_name, call in (
+            ("recover", lambda: self.recover(ITEM_B, **bounds)),
+            ("abort", lambda: self.abort(ITEM_B, **bounds)),
+            ("project_item", lambda: self.project(item=ITEM_B, **bounds)),
+            ("project_global", lambda: self.project(**bounds)),
+        ):
+            with self.subTest(reader=reader_name), patch.object(
+                    self.store, "message", wraps=self.store.message) as lookup:
+                self.reads.clear()
+                with self.assertRaisesRegex(catalog.ConversionError,
+                                            "live chunks after receipt removal"):
+                    call()
+                lookup.assert_any_call(abort_id, "role:worker")
+                abort_scopes = [scope["field"] for queue, scope, _ in self.reads
+                                if queue == catalog.ABORTS_QUEUE]
+                self.assertNotIn("body.candidate", abort_scopes)
+                self.assertNotIn("body.event_id", abort_scopes)
+                for _, scope, _ in [entry for entry in self.reads
+                                    if entry[0] == catalog.ABORTS_QUEUE]:
+                    self.assertIn(scope["field"], ("body.kind", "body.item"))
+        self.store.remove(chunks[0]["id"], "role:worker")
+        self.write(candidate)
+        self.write(work)
+        with patch.object(self.store, "message", wraps=self.store.message) as lookup:
+            self.reads.clear()
+            with self.assertRaisesRegex(catalog.ConversionError,
+                                        "aborted catalog activation conflicts with the work thread"):
+                self.project(item=ITEM_B, **bounds)
+            lookup.assert_any_call(abort_id, "role:worker")
+            abort_scopes = [scope["field"] for queue, scope, _ in self.reads
+                            if queue == catalog.ABORTS_QUEUE]
+            self.assertNotIn("body.candidate", abort_scopes)
+            self.assertNotIn("body.event_id", abort_scopes)
 
-        def lookup(**identity):
-            return catalog._abort_receipts(self.query, ITEM_A, limit=QUERY_MAX_ROWS, page_limit=1,
-                                           attempt={**attempt, **identity})
-
-        self.assertEqual(lookup(), ({ITEM_A: attempt}, set()))
-        self.store.remove(receipt["id"], "role:worker")
-        self.assertEqual(lookup(), ({}, {receipt["id"]}))
-        self.assertEqual(lookup(candidate=self.seed["id"]), ({}, set()))
-        self.assertEqual(lookup(event_id="f" * 32), ({}, set()))
+    def test_exact_abort_lookup_requires_matching_live_or_removal_evidence(self):
+        receipt = catalog._abort_request({**self.chunks[0]["body"], "count": 2})
+        live = self.write(receipt)
+        removed = self.store.remove(receipt["id"], "role:worker")
+        for fact, error in (
+            ({**live, "queue": "work"}, "out-of-scope"),
+            ({**live, "id": self.seed["id"]}, "out-of-scope"),
+            ({**live, "author": "host"}, "unauthorized"),
+            ({**live, "refs": [self.seed["id"]]}, "does not match"),
+            ({**live, "body": {**live["body"], "candidate": "f" * 32}}, "does not match"),
+            ({**live, "body": {**live["body"], "event_id": "f" * 32}}, "does not match"),
+            ({**removed, "body": live["body"]}, "authorized worker removal"),
+            ({**removed, "removed": {**removed["removed"], "by": "host"}}, "authorized worker removal"),
+            ({**removed, "removed": {**removed["removed"], "id": "f" * 32}}, "authorized worker removal"),
+            ({**removed, "removed": {**removed["removed"], "at": "invalid"}}, "removal time"),
+        ):
+            with self.subTest(fact=fact), patch.object(self.store, "message", return_value=fact):
+                with self.assertRaisesRegex(catalog.ConversionError, error):
+                    self.plan(self.seed)
+        self.assertEqual(self.reads, [])
 
     def partial_abort_fixture(self, *, complete=False):
         work = event("item", ITEM_B, 1, 2, body="\N{GRINNING FACE}" * 32768,
@@ -983,14 +1148,14 @@ class WorkCatalog(unittest.TestCase):
             with self.subTest(change=change):
                 for reader in (catalog.project_catalog, catalog.recover_activation, catalog.abort_activation):
                     with self.assertRaisesRegex(catalog.ConversionError, error):
-                        reader(corrupt, SCHEMA, item=ITEM_B)
+                        reader(corrupt, SCHEMA, item=ITEM_B, message_lookup=self.message)
         # An uncertain absence is not evidence for proceeding or removing anything.
         def uncertain(args):
             if args["queue"] == catalog.ABORTS_QUEUE:
                 return {**self.query(args), "rows": [], "pending": True, "more": None, "next": "not-exhausted"}
             return self.query(args)
         with self.assertRaisesRegex(catalog.ConversionError, "exceeds 1 pages"):
-            catalog.recover_activation(uncertain, SCHEMA, ITEM_B, page_limit=1)
+            catalog.recover_activation(uncertain, SCHEMA, ITEM_B, message_lookup=self.message, page_limit=1)
 
         conflict = {**receipt, "body": {**receipt["body"], "digest": "f" * 64}}
         with self.assertRaisesRegex(Denied, "different content"):
@@ -1107,7 +1272,7 @@ class WorkCatalog(unittest.TestCase):
                         row["message"]["body"]["chunk"] = "ABC"
             return page
         with self.assertRaisesRegex(catalog.ConversionError, "size bound|encoding"):
-            catalog.recover_activation(bad_framing, SCHEMA, ITEM_B)
+            catalog.recover_activation(bad_framing, SCHEMA, ITEM_B, message_lookup=self.message)
         # Corrupt digest: valid hex but mismatched.
         def bad_digest(args):
             page = self.query(args)
@@ -1117,7 +1282,7 @@ class WorkCatalog(unittest.TestCase):
                         row["message"]["body"]["digest"] = "0" * 64
             return page
         with self.assertRaisesRegex(catalog.ConversionError, "does not match"):
-            catalog.recover_activation(bad_digest, SCHEMA, ITEM_B)
+            catalog.recover_activation(bad_digest, SCHEMA, ITEM_B, message_lookup=self.message)
         # Corrupt part index: duplicate part.
         def duplicate_part(args):
             page = self.query(args)
@@ -1129,7 +1294,7 @@ class WorkCatalog(unittest.TestCase):
             return page
         # Single-chunk duplicate is still detected via grouping or id mismatch.
         with self.assertRaisesRegex(catalog.ConversionError, "duplicate|does not match|conflicting"):
-            catalog.recover_activation(duplicate_part, SCHEMA, ITEM_B)
+            catalog.recover_activation(duplicate_part, SCHEMA, ITEM_B, message_lookup=self.message)
         # Global discovery still fails closed for ambiguous metadata.
         def ambiguous(args):
             page = self.query(args)
@@ -1139,7 +1304,7 @@ class WorkCatalog(unittest.TestCase):
                     row["body.candidate"] = "f" * 32
             return page
         with self.assertRaisesRegex(catalog.ConversionError, "does not match"):
-            catalog.project_catalog(ambiguous, SCHEMA)
+            catalog.project_catalog(ambiguous, SCHEMA, message_lookup=self.message)
 
     def test_page_bounded_metadata_listing(self):
         # Global discovery must not fetch payloads; each chunk with message fits the page.

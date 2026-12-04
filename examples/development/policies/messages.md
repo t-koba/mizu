@@ -384,14 +384,25 @@ selected replayable thread, not a conversion inventory projection. Work
 events must not refer to a chunk, candidate or abort receipt.
 
 Every creation and reopen must use the checked planner
-`work_catalog.activation_writes(queue_query, event, schema, *, seed_event=None)`
+`work_catalog.activation_writes(queue_query, event, schema, *, message_lookup, seed_event=None)`
 on the exact prepared `work` request and declared schema. Supply the original
-seed for a reopen. The planner checks bounded indexed intent and abort state:
-it refuses changed requests for a live intent, new attempts during cleanup,
-and any retry of an attempt with a live or retained abort receipt, even if the
-retry changes the digest or part count. The kernel does not enforce this
-cross-queue protocol. Under the same per-item serialization, apply the plan
-in order:
+seed for a reopen. `message_lookup(id)` is a trusted, authorized point read,
+using the `QueueStore.message` shape: a live message with body and refs, or
+`{queue, id, seq, removed: {id, by, at}}` for a retained removal. Return `None`
+only for confirmed absence of that exact id under the granted read; propagate
+other denials and failures. An omitted or unavailable callback or malformed
+result stops planning. The planner reads the deterministic abort receipt id
+once. It refuses any retry of an attempt with a live or retained abort receipt,
+even if the retry changes the digest or part count. Bounded live queries detect
+cleanup and changed requests for a live intent. Each expected chunk id missing
+from live discovery is point-read once (at most eight per attempt), without
+scanning candidate or event history. A chunk tombstone must match the queue and
+id, have a positive sequence, and carry an authorized worker removal for that
+id with a valid timestamp. Only confirmed absence counts as an unwritten part;
+an unavailable lookup or a live chunk missing from the query stops the check.
+The planner refuses to rewrite a removed part. The kernel does not enforce
+this cross-queue protocol. Under the same per-item serialization, apply the
+plan in order:
 
 1. Choose a stable caller id, body and refs for the work event. Write the
    intent chunks to `work_catalog_activations` first. Each body is exactly
@@ -415,9 +426,12 @@ in order:
    work event. A bodyless retry receipt or uncertain write result is not
    live evidence and does not authorize the next write.
 
-After interruption, `work_catalog.recover_activation(queue_query, schema, item)`
+After interruption, `work_catalog.recover_activation(queue_query, schema, item, *,
+snapshot_lookup=None, message_lookup=None)`
 returns `None` after an exhausted lookup finds no live intent or abort receipt.
-Otherwise it returns ordered `writes` and `remove` (removal requests or `None`).
+Otherwise it point-reads the observed attempt's deterministic abort id and any
+missing chunk ids, then returns ordered `writes` and `remove` (removal requests
+or `None`).
 Without an abort, complete chunks reconstruct the exact retry without caller
 context. Recovery verifies the framing, digest, schema, authored rows and
 identities against the candidate and replayed thread; a pending reopen must
@@ -432,12 +446,14 @@ planner, or the worker can explicitly abort it. Do not start another attempt
 or retire a candidate while its intent remains live.
 
 To abandon a partial attempt, use
-`work_catalog.abort_activation(queue_query, schema, item)` under the same
-per-item serialization. It needs no request payload. It requires live chunk
-metadata with unwritten parts and no previous chunk removals, no live candidate
-for the item or tombstone for the attempted generation, and a fully replayed
-thread with no row at `event_id`. A new seed may have no thread; an aborted
-reopen must name the next generation of a replayable `done` thread.
+`work_catalog.abort_activation(queue_query, schema, item, *, snapshot_lookup=None,
+message_lookup=None)` under the same per-item serialization. Like recovery,
+abort point-reads the deterministic abort id and missing chunk ids. It needs no
+request payload. It requires live chunk metadata with unwritten parts and no
+previous chunk removals, no live candidate for the item or tombstone for the
+attempted generation, and a fully replayed thread with no row at `event_id`.
+A new seed may have no thread; an aborted reopen must name the next generation
+of a replayable `done` thread.
 
 1. The abort planner first returns only a write to
    `work_catalog_activation_aborts`: exactly
@@ -513,15 +529,18 @@ characters of SHA-256 over canonical JSON (including the trailing LF) of
 `["work-catalog-retirement-v1", item, seed_event, candidate, completion]`.
 
 `work_catalog.project_catalog(queue_query, schema, *, item=None, limit=64,
-page_limit=64)` uses granted indexed `queue_query` calls. Global listing
-scopes by `body.kind` (`active`, `activation` and `abort`); a per-item lookup
-uses `body.item`. Chunk queries select only metadata, never `message` or
-`chunk`; only single-item normal recovery can fetch chunk payloads. The abort
-queue also indexes `candidate` for the planner's exact-id check, including
-retained tombstones. Each catalog, chunk or receipt lookup is bounded to 64
-pages of up to 64 rows by default; callers may choose smaller positive bounds.
-Work replay and its trusted fact lookups use the work reader's own limits.
-Unexhausted, malformed or conflicting evidence fails closed.
+page_limit=64, snapshot_lookup=None, message_lookup=None)` uses granted indexed
+`queue_query` calls. Global listing scopes by `body.kind` (`active`,
+`activation` and `abort`); a per-item lookup uses `body.item`. Chunk queries
+select only metadata, never `message` or `chunk`; only single-item normal
+recovery can fetch chunk payloads. Bulk chunk and abort discovery use only
+live `kind` and `item` rows. Exact abort receipt and missing chunk checks use
+trusted `message_lookup` by deterministic id, outside the indexed page budget.
+Each indexed lookup is bounded to 64 pages of up to 64 rows by default;
+callers may choose smaller positive bounds. Work replay and its trusted fact
+lookups use the work reader's own limits. Unexhausted, malformed or conflicting
+evidence fails closed, as does an unavailable point read when a live intent or
+open work event requires it.
 
 For each surviving candidate tombstone the reader requires exactly one
 complete, live, authenticated receipt by indexed `body.candidate`. It replays

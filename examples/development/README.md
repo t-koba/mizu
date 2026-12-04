@@ -51,8 +51,10 @@ nothing here specially.
   Live chunks and abort receipts have no age expiry; explicit removals retain
   30-day operation tombstones. The planner refuses the old attempt while its
   abort receipt or tombstone exists. Active discovery uses live `kind` and `item`
-  scopes so finished cleanup does not consume its page budget. Checks for an
-  exact attempt use the tombstone-preserving `candidate` scope.
+  scopes so finished cleanup does not consume its page budget. Planning,
+  recovery, abort and inspection point-read deterministic abort receipt and
+  missing chunk ids via trusted `message_lookup`. Retained worker removals are
+  distinct from unwritten ids; neither check scans candidate or event history.
   See [message policy](policies/messages.md#work_catalog)
   for exact schemas and retry rules.
 
