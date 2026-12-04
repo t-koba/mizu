@@ -22,6 +22,7 @@ class ShippedQueueDeclarations(unittest.TestCase):
         example = declarations(ROOT / "examples/development/queues.toml")
         self.assertEqual(set(shipped), NAMES)
         self.assertEqual(set(example), NAMES | {"work_catalog", "work_catalog_activations",
+                                                "work_catalog_activation_aborts",
                                                 "work_catalog_retirements", "work_lineage"})
 
         # Questions are threads: the operator may answer, with no wake list.
@@ -53,6 +54,15 @@ class ShippedQueueDeclarations(unittest.TestCase):
         self.assertEqual(activations.remove, ("role:worker",))
         self.assertEqual(activations.replace, ())
         self.assertEqual(activations.wake, ())
+        aborts = example["work_catalog_activation_aborts"]
+        self.assertEqual(aborts.query_indexes, ("candidate", "item", "kind"))
+        self.assertEqual(aborts.retain_days, 0)
+        self.assertEqual(aborts.operation_retain_days, 30)
+        self.assertEqual(set(aborts.read), {"role:*", "operator", "host"})
+        self.assertEqual(aborts.write, ("role:worker",))
+        self.assertEqual(aborts.remove, ("role:worker",))
+        self.assertEqual(aborts.replace, ())
+        self.assertEqual(aborts.wake, ())
         self.assertEqual(set(activations.fields), {"kind", "item", "seed_event", "candidate", "event_id", "part", "count", "digest", "chunk"})
         self.assertEqual(activations.fields["kind"].values, ("activation",))
         self.assertEqual(activations.fields["chunk"].max, 196608)

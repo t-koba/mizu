@@ -376,76 +376,101 @@ and quiescence; this planner does neither. Planning does not write anything,
 prove bulk coverage or change work authority. As with the catalog reader,
 separate reads are not a transaction.
 
-After cutover the worker serializes each item's writes, including cleanup and
-reopen. Keep one live candidate per item. Its exact body is
+After cutover the worker serializes each item's writes, including abort,
+retirement and reopen. Keep one live candidate per item. Its exact body is
 `{kind: "active", item: "wi_<32hex>", seed_event: "<32hex>"}` with empty `refs`,
-no delivery delay and no replacement. `seed_event` names the revision-1 event
-of the selected replayable thread, not a conversion inventory projection.
-Work events must not refer to either removable activation record. Use
-`work_catalog.activation_writes` on the exact prepared work request and its
-declared `work` schema to validate and plan ordered `queue_write` calls. Invalid
-or undeclared event bodies are refused before any intent is written:
+no delay and no replacement. `seed_event` names the revision-1 event of the
+selected replayable thread, not a conversion inventory projection. Work
+events must not refer to a chunk, candidate or abort receipt.
+
+Every creation and reopen must use the checked planner
+`work_catalog.activation_writes(queue_query, event, schema, *, seed_event=None)`
+on the exact prepared `work` request and declared schema. Supply the original
+seed for a reopen. The planner checks bounded indexed intent and abort state:
+it refuses changed requests for a live intent, new attempts during cleanup,
+and any retry of an attempt with a live or retained abort receipt, even if the
+retry changes the digest or part count. The kernel does not enforce this
+cross-queue protocol. Under the same per-item serialization, apply the plan
+in order:
 
 1. Choose a stable caller id, body and refs for the work event. Write the
-   **intent chunks** to `work_catalog_activations` first, so recovery does not
-   need the caller's original context. Each chunk body is exactly
+   intent chunks to `work_catalog_activations` first. Each body is exactly
    `{kind: "activation", item, seed_event, candidate, event_id, part, count,
-   digest, chunk}` with empty `refs`, no delivery delay and no replacement.
-   `chunk` is standard Base64 of the canonical UTF-8 JSON
-   `{queue, id, body, refs}` including its trailing LF, split into bounded
-   pieces of at most 192 KiB (196,608 ASCII characters, divisible by 4).
-   `part` is the zero-based index and `count` the total (1-8); `digest` is
-   SHA-256 over the raw canonical request bytes and `event_id` repeats the
-   work event id. The chunk id is the first 32 hex characters of SHA-256 over
-   canonical JSON (including the trailing LF) of
-   `["work-catalog-activation-chunk-v1", candidate, part]`. The raw request
-   is limited only by the kernel message bound (1 MiB plus 64 KiB), never
-   stricter; any kernel-writable work request fits in at most 8 chunks, and
-   each exact chunk query with `message` fits a 256-KiB `queue_query` page.
-   Reject oversize requests before writing.
-2. Only after the exact **live** chunks are returned, write its candidate.
-   The candidate id is the first 32 hex characters of SHA-256 over canonical
+   digest, chunk}`, with empty `refs`, no delay and no replacement. `chunk`
+   is standard Base64 of the canonical UTF-8 JSON `{queue, id, body, refs}`
+   (including its trailing LF), split into pieces of at most 192 KiB
+   (196,608 ASCII characters, divisible by 4). `part` is zero-based, `count`
+   is 1–8, `digest` is SHA-256 of the canonical request, and `event_id` is
+   the work event id. The chunk id is the first 32 hex characters of SHA-256
+   over canonical JSON (including the trailing LF) of
+   `["work-catalog-activation-chunk-v2", candidate, event_id, part]`.
+   Any kernel-writable request fits the chunk scheme, and each exact chunk
+   query with `message` fits a 256-KiB page.
+2. Only after the exact **live** chunks are confirmed, write the candidate.
+   Its id remains the first 32 hex characters of SHA-256 over canonical
    JSON (including the trailing LF) of
-   `["work-catalog-active-v1", item, seed_event, activation_rev]`. The
-   activation revision is 1 for creation, the transition revision for reopen.
-3. Only after the exact **live** candidate is returned, append the exact work
-   seed or reopen transition. A bodyless retry receipt is not a live row and
-   does not authorize the next write.
+   `["work-catalog-active-v1", item, seed_event, activation_rev]`, where
+   `activation_rev` is 1 for creation and the transition revision for reopen.
+3. Only after the exact **live** candidate is confirmed, append the exact
+   work event. A bodyless retry receipt or uncertain write result is not
+   live evidence and does not authorize the next write.
 
-`work_catalog.recover_activation(queue_query, schema, item, *, limit=64,
-page_limit=64)` looks up live chunks by indexed `body.item`, fetches their
-exact payloads with `message`, and reassembles the canonical request. It
-checks worker authorship, chunk framing (192 KiB, divisible by 4), deterministic
-ids, repeated metadata (`item`, `seed_event`, `candidate`, `event_id`,
-`part`/`count`, full-request `digest`), Base64, digest, JSON, schema and
-identities, and checks the result against any live candidate and the replayed
-work thread. A pending reopen must extend the exact proved `done` completion.
-Global `project_catalog` discovery queries only small chunk metadata (no
-`message`, no `chunk`); only this single-item helper fetches payloads. The
-helper returns `None` after an exhausted lookup with no live intent; otherwise
-it returns `writes` (the exact chunk writes plus candidate and work in order
-when the work is still missing, or only a missing candidate when verified)
-and `remove` (initially `None`, or the list of remaining chunk removals once
-the exact work event is verified). After interruption, retry those exact
-requests, checking each response before the next write. A complete
-candidate-only interruption reconstructs the exact ordered retries from the
-stored chunks after caller context is lost. Do not allocate a new item,
-candidate or event to bypass an incomplete one. Before removing chunks, call
-the helper again. Only after it validates the exact work event against the
-recorded `event_id` and full-request `digest` (recovering a missing candidate
-from metadata if needed) does it return remaining chunk removals for
-`queue_remove`; never reuse a removed part id. On an uncertain removal, retry
-those exact removals, not the activation writes. A partial intent (missing
-chunks) stays explicit incomplete and never active. Do not retire a candidate
-or start another activation while its chunks remain live.
+After interruption, `work_catalog.recover_activation(queue_query, schema, item)`
+returns `None` after an exhausted lookup finds no live intent or abort receipt.
+Otherwise it returns ordered `writes` and `remove` (removal requests or `None`).
+Without an abort, complete chunks reconstruct the exact retry without caller
+context. Recovery verifies the framing, digest, schema, authored rows and
+identities against the candidate and replayed thread; a pending reopen must
+extend the exact proved `done` completion. Retry only the exact requests and
+confirm each live response. Call recovery again before removing chunks: it
+returns remaining chunk removals only after verifying the exact work event
+against `event_id` and `digest`, with a candidate write first if it needs to
+restore that candidate. Re-query after an uncertain removal, not replay the
+activation writes. A partial intent with unwritten chunks cannot be reconstructed;
+only the original exact request can finish writing it through the checked
+planner, or the worker can explicitly abort it. Do not start another attempt
+or retire a candidate while its intent remains live.
 
-The intent queue gives `role:worker` write and removal and `role:*`,
-`operator` and `host` read, with no replacement or wake. It does not age out
-live chunks; explicit removal retains each operation tombstone for 30 days.
-Base64 is framing, not secrecy. The worker must use only work content
-appropriate for every role reader. An intent is a trusted worker's prepared
-request, not evidence that any work event happened. Recovery plans requests
-but does not write or remove.
+To abandon a partial attempt, use
+`work_catalog.abort_activation(queue_query, schema, item)` under the same
+per-item serialization. It needs no request payload. It requires live chunk
+metadata with unwritten parts and no previous chunk removals, no live candidate
+for the item or tombstone for the attempted generation, and a fully replayed
+thread with no row at `event_id`. A new seed may have no thread; an aborted
+reopen must name the next generation of a replayable `done` thread.
+
+1. The abort planner first returns only a write to
+   `work_catalog_activation_aborts`: exactly
+   `{kind: "abort", item, seed_event, candidate, event_id, count, digest}`,
+   with empty `refs`, no delay and no replacement. Its id is the first 32
+   hex characters of SHA-256 over canonical JSON (including the trailing LF)
+   of `["work-catalog-activation-abort-v1", candidate, event_id]`, binding
+   all parts of the attempt regardless of their digest or count. Write the
+   exact receipt. Stop all saved activation writes for that attempt; never
+   send them again, even after tombstone retention ends.
+2. Call `recover_activation` (or `abort_activation`) again after writing, even
+   if the response was uncertain. Only after a fresh indexed read verifies the
+   exact live receipt and the matching metadata does it return the existing
+   chunk ids for removal and no writes. If the receipt did not land, the
+   abort planner can return the same receipt write again. A bodyless receipt
+   is not authorization to remove chunks. If a live receipt is found, never
+   reconstruct or write the abandoned request.
+3. After removing the returned chunks, call recovery again. Only a fresh,
+   exhausted indexed read confirming no matching live chunks returns the
+   receipt id for removal. After an uncertain removal, re-query to learn
+   which ids still remain. Only after cleanup completes may the worker plan
+   a new attempt, using a fresh work event id. For reopen, the new event can
+   use the same candidate generation, but its part ids will be different.
+
+Chunks and abort receipts have no live age expiry, replacement or wake, and
+only `role:worker` writes or removes them. Catalog readers (`role:*`,
+`operator` and `host`) may read them. Explicit removal keeps operation
+tombstones for 30 days; chunks and receipt use no refs to pin one another.
+After the abort tombstone expires, the queue no longer proves that older
+attempt was abandoned: never reuse an abandoned event id or send a saved
+write. Base64 is framing, not secrecy. Use only work content appropriate
+for all readers. Neither intent nor receipt proves that a work event happened;
+these helpers only plan writes or removals.
 
 Keep the candidate through every nonterminal update. For terminal cleanup,
 use `work_catalog.retirement_write` to freshly validate the one stale candidate
@@ -488,56 +513,39 @@ characters of SHA-256 over canonical JSON (including the trailing LF) of
 `["work-catalog-retirement-v1", item, seed_event, candidate, completion]`.
 
 `work_catalog.project_catalog(queue_query, schema, *, item=None, limit=64,
-page_limit=64)` uses granted `queue_query` calls scoped via `body.kind=active`
-for candidates and `body.kind=activation` for chunk metadata when listing, or
-`body.item` for a per-item lookup of both. Chunk metadata queries select only
-small fields (`body.kind`, `body.item`, `body.seed_event`, `body.candidate`,
-`body.event_id`, `body.part`, `body.count`, `body.digest`) with no `message`
-and no `chunk`, so pending intents never exhaust the 256-KiB page; only the
-single-item recovery helper fetches exact chunk payloads with `message`. The
-`candidate` index groups chunks without scanning siblings. The indexes include
-removal tombstones; an authorized chunk removal leaves no live payload.
-For each surviving tombstone the reader requires exactly one complete, live,
-authenticated receipt by indexed `body.candidate`, with exact schema, refs,
-authorship, delay and replacement checks. It then replays
-the exact indexed `work` thread and verifies that receipt's terminal completion
-belongs to that candidate generation, including an older generation receipt
-after a valid done-to-open reopen. `project_thread` already validates
-continuation edges, so a `continued` terminal qualifies only when its exact
-outgoing edge replays. On the first read across the expiry boundary, the
-receipt lookup itself may retire both records after the catalog pages were
-read. Only an exhausted empty receipt lookup permits one fresh bounded recheck
-of the catalog index filtered to that exact candidate id. If the id remains,
-the receipt is missing and the read fails closed; removed, duplicate, malformed
-or incomplete evidence is always an error for retirement proof. The catalog, intent and receipt
-index lookups each allow 64 pages of up to 64 rows by default; callers may
-choose smaller positive bounds. Work threads and their proofs use the work
-reader's own limits and its trusted snapshot/message lookups. A burst that
-exceeds a bound fails closed.
+page_limit=64)` uses granted indexed `queue_query` calls. Global listing
+scopes by `body.kind` (`active`, `activation` and `abort`); a per-item lookup
+uses `body.item`. Chunk queries select only metadata, never `message` or
+`chunk`; only single-item normal recovery can fetch chunk payloads. The abort
+queue also indexes `candidate` for the planner's exact-id check, including
+retained tombstones. Each catalog, chunk or receipt lookup is bounded to 64
+pages of up to 64 rows by default; callers may choose smaller positive bounds.
+Work replay and its trusted fact lookups use the work reader's own limits.
+Unexhausted, malformed or conflicting evidence fails closed.
 
-`active` and `stale` contain only independently verified candidates and their
-replayed `view`; `stale` also carries the exact `completion_event`. Terminal
-rows never count as active. A complete lookup that finds no work thread for
-a candidate, or a validated pending activation, appears in `incomplete`
-instead of either list. Each gap names the candidate and gives its `reason`
-(`missing_work` or `missing_candidate` for an orphan intent), with
-`recoverable` true only when compatible exact intent exists. Verified items
-stay discoverable alongside such gaps. `coverage_incomplete` indicates at
-least one observed gap; even when false it does not prove work coverage.
-Malformed, conflicting or ambiguous metadata fails the whole read, not just
-one row; corrupt chunk payloads fail the single-item recovery that fetches
-them, scoped so unproved work is never active. An exact work event whose
-intent cleanup was interrupted is validated against its recorded `event_id`
-and full-request `digest`: the helper recovers a missing candidate from
-metadata and returns only remaining chunk removals. A partial intent (missing
-chunks) or an orphan without its candidate stays explicit incomplete with its
-`reason` (`missing_work` or `missing_candidate`) and never counts as active;
-incomplete gaps never hide independently verified items. A write or read
-conflict needs fresh evidence, not a synthesized request. Catalog, chunk,
-retirement and thread queries are separate reads, not a transaction;
-concurrent changes can require a fresh read. Projection is non-consuming and
-requests no writes or removal; the kernel still runs normal retention
-housekeeping.
+For each surviving candidate tombstone the reader requires exactly one
+complete, live, authenticated receipt by indexed `body.candidate`. It replays
+the thread and verifies the terminal completion belongs to that candidate
+generation, including an older generation receipt after a valid done-to-open
+reopen. A `continued` terminal qualifies only when its exact outgoing edge
+replays. On the first read across the coupled expiry boundary, the proof lookup
+can retire both records after the candidate was read. Only an exhausted empty
+receipt lookup allows one fresh bounded recheck of the catalog index filtered
+to that exact candidate id; if it remains, proof is missing. Removed,
+duplicate, malformed or incomplete evidence is always an error.
+
+`active` and `stale` contain only verified candidates and their replayed
+`view`; `stale` also carries `completion_event`. Pending activations appear
+in `incomplete` as `missing_work` or `missing_candidate`, with a `recoverable`
+metadata hint for exact retry or verified work cleanup. An abandoned attempt
+with a live receipt appears only as `abort_cleanup` with `recoverable` true
+(cleanup, not retry), even between the last chunk removal and receipt removal.
+A completed abort leaves only tombstones and no gap. Independently verified
+items remain visible alongside these gaps. `coverage_incomplete` flags an
+observed gap; false does not prove coverage. Catalog, receipt and thread reads
+are separate, not transactional: re-read on conflicts, never synthesize a
+replacement request. Projection is non-consuming and does not write or remove
+anything; normal kernel retention housekeeping still applies.
 
 ## work_lineage
 

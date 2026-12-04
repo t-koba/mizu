@@ -13,8 +13,9 @@ nothing here specially.
   completions and conversion seals), `work_lineage` (direct continuation
   edges for work closed as `continued`), `work_catalog` (advisory
   active candidates), `work_catalog_activations` (durable requests for
-  interrupted activation recovery), and `work_catalog_retirements` (retirement
-  receipts for removed candidates). The three catalog queues are unused until
+  interrupted activation recovery), `work_catalog_activation_aborts` (receipts
+  for abandoned partial attempts), and `work_catalog_retirements` (retirement
+  receipts for removed candidates). The four catalog queues are unused until
   cutover.
   At cutover, outside-fact waits stay
   visible; `proposals` and `notices` wake the worker instead of a chosen date
@@ -34,27 +35,31 @@ nothing here specially.
   The work reader verifies every returned edge against exact state events; the
   edge reader does not write edges or change runtime authority.
 - `work_catalog.py` plans creation and reopen in chunk → candidate → work
-  order. The prepared request is stored as bounded Base64 chunks (192 KiB,
-  divisible by 4, at most 8 per request) so each exact chunk with `message`
-  fits a 256-KiB query page and any kernel-writable request fits. Chunk ids
-  bind candidate+part, each chunk repeats `item`, `seed_event`, `candidate`,
-  `event_id`, `part`/`count` and the full-request digest. `recover_activation`
-  uses the durable worker-authored chunks to reconstruct exact retries without
-  caller context and permits explicit removal only after the exact work event
-  is validated against its `event_id` and digest (recovering a missing
-  candidate from metadata when needed); removed part ids are never reused.
-  Live chunks do not age out; their removal tombstones are retained for 30
-  days. Global discovery queries only small chunk metadata (no `message`, no
-  `chunk`) via kind/item/candidate indexes, bounded to 64 pages of at most 64
-  rows per lookup; only the single-item recovery helper fetches payloads. It
-  keeps verified candidates visible alongside explicit incomplete coverage
-  (`missing_work` or `missing_candidate` with `recoverable` and
-  `coverage_incomplete`). `recoverable` is a bounded metadata hint; the
-  single-item helper validates payloads and the exact event before returning
-  retries or removals. Discovery fails closed on malformed, conflicting or
-  unexhausted metadata (payload failures stay scoped to recovery so unproved
-  work is never active). It never writes. Validated terminal candidates are
-  listed separately for worker removal. A surviving candidate tombstone requires
+  order. Every activation must use checked `activation_writes` before writing,
+  and the worker serializes the protocol per item. Chunk ids bind candidate,
+  work event and part; each chunk carries attempt metadata and bounded Base64
+  (at most eight 192-KiB chunks). `recover_activation` reconstructs exact
+  retries from complete intents and permits normal chunk cleanup only after
+  proving the exact work event. With unwritten chunks and lost context, use
+  `abort_activation`: it validates metadata, candidate absence and the work
+  thread, then plans a worker-authored receipt for the whole attempt. A fresh
+  read of the exact live receipt gates removal of the remaining matching
+  chunks; a fresh exhausted read with no live chunks gates receipt removal.
+  Recovery resumes that cleanup after interruption without the old request.
+  Use a new work event id after abort, even when a reopen retains the same
+  candidate generation. Never continue a saved write from an aborted attempt.
+  Live chunks and abort receipts have no age expiry; explicit removals retain
+  30-day operation tombstones. The planner refuses the old attempt while its
+  abort receipt or tombstone exists. See [message policy](policies/messages.md#work_catalog)
+  for exact schemas and retry rules.
+
+  Discovery uses bounded indexed metadata queries (64 pages of up to 64 rows
+  per lookup by default), never chunk payloads. It keeps verified candidates
+  visible alongside `missing_work`, `missing_candidate` and `abort_cleanup`
+  gaps; a completed abort is not a gap. It fails closed on malformed,
+  conflicting or unexhausted evidence and never writes. Validated terminal
+  candidates are listed separately for worker removal.
+  A surviving candidate tombstone requires
   exactly one live `work_catalog_retirements` receipt justifying that candidate
   generation. `retirement_write` freshly
   validates one stale candidate and plans its stable receipt, which must be
@@ -79,7 +84,7 @@ nothing here specially.
 - `policies/messages.md` says what a message in each queue means and what its
   reader does with it. Compose the current sections into relevant role
   policies. The `work` queue is a projection until the stage-3 work-item
-  lifecycle cutover; `work_lineage` and the three catalog queues remain
+  lifecycle cutover; `work_lineage` and the four catalog queues remain
   evidence or advisory indexes, never lifecycle authority.
 - `convert_work.py` is an operator-run, userland-only procedure with two
   mutually exclusive modes. Inventory mode (`PROJECT [--limit N] [--closed N]`)

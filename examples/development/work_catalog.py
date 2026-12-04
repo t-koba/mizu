@@ -20,13 +20,16 @@ from work_view import (
 
 QUEUE = "work_catalog"
 ACTIVATIONS_QUEUE = "work_catalog_activations"
+ABORTS_QUEUE = "work_catalog_activation_aborts"
 RETIREMENTS_QUEUE = "work_catalog_retirements"
 WORKER = "role:worker"
 FIELDS = {"kind", "item", "seed_event"}
 CHUNK_CHARS = 192 * 1024
 MAX_PARTS = 8
 MAX_REQUEST_BYTES = MAX_MESSAGE_BYTES
-ACTIVATION_CHUNK_FIELDS = {"kind", "item", "seed_event", "candidate", "event_id", "part", "count", "digest", "chunk"}
+ATTEMPT_FIELDS = ("item", "seed_event", "candidate", "event_id", "count", "digest")
+ABORT_FIELDS = {"kind", *ATTEMPT_FIELDS}
+ACTIVATION_CHUNK_FIELDS = ABORT_FIELDS | {"part", "chunk"}
 WORK_REQUEST_FIELDS = {"queue", "id", "refs", "body"}
 RETIREMENT_FIELDS = {"kind", "item", "seed_event", "candidate", "completion"}
 _DIGEST_RE = re.compile(r"[0-9a-f]{64}\Z")
@@ -131,22 +134,26 @@ def _candidate_write(item, seed, rev):
             "body": {"kind": "active", "item": item, "seed_event": seed}}
 
 
-def activation_chunk_id(candidate: str, part: int) -> str:
-    """Bind each chunk id to its candidate generation and part index."""
+def _attempt_id(domain, candidate, event_id, *suffix):
     _check_id(candidate, MESSAGE_ID, "activation candidate")
+    _check_id(event_id, MESSAGE_ID, "activation event")
+    return hashlib.sha256(canonical([domain, candidate, event_id, *suffix])).hexdigest()[:32]
+
+
+def activation_abort_id(candidate: str, event_id: str) -> str:
+    """Reserve the whole attempt, independent of request digest or part count."""
+    return _attempt_id("work-catalog-activation-abort-v1", candidate, event_id)
+
+
+def activation_chunk_id(candidate: str, event_id: str, part: int) -> str:
+    """Bind each chunk to its attempt and part index."""
     if type(part) is not int or not 0 <= part < MAX_PARTS:
         raise ConversionError("invalid catalog activation part")
-    return hashlib.sha256(canonical(["work-catalog-activation-chunk-v1", candidate, part])).hexdigest()[:32]
+    return _attempt_id("work-catalog-activation-chunk-v2", candidate, event_id, part)
 
 
-def activation_writes(event: dict, schema: dict, *, seed_event: str | None = None) -> tuple[tuple[dict, ...], dict, dict]:
-    """Plan durable chunk writes, candidate, and exact work writes, in that order.
-
-    Supply the original seed for a reopen after validating the terminal thread
-    and retiring its old candidate. Each write gates the next on an exact live row.
-    The work request is stored as bounded Base64 chunks so any kernel-writable
-    request fits; callers retry the exact chunk writes to recover without context.
-    """
+def _activation_writes(event, schema, *, seed_event=None):
+    """Encode an exact request, independently of the current queue state."""
     if (not isinstance(schema, dict)
             or not isinstance(event, dict) or set(event) != WORK_REQUEST_FIELDS
             or not isinstance(event["body"], dict)
@@ -203,13 +210,18 @@ def activation_writes(event: dict, schema: dict, *, seed_event: str | None = Non
     item = candidate["body"]["item"]
     seed = candidate["body"]["seed_event"]
     event_id = event["id"]
+    abort_id = activation_abort_id(candidate_id, event_id)
+    reserved = {candidate_id, event_id, seed, *refs}
+    if abort_id in reserved:
+        raise ConversionError("catalog activation abort id conflicts with a work event or candidate")
+    reserved.add(abort_id)
     chunks: list[dict] = []
     for part in range(total):
         piece = encoded[part * CHUNK_CHARS:(part + 1) * CHUNK_CHARS]
         if not 1 <= len(piece) <= CHUNK_CHARS or len(piece) % 4 != 0:
             raise ConversionError("catalog activation chunk exceeds its size bound")
-        identifier = activation_chunk_id(candidate_id, part)
-        if identifier in {candidate_id, event_id, seed, *refs}:
+        identifier = activation_chunk_id(candidate_id, event_id, part)
+        if identifier in reserved:
             raise ConversionError("catalog activation intent id conflicts with a work event or candidate")
         chunks.append({"queue": ACTIVATIONS_QUEUE, "id": identifier, "refs": [],
                        "body": {"kind": "activation", "item": item, "seed_event": seed,
@@ -262,14 +274,29 @@ def _check_tombstone(row, label):
     checked_instant(row["removed_at"], f"{label} removal time")
 
 
-def _activation_metadata_groups(queue_query, item, limit, page_limit):
-    """Group small intent metadata by item without fetching chunk payloads."""
+def _attempt_metadata(body):
+    metadata = {key: body.get(key) for key in ATTEMPT_FIELDS}
+    _check_id(metadata["item"], ITEM_ID, "item")
+    for key in ("seed_event", "candidate", "event_id"):
+        _check_id(metadata[key], MESSAGE_ID, f"activation {key}")
+    _check_digest(metadata["digest"], "activation digest")
+    count = metadata["count"]
+    if type(count) is not int or not 1 <= count <= MAX_PARTS:
+        raise ConversionError("malformed catalog activation intent count")
+    return metadata
+
+
+def _expected_chunks(group):
+    return {activation_chunk_id(group["candidate"], group["event_id"], part)
+            for part in range(group["count"])}
+
+
+def _activation_groups(queue_query, item, limit, page_limit, *, payload=False, aborted=()):
+    """Read at most one live attempt per item, selecting payload only for recovery."""
     field, value = ("kind", "activation") if item is None else ("item", item)
-    live: dict[tuple[str, str], dict] = {}
-    tombstones: set[str] = set()
-    seen: set[str] = set()
+    groups, tombstones, seen = {}, set(), set()
     for row in _indexed_rows(queue_query, ACTIVATIONS_QUEUE, field, value, limit, page_limit,
-                             "activation intent", select=ACTIVATION_METADATA_SELECT):
+                             "activation intent", select=None if payload else ACTIVATION_METADATA_SELECT):
         identifier = row["id"]
         if identifier in seen:
             raise ConversionError("duplicate catalog activation intent")
@@ -278,160 +305,62 @@ def _activation_metadata_groups(queue_query, item, limit, page_limit):
             _check_tombstone(row, "activation intent")
             tombstones.add(identifier)
             continue
-        _check_live_row(row, "activation intent")
-        kind = row.get("body.kind")
-        item_val = row.get("body.item")
-        seed = row.get("body.seed_event")
-        candidate = row.get("body.candidate")
-        event_id = row.get("body.event_id")
-        part = row.get("body.part")
-        count = row.get("body.count")
-        digest = row.get("body.digest")
-        if kind != "activation":
+        if payload:
+            message = _live_message(row, "activation intent")
+            body = message["body"]
+            if not isinstance(body, dict) or set(body) != ACTIVATION_CHUNK_FIELDS or message["refs"] != []:
+                raise ConversionError("malformed catalog activation intent body or refs")
+            piece = body["chunk"]
+            if not isinstance(piece, str) or not 1 <= len(piece) <= CHUNK_CHARS or len(piece) % 4:
+                raise ConversionError("catalog activation intent chunk exceeds its size bound or is missing")
+            try:
+                base64.b64decode(piece, validate=True)
+            except (ValueError, UnicodeError) as exc:
+                raise ConversionError("malformed catalog activation intent encoding") from exc
+        else:
+            _check_live_row(row, "activation intent")
+            body = {key: row.get(f"body.{key}") for key in ("kind", "part", *ATTEMPT_FIELDS)}
+        if body["kind"] != "activation":
             raise ConversionError("malformed catalog activation intent body or refs")
-        _check_id(item_val, ITEM_ID, "item")
-        _check_id(seed, MESSAGE_ID, "activation seed event")
-        _check_id(candidate, MESSAGE_ID, "activation candidate")
-        _check_id(event_id, MESSAGE_ID, "activation event")
-        _check_digest(digest, "activation digest")
+        metadata = _attempt_metadata(body)
+        item_val = metadata["item"]
+        part = body["part"]
         if type(part) is not int or not 0 <= part < MAX_PARTS:
             raise ConversionError("malformed catalog activation intent part")
-        if type(count) is not int or not 1 <= count <= MAX_PARTS:
-            raise ConversionError("malformed catalog activation intent count")
-        if not 0 <= part < count:
+        if not 0 <= part < metadata["count"]:
             raise ConversionError("catalog activation intent part outside its count")
         if item is not None and item_val != item:
             raise ConversionError("activation intent outside requested item")
-        if identifier != activation_chunk_id(candidate, part):
+        if identifier != activation_chunk_id(metadata["candidate"], metadata["event_id"], part):
             raise ConversionError("catalog activation intent does not match its id, body or exact work request")
-        key = (item_val, candidate)
-        group = live.get(key)
-        if group is None:
-            group = {"item": item_val, "candidate": candidate, "seed_event": seed,
-                     "event_id": event_id, "count": count, "digest": digest, "parts": {}}
-            live[key] = group
-        else:
-            if (group["seed_event"] != seed or group["event_id"] != event_id
-                    or group["count"] != count or group["digest"] != digest):
-                raise ConversionError("conflicting catalog activation intent parts for candidate")
-        if part in group["parts"]:
-            raise ConversionError("duplicate catalog activation intent")
-        group["parts"][part] = row
-    by_item: dict[str, dict] = {}
-    for (item_val, _candidate), group in live.items():
-        if item_val in by_item:
+        group = groups.setdefault(item_val, {**metadata, "parts": {}})
+        if any(group[key] != metadata[key] for key in ATTEMPT_FIELDS):
             raise ConversionError("conflicting catalog activation intents for item")
-        by_item[item_val] = group
+        group["parts"][part] = row
+
     request_ids: set[str] = set()
-    for group in by_item.values():
-        candidate = group["candidate"]
-        event_id = group["event_id"]
-        seed_event = group["seed_event"]
-        chunk_ids = {row["id"] for row in group["parts"].values()}
-        identity_ids = {candidate, event_id, seed_event}
-        if (candidate in {event_id, seed_event}
-                or len(chunk_ids | identity_ids) != len(chunk_ids) + len(identity_ids)):
-            raise ConversionError("conflicting request ids in catalog activation intents")
-        combined = chunk_ids | identity_ids
-        if request_ids & combined:
+    for group in groups.values():
+        candidate, event_id, seed = (group[key] for key in ("candidate", "event_id", "seed_event"))
+        expected = _expected_chunks(group)
+        identities = {candidate, event_id, seed}
+        abort_id = activation_abort_id(candidate, event_id)
+        combined = expected | identities | {abort_id}
+        if abort_id in aborted:
+            raise ConversionError("aborted catalog activation still has live chunks after receipt removal")
+        if (candidate in {event_id, seed} or len(combined) != group["count"] + len(identities) + 1
+                or request_ids & combined):
             raise ConversionError("conflicting request ids in catalog activation intents")
         request_ids.update(combined)
-    for group in by_item.values():
-        candidate = group["candidate"]
-        count = group["count"]
-        expected = {activation_chunk_id(candidate, part) for part in range(count)}
         live_ids = {row["id"] for row in group["parts"].values()}
-        if not live_ids <= expected:
-            raise ConversionError("catalog activation intent does not match its id, body or exact work request")
-        tombstoned = expected & tombstones
-        missing = expected - live_ids - tombstoned
         group["expected"] = expected
-        group["tombstoned"] = tombstoned
-        group["missing"] = missing
-        group["complete"] = (len(live_ids) == count and not tombstoned and not missing)
-    return by_item, tombstones
+        group["tombstoned"] = expected & tombstones
+        group["missing"] = expected - live_ids - tombstones
+        group["complete"] = len(live_ids) == group["count"]
+    return groups, tombstones
 
 
-def _activation_payload_groups(queue_query, item, limit, page_limit, schema):
-    """Fetch exact chunk rows with message for one item and validate payloads."""
-    live_rows: list[dict] = []
-    tombstones: set[str] = set()
-    seen: set[str] = set()
-    for row in _indexed_rows(queue_query, ACTIVATIONS_QUEUE, "item", item, limit, page_limit,
-                             "activation intent"):
-        identifier = row["id"]
-        if identifier in seen:
-            raise ConversionError("duplicate catalog activation intent")
-        seen.add(identifier)
-        if row.get("removed") is True:
-            _check_tombstone(row, "activation intent")
-            tombstones.add(identifier)
-            continue
-        message = _live_message(row, "activation intent")
-        body = message["body"]
-        if (not isinstance(body, dict) or set(body) != ACTIVATION_CHUNK_FIELDS
-                or body["kind"] != "activation" or message["refs"] != []):
-            raise ConversionError("malformed catalog activation intent body or refs")
-        _check_id(body["item"], ITEM_ID, "item")
-        _check_id(body["seed_event"], MESSAGE_ID, "activation seed event")
-        _check_id(body["candidate"], MESSAGE_ID, "activation candidate")
-        _check_id(body["event_id"], MESSAGE_ID, "activation event")
-        _check_digest(body["digest"], "activation digest")
-        part, count = body["part"], body["count"]
-        if type(part) is not int or not 0 <= part < MAX_PARTS:
-            raise ConversionError("malformed catalog activation intent part")
-        if type(count) is not int or not 1 <= count <= MAX_PARTS:
-            raise ConversionError("malformed catalog activation intent count")
-        if not 0 <= part < count:
-            raise ConversionError("catalog activation intent part outside its count")
-        if body["item"] != item:
-            raise ConversionError("activation intent outside requested item")
-        if identifier != activation_chunk_id(body["candidate"], part):
-            raise ConversionError("catalog activation intent does not match its id, body or exact work request")
-        piece = body["chunk"]
-        if not isinstance(piece, str) or not 1 <= len(piece) <= CHUNK_CHARS or len(piece) % 4 != 0:
-            raise ConversionError("catalog activation intent chunk exceeds its size bound or is missing")
-        try:
-            base64.b64decode(piece, validate=True)
-        except (ValueError, UnicodeError) as exc:
-            raise ConversionError("malformed catalog activation intent encoding") from exc
-        live_rows.append(row)
-    grouped: dict[str, dict] = {}
-    for row in live_rows:
-        body = row["message"]["body"]
-        candidate = body["candidate"]
-        entry = grouped.get(candidate)
-        if entry is None:
-            entry = {"candidate": candidate, "item": body["item"], "seed_event": body["seed_event"],
-                     "event_id": body["event_id"], "count": body["count"], "digest": body["digest"],
-                     "rows": {}}
-            grouped[candidate] = entry
-        else:
-            if (entry["seed_event"] != body["seed_event"] or entry["event_id"] != body["event_id"]
-                    or entry["count"] != body["count"] or entry["digest"] != body["digest"]
-                    or entry["item"] != body["item"]):
-                raise ConversionError("conflicting catalog activation intent parts for candidate")
-        if body["part"] in entry["rows"]:
-            raise ConversionError("duplicate catalog activation intent")
-        entry["rows"][body["part"]] = row
-    if not grouped:
-        return None, (), None, None
-    if len(grouped) != 1:
-        raise ConversionError("conflicting catalog activation intents for item")
-    candidate, entry = next(iter(grouped.items()))
-    count = entry["count"]
-    expected = {activation_chunk_id(candidate, part) for part in range(count)}
-    live_ids = {row["id"] for row in entry["rows"].values()}
-    tombstoned = expected & tombstones
-    missing = expected - live_ids - tombstoned
-    if missing:
-        raise ConversionError("incomplete catalog activation intent is missing chunks")
-    if tombstoned:
-        ordered = tuple(entry["rows"][part] for part in sorted(entry["rows"]))
-        return entry, ordered, None, None
-    if len(live_ids) != count:
-        raise ConversionError("incomplete catalog activation intent is missing chunks")
-    ordered_rows = [entry["rows"][part] for part in range(count)]
+def _decode_activation(entry, schema):
+    ordered_rows = [entry["parts"][part] for part in range(entry["count"])]
     encoded = "".join(row["message"]["body"]["chunk"] for row in ordered_rows)
     try:
         raw = base64.b64decode(encoded, validate=True)
@@ -445,22 +374,82 @@ def _activation_payload_groups(queue_query, item, limit, page_limit, schema):
         raise ConversionError("malformed catalog activation intent encoding") from exc
     seed = entry["seed_event"]
     is_seed = isinstance(event, dict) and event.get("id") == seed
-    writes = activation_writes(event, schema, seed_event=None if is_seed else seed)
-    chunks, expected_candidate, expected_work = writes
-    planned_by_id = {write["id"]: write for write in chunks}
-    if set(planned_by_id) != live_ids:
+    writes = _activation_writes(event, schema, seed_event=None if is_seed else seed)
+    chunks, candidate, work = writes
+    if (len(chunks) != len(ordered_rows) or candidate["id"] != entry["candidate"]
+            or work["id"] != entry["event_id"] or any(
+                write["id"] != row["id"] or write["body"] != row["message"]["body"]
+                for write, row in zip(chunks, ordered_rows))):
         raise ConversionError("catalog activation intent does not match its id, body or exact work request")
-    for row in ordered_rows:
-        planned = planned_by_id[row["id"]]
-        if planned["body"] != row["message"]["body"] or planned["refs"] != row["message"]["refs"]:
-            raise ConversionError("catalog activation intent does not match its id, body or exact work request")
-    if expected_candidate["id"] != candidate:
-        raise ConversionError("catalog activation intent does not match its id, body or exact work request")
-    if entry["item"] != expected_candidate["body"]["item"] or entry["seed_event"] != expected_candidate["body"]["seed_event"]:
-        raise ConversionError("catalog activation intent does not match its id, body or exact work request")
-    if entry["event_id"] != expected_work["id"]:
-        raise ConversionError("catalog activation intent does not match its id, body or exact work request")
-    return entry, tuple(chunks), expected_candidate, expected_work
+    return writes
+
+
+def _abort_request(group):
+    return {"queue": ABORTS_QUEUE, "id": activation_abort_id(group["candidate"], group["event_id"]),
+            "refs": [], "body": {"kind": "abort", **{key: group[key] for key in ATTEMPT_FIELDS}}}
+
+
+def _abort_receipts(queue_query, item, limit, page_limit, *, attempt=None):
+    field, value = ("kind", "abort") if item is None else ("item", item)
+    identifier = None
+    if attempt is not None:
+        field, value = "candidate", attempt["candidate"]
+        identifier = activation_abort_id(value, attempt["event_id"])
+    live, tombstones, seen = {}, set(), set()
+    for row in _indexed_rows(queue_query, ABORTS_QUEUE, field, value, limit, page_limit,
+                             "activation abort", identifier=identifier):
+        receipt_id = row["id"]
+        if receipt_id in seen or (identifier is not None and receipt_id != identifier):
+            raise ConversionError("duplicate or out-of-scope catalog activation abort receipt")
+        seen.add(receipt_id)
+        if row.get("removed") is True:
+            _check_tombstone(row, "activation abort")
+            tombstones.add(receipt_id)
+            continue
+        message = _live_message(row, "activation abort receipt")
+        body = message["body"]
+        if not isinstance(body, dict) or set(body) != ABORT_FIELDS or body["kind"] != "abort":
+            raise ConversionError("malformed catalog activation abort receipt body")
+        metadata = _attempt_metadata(body)
+        item_val = metadata["item"]
+        if (metadata["count"] < 2 or (item is not None and item_val != item)
+                or (attempt is not None and metadata["candidate"] != value)
+                or receipt_id != _abort_request(metadata)["id"] or message["refs"] != []):
+            raise ConversionError("catalog activation abort receipt does not match its id, body or refs")
+        if item_val in live:
+            raise ConversionError("conflicting catalog activation abort receipts for item")
+        live[item_val] = metadata
+    return live, tombstones
+
+
+def activation_writes(queue_query: QueueQuery, event: dict, schema: dict, *,
+                      seed_event: str | None = None, limit: int = 64,
+                      page_limit: int = MAX_PAGES) -> tuple[tuple[dict, ...], dict, dict]:
+    """Check an item's durable attempt state before planning ordered activation writes.
+
+    The caller serializes the whole protocol. Supply the original seed for a
+    reopen after validating the terminal thread and retiring its old candidate.
+    """
+    _check_bounds(limit, page_limit)
+    writes = _activation_writes(event, schema, seed_event=seed_event)
+    chunks, candidate, _ = writes
+    item = candidate["body"]["item"]
+    attempt = chunks[0]["body"]
+    live, removed = _abort_receipts(queue_query, item, limit, page_limit, attempt=attempt)
+    if live or removed:
+        raise ConversionError("catalog activation attempt was aborted")
+    live, removed = _abort_receipts(queue_query, item, limit, page_limit)
+    if live:
+        raise ConversionError("finish catalog activation abort cleanup before starting a new attempt")
+    groups, tombstones = _activation_groups(queue_query, item, limit, page_limit, aborted=removed)
+    group = groups.get(item)
+    if group is not None and any(group[key] != attempt[key] for key in ATTEMPT_FIELDS):
+        raise ConversionError("conflicting catalog activation intent: recover or abort the existing attempt")
+    if _expected_chunks(attempt) & tombstones:
+        raise ConversionError("catalog activation chunk ids have already been removed")
+    return writes
+
+
 def _retirement_receipt(queue_query, candidate_id: str, limit: int, page_limit: int) -> dict | None:
     """Fetch the exactly-one live retirement receipt indexed by candidate id.
 
@@ -712,7 +701,9 @@ def _activation_thread_full(queue_query, item, schema, intent, **facts):
     """Replay the item and validate that the intent is either exact or appendable."""
     chunks, candidate, work = intent
     observed = False
-    reserved = {write["id"] for write in chunks} | {candidate["id"]}
+    reserved = {write["id"] for write in chunks} | {
+        candidate["id"], activation_abort_id(candidate["id"], work["id"]),
+    }
 
     def observe_query(args):
         nonlocal observed
@@ -774,10 +765,7 @@ def _activation_thread_metadata(queue_query, item, schema, group, **facts):
     seed = group["seed_event"]
     event_id = group["event_id"]
     digest = group["digest"]
-    expected = group.get("expected")
-    if expected is None:
-        expected = {activation_chunk_id(candidate_id, part) for part in range(group["count"])}
-    reserved = set(expected) | {candidate_id}
+    reserved = group["expected"] | {candidate_id, activation_abort_id(candidate_id, event_id)}
     thread = project_thread(queue_query, item, schema, **facts)
     if thread is None:
         return None, False
@@ -806,12 +794,95 @@ def _activation_thread_metadata(queue_query, item, schema, group, **facts):
     return thread, True
 
 
+def _validate_abort(queue_query, schema, attempt, group, *, candidates, occupied_items, **facts):
+    """Require metadata agreement and prove neither activation write has happened."""
+    item, seed, candidate, event_id = (attempt[key] for key in ("item", "seed_event", "candidate", "event_id"))
+    if group is not None and (not group["missing"] or any(group[key] != attempt[key] for key in ATTEMPT_FIELDS)):
+        raise ConversionError("catalog activation abort receipt conflicts with live intent metadata")
+    if candidate in candidates or item in occupied_items:
+        raise ConversionError("cannot abort catalog activation with an existing candidate")
+    reserved = _expected_chunks(attempt) | {candidate, activation_abort_id(candidate, event_id)}
+
+    def observe_query(args):
+        page = queue_query(args)
+        if (args["queue"] == "work" and args["query"]["scope"]["value"] == item
+                and isinstance(page, dict) and isinstance(page.get("rows"), list)):
+            for row in page["rows"]:
+                if not isinstance(row, dict):
+                    continue
+                identifier = row.get("id")
+                if identifier == event_id:
+                    raise ConversionError("cannot abort catalog activation with an existing work event")
+                message = row.get("message")
+                refs = message.get("refs") if isinstance(message, dict) else None
+                if (isinstance(identifier, str) and identifier in reserved
+                        or isinstance(refs, list) and any(isinstance(ref, str) and ref in reserved for ref in refs)):
+                    raise ConversionError("activation abort conflicts with the work thread")
+        return page
+
+    thread = project_thread(observe_query, item, schema, **facts)
+    if thread is None:
+        rev = 1 if event_id == seed else None
+    else:
+        view = thread["item"]
+        replayed_seed, _ = _activation_generations(thread["events"])
+        rev = view["rev"] + 1 if (event_id != seed and replayed_seed == seed and view["status"] == "done"
+                                 and view["kind"] == "completion" and view["rev"] <= MAX_REOPEN_REV) else None
+    if rev is None or candidate != catalog_id(item, seed, rev):
+        raise ConversionError("catalog activation abort does not match the replayed work thread or candidate")
+
+
+def _candidate_presence(candidates):
+    return {"candidates": {entry["id"] for entry in candidates},
+            "occupied_items": {entry["item"] for entry in candidates if not entry.get("tombstone")}}
+
+
+def _chunk_removals(group):
+    return [{"id": row["id"]} for _, row in sorted(group["parts"].items())]
+
+
+def _abort_cleanup(queue_query, schema, receipt, group, candidates, **facts):
+    _validate_abort(queue_query, schema, receipt, group, **_candidate_presence(candidates), **facts)
+    return {"writes": (), "remove": (_chunk_removals(group) if group is not None
+                                     else [{"id": _abort_request(receipt)["id"]}])}
+
+
+def abort_activation(queue_query: QueueQuery, schema: dict, item: str, *,
+                     limit: int = 64, page_limit: int = MAX_PAGES,
+                     snapshot_lookup: FactLookup | None = None,
+                     message_lookup: FactLookup | None = None) -> dict:
+    """Explicitly abandon a partial intent or resume its receipt-gated cleanup.
+
+    The first plan returns only the receipt write. Re-query after an uncertain
+    write or removal: only an exact live receipt permits chunk removal, and
+    only an exhausted fresh read with no live chunks permits receipt removal.
+    """
+    _check_id(item, ITEM_ID, "item")
+    _check_bounds(limit, page_limit)
+    facts = {"snapshot_lookup": snapshot_lookup, "message_lookup": message_lookup}
+    receipts, removed = _abort_receipts(queue_query, item, limit, page_limit)
+    groups, _ = _activation_groups(queue_query, item, limit, page_limit, aborted=removed)
+    group = groups.get(item)
+    candidates = list(_candidates(queue_query, item, limit, page_limit))
+    if item in receipts:
+        return _abort_cleanup(queue_query, schema, receipts[item], group, candidates, **facts)
+    if group is None or not group["missing"] or group["tombstoned"]:
+        raise ConversionError("catalog activation abort requires a partial intent with unwritten chunks")
+    _validate_abort(queue_query, schema, group, None, **_candidate_presence(candidates), **facts)
+    return {"writes": (_abort_request(group),), "remove": None}
+
+
 def _catalog_evidence(queue_query, schema, item, limit, page_limit, **facts):
     if item is not None:
         _check_id(item, ITEM_ID, "item")
     _check_bounds(limit, page_limit)
     candidates = list(_candidates(queue_query, item, limit, page_limit))
-    by_item, _tombstones = _activation_metadata_groups(queue_query, item, limit, page_limit)
+    receipts, removed = _abort_receipts(queue_query, item, limit, page_limit)
+    by_item, _ = _activation_groups(queue_query, item, limit, page_limit, aborted=removed)
+    presence = _candidate_presence(candidates)
+    for item_id, receipt in receipts.items():
+        _validate_abort(queue_query, schema, receipt, by_item.pop(item_id, None), **presence, **facts)
+        yield None, None, {**receipt, "aborted": True}, False
     intent_candidates = {group["candidate"] for group in by_item.values()}
     for candidate in candidates:
         if candidate.get("tombstone"):
@@ -830,6 +901,10 @@ def _catalog_evidence(queue_query, schema, item, limit, page_limit, **facts):
         group = by_item.pop(item_id, None)
         if group is None:
             thread = project_thread(queue_query, item_id, schema, **facts)
+            if removed and thread is not None and any(
+                    activation_abort_id(candidate["id"], row["id"]) in removed
+                    for row, body in thread["events"] if body["status"] == "open"):
+                raise ConversionError("aborted catalog activation conflicts with the work thread")
             yield candidate, thread, None, False
             continue
         if candidate["id"] != group["candidate"] or candidate["item"] != group["item"] or candidate["seed_event"] != group["seed_event"]:
@@ -845,93 +920,56 @@ def recover_activation(queue_query: QueueQuery, schema: dict, item: str, *,
                        limit: int = 64, page_limit: int = MAX_PAGES,
                        snapshot_lookup: FactLookup | None = None,
                        message_lookup: FactLookup | None = None) -> dict | None:
-    """Recover exact writes for one item, with removal allowed only after verification.
+    """Recover exact activation writes or resume cleanup for one serialized item.
 
-    Returns None after an exhausted lookup with no live intent. Otherwise retry
-    'writes' in order, or use 'remove' (a list of chunk removals) when non-empty.
-    A verified work event needs only remaining chunk removals (plus a missing
-    candidate); removed part ids are never reused. Read again after sending
-    writes to verify completion before removing the intent. The caller
-    serializes per-item writes and validates live write responses.
+    A live abort receipt permits only staged removals, never activation writes.
+    Otherwise recover the exact ordered writes or, after verifying the exact work
+    event, a missing candidate if needed and the remaining chunk removals.
+    Return None when neither a live intent nor abort receipt remains.
     """
     _check_id(item, ITEM_ID, "item")
     _check_bounds(limit, page_limit)
     facts = {"snapshot_lookup": snapshot_lookup, "message_lookup": message_lookup}
+    receipts, removed = _abort_receipts(queue_query, item, limit, page_limit)
+    receipt = receipts.get(item)
+    groups, _ = _activation_groups(queue_query, item, limit, page_limit, payload=receipt is None, aborted=removed)
+    group = groups.get(item)
     candidates = list(_candidates(queue_query, item, limit, page_limit))
+    if receipt is not None:
+        return _abort_cleanup(queue_query, schema, receipt, group, candidates, **facts)
     live_candidate = None
-    retired_candidates: set[str] = set()
     for entry in candidates:
         if entry.get("tombstone"):
-            retired_candidates.add(entry["id"])
-            receipt = _tombstone_receipt(queue_query, item, entry["id"], limit, page_limit)
-            if receipt is None:
-                continue
-            thread = project_thread(queue_query, receipt["item"], schema, **facts)
-            _validate_retirement(entry["id"], receipt, thread)
-            continue
-        if live_candidate is not None:
-            raise ConversionError("duplicate catalog candidate")
-        live_candidate = entry
-    entry, ordered, candidate, work = _activation_payload_groups(queue_query, item, limit, page_limit, schema)
-    if entry is not None and entry["candidate"] in retired_candidates:
-        raise ConversionError("activation intent names a retired catalog candidate")
-    if entry is None:
-        # No live chunks. If cleanup left tombstones with a verified work event,
-        # there is nothing to retry; check for a recoverable missing candidate.
-        if live_candidate is None:
-            by_item, _ = _activation_metadata_groups(queue_query, item, limit, page_limit)
-            group = by_item.get(item)
-            if group is None:
-                return None
-            # Partial metadata with no live payload cannot be reassembled.
-            raise ConversionError("incomplete catalog activation intent is missing chunks")
+            retirement = _tombstone_receipt(queue_query, item, entry["id"], limit, page_limit)
+            if retirement is not None:
+                if retirement["item"] != item:
+                    raise ConversionError("catalog tombstone outside requested item")
+                thread = project_thread(queue_query, retirement["item"], schema, **facts)
+                _validate_retirement(entry["id"], retirement, thread)
+            if group is not None and entry["id"] == group["candidate"]:
+                raise ConversionError("activation intent names a retired catalog candidate")
+        else:
+            live_candidate = entry
+    if group is None:
         return None
-    # entry is live metadata; ordered is live rows or () when tombstoned-only.
-    if candidate is None and work is None:
-        # Partial cleanup: only tombstoned parts missing, payload not reassemblable.
-        # Validate the exact work event against the recorded digest/event_id.
-        by_item, _ = _activation_metadata_groups(queue_query, item, limit, page_limit)
-        group = by_item.get(item)
-        if group is None:
-            raise ConversionError("incomplete catalog activation intent is missing chunks")
+    if group["missing"]:
+        raise ConversionError("incomplete catalog activation intent is missing chunks")
+    if group["complete"]:
+        chunks, candidate, work = _decode_activation(group, schema)
+        _, verified = _activation_thread_full(queue_query, item, schema, (chunks, candidate, work), **facts)
+    else:
         thread, verified = _activation_thread_metadata(queue_query, item, schema, group, **facts)
-        if not verified or thread is None:
+        if not verified:
             raise ConversionError("incomplete catalog activation intent is missing chunks")
-        live_ids = [row["id"] for row in ordered]
-        recovered = {"queue": QUEUE, "id": group["candidate"], "refs": [],
-                     "body": {"kind": "active", "item": group["item"], "seed_event": group["seed_event"]}}
-        # Validate the recovered id binds a real activation revision.
-        if not any(recovered["id"] == catalog_id(group["item"], group["seed_event"], rev)
-                   for rev in range(1, MAX_REVISIONS + 1)):
-            raise ConversionError("catalog id does not match any activation of the missing work seed")
-        expected_live = {"id": recovered["id"], **recovered["body"]}
-        if live_candidate is not None and live_candidate != expected_live:
-            raise ConversionError("activation intent conflicts with the live catalog candidate")
-        writes: tuple = (recovered,) if live_candidate is None else ()
-        removes = [{"id": chunk_id} for chunk_id in live_ids]
-        return {"writes": writes, "remove": removes}
-    # Complete payload reassembled.
-    expected_live = {"id": candidate["id"], **candidate["body"]}
-    if live_candidate is not None and live_candidate != expected_live:
+        _, generations = _activation_generations(thread["events"])
+        candidate = _candidate_write(item, group["seed_event"], generations[-1])
+        if candidate["id"] != group["candidate"]:
+            raise ConversionError("catalog id does not match the exact work activation")
+    if live_candidate is not None and live_candidate != {"id": candidate["id"], **candidate["body"]}:
         raise ConversionError("activation intent conflicts with the live catalog candidate")
-    # _activation_payload_groups returns (entry, chunks, candidate, work)
-    # Unpack correctly: entry, chunks, candidate, work
-    # Here `ordered` is chunks, `candidate` is expected candidate, `work` is expected work.
-    # Rename for clarity.
-    intent = (ordered, candidate, work)
-    thread, verified = _activation_thread_full(queue_query, item, schema, intent, **facts)
     if not verified:
-        writes = (*ordered, candidate, work)
-        return {"writes": writes, "remove": None}
-    # Verified: work event is present. Return only remaining chunk removals,
-    # plus the candidate if it is still missing. Never reuse removed part ids.
-    live_ids = [write["id"] for write in ordered]
-    expected_live = {"id": candidate["id"], **candidate["body"]}
-    if live_candidate is not None and live_candidate != expected_live:
-        raise ConversionError("activation intent conflicts with the live catalog candidate")
-    writes_verified = () if live_candidate is not None else (candidate,)
-    removes_verified = [{"id": chunk_id} for chunk_id in live_ids]
-    return {"writes": writes_verified, "remove": removes_verified}
+        return {"writes": (*chunks, candidate, work), "remove": None}
+    return {"writes": (candidate,) if live_candidate is None else (), "remove": _chunk_removals(group)}
 
 
 def project_catalog(queue_query: QueueQuery, schema: dict, *, item: str | None = None,
@@ -955,14 +993,12 @@ def project_catalog(queue_query: QueueQuery, schema: dict, *, item: str | None =
                     raise ConversionError("catalog evidence is missing its intent")
                 candidate = {"id": group["candidate"], "item": group["item"],
                              "seed_event": group["seed_event"]}
-                reason = "missing_candidate"
+                reason = "abort_cleanup" if group.get("aborted") else "missing_candidate"
             if group is None and not any(
                     candidate["id"] == catalog_id(candidate["item"], candidate["seed_event"], rev)
                     for rev in range(1, MAX_REVISIONS + 1)):
                 raise ConversionError("catalog id does not match any activation of the missing work seed")
-            recoverable = group is not None and (bool(group.get("complete")) or verified)
-            # A partial intent with a verified work event (cleanup) is not a gap
-            # for the active path below; here thread is None or unverified, so gap.
+            recoverable = group is not None and (group.get("aborted") or group["complete"] or verified)
             result["incomplete"].append({**candidate, "reason": reason, "recoverable": recoverable})
             continue
         item_id, seed = candidate["item"], candidate["seed_event"]
