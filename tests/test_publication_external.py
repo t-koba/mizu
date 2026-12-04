@@ -1531,7 +1531,10 @@ class ReceiptWriteCapacityTests(Fixture):
         return value
 
     def test_narrow_record_budget_does_not_refuse_a_second_external_receipt(self):
-        with patch.object(publication, "PublicationEvidence", return_value=self.narrow):
+        # Keep retention separate from the writer/index capacity contract:
+        # reference-based GC may legitimately retire an older unreferenced ID.
+        with patch.object(publication, "PublicationEvidence", return_value=self.narrow), \
+                patch("mizu.publication_retention.collect", return_value=None):
             first = self.record()
             second = self.record(published_sha=OTHER_SHA, code_digest=OTHER_DIGEST)
             # The narrow record budget limits scans, not keyed index reads.
