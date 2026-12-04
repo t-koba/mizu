@@ -412,7 +412,9 @@ class FetchDecoderTests(Fixture):
         self.web.settings = {**self.web.settings, "feeds": [URL], "cache_seconds": 0}
         raw = (b'\xff<rss><channel><item><guid>one</guid><title>one</title>'
                b'<link>https://example.org/one</link></item></channel></rss>')
-        self.assertEqual(self.worker("search", "one", raw=raw)["results"][0]["title"], "one")
+        search = self.worker("search", "one", raw=raw)
+        self.assertEqual(search["trust"], "external-untrusted")
+        self.assertEqual(search["results"][0]["title"], "one")
         self.assertEqual(self.worker("feed_updates", URL, raw=raw)["entries"][0]["title"], "one")
         launches = [args for _, args in self.oci_calls() if args[0] == "run"]
         self.assertEqual(len(launches), 2)

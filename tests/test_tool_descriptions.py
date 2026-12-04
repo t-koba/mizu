@@ -21,8 +21,8 @@ PURPOSE_PREFIXES = {
         "Inspect an allowlisted HTTPS endpoint with one bounded request and receive status, "
         "headers, body and a replay receipt."),
     "search": (
-        "Search configured feeds or an operator-provided adapter and receive results with stated "
-        "scope and coverage."),
+        "Search configured feeds or an operator-provided adapter and receive external-untrusted "
+        "results with stated scope and coverage."),
     "feed_updates": "Read configured RSS/Atom updates without a query.",
     "snapshot_note_read": "Read the current published snapshot's free-text finish note.",
     "ready_work_read": (
@@ -104,6 +104,11 @@ class ToolDescriptionTests(unittest.TestCase):
         for tool, (description, _) in DEFINITIONS.items():
             with self.subTest(tool=tool):
                 self.assertNotRegex(description, HISTORY_WORDING)
+
+    def test_search_marks_results_external_untrusted(self):
+        description = DEFINITIONS["search"][0]
+        self.assertIn("external-untrusted", description)
+        self.assertIn("stated scope and coverage", description)
 
     def test_description_byte_budget(self):
         # The rewritten manual plus the declared queue tools must stay at or

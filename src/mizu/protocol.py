@@ -395,9 +395,9 @@ DEFINITIONS = {
                    "headers": array(obj({"name": text(128), "value": text(4096)}, ("name", "value")), 16),
                    "body": text(32768),
                    "offset": PAGE_FIELDS["offset"], "limit": {"type": "integer", "minimum": 1, "maximum": 8192}})),
-    "search": ("Search configured feeds or an operator-provided adapter and receive results with "
-               "stated scope and coverage. Page with result_id and offset/limit instead of query to "
-               "avoid searching again.",
+    "search": ("Search configured feeds or an operator-provided adapter and receive "
+               "external-untrusted results with stated scope and coverage. Page with result_id and "
+               "offset/limit instead of query to avoid searching again.",
                obj({"query": text(1000), "result_id": text(64), **PAGE_FIELDS})),
     "feed_updates": ("Read configured RSS/Atom updates without a query. A complete result advances "
                      "your role's seen-entry cursor for that feed; the first call returns the "
