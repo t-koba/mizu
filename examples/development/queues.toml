@@ -75,6 +75,7 @@ operation_retain_days = 30
 remove = ["role:worker"]
 replace = []
 query_indexes = ["kind", "item", "candidate"]
+query_live_indexes = ["kind", "item"]
 [queues.work_catalog_activations.schema]
 kind = {type = "string", values = ["activation"], required = true}
 item = {type = "string", max = 35, required = true}
@@ -94,6 +95,7 @@ operation_retain_days = 30
 remove = ["role:worker"]
 replace = []
 query_indexes = ["kind", "item", "candidate"]
+query_live_indexes = ["kind", "item"]
 [queues.work_catalog_activation_aborts.schema]
 kind = {type = "string", values = ["abort"], required = true}
 item = {type = "string", max = 35, required = true}

@@ -14,10 +14,12 @@ from mizu.errors import Busy, ConfigError, Denied
 from mizu.fs import atomic_write, canonical, read_json
 from mizu.kernel import QueueStore, parse_queues
 from mizu.kernel.queue_query import MAX_ROWS
-from mizu.kernel.queues import MAX_QUERY_INDEXES, MAX_QUERY_INDEX_SCAN, MAX_RETENTION_SCAN
+from mizu.kernel.queues import MAX_QUERY_INDEXES, MAX_QUERY_INDEX_SCAN, MAX_RETENTION_SCAN, _QueryKeys
 from mizu.project import Project
 from mizu.protocol import DEFINITIONS, operation_allowed, tool_definitions, validate
 from mizu.runtime import OBSERVATIONAL_OPS
+
+LIVE = {"op": "eq", "field": "removed", "value": False}
 
 QUEUES = {
     "notes": {
@@ -35,12 +37,12 @@ QUEUES = {
     },
     "indexed": {
         "write": ["operator"], "read": ["role:worker"], "remove": ["role:worker"],
-        "retain_days": 0, "operation_retain_days": 1, "query_indexes": ["tag"],
+        "retain_days": 0, "operation_retain_days": 1, "query_indexes": ["tag"], "query_live_indexes": ["tag"],
         "schema": {"tag": {"type": "string"}, "rank": {"type": "integer"}},
     },
     "indexed_last": {
         "write": ["operator"], "read": ["role:worker"], "remove": ["role:worker"],
-        "retain_last": 2, "query_indexes": ["tag"],
+        "retain_last": 2, "query_indexes": ["tag"], "query_live_indexes": ["tag"],
         "schema": {"tag": {"type": "string"}},
     },
     "sealed": {
@@ -73,7 +75,7 @@ class QueueTools(Fixture):
 
     def legacy_indexed_queue(self):
         return QueueStore(self.project.root, {**self.config.queues, "indexed": dataclasses.replace(
-            self.config.queues["indexed"], query_indexes=())})
+            self.config.queues["indexed"], query_indexes=(), query_live_indexes=())})
 
     @staticmethod
     def scoped(tag="target", **query):
@@ -90,13 +92,17 @@ class QueueTools(Fixture):
                     schema={name: {"type": "string"} for name in wide_fields})
         with self.assertRaisesRegex(ConfigError, f"at most {MAX_QUERY_INDEXES}"):
             parse_queues({"wide": wide})
+        for fields in ("tag", ["rank"], ["tag", "tag"], [1]):
+            with self.subTest(fields=fields), self.assertRaisesRegex(ConfigError, "subset"):
+                parse_queues({"indexed": {**QUEUES["indexed"], "query_live_indexes": fields}})
         ctx = self.granted()
         for scope in ({"field": "body.rank", "value": 1}, {"field": "body.tag", "value": None},
                       {"field": "body.tag", "value": 1}, {"field": "body.tag", "value": "x", "op": "not"}):
             with self.subTest(scope=scope), self.assertRaises(Denied):
                 ctx.handle("queue_query", self.scoped(scope=scope))
-        with self.assertRaises(Denied):
-            self.granted("searcher").handle("queue_query", self.scoped())
+        for query in (self.scoped(), self.scoped(where=LIVE)):
+            with self.assertRaises(Denied):
+                self.granted("searcher").handle("queue_query", query)
         self.assertFalse((self.project.root / "queues/indexed/query-index.sqlite3").exists())
 
     def test_scoped_query_backfills_exactly_and_never_serves_a_partial_page(self):
@@ -120,6 +126,30 @@ class QueueTools(Fixture):
             self.assertEqual([row["seq"] for row in ctx.handle("queue_query", self.scoped())["rows"]], [1])
             self.assertEqual(reads.call_count, 2)  # last backfill position, then the matching row
 
+    def test_live_scope_backfills_a_legacy_index_without_losing_tombstone_keys(self):
+        store = self.project.kernel_queues
+        older = store.append("indexed", {"tag": "target"}, "operator")
+        store.remove(older["id"], "role:worker")
+        live = store.append("indexed", {"tag": "target"}, "operator")
+        for _ in range(MAX_QUERY_INDEX_SCAN - 1):
+            store.append("indexed", {"tag": "other"}, "operator")
+        path = store.root / "queues/indexed/query-index.sqlite3"
+        with closing(sqlite3.connect(path)) as db, db:
+            db.execute("DROP TABLE live_keys")
+            db.execute("DROP TABLE live_coverage")
+            db.execute("DROP TABLE live_witness")
+            db.execute("PRAGMA user_version=2")
+
+        ctx = self.granted()
+        with patch.object(store, "_message", wraps=store._message) as reads:
+            with self.assertRaisesRegex(Busy, "backfill is incomplete"):
+                ctx.handle("queue_query", self.scoped(where=LIVE))
+            self.assertEqual(reads.call_count, MAX_QUERY_INDEX_SCAN)
+        self.assertEqual([row["seq"] for row in ctx.handle("queue_query", self.scoped(where=LIVE))["rows"]],
+                         [live["seq"]])
+        self.assertEqual([(row["seq"], row["removed"]) for row in ctx.handle("queue_query", self.scoped())["rows"]],
+                         [(live["seq"], False), (older["seq"], True)])
+
     def test_scoped_query_refuses_historical_removal_without_key_until_retired(self):
         legacy = self.legacy_indexed_queue()
         created = "2030-01-01T00:00:00+00:00"
@@ -129,6 +159,7 @@ class QueueTools(Fixture):
         with patch("mizu.kernel.queue_query.now", return_value=created):
             with self.assertRaisesRegex(Denied, "cannot scope a historical removal"):
                 ctx.handle("queue_query", self.scoped())
+            self.assertEqual(ctx.handle("queue_query", self.scoped(where=LIVE))["rows"], [])
         with patch("mizu.kernel.queue_query.now", return_value="2030-01-03T00:00:00+00:00"):
             self.assertEqual(ctx.handle("queue_query", self.scoped())["rows"], [])
         # The writer of the retirement proof also removed the unknown key.
@@ -158,10 +189,54 @@ class QueueTools(Fixture):
             ctx.handle("queue_query", self.scoped())
         recovered = store.read("indexed", "role:worker")["messages"][0]
         unrelated = store.append("indexed", {"tag": "other"}, "operator")
-        for message in (unrelated, recovered):
-            store.remove(message["id"], "role:worker")
+        self.assertEqual([row["seq"] for row in ctx.handle("queue_query", self.scoped(where=LIVE))["rows"]],
+                         [recovered["seq"]])
+        store.remove(unrelated["id"], "role:worker")
+        with patch.object(store, "_remove_message", side_effect=OSError("interrupted removal")):
+            with self.assertRaisesRegex(OSError, "interrupted removal"):
+                store.remove(recovered["id"], "role:worker")
+        with self.assertRaisesRegex(Busy, "awaits recovery"):
+            ctx.handle("queue_query", self.scoped(where=LIVE))
+        store.read("indexed", "role:worker")
+        self.assertEqual(ctx.handle("queue_query", self.scoped(where=LIVE))["rows"], [])
         self.assertEqual(ctx.handle("queue_query", self.scoped())["rows"], [
             {"seq": recovered["seq"], "removed": True, "message": None}])
+
+    def test_live_scope_skips_tombstones_only_for_explicit_live_predicates(self):
+        store = self.project.kernel_queues
+        ctx = self.granted()
+        older, newer = (store.append("indexed", {"tag": "target"}, "operator") for _ in range(2))
+        for _ in range(MAX_ROWS + 1):
+            tombstone = store.append("indexed", {"tag": "target"}, "operator")
+            store.remove(tombstone["id"], "role:worker")
+        disjunction = {"op": "or", "args": [LIVE, {"op": "eq", "field": "id", "value": tombstone["id"]}]}
+        for filters in ({}, {"where": disjunction}):
+            page = ctx.handle("queue_query", self.scoped(limit=2, **filters))
+            self.assertTrue(page["pending"])
+            self.assertEqual(page["rows"][0], {"seq": tombstone["seq"], "removed": True, "message": None})
+
+        conjunctive = {"op": "and", "args": [{"op": "eq", "field": "queue", "value": "indexed"}, LIVE]}
+        with patch.object(store, "_message", wraps=store._message) as reads:
+            page = ctx.handle("queue_query", self.scoped(limit=2, where=conjunctive))
+            self.assertEqual(reads.call_count, 2)
+        self.assertFalse(page["pending"])
+        self.assertEqual([row["seq"] for row in page["rows"]], [newer["seq"], older["seq"]])
+
+        args = self.scoped(limit=1, where=LIVE)
+        cursor = ctx.handle("queue_query", args)["next"]
+        self.assertIsNotNone(cursor)
+        store.remove(newer["id"], "role:worker")
+        with self.assertRaisesRegex(Denied, "stale"):
+            ctx.handle("queue_query", {**args, "cursor": cursor})
+        path = store.root / "queues/indexed/query-index.sqlite3"
+        with closing(sqlite3.connect(path)) as db, db:
+            db.execute("UPDATE live_keys SET seq=? WHERE seq=?", (newer["seq"], older["seq"]))
+        with self.assertRaisesRegex(Denied, "live index points to a missing message"):
+            ctx.handle("queue_query", args)
+        with closing(sqlite3.connect(path)) as db, db:
+            db.execute("DELETE FROM live_keys")
+        with self.assertRaisesRegex(Denied, "incomplete for its scope"):
+            ctx.handle("queue_query", args)
 
     def test_scoped_query_refuses_a_missing_candidate_index_row(self):
         store = self.project.kernel_queues
@@ -238,6 +313,9 @@ class QueueTools(Fixture):
         page = ctx.handle("queue_query", self.scoped_last())
         self.assertEqual([row["seq"] for row in page["rows"]], [third["seq"], second["seq"]])
         self.assertIsNotNone(page["rows"][0]["message"])
+        live = ctx.handle("queue_query", self.scoped_last(where=LIVE))
+        self.assertFalse(live["pending"])
+        self.assertEqual(live["rows"], page["rows"])
         # A continuation over the retained prefix also stays complete.
         first_page = ctx.handle("queue_query", self.scoped_last(limit=1))
         self.assertEqual([row["seq"] for row in first_page["rows"]], [third["seq"]])
@@ -271,7 +349,7 @@ class QueueTools(Fixture):
         store.append("indexed", {"tag": "target"}, "operator")
         store.append("indexed", {"tag": "target"}, "operator")
         args = self.scoped(limit=1)
-        with patch.object(store, "_query_witness_count", wraps=store._query_witness_count) as witness:
+        with patch.object(_QueryKeys, "count", autospec=True, side_effect=_QueryKeys.count) as witness:
             first = ctx.handle("queue_query", args)
             last = ctx.handle("queue_query", {**args, "cursor": first["next"]})
         self.assertEqual(witness.call_count, 2)

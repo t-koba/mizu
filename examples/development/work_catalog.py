@@ -11,6 +11,7 @@ from convert_work import (
     MAX_REVISIONS, MAX_TEXT, MESSAGE_ID, canonical, chain_message_id, chain_message_id_v3,
     inventory_version, legacy_chain_message_id,
 )
+from mizu.kernel.query import MAX_IN_VALUES
 from mizu.kernel.queue_query import MAX_CURSOR_CHARS, MAX_ROWS
 from mizu.kernel.queues import MAX_MESSAGE_BYTES
 from work_view import (
@@ -32,6 +33,7 @@ ABORT_FIELDS = {"kind", *ATTEMPT_FIELDS}
 ACTIVATION_CHUNK_FIELDS = ABORT_FIELDS | {"part", "chunk"}
 WORK_REQUEST_FIELDS = {"queue", "id", "refs", "body"}
 RETIREMENT_FIELDS = {"kind", "item", "seed_event", "candidate", "completion"}
+_LIVE = {"op": "eq", "field": "removed", "value": False}
 _DIGEST_RE = re.compile(r"[0-9a-f]{64}\Z")
 ACTIVATION_METADATA_SELECT = [
     "seq", "queue", "id", "author", "removed", "removed_by", "removed_at",
@@ -79,7 +81,7 @@ def retirement_id(item: str, seed_event: str, candidate: str, completion: str) -
 
 
 def _indexed_rows(queue_query, queue: str, field: str, value: str, limit: int,
-                  page_limit: int, label: str, *, identifier: str | None = None,
+                  page_limit: int, label: str, *, where: dict | None = None,
                   select: list[str] | None = None):
     """Yield one complete, consistently paged indexed query in descending order."""
     chosen = list(select) if select is not None else [
@@ -91,8 +93,8 @@ def _indexed_rows(queue_query, queue: str, field: str, value: str, limit: int,
         "select": chosen,
         "limit": limit,
     }}
-    if identifier is not None:
-        args["query"]["where"] = {"op": "eq", "field": "id", "value": identifier}
+    if where is not None:
+        args["query"]["where"] = where
     cursor = view_at = previous = None
     cursors = set()
     for _ in range(page_limit):
@@ -291,20 +293,35 @@ def _expected_chunks(group):
             for part in range(group["count"])}
 
 
-def _activation_groups(queue_query, item, limit, page_limit, *, payload=False, aborted=()):
+def _attempt_tombstones(queue_query, queue, candidate, identifiers, limit, page_limit, label):
+    """Check only the reserved ids of observed attempts in the exact candidate scope."""
+    found = set()
+    identifiers = sorted(identifiers)
+    for start in range(0, len(identifiers), MAX_IN_VALUES):
+        batch = identifiers[start:start + MAX_IN_VALUES]
+        where = {"op": "and", "args": [{"op": "eq", "field": "removed", "value": True},
+                                       {"op": "in", "field": "id", "values": batch}]}
+        for row in _indexed_rows(queue_query, queue, "candidate", candidate, limit, page_limit,
+                                 label, where=where):
+            identifier = row["id"]
+            if row.get("removed") is not True or identifier not in batch or identifier in found:
+                raise ConversionError(f"duplicate or out-of-scope catalog {label} tombstone")
+            _check_tombstone(row, label)
+            found.add(identifier)
+    return found
+
+
+def _activation_groups(queue_query, item, limit, page_limit, *, payload=False):
     """Read at most one live attempt per item, selecting payload only for recovery."""
     field, value = ("kind", "activation") if item is None else ("item", item)
-    groups, tombstones, seen = {}, set(), set()
+    groups, seen = {}, set()
     for row in _indexed_rows(queue_query, ACTIVATIONS_QUEUE, field, value, limit, page_limit,
-                             "activation intent", select=None if payload else ACTIVATION_METADATA_SELECT):
+                             "activation intent", where=_LIVE,
+                             select=None if payload else ACTIVATION_METADATA_SELECT):
         identifier = row["id"]
         if identifier in seen:
             raise ConversionError("duplicate catalog activation intent")
         seen.add(identifier)
-        if row.get("removed") is True:
-            _check_tombstone(row, "activation intent")
-            tombstones.add(identifier)
-            continue
         if payload:
             message = _live_message(row, "activation intent")
             body = message["body"]
@@ -345,7 +362,8 @@ def _activation_groups(queue_query, item, limit, page_limit, *, payload=False, a
         identities = {candidate, event_id, seed}
         abort_id = activation_abort_id(candidate, event_id)
         combined = expected | identities | {abort_id}
-        if abort_id in aborted:
+        if _attempt_tombstones(queue_query, ABORTS_QUEUE, candidate, {abort_id}, limit, page_limit,
+                               "activation abort"):
             raise ConversionError("aborted catalog activation still has live chunks after receipt removal")
         if (candidate in {event_id, seed} or len(combined) != group["count"] + len(identities) + 1
                 or request_ids & combined):
@@ -353,10 +371,12 @@ def _activation_groups(queue_query, item, limit, page_limit, *, payload=False, a
         request_ids.update(combined)
         live_ids = {row["id"] for row in group["parts"].values()}
         group["expected"] = expected
-        group["tombstoned"] = expected & tombstones
-        group["missing"] = expected - live_ids - tombstones
-        group["complete"] = len(live_ids) == group["count"]
-    return groups, tombstones
+        missing = expected - live_ids
+        group["tombstoned"] = _attempt_tombstones(queue_query, ACTIVATIONS_QUEUE, candidate, missing,
+                                                 limit, page_limit, "activation intent")
+        group["missing"] = missing - group["tombstoned"]
+        group["complete"] = not missing
+    return groups
 
 
 def _decode_activation(entry, schema):
@@ -396,13 +416,14 @@ def _abort_receipts(queue_query, item, limit, page_limit, *, attempt=None):
         field, value = "candidate", attempt["candidate"]
         identifier = activation_abort_id(value, attempt["event_id"])
     live, tombstones, seen = {}, set(), set()
+    where = _LIVE if identifier is None else {"op": "eq", "field": "id", "value": identifier}
     for row in _indexed_rows(queue_query, ABORTS_QUEUE, field, value, limit, page_limit,
-                             "activation abort", identifier=identifier):
+                             "activation abort", where=where):
         receipt_id = row["id"]
         if receipt_id in seen or (identifier is not None and receipt_id != identifier):
             raise ConversionError("duplicate or out-of-scope catalog activation abort receipt")
         seen.add(receipt_id)
-        if row.get("removed") is True:
+        if identifier is not None and row.get("removed") is True:
             _check_tombstone(row, "activation abort")
             tombstones.add(receipt_id)
             continue
@@ -438,14 +459,16 @@ def activation_writes(queue_query: QueueQuery, event: dict, schema: dict, *,
     live, removed = _abort_receipts(queue_query, item, limit, page_limit, attempt=attempt)
     if live or removed:
         raise ConversionError("catalog activation attempt was aborted")
-    live, removed = _abort_receipts(queue_query, item, limit, page_limit)
+    live, _ = _abort_receipts(queue_query, item, limit, page_limit)
     if live:
         raise ConversionError("finish catalog activation abort cleanup before starting a new attempt")
-    groups, tombstones = _activation_groups(queue_query, item, limit, page_limit, aborted=removed)
+    groups = _activation_groups(queue_query, item, limit, page_limit)
     group = groups.get(item)
     if group is not None and any(group[key] != attempt[key] for key in ATTEMPT_FIELDS):
         raise ConversionError("conflicting catalog activation intent: recover or abort the existing attempt")
-    if _expected_chunks(attempt) & tombstones:
+    if (group["tombstoned"] if group is not None else _attempt_tombstones(
+            queue_query, ACTIVATIONS_QUEUE, candidate["id"], _expected_chunks(attempt),
+            limit, page_limit, "activation intent")):
         raise ConversionError("catalog activation chunk ids have already been removed")
     return writes
 
@@ -503,7 +526,7 @@ def _tombstone_receipt(queue_query, item, candidate_id, limit, page_limit):
         # read. Only a fresh, exhausted lookup of this id can establish absence.
         field, value = _catalog_scope(item)
         for _ in _indexed_rows(queue_query, QUEUE, field, value, limit, page_limit,
-                               "catalog recheck", identifier=candidate_id):
+                               "catalog recheck", where={"op": "eq", "field": "id", "value": candidate_id}):
             raise ConversionError("retirement receipt is missing for catalog tombstone")
     return receipt
 
@@ -860,8 +883,8 @@ def abort_activation(queue_query: QueueQuery, schema: dict, item: str, *,
     _check_id(item, ITEM_ID, "item")
     _check_bounds(limit, page_limit)
     facts = {"snapshot_lookup": snapshot_lookup, "message_lookup": message_lookup}
-    receipts, removed = _abort_receipts(queue_query, item, limit, page_limit)
-    groups, _ = _activation_groups(queue_query, item, limit, page_limit, aborted=removed)
+    receipts, _ = _abort_receipts(queue_query, item, limit, page_limit)
+    groups = _activation_groups(queue_query, item, limit, page_limit)
     group = groups.get(item)
     candidates = list(_candidates(queue_query, item, limit, page_limit))
     if item in receipts:
@@ -877,8 +900,8 @@ def _catalog_evidence(queue_query, schema, item, limit, page_limit, **facts):
         _check_id(item, ITEM_ID, "item")
     _check_bounds(limit, page_limit)
     candidates = list(_candidates(queue_query, item, limit, page_limit))
-    receipts, removed = _abort_receipts(queue_query, item, limit, page_limit)
-    by_item, _ = _activation_groups(queue_query, item, limit, page_limit, aborted=removed)
+    receipts, _ = _abort_receipts(queue_query, item, limit, page_limit)
+    by_item = _activation_groups(queue_query, item, limit, page_limit)
     presence = _candidate_presence(candidates)
     for item_id, receipt in receipts.items():
         _validate_abort(queue_query, schema, receipt, by_item.pop(item_id, None), **presence, **facts)
@@ -901,10 +924,12 @@ def _catalog_evidence(queue_query, schema, item, limit, page_limit, **facts):
         group = by_item.pop(item_id, None)
         if group is None:
             thread = project_thread(queue_query, item_id, schema, **facts)
-            if removed and thread is not None and any(
-                    activation_abort_id(candidate["id"], row["id"]) in removed
-                    for row, body in thread["events"] if body["status"] == "open"):
-                raise ConversionError("aborted catalog activation conflicts with the work thread")
+            if thread is not None:
+                abort_ids = {activation_abort_id(candidate["id"], row["id"])
+                             for row, body in thread["events"] if body["status"] == "open"}
+                if _attempt_tombstones(queue_query, ABORTS_QUEUE, candidate["id"], abort_ids,
+                                       limit, page_limit, "activation abort"):
+                    raise ConversionError("aborted catalog activation conflicts with the work thread")
             yield candidate, thread, None, False
             continue
         if candidate["id"] != group["candidate"] or candidate["item"] != group["item"] or candidate["seed_event"] != group["seed_event"]:
@@ -930,9 +955,9 @@ def recover_activation(queue_query: QueueQuery, schema: dict, item: str, *,
     _check_id(item, ITEM_ID, "item")
     _check_bounds(limit, page_limit)
     facts = {"snapshot_lookup": snapshot_lookup, "message_lookup": message_lookup}
-    receipts, removed = _abort_receipts(queue_query, item, limit, page_limit)
+    receipts, _ = _abort_receipts(queue_query, item, limit, page_limit)
     receipt = receipts.get(item)
-    groups, _ = _activation_groups(queue_query, item, limit, page_limit, payload=receipt is None, aborted=removed)
+    groups = _activation_groups(queue_query, item, limit, page_limit, payload=receipt is None)
     group = groups.get(item)
     candidates = list(_candidates(queue_query, item, limit, page_limit))
     if receipt is not None:

@@ -2070,10 +2070,10 @@ SYMBOLIC_RANGE_ARGUMENTS = {
     ('kernel/query.py', 'evaluate', 0, 0): (
         "len(plan['order']) - 1", 'mechanism',
         'query ordering / reverse stable-sort pass begins at the last declared order key'),
-    ('kernel/queues.py', 'QueueStore._cover_query_index', 0, 0): (
+    ('kernel/queues.py', '_QueryKeys.cover', 0, 0): (
         'start + 1', 'mechanism',
         'queue query index / resume at the first sequence beyond the indexed coverage'),
-    ('kernel/queues.py', 'QueueStore._cover_query_index', 1, 0): (
+    ('kernel/queues.py', '_QueryKeys.cover', 1, 0): (
         'stop + 1', 'mechanism',
         'queue query index / stop at the inclusive end of the bounded backfill window'),
     ('kernel/queues.py', 'QueueStore._expire_operations', 0, 0): (

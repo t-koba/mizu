@@ -50,7 +50,10 @@ nothing here specially.
   candidate generation. Never continue a saved write from an aborted attempt.
   Live chunks and abort receipts have no age expiry; explicit removals retain
   30-day operation tombstones. The planner refuses the old attempt while its
-  abort receipt or tombstone exists. See [message policy](policies/messages.md#work_catalog)
+  abort receipt or tombstone exists. Active discovery uses live `kind` and `item`
+  scopes so finished cleanup does not consume its page budget. Checks for an
+  exact attempt use the tombstone-preserving `candidate` scope.
+  See [message policy](policies/messages.md#work_catalog)
   for exact schemas and retry rules.
 
   Discovery uses bounded indexed metadata queries (64 pages of up to 64 rows

@@ -56,6 +56,7 @@ retain_days = 30                         # body age, default 30; 0 disables age-
 # expire_with_ref_targets = ["evidence"]  # couple age expiry to refs into declared target queues
 operation_retain_days = 30               # operation age, default 30 with either body policy
 # query_indexes = ["title"]              # exact candidate scopes on declared scalar fields
+# query_live_indexes = ["title"]         # optional subset for explicit removed=false queries
 # retain_last = 1                        # keep newest N (no wake or age-expiry options)
 [queues.proposals.schema]                # optional; without it the body is any bounded JSON object
 title = {type = "string", max = 200, required = true}
@@ -502,22 +503,32 @@ reveals membership for the given key to an authorized reader, including for
 pending messages and explicit tombstones. Their body fields and `message`
 remain null, even if the field used in the scope is selected.
 
-The queue lock serializes index maintenance with append recovery and
-retention. Once covered, a scoped page seeks only matching sequences in its
-retained view. A per-value witness count is maintained with those keys; the
-signed continuation carries the number of source candidates consumed,
-independent of `where` filters, and the exhausted page refuses a mismatch.
-Thus a missing candidate cannot make a fully paged scope appear complete,
-while a fresh `limit: 1` page avoids an all-history count. Continue while
-`pending` is true; partial pages are not completeness proofs. Explicit removal
-preserves the indexed key; retention expires it with the candidate. For an
-existing queue or a newly indexed field, each scoped request checks at most 64
-sequence positions of backfill. An incomplete backfill returns busy without a
-partial page; retry. An unexplained gap during backfill or retained removal
-whose key cannot be recovered refuses the query. Keep the index with the
-queue files: once a body is removed its key may exist only in the index.
-Dropping all configured indexes retires the index file on the next queue
-mutation. A rebuilt index or changed declaration invalidates scoped cursors.
+A queue can also declare `query_live_indexes = ["topic"]` (default `[]`), a
+subset of `query_indexes`. For a scope on one of those fields, an explicit
+`"where":{"op":"eq","field":"removed","value":false}` (alone or in an `and`
+chain) seeks a separate index of retained, non-removed messages. Tombstones and
+pruned positions then cost no examined rows. The predicate still runs, and
+pending messages are still candidates with hidden bodies. Without that scope
+and explicit predicate, the query uses the ordinary source, including any
+retained tombstones. No live-only behavior is inferred through `or`, `not`, or
+joins.
+
+The queue lock serializes index maintenance with append and removal recovery
+and retention. Each indexed source maintains its own per-value witness count;
+the signed continuation tracks candidates consumed before filtering, and the
+exhausted page refuses a mismatch. Continue while `pending` is true: partial
+pages do not prove completeness. Removal preserves the ordinary key but drops
+the live key. Retention expires both with their candidates.
+
+Each scoped request checks at most 64 sequence positions when backfilling its
+source. An incomplete backfill returns busy without a partial page; retry.
+An unexplained gap refuses either source. A proven historical removal whose
+key is unknown blocks ordinary scopes for that field but does not block live
+scopes. Upgrading an existing index preserves its ordinary keys and backfills
+live fields from retained messages. Keep the index with the queue files: a
+removed body's key may exist only there. Dropping all configured indexes
+retires the index file on the next queue mutation. Rebuilding an indexed
+source or changing the index declaration invalidates its scoped cursors.
 
 Selectable metadata: `seq`, `queue`, `id`, `author`, `at`, `deliver_at`,
 `replaces`, `replaced_by`, `removed`, `removed_by`, `removed_at`. Declared
@@ -537,10 +548,10 @@ Replacement does not remove a row; both links are available where recorded.
 The view stops above the processed retention boundary. An explicit removal
 inside that view contributes only its recorded id (if present), sequence,
 queue, remover and removal time; other values are null. A retention-pruned
-hole with durable proof is skipped: it counts as an examined candidate and
-advances the continuation without rescanning, so sparse pages stay bounded and
-stable. A gap without a recorded tombstone or pruned proof above the boundary
-is refused, not silently skipped.
+hole with durable proof is skipped. If the source includes the position, it
+counts as an examined candidate and advances the continuation without rescanning.
+A gap without a recorded tombstone or pruned proof above the boundary is
+refused, not silently skipped.
 
 The `where` expression supports `eq`, `lt`, `le`, `gt`, `ge` (`field`, `value`),
 `between` (`field`, `low`, `high`, inclusive), `in` (`field`, `values`), and

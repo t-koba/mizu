@@ -14,7 +14,7 @@ Layout under the project root:
   queues/<queue>/removed/<seq:020d>.json   derived: who removed <seq> and when
   queues/<queue>/query-key.json           lazy continuation key, retired before message,
                                            incoming-reference or delivery-view changes
-  queues/<queue>/query-index.sqlite3      opt-in scalar candidate keys and per-value witnesses
+  queues/<queue>/query-index.sqlite3      opt-in scalar candidate/live keys and per-value witnesses
   queues/<queue>/operations/<op:020d>.json  immutable versioned request facts and fingerprint
   queues/<queue>/operation.json            operation head, clock and bounded expiry range
   queues/<queue>/dead-{0,1}/<seq>.json      dead identities rotating via dead.json
@@ -240,6 +240,7 @@ class Queue:
     remove_wake: bool = False
     operation_retain_days: int = DEFAULT_OPERATION_RETAIN_DAYS
     query_indexes: tuple[str, ...] = ()
+    query_live_indexes: tuple[str, ...] = ()
     expire_unread: bool = False
     expire_with_ref_targets: tuple[str, ...] = ()
 
@@ -291,7 +292,8 @@ def parse_queues(raw: Any) -> Mapping[str, Queue]:
         _name(name, where)
         _keys(spec, frozenset({"write", "read", "wake", "retain_days", "retain_last",
                                "schema", "replace", "remove", "remove_wake", "operation_retain_days",
-                               "query_indexes", "expire_unread", "expire_with_ref_targets"}), where)
+                               "query_indexes", "query_live_indexes", "expire_unread",
+                               "expire_with_ref_targets"}), where)
         write = _principals(spec.get("write"), f"{where}.write")
         read = _principals(spec.get("read"), f"{where}.read")
         wake = _principals(spec["wake"], f"{where}.wake") if "wake" in spec else ()
@@ -355,10 +357,16 @@ def parse_queues(raw: Any) -> Mapping[str, Queue]:
                 or len(set(indexes)) != len(indexes)):
             raise ConfigError(f"{where}.query_indexes must list at most {MAX_QUERY_INDEXES} "
                               "distinct declared scalar fields")
+        live_indexes = spec.get("query_live_indexes", [])
+        if (not isinstance(live_indexes, list) or len(live_indexes) > len(indexes)
+                or any(not isinstance(key, str) or key not in indexes for key in live_indexes)
+                or len(set(live_indexes)) != len(live_indexes)):
+            raise ConfigError(f"{where}.query_live_indexes must be a distinct subset of query_indexes")
         result[name] = Queue(name=name, write=write, read=read, wake=wake, retain_days=days,
                              retain_last=retain_last, fields=MappingProxyType(fields),
                              replace=replace, remove=remove, remove_wake=remove_wake,
                              operation_retain_days=operation_days, query_indexes=tuple(sorted(indexes)),
+                             query_live_indexes=tuple(sorted(live_indexes)),
                              expire_unread=expire_unread, expire_with_ref_targets=tuple(ref_targets))
     return MappingProxyType(result)
 
@@ -433,6 +441,113 @@ class _Retention:
     legacy_scanned: int | None = None
     legacy_next: int | None = None
     compact_from: int | None = None
+
+
+@dataclasses.dataclass(frozen=True)
+class _QueryKeys:
+    """One indexed source and its independent coverage and per-value witness."""
+
+    db: sqlite3.Connection
+    live: bool = False
+
+    def _execute(self, sql: str, params: tuple = ()) -> sqlite3.Cursor:
+        # Only the fixed internal table prefix is interpolated.
+        return self.db.execute(sql.format(p="live_" if self.live else ""), params)
+
+    def create(self) -> None:
+        self._execute("CREATE TABLE {p}coverage (field TEXT PRIMARY KEY, kind TEXT NOT NULL, "
+                      "head INTEGER NOT NULL, epoch TEXT NOT NULL) WITHOUT ROWID")
+        self._execute("CREATE TABLE {p}keys (seq INTEGER NOT NULL, field TEXT NOT NULL, value BLOB, "
+                      "PRIMARY KEY (seq, field)) WITHOUT ROWID")
+        self._execute("CREATE INDEX {p}candidates ON {p}keys (field, value, seq)")
+        self._execute("CREATE TABLE {p}witness (field TEXT NOT NULL, value BLOB NOT NULL, "
+                      "count INTEGER NOT NULL, PRIMARY KEY (field, value)) WITHOUT ROWID")
+
+    def declare(self, declaration: Queue) -> tuple[str, ...]:
+        names = declaration.query_live_indexes if self.live else declaration.query_indexes
+        fields = {name: declaration.fields[name].type for name in names}
+        for name, kind in self._execute("SELECT field, kind FROM {p}coverage").fetchall():
+            if fields.get(name) == kind:
+                del fields[name]
+            else:
+                self._execute("DELETE FROM {p}keys WHERE field=?", (name,))
+                self._execute("DELETE FROM {p}witness WHERE field=?", (name,))
+                self._execute("DELETE FROM {p}coverage WHERE field=?", (name,))
+        for name, kind in fields.items():
+            self._execute("INSERT INTO {p}coverage VALUES (?, ?, 0, ?)",
+                          (name, kind, secrets.token_hex(16)))
+        return names
+
+    def record(self, seq: int, field: str, value: bytes) -> None:
+        old = self._execute("SELECT value FROM {p}keys WHERE seq=? AND field=?", (seq, field)).fetchone()
+        if old is not None:
+            if old[0] == value:
+                return
+            self._decrement(field, old[0])
+        self._execute("INSERT OR REPLACE INTO {p}keys VALUES (?, ?, ?)", (seq, field, value))
+        self._execute("INSERT INTO {p}witness VALUES (?, ?, 1) "
+                      "ON CONFLICT (field, value) DO UPDATE SET count=count+1", (field, value))
+
+    def _decrement(self, field: str, value: bytes | None) -> None:
+        if value is not None:
+            self._execute("UPDATE {p}witness SET count=count-1 WHERE field=? AND value=?", (field, value))
+            self._execute("DELETE FROM {p}witness WHERE field=? AND value=? AND count<=0", (field, value))
+
+    def expire(self, start: int, stop: int) -> None:
+        for field, value in self._execute("SELECT field, value FROM {p}keys WHERE seq BETWEEN ? AND ?",
+                                          (start, stop)):
+            self._decrement(field, value)
+        self._execute("DELETE FROM {p}keys WHERE seq BETWEEN ? AND ?", (start, stop))
+
+    def appended(self, seq: int) -> None:
+        self._execute("UPDATE {p}coverage SET head=? WHERE head=?", (seq, seq - 1))
+
+    def cover(self, store: QueueStore, declaration: Queue, field: QueueField,
+              head: int, retention: _Retention) -> str:
+        if retention.legacy_next is not None:
+            raise Busy("Queue retention history is still being reconciled")
+        queue, name = declaration.name, field.name
+        with self.db:
+            self.declare(declaration)
+            covered, epoch = self._execute("SELECT head, epoch FROM {p}coverage WHERE field=?", (name,)).fetchone()
+            if (type(covered) is not int or not 0 <= covered <= head
+                    or not isinstance(epoch, str) or not _ID.fullmatch(epoch)):
+                raise Denied("Invalid queue query index coverage")
+            start = max(covered, retention.seq)
+            stop = min(head, start + MAX_QUERY_INDEX_SCAN)
+            for seq in range(start + 1, stop + 1):
+                message = store._message(queue, seq)
+                if message is not None:
+                    self.record(seq, name, store._index_value(field, message.get("body")))
+                elif store._removed_record_present(queue, seq):
+                    if store._removed(queue, seq) is None:
+                        raise Denied("Corrupt queue removal fact")
+                    if not self.live:
+                        # Preserve a key already recorded by removal. SQL NULL
+                        # marks a historical removal whose key is unknown.
+                        self._execute("INSERT OR IGNORE INTO keys VALUES (?, ?, NULL)", (seq, name))
+                elif not store._pruned(queue, seq):
+                    raise Denied(f"Unexplained queue sequence gap at {seq}")
+            if stop != covered:
+                self._execute("UPDATE {p}coverage SET head=? WHERE field=?", (stop, name))
+        if stop < head:
+            raise Busy("Queue query index backfill is incomplete; retry")
+        if not self.live and self.sequences(name, None, retention.seq, head).fetchone() is not None:
+            raise Denied("Queue query index cannot scope a historical removal")
+        return epoch
+
+    def sequences(self, field: str, value: bytes | None, prefix: int, start: int) -> sqlite3.Cursor:
+        return self._execute("SELECT seq FROM {p}keys INDEXED BY {p}candidates "
+                             "WHERE field=? AND value IS ? AND seq>? AND seq<=? ORDER BY seq DESC",
+                             (field, value, prefix, start))
+
+    def count(self, field: str, value: bytes) -> int:
+        """Read the maintained candidate total for a scope in bounded work."""
+        found = self._execute("SELECT count FROM {p}witness WHERE field=? AND value=?", (field, value)).fetchone()
+        expected = found[0] if found is not None else 0
+        if type(expected) is not int or expected < 0:
+            raise Denied("Queue query index witness is corrupt")
+        return expected
 
 
 class QueueStore:
@@ -514,72 +629,37 @@ class QueueStore:
                 if version == 0 and create:
                     with db:
                         db.execute("BEGIN")
-                        db.execute("CREATE TABLE coverage (field TEXT PRIMARY KEY, kind TEXT NOT NULL, "
-                                   "head INTEGER NOT NULL, epoch TEXT NOT NULL) WITHOUT ROWID")
-                        db.execute("CREATE TABLE keys (seq INTEGER NOT NULL, field TEXT NOT NULL, value BLOB, "
-                                   "PRIMARY KEY (seq, field)) WITHOUT ROWID")
-                        db.execute("CREATE INDEX candidates ON keys (field, value, seq)")
-                        db.execute("CREATE TABLE witness (field TEXT NOT NULL, value BLOB NOT NULL, "
-                                   "count INTEGER NOT NULL, PRIMARY KEY (field, value)) WITHOUT ROWID")
-                        db.execute("PRAGMA user_version=2")
+                        _QueryKeys(db).create()
+                        _QueryKeys(db, live=True).create()
+                        db.execute("PRAGMA user_version=3")
                     sync_dir(path.parent)
                     sync_dir(path.parent.parent)
-                    version = 2
-                if version == 1:
-                    # One-time upgrade: version 1 has keys and coverage but no
-                    # per-scope witness. Preserve tombstones by counting the
-                    # retained keys rather than rebuilding from messages.
+                    version = 3
+                if version in (1, 2):
                     with db:
-                        db.execute("CREATE TABLE IF NOT EXISTS witness "
-                                   "(field TEXT NOT NULL, value BLOB NOT NULL, "
-                                   "count INTEGER NOT NULL, PRIMARY KEY (field, value)) WITHOUT ROWID")
-                        db.execute("DELETE FROM witness")
-                        db.execute("INSERT INTO witness(field, value, count) "
-                                   "SELECT field, value, COUNT(*) FROM keys "
-                                   "WHERE value IS NOT NULL GROUP BY field, value")
-                        db.execute("PRAGMA user_version=2")
+                        db.execute("BEGIN")
+                        if version == 1:
+                            # Count retained keys (including tombstones), not
+                            # messages, to restore the old per-scope witness.
+                            db.execute("CREATE TABLE IF NOT EXISTS witness "
+                                       "(field TEXT NOT NULL, value BLOB NOT NULL, "
+                                       "count INTEGER NOT NULL, PRIMARY KEY (field, value)) WITHOUT ROWID")
+                            db.execute("DELETE FROM witness")
+                            db.execute("INSERT INTO witness(field, value, count) "
+                                       "SELECT field, value, COUNT(*) FROM keys "
+                                       "WHERE value IS NOT NULL GROUP BY field, value")
+                        # Existing keys mix bodies and tombstones. Leave them
+                        # intact and start live coverage empty for bounded backfill.
+                        _QueryKeys(db, live=True).create()
+                        db.execute("PRAGMA user_version=3")
                     sync_dir(path.parent)
                     sync_dir(path.parent.parent)
-                    version = 2
-                if version != 2:
+                    version = 3
+                if version != 3:
                     raise Denied("Unknown queue query index format")
                 yield db
         except (sqlite3.Error, OSError) as exc:
             raise Denied("Queue query index unavailable") from exc
-
-    @staticmethod
-    def _index_fields(db: sqlite3.Connection, declaration: Queue) -> None:
-        # Reuse coverage, keys and the per-scope witness only for fields with
-        # the same encoding. The witness holds one bounded count per indexed
-        # value; deleting its rows with the keys keeps cursors stable because
-        # the coverage epoch (in the revision) still changes.
-        db.execute("CREATE TABLE IF NOT EXISTS witness (field TEXT NOT NULL, value BLOB NOT NULL, "
-                   "count INTEGER NOT NULL, PRIMARY KEY (field, value)) WITHOUT ROWID")
-        fields = {name: declaration.fields[name].type for name in declaration.query_indexes}
-        for name, kind in db.execute("SELECT field, kind FROM coverage").fetchall():
-            if fields.get(name) == kind:
-                del fields[name]
-            else:
-                db.execute("DELETE FROM keys WHERE field=?", (name,))
-                db.execute("DELETE FROM witness WHERE field=?", (name,))
-                db.execute("DELETE FROM coverage WHERE field=?", (name,))
-        if fields:
-            db.executemany("INSERT INTO coverage VALUES (?, ?, 0, ?)",
-                           ((name, kind, secrets.token_hex(16)) for name, kind in fields.items()))
-
-    @staticmethod
-    def _witness_inc(db: sqlite3.Connection, field: str, value: bytes) -> None:
-        if value is None:
-            return
-        db.execute("INSERT OR IGNORE INTO witness VALUES (?, ?, 0)", (field, value))
-        db.execute("UPDATE witness SET count=count+1 WHERE field=? AND value=?", (field, value))
-
-    @staticmethod
-    def _witness_dec(db: sqlite3.Connection, field: str, value: bytes | None) -> None:
-        if value is None:
-            return
-        db.execute("UPDATE witness SET count=count-1 WHERE field=? AND value=?", (field, value))
-        db.execute("DELETE FROM witness WHERE field=? AND value=? AND count<=0", (field, value))
 
     @staticmethod
     def _index_value(field: QueueField, body: Any) -> bytes:
@@ -605,101 +685,42 @@ class QueueStore:
             self._unlink_synced(entry_path)
 
     def _index_message(self, declaration: Queue | None, message: Mapping, *, append: bool) -> None:
+        seq = message["seq"]
         if declaration is None:
+            if not append:
+                # A pending removal can replay after a declaration disappears.
+                with self._query_index(message["queue"], create=False) as db:
+                    if db is not None:
+                        with db:
+                            _QueryKeys(db, live=True).expire(seq, seq)
             return
         if not declaration.query_indexes:
-            # A declaration change retires the no-longer-used derived index
-            # on the next queue mutation, rather than retaining dead state.
             self._drop_query_index(declaration.name)
             return
-        seq = message["seq"]
         if not append and seq <= self._retained(declaration.name):
             return
         with self._query_index(declaration.name, create=True) as db, db:
-            self._index_fields(db, declaration)
-            for name in declaration.query_indexes:
-                value = self._index_value(declaration.fields[name], message["body"])
-                old = db.execute("SELECT value FROM keys WHERE seq=? AND field=?",
-                                 (seq, name)).fetchone()
-                if old is None:
-                    db.execute("INSERT INTO keys VALUES (?, ?, ?)", (seq, name, value))
-                    self._witness_inc(db, name, value)
-                elif old[0] != value:
-                    self._witness_dec(db, name, old[0])
-                    self._witness_inc(db, name, value)
-                    db.execute("INSERT OR REPLACE INTO keys VALUES (?, ?, ?)", (seq, name, value))
-            if append:
-                db.execute("UPDATE coverage SET head=? WHERE head=?", (seq, seq - 1))
+            for live in (False, True):
+                keys = _QueryKeys(db, live)
+                names = keys.declare(declaration)
+                if live and not append:
+                    # The operation intent prevents queries until the body is
+                    # unlinked. Replay cannot reinsert an already removed key.
+                    keys.expire(seq, seq)
+                    continue
+                for name in names:
+                    keys.record(seq, name, self._index_value(declaration.fields[name], message["body"]))
+                if append and names:
+                    keys.appended(seq)
 
     def _expire_query_keys(self, queue: str, start: int, stop: int) -> None:
-        # Include databases left by a declaration change; their keys do not
-        # outlive the retained position even if no scoped query uses them now.
-        # The per-scope witness is decremented with the keys so a later scoped
-        # query can refuse a missing candidate instead of serving a partial page.
+        # Include databases left by a declaration change; keys and witnesses
+        # do not outlive their retained positions.
         with self._query_index(queue, create=False) as db:
             if db is not None:
                 with db:
-                    rows = db.execute("SELECT field, value FROM keys WHERE seq BETWEEN ? AND ? "
-                                      "AND value IS NOT NULL", (start, stop)).fetchall()
-                    for field, value in rows:
-                        self._witness_dec(db, field, value)
-                    db.execute("DELETE FROM keys WHERE seq BETWEEN ? AND ?", (start, stop))
-
-    def _cover_query_index(self, db: sqlite3.Connection, declaration: Queue, name: str,
-                           head: int, retention: _Retention) -> str:
-        if retention.legacy_next is not None:
-            raise Busy("Queue retention history is still being reconciled")
-        queue = declaration.name
-        with db:
-            self._index_fields(db, declaration)
-            covered, epoch = db.execute("SELECT head, epoch FROM coverage WHERE field=?", (name,)).fetchone()
-            if (type(covered) is not int or not 0 <= covered <= head
-                    or not isinstance(epoch, str) or not _ID.fullmatch(epoch)):
-                raise Denied("Invalid queue query index coverage")
-            start = max(covered, retention.seq)
-            stop = min(head, start + MAX_QUERY_INDEX_SCAN)
-            for seq in range(start + 1, stop + 1):
-                message = self._message(queue, seq)
-                if message is not None:
-                    value = self._index_value(declaration.fields[name], message.get("body"))
-                    old = db.execute("SELECT value FROM keys WHERE seq=? AND field=?",
-                                     (seq, name)).fetchone()
-                    if old is None:
-                        db.execute("INSERT INTO keys VALUES (?, ?, ?)", (seq, name, value))
-                        self._witness_inc(db, name, value)
-                    elif old[0] != value:
-                        self._witness_dec(db, name, old[0])
-                        self._witness_inc(db, name, value)
-                        db.execute("INSERT OR REPLACE INTO keys VALUES (?, ?, ?)", (seq, name, value))
-                elif self._removed_record_present(queue, seq):
-                    if self._removed(queue, seq) is None:
-                        raise Denied("Corrupt queue removal fact")
-                    # An explicit removal during backfill may already have
-                    # preserved its key. SQL NULL marks only an unknown key.
-                    db.execute("INSERT OR IGNORE INTO keys VALUES (?, ?, NULL)", (seq, name))
-                elif not self._pruned(queue, seq):
-                    raise Denied(f"Unexplained queue sequence gap at {seq}")
-            if stop != covered:
-                db.execute("UPDATE coverage SET head=? WHERE field=?", (stop, name))
-        if stop < head:
-            raise Busy("Queue query index backfill is incomplete; retry")
-        if db.execute("SELECT 1 FROM keys INDEXED BY candidates WHERE field=? AND value IS NULL AND seq>? AND seq<=? LIMIT 1",
-                      (name, retention.seq, head)).fetchone() is not None:
-            raise Denied("Queue query index cannot scope a historical removal")
-        return epoch
-
-    @staticmethod
-    def _query_witness_count(db: sqlite3.Connection, field: str, value: bytes) -> int:
-        """Read the maintained candidate total for a scope in bounded work."""
-        try:
-            found = db.execute("SELECT count FROM witness WHERE field=? AND value=?",
-                               (field, value)).fetchone()
-        except sqlite3.Error as exc:
-            raise Denied("Queue query index witness is unavailable") from exc
-        expected = found[0] if found is not None else 0
-        if type(expected) is not int or expected < 0:
-            raise Denied("Queue query index witness is corrupt")
-        return expected
+                    _QueryKeys(db).expire(start, stop)
+                    _QueryKeys(db, live=True).expire(start, stop)
 
     def _body(self, declaration: Queue, body: Any) -> dict:
         if not isinstance(body, Mapping) or any(not isinstance(key, str) for key in body):

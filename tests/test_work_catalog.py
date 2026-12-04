@@ -552,7 +552,8 @@ class WorkCatalog(unittest.TestCase):
                     self.assertEqual([entry["item"] for entry in result["active"]], [ITEM_B])
                     self.assertEqual(result["stale"], [])
                     fresh_queries = [queue for queue, _, cursor in self.reads if cursor is None]
-                    self.assertEqual(fresh_queries, [catalog.QUEUE, catalog.ABORTS_QUEUE, catalog.ACTIVATIONS_QUEUE,
+                    self.assertEqual(fresh_queries, [catalog.QUEUE, catalog.ABORTS_QUEUE,
+                                                     catalog.ACTIVATIONS_QUEUE, catalog.ABORTS_QUEUE,
                                                      catalog.RETIREMENTS_QUEUE, catalog.QUEUE, "work"])
                     # Observe without another retention pass on either queue.
                     self.assertIsNone(self.store._message(catalog.RETIREMENTS_QUEUE, proof["seq"]))
@@ -851,6 +852,29 @@ class WorkCatalog(unittest.TestCase):
                 active, = self.project(item=ITEM_B)["active"]
                 self.assertEqual(active["id"], new[1]["id"])
                 self.assertNotEqual(active["id"], candidate_id)
+
+    def test_cleaned_aborts_do_not_spend_the_active_page_budget(self):
+        bounds = {"limit": 2, "page_limit": 1}
+        _write_all(self, self.plan(self.seed, **bounds))
+        baseline = self.project(**bounds)
+        self.assertEqual([entry["item"] for entry in baseline["active"]], [ITEM_A])
+        for seq in range(2, 6):
+            abandoned = event("item", ITEM_B, 1, seq, body="\x01" * 32768)
+            chunks, _, _ = self.plan(abandoned, **bounds)
+            self.assertGreater(len(chunks), 1)
+            self.write(chunks[0])
+            receipt, = self.abort(**bounds)["writes"]
+            self.write(receipt)
+            for expected in (chunks[0]["id"], receipt["id"]):
+                cleanup = catalog.recover_activation(self.query, SCHEMA, ITEM_B, **bounds)
+                self.assertEqual(cleanup, {"writes": (), "remove": [{"id": expected}]})
+                self.store.remove(expected, "role:worker")
+            self.assertEqual(self.project(**bounds), baseline)
+            with self.assertRaisesRegex(catalog.ConversionError, "attempt was aborted"):
+                self.plan(abandoned, **bounds)
+        fresh = event("item", ITEM_B, 1, 6)
+        _write_all(self, self.plan(fresh, **bounds))
+        self.assertCountEqual([entry["item"] for entry in self.project(**bounds)["active"]], [ITEM_A, ITEM_B])
 
     def partial_abort_fixture(self, *, complete=False):
         work = event("item", ITEM_B, 1, 2, body="\N{GRINNING FACE}" * 32768,

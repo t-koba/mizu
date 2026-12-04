@@ -45,7 +45,7 @@ from typing import Iterator, Mapping
 from ..errors import Busy, Denied
 from ..fs import atomic_write, canonical, digest, loads_finite, now, safe_read
 from . import query as engine
-from .queues import MAX_MESSAGE_BYTES, MAX_REFS, QueueField, QueueStore, _Retention, _instant, allows
+from .queues import MAX_MESSAGE_BYTES, MAX_REFS, QueueField, QueueStore, _QueryKeys, _Retention, _instant, allows
 
 #: Fixed work bounds; only the result limit can be lowered by the caller.
 MAX_ROWS = 64
@@ -134,15 +134,13 @@ def _removal_fact(store: QueueStore, queue: str, seq: int) -> dict | None:
 
 @dataclasses.dataclass(frozen=True)
 class _Candidates:
-    db: sqlite3.Connection
+    keys: _QueryKeys
     field: QueueField
     value: bytes
     epoch: str
 
     def sequences(self, prefix: int, start: int) -> sqlite3.Cursor:
-        return self.db.execute("SELECT seq FROM keys INDEXED BY candidates "
-                               "WHERE field=? AND value=? AND seq>? AND seq<=? ORDER BY seq DESC",
-                               (self.field.name, self.value, prefix, start))
+        return self.keys.sequences(self.field.name, self.value, prefix, start)
 
 
 @dataclasses.dataclass(frozen=True)
@@ -199,6 +197,8 @@ class _SequenceSource:
             row[MESSAGE] = None
         body = {}
         if message is None:
+            if self.candidates is not None and self.candidates.keys.live:
+                raise Denied("Queue live index points to a missing message")
             fact = _removal_fact(self.store, self.queue, seq)
             if fact is not None:
                 if fact.get("id") is None:
@@ -486,6 +486,15 @@ def _schemas_for(body_fields: dict[str, str], include_message: bool) -> dict[str
     return {RELATION: messages, REFERENCES: references, DELIVERIES: deliveries}
 
 
+def _requires_live(predicate: dict | None) -> bool:
+    """Recognize only explicit positive equality on the root row."""
+    if predicate is None:
+        return False
+    if predicate["op"] == "and":
+        return any(_requires_live(term) for term in predicate["args"])
+    return predicate == {"op": "eq", "field": "removed", "value": False}
+
+
 def query_queue(store: QueueStore, queue: str, actor: str, *, query: dict,
                 cursor: str | None = None) -> dict:
     declaration = store._grant(queue, actor, write=False)
@@ -546,6 +555,9 @@ def query_queue(store: QueueStore, queue: str, actor: str, *, query: dict,
                     visible=lambda _name, row: row, visibility_id="preflight",
                     max_rows=MAX_ROWS, max_bytes=MAX_BYTES)
 
+    live = (scope_field is not None and scope_field.name in declaration.query_live_indexes
+            and _requires_live(user_where))
+
     # Capture now once for retention housekeeping and first-page view
     # consistency: the first page views as of this instant, while a
     # continuation retains its original view time and housekeeping still uses
@@ -588,6 +600,8 @@ def query_queue(store: QueueStore, queue: str, actor: str, *, query: dict,
         if scope_field is not None:
             visibility_view.append([scope, [dataclasses.asdict(declaration.fields[name])
                                             for name in declaration.query_indexes]])
+            if declaration.query_live_indexes:
+                visibility_view.append(declaration.query_live_indexes)
         if joined:
             # A reference join can depend on read grants in any queue named
             # by an incoming pointer. Bind the complete configured read view
@@ -610,9 +624,10 @@ def query_queue(store: QueueStore, queue: str, actor: str, *, query: dict,
             candidates = None
             expected_candidates = None
             if scope_field is not None:
-                epoch = store._cover_query_index(db, declaration, scope_field.name, head, retention)
-                expected_candidates = store._query_witness_count(db, scope_field.name, scope_value)
-                candidates = _Candidates(db, scope_field, scope_value, epoch)
+                keys = _QueryKeys(db, live)
+                epoch = keys.cover(store, declaration, scope_field, head, retention)
+                expected_candidates = keys.count(scope_field.name, scope_value)
+                candidates = _Candidates(keys, scope_field, scope_value, epoch)
             source = _SequenceSource(store, queue, body_fields, include_message, stamp, visibility,
                                      head, retention, candidates)
             relations = {RELATION: source}

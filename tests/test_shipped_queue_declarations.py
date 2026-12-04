@@ -47,6 +47,7 @@ class ShippedQueueDeclarations(unittest.TestCase):
         self.assertEqual(catalog.wake, ())
         activations = example["work_catalog_activations"]
         self.assertEqual(activations.query_indexes, ("candidate", "item", "kind"))
+        self.assertEqual(activations.query_live_indexes, ("item", "kind"))
         self.assertEqual(activations.retain_days, 0)
         self.assertEqual(activations.operation_retain_days, 30)
         self.assertEqual(set(activations.read), {"role:*", "operator", "host"})
@@ -56,6 +57,7 @@ class ShippedQueueDeclarations(unittest.TestCase):
         self.assertEqual(activations.wake, ())
         aborts = example["work_catalog_activation_aborts"]
         self.assertEqual(aborts.query_indexes, ("candidate", "item", "kind"))
+        self.assertEqual(aborts.query_live_indexes, ("item", "kind"))
         self.assertEqual(aborts.retain_days, 0)
         self.assertEqual(aborts.operation_retain_days, 30)
         self.assertEqual(set(aborts.read), {"role:*", "operator", "host"})
