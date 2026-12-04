@@ -1,8 +1,10 @@
 """Immutable publication identity/evidence; no retries or remote reconciliation.
 
 Records live in project evidence/publications, outside the workspace. Callers
-hold the per-ID kernel lock across inspection and dispatch. Each JSON record is
-create-only and read with a fixed 8 KiB no-follow bound. A dispatch marker is a
+hold the per-ID kernel lock across inspection and dispatch. Its stable lock
+inode is created before the first record write and deliberately survives a
+failed attempt; lock-only state is not publication evidence. Each JSON record
+is create-only and read with a fixed 8 KiB no-follow bound. A dispatch marker is a
 conservative point of no return: without a valid receipt it requires manual
 reconciliation, even if the process died before actually starting the adapter.
 
@@ -53,7 +55,7 @@ from pathlib import Path
 
 from . import lineage, process
 from .config import PublicationEvidence
-from .errors import Denied, LimitExceeded
+from .errors import Denied, LimitExceeded, MissingPublicationReceipt
 from .fs import (DIGEST, canonical, digest, identifier, loads_finite,
                  lock as kernel_lock, mkdir, now, safe_read, sync_dir, write_json)
 
@@ -502,7 +504,9 @@ class Publication:
 
     @property
     def lock(self) -> Path:
-        # fs.lock creates its parent and lock file: screen before either.
+        # This stable synchronization inode is created before intent/receipt
+        # writes and deliberately remains after failures; its existence is not
+        # publication evidence. Screen before the lock helper creates it.
         self._check_directories()
         return self.root / (self.id + ".lock")
 
@@ -542,8 +546,9 @@ class Publication:
     def read_receipt(cls, project_root: Path, publication_id: str) -> dict:
         """Read and validate one completed receipt by its stable ID.
 
-        This is a bounded, no-follow read only: missing or uncertain publication
-        evidence is refused, never reconstructed from a branch head. Repeated
+        This is a bounded, no-follow read only: an absent receipt raises
+        ``MissingPublicationReceipt`` (a denied, unresolved state), and uncertain
+        evidence is refused; nothing is reconstructed from a branch head. Repeated
         reads of unchanged bytes reuse the bounded validation cache of
         ``_validated_receipt``; metadata changes alone never authorize reuse.
         """
@@ -573,7 +578,7 @@ class Publication:
         store._check_directories()
         raws = {kind: store._read_raw(kind, observed)
                 for kind in ("intent", "dispatch", "receipt")}
-        if all(value is None for value in raws.values()):
+        if raws["receipt"] is None:
             raws["external"] = store._read_raw("external", observed)
         key_parts = tuple(
             (kind, observed[kind][1] if observed is not None and kind in observed
@@ -587,16 +592,21 @@ class Publication:
                 _VALIDATED_RECEIPTS.move_to_end(key)
                 return deepcopy(cached)
         if raws.get("external") is not None:
+            if any(raws.get(kind) is not None for kind in ("intent", "dispatch", "receipt")):
+                raise Denied(f"Conflicting publication evidence: {publication_id}")
             external = _parse_record(raws["external"], "external", publication_id)
             validated = _external_record(external, publication_id)
         else:
+            if raws.get("receipt") is None:
+                raise MissingPublicationReceipt(
+                    f"Publication receipt unavailable or unresolved: {publication_id}")
             def parse(kind):
                 return (_parse_record(raws[kind], kind, publication_id)
                         if raws[kind] is not None else None)
             intent = parse("intent")
             dispatched = parse("dispatch")
             receipt = parse("receipt")
-            if intent is None or dispatched is None or receipt is None:
+            if intent is None or dispatched is None:
                 raise Denied(f"Publication receipt unavailable or unresolved: {publication_id}")
             from .vcs import PUBLISH_OPS, check_branch
             if intent.get("schema") == 1:

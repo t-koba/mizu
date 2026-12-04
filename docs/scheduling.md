@@ -877,6 +877,17 @@ Registration requires `[vcs].poll_enabled = true` and a configured trusted
 adapter, otherwise it fails closed. An active polling daemon is needed to
 observe new results; disabling polling later leaves existing waits unresolved
 until polling resumes (already retained evidence remains deliverable).
+An exact receipt that is truly absent is unresolved, not successful evidence:
+new wait registration still refuses it, replay keeps the stored item history
+readable, and held-wait liveness reports `unknown` with
+`publication_receipt_missing`. Exact-SHA polling, evidence delivery and
+acknowledgement still require the receipt; terminal CI evidence is not served
+from receipt-less history. Reconciliation never resolves that wait. Its
+holder can move the item to `open` with a reason, then claim it and register a
+replacement wait. A present but malformed receipt remains fail-closed. A
+per-publication `.lock` file is only a stable coordination inode, created
+before receipt bytes and retained after a failed first write; its presence does
+not prove that a publication occurred.
 
 On each due VCS polling tick, the host selects at most
 `poll_max_ci_wait_targets` unique receipt-resolved **`(branch, SHA)` pairs**

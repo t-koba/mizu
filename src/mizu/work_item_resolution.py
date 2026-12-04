@@ -3,7 +3,8 @@ from __future__ import annotations
 
 import datetime as dt
 
-from .errors import Busy, ConfigError, Denied, LimitExceeded
+from .errors import (Busy, ConfigError, Denied, LimitExceeded,
+                     MissingPublicationReceipt)
 from .fs import DIGEST, canonical, digest
 from .snapshot import SnapshotNotDescendant
 
@@ -61,8 +62,8 @@ def observe(store, item, *, receipt_cache=None, receipt_keys=None):
     return None
 
 
-def validate(store, previous, record):
-    """Replay immutable proof, not today's rolling discovery/uniqueness view."""
+def validate(store, previous, record, *, allow_missing_receipt=False):
+    """Replay proof structure; only history replay tolerates absent receipt bytes."""
     value = record['wait_resolution']
     wait = previous.get('wait')
     if (not isinstance(value, dict)
@@ -89,7 +90,12 @@ def validate(store, previous, record):
     from .work_item_waits import evaluated
     if not evaluated(wait):
         return  # A resolution of a wait the product no longer evaluates stays as written.
-    wait = store._stored_wait(wait)
+    try:
+        wait = store._stored_wait(wait)
+    except MissingPublicationReceipt:
+        if not allow_missing_receipt:
+            raise
+        wait = previous['wait']
     evidence = value['evidence']
     if wait['kind'] == 'object_resolved':
         from .object_waits import validate as validate_object
@@ -116,7 +122,12 @@ def validate(store, previous, record):
         store.snapshots.require_descendant(delivery['snapshot_id'], snapshot['id'])
         store.snapshots.require_descendant(wait['snapshot_id'], snapshot['id'])
         from .publication import Publication
-        receipt = Publication.read_receipt(store.root, evidence['publication_id'])
+        try:
+            receipt = Publication.read_receipt(store.root, evidence['publication_id'])
+        except MissingPublicationReceipt:
+            if allow_missing_receipt:
+                return  # Historical proof is unresolved, never authority for a new transition.
+            raise
         if (receipt['branch'] != wait['branch'] or receipt['code_digest'] != snapshot['code_digest']
                 or receipt.get('snapshot_id', snapshot['id']) != snapshot['id']
                 or digest(canonical(receipt)) != evidence['receipt_digest']):

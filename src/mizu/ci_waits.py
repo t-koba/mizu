@@ -23,7 +23,7 @@ from .fs import (DIGEST, MAX_FRAME, PREVIEW_BYTES, canonical, digest, identifier
                  mkdir, reuse_owned_locks, safe_read, sync_dir, touch_directory, write_json)
 from .fs import now as observed_now
 from .shared_records import RECORD_BYTES, RECEIPT_BYTES, KindPolicy, SharedRecords, _token
-from .publication import Publication
+from .publication import Publication, SHA
 from .snapshot import SnapshotNotDescendant, SnapshotProofWindow
 from .vcs import _reject_terminal_controls, parse_status_checks
 from .vcs_poll_policy import DEFAULT_VCS_POLL_INTERVAL_SECONDS
@@ -41,6 +41,12 @@ def normalize(root, value, *, stored=False):
         raise Denied("Invalid work-item CI wait fields")
     checks = value["checks"]
     _check_names(checks)
+    if stored:
+        vcs.check_branch(value["branch"])
+        if not isinstance(value["sha"], str) or not SHA.fullmatch(value["sha"]):
+            raise Denied("Invalid stored CI wait SHA")
+        if checks != sorted(checks):
+            raise Denied("Stored CI wait checks are not normalized")
     receipt = Publication.read_receipt(root, value["publication_id"])
     result = {"kind": "ci", "publication_id": receipt["publication_id"],
               "branch": receipt["branch"], "sha": receipt["published_sha"],
@@ -83,7 +89,7 @@ def _resolved(store, wait, observed_snapshot=None, *, receipt_cache=None, wait_d
     if wait["kind"] == "ci":
         if observed_snapshot is not None or ancestry_distance is not None or resumed is not None:
             raise Denied("Receipt-pinned CI evidence cannot carry snapshot ancestry")
-        return wait
+        return normalize(store.root, wait, stored=True)
     target = wait
     if observed_snapshot is not None:
         if (not isinstance(observed_snapshot, dict)

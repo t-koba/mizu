@@ -107,6 +107,23 @@ class WaitResolutionTests(Fixture):
             self.reconcile()  # The durable supersession proof remains replayable.
             self.assertEqual(self.store.get(item['id']), opened)
 
+    def test_missing_supersession_receipt_keeps_history_readable_and_movable(self):
+        item = self.block(kind='publication_ci')
+        target = self.snapshot('published descendant')
+        receipt = self.receipt(target)
+        self.reconcile()
+        opened = self.store.get(item['id'])
+        self.assertEqual(opened['status'], 'open')
+        self.assertEqual(opened['wait_resolution']['evidence']['publication_id'],
+                         receipt['publication_id'])
+
+        store = Publication._receipt_store_for_id(self.project.root, receipt['publication_id'])
+        store.path('receipt').unlink()
+        self.assertEqual(self.store.explain(item['id'], limit=10)['history'][-1], opened)
+        claimed = self.store.transition(item['id'], expected_rev=opened['rev'],
+                                        status='doing', actor='worker')
+        self.assertEqual(claimed['status'], 'doing')
+
     def test_reconcile_requires_a_positive_page_limit(self):
         with self.assertRaises(Denied):
             self.reconcile(limit=0)

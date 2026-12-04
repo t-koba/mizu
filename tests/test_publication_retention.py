@@ -17,7 +17,7 @@ from mizu import ci_requests, ci_waits, publication_retention, work_item_resolut
 from mizu.config import CiRequestEvidence, PublicationEvidence, load
 from mizu.ci_requests import CiRequests, request_id
 from mizu.distribution import public_source_identity
-from mizu.errors import Denied, LimitExceeded
+from mizu.errors import Denied, LimitExceeded, MissingPublicationReceipt
 from mizu.fs import canonical, digest
 from mizu.project import Project
 from mizu.publication import (EXTERNAL_OP, KEY_INDEX_DIR, KEY_INDEX_FILE, RECEIPT_FILE,
@@ -316,6 +316,68 @@ class CollectionTests(RetentionFixture):
         claimed = self.project.work_items.transition(
             item_id, expected_rev=opened["rev"], status="doing", actor="worker")
         self.assertEqual(claimed["status"], "doing")
+
+    def test_missing_exact_wait_receipt_is_readable_and_can_be_replaced(self):
+        self.policy = PublicationEvidence(record_limit=10)
+        exact = self.record(1)
+        item = self.block("missing-ci-wait", {
+            "kind": "ci", "publication_id": exact["publication_id"], "checks": ["unit"]})
+        item_id = item["id"]
+        receipt_path = self.directory / f"{exact['publication_id']}.external.json"
+        receipt_path.unlink()
+
+        store = self.project.work_items
+        current = store.get(item_id)
+        self.assertEqual(current["status"], "blocked")
+        history = store.explain(item_id, limit=10)["history"]
+        self.assertEqual(history[-1]["wait"]["publication_id"], exact["publication_id"])
+        from mizu.work_item_waits import liveness
+        unresolved = liveness(store, current["wait"], None, item=current)
+        work_item_resolution.reconcile(self.project, "worker", limit=10)
+        self.assertEqual(store.get(item_id), current)
+        self.assertEqual((unresolved["state"], unresolved["reason"]),
+                         ("unknown", "publication_receipt_missing"))
+        opened = store.transition(item_id, expected_rev=current["rev"], status="open",
+                                  actor="worker", reason="Replace the absent receipt wait")
+        claimed = store.transition(item_id, expected_rev=opened["rev"], status="doing",
+                                   actor="worker")
+        self.assertEqual(claimed["status"], "doing")
+
+        seed = store.create(actor="worker", idempotency_key="missing-ci-new-wait",
+                            title="Do not register missing evidence")["record"]["work_item"]
+        with self.assertRaises(MissingPublicationReceipt):
+            store.transition(seed["id"], expected_rev=seed["rev"], status="blocked",
+                             actor="worker", wait={"kind": "ci",
+                             "publication_id": exact["publication_id"], "checks": ["unit"]})
+
+    def test_missing_proposal_receipt_is_readable_and_can_be_replaced(self):
+        self.policy = PublicationEvidence(record_limit=10)
+        exact = self.record(1)
+
+        def normalize(store, value, *, stored=False):
+            return {**value,
+                    "head": {"repo": "owner/repo", "ref": "refs/heads/" + BRANCH,
+                             "sha": exact["published_sha"]},
+                    "base": {"repo": "owner/repo", "ref": "main", "sha": "d" * 40}}
+
+        with patch("mizu.proposal_waits.normalize", side_effect=normalize):
+            item = self.block("missing-proposal-wait", {
+                "kind": "proposal_merged", "proposal_id": "forge:owner/repo#1",
+                "publication_id": exact["publication_id"]})
+        receipt_path = self.directory / f"{exact['publication_id']}.external.json"
+        receipt_path.unlink()
+        store = self.project.work_items
+        current = store.get(item["id"])
+        self.assertEqual(current["status"], "blocked")
+        history = store.explain(item["id"], limit=10)["history"]
+        self.assertEqual(history[-1]["wait"]["publication_id"], exact["publication_id"])
+        from mizu.work_item_waits import liveness
+        unresolved = liveness(store, current["wait"], None, item=current)
+        self.assertEqual((unresolved["state"], unresolved["reason"]),
+                         ("unknown", "publication_receipt_missing"))
+        opened = store.transition(item["id"], expected_rev=current["rev"], status="open",
+                                  actor="worker", reason="Replace the absent proposal receipt")
+        self.assertEqual(store.get(item["id"]), opened)
 
     def test_unbound_supersession_receipt_stays_replayable_after_history_rollover(self):
         self.policy = PublicationEvidence(record_limit=10)

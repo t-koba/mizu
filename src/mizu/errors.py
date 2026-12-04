@@ -17,6 +17,10 @@ class Denied(MizuError):
     code = 77
 
 
+class MissingPublicationReceipt(Denied):
+    """An exact publication ID has no durable receipt bytes; it is unresolved, not valid."""
+
+
 class SnapshotConflict(MizuError):
     """Publication lost a parent compare-and-swap; recapture or merge before retry."""
     code = 75

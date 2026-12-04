@@ -14,7 +14,7 @@ from support import Fixture, set_project_target
 from mizu import held_fact_events, publication
 from mizu.cli import execute, parser
 from mizu.config import PublicationEvidence
-from mizu.errors import Denied
+from mizu.errors import Denied, MissingPublicationReceipt
 from mizu.fs import canonical, digest, mkdir
 from mizu.publication import Publication
 from mizu.distribution import public_source_identity
@@ -79,6 +79,24 @@ class ExternalPublicationTests(Fixture):
         self.assertIsNone(stored["run"])
         # The stored record is what a reader validates and returns.
         self.assertEqual(Publication.read_receipt(self.root, record["publication_id"]), record)
+
+    def test_failed_first_record_write_leaves_a_lock_without_receipt(self):
+        with patch.object(Publication, "_write", side_effect=OSError("receipt write refused")):
+            with self.assertRaisesRegex(OSError, "receipt write refused"):
+                self.record()
+        projection = public_source_identity({})
+        publication_id = digest(canonical({"op": "external", "branch": BRANCH,
+            "published_sha": SHA, "code_digest": DIGEST,
+            "projection_schema": projection["schema"],
+            "projection_algorithm": projection["algorithm"],
+            "projection_digest": projection["digest"]}))
+        receipt_path = self.root / "evidence" / "publications" / f"{publication_id}.external.json"
+        lock_path = self.root / "evidence" / "publications" / f"{publication_id}.lock"
+        self.assertFalse(receipt_path.exists())
+        self.assertTrue(lock_path.is_file())
+        self.assertEqual(lock_path.stat().st_size, 0)
+        with self.assertRaises(MissingPublicationReceipt):
+            Publication.read_receipt(self.root, publication_id)
 
     def test_identical_re_record_is_an_idempotent_replay(self):
         first = self.record()

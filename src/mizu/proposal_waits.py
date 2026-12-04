@@ -98,10 +98,10 @@ def normalize(store, value, *, stored=False):
     if not isinstance(value, dict) or set(value) != fields or value.get("kind") != KIND:
         raise Denied("Invalid proposal_merged wait fields")
     proposal_id = _proposal_id(value["proposal_id"])
-    receipt = Publication.read_receipt(store.root, value["publication_id"])
     if stored:
         endpoints = {key: vcs._check_endpoint(value[key]) for key in ("head", "base")}
-    else:
+    receipt = Publication.read_receipt(store.root, value["publication_id"])
+    if not stored:
         observation = _observation(store, proposal_id)
         facts = observation["facts"]
         state = facts.get("state")

@@ -845,19 +845,20 @@ class CiWaitTests(CiWaitFixture):
             self.acknowledge_delivery(context)
             self.assertEqual(ci_waits.pending(self.store, "worker"), [])
 
-    def test_invalid_receipt_or_ledger_still_fails_globally(self):
+    def test_missing_receipt_never_delivers_and_ledger_errors_stay_global(self):
         self.block()
         self.poll()
         context = self.delivery_context()
         self.publication.path("receipt").unlink()
         forget_ledger(self.project.root)  # The wait's receipt is validated on rebuild.
-        with self.assertRaises(Denied):
-            ci_waits.pending(self.store, "worker")
+        # History replay tolerates the absent exact receipt so the work can be
+        # inspected, but terminal CI evidence is neither delivered nor acked.
+        self.assertEqual(ci_waits.pending(self.store, "worker"), [])
         with self.assertRaises(Denied):
             self.acknowledge_delivery(context)
         result, reader = self.poll()
         self.assertFalse(result["ok"])
-        self.assertIn("error", result)  # global scan failure, not per-item errors
+        self.assertEqual(result["errors"], ["denied"])
         reader.assert_not_called()
         for failure in (Denied("malformed ledger"), OSError("unreadable ledger")):
             with self.subTest(failure=failure), patch.object(self.store, "current_items", side_effect=failure):

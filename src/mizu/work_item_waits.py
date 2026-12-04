@@ -4,7 +4,8 @@ from __future__ import annotations
 import datetime as dt
 import time
 
-from .errors import Busy, ConfigError, Denied, LimitExceeded
+from .errors import (Busy, ConfigError, Denied, LimitExceeded,
+                     MissingPublicationReceipt)
 from .smoke_refs import validate_refs
 from .fs import DIGEST, canonical, digest, now
 
@@ -304,6 +305,8 @@ def _liveness(store, wait, snapshot, *, item=None, writer_roles=None, ci_unreach
             if holder is not None and writer_roles == {holder}:
                 self_resolvable = "sole_writer_code_change"
         return result("due" if due else "pending", "condition_met" if due else "condition_pending")
+    except MissingPublicationReceipt:
+        return result("unknown", "publication_receipt_missing")
     except (Busy, ConfigError, Denied, OSError, ValueError, TypeError, AttributeError, KeyError, LimitExceeded, RecursionError):
         return result("unknown", "unreadable")
 

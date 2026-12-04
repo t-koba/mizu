@@ -38,7 +38,7 @@ from .config import (DEFAULT_HISTORY_TEMPORARIES, MAX_HISTORY_TEMPORARIES,
                      CompletionEvidence, PublicationEvidence)
 from .completion_evidence import (VERIFIED_SNAPSHOT, HOLDER_ATTESTATION, recorded_policy,
                                   validate_attestation)
-from .errors import Denied, LimitExceeded
+from .errors import Denied, LimitExceeded, MissingPublicationReceipt
 from .fs import (DIGEST, PREVIEW_BYTES, canonical, digest, identifier, lock, now,
                  safe_read, sync_dir, text_preview, touch_directory, write_json)
 from .platform import IS_WINDOWS
@@ -710,8 +710,9 @@ class WorkItems:
                 or receipt["schema"] == 2 and receipt["scope"]["ci"]["snapshot_id"] != snapshot_id):
             raise Denied("verified_snapshot_v1: Completion acceptance receipt code or scope mismatch")
 
-    def _validate_transition(self, previous: dict, record: dict, *, verify_snapshots: bool = True) -> None:
-        """Validate transitions, always checking current completion evidence."""
+    def _validate_transition(self, previous: dict, record: dict, *, verify_snapshots: bool = True,
+                             allow_missing_receipt: bool = False) -> None:
+        """Validate transitions; only historical replay tolerates absent receipt bytes."""
         fields = set(record) - {"smoke_refs", "blocked_since", "wait_resolution",
                                 "completion_policy", "completion_evidence", "reopen"}
         policy = recorded_policy(record)
@@ -803,7 +804,7 @@ class WorkItems:
         resolved = "wait_resolution" in record
         if resolved:
             from .work_item_resolution import validate
-            validate(self, previous, record)
+            validate(self, previous, record, allow_missing_receipt=allow_missing_receipt)
         holder = (previous["holder"] if resolved else actor if status == "doing" else
                   (previous["holder"] or actor) if status == "blocked" else None)
         if (any(record[key] != previous[key] for key in ("id", "title", "origin", "created_at")
@@ -824,7 +825,11 @@ class WorkItems:
         if status == "dropped" and reason is None:
             raise Denied("Dropping a work item requires a reason")
         if status in ("blocked", "doing") and record["wait"] is not None:
-            self._stored_wait(record["wait"])
+            try:
+                self._stored_wait(record["wait"])
+            except MissingPublicationReceipt:
+                if not allow_missing_receipt:
+                    raise
         elif record["wait"] is not None:
             raise Denied("Only blocked or doing work items carry waits")
         if status == "done" and policy == HOLDER_ATTESTATION:
@@ -890,7 +895,8 @@ class WorkItems:
             raise Denied("Gapped work-item history")
         for revision in range(2, len(revisions) + 2):
             record = self._read(f"work-items/{item_id}/{revision}.json")
-            self._validate_transition(current, record, verify_snapshots=verify_snapshots)
+            self._validate_transition(current, record, verify_snapshots=verify_snapshots,
+                                      allow_missing_receipt=True)
             blocked_since = blocked_start(blocked_since, record)
             if "blocked_since" in record and record["blocked_since"] != blocked_since:
                 raise Denied("Blocked start does not match work-item history")
