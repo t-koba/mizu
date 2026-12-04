@@ -100,6 +100,8 @@ def normalize(store, value, *, stored=False):
     proposal_id = _proposal_id(value["proposal_id"])
     if stored:
         endpoints = {key: vcs._check_endpoint(value[key]) for key in ("head", "base")}
+        if any(set(endpoint) != {"repo", "ref", "sha"} for endpoint in endpoints.values()):
+            raise Denied("Proposal wait requires pinned head and base endpoints")
     receipt = Publication.read_receipt(store.root, value["publication_id"])
     if not stored:
         observation = _observation(store, proposal_id)

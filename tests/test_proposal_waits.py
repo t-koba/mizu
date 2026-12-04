@@ -7,7 +7,7 @@ from unittest.mock import Mock, patch
 from support import Fixture, ScriptDriver, without_blocked_age
 from mizu import delivery_settlement, proposal_waits, vcs, work_item_resolution
 from mizu.distribution import public_source_identity
-from mizu.errors import Denied
+from mizu.errors import Denied, MissingPublicationReceipt
 from mizu.fs import canonical, digest, read_json, write_json
 from mizu.project import Project
 from mizu.protocol import DEFINITIONS, validate
@@ -230,6 +230,20 @@ class ProposalWaitTests(Fixture):
         receipt.symlink_to(target)
         with self.assertRaises(Denied):
             proposal_waits.pending(self.store, "worker")
+
+    def test_missing_receipt_does_not_mask_unpinned_stored_endpoint(self):
+        self.poll()
+        blocked = self.block()
+        malformed = {**blocked["wait"],
+                     "head": {"deleted": True, "repo": "owner/repo", "ref": "main"}}
+        with patch.object(
+                Publication, "read_receipt", side_effect=MissingPublicationReceipt) as read_receipt:
+            # A structurally valid stored wait remains readable when evidence is absent.
+            self.assertEqual(self.store.get(blocked["id"]), blocked)
+            read_receipt.reset_mock()
+            with self.assertRaisesRegex(Denied, "pinned head and base endpoints"):
+                self.store._stored_wait(malformed)
+            read_receipt.assert_not_called()
 
     def test_missing_or_corrupt_inventory_denies_registration_not_stored_waits(self):
         self.assertTrue(self.poll()["ok"])
