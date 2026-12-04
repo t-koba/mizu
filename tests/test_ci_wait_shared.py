@@ -12,6 +12,8 @@ from mizu.config import load
 from mizu.errors import ConfigError, Denied, LimitExceeded
 from mizu.fs import MAX_FRAME, PREVIEW_BYTES, canonical, digest
 from mizu.project import Project
+from mizu.publication import Publication
+from mizu.distribution import public_source_identity
 from mizu.runtime import Engine, _role_events_due, should_run
 from mizu.shared_records import RECORD_BYTES
 from mizu.storage import backup, restore
@@ -177,8 +179,9 @@ class SharedCiWaitTests(CiWaitFixture):
         tokens = [e["ack_token"] for e in context.wait_events]
         self.publication.path("receipt").unlink()
         forget_ledger(self.project.root)  # The wait's receipt is validated on rebuild.
-        with self.assertRaises(Denied):
-            self.page()
+        events, manifest = self.page()
+        self.assertEqual(events, [])
+        self.assertFalse(manifest)
         with self.assertRaises(Denied):
             self.complete(context, tokens)
         for error in (Denied("history corrupt"), OSError("history unavailable")):
@@ -189,6 +192,29 @@ class SharedCiWaitTests(CiWaitFixture):
                     self.complete(context, tokens)
         self.assertEqual(self.receipts(), [])
         self.assertFalse(ci_waits._path(self.store, item, "ack").exists())
+
+    def test_missing_publication_receipt_does_not_hide_another_waiter(self):
+        missing = self.block("missing")
+        publication = Publication(self.project.root, "d" * 40, "c" * 64,
+                                  "published", "push", projection=public_source_identity({}))
+        intent, _ = publication.prepare("approval", "run")
+        publication.mark_dispatch()
+        receipt = publication.complete(intent, SHA)
+        valid_wait = {"kind": "ci", "publication_id": receipt["publication_id"],
+                      "checks": ["unit", "lint"]}
+        valid = self.block("valid", wait=valid_wait)
+        self.poll()
+        before, _ = self.page()
+        self.assertEqual({event["work_item"] for event in before},
+                         {missing["id"], valid["id"]})
+
+        self.publication.path("receipt").unlink()
+        forget_ledger(self.project.root)
+        events, manifest = self.page()
+        self.assertEqual([event["work_item"] for event in events], [valid["id"]])
+        self.assertEqual(events[0]["publication_id"], receipt["publication_id"])
+        self.assertTrue(manifest)
+        self.assertEqual(self.pending(), events)
 
     def test_corrupt_source_record_or_receipt_never_hides_another_item(self):
         a, b = self.block("a"), self.block("b")

@@ -732,14 +732,10 @@ def _delivery_candidates(store, item, *, sync=False, receipt_keys=None):
     for build in builders:
         try:
             observed = build()
-        except MissingPublicationReceipt:
-            if (item.get("wait") or {}).get("kind") == "ci":
-                # An exact CI wait requires its receipt for authoritative
-                # delivery; a publication-only notice is simply suppressed.
-                raise
-            continue
         except (Denied, LimitExceeded, OSError, ValueError):
-            continue  # one broken route cannot hide the other, nor another waiter
+            # Missing or invalid evidence suppresses only this route; it cannot
+            # prevent independent admissions or another waiter's delivery.
+            continue
         if observed is None or observed[1] is _LEGACY_ACKNOWLEDGED:
             continue
         yield observed
@@ -913,12 +909,6 @@ def _shared_page(store, role, *, limit=10, persist):
                 if computed is not None and shared.received(role, envelope["id"], computed):
                     continue
                 selected.append((item["updated_at"], item["id"], envelope))
-        except MissingPublicationReceipt:
-            # Read-only projections may omit this untrusted waiter; runtime
-            # delivery must surface that its exact publication evidence is absent.
-            if persist:
-                raise
-            continue
         except (Denied, LimitExceeded, OSError, ValueError):
             continue  # one broken waiter cannot hide another holder's evidence
     selected.sort(key=_delivery_order)
