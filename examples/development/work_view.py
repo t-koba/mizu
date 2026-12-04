@@ -196,28 +196,28 @@ def check_row(row: object, index: int, *, require_author: bool = False) -> dict:
     return row
 
 
-def read_page(project: str, cursor: int) -> tuple[list[dict], bool, int]:
+def _cli_page(project: str, cursor: int) -> object:
     raw = cli(["queue", project, "read", QUEUE, "--host", "--cursor", str(cursor),
                "--limit", str(PAGE_LIMIT)])
     try:
-        page = json.loads(raw, parse_constant=reject_constant)
+        return json.loads(raw, parse_constant=reject_constant)
     except (ValueError, TypeError, RecursionError) as exc:
         raise ConversionError("invalid queue page JSON: " + bounded(exc)) from exc
-    if not isinstance(page, dict):
-        raise ConversionError("queue page is not an object")
-    rows, more, following = page.get("messages"), page.get("more"), page.get("next")
-    if not isinstance(rows, list) or not isinstance(more, bool):
-        raise ConversionError("queue page has no message list or continuation flag")
-    if type(following) is not int or following < cursor:
-        raise ConversionError("queue page has an invalid continuation cursor")
-    return rows, more, following
 
 
-def read_messages(project: str, pages: int = MAX_PAGES) -> list[dict]:
+def read_messages(project: str, pages: int = MAX_PAGES, *,
+                  read_page: Callable[[int], dict] | None = None) -> list[dict]:
     """Read bounded pages of history; refuse an unfinished final page."""
     cursor, collected = 0, []
     for _ in range(pages):
-        rows, more, following = read_page(project, cursor)
+        page = _cli_page(project, cursor) if read_page is None else read_page(cursor)
+        if not isinstance(page, dict):
+            raise ConversionError("queue page is not an object")
+        rows, more, following = page.get("messages"), page.get("more"), page.get("next")
+        if not isinstance(rows, list) or not isinstance(more, bool):
+            raise ConversionError("queue page has no message list or continuation flag")
+        if type(following) is not int or following < cursor:
+            raise ConversionError("queue page has an invalid continuation cursor")
         for row in rows:
             collected.append(check_row(row, len(collected), require_author=True))
         if not more:

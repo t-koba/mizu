@@ -23,7 +23,9 @@ from unittest.mock import patch
 import support  # noqa: F401  (puts src on the path)
 from support import Fixture, bind_delivery, write_fixture_json
 from mizu import acceptance
+from mizu.config import load
 from mizu.fs import canonical
+from mizu.kernel.queues import QueueStore
 from mizu.project import Project
 from mizu.work_items import MAX_REVISIONS
 
@@ -35,6 +37,9 @@ SCHEMA = tomllib.loads(
     (ROOT / "examples" / "development" / "queues.toml").read_text(encoding="utf-8")
 )["queues"]["work"]["schema"]
 MESSAGE_ID = re.compile(r"[0-9a-f]{32}\Z")
+
+with patch("sys.path", [str(GATE_SCRIPT.parent), *sys.path]):
+    from work_catalog import catalog_id
 
 
 def load_script():
@@ -270,6 +275,88 @@ class WorkConversion(Fixture):
              "--item", item, *args],
             capture_output=True, text=True, encoding="utf-8", env=self.env(), check=False)
 
+    def verify_conversion(self, *args):
+        return subprocess.run([sys.executable, str(GATE_SCRIPT), "--project-root",
+                               str(self.project.root), *args], capture_output=True, text=True,
+                              encoding="utf-8", env=self.env(), check=False)
+
+    def catalog_store(self):
+        # Add just the opt-in queues; the standard fixture already declares work.
+        examples = (GATE_SCRIPT.parent / "queues.toml").read_text(encoding="utf-8")
+        catalog = examples[examples.index("[queues.work_catalog]"):
+                           examples.index("[queues.work_lineage]")]
+        with self.file.open("a", encoding="utf-8") as config:
+            config.write("\n" + catalog)
+        return QueueStore(self.project.root, load(self.file).queues)
+
+    def converted_item(self, status):
+        item = self.make_item(status, status, "Catalog coverage fixture")
+        if status != "open":
+            self.store.transition(item, expected_rev=1, status=status, actor="worker",
+                                  reason="Catalog coverage fixture")
+        _, chain = load_script().chain_plan(self.project.root, item, SCHEMA)
+        for row in chain:
+            self.project.kernel_queues.append("work", row["body"], "host", id=row["id"],
+                                              refs=row.get("refs", []))
+        return item
+
+    def put_candidate(self, queue, item, activation_rev=1):
+        seed = chain_id(item, 1, "item")
+        return queue.append("work_catalog", {"kind": "active", "item": item, "seed_event": seed},
+                            "role:worker", id=catalog_id(item, seed, activation_rev))["id"]
+
+    def assert_catalog_refused(self, message, *args):
+        refused = self.verify_conversion("--catalog-coverage", *args)
+        self.assertEqual(refused.returncode, 1, refused.stderr)
+        self.assertEqual(refused.stdout, "")
+        self.assertIn(message, refused.stderr)
+
+    def test_catalog_coverage_matches_only_the_active_exact_source_views(self):
+        opened = self.converted_item("open")
+        doing = self.converted_item("doing")
+        self.converted_item("dropped")
+        ordinary = self.verify_conversion()  # Catalog queues are not yet declared.
+        self.assertEqual(ordinary.returncode, 0, ordinary.stderr)
+        baseline = {"project": "sample", "checked": 3, "matched": True}
+        self.assertEqual(json.loads(ordinary.stdout), baseline)
+
+        queue = self.catalog_store()
+        self.put_candidate(queue, opened)
+        self.assert_catalog_refused("missing live catalog candidate for " + doing)
+        self.put_candidate(queue, doing)
+        before = self.seed_fingerprint()
+        covered = self.verify_conversion("--catalog-coverage")
+        self.assertEqual(covered.returncode, 0, covered.stderr)
+        self.assertEqual(json.loads(covered.stdout), {**baseline, "catalog_coverage": True})
+        self.assertEqual(self.seed_fingerprint(), before)
+        self.assertFalse(queue.delivered("work", 1, "operator"))
+        self.assertFalse(queue.delivered("work_catalog", 1, "operator"))
+
+    def test_catalog_coverage_refuses_stale_candidate(self):
+        closed = self.converted_item("dropped")
+        self.put_candidate(self.catalog_store(), closed)
+        self.assert_catalog_refused("stale catalog candidate for " + closed)
+
+    def test_catalog_coverage_refuses_extra_candidate_without_work(self):
+        extra = "wi_" + "e" * 32
+        self.put_candidate(self.catalog_store(), extra)
+        self.assert_catalog_refused(f"incomplete catalog evidence for {extra}: missing_work")
+
+    def test_catalog_coverage_refuses_duplicate_and_unproven_removed_candidates(self):
+        opened = self.converted_item("open")
+        queue = self.catalog_store()
+        self.put_candidate(queue, opened)
+        duplicate = self.put_candidate(queue, opened, activation_rev=2)
+        self.assert_catalog_refused("duplicate catalog candidate")
+        queue.remove(duplicate, "role:worker")
+        self.assert_catalog_refused("retirement receipt is missing for catalog tombstone")
+
+    def test_catalog_coverage_refuses_unexhausted_catalog_pages(self):
+        queue = self.catalog_store()
+        for i in range(65):  # One more than a catalog page; no work history to page.
+            self.put_candidate(queue, f"wi_{i:032x}")
+        self.assert_catalog_refused("catalog query exceeds 1 pages", "--pages", "1")
+
     def test_chain_conversion_carries_origin_as_canonical_json(self):
         message_id = "a" * 32
         text_item = self.make_item("origin-text", "Text origin", "Described",
@@ -344,9 +431,7 @@ class WorkConversion(Fixture):
         view = json.loads(viewed.stdout)["items"][0]
         self.assertEqual(view["reopen"], reopened["reopen"])
         self.assertEqual(view["reason"], reopened["reason"])
-        gate = subprocess.run([sys.executable, str(GATE_SCRIPT), "--project-root",
-                               str(self.project.root)], capture_output=True, text=True,
-                              encoding="utf-8", env=self.env(), check=False)
+        gate = self.verify_conversion()
         self.assertEqual(gate.returncode, 0, gate.stderr)
         self.assertTrue(json.loads(gate.stdout)["matched"])
 

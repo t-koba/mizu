@@ -360,10 +360,10 @@ meaning is this policy.
 ## work_catalog
 
 This is an advisory index of potentially active work, not a work ledger or
-an admission signal. Do not populate it or use it for live decisions before
-cutover. A missing pointer never proves the item or its wait is absent; the
-exact `work` thread supplies state. Do not use the catalog to infer coverage
-of converted work at cutover.
+an admission signal. Before cutover, use it only for cutover preparation and
+verification, not for live decisions. A missing pointer never proves the
+item or its wait is absent; the exact `work` thread supplies state. The
+catalog alone never establishes coverage of converted work.
 
 For per-item cutover preparation, `work_catalog.existing_candidate_write`
 replays one exact indexed `work` thread and checks that item's bounded catalog
@@ -373,8 +373,20 @@ generation, including the exact same request when that live candidate already
 exists. It refuses missing, closed or inventory-only threads and incomplete or
 conflicting evidence. The caller must separately establish source/queue equality
 and quiescence; this planner does neither. Planning does not write anything,
-prove bulk coverage or change work authority. As with the catalog reader,
-separate reads are not a transaction.
+prove coverage or change work authority.
+
+For a pre-cutover proof, run `verify_work_conversion.py --project-root DIR
+--catalog-coverage` with the indexed work and catalog queues declared and
+operator read access. Keep the source, work queue and catalog evidence
+quiesced for the entire check; separate reads are not a transaction. The gate
+requires a complete audited source inventory and exact conversion and replay
+before comparing all active source views with the bounded global catalog
+projection. Every active source item must have one live candidate with the
+same replayed view. Missing, extra, stale, duplicate or incomplete evidence
+fails the check, as do unexhausted reads and unproven tombstones. Retired
+candidates do not count as live. This non-consuming check does not write
+work or catalog records, run a cutover or change authority. Normal kernel
+read housekeeping still applies.
 
 After cutover the worker serializes each item's writes, including abort,
 retirement and reopen. Keep one live candidate per item. Its exact body is

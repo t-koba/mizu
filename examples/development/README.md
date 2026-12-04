@@ -15,8 +15,8 @@ nothing here specially.
   active candidates), `work_catalog_activations` (durable requests for
   interrupted activation recovery), `work_catalog_activation_aborts` (receipts
   for abandoned partial attempts), and `work_catalog_retirements` (retirement
-  receipts for removed candidates). The four catalog queues are unused until
-  cutover.
+  receipts for removed candidates). Before cutover the catalog queues are for
+  preparation and verification only, not live decisions.
   At cutover, outside-fact waits stay
   visible; `proposals` and `notices` wake the worker instead of a chosen date
   hiding the work. The `work` queue
@@ -83,9 +83,10 @@ nothing here specially.
   by age.
   For cutover preparation only, `existing_candidate_write` plans or reuses
   one exact candidate request for an already-active replayable thread; it
-  does not verify source/queue equality, write the candidate or establish bulk
-  coverage. The catalog does not establish work coverage, lifecycle state or
-  readiness.
+  does not verify source/queue equality, write the candidate or prove coverage.
+  For coverage against the authoritative source, use the conversion gate's
+  `--catalog-coverage` mode. The catalog alone cannot prove completeness and
+  is never evidence of lifecycle state or readiness.
 - `policies/messages.md` says what a message in each queue means and what its
   reader does with it. Compose the current sections into relevant role
   policies. The `work` queue is a projection until the stage-3 work-item
@@ -182,25 +183,41 @@ nothing here specially.
   delivered to the host: reads record delivery facts but do not change
   work-item authority. A final page still reporting `more` is refused.
 - `verify_work_conversion.py` is the operator-run pre-cutover gate:
-  `python3 examples/development/verify_work_conversion.py --project-root DIR [--pages N]`
-  (`--pages` bounds queue reads to 1–64 pages, default 64). Before audit or
-  replay, it requires DIR to resolve to the same managed project selected by
-  the CLI configuration. It uses the converter’s read-only inventory helper
-  to exhaust both open and closed
-  cursors, at most 100 rows per page, on the quiesced source. It replays each
+  `python3 examples/development/verify_work_conversion.py --project-root DIR [--pages N] [--catalog-coverage]`.
+  It requires DIR to resolve to the same managed project selected by the CLI
+  configuration. It requires a complete, consistent source index audit (or
+  proven empty source) and exhausts both open and closed cursors, at most 100
+  rows per page, on the quiesced source. It replays each
   stored chain into the same declared current view as the queue, requires
   every deterministic event and final seal with matching ids, bodies and
   predecessor refs, and compares both views as exact canonical JSON restricted
   to the inventoried ids. Inconsistent or lost pages, duplicate or malformed
   ids, missing chains, malformed rows, extra queue items and mismatches all
   fail closed; success prints only
-  `{"project": name, "checked": N, "matched": true}`. It writes no work items
-  and switches no authority. Non-retirement chain completions carry a canonical
+  `{"project": name, "checked": N, "matched": true}`. Non-retirement chain
+  completions carry a canonical
   `proof` digest of the verified completion evidence and the matching canonical
   `proof_bundle`, which the gate compares, so `matched: true` also confirms
   that the queue completion proof and bundle equal the store's; replay rehashes
-  the bundle to bind it to the digest. The dedicated store stays authoritative
-  until the cutover slice and the gate does not itself perform a cutover.
+  the bundle to bind it to the digest.
+
+  `--catalog-coverage` additionally requires the declared `work` and catalog
+  queues with their indexes and operator read grants. Quiesce the source,
+  work and catalog evidence throughout audit and replay: these reads do not
+  form a transaction. The gate exhausts the global `kind=active` catalog
+  index and validates catalog evidence with `project_catalog`. It requires
+  exactly one valid live candidate per active source item (`open`, `doing`
+  or `blocked`) and compares each full indexed work view to the source replay.
+  Missing, extra, stale or duplicate candidates, incomplete evidence and
+  unexhausted pages cause exit 1. A tombstone cannot count as coverage and a
+  surviving tombstone without valid retirement proof is refused.
+  `--pages` bounds the work history and each catalog index read to 1–64 pages
+  (default 64), with up to 512 messages per work history page and 64 rows per
+  catalog page; exact work-thread reads retain their own bounds. Success in
+  this mode adds `"catalog_coverage": true` to the usual result. Coverage
+  reads do not record deliveries; normal kernel read housekeeping still
+  applies. The gate writes no work items or queue messages and performs no
+  cutover: the dedicated store stays authoritative and the catalog advisory.
 - `outcomes.toml` declares which finish outcomes have each positive progress
   effect (daemon self-admission, no-progress policy, writer continuation,
   idle diagnostic and wait-style ready-work acceptance). It is stage-4
