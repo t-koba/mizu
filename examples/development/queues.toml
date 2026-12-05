@@ -59,6 +59,7 @@ write = ["host"]
 read = ["role:worker", "host"]
 wake = ["role:worker"]
 ack_queue = "work_wait_result_acks"
+removal_binding = true
 retain_days = 0         # no age-based expiry
 remove = ["host", "operator"]
 replace = []            # immutable; retry the exact id, body and refs

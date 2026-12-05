@@ -90,8 +90,8 @@ assigns ``role:worker``, ``blocked`` retains the existing holder or assigns
 ``role:worker``, and ordinary open or terminal transitions release the holder.
 An evidenced ``mizu:wait-resolution-v1`` transition is the sole exception: it
 reopens a blocked revision for its current holder. Live evidence must match a
-trusted snapshot/message lookup (including a host result naming the exact
-current wait event) or the exact terminal projection that is the
+trusted snapshot/message lookup (including a host result or its bound tombstone
+for the exact current wait event) or the exact terminal projection that is the
 target's last validated state before the resolution sequence: the selected
 ``rev``/``state``/``digest`` of a fully replayed target history proven complete
 before the resolution, including a valid terminal v2 inventory
@@ -149,9 +149,9 @@ from mizu.kernel.queue_query import MAX_ROWS, query_queue
 import work_lineage
 
 if __package__:
-    from .work_wait_results import validate_result
+    from .work_wait_results import validate_resolution_result
 else:
-    from work_wait_results import validate_result
+    from work_wait_results import validate_resolution_result
 
 QUEUE = "work"
 PAGE_LIMIT = 512
@@ -618,7 +618,7 @@ def checked_wait_resolution(current: dict, row: dict, body: dict,
             raise ConversionError("live wait resolution was not authored by its holder")
         if verify_resolution is None:
             raise ConversionError("live wait resolution verifier is unavailable")
-        verify_resolution(wait, evidence, row, wait_event)
+        verify_resolution(wait, bundle, row, wait_event)
     return bundle
 
 
@@ -1064,24 +1064,22 @@ def _replay(messages, schema: dict, *, snapshot_lookup: FactLookup | None,
     # resolution sequence and terminal reference for validation below.
     object_claims: list[tuple[int, dict]] = []
 
-    def verify_resolution(wait, evidence, resolution_row, wait_event):
+    def verify_resolution(wait, bundle, resolution_row, wait_event):
+        evidence = bundle["evidence"]
         kind = wait.get("kind")
         refs = resolution_row.get("refs", [])
         if kind in ("ci", "publication_ci", "proposal_merged"):
             result_id = evidence.get("result_id")
-            if (set(evidence) != {"result_id"} or not isinstance(result_id, str)
+            if (set(evidence) != {"result_id", "observed_at", "detail"} or not isinstance(result_id, str)
                     or not MESSAGE_ID.fullmatch(result_id) or wait_event is None
                     or refs != [wait_event["id"], result_id]):
                 raise ConversionError("wait-result resolution lacks its matching result reference")
             result = lookup_fact(message_lookup, result_id, "wait-result")
-            if result.get("id") != result_id:
-                raise ConversionError("wait-result resolution fact has the wrong id")
             try:
-                validate_result(result, wait_event, holder=resolution_row["author"])
-            except (ValueError, RecursionError) as exc:
+                validate_resolution_result(result, wait_event, holder=resolution_row["author"],
+                                           wait_kind=kind, bundle=bundle)
+            except (TypeError, ValueError, RecursionError) as exc:
                 raise ConversionError("invalid wait-result resolution: " + bounded(exc)) from exc
-            if result["body"]["kind"] not in ("ci", "proposal_merged"):
-                raise ConversionError("nonterminal wait result cannot resolve a wait")
             return
         if kind != "outside_fact" and len(refs) != 1:
             raise ConversionError("only an outside-fact resolution or a wait-result resolution may carry a second ref")

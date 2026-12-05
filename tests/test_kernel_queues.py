@@ -19,7 +19,7 @@ from mizu.fs import atomic_write, canonical, digest, mkdir
 from mizu.kernel import QueueStore, parse_queues
 from mizu.kernel import queues as queue_module
 from mizu.kernel.queues import (MAX_REFS, MAX_RETENTION_SCAN, PAGE_DEFAULT, PAGE_MAX,
-                                ExpectedReferenceUnavailable, IncomingReferenceExists, _DELIVERY_UNIT_MAX, _instant)
+                                ExpectedReferenceUnavailable, _DELIVERY_UNIT_MAX, _instant)
 from mizu.project import Project
 
 DECLARATIONS = tomllib.loads('''
@@ -389,61 +389,8 @@ class QueueStoreTests(unittest.TestCase):
                 atomic_write(index, canonical(entries))
                 with self.assertRaises(Denied):
                     self.store.append("notes", {}, "role:alpha", **guard)
-                with self.assertRaises(Denied) as raised:
-                    self.store.remove(target["id"], "operator", _unless_referred_by="notes")
-                self.assertNotIsInstance(raised.exception, IncomingReferenceExists)
         self.assertEqual(self.store.read("notes", "role:alpha")["head"], 1)
         self.assertEqual(self.store.message(target["id"], "role:alpha"), target)
-
-    def test_conditional_remove_depends_on_the_exact_referrer_queue(self):
-        self.store.queues["tasks"] = replace(
-            self.queues["tasks"], remove=("operator",),
-            read=("role:alpha", "role:beta", "operator"))
-        for referrer in (None, "tasks", "notes"):
-            with self.subTest(referrer=referrer):
-                target = self.store.append("tasks", BODY, "role:alpha", now=NOW)
-                target_id = target["id"]
-                if referrer is not None:
-                    self.store.append(referrer, BODY if referrer == "tasks" else {}, "role:alpha",
-                                      refs=[target_id], now=NOW)
-                with self.assertRaisesRegex(Denied, "Undeclared queue"):
-                    self.store.remove(target_id, "operator", _unless_referred_by="missing", now=NOW)
-                guard = {"_unless_referred_by": "tasks", "now": NOW}
-                if referrer == "tasks":
-                    with self.assertRaises(IncomingReferenceExists):
-                        self.store.remove(target_id, "operator", **guard)
-                    self.assertEqual(self.store.message(target_id, "role:alpha", now=NOW), target)
-                else:
-                    self.assertIn("removed", self.store.remove(target_id, "operator", **guard))
-
-    def test_conditional_remove_requires_read_grant_on_guard_queue(self):
-        self.store.queues["tasks"] = replace(self.queues["tasks"], remove=("operator",))
-        target = self.store.append("tasks", BODY, "role:alpha", now=NOW)
-        with self.assertRaisesRegex(Denied, "operator may not read tasks"):
-            self.store.remove(target["id"], "operator", _unless_referred_by="tasks", now=NOW)
-        self.assertEqual(self.store.message(target["id"], "role:alpha", now=NOW), target)
-
-    def test_conditional_remove_holds_append_lock_through_commit(self):
-        self.store.queues["tasks"] = replace(self.queues["tasks"], remove=("operator",))
-        target = self.store.append("tasks", BODY, "role:alpha", now=NOW)
-        contender = QueueStore(self.root, self.store.queues)
-        request = {"refs": [target["id"]], "now": NOW}
-        make_operation = self.store._new_operation
-        lock = queue_module.lock
-
-        def before_commit(*args, **kwargs):
-            # Try to append after the removal checked the index, before its intent commits.
-            with (patch.object(queue_module, "lock", side_effect=lambda path: lock(path, blocking=False)),
-                  self.assertRaises(Busy)):
-                contender.append("notes", {}, "role:alpha", **request)
-            return make_operation(*args, **kwargs)
-
-        with patch.object(self.store, "_new_operation", side_effect=before_commit) as hook:
-            self.store.remove(target["id"], "operator", _unless_referred_by="notes", now=NOW)
-        hook.assert_called_once()
-        with self.assertRaisesRegex(Denied, "Reference .* is not a message"):
-            contender.append("notes", {}, "role:alpha", **request)
-        self.assertEqual(contender.read("notes", "role:alpha", now=NOW)["head"], 0)
 
     def test_schema_validation_is_fail_closed(self):
         good = {"title": "ok", "count": 3, "flag": True, "when": instant(0),

@@ -13,7 +13,7 @@ from mizu.errors import Denied, MizuError
 from mizu.fs import canonical, digest, loads_finite
 from mizu.kernel import QueueStore
 from mizu.kernel.queue_query import MAX_CURSOR_CHARS
-from mizu.kernel.queues import INTEGER_LIMIT, ExpectedReferenceUnavailable, IncomingReferenceExists
+from mizu.kernel.queues import INTEGER_LIMIT, ExpectedReferenceUnavailable
 from mizu.message_acks import Source
 from mizu.publication import SHA
 from mizu.shared_records import Delivery, SharedRecords, _token
@@ -252,13 +252,46 @@ def _host_message(row: dict) -> None:
         _timestamp(row["deliver_at"])
 
 
-def _tombstone(row: dict) -> None:
+def _tombstone(row: dict) -> dict:
     fact = row["removed"]
     if (set(row) != {"queue", "seq", "id", "removed"} or not isinstance(fact, dict)
-            or set(fact) != {"by", "at", "id"} or fact["id"] != row["id"]
+            or set(fact) != {"by", "at", "id", "binding"} or fact["id"] != row["id"]
             or fact["by"] not in ("host", "operator")):
         raise ValueError("invalid wait result tombstone")
     _timestamp(fact["at"])
+    binding = fact["binding"]
+    if (not isinstance(binding, dict) or set(binding) != {"author", "body_digest", "refs_digest"}
+            or binding["author"] != "host"
+            or any(not isinstance(binding[key], str) or not _DIGEST.fullmatch(binding[key])
+                   for key in ("body_digest", "refs_digest"))):
+        raise ValueError("invalid wait result tombstone binding")
+    return binding
+
+
+def _check_source_binding(row: dict, body_digest: str, refs_digest: str) -> None:
+    if row.get("queue") != QUEUE:
+        raise ValueError("expected a work_wait_results source")
+    if "removed" in row:
+        binding = _tombstone(row)
+    else:
+        binding = {"author": row.get("author"), "body_digest": digest(canonical(row.get("body"))),
+                   "refs_digest": digest(canonical(row.get("refs")))}
+    if binding != {"author": "host", "body_digest": body_digest, "refs_digest": refs_digest}:
+        raise ValueError("source binding does not match the exact host result body and refs")
+
+
+def validate_resolution_result(row: dict, wait_event: dict, *, holder: str, wait_kind: str, bundle: dict) -> None:
+    """Match the compact resolution proof against a live result or its bound removal."""
+    evidence = bundle["evidence"]
+    kind = "proposal_merged" if wait_kind == "proposal_merged" else "ci"
+    result = build_result(kind, wait_event, holder=holder, observed_at=evidence["observed_at"],
+                          detail=evidence["detail"])
+    body = result["body"]
+    if body["wait_rev"] != bundle["wait_rev"] or body["wait_digest"] != bundle["wait_digest"]:
+        raise ValueError("proof does not bind the exact work wait event")
+    if result["id"] != evidence["result_id"] or row.get("id") != result["id"]:
+        raise ValueError("deterministic id does not match the terminal wait result")
+    _check_source_binding(row, digest(canonical(body)), digest(canonical(result["refs"])))
 
 
 def _source(observation: dict, binding: dict, wait: dict, lookup: Callable) -> dict:
@@ -555,9 +588,9 @@ def _replay_wait(queue_query: Callable[[dict], dict], schema: dict, observation:
 
 
 def process_ack(store: QueueStore, ack_id: str, *, wait_event_lookup: Callable[[str], dict | None]) -> str:
-    """Retire an ack as host; return 'retained', 'removed' or 'recovered'.
+    """Retire a result and ack as host; return 'removed' or 'recovered'.
 
-    A work ref pins the live result for replay, even after the ack is gone.
+    Work refs pin the bound tombstone for replay, not the result body.
 
     A single host consumer must serialize these removals. The lookup returns
     the exact wait event only after fully validated replay establishes its
@@ -584,23 +617,15 @@ def process_ack(store: QueueStore, ack_id: str, *, wait_event_lookup: Callable[[
         raise ValueError("wait result acknowledgement id or token does not match")
 
     result = _read_exact(store, QUEUE, source_id)
-    if "removed" in result:
-        _tombstone(result)
-        outcome = "recovered"
-    else:
+    _check_source_binding(result, binding.body_digest, binding.refs_digest)
+    outcome = "recovered"
+    if "removed" not in result:
         _host_message(result)
-        if (digest(canonical(result["body"])) != binding.body_digest
-                or digest(canonical(result["refs"])) != binding.refs_digest):
-            raise ValueError("acknowledgement does not bind the exact result body and refs")
         event_id = result["body"].get("wait_event") if isinstance(result["body"], dict) else None
         if not isinstance(event_id, str) or not _ID.fullmatch(event_id):
             raise ValueError("result has no exact wait event id")
         validate_result(result, wait_event_lookup(event_id), holder=body["principal"])
-        try:
-            store.remove(source_id, "host", _unless_referred_by="work")
-        except IncomingReferenceExists:
-            outcome = "retained"
-        else:
-            outcome = "removed"
+        store.remove(source_id, "host")
+        outcome = "removed"
     store.remove(ack_id, "host")
     return outcome

@@ -95,6 +95,8 @@ _ID = re.compile(r"[0-9a-f]{32}\Z")
 _DIGEST = re.compile(r"[0-9a-f]{64}\Z")
 _DELIVERY_KEYS = frozenset({"unit", "at"})
 _REMOVED_KEYS = frozenset({"by", "at", "id"})
+_BOUND_REMOVED_KEYS = _REMOVED_KEYS | {"binding"}
+_REMOVAL_BINDING_KEYS = frozenset({"author", "body_digest", "refs_digest"})
 #: Facts written before the id was carried inline; pointer lookup is a fallback.
 _LEGACY_REMOVED_KEYS = frozenset({"by", "at"})
 _LEGACY_OPERATION_KEYS = frozenset({
@@ -238,6 +240,7 @@ class Queue:
     replace: tuple[str, ...] = ("author",)
     remove: tuple[str, ...] = ()
     remove_wake: bool = False
+    removal_binding: bool = False
     operation_retain_days: int = DEFAULT_OPERATION_RETAIN_DAYS
     query_indexes: tuple[str, ...] = ()
     query_live_indexes: tuple[str, ...] = ()
@@ -292,7 +295,8 @@ def parse_queues(raw: Any) -> Mapping[str, Queue]:
         where = f"queues.{name}"
         _name(name, where)
         _keys(spec, frozenset({"write", "read", "wake", "retain_days", "retain_last",
-                               "schema", "replace", "remove", "remove_wake", "operation_retain_days",
+                               "schema", "replace", "remove", "remove_wake", "removal_binding",
+                               "operation_retain_days",
                                "query_indexes", "query_live_indexes", "expire_unread",
                                "expire_with_ref_targets", "ack_queue"}), where)
         write = _principals(spec.get("write"), f"{where}.write")
@@ -306,6 +310,9 @@ def parse_queues(raw: Any) -> Mapping[str, Queue]:
             raise ConfigError(f"{where}.remove_wake must be a boolean")
         if remove_wake and not wake:
             raise ConfigError(f"{where}.remove_wake needs a non-empty wake list")
+        removal_binding = spec.get("removal_binding", False)
+        if type(removal_binding) is not bool:
+            raise ConfigError(f"{where}.removal_binding must be a boolean")
         # Wake files are named for one concrete role. A wildcard or a
         # non-role principal cannot name one, so refuse it rather than
         # silently never waking anybody.
@@ -369,7 +376,8 @@ def parse_queues(raw: Any) -> Mapping[str, Queue]:
         result[name] = Queue(name=name, write=write, read=read, wake=wake, retain_days=days,
                              retain_last=retain_last, fields=MappingProxyType(fields),
                              replace=replace, remove=remove, remove_wake=remove_wake,
-                             operation_retain_days=operation_days, query_indexes=tuple(sorted(indexes)),
+                             removal_binding=removal_binding, operation_retain_days=operation_days,
+                             query_indexes=tuple(sorted(indexes)),
                              query_live_indexes=tuple(sorted(live_indexes)),
                              expire_unread=expire_unread, expire_with_ref_targets=tuple(ref_targets),
                              ack_queue=ack_queue)
@@ -602,10 +610,6 @@ class _QueryKeys:
 
 class ExpectedReferenceUnavailable(Denied):
     """The exact reference is gone, differs, or is no longer the guarded tail."""
-
-
-class IncomingReferenceExists(Denied):
-    """A guarded removal found an incoming reference from the specified queue."""
 
 
 class QueueStore:
@@ -856,6 +860,9 @@ class QueueStore:
         request["kind"] = self._operation_kind(message, removed is not None)
         if removed is not None:
             request["author"] = removed["by"]
+            # Preserve the fingerprint of unbound (including legacy) removals.
+            if "binding" in removed:
+                request["binding"] = removed["binding"]
         else:
             request.update({key: message.get(key) for key in
                             ("author", "body", "refs", "deliver_at", "replaces")})
@@ -1576,26 +1583,35 @@ class QueueStore:
             return False
         return True
 
+    @staticmethod
+    def _removal_binding(message: Mapping) -> dict:
+        return {"author": message["author"], "body_digest": digest(canonical(message["body"])),
+                "refs_digest": digest(canonical(message["refs"]))}
+
+    def _validate_removed(self, fact: Any) -> dict:
+        if not isinstance(fact, dict) or fact.keys() not in (
+                _REMOVED_KEYS, _LEGACY_REMOVED_KEYS, _BOUND_REMOVED_KEYS):
+            raise Denied("Corrupt queue removal fact")
+        self._actor(fact["by"])
+        _instant(fact["at"], "removal time")
+        if "id" in fact:
+            _id(fact["id"], "removed message id")
+        if "binding" in fact:
+            binding = fact["binding"]
+            if (not isinstance(binding, dict) or binding.keys() != _REMOVAL_BINDING_KEYS
+                    or any(not isinstance(binding[key], str) or not _DIGEST.fullmatch(binding[key])
+                           for key in ("body_digest", "refs_digest"))):
+                raise Denied("Corrupt queue removal binding")
+            self._actor(binding["author"])
+        return fact
+
     def _removed(self, queue: str, seq: int) -> dict | None:
         """A validated removal fact, or None; corrupt facts license nothing."""
         name = self._relative(queue, "removed", f"{seq:020d}.json")
         try:
-            stored = self._optional_json(name)
-        except (Denied, ValueError, RecursionError):
-            return None
-        if not isinstance(stored, Mapping) or set(stored) not in (
-                _REMOVED_KEYS, _LEGACY_REMOVED_KEYS):
-            return None
-        by, at = stored["by"], stored["at"]
-        if (not isinstance(by, str) or not PRINCIPAL.fullmatch(by) or by == "role:*"):
-            return None
-        try:
-            _instant(at, "removal time")
-            fact = {"by": by, "at": at}
-            if "id" in stored:
-                fact["id"] = _id(stored["id"], "removed message id")
-            return fact
-        except Denied:
+            stored = self._retention_json(name, "Corrupt queue removal fact")
+            return self._validate_removed(stored) if stored is not None else None
+        except (Denied, LimitExceeded):
             return None
 
     def _retention_json(self, name: str, error: str, limit: int = 512) -> dict | None:
@@ -2015,12 +2031,10 @@ class QueueStore:
     def _recover(self) -> None:
         name = self._relative("intent.json")
         path = self.root / name
-        try:
-            path.lstat()
-        except FileNotFoundError:
+        intent = self._retention_json(name, "Corrupt queue operation intent", MAX_MESSAGE_BYTES)
+        if intent is None:
             return
-        intent = self._read_json(name)
-        if not isinstance(intent, dict) or not isinstance(intent.get("message"), dict):
+        if not isinstance(intent.get("message"), dict):
             raise Denied("Corrupt queue operation intent")
         kind = intent.get("kind", "append")
         message = intent["message"]
@@ -2039,12 +2053,16 @@ class QueueStore:
             _id(message["replaces"], "replaced message id")
         removed = intent.get("removed")
         if kind == "remove":
-            if (set(intent) - {"operation"} != {"kind", "message", "removed", "woken"}
-                    or not isinstance(removed, dict) or removed.keys() != _REMOVED_KEYS
-                    or removed["id"] != message_id):
+            if set(intent) - {"operation"} != {"kind", "message", "removed", "woken"}:
                 raise Denied("Corrupt queue removal intent")
-            author = self._actor(removed["by"])
-            _instant(removed["at"], "removal time")
+            self._validate_removed(removed)
+            if removed.get("id") != message_id:
+                raise Denied("Corrupt queue removal intent")
+            # Only unbound legacy intents may acquire an operation on replay.
+            if "binding" in removed and ("operation" not in intent
+                                         or removed["binding"] != self._removal_binding(message)):
+                raise Denied("Queue removal intent has an invalid binding")
+            author = removed["by"]
         elif (kind != "append" or set(intent) - {"kind", "message", "id_generated", "legacy", "operation"}
               or any(type(intent[key]) is not bool for key in ("id_generated", "legacy") if key in intent)):
             raise Denied("Corrupt queue append intent")
@@ -2173,7 +2191,7 @@ class QueueStore:
                 self._retain(declaration.name, declaration, stamp, remaining)
             return message
 
-    def remove(self, message_id: str, actor: str, *, now=None, _unless_referred_by=None) -> dict:
+    def remove(self, message_id: str, actor: str, *, now=None) -> dict:
         """Remove one message under its queue's declared ``remove`` authority.
 
         A durable operation intent precedes the removal fact and body unlink;
@@ -2181,15 +2199,9 @@ class QueueStore:
         A queue may declare removal wakes: the readers are selected from
         delivery facts before those facts are unlinked, and touched only
         after the removal commits, so a failed removal never wakes anyone.
-
-        The internal ``_unless_referred_by`` names a declared queue. Under the
-        same lock as append, refuse with ``IncomingReferenceExists`` if an
-        incoming reference from that queue exists.
         """
         message_id = _id(message_id, "message id")
         actor = self._actor(actor)
-        if _unless_referred_by is not None:
-            self._decl(_unless_referred_by)
         stamp = _instant(now, "now") if now is not None else _instant(clock(), "now")
         with self._locked():
             pointer = self._id_pointer(message_id)
@@ -2203,11 +2215,6 @@ class QueueStore:
             author = self._actor(message.get("author"))
             if not allows_authority(declaration.remove, actor, author):
                 raise Denied(f"{actor} may not remove {declaration.name}")
-            if _unless_referred_by is not None:
-                self._grant(_unless_referred_by, actor, write=False)
-                if _unless_referred_by in self._referrer_queues(message_id):
-                    raise IncomingReferenceExists(
-                        "Message has an incoming reference from the guarded queue")
             woken = ()
             if declaration.remove_wake:
                 # Delivery facts are the only proof a reader had the body and
@@ -2219,6 +2226,8 @@ class QueueStore:
             self._maintain_operations(declaration, stamp)
             removed = {"by": actor, "at": stamp.isoformat(timespec="seconds"),
                        "id": message_id}
+            if declaration.removal_binding:
+                removed["binding"] = self._removal_binding(message)
             operation = self._new_operation(message, stamp, removed)
             # From this point the removal is committed: recovery completes its
             # fact, id tombstone, body cleanup and wakes before any later read.

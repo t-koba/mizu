@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 import support  # noqa: F401
 from mizu.errors import Busy, ConfigError, Denied
-from mizu.fs import atomic_write, canonical
+from mizu.fs import atomic_write, canonical, digest
 from mizu.kernel import QueueStore, parse_queues
 from mizu.kernel import queues as kernel
 from mizu.kernel.queue_query import query_queue
@@ -25,9 +25,12 @@ def ident(number):
 class QueueOperations(unittest.TestCase):
     def setUp(self):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.configure()
+
+    def configure(self, **options):
         spec = {"write": ["host"], "read": ["host", "role:*"], "remove": ["host"],
                 "operation_retain_days": 2}
-        self.store = QueueStore(self.root, parse_queues({"notes": spec, "counted": {
+        self.store = QueueStore(self.root, parse_queues({"notes": spec | options, "counted": {
             **spec, "retain_last": 1,
         }}))
 
@@ -46,6 +49,97 @@ class QueueOperations(unittest.TestCase):
 
     def reopen(self):
         self.store = QueueStore(self.root, self.store.queues)
+
+    def test_removal_binding_declaration_requires_a_boolean(self):
+        self.assertIs(self.store.queues["notes"].removal_binding, False)
+        for enabled in (True, False):
+            self.configure(removal_binding=enabled)
+            self.assertIs(self.store.queues["notes"].removal_binding, enabled)
+        for invalid in (0, 1, "true", None):
+            with self.subTest(invalid=invalid), self.assertRaisesRegex(ConfigError, "removal_binding"):
+                self.configure(removal_binding=invalid)
+
+    def test_removal_binding_exposes_only_exact_author_and_digests(self):
+        self.configure(removal_binding=True, write=["host", "role:writer"])
+        self.append(1)
+        self.append(2)
+        body = {"z": "猫", "a": [True, 1]}
+        refs = [ident(2), ident(1)]
+        target = self.store.append("notes", body, "role:writer", id=ident(3), refs=refs, now=at(1))
+        reply = self.append(4, refs=[target["id"]])
+        binding = {"author": "role:writer", "body_digest": digest(canonical(body)),
+                   "refs_digest": digest(canonical(refs))}
+        fact = {"by": "host", "at": at(1), "id": ident(3), "binding": binding}
+        expected = {"id": ident(3), "seq": target["seq"], "queue": "notes", "removed": fact}
+        self.assertEqual(self.remove(3), expected)
+        self.assertEqual(self.store.message(ident(3), "role:reader", now=at(1)), expected)
+        self.assertIn(expected, self.read(1))
+        self.assertEqual(self.store.refs(reply["id"], "from", "host", now=at(1))["messages"], [expected])
+        with self.assertRaises(Denied):
+            self.store.message(ident(3), "operator", now=at(1))
+
+        fact_path = self.path("notes", "removed", f"{target['seq']:020d}.json")
+        self.assertEqual(json.loads(fact_path.read_bytes()), fact)
+        for invalid in (None, binding | {"author": "role:*"}, binding | {"refs_digest": "A" * 64},
+                        binding | {"extra": "field"}):
+            with self.subTest(invalid=invalid):
+                atomic_write(fact_path, canonical(fact | {"binding": invalid}))
+                with self.assertRaises(Denied):
+                    self.store.message(ident(3), "host", now=at(1))
+
+    def test_bound_removal_replay_rejects_tampering_after_body_unlink(self):
+        self.configure(removal_binding=True)
+        message = self.append(1)
+        with (patch.object(self.store, "_remove_delivery", side_effect=OSError("after unlink")),
+              self.assertRaisesRegex(OSError, "after unlink")):
+            self.remove(1)
+        seq = message["seq"]
+        self.assertFalse(self.path("notes", "messages", f"{seq:020d}.json").exists())
+        intent_path = self.path("intent.json")
+        raw = intent_path.read_bytes()
+        intent = json.loads(raw)
+        fact = intent["removed"]
+        binding = fact["binding"]
+        other_body = {"n": 2}
+        changed_fact = fact | {"binding": binding | {"body_digest": digest(canonical(other_body))}}
+        cases = (
+            (intent | {"removed": fact | {"binding": None}}, "Corrupt queue removal binding"),
+            (intent | {"removed": changed_fact}, "invalid binding"),
+            ({key: value for key, value in intent.items() if key != "operation"}, "invalid binding"),
+            (intent | {"removed": {key: value for key, value in fact.items() if key != "binding"}},
+             "Operation record does not match its intent"),
+            (intent | {"removed": changed_fact, "message": message | {"body": other_body}},
+             "Operation record does not match its intent"),
+        )
+        # Replay uses the committed intent, even if the queue no longer opts in.
+        self.configure(removal_binding=False)
+        for tampered, error in cases:
+            with self.subTest(error=error):
+                atomic_write(intent_path, canonical(tampered))
+                with self.assertRaisesRegex(Denied, error):
+                    self.store.message(ident(1), "host", now=at(1))
+        atomic_write(intent_path, raw)
+        self.assertEqual(self.store.message(ident(1), "host", now=at(1))["removed"], fact)
+        self.assertFalse(intent_path.exists())
+        self.assertEqual(self.store._operation_state("notes")["head"], 2)
+
+    def test_legacy_removals_do_not_acquire_a_binding_on_replay(self):
+        for number, has_operation in enumerate((True, False), 1):
+            with self.subTest(has_operation=has_operation):
+                self.configure(removal_binding=False)
+                message = self.append(number)
+                with (patch.object(self.store, "_recover_remove", side_effect=OSError("after intent")),
+                      self.assertRaisesRegex(OSError, "after intent")):
+                    self.remove(number)
+                intent_path = self.path("intent.json")
+                if not has_operation:
+                    intent = json.loads(intent_path.read_bytes())
+                    del intent["operation"]
+                    atomic_write(intent_path, canonical(intent))
+                self.configure(removal_binding=True)
+                fact = {"by": "host", "at": at(1), "id": message["id"]}
+                self.assertEqual(self.store.message(message["id"], "host", now=at(1))["removed"], fact)
+                self.assertFalse(intent_path.exists())
 
     def test_independent_policy_and_exact_receipt_after_count_prune(self):
         spec = {"write": ["host"], "read": ["host"], "retain_last": 1}

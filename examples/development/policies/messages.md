@@ -191,15 +191,21 @@ open transition releases the holder. Replay verifies only these live proofs:
   who sent it and when it was available, not independent truth of the outside
   fact. A role-authored proposal may prompt reevaluation, but does not establish
   an outside fact.
-- `ci`, `publication_ci`, `proposal_merged`: exact evidence `{result_id}`,
-  where `result_id` is a 32-hex [wait-result message ID](#work_wait_results).
-  The transition's refs must be `[current_work_tail, result_id]`. Replay uses
-  an authorized exact-ID lookup of the live host message, without delivering
-  or acknowledging it. It checks the deterministic ID and canonical detail
-  digest and binds the result's sole
-  ref, revision, holder and wait digest to the exact preceding wait event.
-  Only `ci` resolves `ci` or `publication_ci`; only `proposal_merged` resolves
-  `proposal_merged`. `publication_recorded` never resolves a wait.
+- `ci`, `publication_ci`, `proposal_merged`: exact evidence
+  `{result_id, observed_at, detail}` from the [host result](#work_wait_results).
+  `detail` is the parsed canonical object, not its JSON string. The compact
+  bundle fits the work proof bound even at the 131,072-byte detail limit.
+  The transition's refs must be exactly `[wait_event_id, result_id]`. Replay
+  reconstructs the result body and its sole ref from the exact preceding wait
+  event, holder, outer `wait_rev` and `wait_digest`, and the evidence. It
+  re-encodes `detail`, recomputes `source_digest` and the deterministic result
+  ID, and reads that ID without delivering or acknowledging it. The live
+  message must be host-authored with that exact body and ordered refs. If it
+  has been removed, `removed.binding` must instead attest `author=host` and
+  SHA-256 digests of that same canonical body and ordered refs. Missing,
+  legacy or mismatched bindings do not prove a resolution. Only `ci` resolves
+  `ci` or `publication_ci`; only `proposal_merged` resolves `proposal_merged`.
+  `publication_recorded` never resolves a wait.
 - `object_resolved`: the wait's `subject` is `{type: "work_item", id: ITEM_ID}`.
   Evidence `{event, rev, state, digest}` names the same item in `event`, and
   binds the exact terminal projection's revision, `done` or `dropped`
@@ -383,10 +389,16 @@ message and reader contract stays the same.
 Only `host` can append; `role:worker` reads for handling and `host` reads to
 verify acknowledgements. Delivery wakes the worker to reconsider the wait,
 but does not mutate work status, resolve a wait, or acknowledge the result.
-A current result is retained until the host processes its exact
-[acknowledgement](#work_wait_result_acks). A result referenced by a work
-transition stays live for replay even after acknowledgement. An unreferenced
-result for a superseded wait can be retired without an ack.
+A worker that will use a result to resolve a wait must append the proof-bearing
+work transition while the result is live, then acknowledge it; if host ack
+processing wins first, the result is consumed and a later work ref cannot be
+appended. The ack itself still does not resolve the wait or change work state.
+On processing the exact [acknowledgement](#work_wait_result_acks), the host
+retires the result body and its live index entries. `removal_binding = true`
+preserves the original author and canonical body and ordered refs digests on
+explicit removal. A committed work ref pins that bound tombstone, not the
+body, for historical replay. An unreferenced result for a superseded wait
+can be retired without an ack.
 `publication_recorded` is a
 nonterminal notice for `publication_ci`, not a CI conclusion. `ci` reports a
 terminal CI observation for `ci` or `publication_ci`; `proposal_merged`
@@ -459,11 +471,12 @@ The adapter reads the deterministic ID before assigning `observed_at`. A new
 row uses the source timestamp, or `clock()` (a timezone-aware ISO string) for
 a proposal delivery, which has none. An exact live row keeps its stored
 stamp. After an uncertain append the adapter reads the same ID and accepts
-only a live row with matching canonical detail and wait binding. A removal
-tombstone returns `None`; the adapter never recreates it. Missing or conflicting
-evidence raises rather than being treated as a result. Host authorship and
-these checks establish provenance and exact bindings, not independent truth
-of external observations or authority to resolve waits.
+only a live row with matching canonical detail and wait binding as a live
+result. A bound removal tombstone returns `None`; the adapter never recreates
+it. Missing or conflicting evidence raises rather than being treated as a
+result. Host authorship and these checks establish provenance and exact
+bindings, not independent truth of external observations or authority to
+resolve waits.
 
 `mirror_current_observation` is the separate, unwired source-drain helper.
 Pass the observation and its frozen host `manifest` from `ci_waits.delivery`
@@ -501,11 +514,10 @@ The example reader `read_current_results(queue_query, message_read, wait_event,
 holder=...)` expects the exact **current** event and holder from complete
 `work_view` replay. It cannot establish that a supplied event is still current.
 It queries the `body.wait_event` index with an explicit `removed=false`
-predicate. A result retained for replay is looked up by its exact ID from the
-historical transition, never queried as a result for a newer current wait,
-even if the wait criteria are unchanged. The queue's live index excludes retained tombstones from the page
-and count bounds, so acknowledging old results cannot crowd a current result
-out of the bounded read. It permits up to 16 pages of at most 16 live rows,
+predicate. Historical replay looks up the exact result ID from the transition,
+never treating an old result as one for a newer event with the same criteria.
+The queue's live index excludes tombstones from the page and count bounds, so
+acknowledging old results cannot crowd a current result out of the bounded read. It permits up to 16 pages of at most 16 live rows,
 with a stable `view_at`, complete cursor chain and exhausted count matching the
 rows. If the query is incomplete or hits its bound before exhaustion, the
 reader does not use a partial result or scan the queue.
@@ -559,26 +571,23 @@ must return the exact wait event by message ID from fully validated replay,
 only if its replayed holder was `role:worker` (even if the event omits
 `holder`); return `None` if that evidence is unavailable. The wait need not
 still be current. The helper reads only the specified ack and its result via
-`QueueStore`, not work-item status. For a live result it checks the receipt
-against the exact body and refs, then validates the result against the
-replayed wait and handling principal. Under the shared queue lock the helper
-checks for incoming refs from `work`. If one exists, it leaves the result
-body live for replay, removes the exact ack, and returns `retained`. Otherwise
-it removes the result first and then the ack, returning `removed`. The same
-lock guards append: if removal wins, a new work ref to the removed result is
-refused; if the work ref wins, ack processing preserves the result. Other
-removal paths must not delete a result that a replayable work thread still
-references.
+`QueueStore`, not work-item status. It verifies the exact host ack, including
+its deterministic token, ID and ref. For a live result it checks host
+authorship and the ack's exact body and ordered refs digests, then validates
+the result against the replayed wait and handling principal. It removes the
+result first, even if `work` references it, and then removes the ack,
+returning `removed`. The queue lock orders removal and append: if removal
+wins, a new work ref to the removed result is refused; if the transition
+wins, the work ref pins the bound tombstone and replay still succeeds.
 
-After interruption, retry the same ack ID. If the exact result is already a
-retained tombstone, the ack's ref keeps that identity available. The helper
-recomputes the token and ID from the authenticated host receipt without the
-result body or replay lookup, removes only the ack, and returns `recovered`.
-This relies on the host having verified the source before authoring the ack.
-An absent ack, a missing result without a tombstone, or invalid evidence
-fails closed without removing either message. Neither acknowledgement nor
-its processing resolves the wait or changes work status. Neither the helper
-nor the wait-result producer is wired into runtime before cutover.
+After interruption, retry the same ack ID. The ack ref keeps the tombstone
+available. The helper requires the tombstone binding to match the original
+host author and both digests in the exact ack; it needs neither the result
+body nor another replay lookup. It removes only the ack and returns
+`recovered`. An absent ack, missing result, or missing, legacy or mismatched
+binding fails closed. Worker ack processing, legacy source disposition and
+work resolution remain separate. Neither the helper nor the wait-result
+producer is wired into runtime before cutover.
 
 ## work_catalog
 

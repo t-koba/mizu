@@ -9,7 +9,7 @@ import unittest
 from unittest.mock import Mock, call, patch
 
 from mizu.errors import Denied
-from mizu.fs import canonical, digest
+from mizu.fs import canonical, digest, loads_finite
 from mizu.kernel import QueueStore, parse_queues
 from mizu.kernel.queue_query import query_queue
 from mizu.message_acks import Source, UnitHandoffs
@@ -163,6 +163,7 @@ class DeclaredWaitResults(unittest.TestCase):
         queue = self.queues[QUEUE]
         self.assertEqual((queue.write, queue.read, queue.wake), (("host",), (WORKER, "host"), (WORKER,)))
         self.assertEqual((queue.retain_days, queue.remove, queue.replace), (0, ("host", "operator"), ()))
+        self.assertTrue(queue.removal_binding)
         self.assertEqual(queue.query_indexes, ("kind", "wait_event", "work_item"))
         self.assertEqual(queue.fields.keys(), build()["body"].keys())
         self.assertTrue(all(field.required for field in queue.fields.values()))
@@ -425,9 +426,41 @@ class DeclaredWaitResults(unittest.TestCase):
             self.assertEqual(process_ack(self.store, ack["id"], wait_event_lookup=lookup), "removed")
         lookup.assert_called_once_with(WAIT)
         self.assertEqual(read.call_args_list, [call(ack["id"], "host"), call(source["id"], "host")])
-        self.assertEqual(remove.call_args_list, [call(source["id"], "host", _unless_referred_by="work"),
-                                                 call(ack["id"], "host")])
+        self.assertEqual(remove.call_args_list, [call(source["id"], "host"), call(ack["id"], "host")])
         self.assertEqual(self.store.read("work", "host", cursor=0)["messages"], work)
+
+    def test_ack_retires_result_body_and_live_index_while_work_ref_pins_tombstone(self):
+        source, ack = self.seed_ack()
+        detail = {"publication_id": PUBLICATION}
+        evidence = {"result_id": source["id"], "observed_at": source["body"]["observed_at"],
+                    "detail": detail}
+        wait = loads_finite(self.event["body"]["body"])
+        proof = canonical({"wait_rev": self.event["body"]["rev"],
+                           "wait_digest": digest(canonical(wait)), "evidence": evidence})
+        resolution = self.store.append("work", {
+            "kind": "transition", "item": ITEM, "title": "Example", "status": "open",
+            "rev": 3, "holder": WORKER, "reason": self.view.WAIT_RESOLUTION_REASON,
+            "proof": digest(proof), "proof_bundle": proof.decode("utf-8"),
+        }, WORKER, refs=[WAIT, source["id"]])
+
+        self.assertEqual(process_ack(self.store, ack["id"], wait_event_lookup=lambda _: self.event), "removed")
+        tombstone = self.store.message(source["id"], "host")
+        self.assertNotIn("body", tombstone)
+        self.assertEqual(tombstone["removed"]["binding"], {
+            "author": "host", "body_digest": digest(canonical(source["body"])),
+            "refs_digest": digest(canonical(source["refs"])),
+        })
+        read = Mock()
+        self.assertEqual(read_current_results(self.query, read, self.event, holder=WORKER), [])
+        read.assert_not_called()
+        self.assertEqual([row["id"] for row in self.store.refs(source["id"], "to", "host")["messages"]],
+                         [resolution["id"]])
+
+        self.store.remove(resolution["id"], "host")
+        self.assertEqual(self.store.refs(source["id"], "to", "host")["messages"], [])
+        # The compact tombstone remains only for the result's immutable ref to
+        # its wait event; no result body or live result-index row survives.
+        self.assertEqual(self.store.message(source["id"], "host"), tombstone)
 
     def test_refuses_forged_ack_envelope_and_altered_bindings(self):
         source, ack = self.seed_ack()
@@ -491,12 +524,26 @@ class DeclaredWaitResults(unittest.TestCase):
             process_ack(self.store, ack["id"], wait_event_lookup=lambda _: self.event)
         restarted = QueueStore(self.root, self.queues)
         self.assertEqual(restarted.message(ack["id"], "host"), ack)
-        self.assertIn("removed", restarted.message(source["id"], "host"))
+        tombstone = restarted.message(source["id"], "host")
+        removal = tombstone["removed"]
+        binding = removal["binding"]
         lookup = Mock(side_effect=AssertionError("recovery must not require the wait event"))
         forged = {**ack, "body": {**ack["body"], "source_refs_digest": "0" * 64}}
         with (patch.object(restarted, "message", return_value=forged),
               self.assertRaisesRegex(ValueError, "id or token")):
             process_ack(restarted, ack["id"], wait_event_lookup=lookup)
+        for removed in (
+            {key: value for key, value in removal.items() if key != "binding"},
+            {**removal, "binding": {**binding, "author": WORKER}},
+            {**removal, "binding": {**binding, "body_digest": "0" * 64}},
+            {**removal, "binding": {**binding, "refs_digest": "0" * 64}},
+        ):
+            wrong_source = {**tombstone, "removed": removed}
+            with (self.subTest(removed=removed), patch.object(restarted, "message", side_effect=[ack, wrong_source]),
+                  patch.object(restarted, "remove") as remove_wrong,
+                  self.assertRaisesRegex(ValueError, "binding|tombstone")):
+                process_ack(restarted, ack["id"], wait_event_lookup=lookup)
+            remove_wrong.assert_not_called()
         with patch.object(restarted, "remove", wraps=restarted.remove) as remove_after_restart:
             self.assertEqual(process_ack(restarted, ack["id"], wait_event_lookup=lookup), "recovered")
             remove_after_restart.assert_called_once_with(ack["id"], "host")

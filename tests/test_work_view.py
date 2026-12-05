@@ -67,7 +67,7 @@ def load_view():
 
 VIEW = load_view()
 import convert_work as CONVERTER  # noqa: E402 (loaded with work_view)
-from work_wait_results import QUEUE as RESULTS, build_result  # noqa: E402 (loaded with work_view)
+from work_wait_results import MAX_DETAIL, QUEUE as RESULTS, build_result  # noqa: E402 (loaded with work_view)
 
 
 def row(kind, item, rev, seq, *, refs=None, author=None, **fields):
@@ -134,17 +134,28 @@ def resolution_thread(wait, evidence, *, item=ITEM_A, seq=1):
     return events
 
 
-def result_resolution_thread(wait_kind, result_kind):
+def result_resolution_thread(wait_kind, result_kind, detail=None):
     wait = {"kind": wait_kind}
-    events = resolution_thread(wait, {"result_id": "0" * 32})
+    events = resolution_thread(wait, {})
     tail = events[-2]
-    result = {"queue": RESULTS, "author": "host", **build_result(
-        result_kind, tail, holder="role:worker", observed_at=event_time(4), detail={"fixture": True})}
+    detail = {"fixture": True} if detail is None else detail
+    stamp = event_time(4)
+    result = {"queue": RESULTS, "author": "host", "seq": 1, **build_result(
+        result_kind, tail, holder="role:worker", observed_at=stamp, detail=detail)}
     bundle = json.loads(events[-1]["body"]["proof_bundle"])
-    bundle["evidence"] = {"result_id": result["id"]}
+    bundle["evidence"] = {"result_id": result["id"], "observed_at": stamp, "detail": detail}
     events[-1]["body"].update(proof_fields(bundle))
     events[-1]["refs"].append(result["id"])
     return events, result
+
+
+def result_tombstone(result):
+    return {"queue": RESULTS, "seq": result["seq"], "id": result["id"], "removed": {
+        "by": "operator", "at": event_time(5), "id": result["id"], "binding": {
+            "author": result["author"],
+            "body_digest": hashlib.sha256(canonical(result["body"])).hexdigest(),
+            "refs_digest": hashlib.sha256(canonical(result["refs"])).hexdigest(),
+        }}}
 
 
 class WorkView(Fixture):
@@ -425,19 +436,34 @@ class WorkView(Fixture):
         queue = self.project.kernel_queues
         queue.queues.update(parse_queues({RESULTS: QUEUES[RESULTS],
                                          "work_wait_result_acks": QUEUES["work_wait_result_acks"]}))
-        events, result = result_resolution_thread("ci", "ci")
+        # An escaped and multibyte detail at the byte limit fits because the proof
+        # embeds the parsed object, not a second JSON string or result envelope.
+        padding = MAX_DETAIL - len(canonical({"fixture": ""}))
+        detail = {"fixture": 'é"' * (padding // 4) + "x" * (padding % 4)}
+        self.assertEqual(len(canonical(detail)), 131072)
+        events, result = result_resolution_thread("ci", "ci", detail)
+        bundle = events[-1]["body"]["proof_bundle"]
+        self.assertLessEqual(len(bundle.encode("utf-8")), VIEW.MAX_EVENT_BYTES)
         for event in events[:-1] + [result, events[-1]]:
             queue.append(event["queue"], event["body"], event["author"], id=event["id"], refs=event["refs"])
         result_row = queue.message(result["id"], "host")
         before = self.seed_fingerprint()
         ctx = self.context("worker")
         delivered_before = ctx.message_acks.delivered.copy()
-        view = VIEW.project_thread(lambda args: ctx.handle("queue_query", args), ITEM_A, SCHEMA,
-                                   message_lookup=lambda key: queue.message(key, "role:worker"))["item"]
+
+        def replay():
+            # Replay receives the complete query response (before transport paging).
+            return VIEW.project_thread(lambda args: ctx.dispatch("queue_query", args), ITEM_A, SCHEMA,
+                                       message_lookup=lambda key: queue.message(key, "role:worker"))["item"]
+
+        view = replay()
         self.assertEqual((view["status"], view["rev"]), ("open", 3))
+        self.assertEqual(view["wait_resolution"]["evidence"]["detail"], detail)
+        self.assertFalse(queue.delivered(RESULTS, result_row["seq"], "role:worker"))
+        queue.remove(result["id"], "host")
+        self.assertEqual(replay(), view)
         self.assertEqual(self.seed_fingerprint(), before)
         self.assertEqual(ctx.message_acks.delivered, delivered_before)
-        self.assertFalse(queue.delivered(RESULTS, result_row["seq"], "role:worker"))
 
     def test_outside_fact_cannot_prove_resolution_committed_before_it(self):
         queue = self.project.kernel_queues
@@ -1645,15 +1671,20 @@ class ReplayRules(unittest.TestCase):
     def test_terminal_receipt_results_resolve_only_their_bound_wait(self):
         for wait_kind, result_kind in (("ci", "ci"), ("publication_ci", "ci"),
                                        ("proposal_merged", "proposal_merged")):
-            with self.subTest(wait_kind=wait_kind):
-                events, result = result_resolution_thread(wait_kind, result_kind)
-                state, = VIEW.project(events, SCHEMA, message_lookup={result["id"]: result}.get)
-                self.assertEqual((state["status"], state["holder"], state["rev"]), ("open", "role:worker", 3))
-                self.assertNotIn("wait", state)
-                self.assertEqual(state["wait_resolution"]["evidence"], {"result_id": result["id"]})
-        events, result = result_resolution_thread("publication_ci", "publication_recorded")
-        with self.assertRaisesRegex(VIEW.ConversionError, "nonterminal wait result"):
-            VIEW.project(events, SCHEMA, message_lookup={result["id"]: result}.get)
+            events, result = result_resolution_thread(wait_kind, result_kind)
+            for fact in (result, result_tombstone(result)):
+                with self.subTest(wait_kind=wait_kind, removed="removed" in fact):
+                    state, = VIEW.project(events, SCHEMA, message_lookup={result["id"]: fact}.get)
+                    self.assertEqual((state["status"], state["holder"], state["rev"]), ("open", "role:worker", 3))
+                    self.assertNotIn("wait", state)
+                    self.assertEqual(state["wait_resolution"]["evidence"], {
+                        "result_id": result["id"], "observed_at": event_time(4), "detail": {"fixture": True},
+                    })
+        events, notice = result_resolution_thread("publication_ci", "publication_recorded")
+        for fact in (notice, result_tombstone(notice)):
+            with self.subTest(removed="removed" in fact), self.assertRaisesRegex(
+                    VIEW.ConversionError, "does not match the terminal wait result"):
+                VIEW.project(events, SCHEMA, message_lookup={notice["id"]: fact}.get)
 
     def test_wait_result_resolution_refuses_altered_result_and_refs(self):
         events, result = result_resolution_thread("ci", "ci")
@@ -1666,29 +1697,56 @@ class ReplayRules(unittest.TestCase):
             observed_at=event_time(4), detail={"fixture": True})}
         transition = events[-1]
         bundle = json.loads(transition["body"]["proof_bundle"])
-        for label, evidence, refs, fact in (
-                ("wrong lookup id", {"result_id": other}, [tail_id, other], result),
-                ("wrong deterministic id", {"result_id": other}, [tail_id, other], {**result, "id": other}),
-                ("wrong evidence id", {"result_id": other}, [tail_id, result_id], result),
-                ("extra evidence", {"result_id": result_id, "other": other}, [tail_id, result_id], result),
-                ("wrong ref order", {"result_id": result_id}, [result_id, tail_id], result),
-                ("missing ref", {"result_id": result_id}, [tail_id], result),
-                ("wrong wait", {"result_id": wrong_wait["id"]}, [tail_id, wrong_wait["id"]], wrong_wait),
-                ("wrong result ref", {"result_id": result_id}, [tail_id, result_id], {**result, "refs": [other]}),
-                ("wrong author", {"result_id": result_id}, [tail_id, result_id], {**result, "author": "operator"}),
-                ("wrong queue", {"result_id": result_id}, [tail_id, result_id], {**result, "queue": "notices"}),
-                ("removed", {"result_id": result_id}, [tail_id, result_id], {**result, "removed": {}}),
+        evidence = bundle["evidence"]
+        refs = [tail_id, result_id]
+        for label, changed_evidence, changed_refs, fact in (
+                ("wrong lookup id", evidence, refs, {**result, "id": other}),
+                ("wrong deterministic id", {**evidence, "result_id": other}, [tail_id, other], {**result, "id": other}),
+                ("wrong evidence id", {**evidence, "result_id": other}, refs, result),
+                ("id only", {"result_id": result_id}, refs, result),
+                ("extra evidence", {**evidence, "other": other}, refs, result),
+                ("changed capture time", {**evidence, "observed_at": event_time(3)}, refs, result),
+                ("changed detail", {**evidence, "detail": {"fixture": False}}, refs, result),
+                ("unparsed detail", {**evidence, "detail": result["body"]["detail"]}, refs, result),
+                ("wrong ref order", evidence, refs[::-1], result),
+                ("missing ref", evidence, [tail_id], result),
+                ("wrong wait", {**evidence, "result_id": wrong_wait["id"]}, [tail_id, wrong_wait["id"]], wrong_wait),
+                ("wrong result ref", evidence, refs, {**result, "refs": [other]}),
+                ("wrong author", evidence, refs, {**result, "author": "operator"}),
+                ("wrong queue", evidence, refs, {**result, "queue": "notices"}),
         ):
-            changed = {**transition, "refs": refs, "body": {
-                **transition["body"], **proof_fields({**bundle, "evidence": evidence})}}
+            changed = {**transition, "refs": changed_refs, "body": {
+                **transition["body"], **proof_fields({**bundle, "evidence": changed_evidence})}}
             with self.subTest(label=label), self.assertRaisesRegex(VIEW.ConversionError, "wait-result resolution"):
-                VIEW.project([*events[:-1], changed], SCHEMA, message_lookup={evidence["result_id"]: fact}.get)
+                VIEW.project([*events[:-1], changed], SCHEMA, message_lookup={changed_evidence["result_id"]: fact}.get)
         for field, value in (("wait_digest", "0" * 64), ("source_digest", "0" * 64), ("wait_rev", 1),
                              ("holder", "role:reviewer"), ("kind", "proposal_merged"),
                              ("detail", '{ "fixture": true }')):
             fact = {**result, "body": {**result["body"], field: value}}
             with self.subTest(field=field), self.assertRaisesRegex(VIEW.ConversionError, "invalid wait-result"):
                 VIEW.project(events, SCHEMA, message_lookup={result_id: fact}.get)
+
+    def test_wait_result_resolution_requires_an_exact_host_tombstone_binding(self):
+        events, result = result_resolution_thread("ci", "ci")
+        tombstone = result_tombstone(result)
+        removal = tombstone["removed"]
+        binding = removal["binding"]
+        for removed in (
+            {}, {key: value for key, value in removal.items() if key != "binding"},
+            {**removal, "binding": {**binding, "author": "role:worker"}},
+            {**removal, "binding": {**binding, "body_digest": "0" * 64}},
+            {**removal, "binding": {**binding, "refs_digest": "0" * 64}},
+        ):
+            with self.subTest(removed=removed), self.assertRaisesRegex(VIEW.ConversionError, "invalid wait-result"):
+                VIEW.project(events, SCHEMA, message_lookup={result["id"]: {**tombstone, "removed": removed}}.get)
+        # The observation timestamp is not part of the deterministic ID, but
+        # remains authenticated by the body digest after the source retires.
+        body = events[-1]["body"]
+        bundle = json.loads(body["proof_bundle"])
+        bundle["evidence"]["observed_at"] = event_time(3)
+        body.update(proof_fields(bundle))
+        with self.assertRaisesRegex(VIEW.ConversionError, "source binding"):
+            VIEW.project(events, SCHEMA, message_lookup={result["id"]: tombstone}.get)
 
     def test_code_change_resolution_requires_a_matching_retained_binding(self):
         baseline, changed, snapshot_id = "a" * 64, "b" * 64, "c" * 64

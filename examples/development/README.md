@@ -30,12 +30,17 @@ nothing here specially.
   produce no result or wake, and neither helper changes work state. The
   preparation-only replay proof accepts a terminal result on the exact current
   wait when a worker writes a resolution transition referencing that result.
-  Write the transition before selecting the exact result's ack. The host helper
-  retains the referenced result body for replay; otherwise it removes the
-  result before the ack so it can retry from a tombstone. The example reader
-  exhausts a non-consuming query for the exact replayed wait event, never an
-  older result for a newer wait; only a matching `message_read` supplies an ack
-  token. Delivery does not acknowledge the result or change item status.
+  A worker that resolves a wait writes its transition first, with compact
+  `{result_id, observed_at, detail}` evidence and refs to the exact wait and
+  result, then includes the result's ack token in finish. The host helper
+  removes the result body and live index before the ack, even when work refers
+  to it; `removal_binding` leaves only a bounded host/body/refs binding on the
+  tombstone for replay. If ack processing wins first, the result is consumed
+  and a later work reference is refused; ack alone still never changes status.
+  The example reader exhausts a non-consuming query for the exact replayed wait
+  event, never an older result for a newer wait; only a matching `message_read`
+  supplies an ack token. Delivery does not acknowledge the result or change
+  item status.
   At cutover, outside-fact waits stay
   visible; `proposals` and `notices` wake the worker instead of a chosen date
   hiding the work. The `work` queue
