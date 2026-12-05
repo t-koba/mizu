@@ -21,8 +21,10 @@ from unittest.mock import call, patch
 import support  # noqa: F401  (puts src on the path)
 from support import Fixture, bind_delivery, configure, write_fixture_json
 from mizu.config import load
+from mizu.errors import Denied
 from mizu.fs import canonical
-from mizu.project import initialize
+from mizu.kernel.queue_query import query_queue
+from mizu.project import Project, initialize
 from mizu.work_items import MAX_REVISIONS
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -34,6 +36,8 @@ SCHEMA = tomllib.loads(
 )["queues"]["work"]["schema"]
 ITEM_A = "wi_" + "a" * 32
 ITEM_B = "wi_" + "b" * 32
+CATALOG_QUEUES = ("work_catalog", "work_catalog_activations",
+                  "work_catalog_activation_aborts", "work_catalog_retirements")
 
 
 def load_gate():
@@ -53,6 +57,7 @@ def load_gate():
 
 GATE = load_gate()
 CONVERTER = sys.modules["convert_work"]
+CATALOG = sys.modules["work_catalog"]
 
 
 def row(kind, item, rev, seq, *, refs=None, **fields):
@@ -80,6 +85,14 @@ def inventory_page(ids, *, cursor=None, next_cursor=None, overflow=0, total=None
 class CutoverGate(Fixture):
     def setUp(self):
         super().setUp()
+        policy = (ROOT / "examples" / "development" / "queues.toml").read_text(
+            encoding="utf-8")
+        start = policy.index("[queues.work_catalog]")
+        end = policy.index("[queues.work_lineage]", start)
+        self.file.write_text(self.file.read_text(encoding="utf-8") + "\n\n"
+                             + policy[start:end], encoding="utf-8")
+        self.config = load(self.file)
+        self.project = Project(self.config, "sample")
         self.store = self.project.work_items
 
 
@@ -107,6 +120,36 @@ class CutoverGate(Fixture):
         page = self.cli_json("queue", "sample", "read", "work", "--host",
                              "--cursor", "0", "--limit", "100")
         return page["messages"]
+
+    def queue_message_fingerprint(self, queue):
+        root = self.project.root / "queues" / queue / "messages"
+        return {path.relative_to(root).as_posix(): hashlib.sha256(path.read_bytes()).hexdigest()
+                for path in sorted(root.rglob("*.json"))} if root.exists() else {}
+
+    def queue_delivery_fingerprint(self, queue):
+        root = self.project.root / "queues" / queue / "delivery"
+        return {path.relative_to(root).as_posix(): hashlib.sha256(path.read_bytes()).hexdigest()
+                for path in sorted(root.rglob("*.json"))} if root.exists() else {}
+
+    def write_catalog_candidate(self, item):
+        store = self.project.kernel_queues
+
+        def query(args):
+            return query_queue(store, args["queue"], "operator", query=args["query"],
+                               cursor=args.get("cursor"))
+
+        def message(identifier):
+            try:
+                return store.message(identifier, "operator")
+            except Denied as exc:
+                if exc.args != (f"No message {identifier}",):
+                    raise
+                return None
+
+        request = CATALOG.existing_candidate_write(query, SCHEMA, item,
+                                                  message_lookup=message)
+        return store.append(request["queue"], request["body"], "role:worker",
+                            id=request["id"], refs=request["refs"])
 
     def make_item(self, key, title, description, *, scope=None, origin=None):
         options = {"scope": scope, "origin": origin}
@@ -164,14 +207,78 @@ class CutoverGate(Fixture):
         for item in items:
             result = self.convert_chain(item)
             self.assertEqual(result.returncode, 0, result.stderr)
+        for item in (opened, doing, blocked):
+            self.write_catalog_candidate(item)
         before_queue = self.queue_rows()
+        before_messages = {queue: self.queue_message_fingerprint(queue)
+                           for queue in ("work", *CATALOG_QUEUES)}
+        before_catalog_deliveries = {queue: self.queue_delivery_fingerprint(queue)
+                                     for queue in CATALOG_QUEUES}
+
         gate = self.run_script(GATE_SCRIPT, "--project-root", str(self.project.root))
         self.assertEqual(gate.returncode, 0, gate.stderr)
         self.assertEqual(json.loads(gate.stdout),
                          {"project": "sample", "checked": len(items), "matched": True})
+        covered = self.run_script(GATE_SCRIPT, "--project-root", str(self.project.root),
+                                  "--catalog-coverage")
+        self.assertEqual(covered.returncode, 0, covered.stderr)
+        self.assertEqual(json.loads(covered.stdout),
+                         {"project": "sample", "checked": len(items), "matched": True,
+                          "catalog_coverage": True})
         self.assertEqual(self.queue_rows(), before_queue)
         self.assertEqual(self.fingerprint(), before_files)
         self.assertEqual(self.store.current_items(), before_records)
+        self.assertEqual({queue: self.queue_message_fingerprint(queue)
+                          for queue in ("work", *CATALOG_QUEUES)}, before_messages)
+        self.assertEqual({queue: self.queue_delivery_fingerprint(queue)
+                          for queue in CATALOG_QUEUES}, before_catalog_deliveries)
+        # Indexed catalog coverage is non-consuming.
+
+    def test_catalog_coverage_refuses_a_missing_active_candidate(self):
+        item = self.make_item("gate-catalog-missing", "Uncovered", "Active source item")
+        converted = self.convert_chain(item)
+        self.assertEqual(converted.returncode, 0, converted.stderr)
+        before_files = self.fingerprint()
+        before_records = self.store.current_items()
+        before_messages = {queue: self.queue_message_fingerprint(queue)
+                           for queue in ("work", *CATALOG_QUEUES)}
+
+        gate = self.run_script(GATE_SCRIPT, "--project-root", str(self.project.root),
+                               "--catalog-coverage")
+        self.assertEqual(gate.returncode, 1, gate.stdout)
+        self.assertEqual(gate.stdout, "")
+        self.assertIn(f"missing live catalog candidate for {item}", gate.stderr)
+        self.assertEqual(self.fingerprint(), before_files)
+        self.assertEqual(self.store.current_items(), before_records)
+        self.assertEqual({queue: self.queue_message_fingerprint(queue)
+                          for queue in ("work", *CATALOG_QUEUES)}, before_messages)
+
+    def test_catalog_coverage_refuses_a_stale_candidate_after_source_completion(self):
+        item = self.make_item("gate-catalog-stale", "Closed", "Previously active source item")
+        converted = self.convert_chain(item)
+        self.assertEqual(converted.returncode, 0, converted.stderr)
+        self.write_catalog_candidate(item)
+        self.store.transition(item, expected_rev=1, status="doing", actor="worker")
+        snapshot = self.make_snapshot("catalog-stale-run")
+        bind_delivery(self.project, item, snapshot["id"], expected_rev=2)
+        self.store.transition(item, expected_rev=3, status="done", actor="worker",
+                              reason="Finished", snapshot_id=snapshot["id"])
+        converted = self.convert_chain(item)
+        self.assertEqual(converted.returncode, 0, converted.stderr)
+        before_files = self.fingerprint()
+        before_records = self.store.current_items()
+        before_messages = {queue: self.queue_message_fingerprint(queue)
+                           for queue in ("work", *CATALOG_QUEUES)}
+
+        gate = self.run_script(GATE_SCRIPT, "--project-root", str(self.project.root),
+                               "--catalog-coverage")
+        self.assertEqual(gate.returncode, 1, gate.stdout)
+        self.assertEqual(gate.stdout, "")
+        self.assertIn(f"stale catalog candidate for {item}", gate.stderr)
+        self.assertEqual(self.fingerprint(), before_files)
+        self.assertEqual(self.store.current_items(), before_records)
+        self.assertEqual({queue: self.queue_message_fingerprint(queue)
+                          for queue in ("work", *CATALOG_QUEUES)}, before_messages)
 
 
     def test_retired_item_sidecar_projects_dropped_and_passes_the_gate(self):
