@@ -175,10 +175,14 @@ def stopped(config_file: Path):
     with contextlib.ExitStack() as stack:
         config, projects, project_locks = None, [], []
         config_state = _configuration_state(config_file)
+        if config_state == "file":
+            try:
+                config = load(config_file)
+            except (MizuError, OSError, ValueError, TypeError, RuntimeError):
+                config_state = "unavailable"  # Load errors can contain private paths.
         if config_state == "unavailable":
             raise Denied("Installer configuration is unavailable or unreadable")
-        if config_state == "file":
-            config = load(config_file)
+        if config is not None:
             for path in sorted((config.data / "locks").glob("daemon-*.lock")):
                 stack.enter_context(lock(path, blocking=False))
             projects = managed_projects(config)
@@ -416,7 +420,7 @@ def stage(args):
     activate = args.activate or (not current.exists() and not args.stage_only)
     if activate:
         result = promote(args, release)
-        if not args.config.exists():
+        if _configuration_state(args.config) == "missing":
             result["configuration"] = configure(args.config, None if args.core_only else json.dumps([node]))
     else:
         result = {"status": "staged", "release": str(release),
@@ -438,8 +442,10 @@ def main():
     group.add_argument("--activate", action="store_true", help="Promote after verification; existing services must be stopped")
     group.add_argument("--promote", metavar="RELEASE_DIRECTORY", type=Path, help="Promote an already-staged release directory")
     args = p.parse_args()
-    for name in ("prefix", "bin_dir", "config"):
+    for name in ("prefix", "bin_dir"):
         setattr(args, name, getattr(args, name).expanduser().resolve())
+    # Inspect the config entry itself before following any symlink.
+    args.config = args.config.expanduser()
     if any(c in str(args.prefix) for c in ("\n", "\r")):
         p.error("Installation paths cannot contain newlines")
     try:

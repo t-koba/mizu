@@ -5,9 +5,8 @@ import json
 import sys
 import tempfile
 import unittest
-from contextlib import redirect_stderr, redirect_stdout
+from contextlib import nullcontext, redirect_stderr, redirect_stdout
 from pathlib import Path
-from types import SimpleNamespace
 from unittest.mock import patch
 
 from support import ROOT
@@ -64,7 +63,7 @@ read = ["operator"]
         self.assertTrue(result["ok"], result["checks"])
         return result["queue_identity_migration"]
 
-    def install(self, *args, config=None):
+    def run_installer(self, *args, config=None):
         out, err = io.StringIO(), io.StringIO()
         argv = ["install.py", "--prefix", str(self.prefix), "--bin-dir", str(self.root / "bin"),
                 "--config", str(config or self.file), "--core-only", *args]
@@ -76,8 +75,13 @@ read = ["operator"]
               patch.object(INSTALLER, "command"),
               redirect_stdout(out), redirect_stderr(err)):
             code = INSTALLER.main()
-        self.assertEqual(code, 0, err.getvalue())
-        return json.loads(out.getvalue())
+        return code, out.getvalue(), err.getvalue()
+
+    def install(self, *args, config=None):
+        code, out, err = self.run_installer(*args, config=config)
+        self.assertEqual(code, 0, err)
+        self.assertEqual(err, "")
+        return json.loads(out)
 
     def test_progress_matches_stage_preview_and_promotion_without_project_mutation(self):
         sample = self.projects / "sample"
@@ -124,43 +128,87 @@ read = ["operator"]
         empty = {"status": "available", "projects": {}}
         self.assertEqual(self.doctor_report(), empty)
         self.assertEqual(self.install("--stage-only")["queue_identity_migration"], empty)
-        missing = self.root / "missing.toml"
-        self.assertEqual(self.install("--stage-only", config=missing)["queue_identity_migration"],
-                         {"status": "not_configured", "projects": {}})
-        self.assertFalse(missing.exists())
-        with INSTALLER.stopped(missing) as (config, projects):
-            self.assertIsNone(config)
-            self.assertEqual(projects, [])
         self.file.write_bytes(b"invalid config")
         self.assertEqual(self.install("--stage-only")["queue_identity_migration"],
                          {"status": "unavailable", "projects": {}})
         self.assertFalse(self.current.is_symlink())
 
-    def test_unreadable_config_is_unavailable_and_refuses_promotion(self):
-        old = self.prefix / "releases/old"
-        release = self.prefix / "releases/new"
-        old.mkdir(parents=True)
-        release.mkdir()
-        (release / "installation.json").write_text("{}", encoding="utf-8")
-        self.current.symlink_to(old, target_is_directory=True)
-        args = SimpleNamespace(prefix=self.prefix, bin_dir=self.root / "bin",
-                               config=self.file, allow_mode_change=False)
+    def assert_config_unavailable(self, config):
+        with (patch.object(INSTALLER, "recover_link", side_effect=AssertionError("link recovery")),
+              patch.object(INSTALLER, "link_atomically", side_effect=AssertionError("link switch")),
+              patch.object(INSTALLER, "configure", side_effect=AssertionError("config creation"))):
+            preview = self.install("--stage-only", config=config)
+            with self.subTest(args=("--stage-only",)):
+                self.assertEqual(preview["queue_identity_migration"], {"status": "unavailable", "projects": {}})
+            for args in (("--promote", preview["release"]), ("--activate",)):
+                with self.subTest(args=args):
+                    code, out, err = self.run_installer(*args, config=config)
+                    self.assertEqual(code, INSTALLER.Denied.code)
+                    self.assertEqual(out, "")
+                    self.assertEqual(json.loads(err), {"error": "Installer configuration is unavailable or unreadable"})
+
+    def test_dangling_config_symlink_is_unavailable_and_refuses_promotion(self):
+        target = self.root / "missing.toml"
+        link = self.root / "config-link.toml"
+        link.symlink_to(target)
+        self.assert_config_unavailable(link)
+        self.assertFalse(target.exists())
+
+    def test_readable_config_symlink_is_usable_without_recreating_config(self):
+        link = self.root / "config-link.toml"
+        link.symlink_to(self.file)
+        report = {"status": "available", "projects": {}}
+        with (patch.object(INSTALLER, "link_atomically") as switch,
+              patch.object(INSTALLER, "configure", side_effect=AssertionError("config creation"))):
+            self.assertEqual(self.install("--stage-only", config=link)["queue_identity_migration"], report)
+            switch.assert_not_called()
+            self.assertEqual(self.install("--activate", config=link)["queue_identity_migration"], report)
+            self.assertEqual(switch.call_count, 2)
+
+    def test_missing_config_allows_first_install(self):
+        missing = self.root / "missing.toml"
+        report = {"status": "not_configured", "projects": {}}
+        with (patch.object(INSTALLER, "link_atomically") as switch,
+              patch.object(INSTALLER, "configure", return_value={"status": "created"}) as configure):
+            self.assertEqual(self.install("--stage-only", config=missing)["queue_identity_migration"], report)
+            switch.assert_not_called()
+            configure.assert_not_called()
+            activation = self.install(config=missing)
+            self.assertEqual(activation["queue_identity_migration"], report)
+            self.assertEqual(activation["configuration"], {"status": "created"})
+            self.assertEqual(switch.call_count, 2)
+            configure.assert_called_once_with(missing, None)
+
+    def test_config_stat_denial_is_unavailable_and_refuses_promotion(self):
         original_lstat = Path.lstat
 
         def denied_config_lstat(path, *args, **kwargs):
             if path == self.file:
-                raise PermissionError("private fixture path")
+                raise PermissionError(13, "Permission denied", str(path))
             return original_lstat(path, *args, **kwargs)
 
         with patch.object(Path, "lstat", new=denied_config_lstat):
-            self.assertEqual(INSTALLER.staged_migration_report(self.file),
-                             {"status": "unavailable", "projects": {}})
-            with (patch.object(INSTALLER, "verify_release", return_value={}),
-                  patch.object(INSTALLER, "command"),
-                  self.assertRaisesRegex(INSTALLER.Denied, "configuration.*unreadable")):
-                INSTALLER.promote(args, release)
-        self.assertTrue(self.current.is_symlink())
-        self.assertEqual(self.current.resolve(), old.resolve())
+            self.assert_config_unavailable(self.file)
+
+    def test_config_read_denial_after_stat_is_private_and_refuses_promotion(self):
+        original_read = Path.read_bytes
+
+        def denied_config_read(path):
+            if path == self.file:
+                raise PermissionError(13, "Permission denied", str(path))
+            return original_read(path)
+
+        self.file.chmod(0)
+        self.addCleanup(self.file.chmod, 0o600)
+        self.assertEqual(INSTALLER._configuration_state(self.file), "file")
+        try:
+            self.file.read_bytes()
+        except PermissionError:
+            read_denial = nullcontext()
+        else:
+            read_denial = patch.object(Path, "read_bytes", new=denied_config_read)
+        with read_denial:
+            self.assert_config_unavailable(self.file)
 
     def test_preview_ignores_hidden_invalid_and_linked_projects(self):
         outside = self.root / "outside"
