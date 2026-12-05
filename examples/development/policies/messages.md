@@ -434,8 +434,8 @@ publication notice or exact CI, and the receipt-bound observed snapshot and
 positive distance for descendant CI. The immutable source is responsible for
 establishing ancestry. Terminal CI must cover the declared names exactly once
 at the receipt SHA, with only success/failure states and a matching conclusion.
-Proposal merge also binds the head SHA and short branch to the receipt. No
-observation is acknowledged, enriched, or used to settle a wait here.
+Proposal merge also binds the head SHA and short branch to the receipt. The
+append helpers do not acknowledge the source, enrich it, or settle a wait.
 
 The adapter reads the deterministic ID before assigning `observed_at`. A new
 row uses the source timestamp, or `clock()` (a timezone-aware ISO string) for
@@ -446,6 +446,35 @@ tombstone returns `None`; the adapter never recreates it. Missing or conflicting
 evidence raises rather than being treated as a result. Host authorship and
 these checks establish provenance and exact bindings, not independent truth
 of external observations or authority to resolve waits.
+
+`mirror_current_observation` is the separate, unwired source-drain helper.
+Pass the observation and its frozen host `manifest` from `ci_waits.delivery`
+or `proposal_waits.delivery`, the corresponding `source_store` (`SharedRecords`),
+and the same replay, receipt and clock inputs as above. The host receipts
+only the frozen manifest entry matching the legacy `worker` token, record ID
+and digest, for one of two reasons:
+
+- **Copied source:** the wait is current, and the exact result is stored.
+  The helper returns the verified live row or its verified deterministic
+  tombstone, without recreating or waking for an already stored result.
+- **Superseded source:** the same complete replay shows a newer revision and
+  exactly one historical wait matching the source's item, revision, holder
+  and wait binding. The helper verifies the immutable source and exact
+  publication receipt against that wait, then receipts the source and returns
+  `None` without appending, delivering or removing a result or waking the
+  holder.
+
+Both reasons use the same legacy receipt format and expose later sources on
+the next legacy page. Neither changes work state or creates an entry in
+`work_wait_result_acks`. The worker's separate result token comes only from
+an authorized `message_read`.
+
+The caller serializes the handoff with changes to the work thread; replay,
+append and source acknowledgement are not a cross-store transaction. If the
+source receipt write fails, retry with complete replay and the frozen
+delivery. An already written receipt is idempotent for that exact entry.
+A missing thread or unmatched wait returns `None` without a source receipt;
+incomplete, corrupt or ambiguous replay and invalid evidence fail closed.
 
 The example reader `read_current_results(queue_query, message_read, wait_event,
 holder=...)` expects the exact **current** event and holder from complete

@@ -7,10 +7,13 @@ import tomllib
 from unittest.mock import Mock, patch
 
 ROOT = Path(__file__).resolve().parents[3]
-with patch.object(sys, "path", [str(ROOT / "tests"), str(ROOT), *sys.path]):
+with patch.object(sys, "path", [str(ROOT / "tests"), str(ROOT),
+                                str(Path(__file__).resolve().parents[1]), *sys.path]):
     from test_ci_waits import CiWaitFixture, SHA
+    from examples.development.work_view import ConversionError, project_thread
     from examples.development.work_wait_results import (
-        ACK_QUEUE, QUEUE, append_current_observation, process_ack, read_current_results,
+        ACK_QUEUE, QUEUE, append_current_observation, build_result, mirror_current_observation, process_ack,
+        read_current_results,
     )
 
 from mizu import ci_waits, proposal_waits
@@ -23,14 +26,13 @@ from mizu.publication import Publication
 from mizu.vcs_proposal_poll import poll_proposals
 
 WORKER = "role:worker"
+STAMP = "2026-01-01T00:00:00+00:00"
 
 
 class Stage3WaitResultIntegrationTests(CiWaitFixture):
     def setUp(self):
         super().setUp()
         example = Path(__file__).resolve().parents[1]
-        with patch.object(sys, "path", [str(example), *sys.path]):
-            from examples.development.work_view import project_thread
         declarations = tomllib.loads((example / "queues.toml").read_text(encoding="utf-8"))["queues"]
         role = self.config.roles["worker"]
         self.config = replace(self.config, queues=parse_queues(declarations),
@@ -58,6 +60,152 @@ class Stage3WaitResultIntegrationTests(CiWaitFixture):
         self.assertEqual(thread["events"][-1][0]["id"], event["id"])
         return thread
 
+    def mirror(self, observation, shared, manifest):
+        return mirror_current_observation(
+            self.query, self.schema, self.queues, observation, holder=WORKER,
+            source_store=shared, manifest=manifest,
+            receipt_lookup=partial(Publication.read_receipt, self.project.root), clock=lambda: STAMP,
+        )
+
+    def test_mirror_drains_one_source_at_a_time_without_acking_the_declared_result(self):
+        items = [self.block(key) for key in ("first", "second")]
+        threads = {item["id"]: self.declare_wait(item) for item in items}
+        polled, _ = self.poll()
+        self.assertTrue(polled["ok"], polled)
+        shared = ci_waits.shared_store(self.store)
+        page = partial(ci_waits.delivery, self.store, "worker", limit=1)
+        observations, manifest = page()
+        first, = observations
+        self.assertEqual(page(), (observations, manifest))  # an unacknowledged head hides the next source
+
+        delivered_before = self.ctx.message_acks.delivered.copy()
+        row = self.mirror(first, shared, manifest)
+        self.assertTrue(shared.received("worker", first["record_id"], first["record_digest"]))
+        observations, manifest = page()
+        second, = observations
+        self.assertCountEqual([first["work_item"], second["work_item"]], threads)
+        self.mirror(second, shared, manifest)
+        self.assertEqual(page(), ([], ()))
+
+        self.assertEqual(self.ctx.message_acks.delivered, delivered_before)
+        self.assertFalse(self.queues.delivered(QUEUE, row["seq"], WORKER))
+        self.assertEqual(self.queues.message(row["id"], "host"), row)
+        message = self.ctx.dispatch("message_read", {"id": row["id"]})
+        self.assertTrue(self.queues.delivered(QUEUE, row["seq"], WORKER))
+        token = message["ack_token"]
+        self.assertNotEqual(token, first["ack_token"])
+        binding = Source(QUEUE, row["id"], digest(canonical(row["body"])),
+                         digest(canonical(row["refs"])), ACK_QUEUE)
+        self.assertEqual(self.ctx.message_acks.selected({"ack_events": [first["ack_token"], token]}),
+                         [asdict(binding)])
+        self.assertEqual(self.queues.read(ACK_QUEUE, "host", cursor=0)["messages"], [])
+        for item in items:
+            self.assertEqual(self.store.get(item["id"]), item)
+            self.assertEqual(self.thread(item["id"]), threads[item["id"]])
+
+    def test_mirror_retries_source_ack_from_live_result_or_tombstone(self):
+        threads = {item["id"]: self.declare_wait(item)
+                   for item in (self.block("live-retry"), self.block("removed-retry"))}
+        polled, _ = self.poll()
+        self.assertTrue(polled["ok"], polled)
+        shared = ci_waits.shared_store(self.store)
+        page = partial(ci_waits.delivery, self.store, "worker")
+        wake = self.queues.root / "wake" / "worker"
+        for removed in (False, True):
+            with self.subTest(removed=removed):
+                observations, manifest = page()
+                self.assertEqual(len(observations), 1 if removed else 2)
+                observation = observations[0]
+                event = threads[observation["work_item"]]["events"][-1][0]
+                identifier = build_result("ci", event, holder=WORKER, detail=observation,
+                                          observed_at=observation["observed_at"])["id"]
+                with patch.object(shared, "acknowledge", side_effect=OSError("source receipt unavailable")) as ack:
+                    with self.assertRaisesRegex(OSError, "source receipt unavailable"):
+                        self.mirror(observation, shared, manifest)
+                ack.assert_called_once_with("worker", [asdict(manifest[0])], manifest=manifest)
+                self.assertEqual(self.queues.message(identifier, "host")["body"]["detail"],
+                                 canonical(observation).decode())
+                if removed:
+                    self.queues.remove(identifier, "host")
+                expected = self.queues.message(identifier, "host")
+                self.assertEqual("removed" in expected, removed)
+                self.assertEqual(page(), (observations, manifest))
+
+                wake.unlink(missing_ok=True)
+                self.assertEqual(self.mirror(observation, shared, manifest), expected)
+                self.assertEqual(self.mirror(observation, shared, manifest), expected)  # already acked
+                self.assertTrue(shared.received("worker", observation["record_id"], observation["record_digest"]))
+                self.assertFalse(wake.exists())
+        self.assertEqual(page(), ([], ()))
+
+    def test_mirror_drains_superseded_head_without_a_declared_result(self):
+        items = {item["id"]: item for item in (self.block("stale-head"), self.block("later-source"))}
+        threads = {item_id: self.declare_wait(item) for item_id, item in items.items()}
+        polled, _ = self.poll()
+        self.assertTrue(polled["ok"], polled)
+        shared = ci_waits.shared_store(self.store)
+        page = partial(ci_waits.delivery, self.store, "worker", limit=1)
+        observations, manifest = page()
+        stale, = observations
+        entry, = manifest
+        item_id = stale["work_item"]
+        previous = threads[item_id]["events"][-1][0]
+        self.queues.append("work", {"kind": "transition", "item": item_id, "rev": stale["rev"] + 1,
+                                   "title": items[item_id]["title"], "status": "doing", "holder": WORKER},
+                           WORKER, refs=[previous["id"]])
+        threads[item_id] = self.thread(item_id)
+        self.assertEqual(threads[item_id]["item"]["rev"], stale["rev"] + 1)
+        self.assertEqual(page(), (observations, manifest))
+
+        wake = self.queues.root / "wake" / "worker"
+        wake.unlink(missing_ok=True)
+        delivered_before = self.ctx.message_acks.delivered.copy()
+        with patch.object(shared, "acknowledge", wraps=shared.acknowledge) as ack:
+            with self.assertRaisesRegex(ValueError, "immutable source record"):
+                self.mirror({**stale, "conclusion": "failure"}, shared, manifest)
+            with patch.object(Publication, "read_receipt", return_value=None):
+                with self.assertRaisesRegex(ValueError, "exact publication receipt"):
+                    self.mirror(stale, shared, manifest)
+            ack.assert_not_called()
+            self.assertIsNone(self.mirror(stale, shared, manifest))
+            ack.assert_called_once_with("worker", [asdict(entry)], manifest=manifest)
+        self.assertTrue(shared.received("worker", stale["record_id"], stale["record_digest"]))
+        later, = page()[0]
+        self.assertEqual({item_id, later["work_item"]}, set(items))
+        self.assertFalse(shared.received("worker", later["record_id"], later["record_digest"]))
+        self.assertFalse(wake.exists())
+        self.assertEqual(self.ctx.message_acks.delivered, delivered_before)
+        for queue in (QUEUE, ACK_QUEUE):
+            self.assertEqual(self.queues.read(queue, "host", cursor=0)["messages"], [])
+        for item_id, item in items.items():
+            self.assertEqual(self.store.get(item_id), item)
+            self.assertEqual(self.thread(item_id), threads[item_id])
+
+    def test_mirror_requires_complete_replay_and_exact_source_evidence(self):
+        thread = self.declare_wait(self.block("invalid-mirror"))
+        polled, _ = self.poll()
+        self.assertTrue(polled["ok"], polled)
+        shared = ci_waits.shared_store(self.store)
+        observations, manifest = ci_waits.delivery(self.store, "worker")
+        observation, = observations
+        wake = self.queues.root / "wake" / "worker"
+        wake.unlink(missing_ok=True)
+        query = self.query
+        with patch.object(self, "query", side_effect=lambda args: {**query(args), "pending": True}):
+            with self.assertRaisesRegex(ConversionError, "not exhausted"):
+                self.mirror(observation, shared, manifest)
+        with self.assertRaisesRegex(ValueError, "not in the frozen"):
+            self.mirror(observation, shared, ())
+        with self.assertRaisesRegex(ValueError, "immutable source record"):
+            self.mirror({**observation, "conclusion": "failure"}, shared, manifest)
+        with patch.object(Publication, "read_receipt", return_value=None):
+            with self.assertRaisesRegex(ValueError, "exact publication receipt"):
+                self.mirror(observation, shared, manifest)
+        self.assertEqual(ci_waits.delivery(self.store, "worker"), (observations, manifest))
+        self.assertFalse(wake.exists())
+        self.assertEqual(read_current_results(self.query, lambda mid: self.ctx.dispatch("message_read", {"id": mid}),
+                                              thread["events"][-1][0], holder=WORKER), [])
+
     def round_trip(self, item, thread, observations, shared):
         def assert_waiting():
             self.assertEqual(self.store.get(item["id"]), item)
@@ -77,7 +225,7 @@ class Stage3WaitResultIntegrationTests(CiWaitFixture):
                 self.query, self.schema, self.queues, observation, holder=WORKER,
                 receipt_lookup=partial(Publication.read_receipt, self.project.root),
                 source_record_lookup=lambda rid: shared.get(rid, expected_digest=observation["record_digest"])[0],
-                clock=lambda: "2026-01-01T00:00:00+00:00",
+                clock=lambda: STAMP,
             )
 
         assert_waiting()  # polling and immutable delivery did not resolve either work representation
@@ -166,7 +314,7 @@ class Stage3WaitResultIntegrationTests(CiWaitFixture):
         item = self.block("stale-declared-wait")
         first_thread = self.declare_wait(item)
         self.poll()  # capture a receipt-bound source observation at the old revision
-        observations, _ = ci_waits.delivery(self.store, "worker")
+        observations, manifest = ci_waits.delivery(self.store, "worker")
         observation, = observations
         old_wait_event = first_thread["events"][-1][0]
 
@@ -190,8 +338,9 @@ class Stage3WaitResultIntegrationTests(CiWaitFixture):
             self.query, self.schema, self.queues, observation, holder=WORKER,
             receipt_lookup=partial(Publication.read_receipt, self.project.root),
             source_record_lookup=lambda rid: shared.get(rid, expected_digest=observation["record_digest"])[0],
-            clock=lambda: "2026-01-01T00:00:00+00:00",
+            clock=lambda: STAMP,
         ))
+        self.assertEqual(ci_waits.delivery(self.store, "worker"), (observations, manifest))
         self.assertFalse(wake.exists())
         self.assertEqual(read_current_results(
             self.query, lambda mid: self.ctx.dispatch("message_read", {"id": mid}),
@@ -202,7 +351,7 @@ class Stage3WaitResultIntegrationTests(CiWaitFixture):
         declared_wait = {**item["wait"], "checks": ["unit"]}
         thread = self.declare_wait(item, wait=declared_wait)
         self.poll()  # the legacy source still describes the dedicated store's exact wait
-        observations, _ = ci_waits.delivery(self.store, "worker")
+        observations, manifest = ci_waits.delivery(self.store, "worker")
         observation, = observations
         wait_event = thread["events"][-1][0]
         self.assertEqual(observation["rev"], thread["item"]["rev"])
@@ -215,8 +364,10 @@ class Stage3WaitResultIntegrationTests(CiWaitFixture):
             self.query, self.schema, self.queues, observation, holder=WORKER,
             receipt_lookup=partial(Publication.read_receipt, self.project.root),
             source_record_lookup=lambda rid: shared.get(rid, expected_digest=observation["record_digest"])[0],
-            clock=lambda: "2026-01-01T00:00:00+00:00",
+            clock=lambda: STAMP,
         ))
+        self.assertIsNone(self.mirror(observation, shared, manifest))
+        self.assertEqual(ci_waits.delivery(self.store, "worker"), (observations, manifest))
         self.assertFalse(wake.exists())
         self.assertEqual(read_current_results(
             self.query, lambda mid: self.ctx.dispatch("message_read", {"id": mid}),
@@ -238,8 +389,13 @@ class Stage3WaitResultIntegrationTests(CiWaitFixture):
                                 "proposal_id": row["id"]})
         thread = self.declare_wait(item)
         poll(1030)
-        observations, _ = proposal_waits.delivery(self.store, "worker")
+        observations, manifest = proposal_waits.delivery(self.store, "worker")
         observation, = observations
         self.assertEqual((observation["kind"], observation["state"]), ("proposal_merged", "merged"))
-        self.round_trip(item, thread, observations, proposal_waits.shared_store(self.store))
-        self.assertEqual(proposal_waits.delivery(self.store, "worker")[0], observations)
+        shared = proposal_waits.shared_store(self.store)
+        self.round_trip(item, thread, observations, shared)
+        self.assertEqual(proposal_waits.delivery(self.store, "worker"), (observations, manifest))
+        self.assertIn("removed", self.mirror(observation, shared, manifest))
+        self.assertEqual(proposal_waits.delivery(self.store, "worker"), ([], ()))
+        self.assertEqual(self.store.get(item["id"]), item)
+        self.assertEqual(self.thread(item["id"]), thread)

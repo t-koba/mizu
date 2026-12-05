@@ -21,10 +21,14 @@ nothing here specially.
   receipts for removed candidates). Before cutover the catalog and wait-result
   queues are for preparation and verification only, not live decisions. The
   unwired `work_wait_results.py` producer replays the indexed work thread
-  and validates legacy deliveries against immutable source records and
-  exact publication receipts before preparing a result. It does not
-  acknowledge sources or change work state. After cutover, current wait
-  outcomes remain until the host processes an explicit
+  and validates legacy deliveries against immutable source records and exact
+  publication receipts. `append_current_observation` only prepares a result;
+  `mirror_current_observation` receipts the exact legacy source after verifying
+  the stored copy or proving from replay that its exact wait was superseded.
+  Either source receipt exposes later sources on the next delivery page;
+  neither is a worker acknowledgement of a declared result. Superseded sources
+  produce no result or wake, and neither helper changes work state. After
+  cutover, current wait outcomes remain until the host processes an explicit
   acknowledgement of the exact result or the wait is superseded. The example
   host helper removes the result before the ack so it can retry from a retained
   tombstone. The example reader exhausts a non-consuming query for the exact
