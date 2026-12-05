@@ -346,7 +346,9 @@ visible. The queue does not decide which facts satisfy a wait or project a
 ready-work set.
 A delayed self-message, if a deployment chooses to use one, is only a
 reminder to re-read; it is never the outside fact or a reason to hide existing
-work. This example defines no reminder requirement.
+work. This example defines no reminder requirement. Receipt-backed CI, publication
+and proposal-merge outcomes have a separate [Stage-3 target queue](#work_wait_results);
+the replay described above does not consume those results yet.
 
 A transition or completion carries the evidence a reader needs to judge the
 result. The item's `origin`, when present, is exactly the canonical JSON
@@ -356,6 +358,57 @@ encoding and source bounds. Decode it before using it as a reference; never
 treat the encoded field itself as an id. The kernel assigns no state or
 meaning to these messages: it stores, delivers and references them; their
 meaning is this policy.
+
+## work_wait_results
+
+This is the Stage-3 target for receipt-backed wait outcomes, **not active
+before cutover**. The current store and source readers remain authoritative.
+After cutover the temporary CI/VCS producer reads the queue-authoritative wait
+state and appends results here without reading or mutating the dedicated work
+store. Stage 5 replaces only the producer with declared driver operations; the
+message and reader contract stays the same.
+
+Only `host` can append and only `role:worker` can read. Delivery wakes the
+worker to reconsider the wait, but does not mutate work status, resolve a
+wait, or acknowledge the result. A current result remains until its explicit
+acknowledgement is recorded or the referenced wait is no longer current; the
+host removes it only then. The acknowledgement must bind the exact result
+id, wait-event id and revision, and holder. Its queue/procedure is not wired
+yet, so this target is not active before cutover. `publication_recorded` is a
+nonterminal notice for `publication_ci`, not a CI conclusion. `ci` reports a
+terminal CI observation for `ci` or `publication_ci`; `proposal_merged`
+reports the merge observation for a pinned
+`proposal_merged` wait. Use bounded equality queries on `kind`, `work_item`
+or `wait_event`. Messages do not age out and cannot be replaced; only the
+host or operator may explicitly remove them. Removal does not cancel or
+resolve a work wait; an old result cannot apply to a different wait event.
+
+`work_wait_results.py` builds and validates the envelope against the exact
+replayed `work` wait event and its holder. The sole `refs` entry is that
+`wait_event` message id, not the item id, its predecessor or a source receipt
+id. The body records `work_item`, `wait_rev` (1–256), the holder principal,
+`wait_digest` (SHA-256 of the canonical wait object), and a timezone-aware
+`observed_at` from the source observation. `detail` preserves the source
+facts as a canonical JSON object: sorted keys, compact separators, UTF-8 and
+a trailing LF, at most 131,072 characters and bytes including that LF.
+Keep the existing trust labels, source record/evidence digests, publication
+and snapshot pins, CI check details, and exact proposal head/base endpoints
+as supplied by the verified source path. A legacy acknowledgement token is
+an identifier, not source evidence; preserve its identity separately through
+the final acknowledgement path. `source_digest` is SHA-256 of these exact
+`detail` bytes, not a replacement for any source receipt digest inside the
+object.
+
+The message id is the first 32 lowercase hex digits of SHA-256 over the
+canonical JSON array `["work-wait-result-v1", kind, wait_event, source_digest]`.
+On uncertain append, retry the identical id, body (including `observed_at`)
+and refs; the store refuses a conflicting retry under the same id. The helper
+rejects mismatched ids, refs, wait bindings or noncanonical detail. Use an
+authenticated queue read and the current replayed wait when validating; a
+missing or mismatched result does not establish satisfaction. Authenticated
+host authorship and the digests establish delivery provenance and byte
+bindings, not the independent truth of CI or VCS observations. Source
+verification and any later work transition are separate from delivery.
 
 ## work_catalog
 

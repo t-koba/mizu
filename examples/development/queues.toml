@@ -54,6 +54,25 @@ proof = {type = "digest"}
 # the emitter and replay both enforce the stricter byte bound.
 proof_bundle = {type = "string", max = 131593}
 
+[queues.work_wait_results] # receipt-backed wait facts; unused before cutover
+write = ["host"]
+read = ["role:worker"]
+wake = ["role:worker"]
+retain_days = 0         # no age-based expiry
+remove = ["host", "operator"]
+replace = []            # immutable; retry the exact id, body and refs
+query_indexes = ["kind", "work_item", "wait_event"]
+[queues.work_wait_results.schema]
+kind = {type = "string", values = ["ci", "publication_recorded", "proposal_merged"], required = true}
+work_item = {type = "string", max = 35, required = true}
+wait_event = {type = "id", required = true}
+wait_rev = {type = "integer", min = 1, max = 256, required = true}
+holder = {type = "principal", required = true}
+wait_digest = {type = "digest", required = true}
+source_digest = {type = "digest", required = true}
+observed_at = {type = "instant", required = true}
+detail = {type = "string", max = 131072, required = true} # helper also enforces the UTF-8 byte bound
+
 [queues.work_catalog]    # advisory active candidates; unused before cutover
 write = ["role:worker"]
 read = ["role:*", "operator", "host"]

@@ -11,12 +11,18 @@ nothing here specially.
   operator's answers referring to it), `notices` (operator and host facts for
   the roles), `work` (stage-3 work messages: items, transitions, waits,
   completions and conversion seals), `work_lineage` (direct continuation
-  edges for work closed as `continued`), `work_catalog` (advisory
-  active candidates), `work_catalog_activations` (durable requests for
-  interrupted activation recovery), `work_catalog_activation_aborts` (receipts
+  edges for work closed as `continued`), `work_wait_results` (receipt-bound
+  CI/publication/proposal outcomes that refer to exact wait events),
+  `work_catalog` (advisory active candidates),
+  `work_catalog_activations` (durable requests for interrupted activation
+  recovery), `work_catalog_activation_aborts` (receipts
   for abandoned partial attempts), and `work_catalog_retirements` (retirement
-  receipts for removed candidates). Before cutover the catalog queues are for
-  preparation and verification only, not live decisions.
+  receipts for removed candidates). Before cutover the catalog and
+  `work_wait_results` queues are for preparation and verification only, not
+  live decisions. After cutover, current wait outcomes remain until an
+  explicit acknowledgement of that exact result or supersession; delivery
+  alone is not acknowledgement. The host removes results only afterward, and
+  delivery wakes the worker without changing item status.
   At cutover, outside-fact waits stay
   visible; `proposals` and `notices` wake the worker instead of a chosen date
   hiding the work. The `work` queue

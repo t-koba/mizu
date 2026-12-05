@@ -21,7 +21,7 @@ class ShippedQueueDeclarations(unittest.TestCase):
         shipped = declarations(ROOT / "config/config.example.toml")
         example = declarations(ROOT / "examples/development/queues.toml")
         self.assertEqual(set(shipped), NAMES)
-        self.assertEqual(set(example), NAMES | {"work_catalog", "work_catalog_activations",
+        self.assertEqual(set(example), NAMES | {"work_wait_results", "work_catalog", "work_catalog_activations",
                                                 "work_catalog_activation_aborts",
                                                 "work_catalog_retirements", "work_lineage"})
 

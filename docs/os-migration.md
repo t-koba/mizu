@@ -238,7 +238,8 @@ target is to express lifecycle state, waits and completion as userland policy
 over declared queue messages, with the kernel enforcing only integrity and
 bounds. Receipt-backed CI/publication/proposal waits are part of that target,
 not an exception deferred past cutover; each terminal outcome must arrive as a
-message referring to the exact wait event and source receipt. The Stage-3
+message whose ref names the exact wait event and whose digest-bound payload
+preserves the exact source receipt identity. The Stage-3
 poller producer is temporary, reads only the queue-authoritative wait state
 after cutover, and ends when Stage 5 replaces it with declared drivers. That
 target is not yet the current authority: the dedicated
