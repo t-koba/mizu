@@ -2,11 +2,15 @@
 
 The CLI is an operator-only userland proof, not a product command or runtime path::
 
-    python3 examples/development/work_view.py PROJECT [--pages N | --item WI_ID]
+    python3 examples/development/work_view.py PROJECT [--pages N] [--status STATE]
+    python3 examples/development/work_view.py PROJECT --item WI_ID
 
-``--pages`` is 1-64 (default 64) and bounds the full-history mode. ``--item``
-uses the work queue's exact item index to replay one thread; the options cannot
-be combined. Each full-history page is read through the public CLI as
+``--pages`` is 1-64 (default 64) and bounds the full-history mode. ``--status``
+filters its fully replayed current views to one of ``open``, ``doing``,
+``blocked``, ``done``, ``dropped`` or ``continued``; ``--item`` uses the work
+queue's exact item index to replay one thread. ``--status`` and ``--item`` cannot
+be combined; neither can ``--item`` and ``--pages``. Each full-history page is
+read through the public CLI as
 ``mizu queue PROJECT read work --host --cursor <seq> --limit 512``. The explicit
 cursor pages history, including rows already delivered to the host: reading
 records delivery facts, but it does not change work-item authority. A final
@@ -170,6 +174,7 @@ KINDS = EVENT_KINDS
 TERMINAL = frozenset({"done", "dropped"})  # States that can prove object_resolved.
 CONTINUED = "continued"
 CLOSED = TERMINAL | {CONTINUED}
+STATUS_STATES = frozenset({"open", "doing", "blocked"}) | CLOSED
 FactLookup = Callable[[str], dict | None]
 QueueQuery = Callable[[dict], dict]
 StateEvents = dict[str, tuple[dict, dict]]
@@ -188,6 +193,8 @@ def parser() -> argparse.ArgumentParser:
     cli_parser.add_argument("--pages", type=int, default=None,
                             help="Full-history pages of at most 512 messages (1-64; default: 64)")
     cli_parser.add_argument("--item", help="Replay one indexed work item (wi_<32hex>)")
+    cli_parser.add_argument("--status", choices=sorted(STATUS_STATES),
+                            help="Filter fully replayed full-history views by current status")
     return cli_parser
 
 
@@ -1552,6 +1559,8 @@ def main(argv: list[str] | None = None) -> int:
             raise ConversionError("invalid project name")
         if args.item is not None and not ITEM_ID.fullmatch(args.item):
             raise ConversionError("invalid work item id")
+        if args.item is not None and args.status is not None:
+            raise ConversionError("--status cannot be combined with --item")
         if args.item is not None and args.pages is not None:
             raise ConversionError("--item cannot be combined with --pages")
         pages = integer(args.pages if args.pages is not None else MAX_PAGES,
@@ -1581,6 +1590,8 @@ def main(argv: list[str] | None = None) -> int:
             items = project(read_messages(args.project, pages), schema,
                             snapshot_lookup=snapshot_lookup,
                             message_lookup=message_lookup, queue_query=queue_query)
+            if args.status is not None:
+                items = [item for item in items if item["status"] == args.status]
             output = {"project": args.project, "items": items}
         print(json.dumps(output, ensure_ascii=True, sort_keys=True, allow_nan=False))
         return 0

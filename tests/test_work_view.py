@@ -3341,7 +3341,9 @@ class PageRules(unittest.TestCase):
     def test_cli_arguments_and_errors_are_bounded(self):
         for args in (["sample", "--pages", "0"], ["sample", "--pages", "65"],
                      ["sample", "--pages", "nope"], ["sample", "--item", "invalid"],
-                     ["sample", "--item", ITEM_A, "--pages", "1"], [], ["sAMPLE"]):
+                     ["sample", "--status", "invalid"],
+                     ["sample", "--item", ITEM_A, "--pages", "1"],
+                     ["sample", "--item", ITEM_A, "--status", "open"], [], ["sAMPLE"]):
             with self.subTest(args=args), patch.object(VIEW, "cli") as call_cli:
                 stderr = io.StringIO()
                 with contextlib.redirect_stderr(stderr):
@@ -3350,6 +3352,43 @@ class PageRules(unittest.TestCase):
                 self.assertIn("work_view:", stderr.getvalue())
                 self.assertLessEqual(len(stderr.getvalue()), 1024)
                 call_cli.assert_not_called()
+
+    def test_status_filter_runs_after_full_replay_and_preserves_default_output(self):
+        rows = [
+            row("item", ITEM_A, 1, 1, author="role:worker"),
+            row("item", ITEM_B, 1, 2, author="role:worker"),
+            row("transition", ITEM_B, 2, 3, status="blocked", holder="role:worker",
+                author="role:worker"),
+            row("wait", ITEM_B, 2, 4, status="blocked", body='{"kind":"code_change"}',
+                author="role:worker"),
+        ]
+        projected = VIEW.project(rows, SCHEMA)
+        output, errors = io.StringIO(), io.StringIO()
+        with (patch.object(VIEW, "read_messages", return_value=rows),
+              contextlib.redirect_stdout(output), contextlib.redirect_stderr(errors)):
+            self.assertEqual(VIEW.main(["sample", "--status", "blocked"]), 0)
+        self.assertEqual(json.loads(output.getvalue()), {
+            "project": "sample", "items": [item for item in projected if item["status"] == "blocked"]})
+        self.assertEqual(errors.getvalue(), "")
+
+        output = io.StringIO()
+        with (patch.object(VIEW, "read_messages", return_value=rows),
+              contextlib.redirect_stdout(output), contextlib.redirect_stderr(io.StringIO())):
+            self.assertEqual(VIEW.main(["sample"]), 0)
+        self.assertEqual(output.getvalue(), json.dumps(
+            {"project": "sample", "items": projected},
+            ensure_ascii=True, sort_keys=True, allow_nan=False) + "\n")
+        self.assertEqual(VIEW.parser().parse_args(["sample", "--status", "continued"]).status,
+                         "continued")
+
+        malformed = row("unknown", "wi_" + "c" * 32, 1, 5,
+                        status="blocked", author="role:worker")
+        output, errors = io.StringIO(), io.StringIO()
+        with (patch.object(VIEW, "read_messages", return_value=[*rows, malformed]),
+              contextlib.redirect_stdout(output), contextlib.redirect_stderr(errors)):
+            self.assertEqual(VIEW.main(["sample", "--status", "open"]), 1)
+        self.assertEqual(output.getvalue(), "")
+        self.assertIn("work_view:", errors.getvalue())
 
     def test_indexed_item_mode_replays_without_global_queue_scan(self):
         with tempfile.TemporaryDirectory() as root:

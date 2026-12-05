@@ -201,10 +201,16 @@ nothing here specially.
   and are not product commands. `--dry-run` prints planned messages without
   appending; mixing the two modes' options fails closed.
 - `work_view.py` is the operator-run proof reader for those messages:
-  `python3 examples/development/work_view.py PROJECT [--pages N | --item wi_<32hex>]`.
-  `--pages` (1-64, default 64) bounds the full-history mode; `--item` is a
-  read-only, exact indexed query for one work thread and cannot be combined with
-  `--pages`. Item mode returns `{"project": ..., "thread": ...}`; `thread` is
+  `python3 examples/development/work_view.py PROJECT [--pages N] [--status STATE]`
+  or `python3 examples/development/work_view.py PROJECT --item wi_<32hex>`.
+  `--pages` (1-64, default 64) bounds the full-history mode; `--status` selects
+  one current lifecycle state (`open`, `doing`, `blocked`, `done`, `dropped`, or
+  `continued`) from the fully replayed output and cannot be combined with
+  `--item`.
+  It reduces output only: the reader still validates the complete bounded
+  history before filtering and still refuses history beyond the page limit.
+  `--item` is a read-only, exact indexed query for one work thread and cannot be
+  combined with `--pages`. Item mode returns `{"project": ..., "thread": ...}`; `thread` is
   `null` when a complete indexed query finds no queue thread. It reads at most
   64 pages per thread plus the shared 64-page dependency budget. It does not scan all
   work messages or record queue deliveries. The full-history mode pages the
@@ -213,7 +219,9 @@ nothing here specially.
   declared body, then replays them into deterministic JSON sorted by item id.
   It accepts host-authored deterministic conversion rows and worker-authored
   live rows; scoped role queries must select `author`. Only a v2 inventory id
-  matching its body and refs can provide an inventory view. In lifecycle chains,
+  matching its body and refs can provide an inventory view. This proof reader
+  still does not replace the store-backed paged inventory, event-delivery
+  summaries, or audit/repair interface. In lifecycle chains,
   waits are allowed only on blocked or doing revisions and at most once per
   revision; each blocked seed or transition requires its same-revision wait
   before another event in that thread or end of history; a doing wait is
