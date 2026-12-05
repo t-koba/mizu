@@ -347,8 +347,9 @@ ready-work set.
 A delayed self-message, if a deployment chooses to use one, is only a
 reminder to re-read; it is never the outside fact or a reason to hide existing
 work. This example defines no reminder requirement. Receipt-backed CI, publication
-and proposal-merge outcomes have a separate [Stage-3 target queue](#work_wait_results);
-the replay described above does not consume those results yet.
+and proposal-merge outcomes have a separate [Stage-3 target queue](#work_wait_results).
+The work-item projection does not fold results into state; its separate reader
+can deliver exact current-wait results without resolving them.
 
 A transition or completion carries the evidence a reader needs to judge the
 result. The item's `origin`, when present, is exactly the canonical JSON
@@ -387,27 +388,53 @@ replayed `work` wait event and its holder. The sole `refs` entry is that
 `wait_event` message id, not the item id, its predecessor or a source receipt
 id. The body records `work_item`, `wait_rev` (1–256), the holder principal,
 `wait_digest` (SHA-256 of the canonical wait object), and a timezone-aware
-`observed_at` from the source observation. `detail` preserves the source
-facts as a canonical JSON object: sorted keys, compact separators, UTF-8 and
+`observed_at`: the source time when present, or the producer's first capture
+time for proposal deliveries, which carry none. Retries retain that first
+stamp. `detail` preserves the whole source observation as a canonical
+JSON object: sorted keys, compact separators, UTF-8 and
 a trailing LF, at most 131,072 characters and bytes including that LF.
 Keep the existing trust labels, source record/evidence digests, publication
 and snapshot pins, CI check details, and exact proposal head/base endpoints
-as supplied by the verified source path. A legacy acknowledgement token is
-an identifier, not source evidence; preserve its identity separately through
-the final acknowledgement path. `source_digest` is SHA-256 of these exact
+as supplied by the verified source path. The legacy acknowledgement token
+is preserved in `detail` as a source identifier, not an acknowledgement of
+this result. `source_digest` is SHA-256 of these exact
 `detail` bytes, not a replacement for any source receipt digest inside the
 object.
 
 The message id is the first 32 lowercase hex digits of SHA-256 over the
 canonical JSON array `["work-wait-result-v1", kind, wait_event, source_digest]`.
-On uncertain append, retry the identical id, body (including `observed_at`)
-and refs; the store refuses a conflicting retry under the same id. The helper
-rejects mismatched ids, refs, wait bindings or noncanonical detail. Use an
-authenticated queue read and the current replayed wait when validating; a
-missing or mismatched result does not establish satisfaction. Authenticated
-host authorship and the digests establish delivery provenance and byte
-bindings, not the independent truth of CI or VCS observations. Source
-verification and any later work transition are separate from delivery.
+
+`append_observation(store, wait_event, observation, holder=..., receipt_lookup=...,
+source_record_lookup=..., clock=...)` is an **unwired, preparation-only** host
+adapter. The caller supplies the exact blocked/doing wait and holder from
+validated replay; the adapter does not establish currency, run a poller or
+change work state. It accepts legacy CI deliveries (including publication
+notices) and proposal merge deliveries. For the exact `record_id`, the caller
+must provide the validated immutable `SharedRecords` envelope. The adapter
+checks the envelope ID, canonical digest, subject and exact payload, then
+binds the legacy `worker` acknowledgement token. CI and publication notices
+carry the canonical wait digest; legacy proposal deliveries bind it by carrying
+the complete wait, including both endpoints. The queue holder is `role:worker`.
+
+`receipt_lookup(publication_id)` must return the trusted exact
+`Publication.read_receipt` mapping, not a branch head or an inferred receipt.
+The adapter checks the branch and revision pins, the exact snapshot for a
+publication notice or exact CI, and the receipt-bound observed snapshot and
+positive distance for descendant CI. The immutable source is responsible for
+establishing ancestry. Terminal CI must cover the declared names exactly once
+at the receipt SHA, with only success/failure states and a matching conclusion.
+Proposal merge also binds the head SHA and short branch to the receipt. No
+observation is acknowledged, enriched, or used to settle a wait here.
+
+The adapter reads the deterministic ID before assigning `observed_at`. A new
+row uses the source timestamp, or `clock()` (a timezone-aware ISO string) for
+a proposal delivery, which has none. An exact live row keeps its stored
+stamp. After an uncertain append the adapter reads the same ID and accepts
+only a live row with matching canonical detail and wait binding. A removal
+tombstone returns `None`; the adapter never recreates it. Missing or conflicting
+evidence raises rather than being treated as a result. Host authorship and
+these checks establish provenance and exact bindings, not independent truth
+of external observations or authority to resolve waits.
 
 The example reader `read_current_results(queue_query, message_read, wait_event,
 holder=...)` expects the exact **current** event and holder from complete

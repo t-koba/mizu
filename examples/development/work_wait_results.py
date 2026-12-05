@@ -1,15 +1,20 @@
-"""Build, replay and retire Stage-3 wait results without resolving waits."""
+"""Append, replay and retire Stage-3 wait results without resolving waits."""
 from __future__ import annotations
 
 import datetime as dt
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
+
+from mizu import ci_waits, vcs
+from mizu.errors import Denied, MizuError
 
 from mizu.fs import canonical, digest, loads_finite
 from mizu.kernel import QueueStore
 from mizu.kernel.queue_query import MAX_CURSOR_CHARS
 from mizu.kernel.queues import INTEGER_LIMIT
 from mizu.message_acks import Source
+from mizu.publication import SHA
+from mizu.shared_records import _token
 
 QUEUE = "work_wait_results"
 ACK_QUEUE = "work_wait_result_acks"
@@ -30,16 +35,17 @@ _ACK_FIELDS = {"source_queue", "source_id", "source_digest", "source_refs_digest
 _MESSAGE_FIELDS = {"queue", "seq", "id", "author", "at", "deliver_at", "refs", "body"}
 
 
-def _wait_binding(event: object, holder: str) -> tuple[dict, tuple[str, ...]]:
+def _wait_binding(event: object, holder: str) -> tuple[dict, dict]:
     body = event.get("body") if isinstance(event, dict) else None
     if (not isinstance(body, dict) or event.get("queue") != "work"
-            or body.get("kind") != "wait" or not isinstance(body.get("body"), str)):
+            or event.get("removed", False) is not False or body.get("kind") != "wait"
+            or not isinstance(body.get("body"), str)):
         raise ValueError("result requires an exact work wait event")
     item, event_id, rev = body.get("item"), event.get("id"), body.get("rev")
     if (not isinstance(item, str) or not _ITEM.fullmatch(item)
             or not isinstance(event_id, str) or not _ID.fullmatch(event_id)
             or type(rev) is not int or not 1 <= rev <= 256
-            or body.get("status") not in {"blocked", "doing"}
+            or body.get("status") not in ("blocked", "doing")
             or holder != _HOLDER or body.get("holder", holder) != holder):
         raise ValueError("invalid work wait binding")
     try:
@@ -51,12 +57,12 @@ def _wait_binding(event: object, holder: str) -> tuple[dict, tuple[str, ...]]:
     if not isinstance(wait_kind, str) or wait_kind not in _RESULT_KINDS:
         raise ValueError("unsupported work wait kind for results")
     return ({"work_item": item, "wait_event": event_id, "wait_rev": rev,
-             "holder": holder, "wait_digest": wait_digest}, _RESULT_KINDS[wait_kind])
+             "holder": holder, "wait_digest": wait_digest}, wait)
 
 
 def _binding(kind: str, event: object, holder: str) -> dict:
-    binding, allowed = _wait_binding(event, holder)
-    if kind not in allowed:
+    binding, wait = _wait_binding(event, holder)
+    if kind not in _RESULT_KINDS[wait["kind"]]:
         raise ValueError("result kind does not match the work wait kind")
     return {"kind": kind, **binding}
 
@@ -86,8 +92,13 @@ def _result_id(body: dict) -> str:
 
 def build_result(kind: str, wait_event: dict, *, holder: str, observed_at: str, detail: dict) -> dict:
     """Build append arguments from a replayed wait event and preserved source detail."""
-    body = _binding(kind, wait_event, holder)
+    result = _result_args(_binding(kind, wait_event, holder), detail)
     _timestamp(observed_at)
+    result["body"]["observed_at"] = observed_at
+    return result
+
+
+def _result_args(binding: dict, detail: dict) -> dict:
     try:
         text = canonical(detail).decode("utf-8")
     except (TypeError, ValueError, RecursionError):
@@ -95,7 +106,7 @@ def build_result(kind: str, wait_event: dict, *, holder: str, observed_at: str, 
     decoded, source_digest = _decode_detail(text)
     if decoded != detail:
         raise ValueError("result detail is not lossless JSON")
-    body.update(observed_at=observed_at, source_digest=source_digest, detail=text)
+    body = {**binding, "source_digest": source_digest, "detail": text}
     return {"id": _result_id(body), "body": body, "refs": [body["wait_event"]]}
 
 
@@ -217,8 +228,14 @@ def read_current_results(queue_query: Callable[[dict], dict], message_read: Call
     return results
 
 
-def _read_exact(store: QueueStore, queue: str, message_id: str) -> dict:
-    row = store.message(message_id, "host")
+def _read_exact(store: QueueStore, queue: str, message_id: str, *, missing_ok: bool = False) -> dict | None:
+    try:
+        row = store.message(message_id, "host")
+    except Denied as exc:
+        # QueueStore has no typed not-found exception for an exact read.
+        if missing_ok and str(exc) == f"No message {message_id}":
+            return None
+        raise
     if (not isinstance(row, dict) or row.get("queue") != queue or row.get("id") != message_id
             or type(row.get("seq")) is not int or not 1 <= row["seq"] <= INTEGER_LIMIT):
         raise ValueError("invalid exact queue row")
@@ -232,6 +249,152 @@ def _host_message(row: dict) -> None:
     if row["deliver_at"] is not None:
         _timestamp(row["deliver_at"])
 
+
+def _tombstone(row: dict) -> None:
+    fact = row["removed"]
+    if (set(row) != {"queue", "seq", "id", "removed"} or not isinstance(fact, dict)
+            or set(fact) != {"by", "at", "id"} or fact["id"] != row["id"]
+            or fact["by"] not in ("host", "operator")):
+        raise ValueError("invalid wait result tombstone")
+    _timestamp(fact["at"])
+
+
+def _source(observation: dict, binding: dict, wait: dict, lookup: Callable) -> dict:
+    payload = {k: v for k, v in observation.items() if k not in ("record_id", "record_digest", "ack_token")}
+    subject = {"work_item": binding["work_item"], "rev": binding["wait_rev"], "holder": _ROLE}
+    kind = payload["kind"]
+    proposal = kind == "proposal_merged"
+    trust = "publication-record" if kind == "publication_recorded" else "external-untrusted"
+    if (type(payload.get("rev")) is not int or any(payload.get(k) != v for k, v in subject.items())
+            or payload.get("trust") != trust):
+        raise ValueError("observation differs from work wait subject or source trust")
+    wait_digest = binding["wait_digest"]
+    # Legacy proposal delivery binds the entire wait rather than sending its digest.
+    if payload.get("wait_digest", wait_digest if proposal else None) != wait_digest:
+        raise ValueError("observation does not bind the canonical work wait")
+    if proposal and (payload.get("state") != "merged" or "observed_at" in payload
+                     or canonical(payload.get("wait")) != canonical(wait)):
+        raise ValueError("proposal merge does not bind the complete work wait")
+
+    record_id, record_digest = observation.get("record_id"), observation.get("record_digest")
+    if observation.get("ack_token") != _token(_ROLE, record_id, record_digest):
+        raise ValueError("invalid legacy observation acknowledgement token")
+    envelope = lookup(record_id)
+    family, writer = ("proposal.wait", "host.vcs") if proposal else ("ci.wait", "host.ci")
+    if (not isinstance(envelope, dict) or envelope.get("id") != record_id
+            or (envelope.get("kind"), envelope.get("writer")) != (family, writer)
+            or canonical(envelope.get("subject")) != canonical(subject)
+            or canonical(envelope.get("payload")) != canonical(payload)
+            or digest(canonical(envelope)) != record_digest):
+        raise ValueError("observation does not match its immutable source record")
+    return payload
+
+
+def _verify_snapshot(payload: dict, wait: dict, receipt: Mapping) -> None:
+    target = {key: wait.get(key) for key in ("snapshot_id", "code_digest")}
+    observed = {key: receipt.get(key) for key in target}
+    if (any(not isinstance(v, str) or not _DIGEST.fullmatch(v) for v in (*target.values(), *observed.values()))
+            or any(payload.get(k) != v for k, v in target.items())):
+        raise ValueError("observation requires exact wait and receipt snapshot pins")
+    relation = payload.get("snapshot_relation") if payload["kind"] == "ci" else "exact"
+    if relation == "strict_descendant":
+        distance = payload.get("ancestry_distance")
+        if (observed["snapshot_id"] == target["snapshot_id"] or payload.get("observed_snapshot") != observed
+                or type(distance) is not int or distance <= 0):
+            raise ValueError("invalid strict descendant receipt binding")
+    elif (relation != "exact" or observed != target
+          or {"observed_snapshot", "ancestry_distance"} & payload.keys()):
+        raise ValueError("observation does not bind the exact wait snapshot receipt")
+
+
+def _verify_receipt(payload: dict, wait: dict, lookup: Callable) -> None:
+    kind = payload["kind"]
+    publication_id = (wait if kind == "proposal_merged" else payload).get("publication_id")
+    if not isinstance(publication_id, str) or not _DIGEST.fullmatch(publication_id):
+        raise ValueError("invalid observation publication id")
+    receipt = lookup(publication_id)
+    if not isinstance(receipt, Mapping) or receipt.get("publication_id") != publication_id:
+        raise ValueError("observation requires an exact publication receipt")
+    branch, sha = receipt.get("branch"), receipt.get("published_sha")
+    vcs.check_branch(branch)
+    if not isinstance(sha, str) or not SHA.fullmatch(sha):
+        raise ValueError("invalid receipt revision")
+    if kind == "proposal_merged":
+        head, base = (vcs._check_endpoint(wait.get(key)) for key in ("head", "base"))
+        if ("sha" not in head or "sha" not in base or head["sha"] != sha
+                or vcs._short_branch_name(head["ref"]) != vcs._short_branch_name(branch)):
+            raise ValueError("proposal endpoints do not match the pinned publication")
+        return
+
+    if payload.get("branch") != branch or payload.get("sha") != sha or wait.get("branch") != branch:
+        raise ValueError("observation branch or revision differs from its publication")
+    if wait["kind"] == "ci":
+        if (wait.get("publication_id") != publication_id or wait.get("sha") != sha
+                or {"snapshot_id", "code_digest", "snapshot_relation", "observed_snapshot",
+                    "ancestry_distance"} & payload.keys()):
+            raise ValueError("receipt-pinned CI observation differs from its wait")
+    else:
+        _verify_snapshot(payload, wait, receipt)
+
+    checks = wait.get("checks")
+    ci_waits._check_names(checks)
+    if kind == "publication_recorded":
+        if {"checks", "conclusion", "snapshot_relation"} & payload.keys():
+            raise ValueError("publication notice cannot report CI results")
+        return
+    rows = payload.get("checks")
+    if not isinstance(rows, list) or len(rows) != len(checks):
+        raise ValueError("observation must contain one row per declared check")
+    terminal = ci_waits.terminal({"checks": sorted(checks), "sha": sha}, payload)
+    if (terminal is None or canonical(sorted(rows, key=lambda row: row["check"])) != canonical(terminal)
+            or payload.get("conclusion") != ci_waits._conclusion(terminal)):
+        raise ValueError("invalid terminal CI checks or conclusion")
+
+
+def append_observation(store: QueueStore, wait_event: dict, observation: dict, *, holder: str,
+                       receipt_lookup: Callable[[str], Mapping], source_record_lookup: Callable[[str], dict],
+                       clock: Callable[[], str]) -> dict | None:
+    """Mirror a verified legacy delivery; never acknowledge it or resolve work.
+
+    The caller supplies the exact wait event and holder from validated replay,
+    an exact receipt reader and a validated immutable SharedRecords reader.
+    This adapter does not establish that the wait is still current. The clock
+    is needed only for a new proposal result, which has no source timestamp.
+    """
+    binding, wait = _wait_binding(wait_event, holder)
+    kind = observation.get("kind") if isinstance(observation, dict) else None
+    if kind not in _RESULT_KINDS[wait["kind"]]:
+        raise ValueError("observation kind does not match the work wait kind")
+    result = _result_args({"kind": kind, **binding}, observation)
+    payload = _source(observation, binding, wait, source_record_lookup)
+    _verify_receipt(payload, wait, receipt_lookup)
+    if kind != "proposal_merged":
+        _timestamp(payload.get("observed_at"))
+
+    identifier = result["id"]
+    row = _read_exact(store, QUEUE, identifier, missing_ok=True)
+    if row is None:
+        stamp = clock() if kind == "proposal_merged" else payload["observed_at"]
+        _timestamp(stamp)
+        result["body"]["observed_at"] = stamp
+        try:
+            store.append(QUEUE, actor="host", **result)
+        except (MizuError, OSError):
+            row = _read_exact(store, QUEUE, identifier, missing_ok=True)
+            if row is None:
+                raise
+        else:
+            # The append may return an operation receipt if removal won the race.
+            row = _read_exact(store, QUEUE, identifier)
+    if "removed" in row:
+        _tombstone(row)
+        return None
+    _host_message(row)
+    validate_result(row, wait_event, holder=holder)
+    if (row["deliver_at"] is not None or row["body"]["kind"] != kind
+            or row["body"]["detail"] != result["body"]["detail"]):
+        raise ValueError("stored result differs from the exact observation")
+    return row
 
 def process_ack(store: QueueStore, ack_id: str, *, wait_event_lookup: Callable[[str], dict | None]) -> str:
     """Retire one ack and its result as host; return 'removed' or 'recovered'.
@@ -262,12 +425,7 @@ def process_ack(store: QueueStore, ack_id: str, *, wait_event_lookup: Callable[[
 
     result = _read_exact(store, QUEUE, source_id)
     if "removed" in result:
-        fact = result["removed"]
-        if (set(result) != {"queue", "seq", "id", "removed"} or not isinstance(fact, dict)
-                or set(fact) != {"by", "at", "id"} or fact["id"] != source_id
-                or fact["by"] not in ("host", "operator")):
-            raise ValueError("invalid wait result tombstone")
-        _timestamp(fact["at"])
+        _tombstone(result)
         outcome = "recovered"
     else:
         _host_message(result)
