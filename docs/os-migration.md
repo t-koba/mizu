@@ -22,10 +22,15 @@ Stage 5 is **not complete**. Three slices have been delivered: the
 kernel behaviour, the `ci_head_state` prompt facts moved to an observation
 driver, and the opt-in `ci_summary` aggregates moved to their own driver. Those
 deliveries are verified on their own scope, but they do not delete the
-dedicated VCS/CI code. `ci_*` modules, the CI wait kinds in
-`work_item_waits.py`, the publication-state projection through reviews in
-`unit_prompts.py`, `GO <branch>` title parsing and the pull-request model in
-`vcs` remain authoritative until the stage-5 deletion slice lands. Green CI on
+dedicated VCS/CI code. Stage 3 owns the work-wait contract: it must move
+`ci`, `publication_ci` and `proposal_merged` evaluation and exact resolution
+evidence to messages before cutover. After that cutover, the existing CI/VCS
+pollers may remain only as queue-backed producers of receipt-bound messages
+referring to the exact wait event; they must not read or mutate the dedicated
+work-item store. This producer boundary has a named end in Stage 5, when
+declared driver operations replace it. The `ci_*` modules, publication-state
+projection through reviews in `unit_prompts.py`, `GO <branch>` title parsing
+and the pull-request model in `vcs` still make Stage 5 incomplete. Green CI on
 a narrow slice establishes that slice only, never the whole stage. The
 head-state CPU receipt is a generic wake-path control; stage 5 additionally
 needs a matched changed-case measurement with a configured CI branch, a role
@@ -218,9 +223,9 @@ cutover.
 |---|---|---|---|
 | 1. Queues | `mizu.kernel`: queue declarations, authenticated append, per-reader delivery facts, delayed delivery, reference lookup, retention, wake files; `queue_*` and `message_*` tools; `[queues]` configuration | — | The object store with states, transitions and requirements (`kernel/kinds.py`, `kernel/objects.py`, `kernel/events.py` as they are), `kernel_shadow.py`, `kernel_shadow_audit.py`, the `kernel-shadow` commands, `[kinds]` and role `subscribe` configuration, `objects_*` and `events_*` tools |
 | 2. Proposals, decisions, questions, answers, notices | Nothing new | Queues for each, and the policy text for who writes and reads them and what a reader does | insights, insight_index, insight_tools, decision_delivery, decision_reconciliation, decision_idle, record_migration, operator_records, operator_record_index, host_records and the insight branches in shared modules |
-| 3. Work items, waits, completion | Nothing new | Work as queue messages; retention preserves unresolved threads until policy retires them; outside-fact waits remain visible and are reconsidered when a message arrives on a declared fact queue; delayed self-messages are reminders only; completion is policy (holder judgement and an independent check) | work_items and work_item_* modules, completion_evidence and completion_* modules, ready-work projection |
+| 3. Work items, waits, completion | Nothing new | Work as queue messages; retention preserves unresolved threads until policy retires them; a wait is either a delayed message or is reconsidered from a message referring to the awaited thing; receipt-backed CI, publication-CI and proposal-merge outcomes refer to the exact wait event and source receipt; outside-fact waits remain visible and are reconsidered when a message arrives on a declared fact queue; delayed self-messages are reminders only; completion is policy (holder judgement and an independent check) | work_items and work_item_* modules, completion_evidence and completion_* modules, ready-work projection |
 | 4. Wake and scheduling | Daemon sleeps on wakes and the earliest `deliver_at`; outcome effects from configuration | Outcome names and effects per role; which queues wake each role | idle_seconds re-evaluation loop, readiness recheck cadence, event-recovery polls, CI re-wake cadence, fixed wake order in runtime/scheduling, progress outcome lists |
-| 5. Drivers | Driver observations appended to configured queues; generic driver operations | Version control, CI, pull requests, publication and review as driver operations plus queues and policy; the default branch as `[vcs] default_branch` | ci_* modules, the pull-request model in vcs, reviews, publication-state projection, `GO <branch>` title parsing, CI wait kinds |
+| 5. Drivers | Driver observations appended to configured queues; generic driver operations | Version control, CI, pull requests, publication and review as driver operations plus queues and policy; the default branch as `[vcs] default_branch`; replace the Stage-3 queue-backed CI/VCS wait-message producer without changing the wait contract | ci_* modules, the pull-request model in vcs, reviews, publication-state projection, `GO <branch>` title parsing |
 | 6. Child units and the writer | Child units started asynchronously, their result appended to a queue; workspace write is a resource with one holder | Delegation and consultation as role configuration; work order, continuation and parking rules as policy | delegation/consult special cases, work_order, continuations, `workspace == "write"` behavioural branches |
 | 7. Text and periphery | Unit openings and tool descriptions state facts only | Behavioural guidance in role policy files | instructional prompt text, installer source testing, smoke retention and `smoke_refs` in record schemas |
 
@@ -231,7 +236,12 @@ bounded reads, sandbox isolation, grants, budgets and the single-holder
 property of a writable workspace are kernel integrity and stay. The stage-3
 target is to express lifecycle state, waits and completion as userland policy
 over declared queue messages, with the kernel enforcing only integrity and
-bounds. That target is not yet the current authority: the dedicated
+bounds. Receipt-backed CI/publication/proposal waits are part of that target,
+not an exception deferred past cutover; each terminal outcome must arrive as a
+message referring to the exact wait event and source receipt. The Stage-3
+poller producer is temporary, reads only the queue-authoritative wait state
+after cutover, and ends when Stage 5 replaces it with declared drivers. That
+target is not yet the current authority: the dedicated
 `Project.work_items` ledger and its lifecycle code remain in use until the
 verified, approved cutover lands.
 
@@ -245,6 +255,10 @@ and stage 5 remains incomplete as described above.
   messages are retained; they wake only on messages in queues that wake them
   and on due delayed messages (plus one bounded driver observation where the
   external system cannot notify the host).
+- Stage 3 preserves `ci`, `publication_ci` and `proposal_merged` waits end to
+  end: exact receipt-bound outcome messages refer to the current wait event and
+  wake its holder; replacing the temporary producer in Stage 5 does not change
+  this userland contract.
 - Adding a queue or a role, or removing review or audit, needs configuration
   and policy text only.
 - `src/mizu` contains no role type, record state or lifecycle, decision or
