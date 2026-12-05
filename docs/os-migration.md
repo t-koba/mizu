@@ -54,11 +54,17 @@ referenced by work-item histories. Queue equivalents must retain the exact
 wait-event and receipt bindings; this inventory is not proof of global
 coverage.
 Before cutover, verify exact queue/snapshot evidence for each active wait kind
-and full-source catalog coverage, then replace all runtime reconciliation and
-poller reads of the dedicated store. After cutover, existing CI/VCS pollers may
-remain only as queue-backed producers of receipt-bound messages referring to
-the exact wait event; they must not read or mutate the dedicated work-item
-store. This producer boundary has a named end in Stage 5, when declared driver
+and complete full-source catalog coverage. This gate includes non-wait reads:
+`work_order` still reads `Project.work_items` for the open-order and ready
+projections used in prompts, while readiness, admission, CLI/finish and
+retention paths also remain store-backed. These consumers must use the declared
+queue view or be replaced with userland equivalents before Stage 3 switches
+authority. The Stage-6 `work_order` deletion entry describes final removal of
+its kernel special case, not permission for a runtime reader to retain a
+work-item store dependency after Stage 3. After cutover, existing CI/VCS
+pollers may remain only as queue-backed producers of receipt-bound messages
+referring to the exact wait event; they must not read or mutate the dedicated
+work-item store. This producer boundary has a named end in Stage 5, when declared driver
 operations replace it. The `ci_*` modules, publication-state
 projection through reviews in `unit_prompts.py`, `GO <branch>` title parsing
 and the pull-request model in `vcs` still make Stage 5 incomplete. Green CI on
