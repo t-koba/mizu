@@ -51,7 +51,16 @@ the result modules after successful completion. A queue-backed producer alone
 does not migrate this consumer path. `Project` constructs `WorkItems` and runs
 `work_item_events.index_roles` at startup and on role changes so newly
 subscribed roles can discover earlier terminal events; queue retention and
-references must preserve that history without the store side index.
+references must preserve that history without the store side index. The same
+sidecar implements per-role terminal subscriptions: `work_item_events` is
+empty by default and selects `done`/`dropped`, `work_item_sources` selects
+`own`/`any` (default `own`), and `work_item_events_limit` bounds delivery
+(default 10; configurable from 1 to 100). `role_admission` checks for pending
+events, `engine_dispatch` adds role/payload-bound tokens, `unit_finish` validates
+selected tokens, and `engine_run` writes acknowledgements only after a durable
+successful result. Queue message delivery is not that acknowledgement; preserve
+the filters, bounds and separate post-success receipt without coupling it to
+item status.
 Other store-backed wait surfaces remain: `context_vcs_request_tools` registers
 request-covered CI waits; `context_vcs_read_tools` derives wait diagnostics;
 `role_admission` probes due receipt waits; and `storage.py` plus
