@@ -51,6 +51,10 @@ resolution evidence binds the target's selected terminal revision/state and
 canonical digest (including exhausted retirement). The queue equivalent must
 preserve both registration guards and resolution proofs separately from the
 waiter's status transition; `work_view.py` replay alone is not the live guard.
+Previously stored waits the current policy no longer evaluates remain bounded
+inert history (4096 bytes) and diagnose as `unknown`; new registrations are
+strict. Queue policy must not infer resolution or accept results for an
+unsupported wait kind.
 Result delivery and acknowledgement remain store-coupled too: `engine_dispatch`
 invokes `ci_waits.delivery` and `proposal_waits.delivery`, `unit_finish` validates
 selected wait tokens, and `engine_run` commits those acknowledgements through
