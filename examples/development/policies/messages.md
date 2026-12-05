@@ -451,14 +451,17 @@ capture time; a notice uses the recorded receipt time when present.
 
 The producer writes one immutable record per wait event and result kind in
 an isolated fixture `SharedRecords` store configured for the `ci.wait` and
-`proposal.wait` source kinds. It rereads the exact record by digest before a
-guarded result append. Source disposition follows only a verified copy (live
-row or bound tombstone) or fresh replay proving the same wait was superseded
-during append. An unmatched or incomplete observation produces no result;
-invalid replay, conflicting source records or bad evidence fail closed.
-Retry with the same facts, receipt and capture time while the wait is current;
-an exact retry neither replaces the result nor wakes again. Source disposition
-is separate from result delivery, explicit worker acknowledgement and the
+`proposal.wait` source kinds. Retry with the same facts and receipt while the
+wait is current, even if the capture clock has advanced. Admission verifies the
+first record against those facts and rereads it by digest before a guarded
+append. The result keeps the first payload's `observed_at`, or the source
+envelope's `created_at` for a proposal merge. A retry can finish an interrupted
+handoff without replacing the source, or return an existing result without
+waking again. Source acknowledgement follows only a verified copy (live row or
+bound tombstone) or fresh replay proving the same wait was superseded during
+append. Unmatched or incomplete observations produce no result; conflicting
+records, invalid replay or bad evidence fail closed. Source acknowledgement is
+separate from result delivery, explicit worker acknowledgement and the
 proof-bearing `work` transition that resolves the wait.
 
 `schedule_receipt_waits(queue_query, schema, store, read_observation=...,

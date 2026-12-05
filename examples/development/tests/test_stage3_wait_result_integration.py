@@ -17,7 +17,7 @@ with patch.object(sys, "path", [str(ROOT / "tests"), str(ROOT),
     )
     from examples.development.work_wait_results import (
         ACK_QUEUE, QUEUE, admit_receipt_wait, append_current_observation, build_result,
-        mirror_current_observation, process_ack, read_current_results, schedule_receipt_waits,
+        mirror_current_observation, process_ack, read_current_results, schedule_receipt_waits, validate_result,
     )
 
 from mizu import ci_waits, proposal_waits
@@ -33,6 +33,7 @@ from mizu.vcs_proposal_poll import poll_proposals
 
 WORKER = "role:worker"
 STAMP = "2026-01-01T00:00:00+00:00"
+LATER = "2026-01-01T00:01:00+00:00"
 
 
 class DeclaredWorkQueues:
@@ -658,11 +659,11 @@ class QueueOnlyReceiptWaitTests(DeclaredWorkQueues, Fixture):
         self.queues.append(CATALOG_QUEUE, {"kind": "active", "item": item_id, "seed_event": seed}, WORKER,
                            id=catalog_id(item_id, seed))
 
-    def schedule(self, reader, **bounds):
+    def schedule(self, reader, *, observed_at=STAMP, **bounds):
         return schedule_receipt_waits(
             self.query, self.schema, self.queues, read_observation=reader,
             receipt_lookup=partial(Publication.read_receipt, self.project.root),
-            source_store=self.shared, observed_at=STAMP, **bounds,
+            source_store=self.shared, observed_at=observed_at, **bounds,
         )
 
     def admit(self, item, facts, receipt=None):
@@ -682,12 +683,12 @@ class QueueOnlyReceiptWaitTests(DeclaredWorkQueues, Fixture):
                 wait, facts, expected = self.fixture_wait(kind)
                 item, thread = self.declare(wait, catalog=True)
 
-                def schedule(facts):
+                def schedule(facts, *, observed_at=STAMP):
                     def observe(item_id, current_wait):
                         self.assertEqual((item_id, current_wait), (item["id"], wait))
                         return self.receipt["publication_id"], facts
 
-                    return self.schedule(observe)
+                    return self.schedule(observe, observed_at=observed_at)
 
                 event, _ = thread["events"][-1]
                 replay = partial(self.thread, item["id"], message_lookup=self.message_lookup)
@@ -748,7 +749,7 @@ class QueueOnlyReceiptWaitTests(DeclaredWorkQueues, Fixture):
                                          "removed")
                         self.assertEqual(replay(), thread)
                         tombstone = self.message_lookup(row["id"])
-                        self.assertEqual(schedule(None), [tombstone])
+                        self.assertEqual(schedule(None, observed_at=LATER), [tombstone])
                         self.assertFalse(self.wake.exists())
                         notice_id, notice_detail, notice_message = row["id"], detail, message
 
@@ -782,6 +783,121 @@ class QueueOnlyReceiptWaitTests(DeclaredWorkQueues, Fixture):
                 self.assertEqual(replay(), resolved)  # exact proof survives result retirement
                 self.assertEqual(schedule(facts), [])
                 self.assertFalse(self.wake.exists())
+
+    def test_advanced_schedule_reuses_first_source_and_reaches_later_candidate(self):
+        later_wait, later_facts, _ = self.fixture_wait("ci")
+        for kind, notice in (("ci", False), ("publication_ci", True), ("publication_ci", False),
+                             ("proposal_merged", False)):
+            with self.subTest(kind=kind, notice=notice):
+                wait, facts, _ = self.fixture_wait(kind)
+                # Catalog replay visits the newest candidate first. The older
+                # candidate has no available facts until the second pass.
+                later, later_thread = self.declare(later_wait, catalog=True, key=(kind, notice, "later"))
+                item, thread = self.declare(wait, catalog=True, key=(kind, notice))
+                initial = {item["id"]: (self.receipt["publication_id"], None if notice else facts)}
+                first, = self.schedule(lambda mid, _: initial.get(mid))
+                detail = validate_result(first, thread["events"][-1][0], holder=WORKER)
+                record_id, record_digest = detail["record_id"], detail["record_digest"]
+                envelope, _ = self.shared.get(record_id, expected_digest=record_digest)
+                stamp = self.receipt.get("recorded_at", STAMP) if notice else STAMP
+                self.assertEqual(envelope["created_at"], STAMP)
+                self.assertEqual(first["body"]["observed_at"], stamp)
+                if kind != "proposal_merged":
+                    self.assertEqual(envelope["payload"]["observed_at"], stamp)
+                receipt = self.shared.root / self.shared._receipt_name("worker", record_id)
+                first_ack = receipt.read_bytes()
+                self.wake.unlink()
+
+                def observe(mid, _):
+                    if mid == later["id"]:
+                        self.assertFalse(self.wake.exists())  # replay of the first row did not wake again
+                        return self.receipt["publication_id"], later_facts
+                    return initial.get(mid)
+
+                with patch.object(self.shared, "put", wraps=self.shared.put) as put:
+                    repeated, new = self.schedule(observe, observed_at=LATER, limit=1)
+                self.assertEqual(put.call_count, 1)  # only the later candidate creates source evidence
+                self.assertEqual(repeated, first)
+                self.assertEqual(self.shared.get(record_id), (envelope, record_digest))
+                self.assertEqual(receipt.read_bytes(), first_ack)
+                self.assertEqual((new["seq"], new["body"]["work_item"], new["body"]["observed_at"]),
+                                 (first["seq"] + 1, later["id"], LATER))
+                self.assertTrue(self.wake.exists())
+                self.assertEqual(self.thread(item["id"]), thread)
+                self.assertEqual(self.thread(later["id"]), later_thread)
+
+    def test_advanced_schedule_recovers_a_source_written_before_guarded_handoff(self):
+        for kind in ("ci", "proposal_merged"):
+            with self.subTest(kind=kind):
+                wait, facts, _ = self.fixture_wait(kind)
+                item, thread = self.declare(wait, catalog=True)
+                event = thread["events"][-1][0]
+
+                def observe(mid, _):
+                    return (self.receipt["publication_id"], facts) if mid == item["id"] else None
+
+                with (patch.object(self.queues, "append", side_effect=OSError("handoff interrupted")),
+                      patch.object(self.shared, "put", wraps=self.shared.put) as put,
+                      patch.object(self.shared, "acknowledge", wraps=self.shared.acknowledge) as ack):
+                    with self.assertRaisesRegex(OSError, "handoff interrupted"):
+                        self.schedule(observe)
+                    ack.assert_not_called()
+                record_id = put.call_args.args[0]["id"]
+                envelope, computed = self.shared.get(record_id)
+                self.assertFalse(self.shared.received("worker", record_id, computed))
+                self.assertFalse(self.wake.exists())
+                head = self.queues.read(QUEUE, "host", cursor=0)["head"]
+                acknowledge = self.shared.acknowledge
+                with patch.object(self.queues, "append", wraps=self.queues.append) as append:
+                    def ack_after_handoff(role, selections, *, manifest):
+                        append.assert_called_once()
+                        args, kwargs = append.call_args
+                        self.assertEqual(args, (QUEUE,))
+                        self.assertEqual(kwargs["_expected_tail"], ("work", event["id"]))
+                        self.assertEqual(kwargs["_expected_ref"], ("work", digest(canonical(event["body"])),
+                                                                   digest(canonical(event["refs"]))))
+                        self.assertEqual(self.message_lookup(kwargs["id"])["body"], kwargs["body"])
+                        self.assertFalse(self.shared.received("worker", record_id, computed))
+                        return acknowledge(role, selections, manifest=manifest)
+
+                    with patch.object(self.shared, "acknowledge", side_effect=ack_after_handoff) as ack:
+                        row, = self.schedule(observe, observed_at=LATER)
+                        ack.assert_called_once()
+                detail = validate_result(row, event, holder=WORKER)
+                self.assertEqual((row["seq"], row["body"]["observed_at"]), (head + 1, STAMP))
+                self.assertEqual((detail["record_id"], detail["record_digest"]), (record_id, computed))
+                self.assertEqual(self.shared.get(record_id), (envelope, computed))
+                self.assertTrue(self.shared.received("worker", record_id, computed))
+                self.assertTrue(self.wake.exists())
+                self.assertEqual(self.thread(item["id"]), thread)
+
+    def test_advanced_schedule_refuses_corrupt_or_misbound_existing_source(self):
+        wait, facts, _ = self.fixture_wait("ci")
+        item, thread = self.declare(wait, catalog=True)
+        observe = lambda *_: (self.receipt["publication_id"], facts)
+        row, = self.schedule(observe)
+        detail = validate_result(row, thread["events"][-1][0], holder=WORKER)
+        record_id, computed = detail["record_id"], detail["record_digest"]
+        envelope, _ = self.shared.get(record_id, expected_digest=computed)
+        path = self.shared.root / self.shared.record_name(record_id)
+        self.wake.unlink()
+        changed_facts = {**envelope["payload"], "checks": [
+            {**entry, "run": "another-run"} for entry in envelope["payload"]["checks"]]}
+        for error, damaged in (("Corrupt shared record", b"{"),
+                               ("immutable source record", canonical({**envelope, "payload": changed_facts})),
+                               ("receipt binding mismatch", canonical({**envelope, "created_at": LATER}))):
+            with self.subTest(error=error):
+                path.write_bytes(damaged)  # simulate corrupt fixture storage, not a producer write
+                with (patch.object(self.shared, "put", wraps=self.shared.put) as put,
+                      patch.object(self.shared, "acknowledge", wraps=self.shared.acknowledge) as ack):
+                    with self.assertRaisesRegex((Denied, ValueError), error):
+                        self.schedule(observe, observed_at=LATER)
+                put.assert_not_called()
+                ack.assert_not_called()
+                self.assertEqual(path.read_bytes(), damaged)
+                self.assertFalse(self.wake.exists())
+                self.assertEqual(self.queues.read(QUEUE, "host", cursor=0)["head"], row["seq"])
+                self.assertEqual(self.thread(item["id"]), thread)
 
     def test_schedule_only_reads_current_receipt_waits_of_verified_active_candidates(self):
         wait, facts, _ = self.fixture_wait("ci")

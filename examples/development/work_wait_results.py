@@ -429,12 +429,13 @@ def _verify_observation(wait_event: dict, observation: dict, holder: str, source
 def _append_observation(store: QueueStore, wait_event: dict, observation: dict, *, holder: str,
                         receipt_lookup: Callable[[str], Mapping], source_record_lookup: Callable[[str], dict],
                         clock: Callable[[], str],
-                        replay_wait: Callable[[], tuple[dict, bool] | None] | None = None) -> dict | None:
+                        replay_wait: Callable[[], tuple[dict, bool] | None] | None = None,
+                        require_existing: bool = False) -> dict | None:
     """Return the verified result or tombstone; None if guard refusal proves supersession."""
     result, payload = _verify_observation(wait_event, observation, holder, source_record_lookup, receipt_lookup)
     kind = result["body"]["kind"]
     identifier = result["id"]
-    row = _read_exact(store, QUEUE, identifier, missing_ok=True)
+    row = _read_exact(store, QUEUE, identifier, missing_ok=not require_existing)
     if row is None:
         stamp = clock() if kind == "proposal_merged" else payload["observed_at"]
         _timestamp(stamp)
@@ -646,20 +647,42 @@ def admit_receipt_wait(queue_query: Callable[[dict], dict], schema: dict, store:
     record_id = "stage3-fixture-wait:" + digest(canonical([event["id"], kind]))[:32]
     subject = {"work_item": item_id, "rev": binding["wait_rev"], "holder": _ROLE}
     payload = {**payload, **subject, **({"wait_digest": binding["wait_digest"]} if kind != "proposal_merged" else {})}
-    record_digest = source_store.put({"schema": 1, "id": record_id, "kind": family, "writer": writer,
-                                      "created_at": observed_at, "subject": subject, "payload": payload}, writer=writer)
+    envelope = {"schema": 1, "id": record_id, "kind": family, "writer": writer,
+                "created_at": observed_at, "subject": subject, "payload": payload}
+    try:
+        first, record_digest = source_store.get(record_id)
+    except Denied as exc:
+        # SharedRecords has no typed not-found exception for an exact read.
+        if str(exc) != "Shared record is unavailable":
+            raise
+        record_digest = source_store.put(envelope, writer=writer)
+    else:
+        # Only capture times come from the first write. All other fields,
+        # including a publication notice's receipt time when present, must match.
+        envelope["created_at"] = first["created_at"]
+        if kind == "ci" or (kind == "publication_recorded" and "recorded_at" not in receipt):
+            payload["observed_at"] = first["payload"].get("observed_at")
+        if canonical(first) != canonical(envelope):
+            raise ValueError("fixture facts do not match the immutable source record")
+        envelope = first
+
+    payload = envelope["payload"]
+    stamp = payload.get("observed_at", envelope["created_at"])
+    # Check any prior receipt before a queue write: it must pin these same
+    # bytes. A receipted source for a current wait must already have a result.
+    received = source_store.received(_ROLE, record_id, record_digest)
     entry = Delivery(_ROLE, record_id, record_digest, _token(_ROLE, record_id, record_digest))
     observation = {**payload, "record_id": record_id, "record_digest": record_digest, "ack_token": entry.ack_token}
     replay_wait = partial(_replay_wait, queue_query, schema, observation, holder=_HOLDER,
                           snapshot_lookup=snapshot_lookup, message_lookup=message_lookup)
     row = _append_observation(store, event, observation, holder=_HOLDER, receipt_lookup=read_receipt,
                               source_record_lookup=lambda rid: source_store.get(rid, expected_digest=record_digest)[0],
-                              clock=lambda: observed_at, replay_wait=replay_wait)
+                              clock=lambda: stamp, replay_wait=replay_wait, require_existing=received)
     if row is not None:
-        exact = build_result(kind, event, holder=_HOLDER, observed_at=payload.get("observed_at", observed_at),
-                             detail=observation)
+        exact = build_result(kind, event, holder=_HOLDER, observed_at=stamp, detail=observation)
         _check_source_binding(row, digest(canonical(exact["body"])), digest(canonical(exact["refs"])))
-    source_store.acknowledge(_ROLE, [asdict(entry)], manifest=(entry,))
+    if not received:
+        source_store.acknowledge(_ROLE, [asdict(entry)], manifest=(entry,))
     return row
 
 
