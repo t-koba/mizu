@@ -22,13 +22,21 @@ Stage 5 is **not complete**. Three slices have been delivered: the
 kernel behaviour, the `ci_head_state` prompt facts moved to an observation
 driver, and the opt-in `ci_summary` aggregates moved to their own driver. Those
 deliveries are verified on their own scope, but they do not delete the
-dedicated VCS/CI code. Stage 3 owns the work-wait contract: it must move
-`ci`, `publication_ci` and `proposal_merged` evaluation and exact resolution
-evidence to messages before cutover. After that cutover, the existing CI/VCS
-pollers may remain only as queue-backed producers of receipt-bound messages
-referring to the exact wait event; they must not read or mutate the dedicated
-work-item store. This producer boundary has a named end in Stage 5, when
-declared driver operations replace it. The `ci_*` modules, publication-state
+dedicated VCS/CI code. Stage 3 owns the complete work-wait contract. The
+development policy and `work_view.py` encode holder proofs for `code_change`,
+`object_resolved` and `outside_fact`; receipt-backed `ci`, `publication_ci`
+and `proposal_merged` waits use exact result messages. These helpers remain
+preparation only: `work_wait_results.py` has no runtime caller, `daemon_runtime`
+still invokes the store-backed CI and proposal poll paths, and
+`work_item_resolution.reconcile` still reads `Project.work_items` to reopen
+blocked `code_change`, `object_resolved` and superseded `publication_ci` waits.
+Before cutover, verify exact queue/snapshot evidence for each active wait kind
+and full-source catalog coverage, then replace all runtime reconciliation and
+poller reads of the dedicated store. After cutover, existing CI/VCS pollers may
+remain only as queue-backed producers of receipt-bound messages referring to
+the exact wait event; they must not read or mutate the dedicated work-item
+store. This producer boundary has a named end in Stage 5, when declared driver
+operations replace it. The `ci_*` modules, publication-state
 projection through reviews in `unit_prompts.py`, `GO <branch>` title parsing
 and the pull-request model in `vcs` still make Stage 5 incomplete. Green CI on
 a narrow slice establishes that slice only, never the whole stage. The
