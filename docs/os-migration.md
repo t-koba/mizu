@@ -17,16 +17,19 @@ cutover, the repository rule in `AGENTS.md` requires an accepted human
 `GO <branch>` approval bound to the exact code digest; reviewer approval and CI
 are separate evidence and do not substitute for that approval.
 
-Stage 3 must also preserve the documented operator CLI capability.
+Stage 3 must also preserve the documented operator CLI capabilities.
 `mizu work-items PROJECT` provides paged open/closed inventories, change scans,
 event-delivery summaries and full-history audit; the operator-authorized
 `mizu work-items open` command reopens a blocked item using its expected
-revision and a reason. The queue-backed `examples/development/work_view.py` is a read-only
-proof reader, not a replacement for that complete interface. Before deleting
-the store-backed CLI path, provide queue-backed or other userland equivalents
-for the operator capabilities and define integrity auditing over replay (the
-queue path has no current-state index to repair); do not silently drop the
-documented inventory, diagnostics or authorized reopen capability.
+revision and a reason. `mizu status PROJECT` also displays store-backed
+`blocked_work` and `work_order` freshness from `Project.status()`; preserve
+those status diagnostics too. The queue-backed
+`examples/development/work_view.py` is a read-only proof reader, not a
+replacement for the complete interface. Before removing these store-backed
+CLI projections, provide queue-backed or other userland equivalents for the
+operator capabilities and define integrity auditing over replay (the queue path
+has no current-state index to repair); do not silently drop the documented
+inventory, diagnostics or authorized reopen capability.
 
 Stage 5 is **not complete**. Three slices have been delivered: the
 `[vcs] default_branch` policy removed the hardcoded `"main"` literals from
