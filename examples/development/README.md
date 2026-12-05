@@ -27,13 +27,15 @@ nothing here specially.
   the stored copy or proving from replay that its exact wait was superseded.
   Either source receipt exposes later sources on the next delivery page;
   neither is a worker acknowledgement of a declared result. Superseded sources
-  produce no result or wake, and neither helper changes work state. After
-  cutover, current wait outcomes remain until the host processes an explicit
-  acknowledgement of the exact result or the wait is superseded. The example
-  host helper removes the result before the ack so it can retry from a retained
-  tombstone. The example reader exhausts a non-consuming query for the exact
-  replayed wait event; only a matching `message_read` supplies an ack token.
-  Delivery does not acknowledge the result or change item status.
+  produce no result or wake, and neither helper changes work state. The
+  preparation-only replay proof accepts a terminal result on the exact current
+  wait when a worker writes a resolution transition referencing that result.
+  Write the transition before selecting the exact result's ack. The host helper
+  retains the referenced result body for replay; otherwise it removes the
+  result before the ack so it can retry from a tombstone. The example reader
+  exhausts a non-consuming query for the exact replayed wait event, never an
+  older result for a newer wait; only a matching `message_read` supplies an ack
+  token. Delivery does not acknowledge the result or change item status.
   At cutover, outside-fact waits stay
   visible; `proposals` and `notices` wake the worker instead of a chosen date
   hiding the work. The `work` queue

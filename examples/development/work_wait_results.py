@@ -1,4 +1,4 @@
-"""Append, replay and retire Stage-3 wait results without resolving waits."""
+"""Append, validate and acknowledge Stage-3 wait results without mutating work."""
 from __future__ import annotations
 
 import datetime as dt
@@ -13,7 +13,7 @@ from mizu.errors import Denied, MizuError
 from mizu.fs import canonical, digest, loads_finite
 from mizu.kernel import QueueStore
 from mizu.kernel.queue_query import MAX_CURSOR_CHARS
-from mizu.kernel.queues import INTEGER_LIMIT, ExpectedReferenceUnavailable
+from mizu.kernel.queues import INTEGER_LIMIT, ExpectedReferenceUnavailable, IncomingReferenceExists
 from mizu.message_acks import Source
 from mizu.publication import SHA
 from mizu.shared_records import Delivery, SharedRecords, _token
@@ -119,7 +119,8 @@ def validate_result(row: object, wait_event: dict, *, holder: str) -> dict:
     result to resolve a wait must also establish that the wait is current. This
     checks the envelope and bindings, not source truth.
     """
-    if not isinstance(row, dict) or row.get("queue") != QUEUE or row.get("author") != "host":
+    if (not isinstance(row, dict) or row.get("queue") != QUEUE or row.get("author") != "host"
+            or row.get("removed", False) is not False):
         raise ValueError("result requires an authenticated host row in work_wait_results")
     body = row.get("body")
     if not isinstance(body, dict) or set(body) != _FIELDS:
@@ -554,7 +555,9 @@ def _replay_wait(queue_query: Callable[[dict], dict], schema: dict, observation:
 
 
 def process_ack(store: QueueStore, ack_id: str, *, wait_event_lookup: Callable[[str], dict | None]) -> str:
-    """Retire one ack and its result as host; return 'removed' or 'recovered'.
+    """Retire an ack as host; return 'retained', 'removed' or 'recovered'.
+
+    A work ref pins the live result for replay, even after the ack is gone.
 
     A single host consumer must serialize these removals. The lookup returns
     the exact wait event only after fully validated replay establishes its
@@ -593,7 +596,11 @@ def process_ack(store: QueueStore, ack_id: str, *, wait_event_lookup: Callable[[
         if not isinstance(event_id, str) or not _ID.fullmatch(event_id):
             raise ValueError("result has no exact wait event id")
         validate_result(result, wait_event_lookup(event_id), holder=body["principal"])
-        store.remove(source_id, "host")
-        outcome = "removed"
+        try:
+            store.remove(source_id, "host", _unless_referred_by="work")
+        except IncomingReferenceExists:
+            outcome = "retained"
+        else:
+            outcome = "removed"
     store.remove(ack_id, "host")
     return outcome

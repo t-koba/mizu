@@ -191,6 +191,15 @@ open transition releases the holder. Replay verifies only these live proofs:
   who sent it and when it was available, not independent truth of the outside
   fact. A role-authored proposal may prompt reevaluation, but does not establish
   an outside fact.
+- `ci`, `publication_ci`, `proposal_merged`: exact evidence `{result_id}`,
+  where `result_id` is a 32-hex [wait-result message ID](#work_wait_results).
+  The transition's refs must be `[current_work_tail, result_id]`. Replay uses
+  an authorized exact-ID lookup of the live host message, without delivering
+  or acknowledging it. It checks the deterministic ID and canonical detail
+  digest and binds the result's sole
+  ref, revision, holder and wait digest to the exact preceding wait event.
+  Only `ci` resolves `ci` or `publication_ci`; only `proposal_merged` resolves
+  `proposal_merged`. `publication_recorded` never resolves a wait.
 - `object_resolved`: the wait's `subject` is `{type: "work_item", id: ITEM_ID}`.
   Evidence `{event, rev, state, digest}` names the same item in `event`, and
   binds the exact terminal projection's revision, `done` or `dropped`
@@ -348,8 +357,10 @@ A delayed self-message, if a deployment chooses to use one, is only a
 reminder to re-read; it is never the outside fact or a reason to hide existing
 work. This example defines no reminder requirement. Receipt-backed CI, publication
 and proposal-merge outcomes have a separate [Stage-3 target queue](#work_wait_results).
-The work-item projection does not fold results into state; its separate reader
-can deliver exact current-wait results without resolving them.
+The result reader delivers exact current-wait results without resolving them.
+A worker resolves one only through a separate proof-bearing work transition;
+replay validates its exact host result message without delivering or
+acknowledging it.
 
 A transition or completion carries the evidence a reader needs to judge the
 result. The item's `origin`, when present, is exactly the canonical JSON
@@ -373,8 +384,10 @@ Only `host` can append; `role:worker` reads for handling and `host` reads to
 verify acknowledgements. Delivery wakes the worker to reconsider the wait,
 but does not mutate work status, resolve a wait, or acknowledge the result.
 A current result is retained until the host processes its exact
-[acknowledgement](#work_wait_result_acks); a result for a superseded wait can
-be retired without one. `publication_recorded` is a
+[acknowledgement](#work_wait_result_acks). A result referenced by a work
+transition stays live for replay even after acknowledgement. An unreferenced
+result for a superseded wait can be retired without an ack.
+`publication_recorded` is a
 nonterminal notice for `publication_ci`, not a CI conclusion. `ci` reports a
 terminal CI observation for `ci` or `publication_ci`; `proposal_merged`
 reports the merge observation for a pinned
@@ -488,7 +501,9 @@ The example reader `read_current_results(queue_query, message_read, wait_event,
 holder=...)` expects the exact **current** event and holder from complete
 `work_view` replay. It cannot establish that a supplied event is still current.
 It queries the `body.wait_event` index with an explicit `removed=false`
-predicate. The queue's live index excludes retained tombstones from the page
+predicate. A result retained for replay is looked up by its exact ID from the
+historical transition, never queried as a result for a newer current wait,
+even if the wait criteria are unchanged. The queue's live index excludes retained tombstones from the page
 and count bounds, so acknowledging old results cannot crowd a current result
 out of the bounded read. It permits up to 16 pages of at most 16 live rows,
 with a stable `view_at`, complete cursor chain and exhausted count matching the
@@ -509,10 +524,12 @@ first page. Neither reader interprets source facts or writes a work transition.
 
 ## work_wait_result_acks
 
-When the worker has handled a result, it selects the result's delivered
-`ack_token` in a successful `mizu_finish.ack_events`. Seeing a result (or
-querying it), hitting a harness bound, or waiting for a check is not an
-acknowledgement; a successfully handled `blocked` finish does acknowledge its
+When handling a result by resolving a wait, the worker must write the
+resolution transition referencing that exact result before selecting the
+result's delivered `ack_token` in `mizu_finish.ack_events`. A result handled
+without a resolution (for example, a publication notice) needs no transition.
+Seeing or querying a result, hitting a harness bound, or waiting for a
+check is not an acknowledgement; a successful `blocked` finish acknowledges its
 explicitly selected tokens. Delivery alone is never an acknowledgement. For a
 previously delivered result that still needs handling, explicitly read it
 again in a later unit. The generic handoff and selection limit is 512 distinct
@@ -544,8 +561,14 @@ only if its replayed holder was `role:worker` (even if the event omits
 still be current. The helper reads only the specified ack and its result via
 `QueueStore`, not work-item status. For a live result it checks the receipt
 against the exact body and refs, then validates the result against the
-replayed wait and handling principal. It removes the result first and then
-the ack, returning `removed`.
+replayed wait and handling principal. Under the shared queue lock the helper
+checks for incoming refs from `work`. If one exists, it leaves the result
+body live for replay, removes the exact ack, and returns `retained`. Otherwise
+it removes the result first and then the ack, returning `removed`. The same
+lock guards append: if removal wins, a new work ref to the removed result is
+refused; if the work ref wins, ack processing preserves the result. Other
+removal paths must not delete a result that a replayable work thread still
+references.
 
 After interruption, retry the same ack ID. If the exact result is already a
 retained tombstone, the ack's ref keeps that identity available. The helper

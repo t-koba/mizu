@@ -10,7 +10,7 @@ ROOT = Path(__file__).resolve().parents[3]
 with patch.object(sys, "path", [str(ROOT / "tests"), str(ROOT),
                                 str(Path(__file__).resolve().parents[1]), *sys.path]):
     from test_ci_waits import CiWaitFixture, SHA
-    from examples.development.work_view import ConversionError, project_thread
+    from examples.development.work_view import ConversionError, WAIT_RESOLUTION_REASON, project_thread
     from examples.development.work_wait_results import (
         ACK_QUEUE, QUEUE, append_current_observation, build_result, mirror_current_observation, process_ack,
         read_current_results,
@@ -18,6 +18,7 @@ with patch.object(sys, "path", [str(ROOT / "tests"), str(ROOT),
 
 from mizu import ci_waits, proposal_waits
 from mizu.distribution import public_source_identity
+from mizu.errors import Denied
 from mizu.fs import canonical, digest
 from mizu.kernel import parse_queues
 from mizu.message_acks import Source
@@ -341,6 +342,74 @@ class Stage3WaitResultIntegrationTests(CiWaitFixture):
             self.assertIsNone(append_result(observation))
             self.assertFalse(wake.exists())
         self.assertEqual(replay(), [])
+
+    def test_resolution_and_result_ack_obey_queue_commit_order(self):
+        for resolve_first in (True, False):
+            with self.subTest(resolve_first=resolve_first):
+                item = self.block(f"resolve-first-{resolve_first}")
+                thread = self.declare_wait(item)
+                wait, _ = thread["events"][-1]
+                polled, _ = self.poll()
+                self.assertTrue(polled["ok"], polled)
+                shared = ci_waits.shared_store(self.store)
+                observations, manifest = ci_waits.delivery(self.store, "worker")
+                observation = next(o for o in observations if o["work_item"] == item["id"])
+                result = self.mirror(observation, shared, manifest)
+                result_id = result["id"]
+                read = lambda mid: self.ctx.dispatch("message_read", {"id": mid})
+                (message, detail), = read_current_results(self.query, read, wait, holder=WORKER)
+                self.assertEqual(detail, observation)
+                proof = canonical({"wait_rev": item["rev"], "wait_digest": digest(canonical(item["wait"])),
+                                   "evidence": {"result_id": result_id}})
+                state = {"kind": "transition", "item": item["id"], "title": item["title"],
+                         "status": "open", "rev": item["rev"] + 1, "holder": WORKER}
+                append_resolution = partial(
+                    self.queues.append, "work", {**state, "reason": WAIT_RESOLUTION_REASON,
+                                                "proof": digest(proof), "proof_bundle": proof.decode()},
+                    WORKER, refs=[wait["id"], result_id])
+                replay = partial(self.thread, item["id"], message_lookup=partial(self.queues.message, actor="host"))
+                if resolve_first:
+                    resolution = append_resolution()
+                    self.assertEqual(replay()["item"]["status"], "open")
+
+                token = message["ack_token"]
+                selected, = self.ctx.message_acks.selected({"ack_events": [token]})
+                self.assertTrue(Source(**selected).append(self.queues, "worker", token))
+                ack_id = token[:32]
+                remove = self.queues.remove
+
+                def interleave(identifier, actor, **guard):
+                    if not resolve_first and identifier == ack_id:
+                        # The removal won, but the exact ack still awaits removal.
+                        with self.assertRaisesRegex(Denied, f"Reference {result_id} is not a message"):
+                            append_resolution()
+                    return remove(identifier, actor, **guard)
+
+                def wait_lookup(identifier):
+                    current = replay()
+                    self.assertEqual(current["item"]["holder"], WORKER)
+                    return next(event for event, _ in current["events"] if event["id"] == identifier)
+
+                with patch.object(self.queues, "remove", side_effect=interleave):
+                    self.assertEqual(process_ack(self.queues, ack_id, wait_event_lookup=wait_lookup),
+                                     "retained" if resolve_first else "removed")
+                self.assertEqual(self.queues.message(ack_id, "host")["removed"]["by"], "host")
+                if resolve_first:
+                    self.assertEqual(self.queues.message(result_id, "host"), result)
+                    view = replay()["item"]
+                    self.assertEqual((view["status"], view["holder"]), ("open", WORKER))
+                    self.assertEqual(view["wait_resolution"]["evidence"], {"result_id": result_id})
+                    # Even identical wait criteria at a later event cannot see the old result.
+                    blocked = {**state, "rev": state["rev"] + 1, "status": "blocked"}
+                    tail = self.queues.append("work", blocked, WORKER, refs=[resolution["id"]])
+                    newer_wait = self.queues.append("work", {**blocked, "kind": "wait", "body": wait["body"]["body"]},
+                                                    WORKER, refs=[tail["id"]])
+                    self.assertEqual(replay()["events"][-1][0]["id"], newer_wait["id"])
+                    self.assertEqual(read_current_results(self.query, read, newer_wait, holder=WORKER), [])
+                else:
+                    self.assertEqual(self.queues.message(result_id, "host")["removed"]["by"], "host")
+                    self.assertEqual(replay(), thread)
+                self.assertEqual(self.store.get(item["id"]), item)
 
     def test_receipt_pinned_ci_and_publication_notice_and_result(self):
         pinned = self.block("pinned")

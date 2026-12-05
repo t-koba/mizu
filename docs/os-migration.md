@@ -101,9 +101,11 @@ markers before selecting the converted chain. An interrupted
 prefix therefore leaves the previous complete converted or inventory/v1 view
 in use, or fails closed if no earlier view exists; a seal is conversion metadata, never a
 lifecycle event. Live transitions, waits and completions after a sealed chain
-use ordinary ids and exactly one ref to the current event tail (the final
-converted event first, then each preceding live event); they never ref the seal.
-Forks, malformed links or live events interleaved with an incomplete conversion
+use ordinary ids and link to the exact current event tail (the final converted
+event first, then each preceding live event); they never ref the seal. A
+proof-bearing wait resolution may add one exact evidence-message ref after that
+tail, as defined by its wait kind. Forks, malformed links or live events
+interleaved with an incomplete conversion
 fail closed, while deterministic inventory/v1 projections remain archival.
 After cutover, new facts use the selected converted chain identity (v2 or v3);
 old fact references are not rewritten. Neither slice changes runtime authority before

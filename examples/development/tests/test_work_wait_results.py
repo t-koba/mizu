@@ -425,7 +425,8 @@ class DeclaredWaitResults(unittest.TestCase):
             self.assertEqual(process_ack(self.store, ack["id"], wait_event_lookup=lookup), "removed")
         lookup.assert_called_once_with(WAIT)
         self.assertEqual(read.call_args_list, [call(ack["id"], "host"), call(source["id"], "host")])
-        self.assertEqual(remove.call_args_list, [call(source["id"], "host"), call(ack["id"], "host")])
+        self.assertEqual(remove.call_args_list, [call(source["id"], "host", _unless_referred_by="work"),
+                                                 call(ack["id"], "host")])
         self.assertEqual(self.store.read("work", "host", cursor=0)["messages"], work)
 
     def test_refuses_forged_ack_envelope_and_altered_bindings(self):
@@ -480,10 +481,10 @@ class DeclaredWaitResults(unittest.TestCase):
         source, ack = self.seed_ack()
         remove = self.store.remove
 
-        def interrupt(message_id, actor):
+        def interrupt(message_id, actor, **guard):
             if message_id == ack["id"]:
                 raise RuntimeError("interrupted before ack removal")
-            return remove(message_id, actor)
+            return remove(message_id, actor, **guard)
 
         with (patch.object(self.store, "remove", side_effect=interrupt),
               self.assertRaisesRegex(RuntimeError, "interrupted")):

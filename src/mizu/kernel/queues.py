@@ -604,6 +604,10 @@ class ExpectedReferenceUnavailable(Denied):
     """The exact reference is gone, differs, or is no longer the guarded tail."""
 
 
+class IncomingReferenceExists(Denied):
+    """A guarded removal found an incoming reference from the specified queue."""
+
+
 class QueueStore:
     def __init__(self, root: Path, queues: Mapping[str, Queue]):
         self.root = Path(root)
@@ -1828,7 +1832,8 @@ class QueueStore:
             raise ExpectedReferenceUnavailable("Exact append reference is unavailable")
         self._grant(source["queue"], actor, write=False)
 
-    def _check_expected_tail(self, queue: str, ref_id: str) -> None:
+    def _referrer_queues(self, ref_id: str) -> set[str]:
+        """Validate the entire bounded index before using it as a guard."""
         ids, slots = set(), set()
         for entry in self._refs_to(ref_id):
             if not isinstance(entry, dict) or set(entry) not in (
@@ -1846,7 +1851,10 @@ class QueueStore:
                 raise Denied("Conflicting reference pointer")
             ids.add(referrer)
             slots.add(slot)
-        if any(name == queue for name, _ in slots):
+        return {name for name, _ in slots}
+
+    def _check_expected_tail(self, queue: str, ref_id: str) -> None:
+        if queue in self._referrer_queues(ref_id):
             raise ExpectedReferenceUnavailable("Exact append reference is no longer the tail")
 
     def _updated_refs(self, target: str, message: Mapping) -> list[dict] | None:
@@ -2165,7 +2173,7 @@ class QueueStore:
                 self._retain(declaration.name, declaration, stamp, remaining)
             return message
 
-    def remove(self, message_id: str, actor: str, *, now=None) -> dict:
+    def remove(self, message_id: str, actor: str, *, now=None, _unless_referred_by=None) -> dict:
         """Remove one message under its queue's declared ``remove`` authority.
 
         A durable operation intent precedes the removal fact and body unlink;
@@ -2173,9 +2181,15 @@ class QueueStore:
         A queue may declare removal wakes: the readers are selected from
         delivery facts before those facts are unlinked, and touched only
         after the removal commits, so a failed removal never wakes anyone.
+
+        The internal ``_unless_referred_by`` names a declared queue. Under the
+        same lock as append, refuse with ``IncomingReferenceExists`` if an
+        incoming reference from that queue exists.
         """
         message_id = _id(message_id, "message id")
         actor = self._actor(actor)
+        if _unless_referred_by is not None:
+            self._decl(_unless_referred_by)
         stamp = _instant(now, "now") if now is not None else _instant(clock(), "now")
         with self._locked():
             pointer = self._id_pointer(message_id)
@@ -2189,6 +2203,11 @@ class QueueStore:
             author = self._actor(message.get("author"))
             if not allows_authority(declaration.remove, actor, author):
                 raise Denied(f"{actor} may not remove {declaration.name}")
+            if _unless_referred_by is not None:
+                self._grant(_unless_referred_by, actor, write=False)
+                if _unless_referred_by in self._referrer_queues(message_id):
+                    raise IncomingReferenceExists(
+                        "Message has an incoming reference from the guarded queue")
             woken = ()
             if declaration.remove_wake:
                 # Delivery facts are the only proof a reader had the body and

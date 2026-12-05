@@ -90,7 +90,8 @@ assigns ``role:worker``, ``blocked`` retains the existing holder or assigns
 ``role:worker``, and ordinary open or terminal transitions release the holder.
 An evidenced ``mizu:wait-resolution-v1`` transition is the sole exception: it
 reopens a blocked revision for its current holder. Live evidence must match a
-trusted snapshot/message lookup or the exact terminal projection that is the
+trusted snapshot/message lookup (including a host result naming the exact
+current wait event) or the exact terminal projection that is the
 target's last validated state before the resolution sequence: the selected
 ``rev``/``state``/``digest`` of a fully replayed target history proven complete
 before the resolution, including a valid terminal v2 inventory
@@ -146,6 +147,11 @@ from mizu.fs import DIGEST
 from mizu.kernel.queue_query import MAX_ROWS, query_queue
 
 import work_lineage
+
+if __package__:
+    from .work_wait_results import validate_result
+else:
+    from work_wait_results import validate_result
 
 QUEUE = "work"
 PAGE_LIMIT = 512
@@ -434,8 +440,8 @@ def validate_sealed_events(
 
 def follows_live_predecessor(row: dict, body: dict, previous: str) -> bool:
     refs = row.get("refs", [])
-    # Only a live outside-fact resolution can carry a second ref. Its exact
-    # evidence is checked during replay, once the bound wait is known.
+    # A live resolution can carry a second ref. Its exact evidence is
+    # checked during replay, once the bound wait is known.
     return refs == [previous] or (
         row.get("author") == "role:worker" and body["kind"] == "transition"
         and body.get("reason") == WAIT_RESOLUTION_REASON and isinstance(refs, list)
@@ -576,7 +582,7 @@ def record_state(timeline: list | None, rev: int, state: str, digest: str | None
 
 
 def checked_wait_resolution(current: dict, row: dict, body: dict,
-                            verify_resolution=None) -> dict | None:
+                            verify_resolution=None, *, wait_event: dict | None = None) -> dict | None:
     """Verify a live resolution's exact wait binding and bounded evidence bundle."""
     has_proof = "proof" in body or "proof_bundle" in body
     marked = body.get("reason") == WAIT_RESOLUTION_REASON
@@ -612,7 +618,7 @@ def checked_wait_resolution(current: dict, row: dict, body: dict,
             raise ConversionError("live wait resolution was not authored by its holder")
         if verify_resolution is None:
             raise ConversionError("live wait resolution verifier is unavailable")
-        verify_resolution(wait, evidence, row)
+        verify_resolution(wait, evidence, row, wait_event)
     return bundle
 
 
@@ -637,7 +643,7 @@ def replay_item(events: list[tuple[dict, dict]], schema: dict,
     legacy_done_scope_pending = False
     blocked_wait_pending = False
     closing_receipt_pending = False
-    wait_seen = False
+    wait_event = None
     for row, body in events:
         kind, rev = body["kind"], body["rev"]
         if closing_receipt_pending and kind != "completion":
@@ -652,7 +658,7 @@ def replay_item(events: list[tuple[dict, dict]], schema: dict,
             current = dict(body)
             # Inventory projections do not carry lifecycle events such as waits.
             blocked_wait_pending = False
-            wait_seen = False
+            wait_event = None
             digest = (record_terminal(terminal_proofs, current["rev"], current["status"],
                                       current, row["seq"])
                       if current["status"] in TERMINAL else None)
@@ -668,7 +674,7 @@ def replay_item(events: list[tuple[dict, dict]], schema: dict,
             record_state(state_timeline, current["rev"], current["status"],
                          None, row["seq"])
             blocked_wait_pending = current["status"] == "blocked"
-            wait_seen = False
+            wait_event = None
         elif kind == "transition":
             if current is None:
                 raise ConversionError("work transition has no seed")
@@ -684,7 +690,8 @@ def replay_item(events: list[tuple[dict, dict]], schema: dict,
             check_immutable_fields(current, body, has_description=True,
                                    allow_content_revision=allow_content_revision)
             check_transition_scope(current, body, row.get("author"))
-            resolution = checked_wait_resolution(current, row, body, verify_resolution)
+            resolution = checked_wait_resolution(current, row, body, verify_resolution,
+                                                 wait_event=wait_event)
             if (("proof" in body or "proof_bundle" in body) and resolution is None):
                 raise ConversionError("work transition carries completion proof fields")
             previous_status = current["status"]
@@ -756,13 +763,13 @@ def replay_item(events: list[tuple[dict, dict]], schema: dict,
                              None, row["seq"])
             blocked_wait_pending = current["status"] == "blocked"
             closing_receipt_pending = current["status"] in CLOSED
-            wait_seen = False
+            wait_event = None
         elif kind == "wait":
             if current is None:
                 raise ConversionError("work wait has no state")
             if current["status"] not in {"blocked", "doing"}:
                 raise ConversionError("work wait state is neither blocked nor doing")
-            if wait_seen:
+            if wait_event is not None:
                 raise ConversionError("duplicate work wait for revision")
             check_immutable_fields(current, body, has_description=False)
             check_event_scope(current, body, "wait")
@@ -775,7 +782,7 @@ def replay_item(events: list[tuple[dict, dict]], schema: dict,
             record_state(state_timeline, current["rev"], current["status"],
                          None, row["seq"])
             blocked_wait_pending = False
-            wait_seen = True
+            wait_event = row
         else:
             if current is None:
                 raise ConversionError("work completion has no state")
@@ -1057,11 +1064,27 @@ def _replay(messages, schema: dict, *, snapshot_lookup: FactLookup | None,
     # resolution sequence and terminal reference for validation below.
     object_claims: list[tuple[int, dict]] = []
 
-    def verify_resolution(wait, evidence, resolution_row):
+    def verify_resolution(wait, evidence, resolution_row, wait_event):
         kind = wait.get("kind")
         refs = resolution_row.get("refs", [])
+        if kind in ("ci", "publication_ci", "proposal_merged"):
+            result_id = evidence.get("result_id")
+            if (set(evidence) != {"result_id"} or not isinstance(result_id, str)
+                    or not MESSAGE_ID.fullmatch(result_id) or wait_event is None
+                    or refs != [wait_event["id"], result_id]):
+                raise ConversionError("wait-result resolution lacks its matching result reference")
+            result = lookup_fact(message_lookup, result_id, "wait-result")
+            if result.get("id") != result_id:
+                raise ConversionError("wait-result resolution fact has the wrong id")
+            try:
+                validate_result(result, wait_event, holder=resolution_row["author"])
+            except (ValueError, RecursionError) as exc:
+                raise ConversionError("invalid wait-result resolution: " + bounded(exc)) from exc
+            if result["body"]["kind"] not in ("ci", "proposal_merged"):
+                raise ConversionError("nonterminal wait result cannot resolve a wait")
+            return
         if kind != "outside_fact" and len(refs) != 1:
-            raise ConversionError("only an outside-fact resolution may carry a second ref")
+            raise ConversionError("only an outside-fact resolution or a wait-result resolution may carry a second ref")
         if kind == "code_change":
             baseline = wait.get("digest")
             if (set(evidence) != {"snapshot_id", "code_digest"}

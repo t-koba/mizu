@@ -67,6 +67,7 @@ def load_view():
 
 VIEW = load_view()
 import convert_work as CONVERTER  # noqa: E402 (loaded with work_view)
+from work_wait_results import QUEUE as RESULTS, build_result  # noqa: E402 (loaded with work_view)
 
 
 def row(kind, item, rev, seq, *, refs=None, author=None, **fields):
@@ -131,6 +132,19 @@ def resolution_thread(wait, evidence, *, item=ITEM_A, seq=1):
     if wait["kind"] == "outside_fact":
         events[-1]["refs"].append(evidence["message_id"])
     return events
+
+
+def result_resolution_thread(wait_kind, result_kind):
+    wait = {"kind": wait_kind}
+    events = resolution_thread(wait, {"result_id": "0" * 32})
+    tail = events[-2]
+    result = {"queue": RESULTS, "author": "host", **build_result(
+        result_kind, tail, holder="role:worker", observed_at=event_time(4), detail={"fixture": True})}
+    bundle = json.loads(events[-1]["body"]["proof_bundle"])
+    bundle["evidence"] = {"result_id": result["id"]}
+    events[-1]["body"].update(proof_fields(bundle))
+    events[-1]["refs"].append(result["id"])
+    return events, result
 
 
 class WorkView(Fixture):
@@ -405,6 +419,25 @@ class WorkView(Fixture):
         with self.assertRaisesRegex(VIEW.ConversionError, "timestamp is unavailable"):
             VIEW.project_query_pages(without_event_time, ITEM_B, SCHEMA,
                                      message_lookup={notice["id"]: notice}.get)
+
+    def test_queue_replay_of_result_resolution_does_not_mutate_the_work_store_or_deliver_result(self):
+        self.make_item("legacy", "Legacy work", "Unrelated authoritative item")
+        queue = self.project.kernel_queues
+        queue.queues.update(parse_queues({RESULTS: QUEUES[RESULTS],
+                                         "work_wait_result_acks": QUEUES["work_wait_result_acks"]}))
+        events, result = result_resolution_thread("ci", "ci")
+        for event in events[:-1] + [result, events[-1]]:
+            queue.append(event["queue"], event["body"], event["author"], id=event["id"], refs=event["refs"])
+        result_row = queue.message(result["id"], "host")
+        before = self.seed_fingerprint()
+        ctx = self.context("worker")
+        delivered_before = ctx.message_acks.delivered.copy()
+        view = VIEW.project_thread(lambda args: ctx.handle("queue_query", args), ITEM_A, SCHEMA,
+                                   message_lookup=lambda key: queue.message(key, "role:worker"))["item"]
+        self.assertEqual((view["status"], view["rev"]), ("open", 3))
+        self.assertEqual(self.seed_fingerprint(), before)
+        self.assertEqual(ctx.message_acks.delivered, delivered_before)
+        self.assertFalse(queue.delivered(RESULTS, result_row["seq"], "role:worker"))
 
     def test_outside_fact_cannot_prove_resolution_committed_before_it(self):
         queue = self.project.kernel_queues
@@ -1608,6 +1641,54 @@ class ReplayRules(unittest.TestCase):
         with self.assertRaisesRegex(VIEW.ConversionError, "not authored by its holder"):
             VIEW.checked_wait_resolution(foreign_holder, {"author": "role:worker"},
                                          foreign_body)
+
+    def test_terminal_receipt_results_resolve_only_their_bound_wait(self):
+        for wait_kind, result_kind in (("ci", "ci"), ("publication_ci", "ci"),
+                                       ("proposal_merged", "proposal_merged")):
+            with self.subTest(wait_kind=wait_kind):
+                events, result = result_resolution_thread(wait_kind, result_kind)
+                state, = VIEW.project(events, SCHEMA, message_lookup={result["id"]: result}.get)
+                self.assertEqual((state["status"], state["holder"], state["rev"]), ("open", "role:worker", 3))
+                self.assertNotIn("wait", state)
+                self.assertEqual(state["wait_resolution"]["evidence"], {"result_id": result["id"]})
+        events, result = result_resolution_thread("publication_ci", "publication_recorded")
+        with self.assertRaisesRegex(VIEW.ConversionError, "nonterminal wait result"):
+            VIEW.project(events, SCHEMA, message_lookup={result["id"]: result}.get)
+
+    def test_wait_result_resolution_refuses_altered_result_and_refs(self):
+        events, result = result_resolution_thread("ci", "ci")
+        result_id = result["id"]
+        other = "f" * 32
+        tail_id = events[-2]["id"]
+        # An otherwise valid CI result for a different wait event cannot be reused.
+        wrong_wait = {**result, **build_result(
+            "ci", {**events[-2], "id": other}, holder="role:worker",
+            observed_at=event_time(4), detail={"fixture": True})}
+        transition = events[-1]
+        bundle = json.loads(transition["body"]["proof_bundle"])
+        for label, evidence, refs, fact in (
+                ("wrong lookup id", {"result_id": other}, [tail_id, other], result),
+                ("wrong deterministic id", {"result_id": other}, [tail_id, other], {**result, "id": other}),
+                ("wrong evidence id", {"result_id": other}, [tail_id, result_id], result),
+                ("extra evidence", {"result_id": result_id, "other": other}, [tail_id, result_id], result),
+                ("wrong ref order", {"result_id": result_id}, [result_id, tail_id], result),
+                ("missing ref", {"result_id": result_id}, [tail_id], result),
+                ("wrong wait", {"result_id": wrong_wait["id"]}, [tail_id, wrong_wait["id"]], wrong_wait),
+                ("wrong result ref", {"result_id": result_id}, [tail_id, result_id], {**result, "refs": [other]}),
+                ("wrong author", {"result_id": result_id}, [tail_id, result_id], {**result, "author": "operator"}),
+                ("wrong queue", {"result_id": result_id}, [tail_id, result_id], {**result, "queue": "notices"}),
+                ("removed", {"result_id": result_id}, [tail_id, result_id], {**result, "removed": {}}),
+        ):
+            changed = {**transition, "refs": refs, "body": {
+                **transition["body"], **proof_fields({**bundle, "evidence": evidence})}}
+            with self.subTest(label=label), self.assertRaisesRegex(VIEW.ConversionError, "wait-result resolution"):
+                VIEW.project([*events[:-1], changed], SCHEMA, message_lookup={evidence["result_id"]: fact}.get)
+        for field, value in (("wait_digest", "0" * 64), ("source_digest", "0" * 64), ("wait_rev", 1),
+                             ("holder", "role:reviewer"), ("kind", "proposal_merged"),
+                             ("detail", '{ "fixture": true }')):
+            fact = {**result, "body": {**result["body"], field: value}}
+            with self.subTest(field=field), self.assertRaisesRegex(VIEW.ConversionError, "invalid wait-result"):
+                VIEW.project(events, SCHEMA, message_lookup={result_id: fact}.get)
 
     def test_code_change_resolution_requires_a_matching_retained_binding(self):
         baseline, changed, snapshot_id = "a" * 64, "b" * 64, "c" * 64
