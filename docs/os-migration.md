@@ -46,6 +46,13 @@ invokes `ci_waits.delivery` and `proposal_waits.delivery`, `unit_finish` validat
 selected wait tokens, and `engine_run` commits those acknowledgements through
 the result modules after successful completion. A queue-backed producer alone
 does not migrate this consumer path.
+Other store-backed wait surfaces remain: `context_vcs_request_tools` registers
+request-covered CI waits; `context_vcs_read_tools` derives wait diagnostics;
+`role_admission` probes due receipt waits; and `storage.py` plus
+`publication_retention.py` preserve snapshots and publication receipts
+referenced by work-item histories. Queue equivalents must retain the exact
+wait-event and receipt bindings; this inventory is not proof of global
+coverage.
 Before cutover, verify exact queue/snapshot evidence for each active wait kind
 and full-source catalog coverage, then replace all runtime reconciliation and
 poller reads of the dedicated store. After cutover, existing CI/VCS pollers may
