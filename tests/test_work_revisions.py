@@ -113,6 +113,15 @@ class ScopeRevisionTest(unittest.TestCase):
                     changed, expected_rev=revision, event_id=EVENT_ID,
                     scope="Refined scope", reason="Clarified ownership", schema=SCHEMA)
 
+    def test_reserved_protocol_reasons_refuse_scope_revisions(self):
+        thread = self.thread()
+        for reason in (work_view.WAIT_RESOLUTION_REASON, work_view.CHAIN_SEAL_REASON):
+            with self.subTest(reason=reason), self.assertRaisesRegex(
+                    work_revisions.ConversionError, "reserved for protocol use"):
+                work_revisions.plan_scope_revision(
+                    thread, expected_rev=1, event_id=EVENT_ID,
+                    scope="Refined scope", reason=reason, schema=SCHEMA)
+
     def test_event_id_cannot_reuse_a_thread_event(self):
         thread = self.thread()
         with self.assertRaisesRegex(work_revisions.ConversionError, "already occurs"):

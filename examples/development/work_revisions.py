@@ -1,7 +1,8 @@
 """Plan one exact worker-authored scope revision without queue I/O."""
 from __future__ import annotations
 
-from convert_work import ConversionError, ITEM_ID, MAX_REVISIONS, MESSAGE_ID
+from convert_work import (CHAIN_SEAL_REASON, WAIT_RESOLUTION_REASON, ConversionError,
+                          ITEM_ID, MAX_REVISIONS, MESSAGE_ID)
 from work_transitions import WORKER, transition_body
 
 
@@ -13,7 +14,8 @@ def plan_scope_revision(thread: object, *, expected_rev: int, event_id: str,
     obtained under the caller's per-item serialization. This planner only
     constructs a request; its caller remains responsible for appending it as
     ``role:worker`` and retrying the identical id, body and refs after an
-    uncertain write.
+    uncertain write. Protocol-reserved wait-resolution and chain-seal reasons
+    are not ordinary scope-revision reasons.
     """
     if not isinstance(thread, dict):
         raise ConversionError("work revision requires a complete projected thread")
@@ -40,6 +42,8 @@ def plan_scope_revision(thread: object, *, expected_rev: int, event_id: str,
         reason.encode("utf-8")
     except UnicodeError:
         raise ConversionError("scope revision text must be UTF-8") from None
+    if reason in (WAIT_RESOLUTION_REASON, CHAIN_SEAL_REASON):
+        raise ConversionError("scope revision reason is reserved for protocol use")
     if scope == current.get("scope"):
         raise ConversionError("scope revision does not change the accepted value")
 

@@ -230,8 +230,11 @@ nothing here specially.
   transition binds the accepted scope. The preparation-only `work_revisions.py`
   planner builds one worker scope-change append for a fully replayed, unheld
   open item; callers must serialize per item, obtain the thread through
-  `work_view.project_thread`, and retry the exact id/body/refs. It performs no
-  queue or store I/O and does not authorize live writes before cutover.
+  `work_view.project_thread`, and retry the exact id/body/refs. Its ordinary
+  reason cannot be the reserved `mizu:wait-resolution-v1` or `chain-seal-v1`
+  token; those require evidence-bearing protocol events. The separate operator
+  open-request path preserves supplied reason text verbatim. The planner performs
+  no queue or store I/O and does not authorize live writes before cutover.
   `work_transitions.py` owns the shared event-body builder also used by the
   operator open-request planner. A worker closes work as `continued` with
   unchanged scope and content, an immediate proof-free receipt, and an outgoing
