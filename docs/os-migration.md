@@ -48,7 +48,10 @@ Result delivery and acknowledgement remain store-coupled too: `engine_dispatch`
 invokes `ci_waits.delivery` and `proposal_waits.delivery`, `unit_finish` validates
 selected wait tokens, and `engine_run` commits those acknowledgements through
 the result modules after successful completion. A queue-backed producer alone
-does not migrate this consumer path.
+does not migrate this consumer path. `Project` constructs `WorkItems` and runs
+`work_item_events.index_roles` at startup and on role changes so newly
+subscribed roles can discover earlier terminal events; queue retention and
+references must preserve that history without the store side index.
 Other store-backed wait surfaces remain: `context_vcs_request_tools` registers
 request-covered CI waits; `context_vcs_read_tools` derives wait diagnostics;
 `role_admission` probes due receipt waits; and `storage.py` plus
@@ -62,13 +65,20 @@ and complete full-source catalog coverage. This gate includes non-poller paths:
 projections used in prompts, while readiness, admission, CLI/finish and
 retention paths also remain store-backed. `services.event_watches` also
 watches legacy `work-items` and `waits` paths as coarse wake hints; those hints
-do not establish a due event. Cutover must replace the store-path hints with
-declared queue wakes while preserving exact admission checks. These live
-consumer paths must use declared queue views and wakes, or be replaced with
-userland equivalents before the Stage-3 authority switch. The Stage-6
-`work_order` deletion entry is final removal of its kernel special case, not
-permission for a runtime reader to retain a work-item store dependency after
-Stage 3. Likewise,
+do not establish a due event. `daemon_runtime` also reads
+`work_item_waits.next_deadline(Project.work_items)` to wake at the next future,
+role-visible deadline. `work_order` captures per-role deadline delivery
+tokens keyed by item ID and revision for the opening page; `engine_run` commits
+them to finish progress as delivery acknowledgements. The `ready_work_read`
+tool is a non-consuming observation, not prompt delivery. Queue delivery must
+preserve that identity and recheck the due time and current item revision;
+neither a wake nor its receipt resolves work status. Cutover must replace the
+store-path hints with declared queue wakes while preserving exact admission
+checks. These live consumer paths must use declared queue views and wakes, or
+be replaced with userland equivalents before the Stage-3 authority switch.
+The Stage-6 `work_order` deletion entry is only final removal of its kernel
+special case; it does not permit a runtime reader to retain a work-item store
+dependency after Stage 3. Likewise,
 `smoke_retention.collect_refs` replays work-item chains and retirement sidecars
 to pin item `smoke_refs` and `wait.smoke_refs` for nonterminal items.
 `engine_run` invokes `maintain_automatic_smoke_retention` as best-effort run
