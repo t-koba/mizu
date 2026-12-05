@@ -207,7 +207,13 @@ lifecycle event. Live transitions, waits and completions after a sealed chain
 use ordinary ids and link to the exact current event tail (the final converted
 event first, then each preceding live event); they never ref the seal. A
 proof-bearing wait resolution may add one exact evidence-message ref after that
-tail, as defined by its wait kind. Forks, malformed links or live events
+tail, as defined by its wait kind. For receipt-backed results, the example's
+commit-order test requires the holder's proof-bearing resolution event before
+the host consumes the separate result acknowledgement and removes the result;
+`process_ack` validates bindings but does not resolve or gate work status, and
+removing the result first makes the later evidence ref invalid. Once committed,
+the work-event ref pins the removed result tombstone for replay, not its body.
+Forks, malformed links or live events
 interleaved with an incomplete conversion
 fail closed, while deterministic inventory/v1 projections remain archival.
 After cutover, new facts use the selected converted chain identity (v2 or v3);
