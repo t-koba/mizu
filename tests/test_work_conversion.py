@@ -23,6 +23,7 @@ from unittest.mock import patch
 import support  # noqa: F401  (puts src on the path)
 from support import Fixture, bind_delivery, write_fixture_json
 from mizu import acceptance
+from mizu.cli import main as cli_main
 from mizu.config import load
 from mizu.fs import canonical
 from mizu.kernel.queues import QueueStore
@@ -39,6 +40,9 @@ SCHEMA = tomllib.loads(
 MESSAGE_ID = re.compile(r"[0-9a-f]{32}\Z")
 
 with patch("sys.path", [str(GATE_SCRIPT.parent), *sys.path]):
+    import convert_work
+    import verify_work_conversion
+    import work_view
     from work_catalog import catalog_id
 
 
@@ -47,6 +51,16 @@ def load_script():
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
+
+
+def capture_main(main, argv):
+    # Keep the binary stream available for the CLI's UTF-8 JSON writer.
+    with (io.TextIOWrapper(io.BytesIO(), encoding="utf-8", write_through=True) as stdout,
+          io.TextIOWrapper(io.BytesIO(), encoding="utf-8", write_through=True) as stderr,
+          contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr)):
+        code = main(argv)
+        return subprocess.CompletedProcess(argv, code, stdout.buffer.getvalue().decode("utf-8"),
+                                           stderr.buffer.getvalue().decode("utf-8"))
 
 
 def chain_id(item, rev, kind):
@@ -280,6 +294,31 @@ class WorkConversion(Fixture):
                                str(self.project.root), *args], capture_output=True, text=True,
                               encoding="utf-8", env=self.env(), check=False)
 
+    def verification_cli(self, argv):
+        # Only forward the gate's inventory/audit and host history reads for this fixture.
+        inventory = argv[:2] == ["work-items", self.project.name] and all(
+            not arg.startswith("-") or arg in {"--audit", "--limit", "--closed", "--cursor",
+                                               "--closed-cursor"} for arg in argv[2:])
+        history = argv[:5] == ["queue", self.project.name, "read", "work", "--host"]
+        if not (inventory or history):
+            self.fail(f"Unexpected verification CLI call: {argv!r}")
+        result = capture_main(cli_main, ["--config", str(self.file), *argv])
+        if result.returncode != 0:
+            detail = result.stderr.strip() or result.stdout.strip() or "no diagnostic"
+            raise convert_work.ConversionError("CLI failed: " + convert_work.bounded(detail))
+        return result.stdout
+
+    def verify_conversion_in_process(self, *args):
+        with (patch.dict(os.environ, MIZU_CONFIG=str(self.file)),
+              patch.object(convert_work, "cli", self.verification_cli),
+              patch.object(work_view, "cli", self.verification_cli),
+              contextlib.ExitStack() as cleanup):
+            # The real CLI sets the process umask; don't leave it changed for other tests.
+            with contextlib.suppress(OSError, AttributeError, NotImplementedError):
+                cleanup.callback(os.umask, os.umask(0o077))
+            return capture_main(verify_work_conversion.main,
+                                ["--project-root", str(self.project.root), *args])
+
     def catalog_store(self):
         # Add just the opt-in queues; the standard fixture already declares work.
         examples = (GATE_SCRIPT.parent / "queues.toml").read_text(encoding="utf-8")
@@ -306,7 +345,7 @@ class WorkConversion(Fixture):
                             "role:worker", id=catalog_id(item, seed, activation_rev))["id"]
 
     def assert_catalog_refused(self, message, *args):
-        refused = self.verify_conversion("--catalog-coverage", *args)
+        refused = self.verify_conversion_in_process("--catalog-coverage", *args)
         self.assertEqual(refused.returncode, 1, refused.stderr)
         self.assertEqual(refused.stdout, "")
         self.assertIn(message, refused.stderr)
@@ -315,7 +354,7 @@ class WorkConversion(Fixture):
         opened = self.converted_item("open")
         doing = self.converted_item("doing")
         self.converted_item("dropped")
-        ordinary = self.verify_conversion()  # Catalog queues are not yet declared.
+        ordinary = self.verify_conversion_in_process()  # Catalog queues are not yet declared.
         self.assertEqual(ordinary.returncode, 0, ordinary.stderr)
         baseline = {"project": "sample", "checked": 3, "matched": True}
         self.assertEqual(json.loads(ordinary.stdout), baseline)
@@ -325,7 +364,7 @@ class WorkConversion(Fixture):
         self.assert_catalog_refused("missing live catalog candidate for " + doing)
         self.put_candidate(queue, doing)
         before = self.seed_fingerprint()
-        covered = self.verify_conversion("--catalog-coverage")
+        covered = self.verify_conversion("--catalog-coverage")  # Keep opt-in coverage end to end.
         self.assertEqual(covered.returncode, 0, covered.stderr)
         self.assertEqual(json.loads(covered.stdout), {**baseline, "catalog_coverage": True})
         self.assertEqual(self.seed_fingerprint(), before)
