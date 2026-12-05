@@ -358,6 +358,51 @@ class QueueStoreTests(unittest.TestCase):
         self.assertEqual(history["head"], 2)
         self.assertEqual(history["messages"], [first, second])
 
+    def test_expected_referrers_allow_exact_same_queue_archive_only(self):
+        target = self.store.append("tasks", BODY, "role:beta")
+        archive = self.store.append("tasks", {"title": "archive"}, "role:beta", refs=[target["id"]])
+        self.store.append("notes", {}, "role:alpha", refs=[target["id"]])  # cross-queue referrer
+        expected_ref = ("tasks", digest(canonical(target["body"])),
+                        digest(canonical(target["refs"])))
+        guard = {"id": "cd" * 16, "refs": [target["id"]], "_expected_ref": expected_ref,
+                 "_expected_referrers": ("tasks", target["id"], (archive["id"],))}
+        first = self.store.append("notes", {}, "role:alpha", **guard)
+        self.assertEqual(first["refs"], [target["id"]])
+        self.assertEqual(self.store.append("notes", {}, "role:alpha", **guard), first)
+
+        self.store.append("tasks", BODY, "role:beta", refs=[target["id"]])
+        with self.assertRaises(ExpectedReferenceUnavailable):
+            self.store.append("notes", {}, "role:alpha", **guard)
+        self.assertEqual(self.store.read("notes", "role:alpha")["head"], 2)
+
+    def test_expected_referrers_reject_corrupt_pointer_slots(self):
+        target = self.store.append("tasks", BODY, "role:beta")
+        archive = self.store.append("tasks", {"title": "archive"}, "role:beta", refs=[target["id"]])
+        index = self.root / "queues" / "refs" / target["id"] / "to.json"
+        atomic_write(index, canonical([{"id": archive["id"], "queue": "tasks",
+                                        "seq": archive["seq"] + 1, "author": "role:beta"}]))
+        expected_ref = ("tasks", digest(canonical(target["body"])),
+                        digest(canonical(target["refs"])))
+        with self.assertRaisesRegex(Denied, "Conflicting reference pointer"):
+            self.store.append("notes", {}, "role:alpha", refs=[target["id"]],
+                              _expected_ref=expected_ref,
+                              _expected_referrers=("tasks", target["id"], (archive["id"],)))
+
+    def test_expected_referrers_reject_malformed_guards(self):
+        target = self.store.append("tasks", BODY, "role:beta")
+        expected_ref = ("tasks", digest(canonical(target["body"])),
+                        digest(canonical(target["refs"])))
+        base = {"refs": [target["id"]], "_expected_ref": expected_ref,
+                "_expected_referrers": ("tasks", target["id"], ())}
+        for guard in (
+                {"_expected_referrers": ("tasks", target["id"], (target["id"],))},
+                {"_expected_referrers": ("tasks", target["id"], ([],))},
+                {"_expected_referrers": ("elsewhere", target["id"], ())},
+                {"_expected_referrers": ("tasks", target["id"], ("ab" * 16,)),
+                 "_expected_tail": ("tasks", target["id"])}):
+            with self.subTest(guard=guard), self.assertRaises(Denied):
+                self.store.append("notes", {}, "role:alpha", **{**base, **guard})
+
     def test_expected_tail_requires_one_exact_live_reference(self):
         raw = {**DECLARATIONS, "tasks": {**DECLARATIONS["tasks"], "remove": ["operator"]}}
         store = QueueStore(self.root, parse_queues(raw))

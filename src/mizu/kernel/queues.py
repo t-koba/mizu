@@ -1848,9 +1848,9 @@ class QueueStore:
             raise ExpectedReferenceUnavailable("Exact append reference is unavailable")
         self._grant(source["queue"], actor, write=False)
 
-    def _referrer_queues(self, ref_id: str) -> set[str]:
-        """Validate the entire bounded index before using it as a guard."""
-        ids, slots = set(), set()
+    def _referrer_entries(self, ref_id: str) -> list[tuple[str, str, int, str | None]]:
+        """Validate the bounded index against its live message bodies."""
+        ids, slots, entries = set(), set(), []
         for entry in self._refs_to(ref_id):
             if not isinstance(entry, dict) or set(entry) not in (
                     {"id", "queue", "seq"}, {"id", "queue", "seq", "author"}):
@@ -1860,18 +1860,36 @@ class QueueStore:
             if (not isinstance(name, str) or not NAME.fullmatch(name)
                     or type(seq) is not int or not 1 <= seq <= INTEGER_LIMIT):
                 raise Denied("Corrupt reference pointer")
+            author = entry.get("author")
             if "author" in entry:
-                self._actor(entry["author"])
+                self._actor(author)
             slot = (name, seq)
             if referrer in ids or slot in slots:
                 raise Denied("Conflicting reference pointer")
+            message = self._message_by_id(referrer)
+            refs = None if message is None else message.get("refs")
+            if (message is None or message.get("queue") != name or message.get("seq") != seq
+                    or not isinstance(refs, list) or ref_id not in refs
+                    or (author is not None and message.get("author") != author)):
+                raise Denied("Conflicting reference pointer")
             ids.add(referrer)
             slots.add(slot)
-        return {name for name, _ in slots}
+            entries.append((referrer, name, seq, author))
+        return entries
+
+    def _referrer_queues(self, ref_id: str) -> set[str]:
+        return {queue for _, queue, _, _ in self._referrer_entries(ref_id)}
 
     def _check_expected_tail(self, queue: str, ref_id: str) -> None:
         if queue in self._referrer_queues(ref_id):
             raise ExpectedReferenceUnavailable("Exact append reference is no longer the tail")
+
+    def _check_expected_referrers(self, queue: str, ref_id: str,
+                                 expected: tuple[str, ...]) -> None:
+        actual = {identifier for identifier, source, _, _ in self._referrer_entries(ref_id)
+                  if source == queue}
+        if actual != set(expected):
+            raise ExpectedReferenceUnavailable("Exact append reference has unexpected same-queue referrers")
 
     def _updated_refs(self, target: str, message: Mapping) -> list[dict] | None:
         """Plan one pointer write, or return None if already up to date."""
@@ -2096,7 +2114,8 @@ class QueueStore:
         self._unlink_synced(path)
 
     def append(self, queue: str, body: Mapping, actor: str, *, refs=None, deliver_at=None,
-               id=None, replaces=None, now=None, _expected_ref=None, _expected_tail=None) -> dict:
+               id=None, replaces=None, now=None, _expected_ref=None, _expected_tail=None,
+               _expected_referrers=None) -> dict:
         """Append one message; ``replaces`` names an earlier message of the same
         author in the same queue that this one replaces (a rewrite or a withdrawal).
 
@@ -2107,7 +2126,13 @@ class QueueStore:
         The internal ``_expected_tail=(queue, id)`` requires the sole ref and
         its ``_expected_ref`` (queue, body digest, refs digest) to match. Under
         the append lock, even an exact retry requires the live exact reference
-        to have no incoming reference from its own queue.
+        to have no incoming reference from its own queue. Alternatively,
+        ``_expected_referrers=(queue, id, ids)`` requires that same exact source
+        and an exact set of same-queue incoming referrer IDs. Both guards run
+        under the append lock, including on exact caller-ID retries, and are
+        bounded by the queue reference-index limit. Malformed or conflicting
+        pointers and unexpected same-queue referrer sets fail closed; cross-queue
+        referrers are excluded.
         """
         declaration = self._grant(queue, actor, write=True)
         if replaces is not None:
@@ -2122,12 +2147,32 @@ class QueueStore:
                 or not isinstance(_expected_ref, tuple) or len(_expected_ref) != 3
                 or _expected_ref[0] != _expected_tail[0]):
             raise Denied("A tail guard requires the exact reference in the guarded queue")
+        if _expected_referrers is not None:
+            if (_expected_tail is not None or not isinstance(_expected_referrers, tuple)
+                    or len(_expected_referrers) != 3):
+                raise Denied("An incoming-referrer guard requires one exact reference")
+            guarded_queue, guarded_id, expected_ids = _expected_referrers
+            if (not isinstance(guarded_queue, str) or not NAME.fullmatch(guarded_queue)
+                    or ref_ids != (guarded_id,)
+                    or not isinstance(_expected_ref, tuple) or len(_expected_ref) != 3
+                    or _expected_ref[0] != guarded_queue
+                    or not isinstance(expected_ids, tuple) or len(expected_ids) > MAX_REFS):
+                raise Denied("An incoming-referrer guard requires one exact reference")
+            for referrer_id in expected_ids:
+                _id(referrer_id, "expected referrer id")
+                if referrer_id == guarded_id:
+                    raise Denied("An incoming-referrer guard cannot name its target")
+            if len(set(expected_ids)) != len(expected_ids):
+                raise Denied("An incoming-referrer guard cannot repeat a referrer")
         deliver = None if deliver_at is None else _instant(deliver_at, "deliver_at")
         stamp = _instant(now, "now") if now is not None else _instant(clock(), "now")
         if id is not None:
             _id(id, "id")
         with self._locked():
-            if _expected_tail is not None:
+            if _expected_referrers is not None:
+                self._check_expected_ref(ref_ids[0], _expected_ref, actor)
+                self._check_expected_referrers(*_expected_referrers)
+            elif _expected_tail is not None:
                 self._check_expected_ref(ref_ids[0], _expected_ref, actor)
                 self._check_expected_tail(*_expected_tail)
             request = {"queue": queue, "author": actor, "id": id, "body": values,
@@ -2146,7 +2191,7 @@ class QueueStore:
                              "refs or delayed messages")
             if _expected_ref is None:
                 self._check_refs(ref_ids, actor)
-            elif _expected_tail is None:
+            elif _expected_tail is None and _expected_referrers is None:
                 # An exact-reference-only append can still retry by receipt.
                 self._check_expected_ref(ref_ids[0], _expected_ref, actor)
             target = None

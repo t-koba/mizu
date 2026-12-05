@@ -26,16 +26,23 @@ nothing here specially.
   and an immutable fixture source record. `schedule_receipt_waits` applies it
   to current waits on verified active catalog candidates using an injected
   fixture reader. Neither helper uses the dedicated work store. The advisory
-  catalog does not prove global coverage; the pass is pre-cutover scheduling
-  evidence only. An end-to-end fixture converts store-backed waits of all three
-  kinds and confirms that the chain seal references the final wait event, so
-  the guarded result append refuses the sealed thread; no result is appended,
-  the source remains unreceived and work status stays unchanged. This is an
-  additional cutover gate: preserve the exact wait/result binding and atomic
-  append guarantee in a live handoff before claiming queue readiness. Live
-  `ci_waits.poll` and `poll_proposals` still route wait observations through
-  `Project.work_items`; neither is wired to this fixture scheduler. Keep that
-  authority until cutover verifies queue-only discovery and result delivery.
+  catalog does not prove global coverage; the pass remains pre-cutover
+  scheduling evidence only. An end-to-end fixture converts store-backed waits
+  of all three kinds and schedules results that refer directly to each exact
+  wait event. Replay exposes the exact seal only when it directly seals the
+  current tail; the internal append guard compares that bounded same-queue
+  referrer set under the queue lock, permitting the validated seal but refusing
+  any additional same-queue referrer. The fixture also inserts a concurrent advancing
+  transition and proves no stale result is appended. Source disposition remains
+  separate: a copied result receipts its exact immutable source, while a
+  verified superseded source may be receipted without producing a result.
+  Results remain undelivered/unacknowledged and the dedicated work status
+  unchanged in the successful fixture. These checks do not establish global
+  catalog coverage or runtime readiness. Live `ci_waits.poll` and
+  `poll_proposals` still route observations through `Project.work_items`; neither
+  is wired to this fixture scheduler. Keep that authority until cutover
+  separately verifies queue-authoritative discovery, result delivery, status
+  resolution and all other gates.
   For legacy deliveries, `append_current_observation`
   only prepares a result; `mirror_current_observation` receipts the exact
   source after verifying the stored copy or proving from replay that its exact

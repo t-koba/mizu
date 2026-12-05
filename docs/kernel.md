@@ -213,6 +213,21 @@ explicitly with a cursor.
   system or a backup is outside the kernel's reach and must be handled by its
   owner; the kernel does not rewrite it.
 
+### Internal conditional append guards
+
+Trusted callers may use the private `QueueStore.append` guards; they are not
+exposed by `queue_write`. Both require one exact referenced message pinned by
+its queue, canonical body digest and ordered-refs digest, checked under the
+append lock even for an exact caller-ID retry. `_expected_tail=(queue, id)`
+permits a new append only when the source has no same-queue incoming references.
+The alternative `_expected_referrers=(queue, id, ids)` requires the bounded
+same-queue incoming referrer-ID set to equal `ids`; each indexed referrer is
+checked against its live message body. The set is bounded by `MAX_REFS`, and
+cross-queue references are excluded. A changed source or referrer set raises
+`ExpectedReferenceUnavailable`; malformed or conflicting pointers fail closed.
+The guard checks a caller-supplied relation, not
+its policy meaning, and the source check and append are atomic.
+
 ### Delivery
 
 - Each reader principal has one create-only delivery fact per delivered

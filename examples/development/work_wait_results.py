@@ -430,8 +430,15 @@ def _append_observation(store: QueueStore, wait_event: dict, observation: dict, 
                         receipt_lookup: Callable[[str], Mapping], source_record_lookup: Callable[[str], dict],
                         clock: Callable[[], str],
                         replay_wait: Callable[[], tuple[dict, bool] | None] | None = None,
-                        require_existing: bool = False) -> dict | None:
-    """Return the verified result or tombstone; None if guard refusal proves supersession."""
+                        require_existing: bool = False,
+                        expected_referrers: tuple[str, ...] | None = None) -> dict | None:
+    """Return a verified result or tombstone; None only when replay proves supersession.
+
+    A validated sealed view can supply its exact same-queue seal referrer; the
+    queue guard compares that complete bounded referrer set under the append
+    lock. Otherwise a new result requires the live wait to have no same-queue
+    referrers. Neither guard interprets work policy.
+    """
     result, payload = _verify_observation(wait_event, observation, holder, source_record_lookup, receipt_lookup)
     kind = result["body"]["kind"]
     identifier = result["id"]
@@ -443,9 +450,14 @@ def _append_observation(store: QueueStore, wait_event: dict, observation: dict, 
         guard = {}
         if replay_wait is not None:
             queue = wait_event["queue"]
-            guard = {"_expected_tail": (queue, wait_event["id"]),
-                     "_expected_ref": (queue, digest(canonical(wait_event["body"])),
-                                       digest(canonical(wait_event["refs"])))}
+            exact_ref = (queue, digest(canonical(wait_event["body"])),
+                         digest(canonical(wait_event["refs"])))
+            if expected_referrers is None:
+                guard = {"_expected_tail": (queue, wait_event["id"]),
+                         "_expected_ref": exact_ref}
+            else:
+                guard = {"_expected_referrers": (queue, wait_event["id"], expected_referrers),
+                         "_expected_ref": exact_ref}
         try:
             store.append(QUEUE, actor="host", **result, **guard)
         except ExpectedReferenceUnavailable:
@@ -675,9 +687,12 @@ def admit_receipt_wait(queue_query: Callable[[dict], dict], schema: dict, store:
     observation = {**payload, "record_id": record_id, "record_digest": record_digest, "ack_token": entry.ack_token}
     replay_wait = partial(_replay_wait, queue_query, schema, observation, holder=_HOLDER,
                           snapshot_lookup=snapshot_lookup, message_lookup=message_lookup)
+    seal_event = thread.get("seal_event")
+    expected_referrers = (seal_event,) if seal_event is not None else None
     row = _append_observation(store, event, observation, holder=_HOLDER, receipt_lookup=read_receipt,
                               source_record_lookup=lambda rid: source_store.get(rid, expected_digest=record_digest)[0],
-                              clock=lambda: stamp, replay_wait=replay_wait, require_existing=received)
+                              clock=lambda: stamp, replay_wait=replay_wait, require_existing=received,
+                              expected_referrers=expected_referrers)
     if row is not None:
         exact = build_result(kind, event, holder=_HOLDER, observed_at=stamp, detail=observation)
         _check_source_binding(row, digest(canonical(exact["body"])), digest(canonical(exact["refs"])))

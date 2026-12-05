@@ -996,15 +996,15 @@ def project(messages, schema=None, *, snapshot_lookup: FactLookup | None = None,
     additionally need indexed outgoing evidence from ``queue_query`` with both
     endpoints in ``messages``.
     """
-    views, events, _ = _replay(messages, declaration() if schema is None else schema,
-                               snapshot_lookup=snapshot_lookup, message_lookup=message_lookup)
+    views, events, _, _ = _replay(messages, declaration() if schema is None else schema,
+                                  snapshot_lookup=snapshot_lookup, message_lookup=message_lookup)
     _require_continuations(events, queue_query, lambda _, event: events.get(event))
     return views
 
 
 def _replay(messages, schema: dict, *, snapshot_lookup: FactLookup | None,
             message_lookup: FactLookup | None,
-            include_selected_events: bool = False) -> tuple[list[dict], StateEvents, dict]:
+            include_selected_events: bool = False) -> tuple[list[dict], StateEvents, dict, dict[str, str]]:
     """Validate the lifecycle first, then let the reader prove continuation edges."""
     seen: set[str] = set()
     v2_events: dict[str, list[tuple[dict, dict]]] = {}
@@ -1134,6 +1134,7 @@ def _replay(messages, schema: dict, *, snapshot_lookup: FactLookup | None,
     states: dict[str, dict] = {}
     state_events: StateEvents = {}
     selected_events = {}
+    selected_seals: dict[str, str] = {}
     # Exact terminal evidence per item: (rev, state, digest) -> proven-complete seq.
     # Bounded per-item state timelines: sorted (proven, seq, rev, state, digest).
     # Both are built once per item during its own replay; validation below only
@@ -1186,6 +1187,9 @@ def _replay(messages, schema: dict, *, snapshot_lookup: FactLookup | None,
                                            state_events=state_events)
             # prior_complete_view raises when no complete candidate exists.
             assert selected is not None
+            if (not live_rows and selected[3]
+                    and selected[3][-1][0]["id"] == latest[2]["last"]):
+                selected_seals[item] = seal_row["id"]
         elif any(versions.values()):
             if live_rows:
                 raise ConversionError("live work events require a complete sealed v2/v3 chain")
@@ -1241,7 +1245,8 @@ def _replay(messages, schema: dict, *, snapshot_lookup: FactLookup | None,
         previous = bisect_left(timeline, (seq,)) - 1
         if previous < 0 or timeline[previous][2:] != key:
             raise ConversionError("object resolution lacks matching earlier terminal work evidence")
-    return [states[item] for item in sorted(states)], state_events, selected_events
+    return ([states[item] for item in sorted(states)], state_events, selected_events,
+            selected_seals)
 
 
 def project_query_pages(pages: Iterable[tuple[str | None, dict]], item: str,
@@ -1464,15 +1469,20 @@ def _indexed_threads(queue_query, schema, *, snapshot_lookup, message_lookup,
 def project_thread(queue_query: QueueQuery, item: str, schema: dict, *,
                    snapshot_lookup: FactLookup | None = None,
                    message_lookup: FactLookup | None = None) -> dict | None:
-    """Return the indexed view and its selected events after validating all proofs."""
+    """Return a validated view, selected events and its direct current seal if any.
+
+    ``seal_event`` is the exact seal ID only when it directly seals the selected
+    event tail; a live descendant or an unsealed view returns None.
+    """
     thread, lookup_event = _indexed_threads(
         queue_query, schema, snapshot_lookup=snapshot_lookup, message_lookup=message_lookup,
         dependency_page_limit=MAX_PAGES, include_selected_events=True)
-    views, events, selected = thread(item)
+    views, events, selected, seal_events = thread(item)
     _require_continuations(events, queue_query, lookup_event)
     for view in views:
         if view["item"] == item:
-            return {"item": view, "events": selected[item]}
+            return {"item": view, "events": selected[item],
+                    "seal_event": seal_events.get(item)}
     return None
 
 
@@ -1493,7 +1503,7 @@ def project_by_id(queue_query: QueueQuery, item: str, schema: dict, *,
         queue_query, schema, snapshot_lookup=snapshot_lookup, message_lookup=message_lookup,
         dependency_page_limit=dependency_page_limit)
     page = _lineage_page(queue_query, lookup_event, item, direction, limit=limit, cursor=cursor)
-    views, events, _ = thread(item)
+    views, events, _, _ = thread(item)
     view = next((candidate for candidate in views if candidate["item"] == item), None)
     if view is None:
         return None

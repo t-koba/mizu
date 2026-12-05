@@ -491,14 +491,22 @@ resolution remain separate. Even when the pass exhausts the advisory catalog
 without an observed gap, the catalog itself does not prove global coverage.
 This is pre-cutover scheduling evidence only. An integration fixture converts
 blocked `ci`, `publication_ci` and `proposal_merged` items to sealed chains,
-materializes their catalog candidates, and attempts this scheduler. Each
-attempt fails closed at the conditional append: the archival chain seal is a
-same-queue referrer of the final wait event, so that event is not a live leaf.
-The fixture leaves the immutable source unreceived, appends neither result nor
-ack, and leaves the dedicated work item unchanged. Treat this as an additional
-cutover gate, not queue readiness. A live handoff must preserve the exact wait
-and result references and an atomic append guarantee; do not bypass the leaf
-guard or infer that advisory catalog coverage solves it.
+materializes their catalog candidates, and schedules one result per exact wait.
+The validated thread exposes its seal ID only when that seal directly commits
+the selected event tail. The guarded append pins the wait's exact queue, body
+and refs, then atomically requires the complete bounded set of same-queue
+referrers to equal the seal ID; unsealed live waits still require an empty
+same-queue referrer set. Any additional same-queue referrer appearing under
+the append lock refuses admission. Results retain direct refs to the exact wait event; successful
+source receipts bind the same immutable record. The fixture also races a
+valid advancing work event against admission and proves that no stale result is
+appended; a source is receipted without a result only after complete replay
+proves supersession. It leaves result delivery/acknowledgement and work-status
+resolution separate. The fixture is not global-coverage or runtime-readiness
+proof: live `ci_waits.poll` and `poll_proposals` still use `Project.work_items`,
+and `schedule_receipt_waits` has no runtime caller. Keep store authority until
+queue-authoritative discovery, exact result delivery, status resolution and all
+other cutover gates are independently proven; never weaken the append guard.
 
 `append_current_observation(queue_query, schema, store, observation,
 holder=..., receipt_lookup=..., source_record_lookup=..., clock=...,
