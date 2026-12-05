@@ -14,11 +14,11 @@ import support  # noqa: F401  (puts src on the path)
 from support import Fixture
 from mizu.config import load
 from mizu.errors import ConfigError, Denied
-from mizu.fs import atomic_write, canonical, mkdir
+from mizu.fs import atomic_write, canonical, digest, mkdir
 from mizu.kernel import QueueStore, parse_queues
 from mizu.kernel import queues as queue_module
 from mizu.kernel.queues import (MAX_REFS, MAX_RETENTION_SCAN, PAGE_DEFAULT, PAGE_MAX,
-                                _DELIVERY_UNIT_MAX, _instant)
+                                ExpectedReferenceUnavailable, _DELIVERY_UNIT_MAX, _instant)
 from mizu.project import Project
 
 DECLARATIONS = tomllib.loads('''
@@ -327,6 +327,66 @@ class QueueStoreTests(unittest.TestCase):
             self.assertEqual(store.append("tasks", BODY, "role:alpha", now=LATER, **request),
                              first)
         write.assert_not_called()
+
+    @staticmethod
+    def tail_options(target):
+        queue, identifier = target["queue"], target["id"]
+        return {"refs": [identifier], "_expected_tail": (queue, identifier),
+                "_expected_ref": (queue, digest(canonical(target["body"])), digest(canonical(target["refs"])))}
+
+    def test_expected_tail_refuses_new_append_and_exact_retry_after_successor(self):
+        target = self.store.append("tasks", BODY, "role:beta")
+        guard = self.tail_options(target)
+        request = {"id": "cd" * 16, **guard}
+        first = self.store.append("notes", {}, "role:alpha", **request)
+        # A cross-queue referrer, including a legacy pointer, is not a successor.
+        index = self.root / "queues" / "refs" / target["id"] / "to.json"
+        atomic_write(index, canonical([{key: first[key] for key in ("id", "queue", "seq")}]))
+        self.assertEqual(self.store.append("notes", {}, "role:alpha", **request), first)
+        second = self.store.append("notes", {}, "role:alpha", **guard)
+        self.assertEqual(second["seq"], 2)
+
+        self.store.append("tasks", BODY, "role:alpha", refs=guard["refs"])
+        wake = self.root / "wake" / "beta"
+        wake.unlink()
+        for kwargs in (request, guard):
+            with self.subTest(identifier=kwargs.get("id")), self.assertRaises(ExpectedReferenceUnavailable):
+                self.store.append("notes", {}, "role:alpha", **kwargs)
+            self.assertFalse(wake.exists())
+        history = self.store.read("notes", "role:alpha", cursor=0)
+        self.assertEqual(history["head"], 2)
+        self.assertEqual(history["messages"], [first, second])
+
+    def test_expected_tail_requires_one_exact_live_reference(self):
+        raw = {**DECLARATIONS, "tasks": {**DECLARATIONS["tasks"], "remove": ["operator"]}}
+        store = QueueStore(self.root, parse_queues(raw))
+        target = store.append("tasks", BODY, "role:beta")
+        guard = self.tail_options(target)
+        for invalid in ({"refs": []}, {"refs": guard["refs"] * 2}, {"refs": ["ab" * 16]},
+                        {"_expected_ref": None}, {"_expected_tail": ("audit", target["id"])}):
+            with self.subTest(invalid=invalid), self.assertRaises(Denied):
+                store.append("notes", {}, "role:alpha", **{**guard, **invalid})
+        wrong_digest = ("tasks", "0" * 64, guard["_expected_ref"][2])
+        with self.assertRaises(ExpectedReferenceUnavailable):
+            store.append("notes", {}, "role:alpha", **{**guard, "_expected_ref": wrong_digest})
+        store.remove(target["id"], "operator")
+        with self.assertRaises(ExpectedReferenceUnavailable):
+            store.append("notes", {}, "role:alpha", **guard)
+        self.assertEqual(store.read("notes", "role:alpha")["head"], 0)
+
+    def test_expected_tail_fails_closed_on_malformed_incoming_index(self):
+        target = self.store.append("tasks", BODY, "role:beta")
+        guard = self.tail_options(target)
+        reply = self.store.append("notes", {}, "role:alpha", refs=guard["refs"])
+        index = self.root / "queues" / "refs" / target["id"] / "to.json"
+        pointer = {key: reply[key] for key in ("id", "queue", "seq", "author")}
+        for entries in (None, [None], [{**pointer, "queue": None}], [{**pointer, "seq": True}],
+                        [{**pointer, "author": None}], [pointer, pointer]):
+            with self.subTest(entries=entries):
+                atomic_write(index, canonical(entries))
+                with self.assertRaises(Denied):
+                    self.store.append("notes", {}, "role:alpha", **guard)
+        self.assertEqual(self.store.read("notes", "role:alpha")["head"], 1)
 
     def test_schema_validation_is_fail_closed(self):
         good = {"title": "ok", "count": 3, "flag": True, "when": instant(0),

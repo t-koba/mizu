@@ -601,7 +601,7 @@ class _QueryKeys:
 
 
 class ExpectedReferenceUnavailable(Denied):
-    """The exact source for a conditional append is gone or no longer matches."""
+    """The exact reference is gone, differs, or is no longer the guarded tail."""
 
 
 class QueueStore:
@@ -1809,12 +1809,45 @@ class QueueStore:
         return not own and self._replies_to(message, actor)
 
     def _refs_to(self, message_id: str) -> list[dict]:
-        entries = self._optional_json(self._relative("refs", message_id, "to.json"))
-        if entries is None:
+        name = self._relative("refs", message_id, "to.json")
+        if not self._present(self.root / name):
             return []
+        try:
+            entries = loads_finite(safe_read(self.root, name, MAX_MESSAGE_BYTES),
+                                   object_pairs_hook=_unique_retention_keys)
+        except (ValueError, RecursionError) as exc:
+            raise Denied("Corrupt reference index") from exc
         if not isinstance(entries, list) or len(entries) > MAX_REFS:
             raise Denied("Corrupt reference index")
         return entries
+
+    def _check_expected_ref(self, ref_id: str, expected_ref: tuple, actor: str) -> None:
+        source = self._message_by_id(ref_id)
+        if source is None or (source["queue"], digest(canonical(source["body"])),
+                              digest(canonical(source["refs"]))) != expected_ref:
+            raise ExpectedReferenceUnavailable("Exact append reference is unavailable")
+        self._grant(source["queue"], actor, write=False)
+
+    def _check_expected_tail(self, queue: str, ref_id: str) -> None:
+        ids, slots = set(), set()
+        for entry in self._refs_to(ref_id):
+            if not isinstance(entry, dict) or set(entry) not in (
+                    {"id", "queue", "seq"}, {"id", "queue", "seq", "author"}):
+                raise Denied("Corrupt reference pointer")
+            referrer = _id(entry["id"], "referrer id")
+            name, seq = entry["queue"], entry["seq"]
+            if (not isinstance(name, str) or not NAME.fullmatch(name)
+                    or type(seq) is not int or not 1 <= seq <= INTEGER_LIMIT):
+                raise Denied("Corrupt reference pointer")
+            if "author" in entry:
+                self._actor(entry["author"])
+            slot = (name, seq)
+            if referrer in ids or slot in slots:
+                raise Denied("Conflicting reference pointer")
+            ids.add(referrer)
+            slots.add(slot)
+        if any(name == queue for name, _ in slots):
+            raise ExpectedReferenceUnavailable("Exact append reference is no longer the tail")
 
     def _updated_refs(self, target: str, message: Mapping) -> list[dict] | None:
         """Plan one pointer write, or return None if already up to date."""
@@ -2037,13 +2070,18 @@ class QueueStore:
         self._unlink_synced(path)
 
     def append(self, queue: str, body: Mapping, actor: str, *, refs=None, deliver_at=None,
-               id=None, replaces=None, now=None, _expected_ref=None) -> dict:
+               id=None, replaces=None, now=None, _expected_ref=None, _expected_tail=None) -> dict:
         """Append one message; ``replaces`` names an earlier message of the same
         author in the same queue that this one replaces (a rewrite or a withdrawal).
 
         A replaced message is no longer delivered to a reader that has not
         received it; every read of it carries ``replaced_by``. Only the latest
         version can be replaced, so versions form one chain.
+
+        The internal ``_expected_tail=(queue, id)`` requires the sole ref and
+        its ``_expected_ref`` (queue, body digest, refs digest) to match. Under
+        the append lock, even an exact retry requires the live exact reference
+        to have no incoming reference from its own queue.
         """
         declaration = self._grant(queue, actor, write=True)
         if replaces is not None:
@@ -2052,11 +2090,20 @@ class QueueStore:
         ref_ids = self._refs(refs)
         if _expected_ref is not None and len(ref_ids) != 1:
             raise Denied("A conditional append requires exactly one reference")
+        if _expected_tail is not None and (
+                not isinstance(_expected_tail, tuple) or len(_expected_tail) != 2
+                or ref_ids != (_expected_tail[1],)
+                or not isinstance(_expected_ref, tuple) or len(_expected_ref) != 3
+                or _expected_ref[0] != _expected_tail[0]):
+            raise Denied("A tail guard requires the exact reference in the guarded queue")
         deliver = None if deliver_at is None else _instant(deliver_at, "deliver_at")
         stamp = _instant(now, "now") if now is not None else _instant(clock(), "now")
         if id is not None:
             _id(id, "id")
         with self._locked():
+            if _expected_tail is not None:
+                self._check_expected_ref(ref_ids[0], _expected_ref, actor)
+                self._check_expected_tail(*_expected_tail)
             request = {"queue": queue, "author": actor, "id": id, "body": values,
                        "refs": list(ref_ids), "deliver_at": deliver_at, "replaces": replaces}
             if id is not None and self._message_by_id(id) is not None:
@@ -2073,14 +2120,9 @@ class QueueStore:
                              "refs or delayed messages")
             if _expected_ref is None:
                 self._check_refs(ref_ids, actor)
-            else:
-                # A fresh conditional append must still refer to the same live
-                # content. Exact retries above use the durable operation receipt.
-                source = self._message_by_id(ref_ids[0])
-                if source is None or (source["queue"], digest(canonical(source["body"])),
-                                      digest(canonical(source["refs"]))) != _expected_ref:
-                    raise ExpectedReferenceUnavailable("Exact append reference is unavailable")
-                self._grant(source["queue"], actor, write=False)
+            elif _expected_tail is None:
+                # An exact-reference-only append can still retry by receipt.
+                self._check_expected_ref(ref_ids[0], _expected_ref, actor)
             target = None
             if replaces is not None:
                 if declaration.retain_last is not None:

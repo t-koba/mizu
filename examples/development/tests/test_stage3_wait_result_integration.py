@@ -181,6 +181,67 @@ class Stage3WaitResultIntegrationTests(CiWaitFixture):
             self.assertEqual(self.store.get(item_id), item)
             self.assertEqual(self.thread(item_id), threads[item_id])
 
+    def test_work_advancing_during_source_lookup_cannot_publish_a_stale_result(self):
+        items = {mode: self.block(mode) for mode in ("prepare", "mirror", "incomplete")}
+        threads = {mode: self.declare_wait(item) for mode, item in items.items()}
+        polled, _ = self.poll()
+        self.assertTrue(polled["ok"], polled)
+        shared = ci_waits.shared_store(self.store)
+        observations, manifest = ci_waits.delivery(self.store, "worker")
+        by_item = {obs["work_item"]: obs for obs in observations}
+        wake = self.queues.root / "wake" / "worker"
+        delivered_before = self.ctx.message_acks.delivered.copy()
+        get, query = shared.get, self.query
+
+        for mode, item in items.items():
+            with self.subTest(mode=mode):
+                observation = by_item[item["id"]]
+                event = threads[mode]["events"][-1][0]
+                advanced = None
+
+                def source_record_lookup(record_id, *, expected_digest):
+                    nonlocal advanced
+                    if advanced is not None:  # receipt writing may read the same source again
+                        return get(record_id, expected_digest=expected_digest)
+                    self.queues.append(
+                        "work", {"kind": "transition", "item": item["id"], "rev": item["rev"] + 1,
+                                 "title": item["title"], "status": "doing", "holder": WORKER},
+                        WORKER, refs=[event["id"]])
+                    advanced = self.thread(item["id"])
+                    wake.unlink(missing_ok=True)  # isolate the copy's wake from polling and work writes
+                    return get(record_id, expected_digest=expected_digest)
+
+                def query_during_copy(args):
+                    page = query(args)
+                    return {**page, "pending": True} if mode == "incomplete" and advanced else page
+
+                with (patch.object(shared, "get", side_effect=source_record_lookup),
+                      patch.object(self, "query", side_effect=query_during_copy)):
+                    if mode == "prepare":
+                        self.assertIsNone(append_current_observation(
+                            self.query, self.schema, self.queues, observation, holder=WORKER,
+                            receipt_lookup=partial(Publication.read_receipt, self.project.root),
+                            source_record_lookup=lambda rid: shared.get(
+                                rid, expected_digest=observation["record_digest"])[0], clock=lambda: STAMP,
+                        ))
+                    elif mode == "mirror":
+                        self.assertIsNone(self.mirror(observation, shared, manifest))
+                    else:
+                        with self.assertRaisesRegex(ConversionError, "not exhausted"):
+                            self.mirror(observation, shared, manifest)
+                self.assertIsNotNone(advanced)
+                self.assertEqual(advanced["item"]["rev"], item["rev"] + 1)
+                self.assertEqual(self.thread(item["id"]), advanced)
+                self.assertEqual(self.store.get(item["id"]), item)
+                self.assertFalse(wake.exists())
+
+        mirrored = by_item[items["mirror"]["id"]]["record_id"]
+        self.assertEqual([entry.record_id for entry in manifest
+                          if shared.received("worker", entry.record_id, entry.record_digest)], [mirrored])
+        self.assertEqual(self.ctx.message_acks.delivered, delivered_before)
+        for queue in (QUEUE, ACK_QUEUE):
+            self.assertEqual(self.queues.read(queue, "host", cursor=0)["head"], 0)
+
     def test_mirror_requires_complete_replay_and_exact_source_evidence(self):
         thread = self.declare_wait(self.block("invalid-mirror"))
         polled, _ = self.poll()

@@ -410,10 +410,15 @@ snapshot_lookup=..., message_lookup=...)` is the **unwired, preparation-only**
 host producer adapter. It replays the exact indexed thread through
 `work_view.project_thread` and only forwards a source delivery when the thread
 is active, held by `role:worker`, and still at the observation's exact revision
-and wait binding. A stale or superseded observation returns `None` without an
-append or wake; `None` does not prove the wait resolved or that evidence is
-absent. Incomplete, malformed or unavailable replay fails closed. It does not
-run a poller, acknowledge the source or change work state.
+and wait binding. For a new copy, the queue store compares the live wait's
+queue, ID, body and refs with the replayed event under the append lock. Its
+bounded incoming-ref index must contain no successor in `work`; referrers
+from other queues, including existing results, do not make a wait stale. If
+that guard refuses, only complete replay proving the same wait superseded
+converts the refusal to `None`. Stale or superseded observations do not append
+or wake, and `None` does not prove the wait resolved or that evidence is
+absent. Incomplete, malformed or unavailable replay fails closed. This
+adapter does not run a poller, acknowledge the source or change work state.
 
 `append_observation(store, wait_event, observation, holder=...,
 receipt_lookup=..., source_record_lookup=..., clock=...)` is its lower-level
@@ -469,10 +474,13 @@ the next legacy page. Neither changes work state or creates an entry in
 `work_wait_result_acks`. The worker's separate result token comes only from
 an authorized `message_read`.
 
-The caller serializes the handoff with changes to the work thread; replay,
-append and source acknowledgement are not a cross-store transaction. If the
-source receipt write fails, retry with complete replay and the frozen
-delivery. An already written receipt is idempotent for that exact entry.
+A new copy uses the same append guard. If a transition wins the queue lock,
+the mirror can receipt only the exact superseded source, and only after a
+fresh complete replay proves that the already verified source and publication
+receipt still bind the exact historical wait. The queue append and the source
+receipt are not a cross-store transaction. If the receipt write fails, retry
+with complete replay and the frozen delivery. An already written receipt is
+idempotent for that exact entry.
 A missing thread or unmatched wait returns `None` without a source receipt;
 incomplete, corrupt or ambiguous replay and invalid evidence fail closed.
 
