@@ -19,10 +19,12 @@ nothing here specially.
   recovery), `work_catalog_activation_aborts` (receipts
   for abandoned partial attempts), and `work_catalog_retirements` (retirement
   receipts for removed candidates). Before cutover the catalog and wait-result
-  queues are for preparation and verification only, not live decisions. After cutover, current wait outcomes remain until an
-  explicit acknowledgement of that exact result or supersession; delivery
-  alone is not acknowledgement. The host removes results only afterward, and
-  delivery wakes the worker without changing item status.
+  queues are for preparation and verification only, not live decisions. After
+  cutover, current wait outcomes remain until the host processes an explicit
+  acknowledgement of the exact result or the wait is superseded. The example
+  host helper removes the result before the ack so it can retry from a retained
+  tombstone. Delivery wakes the worker without acknowledging the result or
+  changing item status.
   At cutover, outside-fact waits stay
   visible; `proposals` and `notices` wake the worker instead of a chosen date
   hiding the work. The `work` queue

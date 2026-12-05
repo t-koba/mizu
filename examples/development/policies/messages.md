@@ -428,23 +428,36 @@ with no run ID or timestamp in the retry key. Its only ref is the source
 result ID. Required body fields are `source_queue` (exactly
 `work_wait_results`), `source_id` (32 hex), `source_digest` (64-hex SHA-256 of
 the canonical **entire result body**, not its nested `source_digest`),
+`source_refs_digest` (64-hex SHA-256 of the canonical ordered result refs),
 `ack_token` (64 hex), and `principal` (the authenticated handling principal,
 `role:worker`). `source_id` and `ack_token` are indexed for equality queries.
 Retry only the same ID/body/refs; the standard 30-day operation retention
 applies independently of body retention.
 
-This is a host-authored receipt for an authenticated worker handling, not a
-standalone proof of a finish: the ack queue is host-write-only, so roles and
-the operator cannot forge it with direct appends. The host verifies the exact
-source queue/ID/body digest/refs digest/token before appending, then uses the
-source's wait event, revision and holder to process the receipt. An
-acknowledgement does not itself resolve the wait or change work status. No
-role has read, remove or replace access to the ack queue; host and operator
-may read and remove, but only the host may append, and nothing may replace.
-There is no role wake or age expiry. Host processing is idempotent: keep the
-ack until processing is durable, retire the source if appropriate, then remove
-the ack. Neither ack processing nor the wait-result producer is wired to these
-queues before cutover.
+Only the host may append. Host and operator may read and remove, and nothing
+may replace an ack. There is no role wake or age expiry. The receipt records
+an authenticated worker handling, not independent proof of a finish.
+
+A single host consumer serializes `process_ack(store, ack_id,
+wait_event_lookup=...)` calls with other removals of these messages. The lookup
+must return the exact wait event by message ID from fully validated replay,
+only if its replayed holder was `role:worker` (even if the event omits
+`holder`); return `None` if that evidence is unavailable. The wait need not
+still be current. The helper reads only the specified ack and its result via
+`QueueStore`, not work-item status. For a live result it checks the receipt
+against the exact body and refs, then validates the result against the
+replayed wait and handling principal. It removes the result first and then
+the ack, returning `removed`.
+
+After interruption, retry the same ack ID. If the exact result is already a
+retained tombstone, the ack's ref keeps that identity available. The helper
+recomputes the token and ID from the authenticated host receipt without the
+result body or replay lookup, removes only the ack, and returns `recovered`.
+This relies on the host having verified the source before authoring the ack.
+An absent ack, a missing result without a tombstone, or invalid evidence
+fails closed without removing either message. Neither acknowledgement nor
+its processing resolves the wait or changes work status. Neither the helper
+nor the wait-result producer is wired into runtime before cutover.
 
 ## work_catalog
 

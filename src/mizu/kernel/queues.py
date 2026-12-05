@@ -399,8 +399,8 @@ def parse_queues(raw: Any) -> Mapping[str, Queue]:
             raise ConfigError(
                 f"queues.{ack}.retain_last cannot be used for acknowledgement refs")
         protocol_fields = {"source_queue": "string", "source_id": "id",
-                           "source_digest": "digest", "ack_token": "digest",
-                           "principal": "principal"}
+                           "source_digest": "digest", "source_refs_digest": "digest",
+                           "ack_token": "digest", "principal": "principal"}
         if dest.fields:
             if any(field not in protocol_fields for field, spec in dest.fields.items()
                    if spec.required):

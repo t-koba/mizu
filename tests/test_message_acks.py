@@ -17,6 +17,7 @@ ACK_SCHEMA = {
     "source_queue": {"type": "string", "values": ["source"], "required": True},
     "source_id": {"type": "id", "required": True},
     "source_digest": {"type": "digest", "required": True},
+    "source_refs_digest": {"type": "digest", "required": True},
     "ack_token": {"type": "digest", "required": True},
     "principal": {"type": "principal", "required": True},
 }
@@ -110,8 +111,10 @@ class MessageAckTests(Fixture):
         self.assertEqual(self.acks(), [])  # finish intent alone is not success
 
     def test_opening_embedded_source_and_selection_settle_with_other_family(self):
-        src = self.seed()
-        self.store.message(src["id"], ACTOR, unit="earlier-unit")
+        refs = [self.seed(id=n * 32)["id"] for n in ("2", "1")]
+        src = self.seed(refs=refs)
+        for message_id in (*refs, src["id"]):
+            self.store.message(message_id, ACTOR, unit="earlier-unit")
         self.store.append("thread", {}, "host", refs=[src["id"]])
         work = self.project.work_items
         item = work.create(actor="worker", title="Retire work", idempotency_key="work")["record"]["work_item"]
@@ -136,8 +139,9 @@ class MessageAckTests(Fixture):
         [ack] = self.acks()
         self.assertEqual((ack["id"], ack["author"], ack["refs"]), (token(src)[:32], "host", [src["id"]]))
         self.assertEqual(ack["body"], {"source_id": src["id"], "source_queue": "source",
-                                      "source_digest": digest(canonical(src["body"])), "ack_token": token(src),
-                                      "principal": ACTOR})
+                                      "source_digest": digest(canonical(src["body"])),
+                                      "source_refs_digest": digest(canonical(src["refs"])),
+                                      "ack_token": token(src), "principal": ACTOR})
         self.assertEqual(self.store.message(src["id"], ACTOR), src)
         self.assertEqual(work.get(item["id"])["status"], "dropped")
 
@@ -221,6 +225,7 @@ class MessageAckTests(Fixture):
                     self.assertEqual(ack["body"], {
                         "source_id": src["id"], "source_queue": "source",
                         "source_digest": digest(canonical(src["body"])),
+                        "source_refs_digest": digest(canonical(src["refs"])),
                         "ack_token": token(src), "principal": ACTOR})
                     self.assertEqual(settlement.inventory(
                         self.project.root, storage_runs.Scan(self.project.root)), (set(), [], []))
@@ -358,12 +363,17 @@ class MessageAckTests(Fixture):
         parse_queues({**QUEUES, "handled": open_body})
         for field, change, error in (
                 ("source_id", {"type": "string", "required": True}, "source_id"),
+                ("source_refs_digest", None, "source_refs_digest"),
+                ("source_refs_digest", {"type": "digest", "required": False}, "source_refs_digest"),
                 ("principal", {"type": "principal", "required": False}, "principal"),
                 ("source_queue", {"type": "string", "values": ["other"], "required": True},
                  "must allow"),
                 ("source_queue", {"type": "string", "max": 3, "required": True}, "too short")):
             schema = dict(ACK_SCHEMA)
-            schema[field] = change
+            if change is None:
+                del schema[field]
+            else:
+                schema[field] = change
             bad = dict(QUEUES["handled"], schema=schema)
             with self.subTest(field=field, change=change):
                 with self.assertRaisesRegex(ConfigError, error):

@@ -85,6 +85,7 @@ query_indexes = ["source_id", "ack_token"]
 source_queue = {type = "string", values = ["work_wait_results"], required = true}
 source_id = {type = "id", required = true}
 source_digest = {type = "digest", required = true}
+source_refs_digest = {type = "digest", required = true}
 ack_token = {type = "digest", required = true}
 principal = {type = "principal", required = true}
 

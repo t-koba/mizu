@@ -4,13 +4,17 @@ from pathlib import Path
 import tempfile
 import tomllib
 import unittest
+from unittest.mock import Mock, call, patch
 
 from mizu.errors import Denied
 from mizu.fs import canonical, digest
 from mizu.kernel import QueueStore, parse_queues
 from mizu.kernel.queue_query import query_queue
+from mizu.message_acks import Source
 
-from examples.development.work_wait_results import MAX_DETAIL, QUEUE, build_result, validate_result
+from examples.development.work_wait_results import (
+    ACK_QUEUE, MAX_DETAIL, QUEUE, build_result, process_ack, validate_result,
+)
 
 WORKER = "role:worker"
 STAMP = "2026-01-01T00:00:00+00:00"
@@ -130,6 +134,24 @@ class DeclaredWaitResults(unittest.TestCase):
         path = Path(__file__).resolve().parents[1] / "queues.toml"
         cls.queues = parse_queues(tomllib.loads(path.read_text(encoding="utf-8"))["queues"])
 
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.store = QueueStore(self.root, self.queues)
+        self.store.append("work", {"kind": "item", "item": ITEM, "rev": 1, "title": "Example",
+                                   "status": "open"}, WORKER, id="0" * 32)
+        self.store.append("work", {"kind": "transition", "item": ITEM, "rev": 2, "title": "Example",
+                                   "status": "blocked", "holder": WORKER}, WORKER,
+                          id=PREDECESSOR, refs=["0" * 32])
+        self.event = self.store.append("work", wait_body(rev=2), WORKER, id=WAIT, refs=[PREDECESSOR])
+
+    def seed_ack(self):
+        source = self.store.append(QUEUE, actor="host", **build(event=self.event))
+        binding = Source(QUEUE, source["id"], digest(canonical(source["body"])),
+                         digest(canonical(source["refs"])), ACK_QUEUE)
+        token = binding.token("worker")
+        self.assertTrue(binding.append(self.store, "worker", token))
+        return source, self.store.message(token[:32], "host")
+
     def test_queue_schema_and_grants(self):
         queue = self.queues[QUEUE]
         self.assertEqual((queue.write, queue.read, queue.wake), (("host",), (WORKER, "host"), (WORKER,)))
@@ -145,85 +167,159 @@ class DeclaredWaitResults(unittest.TestCase):
         })
         self.assertEqual((queue.fields["work_item"].max, queue.fields["detail"].max), (35, MAX_DETAIL))
         self.assertEqual((queue.fields["wait_rev"].min, queue.fields["wait_rev"].max), (1, 256))
-        self.assertEqual(queue.ack_queue, "work_wait_result_acks")
+        self.assertEqual(queue.ack_queue, ACK_QUEUE)
         ack = self.queues[queue.ack_queue]
         self.assertEqual((ack.wake, ack.retain_days, ack.query_indexes), ((), 0, ("ack_token", "source_id")))
         self.assertEqual((ack.write, ack.read, ack.remove, ack.replace),
                          (("host",), ("host", "operator"), ("host", "operator"), ()))
-        self.assertEqual(ack.fields["principal"].type, "principal")
-        self.assertTrue(ack.fields["principal"].required)
+        self.assertTrue(all(field.required for field in ack.fields.values()))
+        self.assertEqual({k: field.type for k, field in ack.fields.items()}, {
+            "source_queue": "string", "source_id": "id", "source_digest": "digest",
+            "source_refs_digest": "digest", "ack_token": "digest", "principal": "principal",
+        })
 
     def test_host_append_wakes_worker_and_only_exact_retry_succeeds(self):
-        with tempfile.TemporaryDirectory() as temp:
-            root = Path(temp)
-            store = QueueStore(root, self.queues)
-            store.append("work", {"kind": "item", "item": ITEM, "rev": 1, "title": "Example",
-                                  "status": "open"}, WORKER, id="0" * 32)
-            store.append("work", {"kind": "transition", "item": ITEM, "rev": 2, "title": "Example",
-                                  "status": "blocked", "holder": WORKER}, WORKER,
-                         id=PREDECESSOR, refs=["0" * 32])
-            event = store.append("work", wait_body(rev=2), WORKER, id=WAIT, refs=[PREDECESSOR])
-            result = build(event=event)
-            for actor in (WORKER, "operator"):
-                with self.subTest(actor=actor), self.assertRaises(Denied):
-                    store.append(QUEUE, actor=actor, **result)
-            wake = root / "wake" / "worker"
-            self.assertFalse(wake.exists())
-            first = store.append(QUEUE, actor="host", **result)
-            self.assertTrue(wake.is_file())
-            with self.assertRaises(Denied):
-                store.read(QUEUE, "role:other")
-            for scope in ("kind", "work_item", "wait_event"):
-                page = query_queue(store, QUEUE, WORKER, query={
-                    "scope": {"field": f"body.{scope}", "value": result["body"][scope]},
-                    "select": ["id"], "limit": 1,
-                })
-                self.assertEqual(page["rows"], [{"id": first["id"]}])
-            self.assertEqual(store.read(QUEUE, WORKER, unit="example-read")["messages"], [first])
-            with self.assertRaises(Denied):
-                store.read(QUEUE, "operator")
-            self.assertEqual(validate_result(first, event, holder=WORKER), {"publication_id": PUBLICATION})
-            self.assertEqual(store.message(WAIT, WORKER), event)
-            wake.unlink()
+        root, store, event = self.root, self.store, self.event
+        work = store.read("work", "host", cursor=0)["messages"]
+        result = build(event=event)
+        for actor in (WORKER, "operator"):
+            with self.subTest(actor=actor), self.assertRaises(Denied):
+                store.append(QUEUE, actor=actor, **result)
+        wake = root / "wake" / "worker"
+        self.assertFalse(wake.exists())
+        first = store.append(QUEUE, actor="host", **result)
+        self.assertTrue(wake.is_file())
+        with self.assertRaises(Denied):
+            store.read(QUEUE, "role:other")
+        for scope in ("kind", "work_item", "wait_event"):
+            page = query_queue(store, QUEUE, WORKER, query={
+                "scope": {"field": f"body.{scope}", "value": result["body"][scope]},
+                "select": ["id"], "limit": 1,
+            })
+            self.assertEqual(page["rows"], [{"id": first["id"]}])
+        self.assertEqual(store.read(QUEUE, WORKER, unit="example-read")["messages"], [first])
+        with self.assertRaises(Denied):
+            store.read(QUEUE, "operator")
+        self.assertEqual(validate_result(first, event, holder=WORKER), {"publication_id": PUBLICATION})
+        self.assertEqual(store.message(WAIT, WORKER), event)
+        wake.unlink()
 
-            self.assertEqual(store.append(QUEUE, actor="host", **build(event=event)), first)
-            changed = build(event=event, observed_at="2026-01-02T00:00:00+00:00")
-            self.assertEqual(changed["id"], first["id"])
-            for retry in (changed, {**result, "refs": [PREDECESSOR]}):
-                with self.assertRaises(Denied):
-                    store.append(QUEUE, actor="host", **retry)
-            self.assertFalse(wake.exists())
-            self.assertEqual(store.read(QUEUE, WORKER)["messages"], [])
-            self.assertEqual(store.read(QUEUE, WORKER, cursor=0)["messages"], [first])
+        self.assertEqual(store.append(QUEUE, actor="host", **build(event=event)), first)
+        changed = build(event=event, observed_at="2026-01-02T00:00:00+00:00")
+        self.assertEqual(changed["id"], first["id"])
+        for retry in (changed, {**result, "refs": [PREDECESSOR]}):
             with self.assertRaises(Denied):
-                store.remove(first["id"], WORKER)
-            ack_queue = self.queues[QUEUE].ack_queue
-            self.assertEqual(store.message(first["id"], "host"), first)
-            self.assertEqual(store.read(ack_queue, "host", cursor=0)["messages"], [])
-            # Delivery alone is not ack, and roles cannot forge the host-write-only ack.
-            body = {"source_queue": QUEUE, "source_id": first["id"],
-                    "source_digest": digest(canonical(first["body"])), "ack_token": "c" * 64,
-                    "principal": WORKER}
-            for actor in (WORKER, "role:other", "operator"):
-                with self.subTest(actor=actor):
-                    with self.assertRaises(Denied):
-                        store.append(ack_queue, body, actor, refs=[first["id"]])
-            receipt = store.append(ack_queue, body, "host", refs=[first["id"]])
-            self.assertEqual(receipt["author"], "host")
-            self.assertEqual(receipt["body"]["principal"], WORKER)
-            self.assertFalse(wake.exists())
-            for actor in ("host", "operator"):
-                self.assertEqual(store.message(receipt["id"], actor), receipt)
-            # Exact retry by the host reuses the same id; roles still cannot append.
-            self.assertEqual(store.append(ack_queue, body, "host", id=receipt["id"],
-                                          refs=[first["id"]])["id"], receipt["id"])
-            for actor in (WORKER, "operator"):
-                with self.assertRaises(Denied):
-                    store.append(ack_queue, body, actor)
+                store.append(QUEUE, actor="host", **retry)
+        self.assertFalse(wake.exists())
+        self.assertEqual(store.read(QUEUE, WORKER)["messages"], [])
+        self.assertEqual(store.read(QUEUE, WORKER, cursor=0)["messages"], [first])
+        with self.assertRaises(Denied):
+            store.remove(first["id"], WORKER)
+        self.assertEqual(store.read("work", "host", cursor=0)["messages"], work)
+        self.assertEqual(store.read(ACK_QUEUE, "host", cursor=0)["messages"], [])
+
+    def test_ack_queue_enforces_host_write_and_refs_digest_schema(self):
+        source, ack = self.seed_ack()
+        body = ack["body"]
+        for actor in (WORKER, "role:other", "operator"):
+            with self.subTest(actor=actor), self.assertRaises(Denied):
+                self.store.append(ACK_QUEUE, body, actor, refs=ack["refs"])
+        for changed in ({k: v for k, v in body.items() if k != "source_refs_digest"},
+                        {**body, "source_refs_digest": "not a digest"}):
+            with self.subTest(changed=changed), self.assertRaises(Denied):
+                self.store.append(ACK_QUEUE, changed, "host", refs=ack["refs"])
+        for operation in (self.store.message, self.store.remove):
             with self.assertRaises(Denied):
-                store.message(receipt["id"], WORKER)
-            with self.assertRaises(Denied):
-                store.remove(receipt["id"], WORKER)
-            store.remove(first["id"], "operator")
-            store.remove(receipt["id"], "host")
-            self.assertEqual(store.read(QUEUE, WORKER)["messages"], [])
+                operation(ack["id"], WORKER)
+        self.assertEqual(self.store.message(ack["id"], "operator"), ack)
+        wake = self.root / "wake" / "worker"
+        wake.unlink()
+        self.assertEqual(self.store.append(ACK_QUEUE, body, "host", id=ack["id"], refs=[source["id"]]), ack)
+        self.assertFalse(wake.exists())
+
+    def test_process_exact_ack_without_touching_work(self):
+        source, ack = self.seed_ack()
+        work = self.store.read("work", "host", cursor=0)["messages"]
+        lookup = Mock(return_value=self.event)
+        with (patch.object(self.store, "message", wraps=self.store.message) as read,
+              patch.object(self.store, "remove", wraps=self.store.remove) as remove):
+            self.assertEqual(process_ack(self.store, ack["id"], wait_event_lookup=lookup), "removed")
+        lookup.assert_called_once_with(WAIT)
+        self.assertEqual(read.call_args_list, [call(ack["id"], "host"), call(source["id"], "host")])
+        self.assertEqual(remove.call_args_list, [call(source["id"], "host"), call(ack["id"], "host")])
+        self.assertEqual(self.store.read("work", "host", cursor=0)["messages"], work)
+
+    def test_refuses_forged_ack_envelope_and_altered_bindings(self):
+        source, ack = self.seed_ack()
+        body = ack["body"]
+        forged = [(ack["id"], {**ack, **change}) for change in (
+            {"queue": QUEUE}, {"author": WORKER}, {"id": WAIT}, {"seq": True}, {"at": "invalid"},
+            {"deliver_at": STAMP}, {"replaced_by": WAIT}, {"refs": []}, {"refs": [source["id"], WAIT]},
+        )]
+        forged += [(ack["id"], {**ack, "body": {**body, **change}}) for change in (
+            {"source_queue": "work"}, {"source_id": WAIT}, {"source_refs_digest": None},
+            {"ack_token": "c" * 64}, {"extra": True},
+        )]
+        forged.append((WAIT, {**ack, "id": WAIT}))  # asked-for id is not the deterministic id
+        # Even self-consistent tokens cannot authorize mismatched digests or a different holder.
+        for change in ({"source_digest": "c" * 64}, {"source_refs_digest": "c" * 64},
+                       {"principal": "role:other"}, {"source_id": WAIT}):
+            changed = {**body, **change}
+            binding = Source(QUEUE, changed["source_id"], changed["source_digest"],
+                             changed["source_refs_digest"], ACK_QUEUE)
+            changed["ack_token"] = binding.token(changed["principal"].removeprefix("role:"))
+            ack_id = changed["ack_token"][:32]
+            forged.append((ack_id, {**ack, "id": ack_id, "body": changed, "refs": [changed["source_id"]]}))
+        for ack_id, row in forged:
+            # Inject bad reads that the ACL/schema would not let a role write.
+            target = self.event if row["refs"] == [WAIT] else source
+            with (self.subTest(row=row), patch.object(self.store, "message", side_effect=[row, target]),
+                  patch.object(self.store, "remove") as remove):
+                lookup = Mock(return_value=self.event)
+                with self.assertRaises(ValueError):
+                    process_ack(self.store, ack_id, wait_event_lookup=lookup)
+                lookup.assert_not_called()
+                remove.assert_not_called()
+
+    def test_refuses_unavailable_source_or_inexact_replay(self):
+        source, ack = self.seed_ack()
+        for bad_source, error in ((Denied("source unavailable"), Denied),
+                                  ({**source, "removed": {}}, ValueError)):
+            lookup = Mock()
+            with (patch.object(self.store, "message", side_effect=[ack, bad_source]),
+                  self.assertRaises(error)):
+                process_ack(self.store, ack["id"], wait_event_lookup=lookup)
+            lookup.assert_not_called()
+        for replayed in (None, {**self.event, "id": PREDECESSOR},
+                         {**self.event, "body": {**self.event["body"], "holder": "role:other"}}):
+            with self.subTest(replayed=replayed), self.assertRaises(ValueError):
+                process_ack(self.store, ack["id"], wait_event_lookup=lambda _: replayed)
+        self.assertEqual(self.store.message(source["id"], "host"), source)
+        self.assertEqual(self.store.message(ack["id"], "host"), ack)
+
+    def test_recovers_after_durable_source_removal(self):
+        source, ack = self.seed_ack()
+        remove = self.store.remove
+
+        def interrupt(message_id, actor):
+            if message_id == ack["id"]:
+                raise RuntimeError("interrupted before ack removal")
+            return remove(message_id, actor)
+
+        with (patch.object(self.store, "remove", side_effect=interrupt),
+              self.assertRaisesRegex(RuntimeError, "interrupted")):
+            process_ack(self.store, ack["id"], wait_event_lookup=lambda _: self.event)
+        restarted = QueueStore(self.root, self.queues)
+        self.assertEqual(restarted.message(ack["id"], "host"), ack)
+        self.assertIn("removed", restarted.message(source["id"], "host"))
+        lookup = Mock(side_effect=AssertionError("recovery must not require the wait event"))
+        forged = {**ack, "body": {**ack["body"], "source_refs_digest": "0" * 64}}
+        with (patch.object(restarted, "message", return_value=forged),
+              self.assertRaisesRegex(ValueError, "id or token")):
+            process_ack(restarted, ack["id"], wait_event_lookup=lookup)
+        with patch.object(restarted, "remove", wraps=restarted.remove) as remove_after_restart:
+            self.assertEqual(process_ack(restarted, ack["id"], wait_event_lookup=lookup), "recovered")
+            remove_after_restart.assert_called_once_with(ack["id"], "host")
+        with self.assertRaises(ValueError):
+            process_ack(restarted, ack["id"], wait_event_lookup=lookup)
+        lookup.assert_not_called()

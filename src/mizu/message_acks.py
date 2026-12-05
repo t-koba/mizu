@@ -36,8 +36,9 @@ class Source:
         store._grant(self.ack_queue, host, write=False)
         try:
             store.append(self.ack_queue, {"source_queue": self.queue, "source_id": self.id,
-                                         "source_digest": self.body_digest, "ack_token": token,
-                                         "principal": principal},
+                                         "source_digest": self.body_digest,
+                                         "source_refs_digest": self.refs_digest,
+                                         "ack_token": token, "principal": principal},
                          host, id=token[:32], refs=[self.id],
                          _expected_ref=(self.queue, self.body_digest, self.refs_digest))
         except ExpectedReferenceUnavailable:

@@ -90,8 +90,9 @@ capability or change wake accounting, and delivery is not ack: receiving or
 recording delivery for a message never acknowledges it. The destination must
 accept refs (so `retain_last` is not allowed) and the body fields
 `source_queue` (name), `source_id` (id), `source_digest` (canonical source
-body digest), `ack_token` (digest) and `principal` (the authenticated handling
-principal, `role:<name>`). If a destination schema is declared, it must require
+body digest), `source_refs_digest` (canonical ordered source refs digest),
+`ack_token` (digest) and `principal` (the authenticated handling principal,
+`role:<name>`). If a destination schema is declared, it must require
 these fields with those types, allow this source queue in `source_queue.values`
 when constrained, and require no other fields.
 
@@ -119,12 +120,15 @@ Selected message bindings are persisted in the existing delivery settlement
 at `begin`, before any effect; no parallel ledger is created. Only after a
 successful finish and execution closure does the host append, authoring the
 message as `host` with the handling principal in the body, `id =
-ack_token[:32]`, `refs = [source_id]`, and the five body fields above. The
+ack_token[:32]`, `refs = [source_id]`, and the six body fields above. The
 host verifies the exact source queue/id/body digest/refs digest/token before
 appending. The normal queue ACL, schema, exact retry and operation retention
 rules apply. Settlement retries the same deterministic ID, body and refs,
 and will not create a new acknowledgement if the source is gone or changed.
-This is a message, not a source change or a work-state transition. A consumer
+A consumer can recompute the token from an authenticated retained ack even
+if the source body and refs have been removed; this checks the receipt's
+binding, not independent proof of delivery. The ack is a message, not a
+source change or a work-state transition. A consumer
 may read a retained source again in a later unit and select its token then;
 normal `queue_read` without a cursor still skips already delivered messages,
 and a host-authored ack credits the host on append, so page ack history
