@@ -395,6 +395,68 @@ def append_observation(store: QueueStore, wait_event: dict, observation: dict, *
         raise ValueError("stored result differs from the exact observation")
     return row
 
+
+def append_current_observation(queue_query: Callable[[dict], dict], schema: dict, store: QueueStore,
+                               observation: dict, *, holder: str,
+                               receipt_lookup: Callable[[str], Mapping],
+                               source_record_lookup: Callable[[str], dict],
+                               clock: Callable[[], str], snapshot_lookup: Callable | None = None,
+                               message_lookup: Callable | None = None) -> dict | None:
+    """Replay the exact current thread before mirroring one legacy observation.
+
+    The indexed replay establishes that the item is active, held by ``holder``,
+    and still at the observation's wait revision and binding. Stale or
+    superseded deliveries return ``None`` without appending or waking. ``None``
+    does not establish that a wait is resolved or that evidence is absent.
+    Query, replay, source, or receipt errors propagate fail-closed. This remains a
+    preparation-only adapter: it does not acknowledge the source or resolve
+    work state.
+    """
+    if (not callable(queue_query) or not isinstance(schema, dict) or not isinstance(observation, dict)
+            or holder != _HOLDER):
+        raise ValueError("expected queue replay inputs, a source observation and the worker holder")
+    item_id = observation.get("work_item")
+    if not isinstance(item_id, str) or not _ITEM.fullmatch(item_id):
+        raise ValueError("observation has no exact work item id")
+
+    if __package__:
+        from .work_view import project_thread
+    else:
+        from work_view import project_thread
+
+    thread = project_thread(queue_query, item_id, schema,
+                           snapshot_lookup=snapshot_lookup, message_lookup=message_lookup)
+    if thread is None:
+        return None
+    view = thread["item"]
+    if (view.get("status") not in ("blocked", "doing") or view.get("holder") != holder
+            or observation.get("rev") != view.get("rev")):
+        return None
+    events = [event for event, _ in thread["events"]
+              if event["body"].get("kind") == "wait" and event["body"].get("rev") == view["rev"]]
+    if not events:
+        return None
+    if len(events) != 1:
+        raise ValueError("current work revision has multiple wait events")
+    event = events[0]
+    wait = view.get("wait")
+    try:
+        event_wait = loads_finite(event["body"]["body"])
+        if not isinstance(wait, dict) or canonical(event_wait) != canonical(wait):
+            raise ValueError("current work view differs from its selected wait event")
+        if observation.get("kind") == "proposal_merged":
+            matches = canonical(observation.get("wait")) == canonical(wait)
+        else:
+            matches = observation.get("wait_digest") == digest(canonical(wait))
+    except (KeyError, TypeError, ValueError, RecursionError):
+        raise ValueError("observation or replay has an invalid current wait binding") from None
+    if not matches:
+        return None
+    return append_observation(store, event, observation, holder=holder,
+                              receipt_lookup=receipt_lookup,
+                              source_record_lookup=source_record_lookup, clock=clock)
+
+
 def process_ack(store: QueueStore, ack_id: str, *, wait_event_lookup: Callable[[str], dict | None]) -> str:
     """Retire one ack and its result as host; return 'removed' or 'recovered'.
 

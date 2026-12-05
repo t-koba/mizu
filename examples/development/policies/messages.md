@@ -404,17 +404,28 @@ object.
 The message id is the first 32 lowercase hex digits of SHA-256 over the
 canonical JSON array `["work-wait-result-v1", kind, wait_event, source_digest]`.
 
-`append_observation(store, wait_event, observation, holder=..., receipt_lookup=...,
-source_record_lookup=..., clock=...)` is an **unwired, preparation-only** host
-adapter. The caller supplies the exact blocked/doing wait and holder from
-validated replay; the adapter does not establish currency, run a poller or
-change work state. It accepts legacy CI deliveries (including publication
-notices) and proposal merge deliveries. For the exact `record_id`, the caller
-must provide the validated immutable `SharedRecords` envelope. The adapter
-checks the envelope ID, canonical digest, subject and exact payload, then
-binds the legacy `worker` acknowledgement token. CI and publication notices
-carry the canonical wait digest; legacy proposal deliveries bind it by carrying
-the complete wait, including both endpoints. The queue holder is `role:worker`.
+`append_current_observation(queue_query, schema, store, observation,
+holder=..., receipt_lookup=..., source_record_lookup=..., clock=...,
+snapshot_lookup=..., message_lookup=...)` is the **unwired, preparation-only**
+host producer adapter. It replays the exact indexed thread through
+`work_view.project_thread` and only forwards a source delivery when the thread
+is active, held by `role:worker`, and still at the observation's exact revision
+and wait binding. A stale or superseded observation returns `None` without an
+append or wake; `None` does not prove the wait resolved or that evidence is
+absent. Incomplete, malformed or unavailable replay fails closed. It does not
+run a poller, acknowledge the source or change work state.
+
+`append_observation(store, wait_event, observation, holder=...,
+receipt_lookup=..., source_record_lookup=..., clock=...)` is its lower-level
+append adapter: it trusts only the exact blocked/doing wait and holder supplied
+by validated replay, and does not establish currency. Both accept legacy CI
+deliveries (including publication notices) and proposal merge deliveries. For
+the exact `record_id`, the caller must provide the validated immutable
+`SharedRecords` envelope. The append path checks the envelope ID, canonical
+digest, subject and exact payload, then binds the legacy `worker`
+acknowledgement token. CI and publication notices carry the canonical wait
+digest; legacy proposal deliveries bind it by carrying the complete wait,
+including both endpoints. The queue holder is `role:worker`.
 
 `receipt_lookup(publication_id)` must return the trusted exact
 `Publication.read_receipt` mapping, not a branch head or an inferred receipt.

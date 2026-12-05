@@ -10,7 +10,7 @@ ROOT = Path(__file__).resolve().parents[3]
 with patch.object(sys, "path", [str(ROOT / "tests"), str(ROOT), *sys.path]):
     from test_ci_waits import CiWaitFixture, SHA
     from examples.development.work_wait_results import (
-        ACK_QUEUE, QUEUE, append_observation, process_ack, read_current_results,
+        ACK_QUEUE, QUEUE, append_current_observation, process_ack, read_current_results,
     )
 
 from mizu import ci_waits, proposal_waits
@@ -42,14 +42,16 @@ class Stage3WaitResultIntegrationTests(CiWaitFixture):
         self.queues = self.project.kernel_queues
         self.ctx = self.context()
         self.query = partial(self.ctx.dispatch, "queue_query")
-        self.thread = partial(project_thread, self.query, schema=declarations["work"]["schema"])
+        self.schema = declarations["work"]["schema"]
+        self.thread = partial(project_thread, self.query, schema=self.schema)
 
-    def declare_wait(self, item):
+    def declare_wait(self, item, wait=None):
         body = {"item": item["id"], "title": item["title"]}
+        wait = item["wait"] if wait is None else wait
         seed = self.queues.append("work", {**body, "kind": "item", "rev": 1, "status": "open"}, WORKER)
         blocked = {**body, "rev": item["rev"], "status": "blocked", "holder": WORKER}
         transition = self.queues.append("work", {**blocked, "kind": "transition"}, WORKER, refs=[seed["id"]])
-        event = self.queues.append("work", {**blocked, "kind": "wait", "body": canonical(item["wait"]).decode()},
+        event = self.queues.append("work", {**blocked, "kind": "wait", "body": canonical(wait).decode()},
                                    WORKER, refs=[transition["id"]])
         thread = self.thread(item["id"])
         self.assertEqual(thread["item"]["status"], item["status"])
@@ -71,8 +73,8 @@ class Stage3WaitResultIntegrationTests(CiWaitFixture):
                                         event, holder=WORKER)
 
         def append_result(observation):
-            return append_observation(
-                self.queues, event, observation, holder=WORKER,
+            return append_current_observation(
+                self.query, self.schema, self.queues, observation, holder=WORKER,
                 receipt_lookup=partial(Publication.read_receipt, self.project.root),
                 source_record_lookup=lambda rid: shared.get(rid, expected_digest=observation["record_digest"])[0],
                 clock=lambda: "2026-01-01T00:00:00+00:00",
@@ -159,6 +161,66 @@ class Stage3WaitResultIntegrationTests(CiWaitFixture):
                 self.round_trip(item, thread, [event for event in observations if event["work_item"] == item["id"]],
                                 shared)
         self.assertEqual(ci_waits.delivery(self.store, "worker")[0], observations)
+
+    def test_stale_ci_observation_is_not_appended_after_declared_wait_advance(self):
+        item = self.block("stale-declared-wait")
+        first_thread = self.declare_wait(item)
+        self.poll()  # capture a receipt-bound source observation at the old revision
+        observations, _ = ci_waits.delivery(self.store, "worker")
+        observation, = observations
+        old_wait_event = first_thread["events"][-1][0]
+
+        transition = self.queues.append(
+            "work", {"kind": "transition", "item": item["id"], "rev": item["rev"] + 1,
+                    "title": item["title"], "status": "doing", "holder": WORKER},
+            WORKER, refs=[old_wait_event["id"]])
+        self.queues.append(
+            "work", {"kind": "wait", "item": item["id"], "rev": item["rev"] + 1,
+                    "title": item["title"], "status": "doing", "holder": WORKER,
+                    "body": canonical(item["wait"]).decode()},
+            WORKER, refs=[transition["id"]])
+        current_thread = self.thread(item["id"])
+        self.assertEqual(current_thread["item"]["rev"], item["rev"] + 1)
+        self.assertEqual(self.store.get(item["id"]), item)  # dedicated authority is untouched
+
+        wake = self.queues.root / "wake" / "worker"
+        wake.unlink(missing_ok=True)
+        shared = ci_waits.shared_store(self.store)
+        self.assertIsNone(append_current_observation(
+            self.query, self.schema, self.queues, observation, holder=WORKER,
+            receipt_lookup=partial(Publication.read_receipt, self.project.root),
+            source_record_lookup=lambda rid: shared.get(rid, expected_digest=observation["record_digest"])[0],
+            clock=lambda: "2026-01-01T00:00:00+00:00",
+        ))
+        self.assertFalse(wake.exists())
+        self.assertEqual(read_current_results(
+            self.query, lambda mid: self.ctx.dispatch("message_read", {"id": mid}),
+            old_wait_event, holder=WORKER), [])
+
+    def test_same_revision_wait_mismatch_is_not_forwarded(self):
+        item = self.block("mismatched-declared-wait")
+        declared_wait = {**item["wait"], "checks": ["unit"]}
+        thread = self.declare_wait(item, wait=declared_wait)
+        self.poll()  # the legacy source still describes the dedicated store's exact wait
+        observations, _ = ci_waits.delivery(self.store, "worker")
+        observation, = observations
+        wait_event = thread["events"][-1][0]
+        self.assertEqual(observation["rev"], thread["item"]["rev"])
+        self.assertNotEqual(observation["wait_digest"], digest(canonical(declared_wait)))
+
+        wake = self.queues.root / "wake" / "worker"
+        wake.unlink(missing_ok=True)
+        shared = ci_waits.shared_store(self.store)
+        self.assertIsNone(append_current_observation(
+            self.query, self.schema, self.queues, observation, holder=WORKER,
+            receipt_lookup=partial(Publication.read_receipt, self.project.root),
+            source_record_lookup=lambda rid: shared.get(rid, expected_digest=observation["record_digest"])[0],
+            clock=lambda: "2026-01-01T00:00:00+00:00",
+        ))
+        self.assertFalse(wake.exists())
+        self.assertEqual(read_current_results(
+            self.query, lambda mid: self.ctx.dispatch("message_read", {"id": mid}),
+            wait_event, holder=WORKER), [])
 
     def test_merged_proposal_result(self):
         row = {"id": "forge:owner/repo#1", "state": "open", "draft": False,

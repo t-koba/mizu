@@ -20,10 +20,11 @@ nothing here specially.
   for abandoned partial attempts), and `work_catalog_retirements` (retirement
   receipts for removed candidates). Before cutover the catalog and wait-result
   queues are for preparation and verification only, not live decisions. The
-  unwired `work_wait_results.py` append adapter validates legacy deliveries
-  against immutable source records and exact publication receipts. It can
-  prepare results without acknowledging them or changing work state. After
-  cutover, current wait outcomes remain until the host processes an explicit
+  unwired `work_wait_results.py` producer replays the indexed work thread
+  and validates legacy deliveries against immutable source records and
+  exact publication receipts before preparing a result. It does not
+  acknowledge sources or change work state. After cutover, current wait
+  outcomes remain until the host processes an explicit
   acknowledgement of the exact result or the wait is superseded. The example
   host helper removes the result before the ack so it can retry from a retained
   tombstone. The example reader exhausts a non-consuming query for the exact
