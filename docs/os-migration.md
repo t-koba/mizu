@@ -41,6 +41,11 @@ preparation only: `work_wait_results.py` has no runtime caller, `daemon_runtime`
 still invokes the store-backed CI and proposal poll paths, and
 `work_item_resolution.reconcile` still reads `Project.work_items` to reopen
 blocked `code_change`, `object_resolved` and superseded `publication_ci` waits.
+Result delivery and acknowledgement remain store-coupled too: `engine_dispatch`
+invokes `ci_waits.delivery` and `proposal_waits.delivery`, `unit_finish` validates
+selected wait tokens, and `engine_run` commits those acknowledgements through
+the result modules after successful completion. A queue-backed producer alone
+does not migrate this consumer path.
 Before cutover, verify exact queue/snapshot evidence for each active wait kind
 and full-source catalog coverage, then replace all runtime reconciliation and
 poller reads of the dedicated store. After cutover, existing CI/VCS pollers may
