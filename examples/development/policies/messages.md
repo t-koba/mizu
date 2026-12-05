@@ -381,10 +381,11 @@ meaning is this policy.
 
 This is the Stage-3 target for receipt-backed wait outcomes, **not active
 before cutover**. The current store and source readers remain authoritative.
-After cutover the temporary CI/VCS producer reads the queue-authoritative wait
-state and appends results here without reading or mutating the dedicated work
-store. Stage 5 replaces only the producer with declared driver operations; the
-message and reader contract stays the same.
+The offline example exercises the queue-only producer without changing that
+authority. After cutover the temporary CI/VCS producer reads the
+queue-authoritative wait state and appends results here without reading or
+mutating the dedicated work store. Stage 5 replaces only the producer with
+declared driver operations; the message and reader contract stays the same.
 
 Only `host` can append; `role:worker` reads for handling and `host` reads to
 verify acknowledgements. Delivery wakes the worker to reconsider the wait,
@@ -428,6 +429,37 @@ object.
 
 The message id is the first 32 lowercase hex digits of SHA-256 over the
 canonical JSON array `["work-wait-result-v1", kind, wait_event, source_digest]`.
+
+`admit_receipt_wait(queue_query, schema, store, item_id, facts,
+publication_id=..., receipt_lookup=..., source_store=..., observed_at=...)`
+is the **unwired, queue-only fixture producer**. It uses the item ID as a
+lookup hint and replays one indexed `work` thread with the existing replay
+bounds. It derives the current wait event, revision, holder and wait digest
+from replay, not from the fixture. It does not read the dedicated work store,
+write publication receipts, use CI requests, poll VCS or change work status.
+
+Pass one complete fixture `status` response (explicit `complete: true`, no
+pagination or truncation, exact `branch`, `sha` and `checks`) or one complete
+`proposals` response (same completeness requirement; exact proposal ID,
+merged state, head and base). `facts=None` requests a nonterminal publication
+notice for `publication_ci`. The trusted point reader supplies the exact
+receipt selected by `publication_id`: CI and proposal waits already pin that
+ID, and `publication_ci` requires the receipt's exact snapshot ID, code digest
+and branch. This fixture path does not discover receipts or infer ancestry.
+VCS facts remain external-untrusted. `observed_at` is a timezone-aware fixture
+capture time; a notice uses the recorded receipt time when present.
+
+The producer writes one immutable record per wait event and result kind in
+an isolated fixture `SharedRecords` store configured for the `ci.wait` and
+`proposal.wait` source kinds. It rereads the exact record by digest before a
+guarded result append. Source disposition follows only a verified copy (live
+row or bound tombstone) or fresh replay proving the same wait was superseded
+during append. An unmatched or incomplete observation produces no result;
+invalid replay, conflicting source records or bad evidence fail closed.
+Retry with the same facts, receipt and capture time while the wait is current;
+an exact retry neither replaces the result nor wakes again. Source disposition
+is separate from result delivery, explicit worker acknowledgement and the
+proof-bearing `work` transition that resolves the wait.
 
 `append_current_observation(queue_query, schema, store, observation,
 holder=..., receipt_lookup=..., source_record_lookup=..., clock=...,

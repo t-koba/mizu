@@ -19,11 +19,13 @@ nothing here specially.
   recovery), `work_catalog_activation_aborts` (receipts
   for abandoned partial attempts), and `work_catalog_retirements` (retirement
   receipts for removed candidates). Before cutover the catalog and wait-result
-  queues are for preparation and verification only, not live decisions. The
-  unwired `work_wait_results.py` producer replays the indexed work thread
-  and validates legacy deliveries against immutable source records and exact
-  publication receipts. `append_current_observation` only prepares a result;
-  `mirror_current_observation` receipts the exact legacy source after verifying
+  queues are for preparation and verification only, not live decisions.
+  `work_wait_results.py` has an unwired queue-only fixture producer,
+  `admit_receipt_wait`, that discovers the current wait by replaying indexed
+  `work` messages and checks VCS facts against an exact publication receipt
+  and an immutable fixture source record. It does not use the dedicated work
+  store. For legacy deliveries, `append_current_observation` only prepares a
+  result; `mirror_current_observation` receipts the exact source after verifying
   the stored copy or proving from replay that its exact wait was superseded.
   Either source receipt exposes later sources on the next delivery page;
   neither is a worker acknowledgement of a declared result. Superseded sources
