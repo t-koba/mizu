@@ -400,16 +400,20 @@ the request. Page `mizu queue PROJECT refs REQUEST_ID --direction in` until
 `more=false`; the planner refuses incomplete or inconsistent reference scans.
 It rejects success results, missing or ambiguous evidence, and any work event
 that refers to the request. After handling the refusal, remove the request
-first and its result second with `queue_remove`, in the returned order. If
-interrupted after request removal, the still-live result carries `item` and
-`expected_rev`, so rerunning the planner returns only the result id. Never remove the result first: its
-removal tombstone omits the outcome and cannot prove safe request retirement.
-Successful requests stay live because the planner refuses any request used by a
-work transition. The operator removal grant is a policy capability, not a
-kernel acknowledgement guard; if evidence is unavailable or the plan refuses,
-leave any messages still present in place. Request and result removal operations are retained
-for 30 days, after which unreferenced tombstones and their index entries can be
-reclaimed.
+first and its result second with `queue_remove`, in the returned order. New
+results carry `item` and `expected_rev`, so cleanup resumes from the live result
+if interrupted after request removal. Older immutable results lack those
+fields: while the request is live, the planner binds the refusal to that exact
+request and replayed thread. After interrupted cleanup of a legacy refusal, it
+requires the exact worker refusal and a complete incoming-reference scan
+showing no work event before returning only the result id. Never remove the
+result first: its tombstone omits the outcome and cannot prove safe request
+retirement. Successful requests stay live because the planner refuses any
+request used by a work transition. The operator removal grant is a policy
+capability, not a kernel acknowledgement guard; if evidence is unavailable or
+the plan refuses, leave any messages still present in place. Request and result
+removal operations are retained for 30 days; unreferenced tombstones and their
+index entries can then be reclaimed.
 
 The worker serializes the read, plan and append sequence with **all** writes
 for that item. Pass `plan_open_request` the authenticated due request, the
@@ -431,15 +435,18 @@ is not a writable target.
 ## work_open_results
 
 After confirming the work event (if any), the worker writes a separate result.
-It names `request`, `item`, `expected_rev`, `outcome` (`opened`, or a refusal:
-`missing`, `stale`, `nonblocked`, `exhausted`), and `observed_rev` as it was
-before apply (omitted for `missing`). Revision 256 reports `exhausted`;
+New results name `request`, `item`, `expected_rev`, `outcome` (`opened`, or a
+refusal: `missing`, `stale`, `nonblocked`, `exhausted`), and `observed_rev` as
+it was before apply (omitted for `missing`). Revision 256 reports `exhausted`;
 otherwise a revision mismatch reports `stale` before checking status. `opened`
 alone also names `transition`. The ordered refs are `[request_id]` for a
 refusal and `[request_id, transition_id]` for success. IDs for the work event
 and result are the first 32 hex digits of SHA-256 of the canonical JSON array
 `[domain, request_id]`, with domains `work-open-transition-v1` and
 `work-open-result-v1` respectively. Retry with the same IDs, bodies and refs.
+Existing immutable results written before `item` and `expected_rev` were added
+remain replayable: the helper checks their legacy body against the live exact
+request and reconstructed transition or refusal. It does not rewrite receipts.
 After an interruption between writes, replay validates the already committed
 transition and the worker emits only the exact missing result. A live exact
 result seals the outcome, even if the item's revision or status later changes.

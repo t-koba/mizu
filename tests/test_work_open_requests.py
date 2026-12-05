@@ -1,4 +1,5 @@
 """Exercise the Stage-3 operator request path through authenticated queue reads."""
+from copy import deepcopy
 from functools import partial
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -50,16 +51,20 @@ class OpenRequestsTest(unittest.TestCase):
                                   "operator", id=request_id)
         return self.lookup(write["id"])
 
-    def thread(self):
-        def query(args):
-            return query_queue(self.store, args["queue"], WORKER,
-                               query=args["query"], cursor=args.get("cursor"))
-        return work_view.project_thread(query, ITEM, SCHEMA, message_lookup=self.lookup)
+    def thread(self, store=None):
+        store = self.store if store is None else store
+        lookup = partial(store.message, actor=WORKER)
 
-    def referrers(self, message_id):
+        def query(args):
+            return query_queue(store, args["queue"], WORKER,
+                               query=args["query"], cursor=args.get("cursor"))
+        return work_view.project_thread(query, ITEM, SCHEMA, message_lookup=lookup)
+
+    def referrers(self, message_id, store=None):
+        store = self.store if store is None else store
         rows, cursor = [], None
         while True:
-            page = self.store.refs(message_id, "to", "operator", cursor=cursor)
+            page = store.refs(message_id, "to", "operator", cursor=cursor)
             rows.extend(page["messages"])
             if not page["more"]:
                 return rows
@@ -253,6 +258,95 @@ class OpenRequestsTest(unittest.TestCase):
                                "refs": [stale["id"]]}], refs_complete=True)
         with self.assertRaisesRegex(requests.ConversionError, "does not prove the exact result"):
             requests.plan_request_retirement(stale, stale_receipt, thread, [], refs_complete=True)
+
+    def test_legacy_results_replay_and_refusal_cleanup_survives_interruption(self):
+        legacy_queues = deepcopy(QUEUES)
+        legacy_queues[requests.RESULTS]["schema"].pop("item")
+        legacy_queues[requests.RESULTS]["schema"].pop("expected_rev")
+        legacy_queues[requests.REQUESTS]["remove"] = []
+        legacy_queues[requests.REQUESTS].pop("operation_retain_days", None)
+        legacy_queues[requests.RESULTS].pop("operation_retain_days", None)
+
+        with TemporaryDirectory() as root:
+            legacy_store = QueueStore(Path(root), parse_queues(legacy_queues))
+            for row in self.rows:
+                legacy_store.append("work", row["body"], WORKER,
+                                    refs=row["refs"], id=row["id"])
+            legacy_lookup = partial(legacy_store.message, actor=WORKER)
+
+            successful = legacy_store.append(
+                requests.REQUESTS,
+                {"item": ITEM, "expected_rev": 2, "reason": REASON},
+                "operator", id="b" * 32)
+            request_id = successful["id"]
+            transition, _ = requests.plan_open_request(
+                legacy_lookup(request_id), self.thread(legacy_store), result=None)
+            legacy_store.append("work", actor=WORKER, **transition)
+            old_success = {"request": request_id, "outcome": "opened", "observed_rev": 2,
+                           "transition": transition["id"]}
+            success_row = legacy_store.append(
+                requests.RESULTS, old_success, WORKER,
+                refs=[request_id, transition["id"]], id=requests.result_id(request_id))
+
+            refused = legacy_store.append(
+                requests.REQUESTS,
+                {"item": ITEM, "expected_rev": 3, "reason": REASON},
+                "operator", id="c" * 32)
+            _, refusal = requests.plan_open_request(
+                legacy_lookup(refused["id"]), self.thread(legacy_store), result=None)
+            self.assertEqual(refusal["body"]["outcome"], "nonblocked")
+            legacy_refusal = {key: value for key, value in refusal["body"].items()
+                              if key not in {"item", "expected_rev"}}
+            refusal_row = legacy_store.append(
+                requests.RESULTS, legacy_refusal, WORKER,
+                refs=refusal["refs"], id=refusal["id"])
+
+            store = QueueStore(Path(root), parse_queues(QUEUES))
+            lookup = partial(store.message, actor=WORKER)
+            thread = self.thread(store)
+            self.assertEqual(requests.plan_open_request(
+                lookup(request_id), thread, result=lookup(success_row["id"])), (None, None))
+            self.assertEqual(lookup(success_row["id"])["body"], old_success)
+            with self.assertRaisesRegex(requests.ConversionError, "exact work/request binding"):
+                requests.plan_open_request(
+                    lookup(request_id), thread,
+                    result={**lookup(success_row["id"]),
+                            "body": {**old_success, "item": ITEM, "expected_rev": 3}})
+            with self.assertRaisesRegex(requests.ConversionError, "only a refusal result"):
+                requests.plan_request_retirement(
+                    lookup(request_id), lookup(success_row["id"]), thread,
+                    self.referrers(request_id, store), refs_complete=True)
+
+            self.assertEqual(requests.plan_open_request(
+                lookup(refused["id"]), thread, result=lookup(refusal_row["id"])), (None, None))
+            self.assertEqual(requests.plan_request_retirement(
+                lookup(refused["id"]), lookup(refusal_row["id"]), thread,
+                self.referrers(refused["id"], store), refs_complete=True),
+                (refused["id"], refusal_row["id"]))
+            store.remove(refused["id"], "operator")
+            request_tombstone = lookup(refused["id"])
+            legacy_refs = self.referrers(refused["id"], store)
+            with self.assertRaisesRegex(requests.ConversionError, "complete incoming-reference"):
+                requests.plan_request_retirement(
+                    request_tombstone, lookup(refusal_row["id"]), None,
+                    legacy_refs, refs_complete=False)
+            altered = {**legacy_refs[0], "body": {**legacy_refs[0]["body"], "outcome": "missing"}}
+            with self.assertRaisesRegex(requests.ConversionError, "differs from the exact result"):
+                requests.plan_request_retirement(
+                    request_tombstone, lookup(refusal_row["id"]), None,
+                    [altered], refs_complete=True)
+            with self.assertRaisesRegex(requests.ConversionError, "successful work transition"):
+                requests.plan_request_retirement(
+                    request_tombstone, lookup(refusal_row["id"]), None,
+                    [*legacy_refs, {"id": "e" * 32, "queue": "work",
+                                    "refs": [refused["id"]]}], refs_complete=True)
+            self.assertEqual(requests.plan_request_retirement(
+                request_tombstone, lookup(refusal_row["id"]), None,
+                legacy_refs, refs_complete=True), (refusal_row["id"],))
+            store.remove(refusal_row["id"], "operator")
+            self.assertEqual(self.thread(store), thread)
+            self.assertEqual(lookup(request_id)["body"], successful["body"])
+            self.assertEqual(lookup(success_row["id"])["body"], old_success)
 
     def test_a_recorded_refusal_cannot_be_retried_as_success(self):
         request = self.request(rev=3)

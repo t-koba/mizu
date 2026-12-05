@@ -76,6 +76,7 @@ operation_retain_days = 30 # explicit removals remain retryable for a bounded pe
 replace = []
 remove = ["operator"] # refusals only; keep success receipts for replay
 [queues.work_open_results.schema]
+# New writes require this binding; replay supports immutable earlier result bodies without rewriting them.
 request = {type = "id", required = true}
 item = {type = "string", max = 35, required = true}
 expected_rev = {type = "integer", min = 1, max = 255, required = true}
