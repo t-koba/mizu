@@ -6,6 +6,13 @@ import sys
 import tomllib
 from unittest.mock import Mock, patch
 
+ROOT = Path(__file__).resolve().parents[3]
+with patch.object(sys, "path", [str(ROOT / "tests"), str(ROOT), *sys.path]):
+    from test_ci_waits import CiWaitFixture, SHA
+    from examples.development.work_wait_results import (
+        ACK_QUEUE, QUEUE, append_observation, process_ack, read_current_results,
+    )
+
 from mizu import ci_waits, proposal_waits
 from mizu.distribution import public_source_identity
 from mizu.fs import canonical, digest
@@ -14,11 +21,6 @@ from mizu.message_acks import Source
 from mizu.project import Project
 from mizu.publication import Publication
 from mizu.vcs_proposal_poll import poll_proposals
-from test_ci_waits import CiWaitFixture, SHA
-
-from examples.development.work_wait_results import (
-    ACK_QUEUE, QUEUE, append_observation, process_ack, read_current_results,
-)
 
 WORKER = "role:worker"
 
@@ -26,7 +28,7 @@ WORKER = "role:worker"
 class Stage3WaitResultIntegrationTests(CiWaitFixture):
     def setUp(self):
         super().setUp()
-        example = Path(__file__).resolve().parents[1] / "examples/development"
+        example = Path(__file__).resolve().parents[1]
         with patch.object(sys, "path", [str(example), *sys.path]):
             from examples.development.work_view import project_thread
         declarations = tomllib.loads((example / "queues.toml").read_text(encoding="utf-8"))["queues"]
@@ -68,6 +70,14 @@ class Stage3WaitResultIntegrationTests(CiWaitFixture):
             return read_current_results(self.query, lambda mid: self.ctx.dispatch("message_read", {"id": mid}),
                                         event, holder=WORKER)
 
+        def append_result(observation):
+            return append_observation(
+                self.queues, event, observation, holder=WORKER,
+                receipt_lookup=partial(Publication.read_receipt, self.project.root),
+                source_record_lookup=lambda rid: shared.get(rid, expected_digest=observation["record_digest"])[0],
+                clock=lambda: "2026-01-01T00:00:00+00:00",
+            )
+
         assert_waiting()  # polling and immutable delivery did not resolve either work representation
         event, _ = thread["events"][-1]
         wake = self.queues.root / "wake" / "worker"
@@ -76,12 +86,7 @@ class Stage3WaitResultIntegrationTests(CiWaitFixture):
         delivered_before = self.ctx.message_acks.delivered.copy()
         for observation in observations:
             wake.unlink(missing_ok=True)  # discard wake from the wait, poll or preceding result
-            row = append_observation(
-                self.queues, event, observation, holder=WORKER,
-                receipt_lookup=partial(Publication.read_receipt, self.project.root),
-                source_record_lookup=lambda rid: shared.get(rid, expected_digest=observation["record_digest"])[0],
-                clock=lambda: "2026-01-01T00:00:00+00:00",
-            )
+            row = append_result(observation)
             self.assertTrue(wake.is_file())
             assert_waiting()
             self.assertEqual((row["author"], row["refs"]), ("host", [event["id"]]))
@@ -120,6 +125,10 @@ class Stage3WaitResultIntegrationTests(CiWaitFixture):
                 self.assertEqual(self.queues.message(identifier, "host")["removed"]["by"], "host")
             self.assertFalse(wake.exists())
             assert_waiting()
+            # A repeated legacy delivery after acknowledgement must not recreate
+            # the retired declared result or wake the holder again.
+            self.assertIsNone(append_result(observation))
+            self.assertFalse(wake.exists())
         self.assertEqual(replay(), [])
 
     def test_receipt_pinned_ci_and_publication_notice_and_result(self):
