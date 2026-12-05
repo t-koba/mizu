@@ -7,6 +7,7 @@ import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from support import ROOT
@@ -127,10 +128,39 @@ read = ["operator"]
         self.assertEqual(self.install("--stage-only", config=missing)["queue_identity_migration"],
                          {"status": "not_configured", "projects": {}})
         self.assertFalse(missing.exists())
+        with INSTALLER.stopped(missing) as (config, projects):
+            self.assertIsNone(config)
+            self.assertEqual(projects, [])
         self.file.write_bytes(b"invalid config")
         self.assertEqual(self.install("--stage-only")["queue_identity_migration"],
                          {"status": "unavailable", "projects": {}})
         self.assertFalse(self.current.is_symlink())
+
+    def test_unreadable_config_is_unavailable_and_refuses_promotion(self):
+        old = self.prefix / "releases/old"
+        release = self.prefix / "releases/new"
+        old.mkdir(parents=True)
+        release.mkdir()
+        (release / "installation.json").write_text("{}", encoding="utf-8")
+        self.current.symlink_to(old, target_is_directory=True)
+        args = SimpleNamespace(prefix=self.prefix, bin_dir=self.root / "bin",
+                               config=self.file, allow_mode_change=False)
+        original_lstat = Path.lstat
+
+        def denied_config_lstat(path, *args, **kwargs):
+            if path == self.file:
+                raise PermissionError("private fixture path")
+            return original_lstat(path, *args, **kwargs)
+
+        with patch.object(Path, "lstat", new=denied_config_lstat):
+            self.assertEqual(INSTALLER.staged_migration_report(self.file),
+                             {"status": "unavailable", "projects": {}})
+            with (patch.object(INSTALLER, "verify_release", return_value={}),
+                  patch.object(INSTALLER, "command"),
+                  self.assertRaisesRegex(INSTALLER.Denied, "configuration.*unreadable")):
+                INSTALLER.promote(args, release)
+        self.assertTrue(self.current.is_symlink())
+        self.assertEqual(self.current.resolve(), old.resolve())
 
     def test_preview_ignores_hidden_invalid_and_linked_projects(self):
         outside = self.root / "outside"

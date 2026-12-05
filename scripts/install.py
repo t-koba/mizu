@@ -8,6 +8,7 @@ import json
 import os
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
@@ -154,11 +155,29 @@ def command(argv, *, cwd=None, timeout=600):
     subprocess.run(list(map(str, argv)), cwd=cwd, check=True, timeout=timeout, stdin=subprocess.DEVNULL, stdout=sys.stderr)
 
 
+def _configuration_state(config_file: Path) -> str:
+    """Distinguish a missing config from an inaccessible or non-file path."""
+    try:
+        config_file.lstat()
+    except FileNotFoundError:
+        return "missing"
+    except OSError:
+        return "unavailable"
+    try:
+        info = config_file.stat()
+    except OSError:
+        return "unavailable"
+    return "file" if stat.S_ISREG(info.st_mode) else "unavailable"
+
+
 @contextlib.contextmanager
 def stopped(config_file: Path):
     with contextlib.ExitStack() as stack:
         config, projects, project_locks = None, [], []
-        if config_file.exists():
+        config_state = _configuration_state(config_file)
+        if config_state == "unavailable":
+            raise Denied("Installer configuration is unavailable or unreadable")
+        if config_state == "file":
             config = load(config_file)
             for path in sorted((config.data / "locks").glob("daemon-*.lock")):
                 stack.enter_context(lock(path, blocking=False))
@@ -315,9 +334,10 @@ def promote(args, release: Path):
 def staged_migration_report(config_file: Path) -> dict:
     """Read configuration for the preview, without requiring it to stage code."""
     try:
-        if not config_file.exists():
+        state = _configuration_state(config_file)
+        if state == "missing":
             return queue_identity_migration_report(None)
-        if config_file.is_file():
+        if state == "file":
             return queue_identity_migration_report(load(config_file))
     except (MizuError, OSError, ValueError, TypeError, RuntimeError):
         pass  # Do not expose config errors that may contain private paths.
