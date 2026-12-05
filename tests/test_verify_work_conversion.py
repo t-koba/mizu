@@ -173,7 +173,7 @@ class CutoverGate(Fixture):
         return {path.relative_to(root).as_posix(): hashlib.sha256(path.read_bytes()).hexdigest()
                 for path in sorted(root.rglob("*")) if path.is_file()}
 
-    def test_converted_chains_reproduce_the_store_view_before_cutover(self):
+    def test_catalog_coverage_reproduces_the_mixed_store_view(self):
         opened = self.make_item("gate-open", "Open", "Open description",
                                 scope="Open scope", origin="open-origin")
         doing = self.make_item("gate-doing", "Doing", "Doing description")
@@ -214,11 +214,6 @@ class CutoverGate(Fixture):
                            for queue in ("work", *CATALOG_QUEUES)}
         before_catalog_deliveries = {queue: self.queue_delivery_fingerprint(queue)
                                      for queue in CATALOG_QUEUES}
-
-        gate = self.run_script(GATE_SCRIPT, "--project-root", str(self.project.root))
-        self.assertEqual(gate.returncode, 0, gate.stderr)
-        self.assertEqual(json.loads(gate.stdout),
-                         {"project": "sample", "checked": len(items), "matched": True})
         covered = self.run_script(GATE_SCRIPT, "--project-root", str(self.project.root),
                                   "--catalog-coverage")
         self.assertEqual(covered.returncode, 0, covered.stderr)

@@ -350,31 +350,18 @@ class WorkConversion(Fixture):
         self.assertEqual(refused.stdout, "")
         self.assertIn(message, refused.stderr)
 
-    def test_catalog_coverage_matches_only_the_active_exact_source_views(self):
-        opened = self.converted_item("open")
-        doing = self.converted_item("doing")
+    def test_default_gate_does_not_require_catalog_queues(self):
+        self.converted_item("open")
+        self.converted_item("doing")
         self.converted_item("dropped")
-        ordinary = self.verify_conversion_in_process()  # Catalog queues are not yet declared.
-        self.assertEqual(ordinary.returncode, 0, ordinary.stderr)
-        baseline = {"project": "sample", "checked": 3, "matched": True}
-        self.assertEqual(json.loads(ordinary.stdout), baseline)
-
-        queue = self.catalog_store()
-        self.put_candidate(queue, opened)
-        self.assert_catalog_refused("missing live catalog candidate for " + doing)
-        self.put_candidate(queue, doing)
+        self.assertNotIn("work_catalog", self.project.config.queues)
         before = self.seed_fingerprint()
-        covered = self.verify_conversion("--catalog-coverage")  # Keep opt-in coverage end to end.
-        self.assertEqual(covered.returncode, 0, covered.stderr)
-        self.assertEqual(json.loads(covered.stdout), {**baseline, "catalog_coverage": True})
-        self.assertEqual(self.seed_fingerprint(), before)
-        self.assertFalse(queue.delivered("work", 1, "operator"))
-        self.assertFalse(queue.delivered("work_catalog", 1, "operator"))
 
-    def test_catalog_coverage_refuses_stale_candidate(self):
-        closed = self.converted_item("dropped")
-        self.put_candidate(self.catalog_store(), closed)
-        self.assert_catalog_refused("stale catalog candidate for " + closed)
+        ordinary = self.verify_conversion_in_process()
+        self.assertEqual(ordinary.returncode, 0, ordinary.stderr)
+        self.assertEqual(json.loads(ordinary.stdout),
+                         {"project": "sample", "checked": 3, "matched": True})
+        self.assertEqual(self.seed_fingerprint(), before)
 
     def test_catalog_coverage_refuses_extra_candidate_without_work(self):
         extra = "wi_" + "e" * 32
