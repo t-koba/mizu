@@ -45,11 +45,12 @@ still invokes the store-backed CI and proposal poll paths, and
 `work_item_resolution.reconcile` still reads `Project.work_items` to reopen
 blocked `code_change`, `object_resolved` and superseded `publication_ci` waits.
 `object_waits` separately validates `object_resolved` targets against history:
-missing is proved only by a complete item index plus no history, cycles and
-unavailable traversal fail closed, and evidence binds the target's selected
-terminal revision/state and canonical digest (including exhausted retirement).
-The queue equivalent must preserve these proofs separately from the waiter's
-status transition.
+missing is proved only by a complete item index plus no history;
+registration rejects self/cyclic edges and unavailable traversal, while
+resolution evidence binds the target's selected terminal revision/state and
+canonical digest (including exhausted retirement). The queue equivalent must
+preserve both registration guards and resolution proofs separately from the
+waiter's status transition; `work_view.py` replay alone is not the live guard.
 Result delivery and acknowledgement remain store-coupled too: `engine_dispatch`
 invokes `ci_waits.delivery` and `proposal_waits.delivery`, `unit_finish` validates
 selected wait tokens, and `engine_run` commits those acknowledgements through
