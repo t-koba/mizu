@@ -380,12 +380,19 @@ meaning is this policy.
 ## work_wait_results
 
 This is the Stage-3 target for receipt-backed wait outcomes, **not active
-before cutover**. The current store and source readers remain authoritative.
-The offline example exercises the queue-only producer without changing that
-authority. After cutover the temporary CI/VCS producer reads the
-queue-authoritative wait state and appends results here without reading or
-mutating the dedicated work store. Stage 5 replaces only the producer with
-declared driver operations; the message and reader contract stays the same.
+before cutover**. The daemon's live CI wait route (`ci_waits.poll`) and proposal
+poll route (`poll_proposals`) still discover or evaluate wait targets through
+`Project.work_items`; `schedule_receipt_waits` below has no runtime caller. The
+existing store and poll-to-mirror route therefore remain authoritative and are
+covered by their integration tests. This separation is intentional: the
+advisory catalog does not prove complete candidate coverage, and the fixture
+scheduler is not evidence of live VCS polling. Do not switch runtime authority
+or retire the dedicated store until cutover validation exercises
+queue-authoritative discovery and exact result delivery for each wait kind.
+After cutover the temporary CI/VCS producer reads queue-authoritative wait
+state and appends results here without reading or mutating the dedicated work
+store. Stage 5 replaces only the producer with declared driver operations; the
+message and reader contract stays the same.
 
 Only `host` can append; `role:worker` reads for handling and `host` reads to
 verify acknowledgements. Delivery wakes the worker to reconsider the wait,
