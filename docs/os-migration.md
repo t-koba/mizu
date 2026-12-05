@@ -63,9 +63,18 @@ Before cutover, verify exact queue/snapshot evidence for each active wait kind
 and complete full-source catalog coverage. This gate includes non-poller paths:
 `work_order` still reads `Project.work_items` for the open-order and ready
 projections used in prompts, while readiness, admission, CLI/finish and
-retention paths also remain store-backed. `services.event_watches` also
-watches legacy `work-items` and `waits` paths as coarse wake hints; those hints
-do not establish a due event. `daemon_runtime` also reads
+retention paths also remain store-backed. The role-facing `work_items_*`
+handlers (`work_item_operations` through `ContextWorkToolsMixin`) and operator
+`mizu work-items` command still read or mutate the store. Role reads include
+closed and by-ID history; role reopening requires the `work_items_reopen`
+capability and `completion_evidence.reopen_roles`. The CLI exposes
+inventory/change pages, event-delivery summaries, audit/repair and authorized
+operator reopening. Conversion and proof-view examples do not by themselves
+replace those capabilities; the cutover needs bounded queue history/replay
+audit, operator management and policy-granted equivalents for role reads and
+transitions.
+`services.event_watches` also watches legacy `work-items` and `waits` paths as
+coarse wake hints; those hints do not establish a due event. `daemon_runtime` also reads
 `work_item_waits.next_deadline(Project.work_items)` to wake at the next future,
 role-visible deadline. `work_order` captures per-role deadline delivery
 tokens keyed by item ID and revision for the opening page; `engine_run` commits
