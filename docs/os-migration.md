@@ -41,6 +41,17 @@ the current operator command, which still writes to the dedicated store, or
 activate queue authority. Queue wakes cannot target the operator principal;
 the example result can be read explicitly.
 
+Stage 3 must also preserve the project-level `work_item_wait_resolution`
+choice (`reopen`, default, or `manual`), currently consumed by the generic
+kernel's `work_item_resolution.reconcile`. The development example carries this
+choice in `examples/development/work_policy.toml`; after cutover, the
+userland work-wait reconciliation policy owns it, not the generic kernel. The
+parity gate uses the same eligible holder and exact proven wait in both modes:
+`reopen` appends the evidence-bearing transition while preserving holder and
+scope; `manual` leaves the item blocked for explicit holder action. Read-only
+projections and signal/result delivery or acknowledgement must not change
+status. A migration that drops either mode or changes the default is incomplete.
+
 Stage 5 is **not complete**. Three slices have been delivered: the
 `[vcs] default_branch` policy removed the hardcoded `"main"` literals from
 kernel behaviour, the `ci_head_state` prompt facts moved to an observation

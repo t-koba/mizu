@@ -354,3 +354,8 @@ capabilities = [..., "queues"]
 
 The declarations name `role:worker` and `role:auditor`; rename them to the
 roles of the deployment.
+
+Wait resolution is project-scoped, not part of the shared daemon config above.
+Merge [`work_policy.toml`](work_policy.toml) into the project's `project.toml`:
+`reopen` is the default; choose `manual` to leave proven waits blocked for an
+explicit holder transition.

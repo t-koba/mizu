@@ -1,0 +1,3 @@
+# Project-scoped development policy; merge this setting into project.toml,
+# not the shared daemon configuration.
+work_item_wait_resolution = "reopen" # alternative: "manual"
