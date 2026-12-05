@@ -489,7 +489,16 @@ transaction: if an error stops later admissions, retry with the same fixture
 inputs for any still-current wait. Waking, delivery, acknowledgement and
 resolution remain separate. Even when the pass exhausts the advisory catalog
 without an observed gap, the catalog itself does not prove global coverage.
-This is pre-cutover scheduling evidence only.
+This is pre-cutover scheduling evidence only. An integration fixture converts
+blocked `ci`, `publication_ci` and `proposal_merged` items to sealed chains,
+materializes their catalog candidates, and attempts this scheduler. Each
+attempt fails closed at the conditional append: the archival chain seal is a
+same-queue referrer of the final wait event, so that event is not a live leaf.
+The fixture leaves the immutable source unreceived, appends neither result nor
+ack, and leaves the dedicated work item unchanged. Treat this as an additional
+cutover gate, not queue readiness. A live handoff must preserve the exact wait
+and result references and an atomic append guarantee; do not bypass the leaf
+guard or infer that advisory catalog coverage solves it.
 
 `append_current_observation(queue_query, schema, store, observation,
 holder=..., receipt_lookup=..., source_record_lookup=..., clock=...,

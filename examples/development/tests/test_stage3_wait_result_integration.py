@@ -11,7 +11,10 @@ with patch.object(sys, "path", [str(ROOT / "tests"), str(ROOT),
                                 str(Path(__file__).resolve().parents[1]), *sys.path]):
     from support import Fixture
     from test_ci_waits import CiWaitFixture, SHA
-    from examples.development.work_catalog import QUEUE as CATALOG_QUEUE, catalog_id
+    from examples.development.convert_work import chain_plan
+    from examples.development.work_catalog import (
+        QUEUE as CATALOG_QUEUE, catalog_id, existing_candidate_write,
+    )
     from examples.development.work_view import (
         ConversionError, WAIT_RESOLUTION_REASON, project as replay_rows, project_thread,
     )
@@ -1044,3 +1047,118 @@ class QueueOnlyReceiptWaitTests(DeclaredWorkQueues, Fixture):
         self.assertFalse(self.wake.exists())
         for queue in (QUEUE, ACK_QUEUE):
             self.assertEqual(self.queues.read(queue, "host", cursor=0)["head"], 0)
+
+
+class ConvertedQueueReceiptWaitTests(DeclaredWorkQueues, Fixture):
+    """Converted sealed waits stay gated until a safe live handoff exists."""
+
+    def declared_vcs_overrides(self):
+        return {"ci_branch": "published", "poll_enabled": True, "poll_proposals_enabled": True,
+                "command": ["configured-adapter"], "observation_queue": "proposals"}
+
+    def setUp(self):
+        super().setUp()
+        self.store = self.project.work_items
+        snapshot = self.project.snapshots.get()
+        publication = Publication(
+            self.project.root, "a" * 40, snapshot["code_digest"], "published", "push",
+            projection=public_source_identity(snapshot["files"]))
+        intent, _ = publication.prepare("approval", "run")
+        publication.mark_dispatch()
+        self.receipt = publication.complete(
+            intent, SHA, snapshot_id=snapshot["id"], snapshots=self.project.snapshots)
+        self.shared = SharedRecords(self.root / "source-fixtures", {
+            "ci.wait": KindPolicy(frozenset({"host.ci"}), ci_waits._validate_record),
+            "proposal.wait": KindPolicy(frozenset({"host.vcs"}), proposal_waits._validate, maximum=8192),
+        })
+        self.message_lookup = partial(self.queues.message, actor="host")
+        self.proposal_state = {}
+
+    def _wait_input(self, kind):
+        publication_id = self.receipt["publication_id"]
+        if kind == "ci":
+            return {"kind": kind, "publication_id": publication_id, "checks": ["lint", "unit"]}
+        if kind == "publication_ci":
+            return {"kind": kind, "snapshot_id": self.receipt["snapshot_id"],
+                    "checks": ["lint", "unit"]}
+
+        row = {"id": "forge:owner/repo#1", "state": "open", "draft": False,
+               "head": {"repo": "owner/repo", "ref": "refs/heads/published", "sha": SHA},
+               "base": {"repo": "owner/repo", "ref": "refs/heads/main", "sha": "d" * 40}}
+        polled = poll_proposals(
+            self.config, self.project, self.proposal_state, now=1000, interval=15,
+            reader=Mock(return_value={"proposals": [row], "complete": True}))
+        self.assertTrue(polled["ok"], polled)
+        return {"kind": kind, "publication_id": publication_id, "proposal_id": row["id"]}
+
+    def _facts(self, kind, wait):
+        if kind == "proposal_merged":
+            proposal = {"id": wait["proposal_id"], "state": "merged", "draft": False,
+                        "head": wait["head"], "base": wait["base"]}
+            return {"complete": True, "proposals": [proposal]}
+        checks = [{"check": name, "sha": SHA, "state": "failure", "run": f"run-{name}"}
+                  for name in wait["checks"]]
+        return {"complete": True, "branch": "published", "sha": SHA,
+                "checks": [{"check": "unrequested", "sha": SHA, "state": "success",
+                            "run": "run-unrequested"}, *reversed(checks)]}
+
+    def _converted_thread_and_candidate(self, item):
+        project, messages = chain_plan(self.project.root, item["id"], self.schema)
+        self.assertEqual(project, "sample")
+        for message in messages:
+            self.queues.append("work", message["body"], "host",
+                               refs=message.get("refs", []), id=message["id"])
+        thread = project_thread(self.query, item["id"], self.schema,
+                                message_lookup=self.message_lookup)
+        self.assertEqual(thread["item"]["wait"], item["wait"])
+        candidate = existing_candidate_write(
+            self.query, self.schema, item["id"], message_lookup=self.message_lookup)
+        self.queues.append(CATALOG_QUEUE, candidate["body"], WORKER,
+                           refs=candidate["refs"], id=candidate["id"])
+        return thread
+
+    def test_sealed_converted_waits_fail_closed_until_live_handoff(self):
+        for kind in ("ci", "publication_ci", "proposal_merged"):
+            with self.subTest(kind=kind):
+                wait_input = self._wait_input(kind)
+                seed = self.store.create(
+                    actor="worker", idempotency_key=f"converted-{kind}",
+                    title="Converted receipt wait", description="Queue-only integration fixture")
+                item_id = seed["record"]["work_item"]["id"]
+                self.store.transition(item_id, expected_rev=1, status="blocked", actor="worker",
+                                      wait=wait_input)
+                item = self.store.get(item_id)
+                thread = self._converted_thread_and_candidate(item)
+                event = thread["events"][-1][0]
+                facts = self._facts(kind, item["wait"])
+                seen = []
+
+                def observe(candidate_id, current_wait):
+                    if candidate_id != item_id:
+                        return None
+                    seen.append((candidate_id, current_wait))
+                    return self.receipt["publication_id"], facts
+
+                # The conversion seal refers to the final wait event. The fixture
+                # scheduler's atomic append requires that event to be a live leaf,
+                # so a sealed archival chain must not be mistaken for a cutover-ready
+                # runtime thread.
+                with patch.object(Project, "work_items", create=True, new_callable=PropertyMock,
+                                  side_effect=AssertionError("queue scheduler read protected work store")):
+                    with self.assertRaisesRegex(Denied, "Exact append reference is no longer the tail"):
+                        schedule_receipt_waits(
+                            self.query, self.schema, self.queues, read_observation=observe,
+                            receipt_lookup=partial(Publication.read_receipt, self.project.root),
+                            source_store=self.shared, observed_at=STAMP,
+                            snapshot_lookup=None)
+
+                self.assertEqual(seen, [(item_id, item["wait"])])
+                source_kind = "ci" if kind == "publication_ci" else kind
+                record_id = "stage3-fixture-wait:" + digest(canonical([event["id"], source_kind]))[:32]
+                envelope, record_digest = self.shared.get(record_id)
+                self.assertEqual(envelope["subject"],
+                                 {"work_item": item_id, "rev": item["rev"], "holder": "worker"})
+                self.assertFalse(self.shared.received("worker", record_id, record_digest))
+                self.assertEqual(self.queues.read(QUEUE, "host", cursor=0)["messages"], [])
+                self.assertEqual(self.queues.read(ACK_QUEUE, "host", cursor=0)["messages"], [])
+                self.assertEqual(self.store.get(item_id), item)  # refusal is not work resolution

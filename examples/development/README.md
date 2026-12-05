@@ -27,10 +27,16 @@ nothing here specially.
   to current waits on verified active catalog candidates using an injected
   fixture reader. Neither helper uses the dedicated work store. The advisory
   catalog does not prove global coverage; the pass is pre-cutover scheduling
-  evidence only. Live `ci_waits.poll` and `poll_proposals` still route wait
-  observations through `Project.work_items`; neither is wired to this fixture
-  scheduler. Keep that authority until cutover verifies queue-only discovery
-  and result delivery. For legacy deliveries, `append_current_observation`
+  evidence only. An end-to-end fixture converts store-backed waits of all three
+  kinds and confirms that the chain seal references the final wait event, so
+  the guarded result append refuses the sealed thread; no result is appended,
+  the source remains unreceived and work status stays unchanged. This is an
+  additional cutover gate: preserve the exact wait/result binding and atomic
+  append guarantee in a live handoff before claiming queue readiness. Live
+  `ci_waits.poll` and `poll_proposals` still route wait observations through
+  `Project.work_items`; neither is wired to this fixture scheduler. Keep that
+  authority until cutover verifies queue-only discovery and result delivery.
+  For legacy deliveries, `append_current_observation`
   only prepares a result; `mirror_current_observation` receipts the exact
   source after verifying the stored copy or proving from replay that its exact
   wait was superseded.
