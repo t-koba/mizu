@@ -1,4 +1,4 @@
-"""Build, validate and retire Stage-3 wait results without resolving waits."""
+"""Build, replay and retire Stage-3 wait results without resolving waits."""
 from __future__ import annotations
 
 import datetime as dt
@@ -7,6 +7,7 @@ from collections.abc import Callable
 
 from mizu.fs import canonical, digest, loads_finite
 from mizu.kernel import QueueStore
+from mizu.kernel.queue_query import MAX_CURSOR_CHARS
 from mizu.kernel.queues import INTEGER_LIMIT
 from mizu.message_acks import Source
 
@@ -18,16 +19,18 @@ MAX_DETAIL = 131072
 _ITEM = re.compile(r"wi_[0-9a-f]{32}")
 _ID = re.compile(r"[0-9a-f]{32}")
 _DIGEST = re.compile(r"[0-9a-f]{64}")
-_WAIT_KINDS = {"ci": ("ci", "publication_ci"),
-               "publication_recorded": ("publication_ci",),
-               "proposal_merged": ("proposal_merged",)}
+_RESULT_KINDS = {"ci": ("ci",), "publication_ci": ("publication_recorded", "ci"),
+                 "proposal_merged": ("proposal_merged",)}
+_PAGE_SIZE = 16
+_MAX_PAGES = 16
+_QUERY_FIELDS = frozenset({"seq", "queue", "id", "author", "removed", "message"})
 _FIELDS = {"kind", "work_item", "wait_event", "wait_rev", "holder", "wait_digest",
            "source_digest", "observed_at", "detail"}
 _ACK_FIELDS = {"source_queue", "source_id", "source_digest", "source_refs_digest", "ack_token", "principal"}
 _MESSAGE_FIELDS = {"queue", "seq", "id", "author", "at", "deliver_at", "refs", "body"}
 
 
-def _binding(kind: str, event: object, holder: str) -> dict:
+def _wait_binding(event: object, holder: str) -> tuple[dict, tuple[str, ...]]:
     body = event.get("body") if isinstance(event, dict) else None
     if (not isinstance(body, dict) or event.get("queue") != "work"
             or body.get("kind") != "wait" or not isinstance(body.get("body"), str)):
@@ -36,6 +39,7 @@ def _binding(kind: str, event: object, holder: str) -> dict:
     if (not isinstance(item, str) or not _ITEM.fullmatch(item)
             or not isinstance(event_id, str) or not _ID.fullmatch(event_id)
             or type(rev) is not int or not 1 <= rev <= 256
+            or body.get("status") not in {"blocked", "doing"}
             or holder != _HOLDER or body.get("holder", holder) != holder):
         raise ValueError("invalid work wait binding")
     try:
@@ -43,11 +47,18 @@ def _binding(kind: str, event: object, holder: str) -> dict:
         wait_digest = digest(canonical(wait))
     except (ValueError, RecursionError):
         raise ValueError("invalid work wait JSON") from None
-    if (not isinstance(kind, str) or kind not in _WAIT_KINDS
-            or not isinstance(wait, dict) or wait.get("kind") not in _WAIT_KINDS[kind]):
+    wait_kind = wait.get("kind") if isinstance(wait, dict) else None
+    if not isinstance(wait_kind, str) or wait_kind not in _RESULT_KINDS:
+        raise ValueError("unsupported work wait kind for results")
+    return ({"work_item": item, "wait_event": event_id, "wait_rev": rev,
+             "holder": holder, "wait_digest": wait_digest}, _RESULT_KINDS[wait_kind])
+
+
+def _binding(kind: str, event: object, holder: str) -> dict:
+    binding, allowed = _wait_binding(event, holder)
+    if kind not in allowed:
         raise ValueError("result kind does not match the work wait kind")
-    return {"kind": kind, "work_item": item, "wait_event": event_id, "wait_rev": rev,
-            "holder": holder, "wait_digest": wait_digest}
+    return {"kind": kind, **binding}
 
 
 def _timestamp(value: object) -> None:
@@ -109,6 +120,101 @@ def validate_result(row: object, wait_event: dict, *, holder: str) -> dict:
     if body["source_digest"] != source_digest or row.get("id") != _result_id(body):
         raise ValueError("result source digest or deterministic id does not match")
     return detail
+
+
+def read_current_results(queue_query: Callable[[dict], dict], message_read: Callable[[str], dict | None],
+                         wait_event: dict, *, holder: str) -> list[tuple[dict, dict]]:
+    """Return (delivered message with original ack_token, decoded detail) pairs.
+
+    Use authorized readers and the exact current wait and holder established
+    by complete work_view replay. The result index cannot establish currency.
+    Exhaust the non-consuming query before requesting any deliveries. A
+    failure returns no results; point reads already made still count as
+    deliveries, not acknowledgements. Neither reader establishes source truth
+    or changes work status.
+    """
+    binding, _ = _wait_binding(wait_event, holder)
+    query = {"scope": {"field": "body.wait_event", "value": binding["wait_event"]},
+             "select": sorted(_QUERY_FIELDS), "limit": _PAGE_SIZE, "count": True}
+    args = {"queue": QUEUE, "query": query}
+    cursor = view_at = None
+    cursors, ids = set(), set()
+    candidates = []
+    previous_seq = INTEGER_LIMIT + 1
+    for _ in range(_MAX_PAGES):
+        page = queue_query(args if cursor is None else {**args, "cursor": cursor})
+        if (not isinstance(page, dict) or not {"view_at", "next", "pending", "more", "count"} <= page.keys()
+                or not isinstance(page.get("rows"), list) or len(page["rows"]) > _PAGE_SIZE):
+            raise ValueError("malformed wait result query page")
+        stamp = page["view_at"]
+        _timestamp(stamp)
+        if view_at is not None and stamp != view_at:
+            raise ValueError("inconsistent wait result query view_at")
+        view_at = stamp
+        cursor = page["next"]
+        if cursor is None:
+            if page["pending"] is not False or page["more"] is not False:
+                raise ValueError("wait result query history is incomplete")
+        elif (not isinstance(cursor, str) or not cursor.strip() or len(cursor) > MAX_CURSOR_CHARS
+              or cursor in cursors or page["pending"] is not True or page["more"] is not None
+              or page["count"] is not None):
+            raise ValueError("invalid wait result query continuation")
+        cursors.add(cursor)
+
+        for row in page["rows"]:
+            if not isinstance(row, dict) or row.keys() != _QUERY_FIELDS or row["queue"] != QUEUE:
+                raise ValueError("malformed wait result query row")
+            seq, identifier, message = row["seq"], row["id"], row["message"]
+            if (type(seq) is not int or not 1 <= seq < previous_seq
+                    or not isinstance(identifier, str) or not _ID.fullmatch(identifier) or identifier in ids):
+                raise ValueError("invalid wait result query order or identity")
+            previous_seq = seq
+            ids.add(identifier)
+            if row["removed"] is True and message is None and row["author"] is None:
+                continue  # An indexed tombstone is retired, not deliverable.
+            if (row["removed"] is not False or row["author"] != "host"
+                    or not isinstance(message, dict) or set(message) != {"body", "refs"}
+                    or not isinstance(message["body"], dict) or type(message["body"].get("wait_rev")) is not int
+                    or not isinstance(message["refs"], list)):
+                raise ValueError("malformed or unavailable live wait result query row")
+            if message["body"].get("wait_event") != binding["wait_event"]:
+                raise ValueError("wait result query row is outside the exact wait event scope")
+            candidates.append({"queue": QUEUE, "seq": seq, "id": identifier,
+                               "author": row["author"], **message})
+
+        if cursor is None:
+            if type(page["count"]) is not int or page["count"] != len(ids):
+                raise ValueError("wait result query count does not match its history")
+            break
+    else:
+        raise ValueError(f"wait result query exceeds {_MAX_PAGES} pages")
+
+    kinds, details = set(), []
+    for candidate in candidates:
+        detail = validate_result(candidate, wait_event, holder=holder)
+        kind = candidate["body"]["kind"]
+        if kind in kinds:
+            raise ValueError(f"duplicate live wait result kind: {kind}")
+        kinds.add(kind)
+        details.append(detail)
+
+    results = []
+    for candidate, detail in zip(candidates, details, strict=True):
+        delivery = message_read(candidate["id"])
+        if (not isinstance(delivery, dict) or set(delivery) != _MESSAGE_FIELDS | {"ack_token"}
+                or "removed" in delivery
+                or any(delivery.get(key) != value for key, value in candidate.items())):
+            raise ValueError("exact wait result delivery is unavailable or differs from the query")
+        _timestamp(delivery["at"])
+        if delivery["deliver_at"] is not None:
+            _timestamp(delivery["deliver_at"])
+        token = delivery["ack_token"]
+        expected = Source(QUEUE, delivery["id"], digest(canonical(delivery["body"])),
+                          digest(canonical(delivery["refs"])), ACK_QUEUE).token(_ROLE)
+        if token != expected:
+            raise ValueError("wait result delivery has no exact ack_token")
+        results.append((delivery, detail))
+    return results
 
 
 def _read_exact(store: QueueStore, queue: str, message_id: str) -> dict:

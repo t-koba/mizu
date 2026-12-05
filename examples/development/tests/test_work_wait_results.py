@@ -1,8 +1,10 @@
 """The example receipt result contract and its declared queue."""
 import hashlib
 from pathlib import Path
+import sys
 import tempfile
 import tomllib
+from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, call, patch
 
@@ -10,10 +12,10 @@ from mizu.errors import Denied
 from mizu.fs import canonical, digest
 from mizu.kernel import QueueStore, parse_queues
 from mizu.kernel.queue_query import query_queue
-from mizu.message_acks import Source
+from mizu.message_acks import Source, UnitHandoffs
 
 from examples.development.work_wait_results import (
-    ACK_QUEUE, MAX_DETAIL, QUEUE, build_result, process_ack, validate_result,
+    ACK_QUEUE, MAX_DETAIL, QUEUE, build_result, process_ack, read_current_results, validate_result,
 )
 
 WORKER = "role:worker"
@@ -131,8 +133,13 @@ class WaitResultShape(unittest.TestCase):
 class DeclaredWaitResults(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        path = Path(__file__).resolve().parents[1] / "queues.toml"
-        cls.queues = parse_queues(tomllib.loads(path.read_text(encoding="utf-8"))["queues"])
+        example = Path(__file__).resolve().parents[1]
+        with patch.object(sys, "path", [str(example), *sys.path]):
+            from examples.development import work_view
+        cls.view = work_view
+        declarations = tomllib.loads((example / "queues.toml").read_text(encoding="utf-8"))["queues"]
+        cls.queues = parse_queues(declarations)
+        cls.work_schema = declarations["work"]["schema"]
 
     def setUp(self):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
@@ -217,6 +224,161 @@ class DeclaredWaitResults(unittest.TestCase):
             store.remove(first["id"], WORKER)
         self.assertEqual(store.read("work", "host", cursor=0)["messages"], work)
         self.assertEqual(store.read(ACK_QUEUE, "host", cursor=0)["messages"], [])
+
+    def query(self, args):
+        return query_queue(self.store, args["queue"], WORKER, query=args["query"], cursor=args.get("cursor"))
+
+    def delivery_reader(self):
+        handoffs = UnitHandoffs()
+        context = SimpleNamespace(config=SimpleNamespace(queues=self.queues), role=SimpleNamespace(name="worker"))
+
+        def read(identifier):
+            message = self.store.message(identifier, WORKER, unit="replay-results")
+            handoffs.handoff(handoffs.result(context, "message_read", message))
+            return message
+
+        return Mock(side_effect=read), handoffs
+
+    @patch("examples.development.work_wait_results._PAGE_SIZE", 1)
+    def test_replays_exact_deliveries_after_exhaustion_without_changing_work(self):
+        before = self.view.project_thread(self.query, ITEM, self.work_schema)
+        event, _ = before["events"][-1]
+        self.assertEqual((event["id"], before["item"]["status"]), (WAIT, "blocked"))
+        details = {"publication_recorded": {"publication_id": PUBLICATION},
+                   "ci": {"sha": SHA, "trust": "external-untrusted"}}
+        live = [self.store.append(QUEUE, actor="host", **build(kind, event, detail))
+                for kind, detail in details.items()]
+        retired = self.store.append(QUEUE, actor="host", **build(event=event, detail={"retired": True}))
+        self.store.remove(retired["id"], "operator")
+        read, handoffs = self.delivery_reader()
+        pages = []
+
+        def query(args):
+            self.assertEqual(args["queue"], QUEUE)
+            self.assertEqual(args["query"]["scope"], {"field": "body.wait_event", "value": WAIT})
+            self.assertEqual(args.get("cursor"), pages[-1]["next"] if pages else None)
+            read.assert_not_called()
+            page = self.query(args)
+            pages.append(page)
+            for row in live:
+                self.assertFalse(self.store.delivered(QUEUE, row["seq"], WORKER))
+            return page
+
+        results = read_current_results(query, read, event, holder=before["item"]["holder"])
+        self.assertEqual([page["pending"] for page in pages], [True, True, False])
+        self.assertEqual(pages[0]["rows"][0]["id"], retired["id"])
+        self.assertIs(pages[0]["rows"][0]["removed"], True)
+        self.assertEqual(read.call_args_list, [call(row["id"]) for row in reversed(live)])
+        for (message, detail), row in zip(results, reversed(live), strict=True):
+            binding = Source(QUEUE, row["id"], digest(canonical(row["body"])),
+                             digest(canonical(row["refs"])), ACK_QUEUE)
+            self.assertEqual(message, {**row, "ack_token": binding.token("worker")})
+            self.assertIn(message["ack_token"], handoffs.delivered)
+            self.assertTrue(self.store.delivered(QUEUE, row["seq"], WORKER))
+            self.assertEqual(detail, details[row["body"]["kind"]])
+        self.assertEqual(self.view.project_thread(self.query, ITEM, self.work_schema), before)
+        self.assertEqual(self.store.read(ACK_QUEUE, "host", cursor=0)["messages"], [])
+
+    @patch("examples.development.work_wait_results._PAGE_SIZE", 1)
+    def test_rejects_bounded_incomplete_or_inconsistent_pages_before_delivery(self):
+        for kind in ("publication_recorded", "ci"):
+            self.store.append(QUEUE, actor="host", **build(kind, self.event))
+        read, _ = self.delivery_reader()
+        query = Mock(side_effect=self.query)
+        with patch("examples.development.work_wait_results._MAX_PAGES", 1):
+            with self.assertRaisesRegex(ValueError, "exceeds 1 pages"):
+                read_current_results(query, read, self.event, holder=WORKER)
+        query.assert_called_once()
+        for changes in ({"view_at": STAMP}, {"pending": True}, {"more": True}, {"rows": []},
+                        {"rows": [{"removed": True}]}, {"repeat_cursor": True}, {"repeat_row": True}):
+            def changed_query(args):
+                page = self.query(args)
+                if "cursor" not in args:
+                    first.update(page)
+                    return page
+                if "repeat_cursor" in changes:
+                    return {**page, "next": first["next"], "pending": True, "more": None, "count": None}
+                if "repeat_row" in changes:
+                    return {**page, "rows": first["rows"]}
+                return {**page, **changes}
+
+            first = {}
+            with self.subTest(changes=changes), self.assertRaises(ValueError):
+                read_current_results(changed_query, read, self.event, holder=WORKER)
+        read.assert_not_called()
+
+    def test_replays_only_the_selected_current_wait_and_holder(self):
+        self.store.append(QUEUE, actor="host", **build(event=self.event))
+        transition = self.store.append("work", {"kind": "transition", "item": ITEM, "rev": 3, "status": "doing",
+                                                "title": "Example", "holder": WORKER}, WORKER, refs=[WAIT])
+        current = self.store.append("work", {**wait_body("ci", rev=3), "status": "doing"}, WORKER,
+                                    refs=[transition["id"]])
+        thread = self.view.project_thread(self.query, ITEM, self.work_schema)
+        event, _ = thread["events"][-1]
+        holder = thread["item"]["holder"]
+        self.assertEqual(event["id"], current["id"])
+        read, _ = self.delivery_reader()
+        self.assertEqual(read_current_results(self.query, read, event, holder=holder), [])
+        with self.assertRaises(ValueError):
+            read_current_results(self.query, read, event, holder="role:other")
+        with self.assertRaises(ValueError):
+            read_current_results(self.query, read, {**event, "body": {**event["body"], "status": "done"}},
+                                 holder=holder)
+        read.assert_not_called()
+
+        def wrong_scope(args):
+            query = {**args["query"], "scope": {"field": "body.wait_event", "value": WAIT}}
+            return self.query({**args, "query": query})
+
+        with self.assertRaisesRegex(ValueError, "outside the exact wait event scope"):
+            read_current_results(wrong_scope, read, event, holder=holder)
+        read.assert_not_called()
+        fresh = self.store.append(QUEUE, actor="host", **build(event=event))
+        self.assertEqual([msg["id"] for msg, _ in read_current_results(self.query, read, event, holder=holder)],
+                         [fresh["id"]])
+
+    @patch("examples.development.work_wait_results._PAGE_SIZE", 1)
+    def test_rejects_malformed_and_duplicate_live_results(self):
+        read, _ = self.delivery_reader()
+        for changes in ({"kind": "proposal_merged"}, {"wait_rev": 1}, {"holder": "role:other"},
+                        {"source_digest": "0" * 64}):
+            result = build(event=self.event, detail=changes)
+            result["body"].update(changes)
+            row = self.store.append(QUEUE, actor="host", **result)
+            with self.subTest(changes=changes), self.assertRaises(ValueError):
+                read_current_results(self.query, read, self.event, holder=WORKER)
+            self.store.remove(row["id"], "host")
+        for detail in ({"a": 1}, {"a": 2}):
+            self.store.append(QUEUE, actor="host", **build(event=self.event, detail=detail))
+        with self.assertRaisesRegex(ValueError, "duplicate live wait result kind: ci"):
+            read_current_results(self.query, read, self.event, holder=WORKER)
+        read.assert_not_called()
+
+    def test_requires_exact_available_point_read_with_delivery_token(self):
+        row = self.store.append(QUEUE, actor="host", **build(event=self.event))
+        read, _ = self.delivery_reader()
+        delivered = read(row["id"])
+        for changed in (None, row, {**delivered, "ack_token": "bad"},
+                        {**delivered, "seq": delivered["seq"] + 1},
+                        {**delivered, "queue": "work"}, {**delivered, "id": WAIT},
+                        {**delivered, "author": WORKER}, {**delivered, "refs": []},
+                        {**delivered, "body": {**row["body"], "observed_at": "2026-01-02T00:00:00+00:00"}}):
+            with self.subTest(changed=changed), self.assertRaises(ValueError):
+                read_current_results(self.query, lambda _: changed, self.event, holder=WORKER)
+
+        def removed_after_query(identifier):
+            self.store.remove(identifier, "host")
+            return read(identifier)
+
+        with self.assertRaisesRegex(ValueError, "exact wait result delivery is unavailable"):
+            read_current_results(self.query, removed_after_query, self.event, holder=WORKER)
+        pending = self.store.append(QUEUE, actor="host", deliver_at="2999-01-01T00:00:00+00:00",
+                                    **build(event=self.event, detail={"later": True}))
+        read.reset_mock()
+        with self.assertRaisesRegex(ValueError, "unavailable live wait result query row"):
+            read_current_results(self.query, read, self.event, holder=WORKER)
+        read.assert_not_called()
+        self.assertFalse(self.store.delivered(QUEUE, pending["seq"], WORKER))
 
     def test_ack_queue_enforces_host_write_and_refs_digest_schema(self):
         source, ack = self.seed_ack()

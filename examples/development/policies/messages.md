@@ -409,6 +409,27 @@ host authorship and the digests establish delivery provenance and byte
 bindings, not the independent truth of CI or VCS observations. Source
 verification and any later work transition are separate from delivery.
 
+The example reader `read_current_results(queue_query, message_read, wait_event,
+holder=...)` expects the exact **current** event and holder from complete
+`work_view` replay. It cannot establish that a supplied event is still current.
+It queries only the `body.wait_event` index for that event ID: up to 16 pages
+of at most 16 rows each, with a stable `view_at`, a complete cursor chain and
+an exhausted count matching the returned rows. Indexed removal tombstones
+are retired, never delivered. If the query is incomplete or hits its bound
+before exhaustion, the reader does not use a partial result or scan the queue.
+
+This query is non-consuming. Only after exhaustion does the reader call the
+authorized `message_read(id)` for each live candidate; the delivered queue,
+ID, author, body and refs must exactly match the query. The return value is a
+list of `(delivered_message, decoded_detail)` pairs in descending sequence
+order. Each message keeps its original kernel-provided `ack_token`: the
+query supplies no ack selection, and only the exact delivered point read
+supplies the token for later explicit selection. Duplicate live results of the
+same kind, malformed bindings or unavailable deliveries fail the whole read.
+A point read already made can still count as delivery; it is not an
+acknowledgement. On retry, replay the current wait and restart the query at the
+first page. Neither reader interprets source facts or writes a work transition.
+
 ## work_wait_result_acks
 
 When the worker has handled a result, it selects the result's delivered
