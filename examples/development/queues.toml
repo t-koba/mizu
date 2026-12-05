@@ -63,6 +63,7 @@ retain_days = 0         # no age-based expiry
 remove = ["host", "operator"]
 replace = []            # immutable; retry the exact id, body and refs
 query_indexes = ["kind", "work_item", "wait_event"]
+query_live_indexes = ["wait_event"]
 [queues.work_wait_results.schema]
 kind = {type = "string", values = ["ci", "publication_recorded", "proposal_merged"], required = true}
 work_item = {type = "string", max = 35, required = true}

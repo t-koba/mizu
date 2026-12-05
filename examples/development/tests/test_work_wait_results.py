@@ -256,6 +256,7 @@ class DeclaredWaitResults(unittest.TestCase):
         def query(args):
             self.assertEqual(args["queue"], QUEUE)
             self.assertEqual(args["query"]["scope"], {"field": "body.wait_event", "value": WAIT})
+            self.assertEqual(args["query"]["where"], {"op": "eq", "field": "removed", "value": False})
             self.assertEqual(args.get("cursor"), pages[-1]["next"] if pages else None)
             read.assert_not_called()
             page = self.query(args)
@@ -265,9 +266,10 @@ class DeclaredWaitResults(unittest.TestCase):
             return page
 
         results = read_current_results(query, read, event, holder=before["item"]["holder"])
-        self.assertEqual([page["pending"] for page in pages], [True, True, False])
-        self.assertEqual(pages[0]["rows"][0]["id"], retired["id"])
-        self.assertIs(pages[0]["rows"][0]["removed"], True)
+        self.assertEqual([page["pending"] for page in pages], [True, False])
+        self.assertEqual([row["id"] for page in pages for row in page["rows"]],
+                         [row["id"] for row in reversed(live)])
+        self.assertTrue(all(row["removed"] is False for page in pages for row in page["rows"]))
         self.assertEqual(read.call_args_list, [call(row["id"]) for row in reversed(live)])
         for (message, detail), row in zip(results, reversed(live), strict=True):
             binding = Source(QUEUE, row["id"], digest(canonical(row["body"])),
@@ -278,6 +280,21 @@ class DeclaredWaitResults(unittest.TestCase):
             self.assertEqual(detail, details[row["body"]["kind"]])
         self.assertEqual(self.view.project_thread(self.query, ITEM, self.work_schema), before)
         self.assertEqual(self.store.read(ACK_QUEUE, "host", cursor=0)["messages"], [])
+
+    def test_retired_results_do_not_consume_the_current_wait_page_bound(self):
+        event = self.event
+        for index in range(257):
+            retired = self.store.append(QUEUE, actor="host",
+                                       **build(event=event, detail={"retired": index}))
+            self.store.remove(retired["id"], "host")
+        current = self.store.append(QUEUE, actor="host",
+                                    **build("ci", event, {"current": True}))
+        read, _ = self.delivery_reader()
+        results = read_current_results(self.query, read, event, holder=WORKER)
+        self.assertEqual(len(results), 1)
+        self.assertEqual(results[0][0]["id"], current["id"])
+        self.assertEqual(results[0][1], {"current": True})
+        self.assertEqual(read.call_args_list, [call(current["id"])])
 
     @patch("examples.development.work_wait_results._PAGE_SIZE", 1)
     def test_rejects_bounded_incomplete_or_inconsistent_pages_before_delivery(self):

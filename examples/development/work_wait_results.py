@@ -146,6 +146,7 @@ def read_current_results(queue_query: Callable[[dict], dict], message_read: Call
     """
     binding, _ = _wait_binding(wait_event, holder)
     query = {"scope": {"field": "body.wait_event", "value": binding["wait_event"]},
+             "where": {"op": "eq", "field": "removed", "value": False},
              "select": sorted(_QUERY_FIELDS), "limit": _PAGE_SIZE, "count": True}
     args = {"queue": QUEUE, "query": query}
     cursor = view_at = None
@@ -181,8 +182,6 @@ def read_current_results(queue_query: Callable[[dict], dict], message_read: Call
                 raise ValueError("invalid wait result query order or identity")
             previous_seq = seq
             ids.add(identifier)
-            if row["removed"] is True and message is None and row["author"] is None:
-                continue  # An indexed tombstone is retired, not deliverable.
             if (row["removed"] is not False or row["author"] != "host"
                     or not isinstance(message, dict) or set(message) != {"body", "refs"}
                     or not isinstance(message["body"], dict) or type(message["body"].get("wait_rev")) is not int

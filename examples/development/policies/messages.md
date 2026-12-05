@@ -439,11 +439,13 @@ of external observations or authority to resolve waits.
 The example reader `read_current_results(queue_query, message_read, wait_event,
 holder=...)` expects the exact **current** event and holder from complete
 `work_view` replay. It cannot establish that a supplied event is still current.
-It queries only the `body.wait_event` index for that event ID: up to 16 pages
-of at most 16 rows each, with a stable `view_at`, a complete cursor chain and
-an exhausted count matching the returned rows. Indexed removal tombstones
-are retired, never delivered. If the query is incomplete or hits its bound
-before exhaustion, the reader does not use a partial result or scan the queue.
+It queries the `body.wait_event` index with an explicit `removed=false`
+predicate. The queue's live index excludes retained tombstones from the page
+and count bounds, so acknowledging old results cannot crowd a current result
+out of the bounded read. It permits up to 16 pages of at most 16 live rows,
+with a stable `view_at`, complete cursor chain and exhausted count matching the
+rows. If the query is incomplete or hits its bound before exhaustion, the
+reader does not use a partial result or scan the queue.
 
 This query is non-consuming. Only after exhaustion does the reader call the
 authorized `message_read(id)` for each live candidate; the delivered queue,
