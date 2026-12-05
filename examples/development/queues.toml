@@ -54,13 +54,14 @@ proof = {type = "digest"}
 # the emitter and replay both enforce the stricter byte bound.
 proof_bundle = {type = "string", max = 131593}
 
-[queues.work_open_requests] # immutable operator input for Stage-3 blocked-to-open
+[queues.work_open_requests] # operator input for Stage-3 blocked-to-open
 write = ["operator"]
 read = ["role:worker", "operator", "host"]
 wake = ["role:worker"]
-retain_days = 0
+retain_days = 0         # successful work transitions need the original request body
+operation_retain_days = 30 # removal retries and tombstones have a bounded lifetime
 replace = []
-remove = []            # live replay needs the original request body
+remove = ["operator"]   # use the refusal-only retirement planner before removal
 query_indexes = ["item"] # retries rediscover delivered requests per work item
 [queues.work_open_requests.schema]
 item = {type = "string", max = 35, required = true}
@@ -71,10 +72,13 @@ reason = {type = "string", max = 4000, required = true} # helper requires nonbla
 write = ["role:worker"]
 read = ["operator", "host", "role:worker"] # worker reads the exact result for retry
 retain_days = 0
+operation_retain_days = 30 # explicit removals remain retryable for a bounded period
 replace = []
-remove = ["operator"] # policy: only after handling and retiring the retry
+remove = ["operator"] # refusals only; keep success receipts for replay
 [queues.work_open_results.schema]
 request = {type = "id", required = true}
+item = {type = "string", max = 35, required = true}
+expected_rev = {type = "integer", min = 1, max = 255, required = true}
 outcome = {type = "string", values = ["opened", "missing", "stale", "nonblocked", "exhausted"], required = true}
 observed_rev = {type = "integer", min = 1, max = 256}
 transition = {type = "id"}

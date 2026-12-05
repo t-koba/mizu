@@ -71,8 +71,10 @@ def transition_args(request: dict, current: dict, tail: str) -> dict:
     }}
 
 
-def _result(request_id: str, outcome: str, rev: int | None, transition: str | None = None) -> dict:
-    body = {"request": request_id, "outcome": outcome}
+def _result(request_id: str, item: str, expected_rev: int, outcome: str,
+            rev: int | None, transition: str | None = None) -> dict:
+    body = {"request": request_id, "item": item, "expected_rev": expected_rev,
+            "outcome": outcome}
     refs = [request_id]
     if rev is not None:
         body["observed_rev"] = rev
@@ -82,9 +84,11 @@ def _result(request_id: str, outcome: str, rev: int | None, transition: str | No
     return {"id": result_id(request_id), "body": body, "refs": refs}
 
 
-def _check_result(result: dict, request_id: str, expected_rev: int, opened: dict | None) -> None:
+def _check_result(result: dict, request_id: str, item: str, expected_rev: int,
+                  opened: dict | None) -> None:
     if (not isinstance(result, dict) or result.get("queue") != RESULTS
             or result.get("author") != WORKER or result.get("removed", False) is not False
+            or type(result.get("seq")) is not int or result["seq"] < 1
             or "replaced_by" in result or "replaces" in result or not isinstance(result.get("body"), dict)):
         raise ConversionError("open result is not a live authenticated worker result")
     body = result["body"]
@@ -98,9 +102,102 @@ def _check_result(result: dict, request_id: str, expected_rev: int, opened: dict
                 or outcome == "nonblocked" and rev == expected_rev
                 or outcome == "exhausted" and rev == MAX_REVISIONS)):
             raise ConversionError("invalid open refusal result")
-        opened = _result(request_id, outcome, rev)
-    if any(result.get(key) != value for key, value in opened.items()):
+        opened = _result(request_id, item, expected_rev, outcome, rev)
+    if (result.get("id") != opened["id"] or body != opened["body"]
+            or result.get("refs") != opened["refs"]):
         raise ConversionError("open result does not match its exact work/request binding")
+
+
+def plan_request_retirement(request: dict, result: dict, thread: dict | None,
+                            referrers: list[dict], *, refs_complete: bool) -> tuple[str, ...]:
+    """Return the safe operator-removal order for one handled refusal.
+
+    Supply the exact request and live worker result, the complete validated
+    ``work_view.project_thread`` for its item (None only when a complete query
+    proves the item absent), and every incoming reference row from a complete
+    ``message_refs`` scan. The operator must handle the refusal before
+    applying the returned IDs with ``queue_remove``. Remove the request first;
+    if interrupted, the still-live result lets this function resume by
+    returning only that result ID. A successful result or any work-event ref
+    to the request is never retireable.
+    """
+    if refs_complete is not True or not isinstance(referrers, list):
+        raise ConversionError("request retirement needs a complete incoming-reference scan")
+    if not isinstance(result, dict) or not isinstance(result.get("body"), dict):
+        raise ConversionError("request retirement needs the live refusal result")
+    result_body = result["body"]
+    request_id = result_body.get("request")
+    item, expected_rev = result_body.get("item"), result_body.get("expected_rev")
+    if (not _id(request_id) or not isinstance(item, str) or not ITEM_ID.fullmatch(item)
+            or type(expected_rev) is not int or not 1 <= expected_rev < MAX_REVISIONS):
+        raise ConversionError("request retirement has malformed refusal binding")
+    if result_body.get("outcome") not in {"missing", "stale", "nonblocked", "exhausted"}:
+        raise ConversionError("only a refusal result can retire its request")
+    _check_result(result, request_id, item, expected_rev, None)
+    result_refs = 0
+    for referrer in referrers:
+        if (not isinstance(referrer, dict) or not _id(referrer.get("id"))
+                or not isinstance(referrer.get("queue"), str)
+                or not isinstance(referrer.get("refs"), list)
+                or any(not _id(ref) for ref in referrer["refs"])
+                or request_id not in referrer["refs"]):
+            raise ConversionError("incoming request-reference scan has a malformed row")
+        if referrer["queue"] == "work":
+            raise ConversionError("successful work transition still references the request")
+        if referrer["queue"] != RESULTS or referrer["id"] != result["id"]:
+            raise ConversionError("incoming request-reference scan has an unexpected row")
+        if (referrer.get("seq") != result["seq"] or referrer.get("author") != result["author"]
+                or referrer.get("body") != result["body"] or referrer.get("refs") != result["refs"]
+                or referrer.get("removed", False) is not False):
+            raise ConversionError("incoming request-reference row differs from the exact result")
+        result_refs += 1
+    if result_refs != 1:
+        raise ConversionError("incoming request-reference scan does not prove the exact result")
+
+    if (not isinstance(request, dict) or request.get("queue") != REQUESTS
+            or request.get("id") != request_id or not _id(request_id)
+            or type(request.get("seq")) is not int or request["seq"] < 1):
+        raise ConversionError("request retirement needs its exact request row")
+    removed = request.get("removed", False)
+    if removed is False:
+        request_body = check_request(request)
+        if request_body["item"] != item or request_body["expected_rev"] != expected_rev:
+            raise ConversionError("refusal result does not match its exact request")
+        request_removal = request_id
+    else:
+        if (not isinstance(removed, dict) or removed.get("by") != "operator"
+                or removed.get("id") != request_id or not isinstance(removed.get("at"), str)
+                or request.get("body") is not None):
+            raise ConversionError("request tombstone is not an exact operator retirement")
+        request_removal = None
+
+    if thread is None:
+        if result_body["outcome"] != "missing":
+            raise ConversionError("refusal item thread is unavailable")
+    else:
+        if not isinstance(thread, dict):
+            raise ConversionError("refusal item thread is unavailable")
+        view, events = thread.get("item"), thread.get("events")
+        if (not isinstance(view, dict) or view.get("item") != item
+                or not isinstance(events, list) or not 1 <= len(events) <= 2 * MAX_REVISIONS
+                or result_body["outcome"] == "missing"):
+            raise ConversionError("refusal item thread is inconsistent or incomplete")
+        observed_rev, view_rev = result_body.get("observed_rev"), view.get("rev")
+        if (type(observed_rev) is not int or type(view_rev) is not int
+                or not 1 <= view_rev <= MAX_REVISIONS or view_rev < observed_rev):
+            raise ConversionError("refusal revision is not present in the replayed work thread")
+        for event in events:
+            if (not isinstance(event, tuple) or len(event) != 2
+                    or not isinstance(event[0], dict) or not isinstance(event[1], dict)
+                    or not _id(event[0].get("id")) or not isinstance(event[0].get("refs"), list)
+                    or any(not _id(ref) for ref in event[0]["refs"])):
+                raise ConversionError("refusal item thread has malformed event refs")
+            if request_id in event[0]["refs"]:
+                raise ConversionError("successful work transition still references the request")
+
+    if request_removal is None:
+        return (result["id"],)
+    return (request_removal, result["id"])
 
 
 def plan_open_request(request: dict, thread: dict | None, *, result: dict | None) -> tuple[dict | None, dict | None]:
@@ -131,21 +228,23 @@ def plan_open_request(request: dict, thread: dict | None, *, result: dict | None
                     or event["item"] != body["item"] or event["rev"] != expected_rev + 1
                     or event.get("reason") != body["reason"]):
                 raise ConversionError("existing open transition does not match the request")
-            opened = _result(request_id, "opened", expected_rev, row["id"])
+            opened = _result(request_id, body["item"], expected_rev, "opened", expected_rev,
+                              row["id"])
             break
     if result is not None:
-        _check_result(result, request_id, expected_rev, opened)
+        _check_result(result, request_id, body["item"], expected_rev, opened)
         return None, None
     if opened is not None:
         return None, opened
     if view is None:
-        return None, _result(request_id, "missing", None)
+        return None, _result(request_id, body["item"], expected_rev, "missing", None)
     rev = view["rev"]
     if rev == MAX_REVISIONS or rev != expected_rev or view["status"] != "blocked":
         outcome = "exhausted" if rev == MAX_REVISIONS else "stale" if rev != expected_rev else "nonblocked"
-        return None, _result(request_id, outcome, rev)
+        return None, _result(request_id, body["item"], expected_rev, outcome, rev)
     tail = events[-1][0]
     if tail.get("author") != WORKER and thread["seal_event"] is None:
         raise ConversionError("open request cannot extend an unsealed archival work view")
     transition = transition_args(request, view, tail["id"])
-    return transition, _result(request_id, "opened", rev, transition["id"])
+    return transition, _result(request_id, body["item"], expected_rev, "opened", rev,
+                               transition["id"])

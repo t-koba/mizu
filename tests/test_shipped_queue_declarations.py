@@ -96,13 +96,17 @@ class ShippedQueueDeclarations(unittest.TestCase):
         self.assertEqual((open_requests.write, open_requests.read, open_requests.wake),
                          (("operator",), ("role:worker", "operator", "host"), ("role:worker",)))
         self.assertEqual((open_requests.retain_days, open_requests.replace, open_requests.remove),
-                         (0, (), ()))
+                         (0, (), ("operator",)))
+        self.assertEqual(open_requests.operation_retain_days, 30)
         self.assertEqual(open_requests.query_indexes, ("item",))
         open_results = example["work_open_results"]
         self.assertEqual((open_results.write, open_results.read, open_results.wake),
                          (("role:worker",), ("operator", "host", "role:worker"), ()))
         self.assertEqual((open_results.retain_days, open_results.replace, open_results.remove),
                          (0, (), ("operator",)))
+        self.assertEqual(open_results.operation_retain_days, 30)
+        self.assertEqual(set(open_results.fields),
+                         {"request", "item", "expected_rev", "outcome", "observed_rev", "transition"})
         for label, queues in (("template", shipped), ("example", example)):
             with self.subTest(source=label):
                 self.assertEqual(queues["work"].retain_days, 0)
@@ -185,6 +189,12 @@ class ShippedQueueDeclarations(unittest.TestCase):
         self.assertIn("each transition, wait or completion refers to the immediately preceding work message", work)
         self.assertIn("only evidence-bearing wait resolutions and", work)
         self.assertIn("[operator open requests](#work_open_requests) add a second ref", work)
+        open_requests = " ".join(policy.split("## work_open_requests", 1)[1]
+                                  .split("## work_open_results", 1)[0].split()).lower()
+        self.assertIn("plan_request_retirement", open_requests)
+        self.assertIn("remove the request first and its result second", open_requests)
+        self.assertIn("never remove the result first", open_requests)
+        self.assertIn("successful requests stay live", open_requests)
         self.assertIn("include the seed message's id in `refs`", work)
         self.assertIn("this delivers that direct message, not its descendant", work)
         self.assertIn("the `work_view.py` cli is an operator-run proof reader", work)

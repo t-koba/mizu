@@ -45,9 +45,9 @@ class OpenRequestsTest(unittest.TestCase):
         for row in self.rows:
             self.store.append("work", row["body"], WORKER, refs=row["refs"], id=row["id"])
 
-    def request(self, rev=2):
-        write = self.store.append(requests.REQUESTS, {"item": ITEM, "expected_rev": rev, "reason": REASON},
-                                  "operator", id="b" * 32)
+    def request(self, rev=2, request_id="b" * 32, item=ITEM):
+        write = self.store.append(requests.REQUESTS, {"item": item, "expected_rev": rev, "reason": REASON},
+                                  "operator", id=request_id)
         return self.lookup(write["id"])
 
     def thread(self):
@@ -55,6 +55,15 @@ class OpenRequestsTest(unittest.TestCase):
             return query_queue(self.store, args["queue"], WORKER,
                                query=args["query"], cursor=args.get("cursor"))
         return work_view.project_thread(query, ITEM, SCHEMA, message_lookup=self.lookup)
+
+    def referrers(self, message_id):
+        rows, cursor = [], None
+        while True:
+            page = self.store.refs(message_id, "to", "operator", cursor=cursor)
+            rows.extend(page["messages"])
+            if not page["more"]:
+                return rows
+            cursor = page["next"]
 
     def test_delivered_request_is_discoverable_for_pre_append_recovery(self):
         request = self.request()
@@ -82,7 +91,8 @@ class OpenRequestsTest(unittest.TestCase):
         self.assertEqual(transition["refs"], [self.rows[-1]["id"], request["id"]])
         self.assertEqual(transition["body"], {**CONTENT, "kind": "transition", "rev": 3,
                                              "status": "open", "reason": REASON})
-        self.assertEqual(result["body"], {"request": request["id"], "outcome": "opened",
+        self.assertEqual(result["body"], {"request": request["id"], "item": ITEM,
+                                         "expected_rev": 2, "outcome": "opened",
                                          "observed_rev": 2, "transition": transition["id"]})
         self.assertEqual(result["refs"], [request["id"], transition["id"]])
         self.assertEqual(result["id"], requests.result_id(request["id"]))
@@ -103,12 +113,14 @@ class OpenRequestsTest(unittest.TestCase):
             self.assertEqual(self.store.message(result["id"], actor)["body"], result["body"])
         self.assertEqual(requests.plan_open_request(request, later, result=self.lookup(result["id"])),
                          (None, None))
-        with self.assertRaises(Denied):
-            self.store.remove(request["id"], "operator")
-        self.store.remove(result["id"], "operator")  # operator has handled the exact result
+        with self.assertRaisesRegex(requests.ConversionError, "only a refusal result"):
+            requests.plan_request_retirement(request, self.lookup(result["id"]), later,
+                                             self.referrers(request["id"]), refs_complete=True)
+        self.assertEqual(self.lookup(result["id"])["body"], result["body"])
+        self.assertEqual(self.lookup(request["id"])["body"], request["body"])
         self.assertEqual(self.thread(), later)
-        with self.assertRaises(requests.ConversionError):
-            requests.plan_open_request(request, later, result=self.lookup(result["id"]))
+        self.assertEqual(requests.plan_open_request(request, later, result=self.lookup(result["id"])),
+                         (None, None))
 
     def test_invalid_request_evidence_or_transition_is_not_replayable(self):
         request = self.request()
@@ -159,7 +171,8 @@ class OpenRequestsTest(unittest.TestCase):
             with self.subTest(outcome=outcome):
                 transition, result = requests.plan_open_request(request, thread, result=None)
                 self.assertIsNone(transition)
-                self.assertEqual(result["body"], {"request": request["id"], "outcome": outcome,
+                self.assertEqual(result["body"], {"request": request["id"], "item": ITEM,
+                                                  "expected_rev": 1, "outcome": outcome,
                                                   **({} if rev is None else {"observed_rev": rev})})
                 self.assertEqual(result["refs"], [request["id"]])
         _, stale = requests.plan_open_request(request, blocked, result=None)
@@ -167,6 +180,79 @@ class OpenRequestsTest(unittest.TestCase):
         self.assertEqual(self.thread(), blocked)
         self.assertEqual(requests.plan_open_request(request, blocked, result=self.lookup(stale["id"])),
                          (None, None))
+
+    def test_refusal_retirement_is_ordered_and_resumable(self):
+        request = self.request(rev=1)
+        thread = self.thread()
+        _, refusal = requests.plan_open_request(request, thread, result=None)
+        result = self.store.append(requests.RESULTS, actor=WORKER, **refusal)
+
+        plan = requests.plan_request_retirement(
+            request, result, thread, self.referrers(request["id"]), refs_complete=True)
+        self.assertEqual(plan, (request["id"], result["id"]))
+        self.store.remove(request["id"], "operator")
+        request_tombstone = self.lookup(request["id"])
+        self.assertEqual(request_tombstone["removed"]["by"], "operator")
+        self.assertEqual(requests.plan_request_retirement(
+            request_tombstone, self.lookup(result["id"]), thread,
+            self.referrers(request["id"]), refs_complete=True), (result["id"],))
+        self.assertEqual(self.thread(), thread)  # Retiring request evidence never changes work.
+        self.store.remove(result["id"], "operator")
+        self.assertEqual(self.thread(), thread)
+
+        discovered = query_queue(self.store, requests.REQUESTS, WORKER, query={
+            "scope": {"field": "body.item", "value": ITEM},
+            "select": ["seq", "id", "message"],
+        })
+        self.assertEqual(len(discovered["rows"]), 1)
+        self.assertEqual(discovered["rows"][0]["id"], request["id"])
+        self.assertIsNone(discovered["rows"][0]["message"])
+
+        missing = self.request(rev=1, request_id="c" * 32, item="wi_" + "e" * 32)
+        _, missing_result = requests.plan_open_request(missing, None, result=None)
+        missing_receipt = self.store.append(requests.RESULTS, actor=WORKER, **missing_result)
+        self.assertEqual(requests.plan_request_retirement(
+            missing, self.lookup(missing_receipt["id"]), None,
+            self.referrers(missing["id"]), refs_complete=True),
+            (missing["id"], missing_receipt["id"]))
+
+    def test_request_retirement_refuses_success_or_uncertain_evidence(self):
+        request = self.request()
+        transition, success = requests.plan_open_request(request, self.thread(), result=None)
+        self.store.append("work", actor=WORKER, **transition)
+        thread = self.thread()
+        self.store.append(requests.RESULTS, actor=WORKER, **success)
+        result = self.lookup(success["id"])
+        with self.assertRaisesRegex(requests.ConversionError, "only a refusal result"):
+            requests.plan_request_retirement(
+                request, result, thread, self.referrers(request["id"]), refs_complete=True)
+        with self.assertRaisesRegex(requests.ConversionError, "live refusal result"):
+            requests.plan_request_retirement(
+                request, None, thread, self.referrers(request["id"]), refs_complete=True)
+        self.assertEqual(self.lookup(request["id"])["body"], request["body"])
+        self.assertEqual(self.thread(), thread)
+
+        stale = self.request(rev=3, request_id="d" * 32)
+        _, refusal = requests.plan_open_request(stale, thread, result=None)
+        stale_result = self.store.append(requests.RESULTS, actor=WORKER, **refusal)
+        stale_receipt = self.lookup(stale_result["id"])
+        stale_refs = self.referrers(stale["id"])
+        altered_referrer = {**stale_refs[0], "body": {**stale_refs[0]["body"], "outcome": "missing"}}
+        with self.assertRaisesRegex(requests.ConversionError, "differs from the exact result"):
+            requests.plan_request_retirement(
+                stale, stale_receipt, thread, [altered_referrer], refs_complete=True)
+        with self.assertRaisesRegex(requests.ConversionError, "thread is unavailable"):
+            requests.plan_request_retirement(stale, stale_receipt, None, stale_refs,
+                                             refs_complete=True)
+        with self.assertRaisesRegex(requests.ConversionError, "complete incoming-reference"):
+            requests.plan_request_retirement(stale, stale_receipt, thread, stale_refs,
+                                             refs_complete=False)
+        with self.assertRaisesRegex(requests.ConversionError, "successful work transition"):
+            requests.plan_request_retirement(stale, stale_receipt, thread,
+                [*stale_refs, {"id": "e" * 32, "queue": "work",
+                               "refs": [stale["id"]]}], refs_complete=True)
+        with self.assertRaisesRegex(requests.ConversionError, "does not prove the exact result"):
+            requests.plan_request_retirement(stale, stale_receipt, thread, [], refs_complete=True)
 
     def test_a_recorded_refusal_cannot_be_retried_as_success(self):
         request = self.request(rev=3)

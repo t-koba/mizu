@@ -385,12 +385,31 @@ command before cutover. The authenticated `operator` posts `item` (a work id),
 UTF-8 text). Keep the reason verbatim, including whitespace. The string schema
 sets the upper bound; the helper and replay reject blank reasons. The request
 wakes `role:worker` and is readable by the worker, operator and host. No one
-may replace or remove it, and it does not age out: replay needs the live
-request, not a tombstone or a copy in the result. Its `item` index lets a
-worker rediscover already-delivered requests with a bounded query scoped to
-`body.item`; do not rely on the undelivered-only queue read as retry storage.
-A fresh request for the same item wakes the worker and provides a recovery
-trigger if it crashed before recording an outcome.
+may replace it. A successful work transition refers to the request,
+so keep that live body for replay. Its `item` index lets a worker rediscover
+already-delivered requests with a bounded query scoped to `body.item`; do not
+rely on the undelivered-only queue read as retry storage. A fresh request for
+the same item wakes the worker and provides a recovery trigger if it crashed
+before recording an outcome.
+
+A handled refusal can be retired without discarding successful evidence. Give
+`plan_request_retirement` the exact live request, its exact live refusal result,
+the complete validated `work_view.project_thread` (or `None` only when a
+complete query proves the item absent), and every incoming reference row for
+the request. Page `mizu queue PROJECT refs REQUEST_ID --direction in` until
+`more=false`; the planner refuses incomplete or inconsistent reference scans.
+It rejects success results, missing or ambiguous evidence, and any work event
+that refers to the request. After handling the refusal, remove the request
+first and its result second with `queue_remove`, in the returned order. If
+interrupted after request removal, the still-live result carries `item` and
+`expected_rev`, so rerunning the planner returns only the result id. Never remove the result first: its
+removal tombstone omits the outcome and cannot prove safe request retirement.
+Successful requests stay live because the planner refuses any request used by a
+work transition. The operator removal grant is a policy capability, not a
+kernel acknowledgement guard; if evidence is unavailable or the plan refuses,
+leave any messages still present in place. Request and result removal operations are retained
+for 30 days, after which unreferenced tombstones and their index entries can be
+reclaimed.
 
 The worker serializes the read, plan and append sequence with **all** writes
 for that item. Pass `plan_open_request` the authenticated due request, the
@@ -412,13 +431,13 @@ is not a writable target.
 ## work_open_results
 
 After confirming the work event (if any), the worker writes a separate result.
-It names `request`, `outcome` (`opened`, or a refusal: `missing`, `stale`,
-`nonblocked`, `exhausted`), and `observed_rev` as it was before apply (omitted
-for `missing`). Revision 256 reports `exhausted`; otherwise a revision mismatch
-reports `stale` before checking status. `opened` alone also names `transition`.
-The ordered refs are `[request_id]` for a refusal and
-`[request_id, transition_id]` for success. IDs for the work event and result
-are the first 32 hex digits of SHA-256 of the canonical JSON array
+It names `request`, `item`, `expected_rev`, `outcome` (`opened`, or a refusal:
+`missing`, `stale`, `nonblocked`, `exhausted`), and `observed_rev` as it was
+before apply (omitted for `missing`). Revision 256 reports `exhausted`;
+otherwise a revision mismatch reports `stale` before checking status. `opened`
+alone also names `transition`. The ordered refs are `[request_id]` for a
+refusal and `[request_id, transition_id]` for success. IDs for the work event
+and result are the first 32 hex digits of SHA-256 of the canonical JSON array
 `[domain, request_id]`, with domains `work-open-transition-v1` and
 `work-open-result-v1` respectively. Retry with the same IDs, bodies and refs.
 After an interruption between writes, replay validates the already committed
@@ -430,13 +449,15 @@ The operator and host read results; the worker may read the exact receipt for
 retry. Kernel queue wakes target concrete roles only, so the result cannot
 wake the `operator` principal: the operator or host reads the result queue
 explicitly. Results never age out and cannot be replaced. Only the operator
-may explicitly remove a result, and only after handling it and retiring any
-retry for its request. This is consumer policy, not a kernel acknowledgement
-guard. Retain a result if a request can still be reconsidered. A tombstone
+may explicitly remove a refusal result, after handling it and following the
+request retirement order above. Successful requests and results stay live for
+replay. This is consumer policy, not a kernel acknowledgement guard. For
+refusal cleanup, keep the live result until the request is removed; its item and
+expected revision make interrupted cleanup resumable. A tombstone
 or an ambiguous missing result (including after tombstone expiry) does not
 establish an unprocessed request. Do not re-admit archived requests on the
-strength of a missing result alone. There is no automatic operator ack or
-removal path in this example.
+strength of a missing result alone. There is no automatic operator ack;
+request retirement is the explicit, refusal-only path above.
 
 ## work_wait_results
 
