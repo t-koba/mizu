@@ -4,10 +4,10 @@ from __future__ import annotations
 from hashlib import sha256
 
 from convert_work import ConversionError, ITEM_ID, MAX_REVISIONS, MESSAGE_ID, canonical
+from work_transitions import WORKER, transition_body
 
 REQUESTS = "work_open_requests"
 RESULTS = "work_open_results"
-WORKER = "role:worker"
 
 
 def check_request(row: object) -> dict:
@@ -64,11 +64,8 @@ def transition_args(request: dict, current: dict, tail: str) -> dict:
     if (current["item"] != body["item"] or current["rev"] != body["expected_rev"]
             or current["status"] != "blocked" or not _id(tail) or tail == request["id"]):
         raise ConversionError("open request does not match the blocked work revision")
-    return {"id": _transition_id(request["id"]), "refs": [tail, request["id"]], "body": {
-        **{key: current[key] for key in ("title", "body", "scope") if key in current},
-        "kind": "transition", "status": "open", "item": body["item"],
-        "rev": current["rev"] + 1, "reason": body["reason"],
-    }}
+    return {"id": _transition_id(request["id"]), "refs": [tail, request["id"]],
+            "body": transition_body(current, status="open", reason=body["reason"])}
 
 
 def _result(request_id: str, item: str, expected_rev: int, outcome: str,

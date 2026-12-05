@@ -227,7 +227,13 @@ nothing here specially.
   before another event in that thread or end of history; a doing wait is
   optional. A live worker may revise title, description and scope only while
   both revisions are nonterminal; scope changes require a reason, and a closing
-  transition binds the accepted scope. A worker closes work as `continued` with
+  transition binds the accepted scope. The preparation-only `work_revisions.py`
+  planner builds one worker scope-change append for a fully replayed, unheld
+  open item; callers must serialize per item, obtain the thread through
+  `work_view.project_thread`, and retry the exact id/body/refs. It performs no
+  queue or store I/O and does not authorize live writes before cutover.
+  `work_transitions.py` owns the shared event-body builder also used by the
+  operator open-request planner. A worker closes work as `continued` with
   unchanged scope and content, an immediate proof-free receipt, and an outgoing
   edge naming the exact transition. By-ID reads replay object-resolution target
   histories within a shared 64-page dependency budget; overflow refuses.
