@@ -1,6 +1,7 @@
 """Replay real wait observations through the declared Stage-3 result and ack queues."""
 from dataclasses import asdict, replace
 from functools import partial
+import json
 from pathlib import Path
 import sys
 import tomllib
@@ -10,7 +11,9 @@ ROOT = Path(__file__).resolve().parents[3]
 with patch.object(sys, "path", [str(ROOT / "tests"), str(ROOT),
                                 str(Path(__file__).resolve().parents[1]), *sys.path]):
     from test_ci_waits import CiWaitFixture, SHA
-    from examples.development.work_view import ConversionError, WAIT_RESOLUTION_REASON, project_thread
+    from examples.development.work_view import (
+        ConversionError, WAIT_RESOLUTION_REASON, project as replay_rows, project_thread,
+    )
     from examples.development.work_wait_results import (
         ACK_QUEUE, QUEUE, append_current_observation, build_result, mirror_current_observation, process_ack,
         read_current_results,
@@ -268,13 +271,25 @@ class Stage3WaitResultIntegrationTests(CiWaitFixture):
         self.assertEqual(read_current_results(self.query, lambda mid: self.ctx.dispatch("message_read", {"id": mid}),
                                               thread["events"][-1][0], holder=WORKER), [])
 
-    def round_trip(self, item, thread, observations, shared):
+    def append_resolution(self, item, wait, result_id):
+        proof = canonical({"wait_rev": item["rev"], "wait_digest": digest(canonical(item["wait"])),
+                           "evidence": {"result_id": result_id}})
+        return self.queues.append(
+            "work", {"kind": "transition", "item": item["id"], "title": item["title"],
+                     "status": "open", "rev": item["rev"] + 1, "holder": WORKER,
+                     "reason": WAIT_RESOLUTION_REASON, "proof": digest(proof), "proof_bundle": proof.decode()},
+            WORKER, refs=[wait["id"], result_id])
+
+    def round_trip(self, item, thread, observations, shared, *, manifest=None, resolution_detail=None):
+        message_lookup = partial(self.queues.message, actor="host")
+        replay_work = partial(self.thread, item["id"], message_lookup=message_lookup)
+
         def assert_waiting():
             self.assertEqual(self.store.get(item["id"]), item)
-            self.assertEqual(self.thread(item["id"]), thread)
+            self.assertEqual(replay_work(), thread)
 
         def wait_event_lookup(identifier):
-            replay = self.thread(item["id"])
+            replay = replay_work()
             if replay["item"]["holder"] == WORKER:
                 return next((event for event, _ in replay["events"] if event["id"] == identifier), None)
 
@@ -283,6 +298,12 @@ class Stage3WaitResultIntegrationTests(CiWaitFixture):
                                         event, holder=WORKER)
 
         def append_result(observation):
+            if manifest is not None:
+                source = ("worker", observation["record_id"], observation["record_digest"])
+                self.assertFalse(shared.received(*source))
+                row = self.mirror(observation, shared, manifest)
+                self.assertTrue(shared.received(*source))
+                return row
             return append_current_observation(
                 self.query, self.schema, self.queues, observation, holder=WORKER,
                 receipt_lookup=partial(Publication.read_receipt, self.project.root),
@@ -315,6 +336,32 @@ class Stage3WaitResultIntegrationTests(CiWaitFixture):
                          {message["ack_token"] for message, _ in results})
         assert_waiting()
 
+        resolved_id = None
+        expected_work = thread
+        if resolution_detail is not None:
+            resolved_id, = [message["id"] for message, detail in results
+                            if detail["kind"] == resolution_detail["kind"]]
+            resolution = self.append_resolution(item, event, resolved_id)
+            self.assertEqual(resolution["refs"], [event["id"], resolved_id])
+            expected_work = replay_work()
+            view = expected_work["item"]
+            self.assertEqual((view["status"], view["rev"], view["holder"]), ("open", item["rev"] + 1, WORKER))
+            self.assertNotIn("wait", view)
+            self.assertEqual(view["wait_resolution"], {
+                "wait_rev": item["rev"], "wait_digest": digest(canonical(item["wait"])),
+                "evidence": {"result_id": resolved_id},
+            })
+            for notice, detail in results:
+                if detail["kind"] != "publication_recorded":
+                    continue
+                # Replay the same transition with only its evidence changed to the live notice.
+                proof = canonical({**view["wait_resolution"], "evidence": {"result_id": notice["id"]}})
+                attempt = {**resolution, "refs": [event["id"], notice["id"]],
+                           "body": {**resolution["body"], "proof": digest(proof), "proof_bundle": proof.decode()}}
+                with self.assertRaisesRegex(ConversionError, "nonterminal wait result cannot resolve a wait"):
+                    replay_rows([*(row for row, _ in thread["events"]), attempt], self.schema,
+                                message_lookup=message_lookup)
+
         wake.unlink()
         for message, detail in results:
             row, observation, binding = sources[message["id"]]
@@ -332,16 +379,26 @@ class Stage3WaitResultIntegrationTests(CiWaitFixture):
                 "source_queue": QUEUE, "source_id": row["id"], "source_digest": binding.body_digest,
                 "source_refs_digest": binding.refs_digest, "ack_token": token, "principal": WORKER,
             })
-            self.assertEqual(process_ack(self.queues, ack["id"], wait_event_lookup=wait_event_lookup), "removed")
-            for identifier in (row["id"], ack["id"]):
-                self.assertEqual(self.queues.message(identifier, "host")["removed"]["by"], "host")
+            retained = row["id"] == resolved_id
+            self.assertEqual(process_ack(self.queues, ack["id"], wait_event_lookup=wait_event_lookup),
+                             "retained" if retained else "removed")
+            self.assertEqual(self.queues.message(ack["id"], "host")["removed"]["by"], "host")
+            preserved = self.queues.message(row["id"], "host")
+            if retained:
+                self.assertEqual(preserved, row)
+                detail = json.loads(preserved["body"]["detail"])
+                self.assertEqual({key: detail[key] for key in resolution_detail}, resolution_detail)
+            else:
+                self.assertEqual(preserved["removed"]["by"], "host")
+            self.assertEqual(replay_work(), expected_work)
+            self.assertEqual(self.store.get(item["id"]), item)
             self.assertFalse(wake.exists())
-            assert_waiting()
-            # A repeated legacy delivery after acknowledgement must not recreate
-            # the retired declared result or wake the holder again.
-            self.assertIsNone(append_result(observation))
-            self.assertFalse(wake.exists())
-        self.assertEqual(replay(), [])
+            if manifest is None:
+                # A repeated legacy delivery must not resurrect a retired result.
+                self.assertIsNone(append_result(observation))
+                self.assertFalse(wake.exists())
+        if resolved_id is None:
+            self.assertEqual(replay(), [])
 
     def test_resolution_and_result_ack_obey_queue_commit_order(self):
         for resolve_first in (True, False):
@@ -359,14 +416,9 @@ class Stage3WaitResultIntegrationTests(CiWaitFixture):
                 read = lambda mid: self.ctx.dispatch("message_read", {"id": mid})
                 (message, detail), = read_current_results(self.query, read, wait, holder=WORKER)
                 self.assertEqual(detail, observation)
-                proof = canonical({"wait_rev": item["rev"], "wait_digest": digest(canonical(item["wait"])),
-                                   "evidence": {"result_id": result_id}})
                 state = {"kind": "transition", "item": item["id"], "title": item["title"],
                          "status": "open", "rev": item["rev"] + 1, "holder": WORKER}
-                append_resolution = partial(
-                    self.queues.append, "work", {**state, "reason": WAIT_RESOLUTION_REASON,
-                                                "proof": digest(proof), "proof_bundle": proof.decode()},
-                    WORKER, refs=[wait["id"], result_id])
+                append_resolution = partial(self.append_resolution, item, wait, result_id)
                 replay = partial(self.thread, item["id"], message_lookup=partial(self.queues.message, actor="host"))
                 if resolve_first:
                     resolution = append_resolution()
@@ -424,21 +476,28 @@ class Stage3WaitResultIntegrationTests(CiWaitFixture):
             code_digest=snapshot["code_digest"], snapshot_id=snapshot["id"], snapshots=self.project.snapshots,
             projection=public_source_identity(snapshot["files"]),
         )
-        polled, reader = self.poll(self.rows("failure"))
+        checks = self.rows("failure")
+        extra = {"check": "other", "sha": SHA, "state": "success", "run": "run-other"}
+        polled, reader = self.poll([extra, *checks])
         self.assertTrue(polled["ok"], polled)
         reader.assert_called_once_with(self.config.vcs, "status", {"branch": "published", "sha": SHA})
-        observations, _ = ci_waits.delivery(self.store, "worker")
+        observations, manifest = ci_waits.delivery(self.store, "worker")
         shared = ci_waits.shared_store(self.store)
         self.assertCountEqual([(event["work_item"], event["kind"], event["publication_id"])
                                for event in observations],
                               [(pinned["id"], "ci", self.receipt["publication_id"]),
                                (publication["id"], "ci", receipt["publication_id"]),
                                (publication["id"], "publication_recorded", receipt["publication_id"])])
-        for item, thread in ((pinned, pinned_thread), (publication, publication_thread)):
-            with self.subTest(wait=item["wait"]["kind"]):
-                self.round_trip(item, thread, [event for event in observations if event["work_item"] == item["id"]],
-                                shared)
-        self.assertEqual(ci_waits.delivery(self.store, "worker")[0], observations)
+        pinned_events = [event for event in observations if event["work_item"] == pinned["id"]]
+        self.round_trip(pinned, pinned_thread, pinned_events, shared)
+        self.assertEqual(ci_waits.delivery(self.store, "worker"), (observations, manifest))
+        publication_events = [event for event in observations if event["work_item"] == publication["id"]]
+        self.round_trip(publication, publication_thread, publication_events, shared, manifest=manifest,
+                        resolution_detail={"kind": "ci", "publication_id": receipt["publication_id"],
+                                           "branch": "published", "sha": SHA, "snapshot_id": snapshot["id"],
+                                           "code_digest": snapshot["code_digest"], "snapshot_relation": "exact",
+                                           "checks": checks, "conclusion": "failure"})
+        self.assertEqual(ci_waits.delivery(self.store, "worker")[0], pinned_events)
 
     def test_stale_ci_observation_is_not_appended_after_declared_wait_advance(self):
         item = self.block("stale-declared-wait")
@@ -520,12 +579,11 @@ class Stage3WaitResultIntegrationTests(CiWaitFixture):
         thread = self.declare_wait(item)
         poll(1030)
         observations, manifest = proposal_waits.delivery(self.store, "worker")
-        observation, = observations
-        self.assertEqual((observation["kind"], observation["state"]), ("proposal_merged", "merged"))
         shared = proposal_waits.shared_store(self.store)
-        self.round_trip(item, thread, observations, shared)
-        self.assertEqual(proposal_waits.delivery(self.store, "worker"), (observations, manifest))
-        self.assertIn("removed", self.mirror(observation, shared, manifest))
+        self.assertEqual(len(observations), 1)
+        expected_wait = {"kind": "proposal_merged", "publication_id": self.receipt["publication_id"],
+                         "proposal_id": row["id"], "head": row["head"], "base": row["base"]}
+        self.assertEqual(item["wait"], expected_wait)
+        self.round_trip(item, thread, observations, shared, manifest=manifest,
+                        resolution_detail={"kind": "proposal_merged", "state": "merged", "wait": expected_wait})
         self.assertEqual(proposal_waits.delivery(self.store, "worker"), ([], ()))
-        self.assertEqual(self.store.get(item["id"]), item)
-        self.assertEqual(self.thread(item["id"]), thread)
