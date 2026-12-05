@@ -201,8 +201,14 @@ nothing here specially.
   and are not product commands. `--dry-run` prints planned messages without
   appending; mixing the two modes' options fails closed.
 - `work_view.py` is the operator-run proof reader for those messages:
-  `python3 examples/development/work_view.py PROJECT [--pages N]` (N is 1-64,
-  default 64). It pages the `work` queue through the public CLI with explicit
+  `python3 examples/development/work_view.py PROJECT [--pages N | --item wi_<32hex>]`.
+  `--pages` (1-64, default 64) bounds the full-history mode; `--item` is a
+  read-only, exact indexed query for one work thread and cannot be combined with
+  `--pages`. Item mode returns `{"project": ..., "thread": ...}`; `thread` is
+  `null` when a complete indexed query finds no queue thread. It reads at most
+  64 pages per thread plus the shared 64-page dependency budget. It does not scan all
+  work messages or record queue deliveries. The full-history mode pages the
+  `work` queue through the public CLI with explicit
   cursors of 512 rows, validates each kernel row, authenticated author and
   declared body, then replays them into deterministic JSON sorted by item id.
   It accepts host-authored deterministic conversion rows and worker-authored

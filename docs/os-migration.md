@@ -25,9 +25,12 @@ revision and a reason. `mizu status PROJECT` also displays store-backed
 `blocked_work` and `work_order` freshness from `Project.status()`; preserve
 those status diagnostics too. The queue-backed
 `examples/development/work_view.py` is a read-only proof reader, not a
-replacement for the complete interface. Before removing these store-backed
-CLI projections, provide queue-backed or other userland equivalents for the
-operator capabilities and define integrity auditing over replay (the queue path
+replacement for the complete interface. Its `--item` mode replays one exact
+indexed thread without scanning the queue, but it does not provide the full
+store-backed CLI inventory, delivery summaries or audit/repair interface.
+Before removing these store-backed CLI projections, provide queue-backed or
+other userland equivalents for operator capabilities and define integrity
+auditing over replay (the queue path
 has no current-state index to repair); do not silently drop the documented
 inventory, diagnostics or authorized reopen capability. The queue work grant
 includes `operator`, but live replay still refuses native rows not authored by

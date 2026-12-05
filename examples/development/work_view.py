@@ -2,14 +2,20 @@
 
 The CLI is an operator-only userland proof, not a product command or runtime path::
 
-    python3 examples/development/work_view.py PROJECT [--pages N]
+    python3 examples/development/work_view.py PROJECT [--pages N | --item WI_ID]
 
-``--pages`` is 1-64 (default 64). Each page is read through the public CLI as
+``--pages`` is 1-64 (default 64) and bounds the full-history mode. ``--item``
+uses the work queue's exact item index to replay one thread; the options cannot
+be combined. Each full-history page is read through the public CLI as
 ``mizu queue PROJECT read work --host --cursor <seq> --limit 512``. The explicit
 cursor pages history, including rows already delivered to the host: reading
 records delivery facts, but it does not change work-item authority. A final
-page that still reports ``more`` is a refusal, never a partial view.
-``MIZU_CONFIG`` and ``PYTHONPATH`` are handled by the CLI helper in
+page that still reports ``more`` is a refusal, never a partial view. The
+``--item`` query uses the read-only ``Project`` and non-consuming indexed queue
+queries; its JSON ``thread`` value contains the replayed item, exact selected
+events and direct seal, or is null when a complete index query finds no thread.
+It does not create queue-delivery facts. ``MIZU_CONFIG`` and ``PYTHONPATH`` are
+handled by the CLI helper in
 ``convert_work.py``.
 
 Queue-backed readers require authenticated ``author`` metadata alongside the
@@ -43,7 +49,8 @@ projection, malformed row or unrelated tombstone still fails closed. An
 exhausted query with no rows yields no view, not evidence of an absent wait.
 Use ``project_by_id`` when lineage evidence is needed; it reads indexed work
 histories and returns a validated direct page. ``project_thread`` uses the same
-indexed reads and returns the exact selected events without a lineage listing.
+indexed reads and returns the exact selected events without a lineage listing;
+the CLI's ``--item`` mode exposes this proof without scanning global history.
 
 ``project(messages)`` replays kernel rows in queue order. In lifecycle chains,
 ``item`` seeds revision 1 and a ``transition`` advances exactly one revision
@@ -179,7 +186,8 @@ def parser() -> argparse.ArgumentParser:
     cli_parser = Parser(description="Operator-only proof reader for declared work messages.")
     cli_parser.add_argument("project", help="Managed project name")
     cli_parser.add_argument("--pages", type=int, default=None,
-                            help="Pages of at most 512 messages (1-64; default: 64)")
+                            help="Full-history pages of at most 512 messages (1-64; default: 64)")
+    cli_parser.add_argument("--item", help="Replay one indexed work item (wi_<32hex>)")
     return cli_parser
 
 
@@ -1542,6 +1550,10 @@ def main(argv: list[str] | None = None) -> int:
         args = parser().parse_args(argv)
         if not IDENTIFIER.fullmatch(args.project):
             raise ConversionError("invalid project name")
+        if args.item is not None and not ITEM_ID.fullmatch(args.item):
+            raise ConversionError("invalid work item id")
+        if args.item is not None and args.pages is not None:
+            raise ConversionError("--item cannot be combined with --pages")
         pages = integer(args.pages if args.pages is not None else MAX_PAGES,
                         1, MAX_PAGES, "--pages")
         schema = declaration()
@@ -1556,14 +1568,21 @@ def main(argv: list[str] | None = None) -> int:
             config = load(Path(config_path) if config_path else platform.default_config_file())
             return Project(config, args.project, read_only=True)
 
-        items = project(read_messages(args.project, pages), schema,
-                        snapshot_lookup=lambda key: fact_project().snapshots.binding(key),
-                        message_lookup=lambda key: fact_project().kernel_queues.message(key, "operator"),
-                        queue_query=lambda args: query_queue(
-                            fact_project().kernel_queues, args["queue"], "operator",
-                            query=args["query"], cursor=args.get("cursor")))
-        print(json.dumps({"project": args.project, "items": items},
-                         ensure_ascii=True, sort_keys=True, allow_nan=False))
+        snapshot_lookup = lambda key: fact_project().snapshots.binding(key)
+        message_lookup = lambda key: fact_project().kernel_queues.message(key, "operator")
+        queue_query = lambda query: query_queue(
+            fact_project().kernel_queues, query["queue"], "operator",
+            query=query["query"], cursor=query.get("cursor"))
+        if args.item is not None:
+            output = {"project": args.project, "thread": project_thread(
+                queue_query, args.item, schema, snapshot_lookup=snapshot_lookup,
+                message_lookup=message_lookup)}
+        else:
+            items = project(read_messages(args.project, pages), schema,
+                            snapshot_lookup=snapshot_lookup,
+                            message_lookup=message_lookup, queue_query=queue_query)
+            output = {"project": args.project, "items": items}
+        print(json.dumps(output, ensure_ascii=True, sort_keys=True, allow_nan=False))
         return 0
     except (ConversionError, MizuError) as exc:
         print("work_view: " + bounded(str(exc)), file=sys.stderr)

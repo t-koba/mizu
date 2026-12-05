@@ -18,6 +18,7 @@ import tomllib
 import unittest
 from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import call, patch
 
 import support  # noqa: F401  (puts src on the path)
@@ -3339,7 +3340,8 @@ class PageRules(unittest.TestCase):
 
     def test_cli_arguments_and_errors_are_bounded(self):
         for args in (["sample", "--pages", "0"], ["sample", "--pages", "65"],
-                     ["sample", "--pages", "nope"], [], ["sAMPLE"]):
+                     ["sample", "--pages", "nope"], ["sample", "--item", "invalid"],
+                     ["sample", "--item", ITEM_A, "--pages", "1"], [], ["sAMPLE"]):
             with self.subTest(args=args), patch.object(VIEW, "cli") as call_cli:
                 stderr = io.StringIO()
                 with contextlib.redirect_stderr(stderr):
@@ -3348,6 +3350,45 @@ class PageRules(unittest.TestCase):
                 self.assertIn("work_view:", stderr.getvalue())
                 self.assertLessEqual(len(stderr.getvalue()), 1024)
                 call_cli.assert_not_called()
+
+    def test_indexed_item_mode_replays_without_global_queue_scan(self):
+        with tempfile.TemporaryDirectory() as root:
+            store = QueueStore(Path(root), parse_queues(QUEUES))
+            seed_id = "1" * 32
+            store.append("work", {"kind": "item", "item": ITEM_A, "rev": 1,
+                                   "title": "Indexed", "status": "open"},
+                         "role:worker", id=seed_id)
+            store.append("work", {"kind": "item", "item": ITEM_B, "rev": 1,
+                                   "title": "Unselected", "status": "open"},
+                         "role:worker", id="2" * 32)
+            project = SimpleNamespace(
+                kernel_queues=store, snapshots=SimpleNamespace(binding=lambda _: None))
+            queries = []
+            actual_query = VIEW.query_queue
+
+            def observe_query(*args, **kwargs):
+                queries.append((args[1], kwargs.get("query")))
+                return actual_query(*args, **kwargs)
+
+            output, errors = io.StringIO(), io.StringIO()
+            with (patch.dict(os.environ, {"MIZU_CONFIG": str(Path(root) / "config.toml")}),
+                  patch("mizu.config.load", return_value=object()),
+                  patch("mizu.project.Project", return_value=project),
+                  patch.object(VIEW, "query_queue", side_effect=observe_query),
+                  patch.object(VIEW, "read_messages", side_effect=AssertionError("global scan")),
+                  patch.object(VIEW, "cli", side_effect=AssertionError("CLI page scan")),
+                  contextlib.redirect_stdout(output), contextlib.redirect_stderr(errors)):
+                self.assertEqual(VIEW.main(["sample", "--item", ITEM_A]), 0)
+
+        rendered = json.loads(output.getvalue())
+        self.assertEqual(rendered["project"], "sample")
+        self.assertEqual(rendered["thread"]["item"]["item"], ITEM_A)
+        self.assertEqual([entry[0]["id"] for entry in rendered["thread"]["events"]], [seed_id])
+        work_queries = [query for queue, query in queries if queue == "work"]
+        self.assertTrue(work_queries)
+        self.assertTrue(all(query["scope"] == {"field": "body.item", "value": ITEM_A}
+                            for query in work_queries))
+        self.assertEqual(errors.getvalue(), "")
 
 
 class QueryPageRules(unittest.TestCase):
