@@ -57,14 +57,18 @@ referenced by work-item histories. Queue equivalents must retain the exact
 wait-event and receipt bindings; this inventory is not proof of global
 coverage.
 Before cutover, verify exact queue/snapshot evidence for each active wait kind
-and complete full-source catalog coverage. This gate includes non-wait reads:
+and complete full-source catalog coverage. This gate includes non-poller paths:
 `work_order` still reads `Project.work_items` for the open-order and ready
 projections used in prompts, while readiness, admission, CLI/finish and
-retention paths also remain store-backed. These consumers must use the declared
-queue view or be replaced with userland equivalents before Stage 3 switches
-authority. The Stage-6 `work_order` deletion entry describes final removal of
-its kernel special case, not permission for a runtime reader to retain a
-work-item store dependency after Stage 3. Likewise,
+retention paths also remain store-backed. `services.event_watches` also
+watches legacy `work-items` and `waits` paths as coarse wake hints; those hints
+do not establish a due event. Cutover must replace the store-path hints with
+declared queue wakes while preserving exact admission checks. These live
+consumer paths must use declared queue views and wakes, or be replaced with
+userland equivalents before the Stage-3 authority switch. The Stage-6
+`work_order` deletion entry is final removal of its kernel special case, not
+permission for a runtime reader to retain a work-item store dependency after
+Stage 3. Likewise,
 `smoke_retention.collect_refs` replays work-item chains and retirement sidecars
 to pin item `smoke_refs` and `wait.smoke_refs` for nonterminal items.
 `engine_run` invokes `maintain_automatic_smoke_retention` as best-effort run
