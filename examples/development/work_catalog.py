@@ -1044,12 +1044,14 @@ def recover_activation(queue_query: QueueQuery, schema: dict, item: str, *,
 def project_catalog(queue_query: QueueQuery, schema: dict, *, item: str | None = None,
                     limit: int = 64, page_limit: int = MAX_PAGES,
                     snapshot_lookup: FactLookup | None = None,
-                    message_lookup: FactLookup | None = None) -> dict:
+                    message_lookup: FactLookup | None = None,
+                    include_tail_event: bool = False) -> dict:
     """List verified candidates and separately report observed activation gaps.
 
     Missing work or an orphan intent is never active. Corrupt, conflicting and
     unexhausted evidence fails closed; these separate reads perform no writes.
     Global discovery uses only small intent metadata, never chunk payloads.
+    Optionally include the exact replayed tail ID for each verified candidate.
     """
     result = {"active": [], "stale": [], "incomplete": []}
     for candidate, thread, group, verified in _catalog_evidence(
@@ -1082,6 +1084,8 @@ def project_catalog(queue_query: QueueQuery, schema: dict, *, item: str | None =
                 raise ConversionError("incomplete catalog reopen: retry the exact activation writes")
             raise ConversionError("catalog id does not match the work activation")
         entry = {**candidate, "view": view}
+        if include_tail_event:
+            entry["tail_event"] = events[-1][0]["id"]
         bucket = "active"
         if status in CLOSED:
             tail_row, tail = events[-1]

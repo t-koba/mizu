@@ -461,6 +461,26 @@ an exact retry neither replaces the result nor wakes again. Source disposition
 is separate from result delivery, explicit worker acknowledgement and the
 proof-bearing `work` transition that resolves the wait.
 
+`schedule_receipt_waits(queue_query, schema, store, read_observation=...,
+receipt_lookup=..., source_store=..., observed_at=...)` runs one bounded,
+unwired fixture pass. It exhausts `project_catalog` (with its `limit` and
+`page_limit` bounds and optional `snapshot_lookup`) before reading any
+observations. Invalid or incomplete catalog or thread evidence aborts
+discovery; stale candidates and active threads without a current receipt wait
+are skipped. It passes the item ID and replayed wait to `read_observation`.
+The reader returns `None` to skip or `(publication_id, facts)` for admission;
+`facts=None` requests a publication notice. Admission replays each item again
+and refuses to retarget the observation if the selected wait event changed.
+It still uses the exact receipt reader, immutable source store and guarded
+append described above. No live CI or VCS access is involved.
+
+The pass returns only admitted rows (including bound tombstones). It is not a
+transaction: if an error stops later admissions, retry with the same fixture
+inputs for any still-current wait. Waking, delivery, acknowledgement and
+resolution remain separate. Even when the pass exhausts the advisory catalog
+without an observed gap, the catalog itself does not prove global coverage.
+This is pre-cutover scheduling evidence only.
+
 `append_current_observation(queue_query, schema, store, observation,
 holder=..., receipt_lookup=..., source_record_lookup=..., clock=...,
 snapshot_lookup=..., message_lookup=...)` is the **unwired, preparation-only**
@@ -805,8 +825,8 @@ characters of SHA-256 over canonical JSON (including the trailing LF) of
 `["work-catalog-retirement-v1", item, seed_event, candidate, completion]`.
 
 `work_catalog.project_catalog(queue_query, schema, *, item=None, limit=64,
-page_limit=64, snapshot_lookup=None, message_lookup=None)` uses granted indexed
-`queue_query` calls. Global listing scopes by `body.kind` (`active`,
+page_limit=64, snapshot_lookup=None, message_lookup=None,
+include_tail_event=False)` uses granted indexed `queue_query` calls. Global listing scopes by `body.kind` (`active`,
 `activation` and `abort`); a per-item lookup uses `body.item`. Chunk queries
 select only metadata, never `message` or `chunk`; only single-item normal
 recovery can fetch chunk payloads. Bulk chunk and abort discovery use only
@@ -830,9 +850,10 @@ to that exact candidate id; if it remains, proof is missing. Removed,
 duplicate, malformed or incomplete evidence is always an error.
 
 `active` and `stale` contain only verified candidates and their replayed
-`view`; `stale` also carries `completion_event`. Pending activations appear
-in `incomplete` as `missing_work` or `missing_candidate`, with a `recoverable`
-metadata hint for exact retry or verified work cleanup. An abandoned attempt
+`view`; `stale` also carries `completion_event`. With `include_tail_event=True`,
+both include `tail_event`, the ID of the exact replayed tail. Pending
+activations appear in `incomplete` as `missing_work` or `missing_candidate`,
+with a `recoverable` metadata hint for exact retry or verified work cleanup. An abandoned attempt
 with a live receipt appears only as `abort_cleanup` with `recoverable` true
 (cleanup, not retry), even between the last chunk removal and receipt removal.
 A completed abort leaves only tombstones and no gap. Independently verified

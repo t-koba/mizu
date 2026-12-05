@@ -23,8 +23,11 @@ nothing here specially.
   `work_wait_results.py` has an unwired queue-only fixture producer,
   `admit_receipt_wait`, that discovers the current wait by replaying indexed
   `work` messages and checks VCS facts against an exact publication receipt
-  and an immutable fixture source record. It does not use the dedicated work
-  store. For legacy deliveries, `append_current_observation` only prepares a
+  and an immutable fixture source record. `schedule_receipt_waits` applies it
+  to current waits on verified active catalog candidates using an injected
+  fixture reader. Neither helper uses the dedicated work store. The advisory
+  catalog does not prove global coverage; the pass is pre-cutover scheduling
+  evidence only. For legacy deliveries, `append_current_observation` only prepares a
   result; `mirror_current_observation` receipts the exact source after verifying
   the stored copy or proving from replay that its exact wait was superseded.
   Either source receipt exposes later sources on the next delivery page;

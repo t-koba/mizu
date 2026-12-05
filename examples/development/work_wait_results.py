@@ -230,14 +230,20 @@ def read_current_results(queue_query: Callable[[dict], dict], message_read: Call
     return results
 
 
-def _read_exact(store: QueueStore, queue: str, message_id: str, *, missing_ok: bool = False) -> dict | None:
+def _read_message(store: QueueStore, message_id: str, *, missing_ok: bool = False) -> dict | None:
     try:
-        row = store.message(message_id, "host")
+        return store.message(message_id, "host")
     except Denied as exc:
         # QueueStore has no typed not-found exception for an exact read.
         if missing_ok and str(exc) == f"No message {message_id}":
             return None
         raise
+
+
+def _read_exact(store: QueueStore, queue: str, message_id: str, *, missing_ok: bool = False) -> dict | None:
+    row = _read_message(store, message_id, missing_ok=missing_ok)
+    if row is None and missing_ok:
+        return None
     if (not isinstance(row, dict) or row.get("queue") != queue or row.get("id") != message_id
             or type(row.get("seq")) is not int or not 1 <= row["seq"] <= INTEGER_LIMIT):
         raise ValueError("invalid exact queue row")
@@ -576,16 +582,27 @@ def _fixture_payload(wait: dict, receipt: Mapping, facts: dict | None, observed_
             **({"snapshot_relation": "exact"} if kind == "publication_ci" else {})}
 
 
+def _current_receipt_wait(view: dict) -> dict | None:
+    wait = view.get("wait")
+    kind = wait.get("kind") if isinstance(wait, dict) else None
+    if (view.get("holder") == _HOLDER and view["status"] in ("blocked", "doing")
+            and isinstance(kind, str) and kind in _RESULT_KINDS):
+        return wait
+    return None
+
+
 def admit_receipt_wait(queue_query: Callable[[dict], dict], schema: dict, store: QueueStore,
                        item_id: str, facts: dict | None, *, publication_id: str,
                        receipt_lookup: Callable[[str], Mapping | None], source_store: SharedRecords,
-                       observed_at: str, snapshot_lookup: Callable | None = None) -> dict | None:
+                       observed_at: str, snapshot_lookup: Callable | None = None,
+                       expected_wait_event: str | None = None) -> dict | None:
     """Admit one fixture observation for the current declared work wait.
 
     The item and receipt IDs limit the lookup scope; neither is evidence. ``facts`` is a
     complete fixture status/proposals response, or None for a publication notice.
     Only declared work messages, the exact receipt reader and the isolated
-    fixture source store are needed. No protected state is changed.
+    fixture source store are needed. A discovered wait ID, when supplied, must
+    still be current. No protected state is changed.
     """
     if __package__:
         from .work_view import project_thread
@@ -598,12 +615,12 @@ def admit_receipt_wait(queue_query: Callable[[dict], dict], schema: dict, store:
     if thread is None:
         return None
     view = thread["item"]
-    wait = view.get("wait")
-    kind = wait.get("kind") if isinstance(wait, dict) else None
-    if (view.get("holder") != _HOLDER or view["status"] not in ("blocked", "doing")
-            or not isinstance(kind, str) or kind not in _RESULT_KINDS):
+    wait = _current_receipt_wait(view)
+    if wait is None:
         return None
     event, _ = thread["events"][-1]
+    if expected_wait_event is not None and event["id"] != expected_wait_event:
+        return None
     binding, exact_wait = _wait_binding(event, _HOLDER)
     if binding["wait_rev"] != view["rev"] or canonical(exact_wait) != canonical(wait):
         raise ValueError("current work view differs from its selected wait event")
@@ -644,6 +661,50 @@ def admit_receipt_wait(queue_query: Callable[[dict], dict], schema: dict, store:
         _check_source_binding(row, digest(canonical(exact["body"])), digest(canonical(exact["refs"])))
     source_store.acknowledge(_ROLE, [asdict(entry)], manifest=(entry,))
     return row
+
+
+def schedule_receipt_waits(queue_query: Callable[[dict], dict], schema: dict, store: QueueStore, *,
+                           read_observation: Callable[[str, dict], tuple[str, dict | None] | None],
+                           receipt_lookup: Callable[[str], Mapping | None], source_store: SharedRecords,
+                           observed_at: str, snapshot_lookup: Callable | None = None,
+                           limit: int = 64, page_limit: int = 64) -> list[dict]:
+    """Run one bounded pre-cutover fixture pass over verified catalog candidates.
+
+    Observed catalog gaps abort the pass before observation reads or writes.
+    An exhausted advisory catalog still does not prove global coverage. The
+    fixture reader takes an item ID and its replayed wait; it returns None to
+    skip or (publication ID, facts), where None facts can request a notice.
+    Return the admitted rows (including bound tombstones), not work decisions.
+    """
+    if __package__:
+        from .work_catalog import ConversionError, project_catalog
+    else:
+        from work_catalog import ConversionError, project_catalog
+
+    catalog = project_catalog(queue_query, schema, limit=limit, page_limit=page_limit,
+                              snapshot_lookup=snapshot_lookup, include_tail_event=True,
+                              message_lookup=partial(_read_message, store, missing_ok=True))
+    if catalog["coverage_incomplete"]:
+        gap = catalog["incomplete"][0]
+        raise ConversionError(f"incomplete catalog evidence for {gap['item']}: {gap['reason']}")
+
+    rows = []
+    for candidate in catalog["active"]:
+        wait = _current_receipt_wait(candidate["view"])
+        if wait is None:
+            continue
+        item_id = candidate["item"]
+        observation = read_observation(item_id, wait)
+        if observation is None:
+            continue
+        publication_id, facts = observation
+        row = admit_receipt_wait(queue_query, schema, store, item_id, facts,
+                                 publication_id=publication_id, receipt_lookup=receipt_lookup,
+                                 source_store=source_store, observed_at=observed_at,
+                                 snapshot_lookup=snapshot_lookup, expected_wait_event=candidate["tail_event"])
+        if row is not None:
+            rows.append(row)
+    return rows
 
 
 def _replay_wait(queue_query: Callable[[dict], dict], schema: dict, observation: dict, *,

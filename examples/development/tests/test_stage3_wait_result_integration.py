@@ -4,19 +4,20 @@ from functools import partial
 from pathlib import Path
 import sys
 import tomllib
-from unittest.mock import PropertyMock, patch
+from unittest.mock import Mock, PropertyMock, patch
 
 ROOT = Path(__file__).resolve().parents[3]
 with patch.object(sys, "path", [str(ROOT / "tests"), str(ROOT),
                                 str(Path(__file__).resolve().parents[1]), *sys.path]):
     from support import Fixture
     from test_ci_waits import CiWaitFixture, SHA
+    from examples.development.work_catalog import QUEUE as CATALOG_QUEUE, catalog_id
     from examples.development.work_view import (
         ConversionError, WAIT_RESOLUTION_REASON, project as replay_rows, project_thread,
     )
     from examples.development.work_wait_results import (
         ACK_QUEUE, QUEUE, admit_receipt_wait, append_current_observation, build_result,
-        mirror_current_observation, process_ack, read_current_results,
+        mirror_current_observation, process_ack, read_current_results, schedule_receipt_waits,
     )
 
 from mizu import ci_waits, proposal_waits
@@ -455,12 +456,25 @@ class QueueOnlyReceiptWaitTests(DeclaredWorkQueues, Fixture):
             wait.update(publication_id=receipt_id, sha=SHA)
         return wait, facts, {**pins, "kind": "ci", "checks": checks, "conclusion": "failure", "observed_at": STAMP}
 
-    def declare(self, wait):
-        item = {"id": f"wi_{digest(canonical(wait))[:32]}", "title": "Observe result",
+    def declare(self, wait, *, catalog=False, key=None):
+        item = {"id": f"wi_{digest(canonical([wait, key]))[:32]}", "title": "Observe result",
                 "rev": 2, "status": "blocked", "wait": wait}
         thread = self.declare_wait(item)
+        if catalog:
+            self.candidate(item["id"], thread["events"][0][0]["id"])
         self.wake.unlink(missing_ok=True)
         return item, thread
+
+    def candidate(self, item_id, seed):
+        self.queues.append(CATALOG_QUEUE, {"kind": "active", "item": item_id, "seed_event": seed}, WORKER,
+                           id=catalog_id(item_id, seed))
+
+    def schedule(self, reader, **bounds):
+        return schedule_receipt_waits(
+            self.query, self.schema, self.queues, read_observation=reader,
+            receipt_lookup=partial(Publication.read_receipt, self.project.root),
+            source_store=self.shared, observed_at=STAMP, **bounds,
+        )
 
     def admit(self, item, facts, receipt=None):
         if receipt is None:
@@ -473,11 +487,19 @@ class QueueOnlyReceiptWaitTests(DeclaredWorkQueues, Fixture):
                                   publication_id=publication_id, receipt_lookup=receipt_lookup,
                                   source_store=self.shared, observed_at=STAMP)
 
-    def test_queue_only_waits_wake_worker_and_require_exact_resolution(self):
+    def test_scheduled_waits_wake_worker_and_require_exact_resolution(self):
         for kind in ("ci", "publication_ci", "proposal_merged"):
             with self.subTest(kind=kind):
                 wait, facts, expected = self.fixture_wait(kind)
-                item, thread = self.declare(wait)
+                item, thread = self.declare(wait, catalog=True)
+
+                def schedule(facts):
+                    def observe(item_id, current_wait):
+                        self.assertEqual((item_id, current_wait), (item["id"], wait))
+                        return self.receipt["publication_id"], facts
+
+                    return self.schedule(observe)
+
                 event, _ = thread["events"][-1]
                 replay = partial(self.thread, item["id"], message_lookup=self.message_lookup)
                 results = [(facts, expected)]
@@ -489,13 +511,13 @@ class QueueOnlyReceiptWaitTests(DeclaredWorkQueues, Fixture):
                 for source_facts, payload in results:
                     before = self.ctx.message_acks.delivered.copy()
                     ack_head = self.queues.read(ACK_QUEUE, "host", cursor=0)["head"]
-                    row = self.admit(item, source_facts)
+                    row, = schedule(source_facts)
                     self.assertTrue(self.wake.is_file())
                     self.assertEqual(replay(), thread)
                     self.assertEqual(self.ctx.message_acks.delivered, before)
                     self.assertFalse(self.queues.delivered(QUEUE, row["seq"], WORKER))
                     self.wake.unlink()
-                    self.assertEqual(self.admit(item, source_facts), row)
+                    self.assertEqual(schedule(source_facts), [row])
                     self.assertFalse(self.wake.exists())
 
                     delivered = read_current_results(self.query, self.read, event, holder=WORKER)
@@ -537,7 +559,7 @@ class QueueOnlyReceiptWaitTests(DeclaredWorkQueues, Fixture):
                                          "removed")
                         self.assertEqual(replay(), thread)
                         tombstone = self.message_lookup(row["id"])
-                        self.assertEqual(self.admit(item, None), tombstone)
+                        self.assertEqual(schedule(None), [tombstone])
                         self.assertFalse(self.wake.exists())
                         notice_id, notice_detail, notice_message = row["id"], detail, message
 
@@ -569,8 +591,74 @@ class QueueOnlyReceiptWaitTests(DeclaredWorkQueues, Fixture):
                                  "removed")
                 self.assertNotIn("body", self.message_lookup(row["id"]))
                 self.assertEqual(replay(), resolved)  # exact proof survives result retirement
-                self.assertIsNone(self.admit(item, facts))
+                self.assertEqual(schedule(facts), [])
                 self.assertFalse(self.wake.exists())
+
+    def test_schedule_only_reads_current_receipt_waits_of_verified_active_candidates(self):
+        wait, facts, _ = self.fixture_wait("ci")
+        active = [self.declare(wait, catalog=True, key=key) for key in ("first", "second")]
+        self.declare(wait, key="unlisted")
+        self.declare({"kind": "queue", "queue": "notices"}, catalog=True)
+        stale, thread = self.declare(wait, catalog=True, key="stale")
+        tail = thread["events"][-1][0]["id"]
+        closed = {"item": stale["id"], "title": stale["title"], "rev": 3, "status": "dropped", "reason": "Obsolete"}
+        transition = self.queues.append("work", {**closed, "kind": "transition"}, WORKER, refs=[tail])
+        self.queues.append("work", {**closed, "kind": "completion"}, WORKER, refs=[transition["id"]])
+        read = []
+
+        def observe(item_id, current_wait):
+            read.append((item_id, current_wait))
+            return self.receipt["publication_id"], facts
+
+        rows = self.schedule(observe, limit=1)  # require complete multi-page catalog discovery
+        self.assertCountEqual(read, [(item["id"], wait) for item, _ in active])
+        self.assertCountEqual([(row["body"]["work_item"], row["refs"]) for row in rows],
+                              [(item["id"], [t["events"][-1][0]["id"]]) for item, t in active])
+
+    def test_schedule_fails_closed_before_observing_when_catalog_or_thread_is_incomplete(self):
+        wait, _, _ = self.fixture_wait("ci")
+        item, thread = self.declare(wait, catalog=True)
+        orphan = "wi_" + "f" * 32
+        self.candidate(orphan, "e" * 32)
+        self.wake.unlink(missing_ok=True)
+
+        observe = Mock(side_effect=AssertionError("unexpected fixture read"))
+        with patch.object(self.shared, "put", side_effect=AssertionError("unexpected source")):
+            with self.assertRaisesRegex(ConversionError, "catalog query exceeds 1 pages"):
+                self.schedule(observe, limit=1, page_limit=1)
+            with self.assertRaisesRegex(ConversionError, "incomplete catalog evidence.*missing_work"):
+                self.schedule(observe)
+            tail = thread["events"][-1][0]["id"]
+            self.queues.append("work", {"kind": "transition", "item": item["id"], "title": item["title"],
+                                       "rev": 3, "status": "blocked", "holder": WORKER}, WORKER, refs=[tail])
+            self.wake.unlink(missing_ok=True)
+            with self.assertRaisesRegex(ConversionError, "missing its same-revision wait"):
+                self.schedule(observe)
+        self.assertFalse(self.wake.exists())
+        for queue in (QUEUE, ACK_QUEUE):
+            self.assertEqual(self.queues.read(queue, "host", cursor=0)["head"], 0)
+
+    def test_schedule_does_not_retarget_observation_to_a_new_wait_with_the_same_pins(self):
+        wait, facts, _ = self.fixture_wait("ci")
+        item, thread = self.declare(wait, catalog=True)
+        event, _ = thread["events"][-1]
+
+        def advance(item_id, current_wait):
+            self.assertEqual((item_id, current_wait), (item["id"], wait))
+            body = {"item": item_id, "title": item["title"], "rev": 3, "status": "blocked", "holder": WORKER}
+            transition = self.queues.append("work", {**body, "kind": "transition"}, WORKER, refs=[event["id"]])
+            self.queues.append("work", {**body, "kind": "wait", "body": canonical(wait).decode()}, WORKER,
+                               refs=[transition["id"]])
+            self.wake.unlink(missing_ok=True)
+            return self.receipt["publication_id"], facts
+
+        with patch.object(self.shared, "put", side_effect=AssertionError("unexpected source")):
+            self.assertEqual(self.schedule(advance), [])
+        self.assertEqual(self.thread(item["id"])["item"]["rev"], 3)
+        self.assertFalse(self.wake.exists())
+        self.assertEqual(self.queues.read(QUEUE, "host", cursor=0)["head"], 0)
+        row, = self.schedule(lambda *_: (self.receipt["publication_id"], facts))
+        self.assertEqual(row["body"]["wait_rev"], 3)
 
     def test_fixture_pins_and_completeness_precede_source_write(self):
         for kind in ("ci", "publication_ci", "proposal_merged"):
