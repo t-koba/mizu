@@ -61,10 +61,17 @@ retention paths also remain store-backed. These consumers must use the declared
 queue view or be replaced with userland equivalents before Stage 3 switches
 authority. The Stage-6 `work_order` deletion entry describes final removal of
 its kernel special case, not permission for a runtime reader to retain a
-work-item store dependency after Stage 3. After cutover, existing CI/VCS
-pollers may remain only as queue-backed producers of receipt-bound messages
-referring to the exact wait event; they must not read or mutate the dedicated
-work-item store. This producer boundary has a named end in Stage 5, when declared driver
+work-item store dependency after Stage 3. Likewise,
+`smoke_retention.collect_refs` replays work-item chains and retirement sidecars
+to pin item `smoke_refs` and `wait.smoke_refs` for nonterminal items.
+`engine_run` invokes `maintain_automatic_smoke_retention` as best-effort run
+maintenance, so this is a live retention path, not only an operator conversion
+utility. Its live pin calculation must use the declared queue or a userland
+equivalent before Stage 3 cutover; Stage 7's removal entry is final cleanup,
+not a deferral of this store dependency. After cutover, existing CI/VCS pollers
+may remain only as queue-backed producers of receipt-bound messages referring
+to the exact wait event; they must not read or mutate the dedicated work-item
+store. This producer boundary has a named end in Stage 5, when declared driver
 operations replace it. The `ci_*` modules, publication-state
 projection through reviews in `unit_prompts.py`, `GO <branch>` title parsing
 and the pull-request model in `vcs` still make Stage 5 incomplete. Green CI on
