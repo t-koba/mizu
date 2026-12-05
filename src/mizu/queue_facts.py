@@ -39,7 +39,7 @@ def waking(config, role_name: str) -> list[str]:
 
 
 def due(project, role_name: str) -> bool:
-    """Whether a queue that wakes the role holds a due unacknowledged message for it.
+    """Whether a queue that wakes the role holds a due undelivered message for it.
 
     An unreadable queue counts as due: a fact that cannot be read must not
     leave its reader asleep.
@@ -58,7 +58,7 @@ def next_delivery_at(project, role_name: str) -> float | None:
     """Epoch seconds of the earliest pending delayed message across the queues
     that wake ``role_name``, or None when none of them has one.
 
-    Read-only and takes no acknowledgement: a future delivery still wakes the
+    Read-only and records no delivery: a future delivery still wakes the
     role through the queue store, so this only bounds how long a caller sleeps.
     A queue that cannot be read contributes no deadline; callers keep whatever
     fallback wake they already had.

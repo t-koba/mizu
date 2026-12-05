@@ -601,7 +601,8 @@ def prune(project: Project, *, apply: bool = False, keep_artifacts: int = DEFAUL
         if apply and len(canonical(removed)) > storage_runs.MAX_BYTES:
             raise Denied("Prune audit exceeds byte bound")
         if apply:
-            delivery_settlement.recover(project.root, settled_deliveries, settlement_temps)
+            delivery_settlement.recover(project.root, settled_deliveries, settlement_temps,
+                                        queues=project.kernel_queues)
             # Persist the bounded complete plan before any destructive action.
             intent = project.root / "maintenance" / f"prune-runs-{uuid.uuid4().hex}.json"
             write_json(intent, run_plan)

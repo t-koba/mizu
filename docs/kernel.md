@@ -57,6 +57,7 @@ retain_days = 30                         # body age, default 30; 0 disables age-
 # expire_unread = true                  # opt in to expiry without delivery facts
 # expire_with_ref_targets = ["evidence"]  # couple age expiry to refs into declared target queues
 operation_retain_days = 30               # operation age, default 30 with either body policy
+# ack_queue = "handled"                  # optional declared destination for finish acknowledgements
 # query_indexes = ["title"]              # exact candidate scopes on declared scalar fields
 # query_live_indexes = ["title"]         # optional subset for explicit removed=false queries
 # retain_last = 1                        # keep newest N (no wake or age-expiry options)
@@ -74,6 +75,60 @@ body = {type = "string", max = 65536}
   hex), `id` (a message id), `principal`, and `list` of one of these
   (`max_items`). `required` fields must be present. Unknown keys, unknown
   types and options that do not apply to a type refuse the configuration.
+
+### Explicit message acknowledgements
+
+A queue may set `ack_queue` to a declared destination. The destination is
+host-write-only: its `write` must be host-only (no `role:*`, `role:<name>` or
+`operator`), and the host must be able to read the source queue and the ack
+queue and to write the ack destination. The deployment must not set
+`ack_queue` to the source itself, and an acknowledgement destination must not
+itself set `ack_queue` (no self or nested ack chains). A declaration that
+leaves the host unable to append to the destination or to read either end
+offers no tokens; the unit fails closed. This does not grant a new queue
+capability or change wake accounting, and delivery is not ack: receiving or
+recording delivery for a message never acknowledges it. The destination must
+accept refs (so `retain_last` is not allowed) and the body fields
+`source_queue` (name), `source_id` (id), `source_digest` (canonical source
+body digest), `ack_token` (digest) and `principal` (the authenticated handling
+principal, `role:<name>`). If a destination schema is declared, it must require
+these fields with those types, allow this source queue in `source_queue.values`
+when constrained, and require no other fields.
+
+A dispatched opening (including embedded referred messages), `queue_read`,
+`message_read` or `message_refs` may expose `ack_token` alongside a message
+body. Metadata-only references, removed rows, `queue_query` and writes do not
+qualify. The token is SHA-256 of the canonical JSON array
+`["queue-message-ack-v1", role_name, source_queue, source_id, body_digest, refs_digest]`;
+the two digests are SHA-256 of canonical JSON (sorted keys, compact UTF-8,
+trailing LF), with refs in their stored order. The token stays bound to the
+handling role and the exact source message. A unit tracks at most 512
+unique token bindings, including partial results; later new messages are
+readable but have no token in that unit. For paged tool results the full
+message must have been returned across pages. The tracker retains at most
+512 in-flight page cursors, evicts the oldest incomplete one on overflow,
+and accepts at most 1,024 disjoint byte ranges per cursor; re-read the message
+or follow contiguous pages if needed.
+
+Select unique handled tokens in `finish.ack_events`. A token alone is not
+proof of delivery; it must match the current unit's handoff. Omitted tokens
+are not acknowledged, and neither failure, a harness bound, nor joining a
+check appends an acknowledgement. A successfully handled `blocked` finish
+does acknowledge its explicitly selected tokens, like any other success.
+Selected message bindings are persisted in the existing delivery settlement
+at `begin`, before any effect; no parallel ledger is created. Only after a
+successful finish and execution closure does the host append, authoring the
+message as `host` with the handling principal in the body, `id =
+ack_token[:32]`, `refs = [source_id]`, and the five body fields above. The
+host verifies the exact source queue/id/body digest/refs digest/token before
+appending. The normal queue ACL, schema, exact retry and operation retention
+rules apply. Settlement retries the same deterministic ID, body and refs,
+and will not create a new acknowledgement if the source is gone or changed.
+This is a message, not a source change or a work-state transition. A consumer
+may read a retained source again in a later unit and select its token then;
+normal `queue_read` without a cursor still skips already delivered messages,
+and a host-authored ack credits the host on append, so page ack history
+explicitly with a cursor.
 
 ### Messages
 

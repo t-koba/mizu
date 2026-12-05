@@ -25,8 +25,9 @@ from __future__ import annotations
 
 import re
 
+from . import message_acks
 from .errors import Denied
-from .fs import canonical, digest, mkdir, read_json, write_json
+from .fs import MAX_FRAME, canonical, digest, mkdir, read_json, write_json
 
 CURSOR = re.compile(r"[0-9a-f]{32}\Z")
 #: Operations whose results are never paged: the unit seal and the pager itself.
@@ -65,18 +66,32 @@ def bounded(context, operation: str, arguments: dict, result):
     if operation in UNPAGED or _self_bounded(operation, arguments):
         return result
     bound = context.config.limits.tool_response_bytes
+    rows = (context.message_acks.result(context, operation, result)
+            if operation in message_acks.READS else ())
+    tracked = any("ack_token" in row for row in rows)
+    if tracked:
+        bound = min(bound, MAX_FRAME - _OVERHEAD)
     try:
         text = canonical(result)
     except (TypeError, ValueError):
         return result
+    # Leave enough room for the bridge success envelope, including when the
+    # deployment chooses the maximum tool-response size.
     if len(text) <= bound:
+        if tracked:
+            context.message_acks.handoff(rows)
         return result
     cursor = digest(operation.encode() + b"\0" + context.role.name.encode() + b"\0" + text)[:32]
     path = context.run_dir / "tool-results"
     mkdir(path)
     write_json(path / f"{cursor}.json", {"operation": operation, "role": context.role.name,
-                                         "text": text.decode("utf-8")})
-    return _page(operation, cursor, text, 0, bound)
+                                         "text": text.decode("utf-8"),
+                                         **({"ack_handoff": True} if tracked else {})})
+    response = _page(operation, cursor, text, 0, bound)
+    if tracked:
+        context.message_acks.paged(cursor, result, rows, text)
+        context.message_acks.page(response)
+    return response
 
 
 def read(context, arguments: dict) -> dict:
@@ -95,5 +110,12 @@ def read(context, arguments: dict) -> dict:
         text = record["text"].encode("utf-8")
     except UnicodeError:
         raise Denied("Unknown result cursor")
-    return _page(record["operation"], cursor, text,
-                 arguments["offset"], context.config.limits.tool_response_bytes)
+    operation = record["operation"]
+    bound = context.config.limits.tool_response_bytes
+    tracked = record.get("ack_handoff") is True and operation in message_acks.READS
+    if tracked:
+        bound = min(bound, MAX_FRAME - _OVERHEAD)
+    response = _page(operation, cursor, text, arguments["offset"], bound)
+    if tracked:
+        context.message_acks.page(response)
+    return response

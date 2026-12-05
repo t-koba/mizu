@@ -22,7 +22,7 @@ from . import platform as _platform
 from . import run_activity as _run_activity
 from . import evidence_records, workspace_reads, lock_diagnostics
 from .admission import admission, has_live_demand, role_exclusion
-from . import check_jobs, tool_results
+from . import check_jobs, message_acks, tool_results
 from . import ci_waits, dispatch_evidence, safe_point, work_item_events
 from .ci_observation import (MAX_CI_CHECKS_PER_BRANCH, MAX_CI_FAILURES,
                              MAX_CI_FAILURE_BRANCHES, MAX_CI_WAKE_BRANCHES,
@@ -366,6 +366,7 @@ class Context(ContextFinishMixin, ContextDriverMixin, ContextLifecycleMixin,
         self.attempt_ordinal = 0
         self.ci_wait_manifest = ()
         self.proposal_wait_manifest = ()
+        self.message_acks = message_acks.UnitHandoffs()
         #: Queue facts stated in this unit's opening (queue_facts.opening).
         self.queues: list = []
         self.work_item_events: list = []
@@ -572,7 +573,10 @@ class Context(ContextFinishMixin, ContextDriverMixin, ContextLifecycleMixin,
             handler = self._DISPATCH.get(op)
             if handler is None:
                 raise Denied("Unknown operation")
-            return handler(self, args)
+            result = handler(self, args)
+            if op in message_acks.READS and not self.operation_active.is_set():
+                self.message_acks.handoff(self.message_acks.result(self, op, result))
+            return result
 
     def _observed_diff_base(self) -> str | None:
         return workspace_reads.observed_diff_base(

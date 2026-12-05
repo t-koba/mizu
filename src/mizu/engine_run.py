@@ -442,6 +442,9 @@ class EngineRunMixin:
                 # is credited. Deferring to the handoff keeps a setup failure
                 # before the driver call from consuming an unseen wake.
                 opening_queues = decoded.get("queues", [])
+                opening_message_tokens = context.message_acks.opening(context, opening_queues)
+                if opening_message_tokens:
+                    prompt = json.dumps(decoded, ensure_ascii=False)
                 opening_failures = decoded.get("failure_events", [])
                 opening_held_facts = decoded.get("held_fact_events", [])
                 # Only terminal results actually present in this bounded prompt
@@ -451,6 +454,7 @@ class EngineRunMixin:
                     if j.get('status') in check_jobs.TERMINAL_WAKE_STATUSES]
 
                 def credit_opening_handoff():
+                    context.message_acks.delivered.update(opening_message_tokens)
                     try:
                         queue_facts.deliver_opening(project, role_name, opening_queues,
                                                     context.run_dir.name)

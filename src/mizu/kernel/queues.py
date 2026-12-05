@@ -243,6 +243,7 @@ class Queue:
     query_live_indexes: tuple[str, ...] = ()
     expire_unread: bool = False
     expire_with_ref_targets: tuple[str, ...] = ()
+    ack_queue: str | None = None
 
 
 def _field(name: str, raw: Any, where: str, *, nested: bool = False) -> QueueField:
@@ -293,7 +294,7 @@ def parse_queues(raw: Any) -> Mapping[str, Queue]:
         _keys(spec, frozenset({"write", "read", "wake", "retain_days", "retain_last",
                                "schema", "replace", "remove", "remove_wake", "operation_retain_days",
                                "query_indexes", "query_live_indexes", "expire_unread",
-                               "expire_with_ref_targets"}), where)
+                               "expire_with_ref_targets", "ack_queue"}), where)
         write = _principals(spec.get("write"), f"{where}.write")
         read = _principals(spec.get("read"), f"{where}.read")
         wake = _principals(spec["wake"], f"{where}.wake") if "wake" in spec else ()
@@ -344,6 +345,9 @@ def parse_queues(raw: Any) -> Mapping[str, Queue]:
             raise ConfigError(f"{where}.expire_with_ref_targets must list distinct declared queues")
         if ref_targets and (days == 0 or retain_last is not None):
             raise ConfigError(f"{where}.expire_with_ref_targets requires positive retain_days and no retain_last")
+        ack_queue = spec.get("ack_queue")
+        if "ack_queue" in spec and (not isinstance(ack_queue, str) or ack_queue not in raw):
+            raise ConfigError(f"{where}.ack_queue must name a declared queue")
         operation_days = retention_days("operation_retain_days", DEFAULT_OPERATION_RETAIN_DAYS)
         schema = spec.get("schema", {})
         if not isinstance(schema, Mapping):
@@ -367,7 +371,53 @@ def parse_queues(raw: Any) -> Mapping[str, Queue]:
                              replace=replace, remove=remove, remove_wake=remove_wake,
                              operation_retain_days=operation_days, query_indexes=tuple(sorted(indexes)),
                              query_live_indexes=tuple(sorted(live_indexes)),
-                             expire_unread=expire_unread, expire_with_ref_targets=tuple(ref_targets))
+                             expire_unread=expire_unread, expire_with_ref_targets=tuple(ref_targets),
+                             ack_queue=ack_queue)
+    for name, decl in result.items():
+        ack = decl.ack_queue
+        if ack is None:
+            continue
+        if ack == name:
+            raise ConfigError(f"queues.{name}.ack_queue must not name itself")
+        dest = result.get(ack) if hasattr(result, 'get') else result[ack]
+        if dest is None:
+            raise ConfigError(f"queues.{name}.ack_queue must name a declared queue")
+        if dest.ack_queue is not None:
+            raise ConfigError(
+                f"queues.{ack} is an acknowledgement destination and must not set ack_queue")
+        if ("host" not in dest.write or any(p.startswith("role:") for p in dest.write)
+                or "operator" in dest.write):
+            raise ConfigError(
+                f"queues.{ack}.write must be host-only for acknowledgement destination")
+        if "host" not in dest.read:
+            raise ConfigError(
+                f"queues.{ack}.read must include host for acknowledgement destination")
+        if "host" not in decl.read:
+            raise ConfigError(
+                f"queues.{name}.read must include host for acknowledgement source")
+        if dest.retain_last is not None:
+            raise ConfigError(
+                f"queues.{ack}.retain_last cannot be used for acknowledgement refs")
+        protocol_fields = {"source_queue": "string", "source_id": "id",
+                           "source_digest": "digest", "ack_token": "digest",
+                           "principal": "principal"}
+        if dest.fields:
+            if any(field not in protocol_fields for field, spec in dest.fields.items()
+                   if spec.required):
+                raise ConfigError(
+                    f"queues.{ack}.schema has a required field the acknowledgement cannot supply")
+            for field, kind in protocol_fields.items():
+                spec = dest.fields.get(field)
+                if spec is None or spec.type != kind or not spec.required:
+                    raise ConfigError(
+                        f"queues.{ack}.schema must require acknowledgement field {field!r} as {kind}")
+                if (field == "source_queue" and spec.values and name not in spec.values):
+                    raise ConfigError(
+                        f"queues.{ack}.schema.source_queue must allow {name!r}")
+                if (field == "source_queue" and spec.max is not None
+                        and len(name) > spec.max):
+                    raise ConfigError(
+                        f"queues.{ack}.schema.source_queue is too short for {name!r}")
     return MappingProxyType(result)
 
 
@@ -548,6 +598,10 @@ class _QueryKeys:
         if type(expected) is not int or expected < 0:
             raise Denied("Queue query index witness is corrupt")
         return expected
+
+
+class ExpectedReferenceUnavailable(Denied):
+    """The exact source for a conditional append is gone or no longer matches."""
 
 
 class QueueStore:
@@ -1983,7 +2037,7 @@ class QueueStore:
         self._unlink_synced(path)
 
     def append(self, queue: str, body: Mapping, actor: str, *, refs=None, deliver_at=None,
-               id=None, replaces=None, now=None) -> dict:
+               id=None, replaces=None, now=None, _expected_ref=None) -> dict:
         """Append one message; ``replaces`` names an earlier message of the same
         author in the same queue that this one replaces (a rewrite or a withdrawal).
 
@@ -1996,6 +2050,8 @@ class QueueStore:
             _id(replaces, "replaces")
         values = self._body(declaration, body)
         ref_ids = self._refs(refs)
+        if _expected_ref is not None and len(ref_ids) != 1:
+            raise Denied("A conditional append requires exactly one reference")
         deliver = None if deliver_at is None else _instant(deliver_at, "deliver_at")
         stamp = _instant(now, "now") if now is not None else _instant(clock(), "now")
         if id is not None:
@@ -2015,7 +2071,16 @@ class QueueStore:
             if declaration.retain_last is not None and (deliver is not None or ref_ids):
                 raise Denied(f"Queue {declaration.name} with retain_last does not accept "
                              "refs or delayed messages")
-            self._check_refs(ref_ids, actor)
+            if _expected_ref is None:
+                self._check_refs(ref_ids, actor)
+            else:
+                # A fresh conditional append must still refer to the same live
+                # content. Exact retries above use the durable operation receipt.
+                source = self._message_by_id(ref_ids[0])
+                if source is None or (source["queue"], digest(canonical(source["body"])),
+                                      digest(canonical(source["refs"]))) != _expected_ref:
+                    raise ExpectedReferenceUnavailable("Exact append reference is unavailable")
+                self._grant(source["queue"], actor, write=False)
             target = None
             if replaces is not None:
                 if declaration.retain_last is not None:

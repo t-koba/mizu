@@ -264,8 +264,10 @@ def finish_definition(outcomes: tuple[str, ...], *, review_verdict: bool = True,
         + _writer_continuation_contract(outcomes, config, role)
         + "\n\nUse release_checks to cancel obsolete check subscriptions on a successful finish; "
         "other subscribers are unaffected. "
-        "Use ack_events for unique handled ack_tokens delivered to your role: terminal work items and CI waits. "
-        "Omitted events stay pending. Foreign, stale or undelivered tokens are refused before finish intent; "
+        "Use ack_events for unique handled ack_tokens delivered to your role: terminal work items and CI waits, "
+        "as well as messages from queues with acknowledgements enabled. "
+        "Omitted events stay pending; omitted queue messages are not acknowledged. "
+        "Foreign, stale or undelivered tokens are refused before finish intent; "
         "CI waits require explicit tokens to acknowledge them.\n\n"
         "Use next_profile to recommend a profile for the following unit; next_reason requires next_profile. "
         "The recommendation applies only while the task inputs match, under the operator's selector rules."

@@ -1,29 +1,30 @@
-"""Host-only, exact SharedRecords delivery settlement for actual executions.
+"""Host-only, exact delivery settlement for actual executions.
 
 One canonical bounded file per run lives outside disposable run directories.
-Registration precedes dispatch; neither selectors nor readiness register. Only
-live finalization records selections/effects, and only Context revocation plus
-successful execution cleanup records closure. Recovery never manufactures either
-fact from a result, seal, process observation or missing pointer. Uncertain files
+Receipt registration precedes dispatch; neither selectors nor readiness register.
+Only live finalization records selections, and only Context revocation plus
+successful exec cleanup records closure. Recovery replays message appends only
+from those boundaries, never from a result, seal, process or missing pointer. Uncertain files
 remain roots; corrupt/over-budget inventories stop maintenance without truncation.
 """
 from dataclasses import asdict
 import re
 import stat
 
+from . import message_acks
 from .errors import Denied, LimitExceeded
 from .fs import (ATOMIC_WRITE_TEMP_PREFIX, MAX_FRAME, atomic_write, canonical, digest, identifier,
                  loads_finite, lock, reuse_owned_locks, safe_read, sync_dir)
 from .shared_records import MANIFEST_ROWS, RECORD_BYTES, Delivery, SharedRecords
 
 DIRECTORY = 'delivery-settlements'
-#: Delivery families settled per run: receipt-pinned CI and proposal waits.
-FAMILIES = ('ci', 'proposal')
+#: Receipt-pinned waits and optional successful message-ack appends.
+FAMILIES = ('ci', 'proposal', 'messages')
 _CI_REFERENCES = "shared-record-receipts/ci-wait-references"
 _CI_INDEXED = b"1\n"
 _RUN = re.compile(r'[0-9a-f]{32}\Z')
 _FIELDS = {'schema', 'run', 'role', 'manifests', 'selected', 'effects', 'closed', 'finalized'}
-_STATES = {'unresolved', 'succeeded', 'not-selected', 'check-join', 'bounded'}
+_STATES = {'unresolved', 'succeeded', 'not-selected', 'check-join', 'bounded', 'source-unavailable'}
 
 
 def _path(root, run):
@@ -52,8 +53,13 @@ def _validate(row, run):
         if type(entries) is not list or len(entries) > MANIFEST_ROWS:
             raise Denied('Invalid delivery settlement manifest')
         try:
-            manifest = tuple(Delivery(**entry) for entry in entries)
-            allowed = SharedRecords._manifest(row['role'], manifest)
+            if family == 'messages':
+                if selected is None or not entries:
+                    raise Denied('Message acknowledgement requires a selection boundary')
+                allowed = message_acks.manifest(row['role'], entries)
+            else:
+                manifest = tuple(Delivery(**entry) for entry in entries)
+                allowed = SharedRecords._manifest(row['role'], manifest)
         except (TypeError, ValueError) as exc:
             raise Denied('Invalid delivery settlement manifest') from exc
         effects = row['effects'][family]
@@ -68,10 +74,13 @@ def _validate(row, run):
             if (type(tokens) is not list or any(type(t) is not str for t in tokens)
                     or len(tokens) != len(set(tokens)) or not set(tokens) <= set(allowed)):
                 raise Denied('Invalid delivery settlement tokens')
+            if family == 'messages' and set(tokens) != set(allowed):
+                raise Denied('Message settlement must bind only selected sources')
             for token, state in effects.items():
                 if ((token not in tokens and state != 'not-selected')
                         or (token in tokens and state == 'not-selected')
-                        or (state in ('check-join', 'bounded') and family != 'ci')):
+                        or (state in ('check-join', 'bounded') and family != 'ci')
+                        or (state == 'source-unavailable' and family != 'messages')):
                     raise Denied('Invalid delivery settlement disposition')
     if len(canonical(row)) > MAX_FRAME:
         raise LimitExceeded('Delivery settlement exceeds frame bound')
@@ -348,8 +357,28 @@ def _owned(context):
 
 
 def begin(context, finished):
+    eligible = not (finished.get('wait_for_check') or finished.get('outcome') == 'bounded'
+                    or getattr(context, 'bound_hit', None))
+    entries = []
+    if eligible:
+        try:
+            selected = context.message_acks.selected(finished)
+        except (AttributeError, ValueError, TypeError):
+            selected = []
+        entries = selected or []
     row = _owned(context)
     if row is None:
+        if not entries:
+            return
+        allowed = message_acks.manifest(context.role.name, entries)
+        tokens = sorted(allowed)
+        row = {'schema': 1, 'run': context.run_dir.name, 'role': context.role.name,
+               'closed': False, 'finalized': False,
+               'manifests': {'ci': [], 'messages': entries},
+               'selected': {'ci': [], 'messages': tokens},
+               'effects': {'ci': {}, 'messages': dict.fromkeys(tokens, 'unresolved')}}
+        context.delivery_settlement_run = row['run']
+        _write(context.project.root, row, exclusive=True)
         return
     if row['selected'] is not None or row['closed']:
         raise Denied('Delivery settlement already selected or closed')
@@ -363,8 +392,16 @@ def begin(context, finished):
             elif family == 'ci':
                 if finished.get('wait_for_check'):
                     effects[token] = 'check-join'
-                elif finished.get('outcome') == 'bounded' or context.bound_hit:
+                elif finished.get('outcome') == 'bounded' or getattr(context, 'bound_hit', None):
                     effects[token] = 'bounded'
+    if entries:
+        if 'messages' in row['manifests']:
+            raise Denied('Message acknowledgement already selected')
+        allowed = message_acks.manifest(context.role.name, entries)
+        message_tokens = sorted(allowed)
+        row['manifests']['messages'] = entries
+        row['selected']['messages'] = message_tokens
+        row['effects']['messages'] = dict.fromkeys(message_tokens, 'unresolved')
     _write(context.project.root, row)
 
 
@@ -397,13 +434,33 @@ def finalized(context):
         _write(context.project.root, row)
 
 
+def _pending_messages(row):
+    return (row['closed'] and row['finalized']
+            and 'unresolved' in row['effects'].get('messages', {}).values())
+
+
+def _append_messages(store, row):
+    effects = row['effects']['messages']
+    entries = message_acks.manifest(row['role'], row['manifests']['messages'])
+    changed = False
+    try:
+        for token in row['selected']['messages']:
+            if effects[token] == 'unresolved':
+                applied = entries[token].append(store, row['role'], token)
+                effects[token] = 'succeeded' if applied else 'source-unavailable'
+                changed = True
+    finally:
+        if changed:
+            _write(store.root, row)
+
+
 def terminal(row):
     return (row['closed'] and row['finalized'] and row['selected'] is not None
             and all(state != 'unresolved' for effects in row['effects'].values()
                     for state in effects.values()))
 
 
-def cleanup(root, run):
+def cleanup(root, run, *, queues=None):
     """Exact idempotent replay after the durable terminal boundary only."""
     path = _path(root, run)
     with lock(root / "locks" / "records.lock"):
@@ -412,6 +469,13 @@ def cleanup(root, run):
         except FileNotFoundError:
             return
         row = _read(root, run)
+        if _pending_messages(row):
+            if queues is None:
+                raise Denied('Message acknowledgement replay needs queue declarations')
+            # Confirm the closed success boundary before making an append
+            # visible. A partially applied batch retries exact operation IDs.
+            sync_dir(path.parent)
+            _append_messages(queues, row)
         if terminal(row):
             # Recover an ambiguous terminal write before releasing any pin,
             # then release pins before removing the sole recovery record. A
@@ -437,7 +501,10 @@ def closed(context):
     if row is not None:
         row['closed'] = True
         _write(context.project.root, row)
-        cleanup(context.project.root, row['run'])
+        if _pending_messages(row):
+            cleanup(context.project.root, row['run'], queues=context.project.kernel_queues)
+        else:
+            cleanup(context.project.root, row['run'])
 
 
 def _registrations(root, scan):
@@ -466,6 +533,8 @@ def inventory(root, scan):
             settled.append(row['run'])
         else:
             pins.add(row['run'])
+            if _pending_messages(row):
+                settled.append(row['run'])
     return pins, settled, temporary
 
 
@@ -503,6 +572,8 @@ def backup_preflight(root, scan):
             # authorize a claim about which source records are required.
             continue
         for family, entries in row["manifests"].items():
+            if family == 'messages':
+                continue  # queue contents/operation receipts are in the queue store, not SharedRecords
             for entry in entries:
                 record_id, expected = entry["record_id"], entry["record_digest"]
                 if record_id in source_digests:
@@ -538,8 +609,8 @@ def backup_preflight(root, scan):
                 if shared_records._bytes(receipt, shared_records.RECEIPT_BYTES) != receipt_raw:
                     raise Denied("Backup refused: noncanonical settlement success receipt")
 
-def recover(root, settled, temporary):
-    """Under maintenance exclusions, replay terminal cleanup and abandon temps.
+def recover(root, settled, temporary, *, queues=None):
+    """Under maintenance exclusions, replay closed message appends and terminal cleanup, and abandon temps.
 
     atomic_write renames, never links, its temporary. A leftover .new- file is
     not a committed registration or update; it cannot authorize dispatch. Its
@@ -547,7 +618,7 @@ def recover(root, settled, temporary):
     """
     with reuse_owned_locks((root / "locks" / "records.lock",)):
         for run in settled:
-            cleanup(root, run)
+            cleanup(root, run, queues=queues)
     for name in temporary:
         (root / DIRECTORY / name).unlink()
     if temporary:

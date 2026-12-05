@@ -338,7 +338,7 @@ class ContextFinishMixin:
         ci_tokens = {entry.ack_token for entry in self.ci_wait_manifest}
         proposal_tokens = {entry.ack_token for entry in self.proposal_wait_manifest}
         delivered = (terminal.keys() | routed_failures.keys() | held_facts.keys()
-                     | ci_tokens | proposal_tokens)
+                     | ci_tokens | proposal_tokens | self.message_acks.delivered)
         if (not isinstance(tokens, list) or len(tokens) > 512
                 or any(not isinstance(token, str) or len(token) > 64 for token in tokens)
                 or len(set(tokens)) != len(tokens)

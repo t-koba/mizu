@@ -4,9 +4,9 @@ Roles, the operator and host tooling communicate through the queues declared
 in `queues.toml`. A unit opening states, for each queue you may read, how many
 due messages not yet delivered to you and the oldest of them. The kernel
 records delivery when it hands content to a dispatched opening or when you
-call `queue_read` or `message_read`; there is no separate acknowledgement
-tool, and a `cursor` passed to `queue_read` only pages stored history. Reading
-says only that you received a message. It answers, accepts or rejects nothing.
+call `queue_read`, `message_read` or receive a due body through `message_refs`.
+A `cursor` passed to `queue_read` pages stored history. Reading says only that
+you received a message. It answers, accepts or rejects nothing.
 
 ## proposals
 
@@ -368,13 +368,12 @@ state and appends results here without reading or mutating the dedicated work
 store. Stage 5 replaces only the producer with declared driver operations; the
 message and reader contract stays the same.
 
-Only `host` can append and only `role:worker` can read. Delivery wakes the
-worker to reconsider the wait, but does not mutate work status, resolve a
-wait, or acknowledge the result. A current result remains until its explicit
-acknowledgement is recorded or the referenced wait is no longer current; the
-host removes it only then. The acknowledgement must bind the exact result
-id, wait-event id and revision, and holder. Its queue/procedure is not wired
-yet, so this target is not active before cutover. `publication_recorded` is a
+Only `host` can append; `role:worker` reads for handling and `host` reads to
+verify acknowledgements. Delivery wakes the worker to reconsider the wait,
+but does not mutate work status, resolve a wait, or acknowledge the result.
+A current result is retained until the host processes its exact
+[acknowledgement](#work_wait_result_acks); a result for a superseded wait can
+be retired without one. `publication_recorded` is a
 nonterminal notice for `publication_ci`, not a CI conclusion. `ci` reports a
 terminal CI observation for `ci` or `publication_ci`; `proposal_merged`
 reports the merge observation for a pinned
@@ -409,6 +408,43 @@ missing or mismatched result does not establish satisfaction. Authenticated
 host authorship and the digests establish delivery provenance and byte
 bindings, not the independent truth of CI or VCS observations. Source
 verification and any later work transition are separate from delivery.
+
+## work_wait_result_acks
+
+When the worker has handled a result, it selects the result's delivered
+`ack_token` in a successful `mizu_finish.ack_events`. Seeing a result (or
+querying it), hitting a harness bound, or waiting for a check is not an
+acknowledgement; a successfully handled `blocked` finish does acknowledge its
+explicitly selected tokens. Delivery alone is never an acknowledgement. For a
+previously delivered result that still needs handling, explicitly read it
+again in a later unit. The generic handoff and selection limit is 512 distinct
+message bindings/tokens per unit; selection shares the 512-token finish limit
+with the other acknowledgement families.
+
+Each acknowledgement is authored by `host` after the validated finish, with
+the handling principal in the body. The stable 32-hex ID is the first half of
+the [message acknowledgement token](../../../docs/kernel.md#explicit-message-acknowledgements),
+with no run ID or timestamp in the retry key. Its only ref is the source
+result ID. Required body fields are `source_queue` (exactly
+`work_wait_results`), `source_id` (32 hex), `source_digest` (64-hex SHA-256 of
+the canonical **entire result body**, not its nested `source_digest`),
+`ack_token` (64 hex), and `principal` (the authenticated handling principal,
+`role:worker`). `source_id` and `ack_token` are indexed for equality queries.
+Retry only the same ID/body/refs; the standard 30-day operation retention
+applies independently of body retention.
+
+This is a host-authored receipt for an authenticated worker handling, not a
+standalone proof of a finish: the ack queue is host-write-only, so roles and
+the operator cannot forge it with direct appends. The host verifies the exact
+source queue/ID/body digest/refs digest/token before appending, then uses the
+source's wait event, revision and holder to process the receipt. An
+acknowledgement does not itself resolve the wait or change work status. No
+role has read, remove or replace access to the ack queue; host and operator
+may read and remove, but only the host may append, and nothing may replace.
+There is no role wake or age expiry. Host processing is idempotent: keep the
+ack until processing is durable, retire the source if appropriate, then remove
+the ack. Neither ack processing nor the wait-result producer is wired to these
+queues before cutover.
 
 ## work_catalog
 

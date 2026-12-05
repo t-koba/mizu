@@ -213,8 +213,8 @@ registration API for arbitrary host consumers.
 
 The canonical envelope is exactly `{record, digest}`, where `digest` is SHA-256
 of the canonical `record`. Record schema 1 has exactly `schema`, `run`, `role`,
-`manifests`, `selected`, `effects`, `closed` and `finalized`. The single family map
-uses exactly `ci`. `selected` is initially
+`manifests`, `selected`, `effects`, `closed` and `finalized`. Receipt families are
+`ci` and, when present, `proposal`. For these families `selected` is initially
 null (no receipt-finalization selection boundary), then lists the exact selected
 tokens per family. Each delivered token initially has an `unresolved` effect.
 Live finalization explicitly records `not-selected` for unselected tokens, and
@@ -232,12 +232,29 @@ resolved before removing a pin. A result status, finish-intent, publication,
 acknowledgement omission, timeout or absent active pointer/process proves neither
 boundary. A fault before selection leaves all manifest effects unresolved; run
 and finish evidence remain available without manufacturing a selection from them.
-Interrupted/unrecoverable records intentionally remain pinned without expiry or
-automatic repair, even when a later run handles the same delivery.
+Interrupted SharedRecords receipt effects intentionally remain pinned without
+expiry or automatic repair, even when a later run handles the same delivery.
+
+[Explicit message acknowledgements](kernel.md#explicit-message-acknowledgements)
+reuse the same record. The host persists only the selected sources to the
+optional `messages` family at `begin`, before any effect (source queue and ID,
+body and refs digests, and acknowledgement queue); no parallel ledger is
+created. A run with only message selections creates this record at `begin`,
+not at dispatch or finalization. Unselected messages use no durable
+settlement space. Delivery is not ack, and a successfully handled `blocked`
+finish acknowledges its explicitly selected tokens; check-join, bounded and
+bound-hit finishes never ack. Only a closed, finalized record with unresolved
+message appends pins its run until normal cleanup or storage maintenance
+retries the exact host-authored queue operations with the same deterministic
+ID, body and refs. A proven missing or changed source drops a fresh append as
+`source-unavailable`, not `succeeded`; a matching retained append receipt can
+still complete a retry. Storage or declaration errors do not prove either
+outcome. If the selection never commits, no append is authorized; the role
+can explicitly read and select the retained source in a later successful unit.
 
 Each canonical envelope uses the existing 1 MiB frame bound; each family retains
-the existing 512-entry manifest bound. Registration fails before dispatch rather
-than truncating. Maintenance shares its existing aggregate run-reference scan
+the existing 512-entry manifest bound. SharedRecords registration fails before dispatch
+rather than truncating. Maintenance shares its existing aggregate run-reference scan
 budgets with this inventory. Corrupt, unsafe, unknown or over-budget registry data
 blocks pruning globally, including committed quarantine deletion. Unresolved
 records protect the run component and its run-local input/log evidence from
@@ -245,7 +262,7 @@ storage pruning; normal read-only workspace materializations remain reproducible
 from the run's retained snapshot. Backup and restore retain registry bytes,
 including corrupt evidence, alongside runs and SharedRecords. Backup refuses
 unsafe protected roots, unsafe/unknown or over-budget settlement registries, missing
-settlement run targets, missing/digest-mismatched manifest sources or receipts for
+settlement run targets, missing/digest-mismatched SharedRecords sources or receipts for
 `succeeded` effects, and unsafe members in included run, SharedRecords, receipt and
 maintenance evidence, rather than silently omitting them through its general archive
 filter. Generated `index.html` and

@@ -6,6 +6,7 @@ import tomllib
 import unittest
 
 from mizu.errors import Denied
+from mizu.fs import canonical, digest
 from mizu.kernel import QueueStore, parse_queues
 from mizu.kernel.queue_query import query_queue
 
@@ -131,7 +132,7 @@ class DeclaredWaitResults(unittest.TestCase):
 
     def test_queue_schema_and_grants(self):
         queue = self.queues[QUEUE]
-        self.assertEqual((queue.write, queue.read, queue.wake), (("host",), (WORKER,), (WORKER,)))
+        self.assertEqual((queue.write, queue.read, queue.wake), (("host",), (WORKER, "host"), (WORKER,)))
         self.assertEqual((queue.retain_days, queue.remove, queue.replace), (0, ("host", "operator"), ()))
         self.assertEqual(queue.query_indexes, ("kind", "wait_event", "work_item"))
         self.assertEqual(queue.fields.keys(), build()["body"].keys())
@@ -144,6 +145,13 @@ class DeclaredWaitResults(unittest.TestCase):
         })
         self.assertEqual((queue.fields["work_item"].max, queue.fields["detail"].max), (35, MAX_DETAIL))
         self.assertEqual((queue.fields["wait_rev"].min, queue.fields["wait_rev"].max), (1, 256))
+        self.assertEqual(queue.ack_queue, "work_wait_result_acks")
+        ack = self.queues[queue.ack_queue]
+        self.assertEqual((ack.wake, ack.retain_days, ack.query_indexes), ((), 0, ("ack_token", "source_id")))
+        self.assertEqual((ack.write, ack.read, ack.remove, ack.replace),
+                         (("host",), ("host", "operator"), ("host", "operator"), ()))
+        self.assertEqual(ack.fields["principal"].type, "principal")
+        self.assertTrue(ack.fields["principal"].required)
 
     def test_host_append_wakes_worker_and_only_exact_retry_succeeds(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -189,5 +197,33 @@ class DeclaredWaitResults(unittest.TestCase):
             self.assertEqual(store.read(QUEUE, WORKER, cursor=0)["messages"], [first])
             with self.assertRaises(Denied):
                 store.remove(first["id"], WORKER)
+            ack_queue = self.queues[QUEUE].ack_queue
+            self.assertEqual(store.message(first["id"], "host"), first)
+            self.assertEqual(store.read(ack_queue, "host", cursor=0)["messages"], [])
+            # Delivery alone is not ack, and roles cannot forge the host-write-only ack.
+            body = {"source_queue": QUEUE, "source_id": first["id"],
+                    "source_digest": digest(canonical(first["body"])), "ack_token": "c" * 64,
+                    "principal": WORKER}
+            for actor in (WORKER, "role:other", "operator"):
+                with self.subTest(actor=actor):
+                    with self.assertRaises(Denied):
+                        store.append(ack_queue, body, actor, refs=[first["id"]])
+            receipt = store.append(ack_queue, body, "host", refs=[first["id"]])
+            self.assertEqual(receipt["author"], "host")
+            self.assertEqual(receipt["body"]["principal"], WORKER)
+            self.assertFalse(wake.exists())
+            for actor in ("host", "operator"):
+                self.assertEqual(store.message(receipt["id"], actor), receipt)
+            # Exact retry by the host reuses the same id; roles still cannot append.
+            self.assertEqual(store.append(ack_queue, body, "host", id=receipt["id"],
+                                          refs=[first["id"]])["id"], receipt["id"])
+            for actor in (WORKER, "operator"):
+                with self.assertRaises(Denied):
+                    store.append(ack_queue, body, actor)
+            with self.assertRaises(Denied):
+                store.message(receipt["id"], WORKER)
+            with self.assertRaises(Denied):
+                store.remove(receipt["id"], WORKER)
             store.remove(first["id"], "operator")
+            store.remove(receipt["id"], "host")
             self.assertEqual(store.read(QUEUE, WORKER)["messages"], [])

@@ -1,0 +1,172 @@
+"""Exact unit-local queue handoffs and the deterministic acknowledgement append."""
+from dataclasses import asdict, dataclass
+
+from .errors import Denied
+from .fs import canonical, digest
+from .kernel.queues import NAME, ExpectedReferenceUnavailable, _DIGEST, _id, allows
+from .shared_records import MANIFEST_ROWS
+
+READS = frozenset({"queue_read", "message_read", "message_refs"})
+
+
+@dataclass(frozen=True)
+class Source:
+    queue: str
+    id: str
+    body_digest: str
+    refs_digest: str
+    ack_queue: str
+
+    def token(self, role):
+        return digest(canonical(["queue-message-ack-v1", role, self.queue, self.id,
+                                 self.body_digest, self.refs_digest]))
+
+    def append(self, store, role, token):
+        if token != self.token(role):
+            raise Denied("Acknowledgement token mismatch")
+        principal = f"role:{role}"
+        host = "host"
+        source_decl = store._grant(self.queue, host, write=False)
+        if source_decl.ack_queue != self.ack_queue:
+            raise Denied("Acknowledgement queue no longer matches the delivery declaration")
+        # The acknowledgement destination is host-write-only: role/operator
+        # direct writes are denied by declaration. The host verifies the
+        # exact source queue/id/body digest/refs digest/token before appending.
+        store._grant(self.ack_queue, host, write=True)
+        store._grant(self.ack_queue, host, write=False)
+        try:
+            store.append(self.ack_queue, {"source_queue": self.queue, "source_id": self.id,
+                                         "source_digest": self.body_digest, "ack_token": token,
+                                         "principal": principal},
+                         host, id=token[:32], refs=[self.id],
+                         _expected_ref=(self.queue, self.body_digest, self.refs_digest))
+        except ExpectedReferenceUnavailable:
+            return False
+        return True
+
+
+def manifest(role, rows):
+    entries = {}
+    for raw in rows:
+        source = Source(**raw)
+        if (not NAME.fullmatch(source.queue) or not NAME.fullmatch(source.ack_queue)
+                or not _DIGEST.fullmatch(source.body_digest)
+                or not _DIGEST.fullmatch(source.refs_digest)):
+            raise Denied("Invalid queue acknowledgement source binding")
+        _id(source.id, "acknowledgement source")
+        token = source.token(role)
+        if token in entries:
+            raise Denied("Duplicate queue acknowledgement binding")
+        entries[token] = source
+    return entries
+
+
+class UnitHandoffs:
+    def __init__(self):
+        self.offered = {}
+        self.delivered = set()
+        self.pages = {}
+
+    def project(self, context, message):
+        if "body" not in message:
+            return
+        queues = context.config.queues
+        try:
+            source_decl = queues[message["queue"]]
+        except KeyError:
+            return
+        queue = source_decl.ack_queue
+        if queue is None:
+            return
+        try:
+            dest = queues[queue]
+        except KeyError:
+            return
+        # Host-write-only terminal destination; fail closed when the generic
+        # host protocol cannot append to the destination or consume either end.
+        if queue == message["queue"] or dest.ack_queue is not None:
+            return
+        if (not allows(dest.write, "host") or not allows(source_decl.read, "host")
+                or not allows(dest.read, "host")):
+            return
+        role = context.role.name
+        source = Source(message["queue"], message["id"], digest(canonical(message["body"])),
+                        digest(canonical(message["refs"])), queue)
+        token = source.token(role)
+        if token not in self.offered and len(self.offered) == MANIFEST_ROWS:
+            return
+        self.offered[token] = source
+        message["ack_token"] = token
+
+    def opening(self, context, queues):
+        tokens = set()
+        for queue in queues:
+            for row in queue.get("messages", ()):
+                for message in (row, *row.get("refers", ())):
+                    self.project(context, message)
+                    if "ack_token" in message:
+                        tokens.add(message["ack_token"])
+        return tokens
+
+    def result(self, context, op, result):
+        rows = [result] if op == "message_read" else result["messages"]
+        for message in rows:
+            self.project(context, message)
+        return rows
+
+    def handoff(self, rows):
+        self.delivered.update(row["ack_token"] for row in rows if "ack_token" in row)
+
+    def paged(self, cursor, result, rows, text):
+        pending = {row.get("ack_token") for row in rows} - self.delivered - {None}
+        if not pending or cursor in self.pages:
+            return
+        start = 0 if "messages" not in result else text.index(b'"messages":[') + len(b'"messages":[')
+        spans = []
+        for row in rows:
+            end = start + len(canonical(row)) - 1  # no trailing LF inside a JSON value
+            if row.get("ack_token") in pending:
+                spans.append((start, end, row["ack_token"]))
+            start = end + 1  # comma between array values
+        if len(self.pages) == MANIFEST_ROWS:
+            del self.pages[next(iter(self.pages))]
+        self.pages[cursor] = (spans, [])
+
+    def page(self, response):
+        cursor = response["cursor"]
+        if cursor not in self.pages:
+            return
+        spans, ranges = self.pages[cursor]
+        start = response["offset"]
+        end = start + len(response["page"].encode("utf-8"))
+        # Merge adjacent pages as well as arbitrary overlapping result_read
+        # slices. Track only bytes intersecting remaining candidate messages.
+        covered = []
+        for lo, hi, token in spans:
+            if token in self.delivered:
+                continue
+            if lo < end and start < hi:
+                covered.append((max(start, lo), min(end, hi)))
+        merged = []
+        for lo, hi in sorted(ranges + covered):
+            if merged and merged[-1][1] >= lo:
+                merged[-1] = (merged[-1][0], max(hi, merged[-1][1]))
+            else:
+                merged.append((lo, hi))
+        # A bound on fragmented reads, not on normal contiguous paging.
+        if len(merged) > 2 * MANIFEST_ROWS:
+            raise Denied("Too many disjoint queue result pages; read contiguous pages")
+        spans_left = []
+        for lo, hi, token in spans:
+            if any(a <= lo and hi <= b for a, b in merged):
+                self.delivered.add(token)
+            if token not in self.delivered:
+                spans_left.append((lo, hi, token))
+        if spans_left:
+            self.pages[cursor] = (spans_left, merged)
+        else:
+            del self.pages[cursor]
+
+    def selected(self, finished):
+        return [asdict(self.offered[token]) for token in finished.get("ack_events", ())
+                if token in self.delivered]

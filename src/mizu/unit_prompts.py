@@ -578,7 +578,7 @@ def prompt_for(context: Context) -> str:
     # Mechanism enforces grants, not policy choice: capability-gated context
     # is offered where appropriate, alongside the always-present, bounded
     # project-wide work-item page. `queues` states, per readable queue with
-    # due unacknowledged messages, the count and the newest
+    # due undelivered messages, the count and the newest
     # `[limits] queue_opening_messages` messages; `recent_snapshots` follows `[limits] prompt_snapshots`. Exact snapshot
     # references are always pinned. `admission` is the exact normalized
     # dispatch label selected by the host. Publication/commit and `should_run`

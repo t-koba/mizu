@@ -56,8 +56,9 @@ proof_bundle = {type = "string", max = 131593}
 
 [queues.work_wait_results] # receipt-backed wait facts; unused before cutover
 write = ["host"]
-read = ["role:worker"]
+read = ["role:worker", "host"]
 wake = ["role:worker"]
+ack_queue = "work_wait_result_acks"
 retain_days = 0         # no age-based expiry
 remove = ["host", "operator"]
 replace = []            # immutable; retry the exact id, body and refs
@@ -72,6 +73,20 @@ wait_digest = {type = "digest", required = true}
 source_digest = {type = "digest", required = true}
 observed_at = {type = "instant", required = true}
 detail = {type = "string", max = 131072, required = true} # helper also enforces the UTF-8 byte bound
+
+[queues.work_wait_result_acks] # explicit handled-result receipts; no wake
+write = ["host"]
+read = ["host", "operator"]
+remove = ["host", "operator"]
+replace = []
+retain_days = 0
+query_indexes = ["source_id", "ack_token"]
+[queues.work_wait_result_acks.schema]
+source_queue = {type = "string", values = ["work_wait_results"], required = true}
+source_id = {type = "id", required = true}
+source_digest = {type = "digest", required = true}
+ack_token = {type = "digest", required = true}
+principal = {type = "principal", required = true}
 
 [queues.work_catalog]    # advisory active candidates; unused before cutover
 write = ["role:worker"]
