@@ -24,7 +24,8 @@ class ShippedQueueDeclarations(unittest.TestCase):
         self.assertEqual(set(example), NAMES | {"work_wait_results", "work_wait_result_acks",
                                                 "work_catalog", "work_catalog_activations",
                                                 "work_catalog_activation_aborts",
-                                                "work_catalog_retirements", "work_lineage"})
+                                                "work_catalog_retirements", "work_lineage", "work_open_requests",
+                                                "work_open_results"})
 
         # Questions are threads: the operator may answer, with no wake list.
         self.assertEqual(shipped["questions"], example["questions"])
@@ -91,6 +92,17 @@ class ShippedQueueDeclarations(unittest.TestCase):
         self.assertEqual(retirements.fields["kind"].values, ("retirement",))
         self.assertEqual(example["work_lineage"].query_indexes,
                          ("source_event", "source_item", "target_item"))
+        open_requests = example["work_open_requests"]
+        self.assertEqual((open_requests.write, open_requests.read, open_requests.wake),
+                         (("operator",), ("role:worker", "operator", "host"), ("role:worker",)))
+        self.assertEqual((open_requests.retain_days, open_requests.replace, open_requests.remove),
+                         (0, (), ()))
+        self.assertEqual(open_requests.query_indexes, ("item",))
+        open_results = example["work_open_results"]
+        self.assertEqual((open_results.write, open_results.read, open_results.wake),
+                         (("role:worker",), ("operator", "host", "role:worker"), ()))
+        self.assertEqual((open_results.retain_days, open_results.replace, open_results.remove),
+                         (0, (), ("operator",)))
         for label, queues in (("template", shipped), ("example", example)):
             with self.subTest(source=label):
                 self.assertEqual(queues["work"].retain_days, 0)
@@ -171,7 +183,8 @@ class ShippedQueueDeclarations(unittest.TestCase):
         self.assertIn("once `work` is authoritative", work)
         self.assertIn("native live threads, even before cutover", work)
         self.assertIn("each transition, wait or completion refers to the immediately preceding work message", work)
-        self.assertIn("only a live outside-fact resolution adds a second ref", work)
+        self.assertIn("only evidence-bearing wait resolutions and", work)
+        self.assertIn("[operator open requests](#work_open_requests) add a second ref", work)
         self.assertIn("include the seed message's id in `refs`", work)
         self.assertIn("this delivers that direct message, not its descendant", work)
         self.assertIn("the `work_view.py` cli is an operator-run proof reader", work)

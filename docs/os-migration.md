@@ -31,14 +31,12 @@ operator capabilities and define integrity auditing over replay (the queue path
 has no current-state index to repair); do not silently drop the documented
 inventory, diagnostics or authorized reopen capability. The queue work grant
 includes `operator`, but live replay still refuses native rows not authored by
-`role:worker`; its only live blocked-to-open path is the holder's proof-bearing
-wait resolution. The current operator command writes directly through
-`Project.work_items.transition(..., actor="operator")`, so queue append permission
-is not an equivalent reopen path. Before cutover, preserve operator triage with
-a separately authenticated request and result, applied by the sole live writer
-against the exact expected revision (or an equally single-writer-safe protocol);
-do not authorize operator-authored live transitions or weaken replay's writer
-check to imitate the store command.
+`role:worker`. The example implements a separate authenticated blocked-to-open
+[request and result](../examples/development/policies/messages.md#work_open_requests)
+that the worker applies at the exact expected revision. It does not change
+the current operator command, which still writes to the dedicated store, or
+activate queue authority. Queue wakes cannot target the operator principal;
+the example result can be read explicitly.
 
 Stage 5 is **not complete**. Three slices have been delivered: the
 `[vcs] default_branch` policy removed the hardcoded `"main"` literals from

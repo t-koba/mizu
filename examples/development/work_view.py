@@ -14,8 +14,9 @@ page that still reports ``more`` is a refusal, never a partial view.
 
 Queue-backed readers require authenticated ``author`` metadata alongside the
 integer ``seq``, 32-hex ``id`` and object ``body``; live outside-fact resolutions
-also require an authenticated fact ref and trusted timestamps. Every body is
-checked against ``queues.toml`` ``[queues.work.schema]``, including undeclared
+also require an authenticated fact ref and trusted timestamps. A worker
+transition applying an operator open request requires the exact live request
+ref. Every body is checked against ``queues.toml`` ``[queues.work.schema]``, including undeclared
 keys. The reader selects only
 v2 events or proof-bearing v3 events covered by the latest valid post-chain
 ``chain-seal`` manifest; an unsealed prefix leaves the previous complete
@@ -147,6 +148,7 @@ from mizu.fs import DIGEST
 from mizu.kernel.queue_query import MAX_ROWS, query_queue
 
 import work_lineage
+import work_open_requests
 
 if __package__:
     from .work_wait_results import validate_resolution_result
@@ -440,9 +442,10 @@ def validate_sealed_events(
 
 def follows_live_predecessor(row: dict, body: dict, previous: str) -> bool:
     refs = row.get("refs", [])
-    # A live resolution can carry a second ref. Its exact evidence is
-    # checked during replay, once the bound wait is known.
+    # Additional refs are only candidates here; replay proves their bindings.
     return refs == [previous] or (
+        work_open_requests.is_request_transition(row, body) and refs[0] == previous
+    ) or (
         row.get("author") == "role:worker" and body["kind"] == "transition"
         and body.get("reason") == WAIT_RESOLUTION_REASON and isinstance(refs, list)
         and len(refs) == 2 and refs.count(previous) == 1
@@ -622,11 +625,26 @@ def checked_wait_resolution(current: dict, row: dict, body: dict,
     return bundle
 
 
+def check_open_request(current: dict, row: dict, body: dict, previous: str,
+                       message_lookup: FactLookup | None) -> None:
+    request_id = row["refs"][1]
+    request = lookup_fact(message_lookup, request_id, "open-request")
+    expected = work_open_requests.transition_args(request, current, previous)
+    if (request.get("id") != request_id or row["id"] != expected["id"]
+            or row["refs"] != expected["refs"] or body != expected["body"]):
+        raise ConversionError("open request does not bind the exact work transition")
+    deliver_at = request.get("deliver_at")
+    if deliver_at is not None:
+        due = checked_instant(deliver_at, "open request delivery")
+        if due > checked_instant(row.get("at"), "open request transition"):
+            raise ConversionError("open request was not due at the transition")
+
+
 def replay_item(events: list[tuple[dict, dict]], schema: dict,
                 inventory_ids: set[str],
                 reopen_markers: dict[str, dict] | None = None, *,
-                verify_resolution=None, terminal_proofs: list | None = None,
-                state_timeline: list | None = None) -> dict:
+                verify_resolution=None, message_lookup: FactLookup | None = None,
+                terminal_proofs: list | None = None, state_timeline: list | None = None) -> dict:
     """Replay one candidate and verify every completion challenge marker.
 
     When ``terminal_proofs`` is given, every fully replayed terminal
@@ -644,7 +662,7 @@ def replay_item(events: list[tuple[dict, dict]], schema: dict,
     blocked_wait_pending = False
     closing_receipt_pending = False
     wait_event = None
-    for row, body in events:
+    for index, (row, body) in enumerate(events):
         kind, rev = body["kind"], body["rev"]
         if closing_receipt_pending and kind != "completion":
             raise ConversionError("terminal transition is missing its immediate completion")
@@ -690,8 +708,14 @@ def replay_item(events: list[tuple[dict, dict]], schema: dict,
             check_immutable_fields(current, body, has_description=True,
                                    allow_content_revision=allow_content_revision)
             check_transition_scope(current, body, row.get("author"))
-            resolution = checked_wait_resolution(current, row, body, verify_resolution,
-                                                 wait_event=wait_event)
+            if work_open_requests.is_request_transition(row, body):
+                if not index:
+                    raise ConversionError("open request transition has no preceding work event")
+                check_open_request(current, row, body, events[index - 1][0]["id"], message_lookup)
+                resolution = None  # The operator's verbatim reason is not a proof marker.
+            else:
+                resolution = checked_wait_resolution(current, row, body, verify_resolution,
+                                                     wait_event=wait_event)
             if (("proof" in body or "proof_bundle" in body) and resolution is None):
                 raise ConversionError("work transition carries completion proof fields")
             previous_status = current["status"]
@@ -868,7 +892,7 @@ def prior_complete_view(legacy: list[tuple[dict, dict]],
                         sealed: list[tuple[dict, dict]] | None = None,
                         reopen_markers: dict[str, dict] | None = None, *,
                         sealed_at: int = 0, verify_resolution=None,
-                        state_events: StateEvents) -> tuple[dict, dict, list, list] | None:
+                        message_lookup: FactLookup | None = None, state_events: StateEvents) -> tuple[dict, dict, list, list] | None:
     """Rank fully replayed candidates and retain their bounded evidence indexes.
 
     The terminal summary maps exact ``(rev, state, digest)`` to the sequence
@@ -929,8 +953,8 @@ def prior_complete_view(legacy: list[tuple[dict, dict]],
         proofs = []
         sealed_timeline: list = []
         view = replay_item(sealed, schema, inventory_ids, reopen_markers,
-                           verify_resolution=verify_resolution, terminal_proofs=proofs,
-                           state_timeline=sealed_timeline)
+                           verify_resolution=verify_resolution, message_lookup=message_lookup,
+                           terminal_proofs=proofs, state_timeline=sealed_timeline)
         index_state_events(state_events, sealed)
         merge(proofs, "sealed")
         merge_timeline(sealed_timeline, "sealed", 2, "sealed")
@@ -978,10 +1002,10 @@ def project(messages, schema=None, *, snapshot_lookup: FactLookup | None = None,
     The snapshot lookup returns a retained binding (``id``, ``code_digest``);
     the message lookup returns an authenticated, readable queue message envelope
     including its kernel ``at`` and optional ``deliver_at`` timestamps. For a
-    live outside fact, an authenticated work event ref proves prior existence;
-    an explicit ``deliver_at`` must precede the work event's ``at``. Request
-    timestamps do not prove commit order. Both lookups return None
-    or raise when they cannot establish the fact. These inputs
+    live outside fact or open request, an authenticated work event ref proves
+    prior existence; an explicit ``deliver_at`` is checked against the work
+    event's ``at``. Request timestamps do not prove commit order. Both lookups
+    return None or raise when they cannot establish the fact. These inputs
     must come from trusted storage or results, not from the worker's proof.
     Object evidence requires the target's complete work thread in ``messages``:
     the exact ``rev``/``state``/``digest`` terminal projection that is the
@@ -1036,7 +1060,8 @@ def _replay(messages, schema: dict, *, snapshot_lookup: FactLookup | None,
         elif kind in EVENT_KINDS and message_id == legacy_chain_message_id(item, rev, kind):
             legacy_events.setdefault(item, []).append((row, body))
             legacy_ids.add(message_id)
-        elif kind == "transition" and body.get("reason") == CHAIN_SEAL_REASON:
+        elif (kind == "transition" and body.get("reason") == CHAIN_SEAL_REASON
+              and not work_open_requests.is_request_transition(row, body)):
             seals.setdefault(item, []).append((row, body, checked_seal(row, body)))
             seal_ids.add(message_id)
         else:
@@ -1184,7 +1209,7 @@ def _replay(messages, schema: dict, *, snapshot_lookup: FactLookup | None,
             selected = prior_complete_view(legacy, inventory, schema, inventory_ids,
                                            candidate, markers, sealed_at=seal_row["seq"],
                                            verify_resolution=verify_resolution,
-                                           state_events=state_events)
+                                           message_lookup=message_lookup, state_events=state_events)
             # prior_complete_view raises when no complete candidate exists.
             assert selected is not None
             if (not live_rows and selected[3]
@@ -1211,7 +1236,7 @@ def _replay(messages, schema: dict, *, snapshot_lookup: FactLookup | None,
             proofs: list = []
             timeline: list = []
             replayed = replay_item(live_rows, schema, inventory_ids,
-                                   verify_resolution=verify_resolution,
+                                   verify_resolution=verify_resolution, message_lookup=message_lookup,
                                    terminal_proofs=proofs,
                                    state_timeline=timeline)
             index_state_events(state_events, live_rows)

@@ -48,8 +48,8 @@ current store ceiling; both shipped queue schemas enforce it before replay.
 Replay still requires native live threads, even before cutover, to use a
 linear reference chain. The seed has no work predecessor; each transition,
 wait or completion refers to the immediately preceding work message it
-changes. Only a live outside-fact resolution adds a second ref, as described
-below. Replay verifies these links so
+changes. Only evidence-bearing wait resolutions and
+[operator open requests](#work_open_requests) add a second ref. Replay verifies these links so
 unlinked events and forks are refused rather than creating a view a fact reader
 cannot traverse. Replay permits a done-to-open edge only with an audited
 challenge and allows a dropped item to be corrected only to done. Origin is
@@ -145,9 +145,9 @@ evidence and checks its format. The schema stays generic, and replay refuses a
 native live event not authored by the worker. Each live transition's holder
 follows its source rule:
 `doing` assigns `role:worker`, `blocked` keeps an existing holder or assigns
-`role:worker`, and ordinary open or closing transitions release the holder. An
-evidenced `mizu:wait-resolution-v1` event is the sole blocked-to-open exception
-and keeps the holder. A worker cannot transition an open item held by another
+`role:worker`, and ordinary open or closing transitions release the holder. Only an
+evidenced `mizu:wait-resolution-v1` transition reopens a blocked item without
+releasing its holder. A worker cannot transition an open item held by another
 principal. Live wait overlays cannot change the holder, and completion metadata
 cannot claim one. These checks apply to authenticated live worker rows;
 host-authored deterministic inventory/v1/v2 messages and chain seals remain
@@ -339,8 +339,8 @@ from authorized reads: the retained `{id, code_digest}` binding or the
 actual queue message envelope, including kernel `at` and optional `deliver_at`.
 The message lookup must enforce the declared queue's read ACL; replay verifies
 its exact id, queue, author, observation, ref and any explicit delivery time.
-A single-item query that may replay live outside-fact resolutions must select
-the work row's `at` metadata. Return `None` or raise when a fact cannot be
+A single-item query that may replay live outside-fact resolutions or delayed
+operator open requests must select the work row's `at` metadata. Return `None` or raise when a fact cannot be
 established; replay won't accept it. Scoped replay cannot prove an object
 resolution: use `project` with complete authenticated work histories for both
 the waiter and its dependencies. For
@@ -376,6 +376,67 @@ encoding and source bounds. Decode it before using it as a reference; never
 treat the encoded field itself as an id. The kernel assigns no state or
 meaning to these messages: it stores, delivers and references them; their
 meaning is this policy.
+
+## work_open_requests
+
+Stage-3 userland only; this does not replace the operator's dedicated-store
+command before cutover. The authenticated `operator` posts `item` (a work id),
+`expected_rev` (integer 1–255), and `reason` (1–4,000 characters of nonblank
+UTF-8 text). Keep the reason verbatim, including whitespace. The string schema
+sets the upper bound; the helper and replay reject blank reasons. The request
+wakes `role:worker` and is readable by the worker, operator and host. No one
+may replace or remove it, and it does not age out: replay needs the live
+request, not a tombstone or a copy in the result. Its `item` index lets a
+worker rediscover already-delivered requests with a bounded query scoped to
+`body.item`; do not rely on the undelivered-only queue read as retry storage.
+A fresh request for the same item wakes the worker and provides a recovery
+trigger if it crashed before recording an outcome.
+
+The worker serializes the read, plan and append sequence with **all** writes
+for that item. Pass `plan_open_request` the authenticated due request, the
+complete `work_view.project_thread` for that item and the exact result-slot
+observation. Use authorized exact-id message reads for replay. An incomplete,
+unavailable or malformed read is an error, not an absent item or result.
+The queue's single-reference tail guard cannot guard this two-reference
+append; without per-item serialization do not apply a request.
+
+Only an item currently `blocked` at `expected_rev` can be opened. The request
+is written first. The worker then appends an ordinary `transition` to `open`
+at the next revision with `[prior_work_tail_id, request_id]`, preserving
+scope and content and clearing holder and wait. The operator's reason is
+not a proof marker. Replay checks the exact prior work tail and live request
+binding. A stale, missing, nonblocked or exhausted item gets a refusal result
+and no work transition. An archival view that cannot take live descendants
+is not a writable target.
+
+## work_open_results
+
+After confirming the work event (if any), the worker writes a separate result.
+It names `request`, `outcome` (`opened`, or a refusal: `missing`, `stale`,
+`nonblocked`, `exhausted`), and `observed_rev` as it was before apply (omitted
+for `missing`). Revision 256 reports `exhausted`; otherwise a revision mismatch
+reports `stale` before checking status. `opened` alone also names `transition`.
+The ordered refs are `[request_id]` for a refusal and
+`[request_id, transition_id]` for success. IDs for the work event and result
+are the first 32 hex digits of SHA-256 of the canonical JSON array
+`[domain, request_id]`, with domains `work-open-transition-v1` and
+`work-open-result-v1` respectively. Retry with the same IDs, bodies and refs.
+After an interruption between writes, replay validates the already committed
+transition and the worker emits only the exact missing result. A live exact
+result seals the outcome, even if the item's revision or status later changes.
+Delivery, handling, acknowledgement and removal never change work state.
+
+The operator and host read results; the worker may read the exact receipt for
+retry. Kernel queue wakes target concrete roles only, so the result cannot
+wake the `operator` principal: the operator or host reads the result queue
+explicitly. Results never age out and cannot be replaced. Only the operator
+may explicitly remove a result, and only after handling it and retiring any
+retry for its request. This is consumer policy, not a kernel acknowledgement
+guard. Retain a result if a request can still be reconsidered. A tombstone
+or an ambiguous missing result (including after tombstone expiry) does not
+establish an unprocessed request. Do not re-admit archived requests on the
+strength of a missing result alone. There is no automatic operator ack or
+removal path in this example.
 
 ## work_wait_results
 

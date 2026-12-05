@@ -1,0 +1,191 @@
+"""Exercise the Stage-3 operator request path through authenticated queue reads."""
+from functools import partial
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import sys
+import tomllib
+import unittest
+from unittest.mock import patch
+
+import support  # noqa: F401 (puts src on the path)
+from mizu.errors import Denied
+from mizu.kernel import QueueStore, parse_queues
+from mizu.kernel.queue_query import query_queue
+
+ROOT = Path(__file__).resolve().parents[1]
+EXAMPLE = ROOT / "examples" / "development"
+with patch.object(sys, "path", [str(EXAMPLE), *sys.path]):
+    import work_open_requests as requests
+    import work_view
+
+QUEUES = tomllib.loads((EXAMPLE / "queues.toml").read_text(encoding="utf-8"))["queues"]
+SCHEMA = QUEUES["work"]["schema"]
+ITEM = "wi_" + "f" * 32
+WORKER = "role:worker"
+ORIGIN = '"source-message"\n'
+REASON = "  Résolved externally.\nKeep this text verbatim.  "
+CONTENT = {"item": ITEM, "title": "Example", "body": "Description", "scope": "Accepted scope"}
+
+
+def work_row(kind, rev, status, seq, **fields):
+    body = {**CONTENT, "kind": kind, "rev": rev, "status": status, **fields}
+    return {"id": f"{seq:032x}", "seq": seq, "queue": "work", "body": body, "author": WORKER,
+            "refs": [] if seq == 1 else [f"{seq - 1:032x}"]}
+
+
+class OpenRequestsTest(unittest.TestCase):
+    def setUp(self):
+        self.store = QueueStore(Path(self.enterContext(TemporaryDirectory())), parse_queues(QUEUES))
+        self.lookup = partial(self.store.message, actor=WORKER)
+        self.rows = [
+            work_row("item", 1, "open", 1, origin=ORIGIN),
+            work_row("transition", 2, "blocked", 2, holder=WORKER),
+            work_row("wait", 2, "blocked", 3, body='{"kind":"outside_fact"}'),
+        ]
+        for row in self.rows:
+            self.store.append("work", row["body"], WORKER, refs=row["refs"], id=row["id"])
+
+    def request(self, rev=2):
+        write = self.store.append(requests.REQUESTS, {"item": ITEM, "expected_rev": rev, "reason": REASON},
+                                  "operator", id="b" * 32)
+        return self.lookup(write["id"])
+
+    def thread(self):
+        def query(args):
+            return query_queue(self.store, args["queue"], WORKER,
+                               query=args["query"], cursor=args.get("cursor"))
+        return work_view.project_thread(query, ITEM, SCHEMA, message_lookup=self.lookup)
+
+    def test_delivered_request_is_discoverable_for_pre_append_recovery(self):
+        request = self.request()
+        page = self.store.read(requests.REQUESTS, WORKER, unit="worker-crashed-after-read")
+        self.assertTrue(self.store.delivered(requests.REQUESTS, page["messages"][0]["seq"], WORKER))
+
+        # A retry does not depend on queue_read's undelivered-only handoff.
+        discovered = query_queue(self.store, requests.REQUESTS, WORKER, query={
+            "scope": {"field": "body.item", "value": ITEM},
+            "select": ["seq", "id", "author", "message"],
+        })
+        self.assertEqual([row["id"] for row in discovered["rows"]], [request["id"]])
+        self.assertEqual(discovered["count"], None)  # count is opt-in
+        recovered = self.lookup(discovered["rows"][0]["id"])
+        self.assertEqual(recovered["body"], request["body"])
+        transition, result = requests.plan_open_request(recovered, self.thread(), result=None)
+        self.assertEqual(transition["refs"], [self.rows[-1]["id"], request["id"]])
+        self.assertEqual(result["body"]["outcome"], "opened")
+
+    def test_exact_apply_and_recovery(self):
+        request = self.request()
+        before = self.thread()
+        transition, result = requests.plan_open_request(request, before, result=None)
+        self.assertEqual(requests.plan_open_request(request, before, result=None), (transition, result))
+        self.assertEqual(transition["refs"], [self.rows[-1]["id"], request["id"]])
+        self.assertEqual(transition["body"], {**CONTENT, "kind": "transition", "rev": 3,
+                                             "status": "open", "reason": REASON})
+        self.assertEqual(result["body"], {"request": request["id"], "outcome": "opened",
+                                         "observed_rev": 2, "transition": transition["id"]})
+        self.assertEqual(result["refs"], [request["id"], transition["id"]])
+        self.assertEqual(result["id"], requests.result_id(request["id"]))
+        self.assertEqual(len({transition["id"], result["id"], request["id"]}), 3)
+        self.store.append("work", actor=WORKER, **transition)
+        after = self.thread()
+        self.assertEqual(after["item"], {**transition["body"], "origin": ORIGIN})
+        self.assertEqual(len(after["events"]), 4)
+
+        # Interrupted after the transition; recover that result, even after later work.
+        self.assertEqual(requests.plan_open_request(request, after, result=None), (None, result))
+        self.store.append("work", {**CONTENT, "kind": "transition", "rev": 4,
+                                   "status": "doing", "holder": WORKER}, WORKER, refs=[transition["id"]])
+        later = self.thread()
+        self.assertEqual(requests.plan_open_request(request, later, result=None), (None, result))
+        self.store.append(requests.RESULTS, actor=WORKER, **result)
+        for actor in ("host", "operator"):
+            self.assertEqual(self.store.message(result["id"], actor)["body"], result["body"])
+        self.assertEqual(requests.plan_open_request(request, later, result=self.lookup(result["id"])),
+                         (None, None))
+        with self.assertRaises(Denied):
+            self.store.remove(request["id"], "operator")
+        self.store.remove(result["id"], "operator")  # operator has handled the exact result
+        self.assertEqual(self.thread(), later)
+        with self.assertRaises(requests.ConversionError):
+            requests.plan_open_request(request, later, result=self.lookup(result["id"]))
+
+    def test_invalid_request_evidence_or_transition_is_not_replayable(self):
+        request = self.request()
+        transition, _ = requests.plan_open_request(request, self.thread(), result=None)
+        row = self.store.append("work", actor=WORKER, **transition)
+        for bad in (None, {**request, "removed": {}}, {**request, "author": "host"},
+                    {**request, "id": "c" * 32},
+                    {**request, "refs": [self.rows[0]["id"]]},
+                    *({**request, "body": {**request["body"], **fields}} for fields in (
+                        {"item": "wi_" + "e" * 32}, {"expected_rev": 1}, {"reason": "Changed"},
+                        {"reason": " \n\t"}, {"reason": "a" * 4001}))):
+            with self.subTest(evidence=bad), self.assertRaises(requests.ConversionError):
+                work_view.project([*self.rows, row], SCHEMA, message_lookup=lambda _: bad)
+        for bad in ({**row, "refs": list(reversed(row["refs"]))},
+                    {**row, "refs": [self.rows[1]["id"], request["id"]]},
+                    {**row, "body": {**row["body"], "scope": "Changed"}},
+                    {**row, "body": {**row["body"], "holder": WORKER}}):
+            with self.subTest(event=bad), self.assertRaises(requests.ConversionError):
+                work_view.project([*self.rows, bad], SCHEMA, message_lookup=self.lookup)
+
+    def test_author_rules_are_unchanged(self):
+        request = self.request()
+        blocked = self.thread()
+        with self.assertRaises(Denied):
+            self.store.append(requests.REQUESTS, request["body"], WORKER)
+        with self.assertRaisesRegex(requests.ConversionError, "authenticated.*operator"):
+            requests.plan_open_request({**request, "author": WORKER}, blocked, result=None)
+        transition, result = requests.plan_open_request(request, blocked, result=None)
+        with self.assertRaises(Denied):
+            self.store.append(requests.RESULTS, actor="operator", **result)
+        self.store.append("work", actor="operator", **{**transition, "refs": transition["refs"][:1]})
+        with self.assertRaisesRegex(requests.ConversionError, "archival/live writer"):
+            self.thread()
+
+    def test_refusals_append_only_a_result(self):
+        request = self.request(rev=1)
+        blocked = self.thread()
+        seed = self.rows[0]
+        exhausted = [seed] + [work_row("transition", rev, "doing", rev, holder=WORKER)
+                              for rev in range(2, 256)]
+        exhausted.extend([work_row("transition", 256, "blocked", 256, holder=WORKER),
+                          work_row("wait", 256, "blocked", 257, body='{"kind":"outside_fact"}')])
+        for outcome, rev, thread in (
+                ("missing", None, None), ("stale", 2, blocked),
+                ("nonblocked", 1, {"item": seed["body"], "events": [(seed, seed["body"])]}),
+                ("exhausted", 256, {"item": work_view.project(exhausted, SCHEMA)[0],
+                                     "events": [(row, row["body"]) for row in exhausted]})):
+            with self.subTest(outcome=outcome):
+                transition, result = requests.plan_open_request(request, thread, result=None)
+                self.assertIsNone(transition)
+                self.assertEqual(result["body"], {"request": request["id"], "outcome": outcome,
+                                                  **({} if rev is None else {"observed_rev": rev})})
+                self.assertEqual(result["refs"], [request["id"]])
+        _, stale = requests.plan_open_request(request, blocked, result=None)
+        self.store.append(requests.RESULTS, actor=WORKER, **stale)
+        self.assertEqual(self.thread(), blocked)
+        self.assertEqual(requests.plan_open_request(request, blocked, result=self.lookup(stale["id"])),
+                         (None, None))
+
+    def test_a_recorded_refusal_cannot_be_retried_as_success(self):
+        request = self.request(rev=3)
+        _, refusal = requests.plan_open_request(request, self.thread(), result=None)
+        self.assertEqual(refusal["body"]["outcome"], "stale")
+        result = self.store.append(requests.RESULTS, actor=WORKER, **refusal)
+        for row in (work_row("transition", 3, "blocked", 4, holder=WORKER),
+                    work_row("wait", 3, "blocked", 5, body="{}")):
+            self.store.append("work", row["body"], WORKER, id=row["id"], refs=row["refs"])
+        thread = self.thread()
+        self.assertEqual((thread["item"]["rev"], thread["item"]["status"]), (3, "blocked"))
+        self.assertEqual(requests.plan_open_request(request, thread, result=result), (None, None))
+
+    def test_reserved_reason_strings_remain_verbatim(self):
+        request = self.request()
+        for reason in (work_view.CHAIN_SEAL_REASON, work_view.WAIT_RESOLUTION_REASON):
+            with self.subTest(reason=reason):
+                evidence = {**request, "body": {**request["body"], "reason": reason}}
+                transition, _ = requests.plan_open_request(evidence, self.thread(), result=None)
+                row = {**transition, "seq": 4, "author": WORKER}
+                view, = work_view.project([*self.rows, row], SCHEMA, message_lookup=lambda _: evidence)
+                self.assertEqual((view["status"], view["reason"]), ("open", reason))
