@@ -248,7 +248,12 @@ The chain conversion carries a canonical `proof` digest of the verified
 completion evidence in each non-retirement completion message, and the gate
 compares it, so `matched: true` also confirms that the queue completion proof
 equals the store's. The dedicated store stays authoritative until the cutover
-slice; the gate does not itself perform a cutover.
+slice; the gate does not itself perform a cutover. This match is data parity,
+not completion authorization: `work_view.py` validates proof format and digest
+but does not select the role's completion policy or verify retained snapshot
+acceptance/CI. The [development work policy](../examples/development/policies/messages.md#work)
+defines that contract; a queue-backed writer must enforce the same evidence
+bindings before cutover.
 
 ## Stages
 
