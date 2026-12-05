@@ -44,6 +44,12 @@ preparation only: `work_wait_results.py` has no runtime caller, `daemon_runtime`
 still invokes the store-backed CI and proposal poll paths, and
 `work_item_resolution.reconcile` still reads `Project.work_items` to reopen
 blocked `code_change`, `object_resolved` and superseded `publication_ci` waits.
+`object_waits` separately validates `object_resolved` targets against history:
+missing is proved only by a complete item index plus no history, cycles and
+unavailable traversal fail closed, and evidence binds the target's selected
+terminal revision/state and canonical digest (including exhausted retirement).
+The queue equivalent must preserve these proofs separately from the waiter's
+status transition.
 Result delivery and acknowledgement remain store-coupled too: `engine_dispatch`
 invokes `ci_waits.delivery` and `proposal_waits.delivery`, `unit_finish` validates
 selected wait tokens, and `engine_run` commits those acknowledgements through
@@ -84,7 +90,14 @@ rebuild that index; keep check-job auditing with its own owner if the work-item
 CLI is split. Conversion and proof-view examples do not by themselves replace
 those capabilities; the cutover needs bounded queue history/replay
 audit, operator management and policy-granted equivalents for role reads and
-transitions.
+transitions. Imports also keep the store module coupled: `protocol` and
+`unit_finish` use item schema/page limits; `work_order`, `object_waits` and
+`work_item_resolution` use lifecycle tokens or history/revision helpers;
+`ci_waits` and `proposal_waits` import timestamp, path or revision helpers.
+`check_job_index`, `ci_ancestry` and `host_records` borrow a page cap or
+directory validator. Move item-specific rules with queue/userland ownership
+and generic helpers to their owner; leave no dependency on `work_items.py` after
+cutover.
 `services.event_watches` also watches legacy `work-items` and `waits` paths as
 coarse wake hints; those hints do not establish a due event. `daemon_runtime` also reads
 `work_item_waits.next_deadline(Project.work_items)` to wake at the next future,
