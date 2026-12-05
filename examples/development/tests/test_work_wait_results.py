@@ -462,6 +462,39 @@ class DeclaredWaitResults(unittest.TestCase):
         # its wait event; no result body or live result-index row survives.
         self.assertEqual(self.store.message(source["id"], "host"), tombstone)
 
+    def test_work_ref_removal_before_ack_still_retires_result(self):
+        source = self.store.append(QUEUE, actor="host", **build(event=self.event))
+        evidence = {"result_id": source["id"], "observed_at": source["body"]["observed_at"],
+                    "detail": {"publication_id": PUBLICATION}}
+        wait = loads_finite(self.event["body"]["body"])
+        proof = canonical({"wait_rev": self.event["body"]["rev"],
+                           "wait_digest": digest(canonical(wait)), "evidence": evidence})
+        resolution = self.store.append("work", {
+            "kind": "transition", "item": ITEM, "title": "Example", "status": "open",
+            "rev": 3, "holder": WORKER, "reason": self.view.WAIT_RESOLUTION_REASON,
+            "proof": digest(proof), "proof_bundle": proof.decode("utf-8"),
+        }, WORKER, refs=[WAIT, source["id"]])
+
+        # The work proof goes away before worker acknowledgement is appended.
+        self.store.remove(resolution["id"], "host")
+        self.assertEqual(self.store.refs(source["id"], "to", "host")["messages"], [])
+        self.assertIn("body", self.store.message(source["id"], "host"))
+        binding = Source(QUEUE, source["id"], digest(canonical(source["body"])),
+                         digest(canonical(source["refs"])), ACK_QUEUE)
+        token = binding.token("worker")
+        self.assertTrue(binding.append(self.store, "worker", token))
+        self.assertEqual(process_ack(self.store, token[:32], wait_event_lookup=lambda _: self.event), "removed")
+
+        tombstone = self.store.message(source["id"], "host")
+        self.assertNotIn("body", tombstone)
+        self.assertEqual(tombstone["removed"]["binding"], {
+            "author": "host", "body_digest": binding.body_digest, "refs_digest": binding.refs_digest,
+        })
+        read = Mock()
+        self.assertEqual(read_current_results(self.query, read, self.event, holder=WORKER), [])
+        read.assert_not_called()
+        self.assertEqual(self.store.refs(source["id"], "to", "host")["messages"], [])
+
     def test_refuses_forged_ack_envelope_and_altered_bindings(self):
         source, ack = self.seed_ack()
         body = ack["body"]
