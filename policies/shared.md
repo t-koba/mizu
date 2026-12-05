@@ -42,6 +42,15 @@ Finishing alone never handles CI rows, and legacy per-item auto-ack files are
 not imported. CI/status and check jobs
 do not use this token contract.
 
+A CI wait token is bound to the exact blocked work-item revision, holder,
+publication and evidence. After inspecting the receipt-pinned result, acknowledge
+a handled token before changing that item: a revision or holder change makes the
+token stale and `finish` refuses it. Acknowledgement only records handling; it
+does not change the wait or item status. If the next action is a status
+transition, use a supported continuation handoff (`next_step`) to perform it in
+a resumed unit while keeping acknowledgement and status change separate. Never
+change an item just to make a stale token valid.
+
 ## Messages
 
 The unit opening's `queues` lists, for each queue you may read, the due
