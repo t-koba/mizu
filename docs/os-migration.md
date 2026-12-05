@@ -78,8 +78,11 @@ handlers (`work_item_operations` through `ContextWorkToolsMixin`) and operator
 closed and by-ID history; role reopening requires the `work_items_reopen`
 capability and `completion_evidence.reopen_roles`. The CLI exposes
 inventory/change pages, event-delivery summaries, audit/repair and authorized
-operator reopening. Conversion and proof-view examples do not by themselves
-replace those capabilities; the cutover needs bounded queue history/replay
+operator reopening. The shared-store audit also invokes
+`check_job_index.audit` when the `check_jobs` domain exists, and `--repair` can
+rebuild that index; keep check-job auditing with its own owner if the work-item
+CLI is split. Conversion and proof-view examples do not by themselves replace
+those capabilities; the cutover needs bounded queue history/replay
 audit, operator management and policy-granted equivalents for role reads and
 transitions.
 `services.event_watches` also watches legacy `work-items` and `waits` paths as
@@ -88,8 +91,11 @@ coarse wake hints; those hints do not establish a due event. `daemon_runtime` al
 role-visible deadline. `work_order` captures per-role deadline delivery
 tokens keyed by item ID and revision for the opening page; `engine_run` commits
 them to finish progress as delivery acknowledgements. The `ready_work_read`
-tool is a non-consuming observation, not prompt delivery. Queue delivery must
-preserve that identity and recheck the due time and current item revision;
+tool in `context_grant_read_tools` calls `WorkItems.page_ready`; this
+non-consuming observation is not opening-page delivery and does not retain
+signatures, consume wait-resolution tokens or advance prompt high-water. Its
+queue equivalent must also be non-consuming. Separately, queue delivery must
+preserve deadline identity and recheck the due time and current item revision;
 neither a wake nor its receipt resolves work status. Cutover must replace the
 store-path hints with declared queue wakes while preserving exact admission
 checks. These live consumer paths must use declared queue views and wakes, or
