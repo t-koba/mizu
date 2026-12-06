@@ -620,7 +620,11 @@ store. Stage 5 replaces only the producer with declared driver operations; the
 message and reader contract stays the same.
 
 Only `host` can append; `role:worker` reads for handling and `host` reads to
-verify acknowledgements. Delivery wakes the worker to reconsider the wait,
+verify acknowledgements. `operator` has read access for the non-consuming
+`work_view.py --wait-results` query; that diagnostic does not record delivery.
+Other `queue_read`/`message_read` calls still record delivery. `host` remains the only
+appender; the separate existing `operator` removal grant is unchanged and unused by this
+diagnostic. Delivery wakes the worker to reconsider the wait,
 but does not mutate work status, resolve a wait, or acknowledge the result.
 A worker that will use a result to resolve a wait must append the proof-bearing
 work transition while the result is live, then acknowledge it; if host ack
@@ -837,6 +841,32 @@ same kind, malformed bindings or unavailable deliveries fail the whole read.
 A point read already made can still count as delivery; it is not an
 acknowledgement. On retry, replay the current wait and restart the query at the
 first page. Neither reader interprets source facts or writes a work transition.
+
+`work_wait_result_views.observe_wait_results(queue_query, waiter_id, schema,
+snapshot_lookup=..., message_lookup=...)` is the read-only operator inspection
+for one current held `blocked`/`doing` receipt wait (`ci`, `publication_ci`, or
+`proposal_merged` with holder `role:worker`). It replays the waiter through the
+exact `work` item index, requires the tail event to be that current wait, then
+queries only `work_wait_results` through the exact `body.wait_event` index for
+that wait-event id (16 rows, 16 pages, exhaustive, stable `view_at`, non-consuming).
+Each candidate is checked with `work_wait_results.validate_result` against the exact
+replayed wait event and holder; duplicate result kinds are refused. The work and result
+queue observations are not one atomic snapshot, so a concurrent waiter change can stale
+candidates; rerun before any separate action. It never calls
+`message_read` (which would record a delivery) and never writes, removes, acknowledges,
+wakes, or changes work status, readiness, runtime, store, or authority. It returns
+only the current `wait_event`, `wait_kind`, `holder`, and live `candidates` (each
+`{id, kind, observed_at, source_digest, detail}`, possibly empty) with `coverage`
+`exact_current_wait_event_only` and explicit false `*_proved` labels for source truth,
+delivery, acknowledgement, resolution, and historical coverage. The candidates are
+diagnostic only: not source truth, delivery, acknowledgement, resolution, or
+historical/source coverage. Stale, unsupported, unheld, or non-`blocked`/`doing` waiters
+and malformed, mismatched, incomplete, or over-bound pages refuse the whole output.
+The operator-only `work_view.py PROJECT --item WI_ID --wait-results` command exposes
+this helper with the same exclusivity rules as the other single-waiter modes; it
+cannot be combined with `--catalog`, `--status`, `--deliveries`, `--pages`,
+`--object-wait-liveness`, `--object-wait-resolution-plan`, `--outside-fact-liveness`,
+or `--outside-fact-resolution-plan`.
 
 ## work_wait_result_acks
 

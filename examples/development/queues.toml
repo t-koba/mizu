@@ -94,7 +94,8 @@ transition = {type = "id"}
 
 [queues.work_wait_results] # receipt-backed wait facts; unused before cutover
 write = ["host"]
-read = ["role:worker", "host"]
+read = ["role:worker", "host", "operator"]
+# The diagnostic uses non-consuming queue_query; ordinary reads still record delivery.
 wake = ["role:worker"]
 ack_queue = "work_wait_result_acks"
 removal_binding = true

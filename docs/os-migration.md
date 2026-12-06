@@ -173,6 +173,28 @@ that candidate with the validated `work_item_wait_resolution` setting (`reopen` 
 `manual`); under `manual` it still prints the no-write candidate without applying it.
 The plan is neither external truth nor proof until appended and queue-replayed; the
 planner has no runtime caller and changes no status, wake, readiness, or authority.
+The operator-only `work_view.py PROJECT --item WI_ID --wait-results` mode calls
+`examples/development/work_wait_result_views.py` to report only current live result
+candidates for one held `blocked`/`doing` receipt wait (`ci`, `publication_ci`, or
+`proposal_merged` with holder `role:worker`). It replays that waiter through the exact
+`work` item index, then queries only `work_wait_results` through its exact
+`body.wait_event` index for the current wait-event id (16 rows, 16 pages, exhaustive,
+stable-view, non-consuming). Each candidate is checked with the existing
+`work_wait_results.validate_result` against the exact replayed wait event and holder;
+duplicate result kinds are refused. It never calls `message_read` (which would record a
+delivery) and never writes, removes, acknowledges, wakes, or changes status, readiness,
+runtime, store, or authority. It returns only the current `wait_event`, `wait_kind`,
+`holder`, and live `candidates` (each `{id, kind, observed_at, source_digest, detail}`,
+possibly empty) with `coverage` `exact_current_wait_event_only` and explicit false
+`*_proved` labels for source truth, delivery, acknowledgement, resolution, and historical
+coverage. The candidates are diagnostic only: not source truth, delivery,
+acknowledgement, resolution, or historical/source coverage. The work and result queue
+reads are not one atomic snapshot; concurrent waiter changes can stale candidates, so
+rerun before any separate action. The `operator` read grant on
+`work_wait_results` supports this inspection; the diagnostic uses non-consuming
+`queue_query`, while other queue/message reads still record delivery. `host` remains the
+sole appender; the existing separate `operator` removal grant is unchanged and unused by
+this diagnostic. No Stage 4/5/7 cutover or `src/mizu` change follows from it.
 
 Previously stored waits the current policy no longer evaluates remain bounded
 inert history (4096 bytes) and diagnose as `unknown`; new registrations are

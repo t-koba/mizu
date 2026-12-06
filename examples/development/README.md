@@ -243,8 +243,9 @@ nothing here specially.
   `python3 examples/development/work_view.py PROJECT --item wi_<32hex> [--deliveries [--deliveries-for PRINCIPAL]]`,
   `python3 examples/development/work_view.py PROJECT --item wi_<32hex> --object-wait-liveness`,
   `python3 examples/development/work_view.py PROJECT --item wi_<32hex> --object-wait-resolution-plan`,
-  `python3 examples/development/work_view.py PROJECT --item wi_<32hex> --outside-fact-liveness`, or
-  `python3 examples/development/work_view.py PROJECT --item wi_<32hex> --outside-fact-resolution-plan`.
+  `python3 examples/development/work_view.py PROJECT --item wi_<32hex> --outside-fact-liveness`,
+  `python3 examples/development/work_view.py PROJECT --item wi_<32hex> --outside-fact-resolution-plan`, or
+  `python3 examples/development/work_view.py PROJECT --item wi_<32hex> --wait-results`.
   `--catalog` uses bounded indexed candidate and activation queries to report
   validated `active`, `stale` and `incomplete` catalog evidence without a global
   `work` scan. Its `coverage_incomplete` field reports discovered catalog gaps,
@@ -350,6 +351,31 @@ nothing here specially.
   blocked holder wait; on refusal it exits 1 with no JSON and reruns from the waiter.
   The plan is neither external truth nor proof until appended by an authorized writer
   and queue-replayed; it does not append, resolve the wait, or prove a status change.
+  `--wait-results` requires the held waiter `--item` and excludes `--catalog`,
+  `--status`, `--deliveries`, `--pages`, `--object-wait-liveness`,
+  `--object-wait-resolution-plan`, `--outside-fact-liveness`, and
+  `--outside-fact-resolution-plan`. It replays that one waiter through the exact `work`
+  item index, requires a current held `blocked` or `doing` wait whose parsed kind is
+  `ci`, `publication_ci`, or `proposal_merged` with holder `role:worker`, then queries
+  only `work_wait_results` through its exact `body.wait_event` index for the current
+  wait-event id. Pages are bounded (16 rows, 16 pages), exhaustive, stable-view, and
+  non-consuming; each candidate is checked with `work_wait_results.validate_result`
+  against the exact replayed wait event and holder, and duplicate result kinds are
+  refused. It never calls `message_read` (which would record a delivery) and never
+  writes, removes, acknowledges, wakes, or changes status, readiness, runtime, store,
+  or authority. It returns only `project` and `wait_results` with the current
+  `wait_event`, `wait_kind`, `holder`, live `candidates` (each `{id, kind, observed_at,
+  source_digest, detail}`, possibly empty), `coverage` `exact_current_wait_event_only`,
+  and explicit false `*_proved` labels for source truth, delivery, acknowledgement,
+  resolution, and historical coverage. The candidates are diagnostic only: not source
+  truth, delivery, acknowledgement, resolution, or historical/source coverage. Invalid
+  or unavailable evidence exits 1 with no JSON; rerun from the waiter. The `operator`
+  read grant on `work_wait_results` supports this inspection; this diagnostic uses
+  non-consuming `queue_query`, while other queue/message reads still record delivery.
+  `host` remains the sole appender; the existing separate `operator` removal grant is
+  unchanged and unused by this diagnostic. The work and result queue reads are not one
+  atomic snapshot; a concurrent waiter change can stale candidates, so rerun before any
+  separate action.
   Neither mode writes queues, consumes deliveries, or changes
   status, wakes, readiness, or runtime authority.
   The full-history mode pages the

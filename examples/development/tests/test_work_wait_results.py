@@ -161,7 +161,8 @@ class DeclaredWaitResults(unittest.TestCase):
 
     def test_queue_schema_and_grants(self):
         queue = self.queues[QUEUE]
-        self.assertEqual((queue.write, queue.read, queue.wake), (("host",), (WORKER, "host"), (WORKER,)))
+        self.assertEqual((queue.write, queue.read, queue.wake),
+                         (("host",), (WORKER, "host", "operator"), (WORKER,)))
         self.assertEqual((queue.retain_days, queue.remove, queue.replace), (0, ("host", "operator"), ()))
         self.assertTrue(queue.removal_binding)
         self.assertEqual(queue.query_indexes, ("kind", "wait_event", "work_item"))
@@ -206,8 +207,14 @@ class DeclaredWaitResults(unittest.TestCase):
             })
             self.assertEqual(page["rows"], [{"id": first["id"]}])
         self.assertEqual(store.read(QUEUE, WORKER, unit="example-read")["messages"], [first])
-        with self.assertRaises(Denied):
-            store.read(QUEUE, "operator")
+        # Operator read access enables the non-consuming inspection; ordinary reads
+        # still record delivery; host remains the only appender, and the diagnostic
+        # does not use the separate existing operator removal grant.
+        self.assertEqual(store.read(QUEUE, "operator", cursor=0, unit="operator-test-read")["messages"], [first])
+        self.assertTrue(store.delivered(QUEUE, first["seq"], "operator"))
+        for actor in (WORKER, "operator"):
+            with self.subTest(actor=actor), self.assertRaises(Denied):
+                store.append(QUEUE, actor=actor, **{**result, "body": {**result["body"], "detail": '{"other": true}\n'}})
         self.assertEqual(validate_result(first, event, holder=WORKER), {"publication_id": PUBLICATION})
         self.assertEqual(store.message(WAIT, WORKER), event)
         wake.unlink()
