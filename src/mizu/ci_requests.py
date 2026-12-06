@@ -956,6 +956,12 @@ class CiRequests:
         empty = self._seek_certifiable_many((publication_id,))
         return empty is not None and publication_id in empty
 
+    def _seek_marker_row(self, identity: str) -> dict | None:
+        """Read and validate the dispatch marker for one indexed candidate."""
+        marker = loads_finite(safe_read(
+            self.root, f"{identity}.dispatch.json", RECORD_BYTES))
+        return _unresolved_summary(marker, identity) if isinstance(marker, dict) else None
+
     def _seek_certifiable_many(self, publication_ids) -> set[str] | None:
         """Certify empty indexes for candidates with no legacy markers in one pass."""
         candidates = {publication_id for publication_id in publication_ids
@@ -987,13 +993,9 @@ class CiRequests:
                     return None
                 identity = match.group(1)
                 try:
-                    marker = loads_finite(safe_read(
-                        self.root, f"{identity}.dispatch.json", RECORD_BYTES))
+                    row = self._seek_marker_row(identity)
                 except FileNotFoundError:
                     continue
-                if not isinstance(marker, dict):
-                    return None
-                row = _unresolved_summary(marker, identity)
                 if row is None:
                     return None
                 empty.discard(row["publication_id"])
@@ -1002,6 +1004,64 @@ class CiRequests:
         except (OSError, Denied, LimitExceeded, ValueError, TypeError):
             return None
         return empty
+
+    def _seek_index_entries_many(self, publication_ids) -> dict[str, list | None] | None:
+        """Read every bounded dispatch marker and collect complete candidate indexes.
+
+        The caller holds the CI writer lock, so no supported request write can
+        race this scan or the create-only indexes that follow. Any unreadable,
+        malformed evidence remains on the conservative shared path; an
+        over-budget candidate alone is left uncertified.
+        """
+        candidates = {publication_id for publication_id in publication_ids
+                      if isinstance(publication_id, str)
+                      and _HEX64.fullmatch(publication_id)}
+        if not candidates:
+            return {}
+        entries = {publication_id: [] for publication_id in candidates}
+        seen = set()
+        maximum = self.policy.name_processing_limit
+        try:
+            with os.scandir(self.root) as names:
+                raw = list(islice(names, maximum + 2))
+            if len(raw) > maximum + 1:
+                return None
+            names = []
+            for entry in raw:
+                if entry.name == SEEK_DIR:
+                    try:
+                        if entry.is_dir(follow_symlinks=False):
+                            continue
+                    except OSError:
+                        return None
+                names.append(entry.name)
+            if len(names) > maximum:
+                return None
+            for name in names:
+                match = ATTEMPT_FILE.fullmatch(name)
+                if match is None:
+                    return None
+                identity = match.group(1)
+                if identity in seen:
+                    continue
+                seen.add(identity)
+                row = self._seek_marker_row(identity)
+                if row is None:
+                    return None
+                if row["publication_id"] in candidates:
+                    entries[row["publication_id"]].append((identity, row["date"]))
+        except (OSError, Denied, LimitExceeded, ValueError, TypeError, RecursionError):
+            return None
+        certified = {}
+        for publication_id, values in entries.items():
+            values.sort(key=lambda pair: (pair[1], pair[0]))
+            index = {"version": SEEK_VERSION, "publication_id": publication_id,
+                     "entries": [{"request_id": identity, "date": date}
+                                 for identity, date in values]}
+            certified[publication_id] = (
+                values if len(values) <= self.policy.record_limit
+                and len(canonical(index)) <= SEEK_BYTES else None)
+        return certified
 
     def _seek_update(self, identity: str, marker: dict) -> None:
         """Update one publication's index inside the dispatch lock."""
@@ -1111,8 +1171,14 @@ class CiRequests:
                 "version": SEEK_VERSION, "publication_id": publication_id, "entries": []})
             return []
 
-    def establish_publications_empty(self, publication_ids) -> dict:
-        """Batch index checks under one lock/marker pass; None values require a scan."""
+    def establish_publications(self, publication_ids) -> dict:
+        """Batch positive and empty seek-index checks under one writer lock.
+
+        Existing indexes are reused. Missing candidates receive a complete
+        positive index or an empty proof only after one bounded marker scan;
+        uncertain or over-budget candidates remain ``None`` for the shared
+        conservative reader.
+        """
         try:
             requested = tuple(dict.fromkeys(publication_ids))
         except TypeError:
@@ -1142,21 +1208,24 @@ class CiRequests:
                     return result
             except (OSError, Denied, LimitExceeded, ValueError, TypeError, MizuError):
                 return result
-            empty = self._seek_certifiable_many(missing)
-            if empty is None or not empty:
+            certified = self._seek_index_entries_many(missing)
+            if certified is None:
                 return result
             try:
                 mkdir(self.root / SEEK_DIR)
             except (OSError, Denied, LimitExceeded, ValueError, TypeError, MizuError):
                 return result
-            for publication_id in sorted(empty):
+            for publication_id, entries in sorted(certified.items()):
+                if entries is None:
+                    continue
+                index = {"version": SEEK_VERSION, "publication_id": publication_id,
+                         "entries": [{"request_id": identity, "date": date}
+                                     for identity, date in entries]}
                 try:
-                    write_json(self._seek_path(publication_id), {
-                        "version": SEEK_VERSION, "publication_id": publication_id,
-                        "entries": []})
+                    write_json(self._seek_path(publication_id), index, exclusive=True)
                 except (OSError, Denied, LimitExceeded, ValueError, TypeError, MizuError):
                     continue
-                result[publication_id] = []
+                result[publication_id] = entries
         return result
 
     def _retire_legacy_seeks(self) -> bool:
@@ -1313,20 +1382,17 @@ class CiRequests:
         date filtering, so a candidate cap reached before that window makes
         only pages naming a scanned publication incomplete instead of proving
         absence. Missing indexes in a query batch are rechecked together under
-        the writer lock; one bounded marker pass certifies which publications
-        have no legacy marker and writes only those durable empty indexes.
-        Referenced or uncertain publications remain on the conservative shared
-        scan. This avoids one full marker scan per candidate while preserving
-        publication-local proofs; activity tokens and filesystem timestamps
-        never prove emptiness here. A query naming both indexed and legacy
-        publications receives the indexed items plus the conservative legacy
-        result.
+        the writer lock; one complete bounded marker pass builds positive
+        indexes and certifies empty indexes for the missing candidates. The
+        shared scan remains only for missing candidates whose evidence is
+        uncertain or over budget. This avoids repeated full marker scans while preserving
+        scan-free creation-time empty proofs. A query naming both indexed and
+        legacy publications receives the indexed items plus the conservative
+        legacy result.
         Trust: locally recorded evidence; a dispatch that cannot be validated
-        is not an identity and is not returned. An empty index is only created
-        for a publication whose ledger was certified free of legacy markers
-        under the writer lock, and entries observed under that lock are
-        revalidated against their own markers and outcomes. An unestablished
-        index falls back to the shared scan, while a malformed, stale or
+        is not an identity and is not returned. Index entries are observed under
+        the writer lock and revalidated against their own markers and outcomes.
+        An unestablished index falls back to the shared scan, while a malformed, stale or
         ambiguous index or candidate makes only pages naming that publication
         incomplete; a stopped shared scan makes only pages naming a scanned
         publication incomplete. Invalid dates or filters raise ``Denied``.
@@ -1372,7 +1438,7 @@ class CiRequests:
             established = {}
             with contextlib.suppress(OSError, Denied, LimitExceeded,
                                      ValueError, TypeError, MizuError):
-                established = self.establish_publications_empty(missing)
+                established = self.establish_publications(missing)
             if not isinstance(established, dict):
                 established = {}
             for publication_id in missing:

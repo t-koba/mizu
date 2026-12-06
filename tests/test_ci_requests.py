@@ -1862,18 +1862,18 @@ class CiRequestTests(Fixture):
         read.assert_not_called()
         self.assertEqual(store._seek_read(publication), ([], False))
 
-    def test_first_lookup_with_marker_for_this_publication_stays_conservative(self):
+    def test_first_lookup_indexes_a_positive_legacy_binding(self):
         store = CiRequests(self.project.root, CiRequestEvidence())
         self.write_activity()
         publication = "f" * 64
-        self.unrelated_marker(store, SHA, publication)
+        identity = self.unrelated_marker(store, SHA, publication)
         instant = dt.datetime(2026, 1, 1, tzinfo=dt.timezone.utc)
         self.assertFalse(store._seek_certifiable(publication))
-        with patch.object(store, "_rows", return_value=([], True)) as scan:
+        with patch.object(store, "_rows",
+                          side_effect=AssertionError("shared marker scan used")):
             pages = store.matching_many({"head": ([publication], instant)})
-        scan.assert_called_once()
-        self.assertEqual(pages, {"head": {"items": [], "incomplete": True}})
-        self.assertFalse(store._seek_path(publication).exists())
+        self.assertEqual(pages, {"head": {"items": [identity], "incomplete": False}})
+        self.assertEqual(store._seek_read(publication), ([(identity, "2026-01-01")], False))
 
     def test_stale_unlocked_seek_miss_cannot_hide_an_existing_index(self):
         """A first miss before the lock must not serve a real entry as empty."""
@@ -1952,20 +1952,33 @@ class CiRequestTests(Fixture):
         with patch.object(ci_requests, "safe_read", side_effect=count_dispatch_reads), \
                 patch.object(store, "_seek_certifiable", \
                              side_effect=AssertionError("per-publication scan used")), \
-                patch.object(store, "_seek_certifiable_many", \
-                             wraps=store._seek_certifiable_many) as certify, \
-                patch.object(store, "_rows", wraps=store._rows) as scan:
+                patch.object(store, "_seek_index_entries_many", \
+                             wraps=store._seek_index_entries_many) as certify, \
+                patch.object(store, "_rows", \
+                             side_effect=AssertionError("shared marker scan used")):
             pages = store.matching_many({"all": (publications, dt.date(2026, 10, 1))})
 
         self.assertEqual(pages, {"all": {"items": sorted(identities.values(), reverse=True),
                                            "incomplete": False}})
         certify.assert_called_once()
-        scan.assert_called_once()
-        # One certification pass and one bounded _rows scan; no candidate
-        # triggers its own traversal of the dispatch-marker ledger.
+        # One complete marker pass builds the indexes; subsequent per-request
+        # reads revalidate only the indexed markers, not the shared ledger.
         self.assertEqual(len(reads), 3 * len(publications))
         for publication in publications:
-            self.assertEqual(store._seek_read(publication), (None, False))
+            self.assertEqual(store._seek_read(publication),
+                             ([(identities[publication], "2026-10-20")], False))
+
+        # Later calls reuse publication-local positive indexes; they do not
+        # replay the full ledger, only revalidating each exact marker.
+        reads.clear()
+        with patch.object(ci_requests, "safe_read", side_effect=count_dispatch_reads), \
+                patch.object(store, "_rows",
+                             side_effect=AssertionError("shared marker scan repeated")), \
+                patch.object(store, "_seek_index_entries_many",
+                             side_effect=AssertionError("index certification repeated")):
+            repeated = store.matching_many({"all": (publications, dt.date(2026, 10, 1))})
+        self.assertEqual(repeated, pages)
+        self.assertEqual(len(reads), 2 * len(publications))
 
     def test_matching_many_keeps_empty_proofs_beside_referenced_legacy_rows(self):
         store = CiRequests(self.project.root, CiRequestEvidence())
@@ -1977,7 +1990,8 @@ class CiRequestTests(Fixture):
             "workflows": ["ci"], "dispatched_at": "2026-10-20T00:00:00+00:00"})
         window = dt.date(2026, 10, 1)
 
-        with patch.object(store, "_rows", wraps=store._rows) as scan:
+        with patch.object(store, "_rows",
+                          side_effect=AssertionError("shared marker scan used")):
             pages = store.matching_many({
                 "present": ([present], window), "empty": ([empty], window),
                 "both": ([present, empty], window)})
@@ -1986,9 +2000,8 @@ class CiRequestTests(Fixture):
             "present": {"items": [identity], "incomplete": False},
             "empty": {"items": [], "incomplete": False},
             "both": {"items": [identity], "incomplete": False}})
-        scan.assert_called_once()
         self.assertEqual(store._seek_read(empty), ([], False))
-        self.assertEqual(store._seek_read(present), (None, False))
+        self.assertEqual(store._seek_read(present), ([(identity, "2026-10-20")], False))
 
     def test_batch_empty_certification_falls_back_for_unknown_ledger(self):
         for case in ("malformed", "over_budget"):
@@ -2025,7 +2038,7 @@ class CiRequestTests(Fixture):
         publication = self.fresh_receipt()["publication_id"]
         self.make_legacy_publication(publication)
         instant = dt.datetime.fromisoformat("2036-10-22T12:00:00+00:00")
-        with patch.object(store, "establish_publications_empty", return_value=None):
+        with patch.object(store, "establish_publications", return_value=None):
             for window in (instant, instant + dt.timedelta(microseconds=1)):
                 with self.subTest(window=window), \
                         patch.object(store, "_rows", return_value=([], True)) as scan:
@@ -2055,10 +2068,12 @@ class CiRequestTests(Fixture):
             "request_id": marker, "publication_id": publication, "sha": SHA,
             "workflows": ["ci"],
             "dispatched_at": f"{dispatched.isoformat()}T00:00:00+00:00"})
-        with patch.object(store, "_rows", wraps=store._rows) as scan:
+        with patch.object(store, "_rows",
+                          side_effect=AssertionError("shared marker scan used")):
             page = store.matching([publication], not_before=instant)
-        scan.assert_called_once()
-        self.assertTrue(marker in page["items"] or page["incomplete"], page)
+        self.assertIn(marker, page["items"])
+        self.assertEqual(store._seek_read(publication),
+                         ([(marker, dispatched.isoformat())], False))
 
     def test_uncertain_publication_proof_stays_on_the_conservative_scan(self):
         """A failed or unavailable local proof never certifies emptiness."""
@@ -2069,9 +2084,9 @@ class CiRequestTests(Fixture):
         window = dt.date(2026, 1, 1)
         for failure in (None, Denied("proof unavailable"), OSError("unreadable")):
             with self.subTest(failure=failure):
-                proof = (patch.object(store, "establish_publications_empty",
+                proof = (patch.object(store, "establish_publications",
                                       return_value=None) if failure is None else
-                         patch.object(store, "establish_publications_empty",
+                         patch.object(store, "establish_publications",
                                       side_effect=failure))
                 with proof, patch.object(store, "_rows", wraps=store._rows) as scan:
                     page = store.matching([publication], not_before=window)
@@ -2090,9 +2105,9 @@ class CiRequestTests(Fixture):
                               ("integer", b"123"), ("null", b"null")):
             with self.subTest(case=case):
                 self.write_activity().write_bytes(content)
-                with patch.object(store, "_rows", wraps=store._rows) as scan:
+                with patch.object(store, "_rows",
+                                  side_effect=AssertionError("shared marker scan used")):
                     page = store.matching([publication], not_before=window)
-                scan.assert_called_once()
                 self.assertIn(marker, page["items"])
 
     def test_known_empty_page_is_not_marked_incomplete_by_an_unrelated_scan(self):

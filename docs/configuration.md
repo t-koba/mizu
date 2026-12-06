@@ -2557,30 +2557,34 @@ written. The ledger directory holds only attempt markers beside the single
 `seek` subdirectory, so index files cannot crowd markers out of a bounded
 scandir window. The index holds only validated 64-hex request identities and
 their UTC dispatch dates, bounded by `record_limit` and a 64 KiB envelope.
-Publications without an index keep the shared scan and its conservative
-`may_be_incomplete` result.
+When a query finds missing indexes, one bounded marker pass under the writer
+lock can build positive indexes for complete legacy bindings and empty indexes
+for candidates with no markers. A missing candidate that is uncertain or
+whose index exceeds its bounds remains on the conservative shared scan;
+malformed existing indexes are reported incomplete, never trusted. This makes
+later receipt collections revalidate only the indexed publication's markers and
+outcomes rather than re-derive its binding from the whole ledger.
 Each validly indexed publication is served only from its own index with each
 marker and outcome revalidated (publication, SHA, identity, date, attempt and
-spend flags) instead of listing unrelated markers; only publications without an
-index share one scan. Superseded flat `seek-<publication_id>.json` files are
-removed under the writer lock before a new seek is certified or quiet-ledger
+spend flags) instead of listing unrelated markers; only missing candidates that
+cannot be indexed share one scan. Superseded flat
+`seek-<publication_id>.json` files are removed under the writer lock before a
+new seek is certified or quiet-ledger
 certification is attempted; if that cleanup exceeds its bound or is unreadable,
-the publication stays on the conservative scan. A
-malformed, stale or ambiguous index or candidate marks only the affected
-publication's pages incomplete, and a stopped shared scan
-marks only pages naming a scanned publication incomplete, never a complete
-absence or an unvalidated identity.
+the publication stays on the conservative scan. A malformed, stale or
+ambiguous index or candidate marks only the affected publication's pages
+incomplete, and a stopped shared scan marks only pages naming a scanned
+publication incomplete, never a complete absence or an unvalidated identity.
 
 Every request write first rotates the durable activity token at
 `evidence/ci-request-activity.json` under the writer lock, before any dispatch,
 outcome or resolution record. The token's content and filesystem timestamps are
 a local identity for quiescence observation during a CI wait scan, never a
-proof that a publication has no requests. A publication with no index is known
-empty at lookup only when its ledger is certified free of markers naming that
-publication under the writer lock and a durable empty seek index is recorded;
-a failed or unavailable certification leaves it on the conservative shared
-scan. A brand-new publication needs no such certification: its creation-time
-empty proof is authoritative because the CI writer lock serialized it against
+proof that a publication has no requests. Missing legacy indexes are
+established from the bounded locked marker pass above; if the evidence cannot
+be completed safely, the page remains on the conservative shared scan. A
+brand-new publication needs no such certification: its creation-time empty
+proof is authoritative because the CI writer lock serialized it against
 dispatch. Date windows use
 midnight UTC; datetime windows are converted to UTC, and naive datetimes are
 refused. Uncertainty from other publications in the same query still marks that

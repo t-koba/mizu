@@ -122,6 +122,55 @@ class RetentionFixture(Fixture):
 
 
 class CollectionTests(RetentionFixture):
+    def test_positive_legacy_ci_bindings_are_cached_across_receipt_collections(self):
+        self.policy = PublicationEvidence(record_limit=32)
+        records = [self.record(number, branch=f"legacy-{number}")
+                   for number in range(1, 9)]
+        publication_ids = [record["publication_id"] for record in records]
+        ci = CiRequests(self.root, CiRequestEvidence(
+            name_processing_limit=self.policy.name_processing_limit,
+            record_limit=self.policy.record_limit))
+        for record in records:
+            publication_id = record["publication_id"]
+            identity = request_id(publication_id, record["published_sha"], ["ci"])
+            marker = {"request_id": identity, "publication_id": publication_id,
+                      "sha": record["published_sha"], "workflows": ["ci"],
+                      "dispatched_at": "2026-03-01T00:00:00+00:00"}
+            ci._path(identity, "dispatch").write_bytes(canonical(marker))
+            ci._seek_path(publication_id).unlink()  # Model a pre-index positive legacy binding.
+
+        reads = []
+        real_safe_read = ci_requests.safe_read
+
+        def count_dispatch_reads(root, name, *args, **kwargs):
+            if name.endswith(".dispatch.json"):
+                reads.append(name)
+            return real_safe_read(root, name, *args, **kwargs)
+
+        with patch.object(publication_retention, "_ci_store", return_value=ci), \
+                patch.object(ci_requests, "safe_read", side_effect=count_dispatch_reads), \
+                patch.object(ci, "_rows", \
+                             side_effect=AssertionError("shared marker scan used")):
+            first = publication_retention._ci_requests(self.root, self.policy, publication_ids)
+        self.assertEqual(first, set(publication_ids))
+        for record in records:
+            publication_id = record["publication_id"]
+            identity = request_id(publication_id, record["published_sha"], ["ci"])
+            self.assertEqual(ci._seek_read(publication_id),
+                             ([(identity, "2026-03-01")], False))
+        first_reads = len(reads)
+        self.assertGreater(first_reads, len(publication_ids))
+
+        reads.clear()
+        with patch.object(publication_retention, "_ci_store", return_value=ci), \
+                patch.object(ci_requests, "safe_read", side_effect=count_dispatch_reads), \
+                patch.object(ci, "_rows", side_effect=AssertionError("shared marker scan repeated")), \
+                patch.object(ci, "_seek_index_entries_many",
+                             side_effect=AssertionError("index certification repeated")):
+            second = publication_retention._ci_requests(self.root, self.policy, publication_ids)
+        self.assertEqual(second, first)
+        self.assertEqual(len(reads), 2 * len(publication_ids))
+
     def test_unreferenced_receipts_end_at_the_writer(self):
         records = [self.record(index) for index in range(1, 6)]
         # Every write retires receipts nothing references, well below the
