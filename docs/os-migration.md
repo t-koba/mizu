@@ -85,13 +85,23 @@ preparation only: `work_wait_results.py` has no runtime caller, `daemon_runtime`
 still invokes the store-backed CI and proposal poll paths, and
 `work_item_resolution.reconcile` still reads `Project.work_items` to reopen
 blocked `code_change`, `object_resolved` and superseded `publication_ci` waits.
-`object_waits` separately validates `object_resolved` targets against history:
-missing is proved only by a complete item index plus no history;
-registration rejects self/cyclic edges and unavailable traversal, while
-resolution evidence binds the target's selected terminal revision/state and
-canonical digest (including exhausted retirement). The queue equivalent must
-preserve both registration guards and resolution proofs separately from the
-waiter's status transition; `work_view.py` replay alone is not the live guard.
+The dedicated store's `object_waits` checks new `object_resolved` edges for
+cycles and refuses unavailable traversal; it proves a target missing only
+with a complete item index and no history. Separately, resolution evidence
+binds the target's selected terminal revision, state and canonical digest
+(including exhausted retirement). Replaying that historical proof is not a
+registration check.
+
+The queue-side `examples/development/work_object_waits.py` registration helper
+is preparation-only and has no runtime caller. It replays targets through
+`work_view.project_thread` using exact `work.body.item` queries and follows only
+current blocked waits with exact work-item subjects. Callers supply the
+`object_wait_chain_limit` development policy (default 64 target hops) as
+`max_hops`. Self-edges, cycles, malformed active work-item waits, missing or
+unreplayable targets, and exhausted bounds refuse the whole check. The reads
+are non-consuming, not atomic across
+threads, and do not append a wait or change status. The dedicated store still
+owns live registration and resolution.
 Previously stored waits the current policy no longer evaluates remain bounded
 inert history (4096 bytes) and diagnose as `unknown`; new registrations are
 strict. Queue policy must not infer resolution or accept results for an

@@ -222,10 +222,10 @@ open transition releases the holder. Replay verifies only these live proofs:
   terminal proof stays valid when the target reopens only after the resolution.
   A valid terminal v2 inventory projection also proves a resolution, as it
   is host-validated. Active, incomplete, unsealed or missing targets do not
-  prove a resolution. Sequential non-overlapping waits are allowed; overlapping
-  active waits cannot both prove terminal evidence, so no separate global cycle
-  check is needed. Validation uses bounded per-item summaries (terminal
-  revisions plus a state timeline) and never rescans history per claim.
+  prove a resolution. This is a historical proof, not a check for registration
+  cycles: sequential non-overlapping waits are allowed. Validation uses
+  bounded per-item summaries (terminal revisions plus a state timeline) and
+  never rescans history per claim.
 
 Replay refuses a live resolution if its kind is unsupported, a required source
 is absent or unavailable, or the source does not establish the exact proof.
@@ -364,6 +364,31 @@ row or null `message`, an inconsistent page, or no valid replay leaves history
 and wait state unknown. Do not infer absence or satisfaction; keep the item
 visible. The queue does not decide which facts satisfy a wait or project a
 ready-work set.
+
+### Object-wait registration
+
+Before a future queue-side registration, use
+`work_object_waits.check_object_wait_registration(queue_query, waiter_id, wait,
+schema, max_hops=...)` with the declared `work` schema and an authorized,
+non-consuming reader. The proposed wait must be exactly
+`{"kind":"object_resolved","subject":{"type":"work_item","id":ITEM_ID}}`.
+The helper refuses a self-edge before reading. It replays each target using
+only exact `work` queries scoped to `body.item`, and follows only current
+`blocked` waits of that exact form. A nonblocked item, absent wait, or other
+wait ends the chain; a malformed active work-item wait refuses the check. Replay
+may read exact work history for earlier proofs, but
+refuses a target if necessary evidence is unavailable through these reads
+(for example, if replay requires a lineage query).
+
+Pass `object_wait_chain_limit` from [development policy](../work_policy.toml)
+as `max_hops`: a positive integer, default 64 target threads, including the
+first. This is not a current `project.toml` setting. Success returns the ordered
+target IDs checked. A self-edge, cycle, missing or invalid thread, unavailable
+evidence, or need for another hop beyond the bound raises `ConversionError`
+without returning a partial path. Retry from the start. The check is
+preparation-only, with no runtime caller and no queue writes. Its reads are not
+an atomic snapshot or a proof of terminal resolution; live registration still
+uses the dedicated work store.
 
 ### Wait-resolution policy
 

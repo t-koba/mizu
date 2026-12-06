@@ -406,6 +406,8 @@ The declarations name `role:worker` and `role:auditor`; rename them to the
 roles of the deployment.
 
 Wait resolution is project-scoped, not part of the shared daemon config above.
-Merge [`work_policy.toml`](work_policy.toml) into the project's `project.toml`:
-`reopen` is the default; choose `manual` to leave proven waits blocked for an
-explicit holder transition.
+Copy `work_item_wait_resolution` from [`work_policy.toml`](work_policy.toml)
+into the project's `project.toml`: `reopen` is the default; choose `manual`
+to leave proven waits blocked for an explicit holder transition. The
+`object_wait_chain_limit` in that file is preparation-only userland policy,
+not a current `project.toml` setting.

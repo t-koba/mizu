@@ -1,3 +1,6 @@
-# Project-scoped development policy; merge this setting into project.toml,
-# not the shared daemon configuration.
+# Current project.toml setting (not shared daemon configuration).
 work_item_wait_resolution = "reopen" # alternative: "manual"
+
+# Stage-3 preparation only; pass to check_object_wait_registration as max_hops.
+# Not recognized by the current project.toml schema.
+object_wait_chain_limit = 64

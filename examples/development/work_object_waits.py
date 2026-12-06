@@ -1,0 +1,70 @@
+"""Pre-cutover checks for proposed work-item wait edges."""
+from __future__ import annotations
+
+from convert_work import ConversionError, ITEM_ID
+import work_view
+
+
+def _item_id(value: object) -> bool:
+    return isinstance(value, str) and ITEM_ID.fullmatch(value) is not None
+
+
+def _target(wait: object) -> str | None:
+    """Return an evaluated work-item edge; reject malformed evaluated waits."""
+    if type(wait) is not dict or wait.get("kind") != "object_resolved":
+        return None
+    subject = wait.get("subject")
+    if type(subject) is not dict or subject.get("type") != "work_item":
+        return None  # The store treats non-work-item subjects as inert history.
+    if (set(wait) != {"kind", "subject"} or set(subject) != {"type", "id"}
+            or not _item_id(subject.get("id"))):
+        raise ConversionError("malformed active object_resolved work-item wait")
+    return subject["id"]
+
+
+def check_object_wait_registration(queue_query: work_view.QueueQuery, waiter_id: str, wait: object,
+                                   schema: dict, *, max_hops: int) -> list[str]:
+    """Return the exact path checked for a proposed edge, or refuse the whole check.
+
+    Use an authorized, non-consuming queue reader and the declared work schema.
+    Only current blocked object waits contribute edges. This reads no consistent
+    multi-thread snapshot, makes no writes, and is not a resolution proof.
+    """
+    if type(max_hops) is not int or max_hops < 1:
+        raise ConversionError("object wait max_hops must be a positive integer")
+    if not _item_id(waiter_id):
+        raise ConversionError("invalid object wait waiter id")
+    try:
+        target = _target(wait)
+    except ConversionError:
+        raise ConversionError("object_resolved registration requires an exact work-item subject") from None
+    if target is None:
+        raise ConversionError("object_resolved registration requires an exact work-item subject")
+    if target == waiter_id:
+        raise ConversionError("object wait cannot target itself")
+
+    def read_item(request: dict) -> dict:
+        scope = request["query"].get("scope", {})
+        if (request["queue"] != work_view.QUEUE or scope.get("field") != "body.item"
+                or not _item_id(scope.get("value"))):
+            raise ConversionError("object wait target requires evidence outside the work-item index")
+        try:
+            return queue_query(request)
+        except Exception:
+            raise ConversionError("object wait target query unavailable") from None
+
+    path: list[str] = []
+    seen = {waiter_id}
+    while target is not None:
+        if target in seen:
+            raise ConversionError(f"object wait cycle at {target}")
+        if len(path) == max_hops:
+            raise ConversionError("object wait traversal limit exceeded")
+        thread = work_view.project_thread(read_item, target, schema)
+        if thread is None:
+            raise ConversionError(f"object wait target missing: {target}")
+        path.append(target)
+        seen.add(target)
+        item = thread["item"]
+        target = _target(item.get("wait")) if item["status"] == "blocked" else None
+    return path
