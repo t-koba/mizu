@@ -11,16 +11,17 @@ delivery:
   (target), ``from_id``/``from_queue``/``from_seq`` (referrer) and ``author``.
   Only metadata is exposed: a pending referrer is discoverable but its body
   is never returned and no delivery is credited.
-* ``deliveries`` -- the requesting actor's own delivery facts plus any
-  per-queue ``delivery_audit`` targets: one row per delivered message, read
-  only via ``_delivery(queue, seq, principal)`` point lookups. Fields are
-  ``msg_id``/``queue``/``seq``/``principal``/``unit``/``at``. Without an audit
-  entry only the actor's own records are returned; an auditor sees exactly its
-  configured targets (both sides need queue ``read``). No fact is created and
-  no queue history is scanned.
+* ``deliveries`` -- by default, the requesting actor's own delivery facts;
+  a per-queue ``delivery_audit`` target is included only when the query
+  explicitly selects that principal. Reads use exact
+  ``_delivery(queue, seq, principal)`` point lookups. Fields are
+  ``msg_id``/``queue``/``seq``/``principal``/``unit``/``at``. Both auditor and
+  selected target need queue ``read``. No fact is created and no queue history
+  is scanned.
 
-Supported root joins use the target-id index (references) or the actor's
-delivery fact (deliveries); nested filters are scalar only::
+Supported root joins use the target-id index (references) or the caller's
+delivery fact (deliveries); audited targets require explicit selection. Nested
+filters are scalar only::
 
     {"op": "not_exists", "relation": "references", "on": {"id": "to_id"},
      "where": {"op": "eq", "field": "author", "value": "role:worker"}}
@@ -320,13 +321,41 @@ class _ReferencesSource:
         return iter(rows)
 
 
+def _explicit_delivery_principals(predicate: tuple | None) -> frozenset[str] | None:
+    """Return principals proven finite by a scalar filter, else ``None``.
+
+    Conjunctions can narrow any finite selector; disjunctions are finite only
+    when every branch selects principals. Negation and non-principal filters
+    alone do not authorize cross-principal point lookups.
+    """
+    if predicate is None:
+        return None
+    op = predicate[0]
+    if op == "eq" and predicate[1] == "principal":
+        return frozenset((predicate[2],))
+    if op == "in" and predicate[1] == "principal":
+        return predicate[2]
+    if op == "and":
+        selected = [_explicit_delivery_principals(term) for term in predicate[1]]
+        selected = [principals for principals in selected if principals is not None]
+        if selected:
+            return frozenset.intersection(*selected)
+    elif op == "or":
+        selected = [_explicit_delivery_principals(term) for term in predicate[1]]
+        if all(principals is not None for principals in selected):
+            return frozenset().union(*selected)
+    return None
+
+
 @dataclasses.dataclass(frozen=True)
 class _DeliveriesSource:
-    """The actor's own delivery facts plus configured audit targets, read-only.
+    """Read-only delivery lookups scoped to the caller or an explicit target.
 
-    Reads only ``_delivery(queue, seq, principal)`` point lookups for the
-    requesting actor and its ``delivery_audit`` targets (each still needs
-    queue ``read``). Never creates facts and never scans queue history.
+    An unqualified join reads only the requesting actor's facts. A finite
+    explicit principal constraint may select configured ``delivery_audit``
+    targets; every selected target still needs queue ``read``. Reads use only
+    ``_delivery(queue, seq, principal)`` point lookups, never create facts or
+    scan queue history.
     """
 
     store: QueueStore
@@ -365,10 +394,21 @@ class _DeliveriesSource:
             return iter(())
         if pointer.get("queue") != queue or pointer.get("seq") != seq:
             raise Denied("Corrupt delivery lookup")
-        candidates = [self.actor]
-        for target in self.audit:
-            if target != self.actor and allows(declaration.read, target):
-                candidates.append(target)
+        selected = _explicit_delivery_principals(predicate)
+        on_targets = None
+        for left, right in pairs:
+            if right == "principal":
+                value = frozenset((outer[left],))
+                on_targets = value if on_targets is None else on_targets & value
+        if on_targets is not None:
+            selected = on_targets if selected is None else selected & on_targets
+        if selected is None:
+            candidates = [self.actor]
+        else:
+            candidates = ([self.actor] if self.actor in selected else [])
+            candidates.extend(target for target in self.audit
+                             if target != self.actor and target in selected
+                             and allows(declaration.read, target))
         rows = []
         for principal in candidates:
             try:

@@ -62,6 +62,96 @@ class DeliveryAudit(Fixture):
                     "select": ["seq"]})
                 self.assertEqual([row["seq"] for row in own["rows"]], [message["seq"]])
 
+    def test_audit_grant_does_not_widen_unqualified_delivery_joins(self):
+        """Audited facts participate only when the query selects that principal."""
+        plain = self.make_store(store_with({}))
+        message = self.append_and_deliver(plain, "role:worker")
+        unqualified = {"op": "not_exists", "relation": "deliveries",
+                       "on": {"id": "msg_id"}}
+        args = {"where": unqualified, "select": ["seq"]}
+        with patch("mizu.kernel.queue_query.now", return_value=QUERY_AT):
+            with patch("mizu.kernel.queues.clock", return_value=QUERY_AT):
+                before_grant = query_queue(plain, "notes", "operator", query=args)
+
+        audited = self.make_store(store_with({
+            "delivery_audit": {"operator": ["role:worker"]},
+        }))
+        target = {"op": "eq", "field": "principal", "value": "role:worker"}
+        selected_exists = {"op": "exists", "relation": "deliveries",
+                           "on": {"id": "msg_id"}, "where": target}
+        selected_missing = {"op": "not_exists", "relation": "deliveries",
+                            "on": {"id": "msg_id"}, "where": target}
+        selected_by_on = {"op": "exists", "relation": "deliveries",
+                          "on": {"id": "msg_id", "author": "principal"}}
+        conflicting_on = {"op": "exists", "relation": "deliveries",
+                          "on": {"id": "msg_id", "author": "principal",
+                                 "removed_by": "principal"}}
+        selected_in = {"op": "exists", "relation": "deliveries",
+                       "on": {"id": "msg_id"},
+                       "where": {"op": "in", "field": "principal",
+                                 "values": ["role:worker"]}}
+        selected_and = {"op": "exists", "relation": "deliveries",
+                        "on": {"id": "msg_id"}, "where": {
+                            "op": "and", "args": [target, {
+                                "op": "eq", "field": "unit", "value": "append"}]}}
+        selected_or = {"op": "exists", "relation": "deliveries",
+                       "on": {"id": "msg_id"}, "where": {
+                           "op": "or", "args": [target, {
+                               "op": "eq", "field": "principal", "value": "operator"}]}}
+        broad_or = {"op": "exists", "relation": "deliveries",
+                    "on": {"id": "msg_id"}, "where": {
+                        "op": "or", "args": [target, {
+                            "op": "eq", "field": "unit", "value": "append"}]}}
+        delivery_dir = self.project.root / "queues" / "notes" / "delivery"
+        before = {path.relative_to(delivery_dir): path.read_bytes()
+                  for path in delivery_dir.rglob("*.json")}
+        with patch("mizu.kernel.queue_query.now", return_value=QUERY_AT):
+            with patch("mizu.kernel.queues.clock", return_value=QUERY_AT):
+                after_grant = query_queue(audited, "notes", "operator", query=args)
+                own_exists = query_queue(audited, "notes", "operator", query={
+                    "where": {"op": "exists", "relation": "deliveries",
+                              "on": {"id": "msg_id"}}, "select": ["seq"]})
+                with patch.object(audited, "_delivery", wraps=audited._delivery) as lookup:
+                    worker_exists = query_queue(audited, "notes", "operator", query={
+                        "where": selected_exists, "select": ["seq"]})
+                worker_read_principals = [call.args[2] for call in lookup.call_args_list]
+                worker_missing = query_queue(audited, "notes", "operator", query={
+                    "where": selected_missing, "select": ["seq"]})
+                author_selected = query_queue(audited, "notes", "operator", query={
+                    "where": selected_by_on, "select": ["seq"]})
+                with patch.object(audited, "_delivery", wraps=audited._delivery) as lookup:
+                    inconsistent_on = query_queue(audited, "notes", "operator", query={
+                        "where": conflicting_on, "select": ["seq"]})
+                inconsistent_read_principals = [call.args[2] for call in lookup.call_args_list]
+                worker_in = query_queue(audited, "notes", "operator", query={
+                    "where": selected_in, "select": ["seq"]})
+                worker_and = query_queue(audited, "notes", "operator", query={
+                    "where": selected_and, "select": ["seq"]})
+                worker_or = query_queue(audited, "notes", "operator", query={
+                    "where": selected_or, "select": ["seq"]})
+                with patch.object(audited, "_delivery", wraps=audited._delivery) as lookup:
+                    unselected_or = query_queue(audited, "notes", "operator", query={
+                        "where": broad_or, "select": ["seq"]})
+                broad_read_principals = [call.args[2] for call in lookup.call_args_list]
+        after = {path.relative_to(delivery_dir): path.read_bytes()
+                 for path in delivery_dir.rglob("*.json")}
+
+        self.assertEqual([row["seq"] for row in before_grant["rows"]], [message["seq"]])
+        self.assertEqual([row["seq"] for row in after_grant["rows"]], [message["seq"]])
+        self.assertEqual(own_exists["rows"], [])
+        self.assertEqual([row["seq"] for row in worker_exists["rows"]], [message["seq"]])
+        self.assertEqual(worker_read_principals, ["role:worker"])
+        self.assertEqual(worker_missing["rows"], [])
+        self.assertEqual([row["seq"] for row in author_selected["rows"]], [message["seq"]])
+        self.assertEqual(inconsistent_on["rows"], [])
+        self.assertEqual(inconsistent_read_principals, [])
+        self.assertEqual([row["seq"] for row in worker_in["rows"]], [message["seq"]])
+        self.assertEqual([row["seq"] for row in worker_and["rows"]], [message["seq"]])
+        self.assertEqual([row["seq"] for row in worker_or["rows"]], [message["seq"]])
+        self.assertEqual(unselected_or["rows"], [])
+        self.assertEqual(broad_read_principals, ["operator"])
+        self.assertEqual(before, after)
+
     def test_allowed_exact_cross_principal_lookup(self):
         """An auditor with delivery_audit reads the exact target fact read-only."""
         decl = store_with({"delivery_audit": {"role:searcher": ["role:worker"]}})
