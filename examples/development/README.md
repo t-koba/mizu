@@ -231,9 +231,18 @@ nothing here specially.
   and are not product commands. `--dry-run` prints planned messages without
   appending; mixing the two modes' options fails closed.
 - `work_view.py` is the operator-run proof reader for those messages:
-  `python3 examples/development/work_view.py PROJECT [--pages N] [--status STATE]`
-  or `python3 examples/development/work_view.py PROJECT --item wi_<32hex> [--deliveries]`.
-  `--pages` (1-64, default 64) bounds the full-history mode; `--status` selects
+  `python3 examples/development/work_view.py PROJECT [--pages N] [--status STATE]`,
+  `python3 examples/development/work_view.py PROJECT --catalog [--pages N]`, or
+  `python3 examples/development/work_view.py PROJECT --item wi_<32hex> [--deliveries]`.
+  `--catalog` uses bounded indexed candidate and activation queries to report
+  validated `active`, `stale` and `incomplete` catalog evidence without a global
+  `work` scan. Its `coverage_incomplete` field reports discovered catalog gaps,
+  not source-wide inventory coverage, and the top-level
+  `source_coverage_proved` is always `false`. For the separate source-bound
+  check on a quiesced project, run
+  `python3 examples/development/verify_work_conversion.py --project-root DIR --catalog-coverage`.
+  `--pages` (1-64, default 64) bounds full-history pages or each catalog index
+  query; `--status` selects
   one current lifecycle state (`open`, `doing`, `blocked`, `done`, `dropped`, or
   `continued`) from the fully replayed output and cannot be combined with
   `--item`.

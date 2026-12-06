@@ -12,7 +12,12 @@ runtime readiness and prompt projections still consume that store. The
 queue-backed `examples/development/work_ready.py` is only a conservative
 pre-cutover projection of role-visible no-wait items: it reports excluded
 blocked or wait-bearing items as unsupported and is not a replacement for
-wait-liveness evaluation. For candidates with `created_at`, it orders by status,
+wait-liveness evaluation. The operator-only `work_view.py --catalog` mode
+exposes bounded, indexed active/stale/incomplete candidate evidence without
+scanning the global `work` queue, but does not prove source-wide catalog
+coverage; the separate `verify_work_conversion.py --catalog-coverage` gate
+binds that claim to a quiesced source inventory. For candidates with
+`created_at`, it orders by status,
 normalized UTC-microsecond creation time, then item ID, matching the store's
 ready-page order. Legacy candidates without timestamps remain included after
 timestamped peers of the same status in item-ID order; `ordering_fallback_count`,
@@ -37,8 +42,10 @@ revision and a reason. `mizu status PROJECT` also displays store-backed
 those status diagnostics too. The queue-backed
 `examples/development/work_view.py` is a read-only proof reader, not a
 replacement for the complete interface. Its `--item` mode replays one exact
-indexed thread without scanning the queue, but it does not provide the full
-store-backed CLI inventory, delivery summaries or audit/repair interface.
+indexed thread without scanning the queue, and `--catalog` exposes advisory
+indexed candidate evidence without proving source-wide coverage; it does not
+provide the full store-backed CLI inventory, delivery summaries or audit/repair
+interface.
 Before removing these store-backed CLI projections, provide queue-backed or
 other userland equivalents for operator capabilities and define integrity
 auditing over replay (the queue path

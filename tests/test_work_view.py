@@ -67,6 +67,8 @@ def load_view():
 
 
 VIEW = load_view()
+with patch("sys.path", [str(VIEW_SCRIPT.parent), *sys.path]):
+    import work_catalog as WORK_CATALOG  # noqa: E402 (loaded with work_view)
 import convert_work as CONVERTER  # noqa: E402 (loaded with work_view)
 from work_wait_results import MAX_DETAIL, QUEUE as RESULTS, build_result  # noqa: E402 (loaded with work_view)
 
@@ -3494,7 +3496,10 @@ class PageRules(unittest.TestCase):
                      ["sample", "--pages", "nope"], ["sample", "--item", "invalid"],
                      ["sample", "--status", "invalid"],
                      ["sample", "--item", ITEM_A, "--pages", "1"],
-                     ["sample", "--item", ITEM_A, "--status", "open"], [], ["sAMPLE"]):
+                     ["sample", "--item", ITEM_A, "--status", "open"],
+                     ["sample", "--catalog", "--item", ITEM_A],
+                     ["sample", "--catalog", "--status", "open"],
+                     ["sample", "--catalog", "--deliveries"], [], ["sAMPLE"]):
             with self.subTest(args=args), patch.object(VIEW, "cli") as call_cli:
                 stderr = io.StringIO()
                 with contextlib.redirect_stderr(stderr):
@@ -3540,6 +3545,87 @@ class PageRules(unittest.TestCase):
             self.assertEqual(VIEW.main(["sample", "--status", "open"]), 1)
         self.assertEqual(output.getvalue(), "")
         self.assertIn("work_view:", errors.getvalue())
+
+    def test_catalog_mode_uses_indexed_evidence_without_global_scan_or_delivery(self):
+        with tempfile.TemporaryDirectory() as root:
+            store = QueueStore(Path(root), parse_queues(QUEUES))
+
+            def query_for(actor):
+                return lambda args: query_queue(
+                    store, args["queue"], actor, query=args["query"],
+                    cursor=args.get("cursor"))
+
+            def message_for(actor):
+                def lookup(identifier):
+                    try:
+                        return store.message(identifier, actor)
+                    except Denied as exc:
+                        if exc.args == (f"No message {identifier}",):
+                            return None
+                        raise
+                return lookup
+
+            source_row = row("item", ITEM_A, 1, 1, title="Indexed")
+            request = {key: source_row[key] for key in ("queue", "id", "refs", "body")}
+            chunks, candidate, seed = WORK_CATALOG.activation_writes(
+                query_for("role:worker"), request, SCHEMA,
+                message_lookup=message_for("role:worker"))
+            for write in (*chunks, candidate, seed):
+                store.append(write["queue"], write["body"], "role:worker",
+                             id=write["id"], refs=write["refs"])
+            dangling_seed = "f" * 32
+            dangling_id = WORK_CATALOG.catalog_id(ITEM_B, dangling_seed)
+            store.append(WORK_CATALOG.QUEUE,
+                         {"kind": "active", "item": ITEM_B, "seed_event": dangling_seed},
+                         "role:worker", id=dangling_id, refs=[])
+            work_head = store._stored_head("work")
+            catalog_head = store._stored_head(WORK_CATALOG.QUEUE)
+
+            project = SimpleNamespace(
+                kernel_queues=store, snapshots=SimpleNamespace(binding=lambda _: None))
+            observed = []
+            actual_query = VIEW.query_queue
+
+            def observe_query(*args, **kwargs):
+                observed.append((args[1], kwargs.get("query")))
+                return actual_query(*args, **kwargs)
+
+            output, errors = io.StringIO(), io.StringIO()
+            with (patch.dict(os.environ, {"MIZU_CONFIG": str(Path(root) / "config.toml")}),
+                  patch("mizu.config.load", return_value=object()),
+                  patch("mizu.project.Project", return_value=project),
+                  patch.object(VIEW, "query_queue", side_effect=observe_query),
+                  patch.object(VIEW, "read_messages", side_effect=AssertionError("global scan")),
+                  patch.object(VIEW, "cli", side_effect=AssertionError("CLI page scan")),
+                  contextlib.redirect_stdout(output),
+                  contextlib.redirect_stderr(errors)):
+                self.assertEqual(VIEW.main(["sample", "--catalog"]), 0, errors.getvalue())
+
+            rendered = json.loads(output.getvalue())
+            self.assertEqual(rendered["project"], "sample")
+            self.assertEqual(rendered["catalog_scope"], "indexed_candidate_evidence_only")
+            self.assertFalse(rendered["source_coverage_proved"])
+            catalog = rendered["catalog"]
+            self.assertIsNone(catalog["item_filter"])
+            self.assertTrue(catalog["coverage_incomplete"])
+            self.assertEqual([entry["item"] for entry in catalog["active"]], [ITEM_A])
+            self.assertEqual(catalog["stale"], [])
+            self.assertEqual(len(catalog["incomplete"]), 1)
+            self.assertEqual(catalog["incomplete"][0]["item"], ITEM_B)
+            self.assertEqual(catalog["incomplete"][0]["reason"], "missing_work")
+            self.assertTrue(any(queue == WORK_CATALOG.QUEUE for queue, _ in observed))
+            work_queries = [query for queue, query in observed if queue == "work"]
+            self.assertTrue(work_queries)
+            self.assertTrue(all(query["scope"]["field"] == "body.item"
+                                and query["scope"]["value"] in {ITEM_A, ITEM_B}
+                                for query in work_queries))
+            self.assertEqual({query["scope"]["value"] for query in work_queries},
+                             {ITEM_A, ITEM_B})
+            self.assertFalse(store.delivered("work", 1, "operator"))
+            self.assertFalse(store.delivered(WORK_CATALOG.QUEUE, 1, "operator"))
+            self.assertEqual(store._stored_head("work"), work_head)
+            self.assertEqual(store._stored_head(WORK_CATALOG.QUEUE), catalog_head)
+            self.assertEqual(errors.getvalue(), "")
 
     def test_indexed_item_mode_replays_without_global_queue_scan(self):
         with tempfile.TemporaryDirectory() as root:

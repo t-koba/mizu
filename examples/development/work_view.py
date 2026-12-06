@@ -3,13 +3,21 @@
 The CLI is an operator-only userland proof, not a product command or runtime path::
 
     python3 examples/development/work_view.py PROJECT [--pages N] [--status STATE]
+    python3 examples/development/work_view.py PROJECT --catalog [--pages N]
     python3 examples/development/work_view.py PROJECT --item WI_ID [--deliveries]
 
-``--pages`` is 1-64 (default 64) and bounds the full-history mode. ``--status``
-filters its fully replayed current views to one of ``open``, ``doing``,
-``blocked``, ``done``, ``dropped`` or ``continued``; ``--item`` uses the work
-queue's exact item index to replay one thread. ``--status`` and ``--item`` cannot
-be combined; neither can ``--item`` and ``--pages``. Each full-history page is
+``--pages`` is 1-64 (default 64) and bounds the full-history mode or catalog
+index reads. ``--status`` filters fully replayed full-history views to one of
+``open``, ``doing``, ``blocked``, ``done``, ``dropped`` or ``continued``;
+``--item`` uses the work queue's exact item index to replay one thread.
+``--catalog`` uses indexed candidate and activation queries to report validated
+active, stale, and incomplete catalog evidence without scanning the global
+``work`` queue. Its output always sets ``source_coverage_proved`` to false:
+``coverage_incomplete`` describes only discovered catalog gaps, not missing
+source items. Use ``verify_work_conversion.py --catalog-coverage`` for the
+separate source-bound check. ``--status`` and ``--item`` cannot be combined;
+``--catalog`` cannot be combined with ``--item``, ``--status`` or
+``--deliveries``; neither can ``--item`` and ``--pages``. Each full-history page is
 read through the public CLI as
 ``mizu queue PROJECT read work --host --cursor <seq> --limit 512``. The explicit
 cursor pages history, including rows already delivered to the host: reading
@@ -209,7 +217,9 @@ def parser() -> argparse.ArgumentParser:
     cli_parser = Parser(description="Operator-only proof reader for declared work messages.")
     cli_parser.add_argument("project", help="Managed project name")
     cli_parser.add_argument("--pages", type=int, default=None,
-                            help="Full-history pages of at most 512 messages (1-64; default: 64)")
+                            help="Read page bound for history/catalog queries (1-64; default: 64)")
+    cli_parser.add_argument("--catalog", action="store_true",
+                            help="Inspect indexed advisory catalog evidence without a global work scan")
     cli_parser.add_argument("--item", help="Replay one indexed work item (wi_<32hex>)")
     cli_parser.add_argument("--deliveries", action="store_true",
                             help="With --item, show only your own delivery facts for selected events")
@@ -1675,6 +1685,10 @@ def main(argv: list[str] | None = None) -> int:
             raise ConversionError("invalid work item id")
         if args.item is not None and args.status is not None:
             raise ConversionError("--status cannot be combined with --item")
+        if args.catalog and (args.item is not None or args.status is not None
+                             or args.deliveries):
+            raise ConversionError(
+                "--catalog cannot be combined with --item, --status, or --deliveries")
         if args.item is not None and args.pages is not None:
             raise ConversionError("--item cannot be combined with --pages")
         pages = integer(args.pages if args.pages is not None else MAX_PAGES,
@@ -1693,11 +1707,29 @@ def main(argv: list[str] | None = None) -> int:
 
         snapshot_lookup = lambda key: fact_project().snapshots.binding(key)
         actor = "operator"
+
         message_lookup = lambda key: fact_project().kernel_queues.message(key, actor)
         queue_query = lambda query: query_queue(
             fact_project().kernel_queues, query["queue"], actor,
             query=query["query"], cursor=query.get("cursor"))
-        if args.item is not None:
+        if args.catalog:
+            from work_catalog import project_catalog
+
+            def catalog_message_lookup(key):
+                try:
+                    return fact_project().kernel_queues.message(key, actor)
+                except Denied as exc:
+                    if exc.args == (f"No message {key}",):
+                        return None
+                    raise
+
+            catalog = project_catalog(
+                queue_query, schema, page_limit=pages, snapshot_lookup=snapshot_lookup,
+                message_lookup=catalog_message_lookup)
+            output = {"project": args.project, "catalog": catalog,
+                      "catalog_scope": "indexed_candidate_evidence_only",
+                      "source_coverage_proved": False}
+        elif args.item is not None:
             thread = project_thread(
                 queue_query, args.item, schema, snapshot_lookup=snapshot_lookup,
                 message_lookup=message_lookup)
