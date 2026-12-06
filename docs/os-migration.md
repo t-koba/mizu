@@ -8,9 +8,15 @@ policy text. A stage is complete only when its dedicated code is deleted.
 
 Stage 3 is **not complete**. `Project.work_items` and the `src/mizu/work_items.py`,
 `work_item_*`, and completion modules still own the authoritative lifecycle;
-readiness and prompt projections still consume that store. The development
-queue converter, replay view, and verification gate are pre-cutover preparation,
-not a runtime switch or dual-write path. Completion requires an explicit,
+runtime readiness and prompt projections still consume that store. The
+queue-backed `examples/development/work_ready.py` is only a conservative
+pre-cutover projection of role-visible no-wait items: it reports excluded
+blocked or wait-bearing items as unsupported and is not a replacement for
+wait-liveness evaluation. Its status/item-ID ordering is deterministic but does
+not reproduce store creation-time ordering, which the catalog does not retain;
+its result explicitly denies runtime parity. The development queue converter,
+replay view, no-wait readiness projection, and verification gate are
+preparation, not a runtime switch or dual-write path. Completion requires an explicit,
 verified cutover to the declared work queue and deletion of the dedicated
 lifecycle implementation. Before any external push or pull request for that
 cutover, the repository rule in `AGENTS.md` requires an accepted human

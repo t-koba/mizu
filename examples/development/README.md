@@ -183,8 +183,16 @@ nothing here specially.
   for active work, charges each occurrence against a shared caller budget, and
   requires caller-supplied complete pair manifests. Filtered or incomplete
   catalogs, bad refs, missing pairs, or budget overflow refuse; this helper is
-  not wired into
-  runtime retention or an authority switch. A validated source `wait_resolution`
+  not wired into runtime retention or an authority switch. `work_ready.py`
+  projects only the globally catalogued no-wait cohort (role-visible open work
+  and held doing work), preserving role capacity with deterministic status/item-ID
+  ordering and bounded cursors. The catalog does not preserve the store's source
+  creation time, so the helper reports `ordering_basis="status_item_id_v1"` and
+  `runtime_parity=false`; it does not claim the store's creation-time ordering.
+  It excludes role-visible blocked or wait-bearing items, reports
+  `unsupported_count`, and sets `coverage_complete` false when any are present;
+  it never substitutes for wait-liveness evaluation or live readiness. Both
+  projections are advisory pre-cutover evidence only. A validated source `wait_resolution`
   becomes a `reason="mizu:wait-resolution-v1"`
   transition with a canonical `proof_bundle`
   carrying `wait_rev`, `wait_digest` and `evidence`; replay verifies the binding
