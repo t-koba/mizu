@@ -9,7 +9,6 @@ from support import Fixture
 from mizu.errors import ConfigError, Denied
 from mizu.kernel import QueueStore, parse_queues
 from mizu.kernel.queue_query import query_queue
-from mizu.kernel.queues import MAX_DELIVERY_AUDITORS, MAX_DELIVERY_AUDIT_TARGETS
 
 
 BASE = {
@@ -112,6 +111,35 @@ class DeliveryAudit(Fixture):
                     query_queue(revoked, "notes", "role:searcher", query=query,
                                 cursor=page["next"])
 
+    def test_large_explicit_audit_policy_has_no_mechanism_count_cap(self):
+        """Auditor and target counts are explicit policy, not fixed code limits."""
+        auditors = [f"role:auditor{n}" for n in range(32)] + ["operator"]
+        targets = [f"role:target{n}" for n in range(17)]
+        declarations = parse_queues({
+            "notes": {
+                "write": ["operator"],
+                "read": [*auditors, *targets],
+                "retain_days": 0,
+                "delivery_audit": {auditor: targets for auditor in auditors},
+            },
+        })
+        self.assertEqual(len(declarations["notes"].delivery_audit), 33)
+        self.assertEqual(len(declarations["notes"].delivery_audit["operator"]), 17)
+
+        store = self.make_store(declarations)
+        with patch("mizu.kernel.queues.clock", return_value=STAMP):
+            message = store.append("notes", {}, "operator", now=STAMP)
+        with patch("mizu.kernel.queues.clock", return_value=QUERY_AT):
+            store.record_delivery("notes", message["seq"], "role:target16", "test-unit", now=QUERY_AT)
+        with patch("mizu.kernel.queue_query.now", return_value=QUERY_AT):
+            with patch("mizu.kernel.queues.clock", return_value=QUERY_AT):
+                page = query_queue(store, "notes", "operator", query={
+                    "where": {"op": "exists", "relation": "deliveries", "on": {"id": "msg_id"},
+                              "where": {"op": "eq", "field": "principal", "value": "role:target16"}},
+                    "select": ["seq"],
+                })
+        self.assertEqual([row["seq"] for row in page["rows"]], [message["seq"]])
+
     def test_operator_audits_worker_on_example_work_shape(self):
         """The development work shape lets operator inspect role:worker facts."""
         decl = parse_queues({
@@ -162,15 +190,9 @@ class DeliveryAudit(Fixture):
                 "notes": {**BASE["notes"], "read": ["role:searcher", "operator"],
                           "delivery_audit": {"role:searcher": ["role:worker"]}},
             })
-        # Not a table, too many targets, too many auditors.
+        # Not a table.
         with self.assertRaisesRegex(ConfigError, "table"):
             store_with({"delivery_audit": ["role:worker"]})
-        with self.assertRaisesRegex(ConfigError, "at most"):
-            store_with({"delivery_audit": {
-                "role:searcher": [f"role:reader{n}" for n in range(MAX_DELIVERY_AUDIT_TARGETS + 1)]}})
-        with self.assertRaisesRegex(ConfigError, "at most"):
-            store_with({"delivery_audit": {
-                f"role:a{n:02d}": ["role:worker"] for n in range(MAX_DELIVERY_AUDITORS + 1)}})
         # Unknown principal shape.
         with self.assertRaisesRegex(ConfigError, "auditor"):
             store_with({"delivery_audit": {"nobody": ["role:worker"]}})

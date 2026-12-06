@@ -29,8 +29,8 @@ relation (for example `[queues.work.delivery_audit]` with
 `operator = ["role:worker"]` in `examples/development/queues.toml`). The
 default is empty, so a query sees only the caller's own delivery facts;
 audited facts stay read-only point lookups with the same message-id/seq join
-anchors, both sides need queue `read`, and no history is scanned. Limits are
-32 auditors per queue and 16 targets per auditor. See
+anchors, both sides need queue `read`, and no history is scanned. Query cost
+scales with the explicit target list and requested page. See
 [kernel.md](kernel.md) for queue mechanics and the commented
 `config/config.example.toml` for the shipped declarations.
 

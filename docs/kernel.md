@@ -63,7 +63,7 @@ operation_retain_days = 30               # operation age, default 30 with either
 # query_live_indexes = ["title"]         # optional subset for explicit removed=false queries
 # retain_last = 1                        # keep newest N (no wake or age-expiry options)
 # [queues.proposals.delivery_audit]      # optional auditor -> delivery targets; default {}
-# operator = ["role:writer"]             # both sides need queue read; at most 32 auditors, 16 targets each
+# operator = ["role:writer"]             # both sides need queue read; point lookups per configured target
 [queues.proposals.schema]                # optional; without it the body is any bounded JSON object
 title = {type = "string", max = 200, required = true}
 body = {type = "string", max = 65536}
@@ -583,11 +583,11 @@ evaluation; their nested filters are scalar only:
   entry `delivery_audit = {auditor = [targets]}` lets that auditor read exactly
   those targets' facts on that queue; both auditor and each target need queue
   `read`, and the declaration is refused if either side lacks it. Remove a
-  target from `delivery_audit` to revoke this visibility. Limits are 32
-  auditors per queue and 16 targets per auditor; each audited message costs
-  one point lookup per candidate principal. The auditor's mapping and queue
-  read grants are part of the joined cursor view, so a policy change stales
-  continuations, like any delivery-fact change.
+  target from `delivery_audit` to revoke this visibility. Each audited
+  message costs one point lookup per configured target; no queue history is
+  scanned, and the existing query page and byte bounds still apply. The
+  audit mapping and queue read grants are part of the joined cursor view, so
+  a policy change stales continuations, like any delivery-fact change.
 
 Joined pages never write delivery facts, even for already-due base rows, and
 the whole lookup plan is validated before retention housekeeping runs.

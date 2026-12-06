@@ -81,10 +81,6 @@ MAX_QUERY_INDEXES = 128
 MAX_RETIRE_RECONCILE = MAX_RETENTION_SCAN
 MAX_RETAIN_LAST = 64
 DELIVERY_MAX_PRINCIPALS = 512
-#: Per-auditor delivery-audit targets: one point lookup each, never a history scan.
-MAX_DELIVERY_AUDIT_TARGETS = 16
-#: Distinct auditors named in one queue's delivery_audit table.
-MAX_DELIVERY_AUDITORS = 32
 DEFAULT_RETAIN_DAYS = 30
 DEFAULT_OPERATION_RETAIN_DAYS = 30
 INTEGER_LIMIT = (1 << 63) - 1
@@ -191,15 +187,11 @@ def _delivery_audit(value: Any, where: str, read: tuple[str, ...]) -> Mapping[st
         return {}
     if not isinstance(value, Mapping):
         raise ConfigError(f"{where} must be a table of auditor to target principals")
-    if len(value) > MAX_DELIVERY_AUDITORS:
-        raise ConfigError(f"{where} must name at most {MAX_DELIVERY_AUDITORS} auditors")
     result: dict[str, tuple[str, ...]] = {}
     for auditor, targets in value.items():
         auditor = _concrete_actor(auditor, f"{where}.{auditor}")
         if not isinstance(targets, list) or not targets:
             raise ConfigError(f"{where}.{auditor} must be a non-empty list of principals")
-        if len(targets) > MAX_DELIVERY_AUDIT_TARGETS:
-            raise ConfigError(f"{where}.{auditor} must list at most {MAX_DELIVERY_AUDIT_TARGETS} targets")
         seen: list[str] = []
         for target in targets:
             target = _concrete_actor(target, f"{where}.{auditor}")
