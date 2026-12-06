@@ -11,10 +11,13 @@ delivery:
   (target), ``from_id``/``from_queue``/``from_seq`` (referrer) and ``author``.
   Only metadata is exposed: a pending referrer is discoverable but its body
   is never returned and no delivery is credited.
-* ``deliveries`` -- the requesting actor's own delivery facts: one row per
-  delivered message, read only via ``_delivery(queue, seq, actor)``. Fields
-  are ``msg_id``/``queue``/``seq``/``principal``/``unit``/``at``. No other
-  principal's records are returned and no fact is created.
+* ``deliveries`` -- the requesting actor's own delivery facts plus any
+  per-queue ``delivery_audit`` targets: one row per delivered message, read
+  only via ``_delivery(queue, seq, principal)`` point lookups. Fields are
+  ``msg_id``/``queue``/``seq``/``principal``/``unit``/``at``. Without an audit
+  entry only the actor's own records are returned; an auditor sees exactly its
+  configured targets (both sides need queue ``read``). No fact is created and
+  no queue history is scanned.
 
 Supported root joins use the target-id index (references) or the actor's
 delivery fact (deliveries); nested filters are scalar only::
@@ -319,16 +322,18 @@ class _ReferencesSource:
 
 @dataclasses.dataclass(frozen=True)
 class _DeliveriesSource:
-    """The requesting actor's own delivery facts, read-only.
+    """The actor's own delivery facts plus configured audit targets, read-only.
 
-    Reads only ``_delivery(queue, seq, actor)`` for the requesting actor and
-    returns no other principal's records. Never creates facts.
+    Reads only ``_delivery(queue, seq, principal)`` point lookups for the
+    requesting actor and its ``delivery_audit`` targets (each still needs
+    queue ``read``). Never creates facts and never scans queue history.
     """
 
     store: QueueStore
     actor: str
     revision: str
     visibility_id: str
+    audit: tuple[str, ...] = ()
     relation: str = DELIVERIES
 
     def lookup(self, pairs, outer: Mapping, predicate) -> Iterator[dict]:
@@ -360,26 +365,34 @@ class _DeliveriesSource:
             return iter(())
         if pointer.get("queue") != queue or pointer.get("seq") != seq:
             raise Denied("Corrupt delivery lookup")
-        try:
-            fact = self.store._delivery(queue, seq, self.actor)
-        except Denied:
-            raise
-        except Exception as exc:
-            raise Denied("Corrupt delivery record") from exc
-        if fact is None:
-            return iter(())
-        try:
-            at = _instant(fact["at"], "delivery time")
-        except Denied:
-            raise
-        except Exception as exc:
-            raise Denied("Corrupt delivery record") from exc
-        unit = fact.get("unit")
-        if not isinstance(unit, str):
-            raise Denied("Corrupt delivery record")
-        row = {"msg_id": msg_id, "queue": queue, "seq": seq,
-               "principal": self.actor, "unit": unit, "at": at}
-        return iter((row,)) if engine.lookup_predicate_matches(predicate, row) else iter(())
+        candidates = [self.actor]
+        for target in self.audit:
+            if target != self.actor and allows(declaration.read, target):
+                candidates.append(target)
+        rows = []
+        for principal in candidates:
+            try:
+                fact = self.store._delivery(queue, seq, principal)
+            except Denied:
+                raise
+            except Exception as exc:
+                raise Denied("Corrupt delivery record") from exc
+            if fact is None:
+                continue
+            try:
+                at = _instant(fact["at"], "delivery time")
+            except Denied:
+                raise
+            except Exception as exc:
+                raise Denied("Corrupt delivery record") from exc
+            unit = fact.get("unit")
+            if not isinstance(unit, str):
+                raise Denied("Corrupt delivery record")
+            row = {"msg_id": msg_id, "queue": queue, "seq": seq,
+                   "principal": principal, "unit": unit, "at": at}
+            if engine.lookup_predicate_matches(predicate, row):
+                rows.append(row)
+        return iter(rows)
 
 
 def _mac(key: bytes, raw: bytes) -> bytes:
@@ -602,12 +615,16 @@ def query_queue(store: QueueStore, queue: str, actor: str, *, query: dict,
                                             for name in declaration.query_indexes]])
             if declaration.query_live_indexes:
                 visibility_view.append(declaration.query_live_indexes)
+        audit = tuple(declaration.delivery_audit.get(actor, ()))
         if joined:
             # A reference join can depend on read grants in any queue named
             # by an incoming pointer. Bind the complete configured read view
             # so an ACL change cannot silently alter later pages.
             visibility_view.append(sorted(name for name, item in store.queues.items()
                                           if allows(item.read, actor)))
+            # An audited delivery join depends on this queue's audit mapping
+            # for the caller; bind it so a config change stales continuations.
+            visibility_view.append(list(audit))
         visibility = digest(canonical(visibility_view))
         if joined and key is None:
             # Bind joined-source revisions before evaluation: reuse the
@@ -633,7 +650,7 @@ def query_queue(store: QueueStore, queue: str, actor: str, *, query: dict,
             relations = {RELATION: source}
             if joined:
                 relations[REFERENCES] = _ReferencesSource(store, actor, lookup_revision, visibility)
-                relations[DELIVERIES] = _DeliveriesSource(store, actor, lookup_revision, visibility)
+                relations[DELIVERIES] = _DeliveriesSource(store, actor, lookup_revision, visibility, audit)
             page = engine.evaluate(relations, schemas, query,
                                    visible=lambda _name, row: row, visibility_id=visibility,
                                    max_rows=MAX_ROWS, max_bytes=MAX_BYTES, cursor=position,

@@ -22,7 +22,15 @@ optional body schemas; the kernel enforces the declarations, and role policy
 decides what each message means. The shipped `work` queue opts into the exact
 `item` candidate index used by the development work policy. Existing private
 configs using that policy must add `query_indexes = ["item"]` to
-`[queues.work]`; the default for every queue is no query index. See
+`[queues.work]`; the default for every queue is no query index. A queue may
+also declare an optional `delivery_audit` table mapping one auditor principal
+to a list of delivery-target principals for `queue_query`'s `deliveries`
+relation (for example `[queues.work.delivery_audit]` with
+`operator = ["role:worker"]` in `examples/development/queues.toml`). The
+default is empty, so a query sees only the caller's own delivery facts;
+audited facts stay read-only point lookups with the same message-id/seq join
+anchors, both sides need queue `read`, and no history is scanned. Limits are
+32 auditors per queue and 16 targets per auditor. See
 [kernel.md](kernel.md) for queue mechanics and the commented
 `config/config.example.toml` for the shipped declarations.
 

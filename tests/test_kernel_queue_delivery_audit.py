@@ -1,0 +1,202 @@
+"""Per-queue delivery_audit for queue_query's deliveries relation."""
+import dataclasses
+from pathlib import Path
+from unittest.mock import patch
+import unittest
+
+import support  # noqa: F401
+from support import Fixture
+from mizu.errors import ConfigError, Denied
+from mizu.kernel import QueueStore, parse_queues
+from mizu.kernel.queue_query import query_queue
+from mizu.kernel.queues import MAX_DELIVERY_AUDITORS, MAX_DELIVERY_AUDIT_TARGETS
+
+
+BASE = {
+    "notes": {
+        "write": ["operator", "role:worker"],
+        "read": ["role:worker", "role:searcher", "operator"],
+        "remove": ["operator"],
+        "retain_days": 0,
+    },
+}
+
+STAMP = "2026-01-01T00:00:00+00:00"
+QUERY_AT = "2026-01-02T00:00:00+00:00"
+
+
+def store_with(extra_notes):
+    queues = {**BASE, "notes": {**BASE["notes"], **extra_notes}}
+    return parse_queues(queues)
+
+
+class DeliveryAudit(Fixture):
+    def make_store(self, declarations):
+        return QueueStore(self.project.root, declarations)
+
+    def append_and_deliver(self, store, actor="role:worker"):
+        with patch("mizu.kernel.queues.clock", return_value=STAMP):
+            message = store.append("notes", {}, actor if actor != "operator" else "operator", now=STAMP)
+        with patch("mizu.kernel.queues.clock", return_value=QUERY_AT):
+            store.record_delivery("notes", message["seq"], actor, "test-unit", now=QUERY_AT)
+        return message
+
+    def test_default_is_self_only_denial(self):
+        """Without audit, another principal's fact never appears."""
+        store = self.make_store(store_with({}))
+        message = self.append_and_deliver(store, "role:worker")
+        with patch("mizu.kernel.queue_query.now", return_value=QUERY_AT):
+            with patch("mizu.kernel.queues.clock", return_value=QUERY_AT):
+                # Searcher has no fact: exists is false, not_exists is true.
+                exists = query_queue(store, "notes", "role:searcher", query={
+                    "where": {"op": "exists", "relation": "deliveries", "on": {"id": "msg_id"},
+                              "where": {"op": "eq", "field": "principal", "value": "role:worker"}},
+                    "select": ["seq"]})
+                self.assertEqual(exists["rows"], [])
+                missing = query_queue(store, "notes", "role:searcher", query={
+                    "where": {"op": "not_exists", "relation": "deliveries", "on": {"id": "msg_id"}},
+                    "select": ["seq"]})
+                self.assertEqual([row["seq"] for row in missing["rows"]], [message["seq"]])
+                # Worker's own fact still resolves.
+                own = query_queue(store, "notes", "role:worker", query={
+                    "where": {"op": "exists", "relation": "deliveries", "on": {"id": "msg_id"}},
+                    "select": ["seq"]})
+                self.assertEqual([row["seq"] for row in own["rows"]], [message["seq"]])
+
+    def test_allowed_exact_cross_principal_lookup(self):
+        """An auditor with delivery_audit reads the exact target fact read-only."""
+        decl = store_with({"delivery_audit": {"role:searcher": ["role:worker"]}})
+        store = self.make_store(decl)
+        message = self.append_and_deliver(store, "role:worker")
+        with patch("mizu.kernel.queue_query.now", return_value=QUERY_AT):
+            with patch("mizu.kernel.queues.clock", return_value=QUERY_AT):
+                page = query_queue(store, "notes", "role:searcher", query={
+                    "where": {"op": "exists", "relation": "deliveries", "on": {"id": "msg_id"},
+                              "where": {"op": "eq", "field": "principal", "value": "role:worker"}},
+                    "select": ["seq"]})
+                self.assertEqual([row["seq"] for row in page["rows"]], [message["seq"]])
+                # Seq anchor works the same way.
+                seq_page = query_queue(store, "notes", "role:searcher", query={
+                    "where": {"op": "exists", "relation": "deliveries", "on": {"seq": "seq"},
+                              "where": {"op": "eq", "field": "principal", "value": "role:worker"}},
+                    "select": ["seq"]})
+                self.assertEqual([row["seq"] for row in seq_page["rows"]], [message["seq"]])
+                # An unaudited principal still resolves to nothing.
+                other = query_queue(store, "notes", "role:searcher", query={
+                    "where": {"op": "exists", "relation": "deliveries", "on": {"id": "msg_id"},
+                              "where": {"op": "eq", "field": "principal", "value": "operator"}},
+                    "select": ["seq"]})
+                self.assertEqual(other["rows"], [])
+
+    def test_delivery_audit_change_stales_joined_cursor(self):
+        """A changed audit view cannot continue a previously authorized page."""
+        audited = store_with({"delivery_audit": {"role:searcher": ["role:worker"]}})
+        store = self.make_store(audited)
+        self.append_and_deliver(store, "role:worker")
+        second = self.append_and_deliver(store, "role:worker")
+        query = {
+            "where": {"op": "exists", "relation": "deliveries", "on": {"id": "msg_id"},
+                      "where": {"op": "eq", "field": "principal", "value": "role:worker"}},
+            "select": ["seq"], "limit": 1,
+        }
+        with patch("mizu.kernel.queue_query.now", return_value=QUERY_AT):
+            with patch("mizu.kernel.queues.clock", return_value=QUERY_AT):
+                page = query_queue(store, "notes", "role:searcher", query=query)
+        self.assertEqual([row["seq"] for row in page["rows"]], [second["seq"]])
+        self.assertIsNotNone(page["next"])
+
+        revoked = self.make_store(store_with({}))
+        with patch("mizu.kernel.queue_query.now", return_value=QUERY_AT):
+            with patch("mizu.kernel.queues.clock", return_value=QUERY_AT):
+                with self.assertRaisesRegex(Denied, "stale"):
+                    query_queue(revoked, "notes", "role:searcher", query=query,
+                                cursor=page["next"])
+
+    def test_operator_audits_worker_on_example_work_shape(self):
+        """The development work shape lets operator inspect role:worker facts."""
+        decl = parse_queues({
+            "work": {
+                "write": ["role:worker", "host", "operator"],
+                "read": ["role:*", "operator", "host"],
+                "retain_days": 0,
+                "delivery_audit": {"operator": ["role:worker"]},
+            },
+        })
+        self.assertEqual(dict(decl["work"].delivery_audit), {"operator": ("role:worker",)})
+        store = QueueStore(self.project.root, decl)
+        with patch("mizu.kernel.queues.clock", return_value=STAMP):
+            message = store.append("work", {}, "role:worker", now=STAMP)
+        with patch("mizu.kernel.queues.clock", return_value=QUERY_AT):
+            store.record_delivery("work", message["seq"], "role:worker", "test-unit", now=QUERY_AT)
+        with patch("mizu.kernel.queue_query.now", return_value=QUERY_AT):
+            with patch("mizu.kernel.queues.clock", return_value=QUERY_AT):
+                page = query_queue(store, "work", "operator", query={
+                    "where": {"op": "exists", "relation": "deliveries", "on": {"id": "msg_id"},
+                              "where": {"op": "eq", "field": "principal", "value": "role:worker"}},
+                    "select": ["seq"]})
+                self.assertEqual([row["seq"] for row in page["rows"]], [message["seq"]])
+
+    def test_invalid_or_unreadable_configuration_is_refused(self):
+        # Wildcard auditor or target.
+        with self.assertRaisesRegex(ConfigError, "auditor"):
+            store_with({"delivery_audit": {"role:*": ["role:worker"]}})
+        with self.assertRaisesRegex(ConfigError, "auditor"):
+            store_with({"delivery_audit": {"role:searcher": ["role:*"]}})
+        # Self listing is cross-principal only.
+        with self.assertRaisesRegex(ConfigError, "itself"):
+            store_with({"delivery_audit": {"role:searcher": ["role:searcher"]}})
+        # Duplicates and empty lists.
+        with self.assertRaisesRegex(ConfigError, "duplicates"):
+            store_with({"delivery_audit": {"role:searcher": ["role:worker", "role:worker"]}})
+        with self.assertRaisesRegex(ConfigError, "non-empty"):
+            store_with({"delivery_audit": {"role:searcher": []}})
+        # Auditor without queue read.
+        with self.assertRaisesRegex(ConfigError, "read"):
+            parse_queues({
+                "notes": {**BASE["notes"], "read": ["role:worker", "operator"],
+                          "delivery_audit": {"role:searcher": ["role:worker"]}},
+            })
+        # Target without queue read.
+        with self.assertRaisesRegex(ConfigError, "read"):
+            parse_queues({
+                "notes": {**BASE["notes"], "read": ["role:searcher", "operator"],
+                          "delivery_audit": {"role:searcher": ["role:worker"]}},
+            })
+        # Not a table, too many targets, too many auditors.
+        with self.assertRaisesRegex(ConfigError, "table"):
+            store_with({"delivery_audit": ["role:worker"]})
+        with self.assertRaisesRegex(ConfigError, "at most"):
+            store_with({"delivery_audit": {
+                "role:searcher": [f"role:reader{n}" for n in range(MAX_DELIVERY_AUDIT_TARGETS + 1)]}})
+        with self.assertRaisesRegex(ConfigError, "at most"):
+            store_with({"delivery_audit": {
+                f"role:a{n:02d}": ["role:worker"] for n in range(MAX_DELIVERY_AUDITORS + 1)}})
+        # Unknown principal shape.
+        with self.assertRaisesRegex(ConfigError, "auditor"):
+            store_with({"delivery_audit": {"nobody": ["role:worker"]}})
+
+    def test_audited_lookups_write_no_delivery_facts(self):
+        decl = store_with({"delivery_audit": {"role:searcher": ["role:worker"]}})
+        store = self.make_store(decl)
+        message = self.append_and_deliver(store, "role:worker")
+        delivery_dir = self.project.root / "queues" / "notes" / "delivery"
+        before = {path.relative_to(delivery_dir): path.read_bytes()
+                  for path in delivery_dir.rglob("*.json")}
+        with patch("mizu.kernel.queue_query.now", return_value=QUERY_AT):
+            with patch("mizu.kernel.queues.clock", return_value=QUERY_AT):
+                query_queue(store, "notes", "role:searcher", query={
+                    "where": {"op": "exists", "relation": "deliveries", "on": {"id": "msg_id"},
+                              "where": {"op": "eq", "field": "principal", "value": "role:worker"}},
+                    "select": ["seq"]})
+                query_queue(store, "notes", "role:searcher", query={
+                    "where": {"op": "not_exists", "relation": "deliveries", "on": {"id": "msg_id"}},
+                    "select": ["seq"]})
+        after = {path.relative_to(delivery_dir): path.read_bytes()
+                 for path in delivery_dir.rglob("*.json")}
+        self.assertEqual(before, after)
+        self.assertTrue(store.delivered("notes", message["seq"], "role:worker"))
+        self.assertFalse(store.delivered("notes", message["seq"], "role:searcher"))
+
+
+if __name__ == "__main__":
+    unittest.main()

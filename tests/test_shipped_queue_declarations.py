@@ -35,10 +35,14 @@ class ShippedQueueDeclarations(unittest.TestCase):
         self.assertEqual(example["work"].fields["status"].values,
                          ("open", "doing", "blocked", "done", "dropped", "continued"))
         self.assertEqual(set(example["work"].write), {"role:worker", "host", "operator"})
+        # The development example alone audits worker deliveries for the operator.
+        self.assertEqual(dict(shipped["work"].delivery_audit), {})
+        self.assertEqual(dict(example["work"].delivery_audit), {"operator": ("role:worker",)})
         example_work = replace(
             example["work"],
             write=shipped["work"].write,
-            fields={**example["work"].fields, "status": shipped["work"].fields["status"]})
+            fields={**example["work"].fields, "status": shipped["work"].fields["status"]},
+            delivery_audit=shipped["work"].delivery_audit)
         self.assertEqual(shipped["work"], example_work)
         catalog = example["work_catalog"]
         self.assertEqual(catalog.query_indexes, ("item", "kind"))

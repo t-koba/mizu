@@ -81,6 +81,10 @@ MAX_QUERY_INDEXES = 128
 MAX_RETIRE_RECONCILE = MAX_RETENTION_SCAN
 MAX_RETAIN_LAST = 64
 DELIVERY_MAX_PRINCIPALS = 512
+#: Per-auditor delivery-audit targets: one point lookup each, never a history scan.
+MAX_DELIVERY_AUDIT_TARGETS = 16
+#: Distinct auditors named in one queue's delivery_audit table.
+MAX_DELIVERY_AUDITORS = 32
 DEFAULT_RETAIN_DAYS = 30
 DEFAULT_OPERATION_RETAIN_DAYS = 30
 INTEGER_LIMIT = (1 << 63) - 1
@@ -174,6 +178,45 @@ def _authorities(value: Any, where: str) -> tuple[str, ...]:
     return tuple(result)
 
 
+def _concrete_actor(value: Any, where: str) -> str:
+    """Validate one concrete auditor/target principal (never the role wildcard)."""
+    if not isinstance(value, str) or not PRINCIPAL.fullmatch(value) or value == "role:*":
+        raise ConfigError(f"{where}: invalid auditor principal {value!r}")
+    return value
+
+
+def _delivery_audit(value: Any, where: str, read: tuple[str, ...]) -> Mapping[str, tuple[str, ...]]:
+    """Validate a per-queue auditor -> delivery-target mapping against read grants."""
+    if value is None:
+        return {}
+    if not isinstance(value, Mapping):
+        raise ConfigError(f"{where} must be a table of auditor to target principals")
+    if len(value) > MAX_DELIVERY_AUDITORS:
+        raise ConfigError(f"{where} must name at most {MAX_DELIVERY_AUDITORS} auditors")
+    result: dict[str, tuple[str, ...]] = {}
+    for auditor, targets in value.items():
+        auditor = _concrete_actor(auditor, f"{where}.{auditor}")
+        if not isinstance(targets, list) or not targets:
+            raise ConfigError(f"{where}.{auditor} must be a non-empty list of principals")
+        if len(targets) > MAX_DELIVERY_AUDIT_TARGETS:
+            raise ConfigError(f"{where}.{auditor} must list at most {MAX_DELIVERY_AUDIT_TARGETS} targets")
+        seen: list[str] = []
+        for target in targets:
+            target = _concrete_actor(target, f"{where}.{auditor}")
+            if target == auditor:
+                raise ConfigError(f"{where}.{auditor} must not list the auditor itself")
+            seen.append(target)
+        if len(set(seen)) != len(seen):
+            raise ConfigError(f"{where}.{auditor} has duplicates")
+        if not allows(read, auditor):
+            raise ConfigError(f"{where}.{auditor} requires queue read access")
+        for target in seen:
+            if not allows(read, target):
+                raise ConfigError(f"{where}.{auditor} target {target!r} requires queue read access")
+        result[auditor] = tuple(sorted(seen))
+    return MappingProxyType(result)
+
+
 def _bound(value: Any, where: str, low: int, high: int) -> int:
     if type(value) is not int or not low <= value <= high:
         raise ConfigError(f"{where} must be an integer from {low} to {high}")
@@ -247,6 +290,7 @@ class Queue:
     expire_unread: bool = False
     expire_with_ref_targets: tuple[str, ...] = ()
     ack_queue: str | None = None
+    delivery_audit: Mapping[str, tuple[str, ...]] = dataclasses.field(default_factory=dict)
 
 
 def _field(name: str, raw: Any, where: str, *, nested: bool = False) -> QueueField:
@@ -298,7 +342,7 @@ def parse_queues(raw: Any) -> Mapping[str, Queue]:
                                "schema", "replace", "remove", "remove_wake", "removal_binding",
                                "operation_retain_days",
                                "query_indexes", "query_live_indexes", "expire_unread",
-                               "expire_with_ref_targets", "ack_queue"}), where)
+                               "expire_with_ref_targets", "ack_queue", "delivery_audit"}), where)
         write = _principals(spec.get("write"), f"{where}.write")
         read = _principals(spec.get("read"), f"{where}.read")
         wake = _principals(spec["wake"], f"{where}.wake") if "wake" in spec else ()
@@ -380,7 +424,8 @@ def parse_queues(raw: Any) -> Mapping[str, Queue]:
                              query_indexes=tuple(sorted(indexes)),
                              query_live_indexes=tuple(sorted(live_indexes)),
                              expire_unread=expire_unread, expire_with_ref_targets=tuple(ref_targets),
-                             ack_queue=ack_queue)
+                             ack_queue=ack_queue,
+                             delivery_audit=_delivery_audit(spec.get("delivery_audit"), f"{where}.delivery_audit", read))
     for name, decl in result.items():
         ack = decl.ack_queue
         if ack is None:

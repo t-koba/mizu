@@ -62,6 +62,8 @@ operation_retain_days = 30               # operation age, default 30 with either
 # query_indexes = ["title"]              # exact candidate scopes on declared scalar fields
 # query_live_indexes = ["title"]         # optional subset for explicit removed=false queries
 # retain_last = 1                        # keep newest N (no wake or age-expiry options)
+# [queues.proposals.delivery_audit]      # optional auditor -> delivery targets; default {}
+# operator = ["role:writer"]             # both sides need queue read; at most 32 auditors, 16 targets each
 [queues.proposals.schema]                # optional; without it the body is any bounded JSON object
 title = {type = "string", max = 200, required = true}
 body = {type = "string", max = 65536}
@@ -568,13 +570,24 @@ evaluation; their nested filters are scalar only:
   missing `author` are recovered by one exact `(queue, seq)` referrer read
   (no queue-history scan); unreadable entries are skipped before any read and
   corrupt or ambiguous authorized entries fail closed.
-* `deliveries` lists the requesting actor's own delivery facts, read only via
-  `_delivery(queue, seq, actor)` without creating facts. Join with
+* `deliveries` lists the requesting actor's own delivery facts plus its
+  per-queue `delivery_audit` targets, read only via `_delivery(queue, seq,
+  principal)` point lookups without creating facts and without scanning queue
+  history. Join with
   `{"op":"not_exists","relation":"deliveries","on":{"id":"msg_id"}}` (or
   `{"seq":"seq"}`) to find undelivered messages. A delivery join must include
-  one of these root-key anchors; additional `on` equalities filter the indexed
-  delivery fact. Fields are `msg_id`, `queue`, `seq`, `principal`, `unit` and
-  `at`; no other principal's records appear.
+  one of these root-key anchors; additional `on` equalities and scalar nested
+  filters (for example an exact `principal` equality) filter the indexed
+  delivery facts. Fields are `msg_id`, `queue`, `seq`, `principal`, `unit` and
+  `at`. The default is empty, so only the actor's own records appear. An audit
+  entry `delivery_audit = {auditor = [targets]}` lets that auditor read exactly
+  those targets' facts on that queue; both auditor and each target need queue
+  `read`, and the declaration is refused if either side lacks it. Remove a
+  target from `delivery_audit` to revoke this visibility. Limits are 32
+  auditors per queue and 16 targets per auditor; each audited message costs
+  one point lookup per candidate principal. The auditor's mapping and queue
+  read grants are part of the joined cursor view, so a policy change stales
+  continuations, like any delivery-fact change.
 
 Joined pages never write delivery facts, even for already-due base rows, and
 the whole lookup plan is validated before retention housekeeping runs.
