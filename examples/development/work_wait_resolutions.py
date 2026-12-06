@@ -28,6 +28,7 @@ def build_object_wait_resolution(queue_query: work_view.QueueQuery, waiter_id: s
         raise ConversionError("object wait waiter is not blocked")
     if item.get("holder") is None:
         raise ConversionError("object wait waiter has no holder")
+    work_view.appendable_tail(waiter)
     target = object_wait_target(item.get("wait"))
     if target is None:
         raise ConversionError("object wait requires an exact work-item subject")
@@ -40,7 +41,7 @@ def build_object_wait_resolution(queue_query: work_view.QueueQuery, waiter_id: s
         raise ConversionError("object wait target is not terminal")
 
     events = waiter["events"]
-    wait_row, wait_body = events[-1] if events else ({}, {})
+    wait_row, wait_body = events[-1]
     if (wait_body.get("kind") != "wait" or wait_body.get("rev") != item["rev"]
             or wait_body.get("status") != "blocked"):
         raise ConversionError("object wait event is not the waiter's current wait")

@@ -1600,6 +1600,39 @@ def project_thread(queue_query: QueueQuery, item: str, schema: dict, *,
     return None
 
 
+def appendable_tail(thread: object) -> dict:
+    """Return the replayed tail only when a worker append remains replayable.
+
+    A native live tail is appendable by its worker author. An archival converted
+    tail is appendable only when its complete chain is directly sealed; the
+    projector sets ``seal_event`` only for that exact selected tail.
+    """
+    if not isinstance(thread, dict):
+        raise ConversionError("work append requires a complete projected thread")
+    current, events = thread.get("item"), thread.get("events")
+    if not isinstance(current, dict) or not isinstance(events, list) or not events:
+        raise ConversionError("work append requires a complete projected thread")
+    entry = events[-1]
+    if (not isinstance(entry, tuple) or len(entry) != 2
+            or not isinstance(entry[0], dict) or not isinstance(entry[1], dict)):
+        raise ConversionError("projected work thread has a malformed event tail")
+    row, body = entry
+    seal_event = thread.get("seal_event")
+    if (not isinstance(row.get("id"), str) or not MESSAGE_ID.fullmatch(row["id"])
+            or row.get("queue", "work") != "work"
+            or type(row.get("seq")) is not int or row["seq"] < 1
+            or body.get("item") != current.get("item")
+            or body.get("rev") != current.get("rev")
+            or body.get("status") != current.get("status")):
+        raise ConversionError("projected work thread tail does not match its current state")
+    if seal_event is not None and (not isinstance(seal_event, str)
+                                   or not MESSAGE_ID.fullmatch(seal_event)):
+        raise ConversionError("projected work thread has a malformed direct seal")
+    if row.get("author") != "role:worker" and seal_event is None:
+        raise ConversionError("cannot append to an unsealed archival work view")
+    return row
+
+
 def _thread_deliveries(queue_query: QueueQuery, item: str, thread: dict | None, *,
                        actor: str, own_delivery: Callable[[int], bool]) -> dict:
     """Classify exact replay events using readers already bound to actor."""

@@ -15,6 +15,7 @@ from mizu.kernel.queue_query import query_queue
 
 DEVELOPMENT = Path(__file__).resolve().parents[1]
 with patch.object(sys, "path", [str(DEVELOPMENT), *sys.path]):
+    import convert_work
     from work_object_liveness import observe_object_wait
     from work_object_waits import ConversionError, check_object_wait_registration
     from work_wait_resolutions import build_object_wait_resolution
@@ -57,6 +58,31 @@ class _WorkQueueCase(unittest.TestCase):
         seed = self.append(item, "item", 1, "open")
         transition = self.append(item, "transition", 2, status, [seed], reason="Closed")
         return self.append(item, "completion", 2, status, [transition], reason="Closed", **completion)
+
+    def archived_waiting(self, item, wait, *, sealed=False):
+        identify = convert_work.chain_message_id if sealed else convert_work.legacy_chain_message_id
+        bodies = [
+            {"kind": "item", "item": item, "rev": 1, "status": "open", "title": "Example"},
+            {"kind": "transition", "item": item, "rev": 2, "status": "blocked",
+             "title": "Example", "holder": WORKER, "reason": "Wait"},
+            {"kind": "wait", "item": item, "rev": 2, "status": "blocked",
+             "title": "Example", "body": json.dumps(wait)},
+        ]
+        events = []
+        for body in bodies:
+            links = [] if not events else [events[-1]["id"]]
+            event_id = identify(item, body["rev"], body["kind"])
+            event = {"id": event_id, "body": body, "refs": links}
+            self.store.append("work", body, "host", refs=links, id=event_id)
+            events.append(event)
+        if sealed:
+            manifest = work_view.chain_manifest(events)
+            seal_id = work_view.chain_seal_id(item, manifest["count"], manifest["digest"])
+            seal = {"kind": "transition", "item": item, "rev": 2, "title": "Example",
+                    "status": "blocked", "reason": work_view.CHAIN_SEAL_REASON,
+                    "body": canonical(manifest).decode("utf-8").rstrip("\n")}
+            self.store.append("work", seal, "host", refs=[events[-1]["id"]], id=seal_id)
+        return events[-1]["id"]
 
 
 class ObjectWaitRegistrationTests(_WorkQueueCase):
@@ -263,6 +289,30 @@ class ObjectWaitResolutionTests(_WorkQueueCase):
     def test_dropped_target_resolution_replays_to_open(self):
         self.waiting(WAITER, object_wait(A))
         self.close(A, "dropped")
+        self.assert_resolution_replays(state="dropped")
+
+    def test_unsealed_archival_waiter_refuses_plan_and_stays_replayable(self):
+        wait_id = self.archived_waiting(WAITER, object_wait(A))
+        self.close(A, "dropped")
+        before = work_view.project_thread(self.query, WAITER, SCHEMA)
+        self.assertIsNone(before["seal_event"])
+        self.assertEqual(before["events"][-1][0]["id"], wait_id)
+        self.reads.clear()
+
+        with self.assertRaisesRegex(ConversionError, "unsealed archival work view"):
+            self.build()
+        self.assert_reads(WAITER)
+        after = work_view.project_thread(self.query, WAITER, SCHEMA)
+        self.assertEqual((after["item"]["status"], after["item"]["rev"]), ("blocked", 2))
+        self.assertEqual(after["events"][-1][0]["id"], wait_id)
+        self.assertEqual(len(after["events"]), 3)
+
+    def test_directly_sealed_archival_waiter_resolution_replays(self):
+        self.archived_waiting(WAITER, object_wait(A), sealed=True)
+        self.close(A, "dropped")
+        before = work_view.project_thread(self.query, WAITER, SCHEMA)
+        self.assertIsNotNone(before["seal_event"])
+        self.reads.clear()
         self.assert_resolution_replays(state="dropped")
 
     def test_refuses_absent_nonblocked_and_nonobject_waiters_before_target_reads(self):

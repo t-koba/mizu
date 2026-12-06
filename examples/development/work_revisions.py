@@ -47,13 +47,10 @@ def plan_scope_revision(thread: object, *, expected_rev: int, event_id: str,
     if scope == current.get("scope"):
         raise ConversionError("scope revision does not change the accepted value")
 
-    tail = events[-1]
-    if (not isinstance(tail, tuple) or len(tail) != 2
-            or not isinstance(tail[0], dict) or not isinstance(tail[1], dict)):
-        raise ConversionError("work revision has a malformed event tail")
-    tail_row, tail_body = tail
-    if tail_row.get("author") != WORKER and thread.get("seal_event") is None:
-        raise ConversionError("scope revision cannot extend an unsealed archival work view")
+    import work_view
+
+    tail_row = work_view.appendable_tail(thread)
+    tail_body = events[-1][1]
     tail_id = tail_row.get("id")
     if (not isinstance(tail_id, str) or not MESSAGE_ID.fullmatch(tail_id)
             or tail_row.get("queue", "work") != "work"
@@ -75,8 +72,6 @@ def plan_scope_revision(thread: object, *, expected_rev: int, event_id: str,
     body = transition_body(current, status="open", reason=reason, scope=scope)
     row = {"id": event_id, "seq": tail_row["seq"] + 1, "queue": "work",
            "author": WORKER, "refs": [tail_id], "body": body}
-    import work_view
-
     checked = work_view.checked_body(row, schema)
     work_view.check_immutable_fields(current, checked, has_description=True)
     work_view.check_transition_scope(current, checked, WORKER)

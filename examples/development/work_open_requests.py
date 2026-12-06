@@ -299,9 +299,9 @@ def plan_open_request(request: dict, thread: dict | None, *, result: dict | None
     if rev == MAX_REVISIONS or rev != expected_rev or view["status"] != "blocked":
         outcome = "exhausted" if rev == MAX_REVISIONS else "stale" if rev != expected_rev else "nonblocked"
         return None, _result(request_id, body["item"], expected_rev, outcome, rev)
-    tail = events[-1][0]
-    if tail.get("author") != WORKER and thread["seal_event"] is None:
-        raise ConversionError("open request cannot extend an unsealed archival work view")
+    import work_view
+
+    tail = work_view.appendable_tail(thread)
     transition = transition_args(request, view, tail["id"])
     return transition, _result(request_id, body["item"], expected_rev, "opened", rev,
                                transition["id"])
