@@ -55,7 +55,13 @@ def observe_outside_fact(queue_query: work_view.QueueQuery, waiter_id: str, sche
     item = waiter["item"]
     if item["status"] != "blocked":
         raise ConversionError("outside-fact waiter is not blocked")
-    queue, observation = _wait_observation(item.get("wait"))
+    return observe_outside_fact_wait(queue_query, item.get("wait"), queue_declarations)
+
+
+def observe_outside_fact_wait(queue_query: work_view.QueueQuery, wait: object,
+                              queue_declarations: Mapping) -> dict:
+    """Observe one already validated wait without rereading its work thread."""
+    queue, observation = _wait_observation(wait)
     declaration = queue_declarations.get(queue) if isinstance(queue_declarations, Mapping) else None
     fields = getattr(declaration, "fields", None)
     if (not isinstance(fields, Mapping)

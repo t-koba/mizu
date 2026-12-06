@@ -158,6 +158,21 @@ this guard, while an unsealed host-authored archival tail is refused. This
 check is separate from liveness, which may report a terminal target without
 implying that the waiter can be extended. A later append still relies on replay
 to validate it; the planner has no runtime caller and changes no status.
+The separate `examples/development/work_outside_fact_resolutions.py` planner
+turns a validated blocked `outside_fact` waiter with a currently matching single
+due live `host`/`operator` candidate into the exact worker resolution transition
+(`open`, preserved holder and scope, `mizu:wait-resolution-v1`, wait revision and
+canonical digest, `{queue, message_id}` evidence and canonical proof bundle with
+refs `[current wait-event id, candidate id]`) without appending it. It reuses the
+same bounded exact-index waiter replay and digest-index liveness, requires a
+declaration-backed `body.outside_fact_digest` index, and refuses `unknown` liveness
+(absent, ambiguous, delayed, removed, unsupported or malformed evidence), a
+non-blocked or holderless waiter, or an unappendable tail. The operator-only
+`work_view.py PROJECT --item WI_ID --outside-fact-resolution-plan` mode displays
+that candidate with the validated `work_item_wait_resolution` setting (`reopen` or
+`manual`); under `manual` it still prints the no-write candidate without applying it.
+The plan is neither external truth nor proof until appended and queue-replayed; the
+planner has no runtime caller and changes no status, wake, readiness, or authority.
 
 Previously stored waits the current policy no longer evaluates remain bounded
 inert history (4096 bytes) and diagnose as `unknown`; new registrations are

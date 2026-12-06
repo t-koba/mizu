@@ -242,8 +242,9 @@ nothing here specially.
   `python3 examples/development/work_view.py PROJECT --catalog [--pages N] [--item wi_<32hex>]`,
   `python3 examples/development/work_view.py PROJECT --item wi_<32hex> [--deliveries [--deliveries-for PRINCIPAL]]`,
   `python3 examples/development/work_view.py PROJECT --item wi_<32hex> --object-wait-liveness`,
-  `python3 examples/development/work_view.py PROJECT --item wi_<32hex> --object-wait-resolution-plan`, or
-  `python3 examples/development/work_view.py PROJECT --item wi_<32hex> --outside-fact-liveness`.
+  `python3 examples/development/work_view.py PROJECT --item wi_<32hex> --object-wait-resolution-plan`,
+  `python3 examples/development/work_view.py PROJECT --item wi_<32hex> --outside-fact-liveness`, or
+  `python3 examples/development/work_view.py PROJECT --item wi_<32hex> --outside-fact-resolution-plan`.
   `--catalog` uses bounded indexed candidate and activation queries to report
   validated `active`, `stale` and `incomplete` catalog evidence without a global
   `work` scan. Its `coverage_incomplete` field reports discovered catalog gaps,
@@ -280,7 +281,7 @@ nothing here specially.
   labels; without it no cross-principal visibility occurs.
   `--object-wait-liveness` requires the blocked waiter's `--item` and excludes
   `--catalog`, `--status`, `--deliveries`, `--pages`, `--object-wait-resolution-plan`,
-  and `--outside-fact-liveness`. It returns only
+  `--outside-fact-liveness`, and `--outside-fact-resolution-plan`. It returns only
   `{"project": ..., "object_wait_liveness": {"status": ..., "reason": ...}}`:
   `due` (`target_terminal`), `pending` (`target_active`), or `unknown`
   (`target_thread_absent`) when the exact target index is empty, which is not
@@ -289,7 +290,7 @@ nothing here specially.
   command. The reads are not atomic and the result is not a resolution proof.
   `--object-wait-resolution-plan` requires the blocked waiter's `--item` and
   excludes `--catalog`, `--status`, `--deliveries`, `--pages`,
-  `--object-wait-liveness`, and `--outside-fact-liveness`. It uses the same bounded, non-consuming exact index
+  `--object-wait-liveness`, `--outside-fact-liveness`, and `--outside-fact-resolution-plan`. It uses the same bounded, non-consuming exact index
   reads and returns `project`, `work_item_wait_resolution` (`reopen` or `manual`),
   and `object_wait_resolution_plan` only when replay validates the blocked
   object wait and terminal target and the selected tail is appendable. Native
@@ -304,7 +305,7 @@ nothing here specially.
   appended or changed status. On refusal it exits 1 with no JSON; rerun from the waiter.
   `--outside-fact-liveness` requires the blocked waiter's `--item` and excludes
   `--catalog`, `--status`, `--deliveries`, `--pages`, `--object-wait-liveness`,
-  and `--object-wait-resolution-plan`. It replays that one waiter through the
+  `--object-wait-resolution-plan`, and `--outside-fact-resolution-plan`. It replays that one waiter through the
   exact `work` item index, then queries only the wait's named queue through its
   exact `body.outside_fact_digest` index for the SHA-256 digest of the exact
   UTF-8 `observation`. A queue is supported only when the project declares a
@@ -330,7 +331,26 @@ nothing here specially.
   across queues; the candidate is diagnostic only, not truth or a resolution
   proof. Invalid or unavailable evidence (including an unreadable observation
   query) exits 1 with no JSON; rerun from the
-  waiter. Neither mode writes queues, consumes deliveries, or changes
+  waiter.
+  `--outside-fact-resolution-plan` requires the blocked waiter's `--item` and
+  excludes `--catalog`, `--status`, `--deliveries`, `--pages`,
+  `--object-wait-liveness`, `--object-wait-resolution-plan`, and
+  `--outside-fact-liveness`. It replays that one waiter through the exact `work`
+  item index, then requires the same currently matching single due live
+  `host`/`operator` candidate from the wait's named declaration-backed
+  `body.outside_fact_digest` index used by `--outside-fact-liveness`. It returns
+  `project`, `work_item_wait_resolution` (`reopen` or `manual`), and
+  `outside_fact_resolution_plan`: the no-write `mizu:wait-resolution-v1` append
+  arguments with status `open`, the current holder and scope, the wait revision and
+  canonical wait digest, evidence `{queue, message_id}`, the proof digest and bundle,
+  and refs `[current wait-event id, candidate id]`. Under `manual` it still prints the
+  no-write candidate; policy prevents automatic reconciliation, not explicit holder
+  action. It refuses when liveness is `unknown`, the match is absent, ambiguous,
+  delayed, removed, unsupported or malformed, or the waiter is not an appendable
+  blocked holder wait; on refusal it exits 1 with no JSON and reruns from the waiter.
+  The plan is neither external truth nor proof until appended by an authorized writer
+  and queue-replayed; it does not append, resolve the wait, or prove a status change.
+  Neither mode writes queues, consumes deliveries, or changes
   status, wakes, readiness, or runtime authority.
   The full-history mode pages the
   `work` queue through the public CLI with explicit
