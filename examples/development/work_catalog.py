@@ -1050,8 +1050,9 @@ def project_catalog(queue_query: QueueQuery, schema: dict, *, item: str | None =
 
     Missing work or an orphan intent is never active. Corrupt, conflicting and
     unexhausted evidence fails closed; these separate reads perform no writes.
-    Global discovery uses only small intent metadata, never chunk payloads.
-    Optionally include the exact replayed tail ID for each verified candidate.
+    The result's ``item_filter`` distinguishes global discovery from a complete
+    per-item view. Global discovery uses only small intent metadata, never chunk
+    payloads. Optionally include the exact replayed tail ID for each candidate.
     """
     result = {"active": [], "stale": [], "incomplete": []}
     for candidate, thread, group, verified in _catalog_evidence(
@@ -1094,4 +1095,5 @@ def project_catalog(queue_query: QueueQuery, schema: dict, *, item: str | None =
             entry["completion_event"] = tail_row["id"]
             bucket = "stale"
         result[bucket].append(entry)
-    return {**result, "coverage_incomplete": bool(result["incomplete"])}
+    return {**result, "coverage_incomplete": bool(result["incomplete"]),
+            "item_filter": item}

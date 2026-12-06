@@ -118,6 +118,7 @@ class WorkSmokeReferenceProjection(unittest.TestCase):
         self.append("completion", dropped, status="dropped", reason="No longer needed")
 
         catalog = self.queue_catalog()
+        self.assertIsNone(catalog["item_filter"])
         self.assertFalse(catalog["coverage_incomplete"])
         self.assertEqual((len(catalog["active"]), len(catalog["stale"])), (2, 1))
         count = [0]
@@ -129,10 +130,32 @@ class WorkSmokeReferenceProjection(unittest.TestCase):
         self.assertEqual(count, store_count)
         self.assertEqual(count, [6])  # Repeated refs across work and wait fields are charged.
 
+    def test_filtered_catalog_cannot_supply_global_smoke_pins(self):
+        self.seed(ITEM_A, [self.ids["a"]])
+        self.seed(ITEM_B, [self.ids["b"]])
+
+        global_catalog = self.queue_catalog()
+        filtered = work_catalog.project_catalog(
+            self.query, SCHEMA, item=ITEM_A, message_lookup=self.message)
+        self.assertFalse(filtered["coverage_incomplete"])
+        self.assertEqual(filtered["item_filter"], ITEM_A)
+        self.assertEqual(len(filtered["active"]), 1)
+        self.assertEqual(len(global_catalog["active"]), 2)
+        self.assertEqual(
+            work_smoke_refs.collect_refs(global_catalog, self.pairs, max_refs=8),
+            {self.ids["a"], self.ids["b"]})
+        with self.assertRaisesRegex(work_smoke_refs.ConversionError, "global unfiltered"):
+            work_smoke_refs.collect_refs(filtered, self.pairs, max_refs=8)
+
     def test_incomplete_catalog_bad_refs_missing_pairs_and_budget_fail_closed(self):
         catalog = {"active": [{"view": {"status": "open",
                                           "smoke_refs": [self.ids["a"]]}}],
-                   "stale": [], "incomplete": [], "coverage_incomplete": False}
+                   "stale": [], "incomplete": [], "coverage_incomplete": False,
+                   "item_filter": None}
+        with self.assertRaisesRegex(work_smoke_refs.ConversionError, "scope or shape"):
+            work_smoke_refs.collect_refs(
+                {key: value for key, value in catalog.items() if key != "item_filter"},
+                self.pairs, max_refs=8)
         with self.assertRaisesRegex(work_smoke_refs.ConversionError, "coverage"):
             work_smoke_refs.collect_refs(
                 {**catalog, "incomplete": [{"reason": "missing_work"}],

@@ -150,8 +150,10 @@ utility. Its live pin calculation must use the declared queue or a userland
 equivalent before Stage 3 cutover; Stage 7's removal entry is final cleanup,
 not a deferral of this store dependency. The development example now includes
 `work_smoke_refs.collect_refs`, a pure projection over an exhausted validated
-work catalog that applies the same active-item, item/wait occurrence, pair, and
-budget rules. It is not connected to runtime retention and does not replace the
+global (`item=None`) work catalog; the result carries an explicit `item_filter`
+marker, and filtered per-item views are refused before applying the same
+active-item, item/wait occurrence, pair, and budget rules. It is not connected
+to runtime retention and does not replace the
 store-backed live path or authorize cutover. After cutover, existing CI/VCS pollers
 may remain only as queue-backed producers of receipt-bound messages referring
 to the exact wait event; they must not read or mutate the dedicated work-item

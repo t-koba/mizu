@@ -178,10 +178,12 @@ nothing here specially.
   or within the canonical wait payload; readers validate unique exact 32-hex
   IDs, with at most 64 per field. Events link to their predecessor.
   `work_smoke_refs.collect_refs()` is a pure pre-cutover projection over an
-  exhausted `work_catalog.project_catalog` result: it pins item and wait refs
+  exhausted, global (`item=None`) `work_catalog.project_catalog` result; it
+  checks the explicit `item_filter` marker before pinning item and wait refs
   for active work, charges each occurrence against a shared caller budget, and
-  requires caller-supplied complete pair manifests. Incomplete catalogs, bad
-  refs, missing pairs, or budget overflow refuse; this helper is not wired into
+  requires caller-supplied complete pair manifests. Filtered or incomplete
+  catalogs, bad refs, missing pairs, or budget overflow refuse; this helper is
+  not wired into
   runtime retention or an authority switch. A validated source `wait_resolution`
   becomes a `reason="mizu:wait-resolution-v1"`
   transition with a canonical `proof_bundle`

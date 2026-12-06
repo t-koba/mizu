@@ -29,7 +29,12 @@ def event(kind, item, rev, seq, **fields):
     return {key: raw[key] for key in ("queue", "body", "id", "refs")}
 
 
-EMPTY = {"active": [], "stale": [], "incomplete": [], "coverage_incomplete": False}
+EMPTY = {"active": [], "stale": [], "incomplete": [], "coverage_incomplete": False,
+         "item_filter": None}
+
+
+def empty_for(item=None):
+    return {**EMPTY, "item_filter": item}
 
 
 def _flatten(writes):
@@ -462,7 +467,7 @@ class WorkCatalog(unittest.TestCase):
             self.write({**receipt, "body": {**receipt["body"], "completion": "f" * 32}})
         self.store.remove(stale["id"], "role:worker")
         self.assertNotIn("body", self.write(self.catalog))  # old caller id is still reserved
-        self.assertEqual(self.project(item=ITEM_A), EMPTY)
+        self.assertEqual(self.project(item=ITEM_A), empty_for(ITEM_A))
         self.assertEqual(self.project(), EMPTY)
         reopen = event("transition", ITEM_A, 4, 5, reason="Challenge completion")
         chunks, restore, transition = self.plan(reopen, SCHEMA, seed_event=self.seed["id"])
@@ -501,7 +506,7 @@ class WorkCatalog(unittest.TestCase):
         self.assertEqual(catalog.retirement_write(self.query, SCHEMA, ITEM_A, message_lookup=self.message), receipt)
         self.assertEqual(self.write(receipt), stored)
         self.store.remove(self.catalog["id"], "role:worker")
-        self.assertEqual(self.project(item=ITEM_A), EMPTY)
+        self.assertEqual(self.project(item=ITEM_A), empty_for(ITEM_A))
 
     def test_removal_without_receipt_refuses(self):
         self.write(self.catalog)
@@ -524,7 +529,7 @@ class WorkCatalog(unittest.TestCase):
         receipt = self.retire(ITEM_A)
         self.assertEqual(receipt["body"]["completion"], completion["id"])
         self.store.remove(self.catalog["id"], "role:worker")
-        self.assertEqual(self.project(item=ITEM_A), EMPTY)
+        self.assertEqual(self.project(item=ITEM_A), empty_for(ITEM_A))
         self.assertEqual(self.project(), EMPTY)
         self.assertIn((catalog.RETIREMENTS_QUEUE, {"field": "body.candidate", "value": self.catalog["id"]}, None), self.reads)
 
@@ -553,7 +558,7 @@ class WorkCatalog(unittest.TestCase):
                     removal = self.store.remove(candidate_id, "role:worker", now=day(removal_day))
                     if removal_day:
                         clock.return_value = day(32)
-                        self.assertEqual(self.project(item=ITEM_A), EMPTY)
+                        self.assertEqual(self.project(item=ITEM_A), empty_for(ITEM_A))
                         self.assertEqual(self.store._message(catalog.RETIREMENTS_QUEUE, proof["seq"])["id"],
                                          proof["id"])
                         self.assertIsNotNone(self.store._removed(catalog.QUEUE, removal["seq"]))
@@ -584,7 +589,7 @@ class WorkCatalog(unittest.TestCase):
         receipt = catalog.retirement_write(self.query, SCHEMA, ITEM_A, message_lookup=self.message)
         self.write(receipt)
         self.store.remove(self.catalog["id"], "role:worker")
-        self.assertEqual(self.project(item=ITEM_A), EMPTY)
+        self.assertEqual(self.project(item=ITEM_A), empty_for(ITEM_A))
         cases = [
             ("pin the exact candidate", lambda row: {**row, "message": {**row["message"], "refs": []}}),
             ("requires an exact body", lambda row: {**row, "message": None}),
@@ -648,7 +653,7 @@ class WorkCatalog(unittest.TestCase):
         first_receipt = self.retire(ITEM_A)
         self.assertEqual(first_receipt["body"]["completion"], first_completion["id"])
         self.store.remove(self.catalog["id"], "role:worker")
-        self.assertEqual(self.project(item=ITEM_A), EMPTY)
+        self.assertEqual(self.project(item=ITEM_A), empty_for(ITEM_A))
         reopen = event("transition", ITEM_A, 3, 4, reason="Challenge completion")
         _, restore, transition = self.plan(reopen, SCHEMA, seed_event=self.seed["id"])
         self.assertNotEqual(restore["id"], self.catalog["id"])
@@ -674,7 +679,7 @@ class WorkCatalog(unittest.TestCase):
         self.write({"queue": "work_lineage", "body": edge, "id": edge_id(ITEM_A, edge["source_event"], ITEM_B), "refs": [edge["source_event"], target["id"]]})
         receipt = self.retire(ITEM_A)
         self.store.remove(self.catalog["id"], "role:worker")
-        self.assertEqual(self.project(item=ITEM_A), EMPTY)
+        self.assertEqual(self.project(item=ITEM_A), empty_for(ITEM_A))
         self.assertEqual(self.project(), EMPTY)
 
     def test_duplicate_candidates_across_pages_are_rejected(self):
@@ -852,7 +857,7 @@ class WorkCatalog(unittest.TestCase):
 
                 restart()
                 self.assertIsNone(self.recover(ITEM_B))
-                self.assertEqual(self.project(item=ITEM_B), EMPTY)
+                self.assertEqual(self.project(item=ITEM_B), empty_for(ITEM_B))
                 projected = self.project()
                 self.assertEqual([entry["item"] for entry in projected["active"]], [ITEM_A])
                 self.assertFalse(projected["coverage_incomplete"])
@@ -1194,7 +1199,7 @@ class WorkCatalog(unittest.TestCase):
         for id_ in (chunks[0]["id"], receipt["id"]):
             self.assertEqual(self.recover(ITEM_B), {"writes": (), "remove": [{"id": id_}]})
             self.store.remove(id_, "role:worker")
-        self.assertEqual(self.project(item=ITEM_B), EMPTY)
+        self.assertEqual(self.project(item=ITEM_B), empty_for(ITEM_B))
         # Candidate id is unchanged, even if a revised retry changes its digest and part count.
         revised = {**work, "body": {**work["body"], "checks": []}}
         for request in (work, revised):
