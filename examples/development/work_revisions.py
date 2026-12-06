@@ -52,6 +52,8 @@ def plan_scope_revision(thread: object, *, expected_rev: int, event_id: str,
             or not isinstance(tail[0], dict) or not isinstance(tail[1], dict)):
         raise ConversionError("work revision has a malformed event tail")
     tail_row, tail_body = tail
+    if tail_row.get("author") != WORKER and thread.get("seal_event") is None:
+        raise ConversionError("scope revision cannot extend an unsealed archival work view")
     tail_id = tail_row.get("id")
     if (not isinstance(tail_id, str) or not MESSAGE_ID.fullmatch(tail_id)
             or tail_row.get("queue", "work") != "work"

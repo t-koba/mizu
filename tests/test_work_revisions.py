@@ -15,6 +15,7 @@ from mizu.kernel.queue_query import query_queue
 ROOT = Path(__file__).resolve().parents[1]
 EXAMPLE = ROOT / "examples" / "development"
 with patch.object(sys, "path", [str(EXAMPLE), *sys.path]):
+    import convert_work
     import work_revisions
     import work_view
 
@@ -65,6 +66,67 @@ class ScopeRevisionTest(unittest.TestCase):
         self.assertEqual(after["item"]["origin"], ORIGIN)
         self.assertEqual(after["item"]["status"], "open")
         self.assertEqual(after["events"][-1][0]["refs"], [SEED_ID])
+
+    def test_unsealed_host_archive_refuses_scope_append_before_replay_breaks(self):
+        self.store = QueueStore(Path(self.enterContext(TemporaryDirectory())), parse_queues(QUEUES))
+        self.lookup = partial(self.store.message, actor="host")
+        seed_id = convert_work.legacy_chain_message_id(ITEM, 1, "item")
+        self.store.append("work", {
+            "kind": "item", "item": ITEM, "rev": 1, "status": "open",
+            "title": "Example", "body": "Description", "scope": "Accepted scope",
+            "origin": ORIGIN,
+        }, "host", refs=[], id=seed_id)
+        transition_id = convert_work.legacy_chain_message_id(ITEM, 2, "transition")
+        self.store.append("work", {
+            "kind": "transition", "item": ITEM, "rev": 2, "status": "open",
+            "title": "Example", "body": "Description", "scope": "Accepted scope",
+        }, "host", refs=[seed_id], id=transition_id)
+        before = self.thread()
+        self.assertIsNone(before["seal_event"])
+        self.assertEqual(before["item"]["rev"], 2)
+        self.assertEqual(before["events"][-1][0]["author"], "host")
+
+        with self.assertRaisesRegex(
+                work_revisions.ConversionError, "unsealed archival work view"):
+            work_revisions.plan_scope_revision(
+                before, expected_rev=2, event_id=EVENT_ID, scope="Refined scope",
+                reason="Clarified ownership", schema=SCHEMA)
+
+        after = self.thread()
+        self.assertEqual(after["item"]["rev"], 2)
+        self.assertEqual(after["item"]["scope"], "Accepted scope")
+        self.assertEqual(len(after["events"]), 2)
+
+    def test_directly_sealed_host_archive_accepts_scope_append(self):
+        self.store = QueueStore(Path(self.enterContext(TemporaryDirectory())), parse_queues(QUEUES))
+        self.lookup = partial(self.store.message, actor="host")
+        seed_body = {
+            "kind": "item", "item": ITEM, "rev": 1, "status": "open",
+            "title": "Example", "body": "Description", "scope": "Accepted scope",
+            "origin": ORIGIN,
+        }
+        seed_id = convert_work.chain_message_id(ITEM, 1, "item")
+        events = [{"id": seed_id, "body": seed_body, "refs": []}]
+        manifest = work_view.chain_manifest(events)
+        seal_body = {
+            "kind": "transition", "item": ITEM, "rev": 1, "title": "Example",
+            "status": "open", "reason": work_view.CHAIN_SEAL_REASON,
+            "body": work_view.canonical(manifest).decode("utf-8").rstrip("\n"),
+        }
+        seal_id = work_view.chain_seal_id(ITEM, manifest["count"], manifest["digest"])
+        self.store.append("work", seed_body, "host", refs=[], id=seed_id)
+        self.store.append("work", seal_body, "host", refs=[seed_id], id=seal_id)
+        before = self.thread()
+        self.assertEqual(before["seal_event"], seal_id)
+
+        plan = work_revisions.plan_scope_revision(
+            before, expected_rev=1, event_id=EVENT_ID, scope="Refined scope",
+            reason="Clarified ownership", schema=SCHEMA)
+        self.store.append("work", actor=WORKER, **plan)
+        after = self.thread()
+        self.assertEqual(after["item"]["rev"], 2)
+        self.assertEqual(after["item"]["scope"], "Refined scope")
+        self.assertEqual(after["item"]["status"], "open")
 
     def test_first_scope_can_be_set_on_an_unscoped_item(self):
         self.store = QueueStore(Path(self.enterContext(TemporaryDirectory())), parse_queues(QUEUES))
