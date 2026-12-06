@@ -532,7 +532,8 @@ The declared messages can be replayed into a current item view by another
 operator-run userland reader:
 
 ```sh
-python3 examples/development/work_view.py PROJECT [--pages N]
+python3 examples/development/work_view.py PROJECT [--pages N] [--status STATE]
+python3 examples/development/work_view.py PROJECT --item wi_<32hex> [--deliveries]
 ```
 
 `--pages` accepts 1-64 (default 64). Every page is
@@ -547,6 +548,21 @@ message ids, unknown kinds, gaps, conflicts and a final page still reporting
 `more` fail closed with a bounded diagnostic. The output is deterministic JSON
 `{"project": ..., "items": [...]}`, sorted by item id, carrying each item's
 current declared fields plus `wait` when present.
+
+`--item` uses the exact queue index and returns a validated thread, without
+recording delivery. Add `--deliveries` to include a separate diagnostic
+alongside that unchanged thread. It labels `actor: "operator"` and `coverage:
+"selected_thread_events_only"`; its `events` list contains only exact `{id,
+delivered}` pairs for the selected replay events (not the separate seal). An
+absent thread has an empty event list. Complementary indexed existence and
+non-existence queries check chunks of at most 64 event sequences; each query
+must exhaust within 64 pages of up to 64 rows, and together they must cover
+every selected event exactly once. A read-only check by sequence must agree for
+every event. The reader refuses removed, missing, corrupt or inconsistent
+evidence without partial output. Retry from the start on refusal. The
+diagnostic records no delivery and cannot attest to other principals' activity,
+work status, terminal-event acknowledgement or wait-result acknowledgement.
+
 Before a stage-3 authority cutover, an operator can check that the declared
 queue reproduces the dedicated store with another read-only userland gate:
 

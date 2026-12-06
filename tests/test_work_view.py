@@ -502,6 +502,69 @@ class WorkView(DevelopmentWorkFixture):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("lacks its matching message reference", result.stderr)
 
+    def test_delivery_diagnostic_reports_only_operator_facts_without_consuming(self):
+        queue = self.project.kernel_queues
+        seed = row("item", ITEM_A, 1, 1)
+        tail = row("transition", ITEM_A, 2, 2, status="doing", holder="role:worker")
+        other = row("item", ITEM_B, 1, 3)
+        for event in (seed, tail, other):
+            queue.append("work", event["body"], "role:worker", id=event["id"], refs=event["refs"])
+        credited = queue.read("work", "operator", limit=1, unit="fixture")
+        self.assertEqual([event["id"] for event in credited["messages"]], [seed["id"]])
+        worker_read = queue.read("work", "role:worker", cursor=seed["seq"],
+                                 limit=1, unit="fixture")
+        self.assertEqual([event["id"] for event in worker_read["messages"]], [tail["id"]])
+        self.assertTrue(queue.delivered("work", tail["seq"], "role:worker"))
+        delivery = self.project.root / "queues" / "work" / "delivery"
+        before = {path: path.read_bytes() for path in delivery.rglob("*.json")}
+        self.assertIn("role_worker.json", {path.name for path in before if int(path.parent.name) == 2})
+        default = self.view("--item", ITEM_A)
+        self.assertEqual(default.returncode, 0, default.stderr)
+        self.assertEqual(json.loads(default.stdout).keys(), {"project", "thread"})
+
+        default_output = json.loads(default.stdout)
+        diagnostic = self.view("--item", ITEM_A, "--deliveries")
+        self.assertEqual(diagnostic.returncode, 0, diagnostic.stderr)
+        rendered = json.loads(diagnostic.stdout)
+        self.assertEqual(rendered, {
+            "project": "sample", "thread": default_output["thread"], "deliveries": {
+                "actor": "operator", "coverage": "selected_thread_events_only", "events": [
+                    {"id": seed["id"], "delivered": True},
+                    {"id": tail["id"], "delivered": False},
+                ],
+            },
+        })
+        self.assertEqual({path: path.read_bytes() for path in delivery.rglob("*.json")}, before)
+        # The next real operator read still receives the worker-only event.
+        next_read = queue.read("work", "operator", limit=1, unit="fixture")
+        self.assertEqual([event["id"] for event in next_read["messages"]], [tail["id"]])
+
+    def test_delivery_diagnostic_refuses_corrupt_own_fact(self):
+        queue = self.project.kernel_queues
+        seed = row("item", ITEM_A, 1, 1)
+        queue.append("work", seed["body"], "role:worker", id=seed["id"])
+        queue.read("work", "operator", limit=1, unit="fixture")
+        delivery = self.project.root / "queues" / "work" / "delivery"
+        fact, = delivery.rglob("operator.json")
+        pointer = self.project.root / "queues" / "ids" / (seed["id"] + ".json")
+        for path, content, error in (
+            (fact, "{}", "Corrupt delivery record"),
+            (pointer, None, "conflicting work delivery evidence"),
+        ):
+            with self.subTest(error=error):
+                original = path.read_bytes()
+                if content is None:
+                    path.unlink()
+                else:
+                    path.write_text(content, encoding="utf-8")
+                try:
+                    result = self.view("--item", ITEM_A, "--deliveries")
+                    self.assertEqual(result.returncode, 1)
+                    self.assertEqual(result.stdout, "")
+                    self.assertIn(error, result.stderr)
+                finally:
+                    path.write_bytes(original)
+
     def test_worker_query_replays_a_sealed_chain_without_delivery(self):
         ctx = self.context("worker")  # Uses shipped queues capability and work read ACL.
         queue = self.project.kernel_queues
@@ -3530,6 +3593,94 @@ class QueryPageRules(unittest.TestCase):
         return {"seq": seed["seq"], "id": seed["id"], "author": "role:worker",
                 "removed": False,
                 "message": {"body": seed["body"], "refs": seed["refs"]}}
+
+    def test_delivery_flag_requires_item(self):
+        output, errors = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(output), contextlib.redirect_stderr(errors):
+            self.assertEqual(VIEW.main(["sample", "--deliveries"]), 1)
+        self.assertEqual(output.getvalue(), "")
+        self.assertIn("--deliveries requires --item", errors.getvalue())
+
+    def test_delivery_diagnostic_requires_complete_disjoint_exact_results(self):
+        seed = {**row("item", ITEM_A, 1, 1, author="role:worker"), "removed": False}
+        tail = {**row("transition", ITEM_A, 2, 2, author="role:worker",
+                      status="doing", holder="role:worker"), "removed": False}
+        thread = {"events": [(event, event["body"]) for event in (seed, tail)]}
+        one, two = [{"seq": event["seq"], "id": event["id"], "queue": "work",
+                     "author": "role:worker", "removed": False, "body.item": ITEM_A}
+                    for event in (seed, tail)]
+        pending = {**self.final_page(), "pending": True, "more": None, "next": "next-page"}
+        final = self.final_page(one)
+        cases = (
+            ("overlap", [final, self.final_page(two, one)], "conflicting"),
+            ("gap", [final, self.final_page()], "incomplete"),
+            ("duplicate", [self.final_page(one, one)], "conflicting"),
+            ("exact ID", [self.final_page({**one, "id": two["id"]})], "exact live thread event"),
+            ("exact seq", [self.final_page({**one, "seq": True})], "exact live thread event"),
+            ("removed", [self.final_page({**one, "removed": True})], "exact live thread event"),
+            ("missing body", [self.final_page({**one, "body.item": None})], "exact live thread event"),
+            ("author", [self.final_page({**one, "author": "operator"})], "exact live thread event"),
+            ("row shape", [self.final_page({**one, "unexpected": True})], "malformed.*row"),
+            ("too many rows", [self.final_page(*([one] * (VIEW.MAX_ROWS + 1)))], "malformed.*page"),
+            ("changed stamp", [pending, {**final, "view_at": event_time(0)}], "view_at"),
+            ("final pending", [{**final, "pending": True}], "not exhausted"),
+            ("cursor cycle", [pending, pending], "continuation"),
+            ("never exhausted", [{**pending, "next": str(i)} for i in range(VIEW.MAX_PAGES)], "exceeds"),
+        )
+        for label, pages, message in cases:
+            with self.subTest(label=label):
+                remaining = iter(pages)
+                with self.assertRaisesRegex(VIEW.ConversionError, message):
+                    VIEW._thread_deliveries(lambda _: next(remaining), ITEM_A, thread,
+                                            actor="operator", own_delivery=lambda _: False)
+
+        # Both passes must exhaust even when the expected IDs arrived earlier.
+        replies = iter([{**pending, "rows": [one]}, self.final_page(), self.final_page(two)])
+        cursors = []
+
+        def query(args):
+            cursors.append(args.get("cursor"))
+            return next(replies)
+
+        diagnostic = VIEW._thread_deliveries(
+            query, ITEM_A, thread, actor="operator",
+            own_delivery=lambda seq: seq == one["seq"])
+        self.assertEqual(cursors, [None, "next-page", None])
+        self.assertEqual(diagnostic["events"], [{"id": one["id"], "delivered": True},
+                                                {"id": two["id"], "delivered": False}])
+
+    def test_delivery_diagnostic_chunks_exact_sequences_to_query_limit(self):
+        events = [{**row("transition", ITEM_A, seq, seq, author="role:worker"),
+                   "removed": False}
+                  for seq in range(1, VIEW.MAX_IN_VALUES + 2)]
+        thread = {"events": [(event, event["body"]) for event in events]}
+        event_by_seq = {event["seq"]: event for event in events}
+        delivered = {1, VIEW.MAX_IN_VALUES + 1}
+        calls = []
+
+        def query(args):
+            where = args["query"]["where"]
+            sequence_filter, relation = where["args"]
+            values = sequence_filter["values"]
+            self.assertLessEqual(len(values), VIEW.MAX_IN_VALUES)
+            calls.append((tuple(values), relation["op"]))
+            rows = []
+            for seq in sorted(values, reverse=True):
+                if (seq in delivered) == (relation["op"] == "exists"):
+                    event = event_by_seq[seq]
+                    rows.append({"seq": seq, "id": event["id"], "queue": "work",
+                                 "author": "role:worker", "removed": False,
+                                 "body.item": ITEM_A})
+            return self.final_page(*rows)
+
+        summary = VIEW._thread_deliveries(
+            query, ITEM_A, thread, actor="operator",
+            own_delivery=lambda seq: seq in delivered)
+        self.assertEqual(len(calls), 4)
+        self.assertEqual(summary["events"], [
+            {"id": event["id"], "delivered": event["seq"] in delivered}
+            for event in events
+        ])
 
     def test_empty_pending_page_continues_and_replay_needs_no_cli_or_config(self):
         seed = self.seed_row()

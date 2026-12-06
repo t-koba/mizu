@@ -3,7 +3,7 @@
 The CLI is an operator-only userland proof, not a product command or runtime path::
 
     python3 examples/development/work_view.py PROJECT [--pages N] [--status STATE]
-    python3 examples/development/work_view.py PROJECT --item WI_ID
+    python3 examples/development/work_view.py PROJECT --item WI_ID [--deliveries]
 
 ``--pages`` is 1-64 (default 64) and bounds the full-history mode. ``--status``
 filters its fully replayed current views to one of ``open``, ``doing``,
@@ -18,9 +18,22 @@ page that still reports ``more`` is a refusal, never a partial view. The
 ``--item`` query uses the read-only ``Project`` and non-consuming indexed queue
 queries; its JSON ``thread`` value contains the replayed item, exact selected
 events and direct seal, or is null when a complete index query finds no thread.
-It does not create queue-delivery facts. ``MIZU_CONFIG`` and ``PYTHONPATH`` are
-handled by the CLI helper in
-``convert_work.py``.
+It does not create queue-delivery facts. ``--deliveries`` requires ``--item``
+and adds a top-level diagnostic alongside the unchanged thread output:
+``{"project": ..., "thread": ..., "deliveries": {"actor": "operator",
+"coverage": "selected_thread_events_only", "events": [{"id": ...,
+"delivered": true|false}, ...]}}``. Only exact selected replay events are
+covered (not the separately reported seal or superseded history). An absent
+thread has an empty event list. Non-consuming indexed existence and
+non-existence queries are chunked to at most 64 exact event sequences; each
+query has at most 64 pages of up to 64 rows and a stable view time. The results
+must cover the selected events exactly once. A read-only same-actor check of
+each selected event by sequence must agree with the query partition. Removed,
+missing, malformed or inconsistent evidence refuses the entire output; retry
+from the beginning, not from a saved cursor. The queries are not an atomic
+snapshot or evidence of other principals' activity, work status, terminal-event
+acknowledgement or wait-result acknowledgement. ``MIZU_CONFIG`` and
+``PYTHONPATH`` are handled by the CLI helper in ``convert_work.py``.
 
 Queue-backed readers require authenticated ``author`` metadata alongside the
 integer ``seq``, 32-hex ``id`` and object ``body``; live outside-fact resolutions
@@ -160,7 +173,8 @@ from mizu.completion_evidence import (
 )
 from mizu.errors import Denied, MizuError
 from mizu.fs import DIGEST
-from mizu.kernel.queue_query import MAX_ROWS, query_queue
+from mizu.kernel.query import MAX_IN_VALUES
+from mizu.kernel.queue_query import MAX_CURSOR_CHARS, MAX_ROWS, query_queue
 
 import work_lineage
 import work_open_requests
@@ -197,6 +211,8 @@ def parser() -> argparse.ArgumentParser:
     cli_parser.add_argument("--pages", type=int, default=None,
                             help="Full-history pages of at most 512 messages (1-64; default: 64)")
     cli_parser.add_argument("--item", help="Replay one indexed work item (wi_<32hex>)")
+    cli_parser.add_argument("--deliveries", action="store_true",
+                            help="With --item, show only your own delivery facts for selected events")
     cli_parser.add_argument("--status", choices=sorted(STATUS_STATES),
                             help="Filter fully replayed full-history views by current status")
     return cli_parser
@@ -1305,17 +1321,21 @@ def project_query_pages(pages: Iterable[tuple[str | None, dict]], item: str,
                    snapshot_lookup=snapshot_lookup, message_lookup=message_lookup)
 
 
-def _query_rows(pages: Iterable[tuple[str | None, dict]], item: str, schema: dict, *,
-                require_queue: bool = False) -> list[dict]:
-    if not isinstance(item, str) or not ITEM_ID.fullmatch(item):
-        raise ConversionError("malformed work item id")
-    if not isinstance(schema, dict):
-        raise ConversionError("work query replay requires a declared schema")
+def _query_pages(queue_query: QueueQuery, args: dict) -> Iterable[tuple[str | None, dict]]:
+    cursor = None
+    for _ in range(MAX_PAGES):
+        page = queue_query(args if cursor is None else {**args, "cursor": cursor})
+        yield cursor, page
+        cursor = page["next"]  # The consumer validates the page before advancing.
+        if cursor is None:
+            return
+    raise ConversionError(f"work query exceeds {MAX_PAGES} pages")
 
+
+def _query_result_rows(pages: Iterable[tuple[str | None, dict]]) -> Iterable[object]:
+    """Yield rows only through a bounded, coherent cursor chain."""
     expected = view_at = None
     used_cursors = set()
-    rows: dict[int, dict] = {}
-    tombstones: dict[int, str] = {}
     for page_number, (cursor, page) in enumerate(pages, 1):
         if page_number > MAX_PAGES:
             raise ConversionError(f"work query exceeds {MAX_PAGES} pages")
@@ -1323,61 +1343,75 @@ def _query_rows(pages: Iterable[tuple[str | None, dict]], item: str, schema: dic
             raise ConversionError("broken work query cursor chain")
         used_cursors.add(cursor)
         if (not isinstance(page, dict) or not isinstance(page.get("rows"), list)
-                or "next" not in page or "more" not in page):
+                or len(page["rows"]) > MAX_ROWS or "next" not in page or "more" not in page):
             raise ConversionError("malformed work query page")
         stamp = page.get("view_at")
-        if (not isinstance(stamp, str) or not stamp.strip()
-                or (view_at is not None and stamp != view_at)):
+        timestamp(stamp, "work query view_at")
+        if view_at is not None and stamp != view_at:
             raise ConversionError("inconsistent work query view_at")
         view_at = stamp
         expected = page["next"]
         if expected is None:
             if page.get("pending") is not False or page["more"] is not False:
                 raise ConversionError("work query page is not exhausted")
-        elif (not isinstance(expected, str) or not expected.strip() or expected in used_cursors
+        elif (not isinstance(expected, str) or not 1 <= len(expected) <= MAX_CURSOR_CHARS
+              or not expected.strip() or expected in used_cursors
               or page.get("pending") is not True or page["more"] is not None):
             raise ConversionError("invalid work query continuation")
 
-        for raw in page["rows"]:
-            if not isinstance(raw, dict):
-                raise ConversionError("work query row is not an object")
-            message = raw.get("message")
-            removed = raw.get("removed")
-            if removed is True and message is None:
-                seq = raw.get("seq")
-                identifier = raw.get("id")
-                if (type(seq) is not int or seq < 1
-                        or not isinstance(identifier, str)
-                        or not MESSAGE_ID.fullmatch(identifier)):
-                    raise ConversionError("malformed work query row")
-                if seq in rows or seq in tombstones:
-                    raise ConversionError("duplicate work query sequence")
-                tombstones[seq] = identifier
-                continue
-            if removed is not False or message is None:
-                raise ConversionError("work query row is removed, null or missing its removal flag")
-            if not isinstance(message, dict) or set(message) != {"body", "refs"}:
-                raise ConversionError("malformed work query message")
-            refs = message["refs"]
-            if not isinstance(refs, list) or any(
-                not isinstance(ref, str) or not MESSAGE_ID.fullmatch(ref) for ref in refs
-            ):
-                raise ConversionError("malformed work query message refs")
-            row = check_row({"seq": raw.get("seq"), "id": raw.get("id"),
-                             "author": raw.get("author"), "at": raw.get("at"),
-                             "queue": raw.get("queue") if require_queue else raw.get("queue", QUEUE),
-                             "removed": removed, **message}, len(rows), require_author=True)
-            candidate = row["body"].get("item")
-            if not isinstance(candidate, str) or not ITEM_ID.fullmatch(candidate):
-                raise ConversionError("malformed work query item id")
-            if candidate != item:
-                continue  # Other visible scheduled messages are not this thread.
-            if row["seq"] in rows or row["seq"] in tombstones:
-                raise ConversionError("duplicate work query sequence")
-            rows[row["seq"]] = row
+        yield from page["rows"]
 
     if view_at is None or expected is not None:
         raise ConversionError("work query history is incomplete")
+
+
+def _query_rows(pages: Iterable[tuple[str | None, dict]], item: str, schema: dict, *,
+                require_queue: bool = False) -> list[dict]:
+    if not isinstance(item, str) or not ITEM_ID.fullmatch(item):
+        raise ConversionError("malformed work item id")
+    if not isinstance(schema, dict):
+        raise ConversionError("work query replay requires a declared schema")
+
+    rows: dict[int, dict] = {}
+    tombstones: dict[int, str] = {}
+    for raw in _query_result_rows(pages):
+        if not isinstance(raw, dict):
+            raise ConversionError("work query row is not an object")
+        message = raw.get("message")
+        removed = raw.get("removed")
+        if removed is True and message is None:
+            seq = raw.get("seq")
+            identifier = raw.get("id")
+            if (type(seq) is not int or seq < 1
+                    or not isinstance(identifier, str)
+                    or not MESSAGE_ID.fullmatch(identifier)):
+                raise ConversionError("malformed work query row")
+            if seq in rows or seq in tombstones:
+                raise ConversionError("duplicate work query sequence")
+            tombstones[seq] = identifier
+            continue
+        if removed is not False or message is None:
+            raise ConversionError("work query row is removed, null or missing its removal flag")
+        if not isinstance(message, dict) or set(message) != {"body", "refs"}:
+            raise ConversionError("malformed work query message")
+        refs = message["refs"]
+        if not isinstance(refs, list) or any(
+            not isinstance(ref, str) or not MESSAGE_ID.fullmatch(ref) for ref in refs
+        ):
+            raise ConversionError("malformed work query message refs")
+        row = check_row({"seq": raw.get("seq"), "id": raw.get("id"),
+                         "author": raw.get("author"), "at": raw.get("at"),
+                         "queue": raw.get("queue") if require_queue else raw.get("queue", QUEUE),
+                         "removed": removed, **message}, len(rows), require_author=True)
+        candidate = row["body"].get("item")
+        if not isinstance(candidate, str) or not ITEM_ID.fullmatch(candidate):
+            raise ConversionError("malformed work query item id")
+        if candidate != item:
+            continue  # Other visible scheduled messages are not this thread.
+        if row["seq"] in rows or row["seq"] in tombstones:
+            raise ConversionError("duplicate work query sequence")
+        rows[row["seq"]] = row
+
     for tomb_seq, tomb_id in tombstones.items():
         superseded = False
         for seq, live in rows.items():
@@ -1466,22 +1500,15 @@ def _indexed_threads(queue_query, schema, *, snapshot_lookup, message_lookup,
             "limit": MAX_ROWS,
         }}
 
-        def pages():
+        def read_page(request):
             nonlocal dependency_pages
-            token = None
-            for _ in range(MAX_PAGES):
-                if dependency:
-                    dependency_pages += 1
-                    if dependency_pages > dependency_page_limit:
-                        raise ConversionError("lineage object-resolution dependency page limit exceeded")
-                page = queue_query(args if token is None else {**args, "cursor": token})
-                yield token, page
-                token = page["next"]
-                if token is None:
-                    return
-            raise ConversionError(f"work query exceeds {MAX_PAGES} pages")
+            if dependency:
+                dependency_pages += 1
+                if dependency_pages > dependency_page_limit:
+                    raise ConversionError("lineage object-resolution dependency page limit exceeded")
+            return queue_query(request)
 
-        rows = _query_rows(pages(), endpoint, schema, require_queue=True)
+        rows = _query_rows(_query_pages(read_page, args), endpoint, schema, require_queue=True)
         raw_threads[endpoint] = rows
         return rows
 
@@ -1534,6 +1561,83 @@ def project_thread(queue_query: QueueQuery, item: str, schema: dict, *,
     return None
 
 
+def _thread_deliveries(queue_query: QueueQuery, item: str, thread: dict | None, *,
+                       actor: str, own_delivery: Callable[[int], bool]) -> dict:
+    """Classify exact replay events using readers already bound to actor."""
+    if not isinstance(item, str) or not ITEM_ID.fullmatch(item):
+        raise ConversionError("malformed work item id")
+    if not isinstance(actor, str) or not actor.strip():
+        raise ConversionError("malformed work delivery actor")
+    events = {}
+    identifiers = set()
+    if thread is not None:
+        if not isinstance(thread, dict) or not isinstance(thread.get("events"), list):
+            raise ConversionError("malformed validated work thread")
+        for entry in thread["events"]:
+            if not isinstance(entry, (list, tuple)) or len(entry) != 2:
+                raise ConversionError("malformed validated work thread event")
+            row, body = entry
+            if not isinstance(row, dict) or not isinstance(body, dict):
+                raise ConversionError("malformed validated work thread event")
+            seq, identifier = row.get("seq"), row.get("id")
+            author = row.get("author")
+            if (type(seq) is not int or seq < 1 or not isinstance(identifier, str)
+                    or not MESSAGE_ID.fullmatch(identifier) or row.get("queue") != QUEUE
+                    or row.get("removed") is not False or not isinstance(author, str)
+                    or body.get("item") != item or not isinstance(body.get("kind"), str)):
+                raise ConversionError("malformed validated work thread event")
+            if seq in events or identifier in identifiers:
+                raise ConversionError("duplicate validated work thread event")
+            events[seq] = (identifier, author)
+            identifiers.add(identifier)
+
+    delivered = {}
+    if events:
+        # Chunk exact sequences to stay within the query's bounded IN-list
+        # size even for the longest thread accepted by replay.
+        seqs = sorted(events)
+        select = ["seq", "id", "queue", "author", "removed", "body.item"]
+        for start in range(0, len(seqs), MAX_IN_VALUES):
+            sequence_filter = {"op": "in", "field": "seq",
+                               "values": seqs[start:start + MAX_IN_VALUES]}
+            for op in ("exists", "not_exists"):
+                args = {"queue": QUEUE, "query": {
+                    "scope": {"field": "body.item", "value": item},
+                    "select": select,
+                    "limit": MAX_ROWS,
+                    "where": {"op": "and", "args": [
+                        sequence_filter,
+                        {"op": op, "relation": "deliveries", "on": {"id": "msg_id"}},
+                    ]},
+                }}
+                previous = None
+                for raw in _query_result_rows(_query_pages(queue_query, args)):
+                    if not isinstance(raw, dict) or raw.keys() != set(select):
+                        raise ConversionError("malformed work delivery query row")
+                    seq = raw["seq"]
+                    if (type(seq) is not int or seq not in events
+                            or raw["id"] != events[seq][0]
+                            or raw["author"] != events[seq][1]
+                            or raw["queue"] != QUEUE or raw["body.item"] != item
+                            or raw["removed"] is not False):
+                        raise ConversionError(
+                            "work delivery row does not match an exact live thread event")
+                    if seq in delivered or (previous is not None and seq >= previous):
+                        raise ConversionError("conflicting or unordered work delivery evidence")
+                    previous = seq
+                    delivered[seq] = op == "exists"
+        if delivered.keys() != events.keys():
+            raise ConversionError("incomplete work delivery evidence")
+        # The direct read is read-only and actor-scoped. It detects a stored
+        # fact hidden by a broken ID pointer and cross-checks both partitions.
+        if any(own_delivery(seq) is not present for seq, present in delivered.items()):
+            raise ConversionError("conflicting work delivery evidence")
+    return {"actor": actor, "coverage": "selected_thread_events_only", "events": [
+        {"id": identifier, "delivered": delivered[seq]}
+        for seq, (identifier, _) in sorted(events.items())
+    ]}
+
+
 def project_by_id(queue_query: QueueQuery, item: str, schema: dict, *,
                   direction: str = "outgoing", limit: int = work_lineage.MAX_PAGE,
                   cursor: str | None = None, snapshot_lookup: FactLookup | None = None,
@@ -1565,6 +1669,8 @@ def main(argv: list[str] | None = None) -> int:
         args = parser().parse_args(argv)
         if not IDENTIFIER.fullmatch(args.project):
             raise ConversionError("invalid project name")
+        if args.deliveries and args.item is None:
+            raise ConversionError("--deliveries requires --item")
         if args.item is not None and not ITEM_ID.fullmatch(args.item):
             raise ConversionError("invalid work item id")
         if args.item is not None and args.status is not None:
@@ -1586,14 +1692,24 @@ def main(argv: list[str] | None = None) -> int:
             return Project(config, args.project, read_only=True)
 
         snapshot_lookup = lambda key: fact_project().snapshots.binding(key)
-        message_lookup = lambda key: fact_project().kernel_queues.message(key, "operator")
+        actor = "operator"
+        message_lookup = lambda key: fact_project().kernel_queues.message(key, actor)
         queue_query = lambda query: query_queue(
-            fact_project().kernel_queues, query["queue"], "operator",
+            fact_project().kernel_queues, query["queue"], actor,
             query=query["query"], cursor=query.get("cursor"))
         if args.item is not None:
-            output = {"project": args.project, "thread": project_thread(
+            thread = project_thread(
                 queue_query, args.item, schema, snapshot_lookup=snapshot_lookup,
-                message_lookup=message_lookup)}
+                message_lookup=message_lookup)
+            if args.deliveries:
+                def own_delivery(seq):
+                    return fact_project().kernel_queues.delivered(QUEUE, seq, actor)
+
+                output = {"project": args.project, "thread": thread, "deliveries":
+                          _thread_deliveries(queue_query, args.item, thread, actor=actor,
+                                             own_delivery=own_delivery)}
+            else:
+                output = {"project": args.project, "thread": thread}
         else:
             items = project(read_messages(args.project, pages), schema,
                             snapshot_lookup=snapshot_lookup,
