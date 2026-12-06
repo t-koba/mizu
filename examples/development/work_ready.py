@@ -8,11 +8,11 @@ import re
 from convert_work import ConversionError, ITEM_ID, MESSAGE_ID, canonical, timestamp
 
 MAX_PAGE_ROWS = 100
-MAX_CURSOR_CHARS = 66
+MAX_CURSOR_CHARS = 67
 MAX_ACTIVE = 32_768  # work_catalog's 64-page by 512-row query ceiling
 MAX_ORIGIN_BYTES = 512
 STATUS_ORDER = {"doing": 0, "blocked": 1, "open": 2}
-_CURSOR_TIME = re.compile(r"(?:0|[1-9][0-9]{0,17})\Z")
+_CURSOR_TIME = re.compile(r"-?(?:0|[1-9][0-9]{0,17})\Z")
 _ROLE = re.compile(r"role:[a-z][a-z0-9_-]{0,62}\Z")
 
 

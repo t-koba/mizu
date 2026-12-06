@@ -130,6 +130,33 @@ class WorkReadyProjectionTests(Fixture):
             self.assertFalse(page["ordering_complete"])
             self.assertFalse(page["runtime_parity"])
 
+    def test_signed_utc_cursor_round_trips_and_paginates(self):
+        items = [self.item("negative-instant"), self.item("nonnegative-instant")]
+        catalog = self.catalog(*items)
+        entries = {entry["item"]: entry for entry in catalog["active"]}
+        entries[items[0]["id"]]["view"]["created_at"] = "0001-01-01T00:00:00+01:00"
+        entries[items[1]["id"]]["view"]["created_at"] = "0001-01-01T00:00:00Z"
+
+        first = work_ready.project_ready(
+            catalog, role="role:worker", capacity_limit=2, limit=1)
+        second = work_ready.project_ready(
+            catalog, role="role:worker", capacity_limit=2, limit=1,
+            cursor=first["next_cursor"])
+
+        self.assertEqual(
+            work_ready._timestamp_order(
+                entries[items[0]["id"]]["view"]["created_at"]),
+            -3_600_000_000)
+        self.assertEqual(first["items"][0]["id"], items[0]["id"])
+        self.assertEqual(first["next_cursor"],
+                         f"wr2|open|-3600000000|{items[0]['id']}")
+        self.assertEqual([row["id"] for row in second["items"]], [items[1]["id"]])
+        self.assertIsNone(second["next_cursor"])
+
+        longest = f"wr2|blocked|-999999999999999999|{items[0]['id']}"
+        self.assertEqual(len(longest), work_ready.MAX_CURSOR_CHARS)
+        self.assertIsNotNone(work_ready._cursor_key(longest))
+
     def test_malformed_source_timestamp_fails_closed(self):
         item = self.item("bad-created-at")
         for value in (None, 42, "2026-02-03T00:04:05", "not-a-timestamp"):
