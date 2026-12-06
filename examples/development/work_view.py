@@ -1679,7 +1679,8 @@ def _thread_deliveries(queue_query: QueueQuery, item: str, thread: dict | None, 
                     "limit": MAX_ROWS,
                     "where": {"op": "and", "args": [
                         sequence_filter,
-                        {"op": op, "relation": "deliveries", "on": {"id": "msg_id"}},
+                        {"op": op, "relation": "deliveries", "on": {"id": "msg_id"},
+                         "where": {"op": "eq", "field": "principal", "value": actor}},
                     ]},
                 }}
                 previous = None
