@@ -5,16 +5,12 @@ from convert_work import ConversionError
 import work_view
 
 if __package__:
-    from .work_wait_results import QUEUE, validate_result
+    from .work_wait_results import query_current_candidates
 else:
-    from work_wait_results import QUEUE, validate_result
+    from work_wait_results import query_current_candidates
 
-PAGE_SIZE = 16
-MAX_PAGES = 16
 _HOLDER = "role:worker"
 _SUPPORTED = frozenset({"ci", "publication_ci", "proposal_merged"})
-_SELECT = sorted(["seq", "queue", "id", "author", "removed", "message"])
-_SELECT_SET = frozenset(_SELECT)
 
 
 def _wait_event_row(thread: dict, waiter_id: str, item: dict) -> dict:
@@ -45,13 +41,15 @@ def observe_wait_results(queue_query: work_view.QueueQuery, waiter_id: str, sche
     Replays the waiter through the exact ``work`` item index, requires a
     current held ``blocked``/``doing`` wait whose parsed kind is ``ci``,
     ``publication_ci`` or ``proposal_merged`` with holder ``role:worker``,
-    then queries only ``work_wait_results`` through its exact
-    ``body.wait_event`` index for that current wait-event id. Pages are
-    bounded (16 rows, 16 pages), exhaustive, stable-view and non-consuming.
-    Each candidate is checked with ``work_wait_results.validate_result``
-    against the exact replayed wait event and holder; duplicate result kinds
-    are refused. The work and result queue observations are not one atomic
-    snapshot; a concurrent waiter change can make candidates stale, so rerun
+    then collects live candidates through the shared
+    ``work_wait_results.query_current_candidates`` helper, which queries only
+    ``work_wait_results`` through its exact ``body.wait_event`` index for that
+    current wait-event id. The shared helper bounds pages (16 rows, 16 pages),
+    requires an exhaustive stable view, performs no deliveries, checks each
+    candidate with ``work_wait_results.validate_result`` against the exact
+    replayed wait event and holder, and refuses duplicate result kinds. The
+    work and result queue observations are not one atomic snapshot; a
+    concurrent waiter change can make candidates stale, so rerun
     before a separate action. This never calls ``message_read`` (which would
     record a delivery) and never writes, removes, acknowledges, wakes, or
     changes work status, readiness, runtime or authority. The returned
@@ -84,97 +82,23 @@ def observe_wait_results(queue_query: work_view.QueueQuery, waiter_id: str, sche
     wait_row = _wait_event_row(thread, waiter_id, item)
     wait_event_id = wait_row["id"]
 
-    args = {"queue": QUEUE, "query": {
-        "scope": {"field": "body.wait_event", "value": wait_event_id},
-        "where": {"op": "eq", "field": "removed", "value": False},
-        "select": list(_SELECT),
-        "limit": PAGE_SIZE,
-        "count": True,
-    }}
-    cursor = None
-    view_at = None
-    cursors: set[str] = set()
-    seen: set[str] = set()
-    previous_seq: int | None = None
-    candidates: list[dict] = []
-    details: list[dict] = []
+    # The shared non-consuming helper performs the bounded, exhaustive,
+    # stable-view query, validates every candidate and refuses duplicate kinds.
+    # This view never calls ``message_read`` and never writes.
     try:
-        for _ in range(MAX_PAGES):
-            page = queue_query(args if cursor is None else {**args, "cursor": cursor})
-            if (not isinstance(page, dict) or not isinstance(page.get("rows"), list)
-                    or len(page["rows"]) > PAGE_SIZE
-                    or not {"view_at", "next", "pending", "more", "count"} <= page.keys()):
-                raise ConversionError("malformed wait result query page")
-            try:
-                work_view.timestamp(page["view_at"], "wait result query view")
-            except ConversionError as exc:
-                raise ConversionError("malformed wait result query view: " + str(exc)) from None
-            if view_at is not None and page["view_at"] != view_at:
-                raise ConversionError("inconsistent wait result query view_at")
-            view_at = page["view_at"]
-            following = page["next"]
-            if following is None:
-                if page.get("pending") is not False or page.get("more") is not False:
-                    raise ConversionError("wait result query history is incomplete")
-            elif (not isinstance(following, str) or not following.strip()
-                    or len(following) > work_view.MAX_CURSOR_CHARS
-                    or following in cursors
-                    or page.get("pending") is not True or page.get("more") is not None
-                    or page.get("count") is not None):
-                raise ConversionError("invalid wait result query continuation")
-            if following is not None:
-                cursors.add(following)
-            for raw in page["rows"]:
-                if (not isinstance(raw, dict) or set(raw) != _SELECT_SET
-                        or raw.get("queue") != QUEUE):
-                    raise ConversionError("malformed wait result query row")
-                seq, identifier = raw.get("seq"), raw.get("id")
-                if (type(seq) is not int or seq < 1
-                        or (previous_seq is not None and seq >= previous_seq)
-                        or not isinstance(identifier, str)
-                        or work_view.MESSAGE_ID.fullmatch(identifier) is None
-                        or identifier in seen):
-                    raise ConversionError("invalid wait result query order or identity")
-                previous_seq = seq
-                seen.add(identifier)
-                if (raw.get("removed") is not False or raw.get("author") != "host"
-                        or not isinstance(raw.get("message"), dict)
-                        or set(raw["message"]) != {"body", "refs"}
-                        or not isinstance(raw["message"].get("body"), dict)
-                        or not isinstance(raw["message"].get("refs"), list)):
-                    raise ConversionError("malformed or unavailable live wait result query row")
-                message = raw["message"]
-                if message["body"].get("wait_event") != wait_event_id:
-                    raise ConversionError("wait result query row is outside the exact wait event scope")
-                candidate = {"queue": QUEUE, "seq": seq, "id": identifier,
-                             "author": raw["author"], **message}
-                try:
-                    detail = validate_result(candidate, wait_row, holder=holder)
-                except (ValueError, TypeError, RecursionError) as exc:
-                    raise ConversionError("invalid wait result candidate: " + str(exc)[:300]) from None
-                candidates.append(candidate)
-                details.append(detail)
-            cursor = following
-            if cursor is None:
-                if type(page.get("count")) is not int or page["count"] != len(seen):
-                    raise ConversionError("wait result query count does not match its history")
-                break
-        else:
-            raise ConversionError(f"wait result query exceeds {MAX_PAGES} pages")
+        pairs = query_current_candidates(queue_query, wait_row, holder=holder)
     except ConversionError:
         raise
+    except (ValueError, TypeError, RecursionError) as exc:
+        text = str(exc)
+        if "wait result query" in text or "duplicate live wait result kind" in text:
+            raise ConversionError(text[:300]) from None
+        raise ConversionError("invalid wait result candidate: " + text[:300]) from None
     except Exception as exc:
         raise ConversionError("wait result query unavailable: " + str(exc)[:200]) from None
 
-    kinds: set[str] = set()
-    for candidate in candidates:
-        kind = candidate["body"]["kind"]
-        if kind in kinds:
-            raise ConversionError(f"duplicate live wait result kind: {kind}")
-        kinds.add(kind)
-
     listed = []
-    for candidate, detail in zip(candidates, details, strict=True):
+    for candidate, detail in pairs:
         body = candidate["body"]
         listed.append({"id": candidate["id"], "kind": body["kind"],
                        "observed_at": body["observed_at"],

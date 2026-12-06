@@ -136,16 +136,19 @@ def validate_result(row: object, wait_event: dict, *, holder: str) -> dict:
     return detail
 
 
-def read_current_results(queue_query: Callable[[dict], dict], message_read: Callable[[str], dict | None],
-                         wait_event: dict, *, holder: str) -> list[tuple[dict, dict]]:
-    """Return (delivered message with original ack_token, decoded detail) pairs.
+def query_current_candidates(queue_query: Callable[[dict], dict],
+                             wait_event: dict, *, holder: str) -> list[tuple[dict, dict]]:
+    """Return authenticated live candidate rows with decoded details.
 
-    Use authorized readers and the exact current wait and holder established
-    by complete work_view replay. The result index cannot establish currency.
-    Exhaust the non-consuming query before requesting any deliveries. A
-    failure returns no results; point reads already made still count as
-    deliveries, not acknowledgements. Neither reader establishes source truth
-    or changes work status.
+    Run the bounded, exhaustive, stable-view non-consuming ``work_wait_results``
+    query for the exact wait event and validate each row with
+    :func:`validate_result` against the replayed wait and holder. Duplicate
+    live result kinds are refused. This performs no deliveries, writes or
+    acknowledgements; the caller establishes that the wait is current and, for
+    consuming reads, performs exact point reads only after this query is
+    exhausted. Validation failures raise ``ValueError`` (or
+    ``TypeError``/``RecursionError`` from decoded JSON); query-reader exceptions
+    propagate. No partial result is returned.
     """
     binding, _ = _wait_binding(wait_event, holder)
     query = {"scope": {"field": "body.wait_event", "value": binding["wait_event"]},
@@ -202,17 +205,33 @@ def read_current_results(queue_query: Callable[[dict], dict], message_read: Call
     else:
         raise ValueError(f"wait result query exceeds {_MAX_PAGES} pages")
 
-    kinds, details = set(), []
+    kinds: set[str] = set()
+    pairs: list[tuple[dict, dict]] = []
     for candidate in candidates:
         detail = validate_result(candidate, wait_event, holder=holder)
         kind = candidate["body"]["kind"]
         if kind in kinds:
             raise ValueError(f"duplicate live wait result kind: {kind}")
         kinds.add(kind)
-        details.append(detail)
+        pairs.append((candidate, detail))
+    return pairs
+
+
+def read_current_results(queue_query: Callable[[dict], dict], message_read: Callable[[str], dict | None],
+                         wait_event: dict, *, holder: str) -> list[tuple[dict, dict]]:
+    """Return (delivered message with original ack_token, decoded detail) pairs.
+
+    Use authorized readers and the exact current wait and holder established
+    by complete work_view replay. The result index cannot establish currency.
+    Exhaust the non-consuming query before requesting any deliveries. A
+    failure returns no results; point reads already made still count as
+    deliveries, not acknowledgements. Neither reader establishes source truth
+    or changes work status.
+    """
+    pairs = query_current_candidates(queue_query, wait_event, holder=holder)
 
     results = []
-    for candidate, detail in zip(candidates, details, strict=True):
+    for candidate, detail in pairs:
         delivery = message_read(candidate["id"])
         if (not isinstance(delivery, dict) or set(delivery) != _MESSAGE_FIELDS | {"ack_token"}
                 or "removed" in delivery

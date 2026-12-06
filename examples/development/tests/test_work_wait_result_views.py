@@ -287,13 +287,13 @@ class PageTests(_Case):
                 calls.append(request)
                 return {**page, "view_at": "2999-01-01T00:00:00+00:00"}
             return page
-        with patch("work_wait_result_views.PAGE_SIZE", 1):
+        with patch("work_wait_results._PAGE_SIZE", 1):
             with self.assertRaisesRegex(ConversionError, "inconsistent"):
                 observe_wait_results(flip, WAITER, SCHEMA)
         self.assertTrue(calls)
 
     def test_page_bound_is_enforced(self):
-        with patch("work_wait_result_views.MAX_PAGES", 0):
+        with patch("work_wait_results._MAX_PAGES", 0):
             with self.assertRaisesRegex(ConversionError, "exceeds 0 pages"):
                 observe_wait_results(self.query, WAITER, SCHEMA)
 
