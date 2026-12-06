@@ -176,8 +176,14 @@ nothing here specially.
   generation so append-only queues retain older v2 bodies. Histories with
   item or wait smoke refs use v4 ids and carry refs on item/transition events
   or within the canonical wait payload; readers validate unique exact 32-hex
-  IDs, with at most 64 per field. Events link to their predecessor. A validated
-  source `wait_resolution` becomes a `reason="mizu:wait-resolution-v1"`
+  IDs, with at most 64 per field. Events link to their predecessor.
+  `work_smoke_refs.collect_refs()` is a pure pre-cutover projection over an
+  exhausted `work_catalog.project_catalog` result: it pins item and wait refs
+  for active work, charges each occurrence against a shared caller budget, and
+  requires caller-supplied complete pair manifests. Incomplete catalogs, bad
+  refs, missing pairs, or budget overflow refuse; this helper is not wired into
+  runtime retention or an authority switch. A validated source `wait_resolution`
+  becomes a `reason="mizu:wait-resolution-v1"`
   transition with a canonical `proof_bundle`
   carrying `wait_rev`, `wait_digest` and `evidence`; replay verifies the binding
   to the preceding wait, but does not independently re-evaluate the source fact.
