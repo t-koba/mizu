@@ -1929,6 +1929,95 @@ class CiRequestTests(Fixture):
         self.assertEqual(pages, {"head": {"items": [identity], "incomplete": False}})
         self.assertEqual(store._seek_read(publication), ([(identity, "2036-10-23")], False))
 
+    def test_matching_many_batches_legacy_marker_scans(self):
+        store = CiRequests(self.project.root, CiRequestEvidence())
+        mkdir(store.root)
+        publications = [f"{number:064x}" for number in range(1, 9)]
+        identities = {}
+        for publication in publications:
+            identity = request_id(publication, SHA, ["ci"])
+            identities[publication] = identity
+            write_json(store.root / f"{identity}.dispatch.json", {
+                "request_id": identity, "publication_id": publication, "sha": SHA,
+                "workflows": ["ci"], "dispatched_at": "2026-10-20T00:00:00+00:00"})
+
+        reads = []
+        real_safe_read = ci_requests.safe_read
+
+        def count_dispatch_reads(root, name, *args, **kwargs):
+            if name.endswith(".dispatch.json"):
+                reads.append(name)
+            return real_safe_read(root, name, *args, **kwargs)
+
+        with patch.object(ci_requests, "safe_read", side_effect=count_dispatch_reads), \
+                patch.object(store, "_seek_certifiable", \
+                             side_effect=AssertionError("per-publication scan used")), \
+                patch.object(store, "_seek_certifiable_many", \
+                             wraps=store._seek_certifiable_many) as certify, \
+                patch.object(store, "_rows", wraps=store._rows) as scan:
+            pages = store.matching_many({"all": (publications, dt.date(2026, 10, 1))})
+
+        self.assertEqual(pages, {"all": {"items": sorted(identities.values(), reverse=True),
+                                           "incomplete": False}})
+        certify.assert_called_once()
+        scan.assert_called_once()
+        # One certification pass and one bounded _rows scan; no candidate
+        # triggers its own traversal of the dispatch-marker ledger.
+        self.assertEqual(len(reads), 3 * len(publications))
+        for publication in publications:
+            self.assertEqual(store._seek_read(publication), (None, False))
+
+    def test_matching_many_keeps_empty_proofs_beside_referenced_legacy_rows(self):
+        store = CiRequests(self.project.root, CiRequestEvidence())
+        mkdir(store.root)
+        present, empty = "a" * 64, "b" * 64
+        identity = request_id(present, SHA, ["ci"])
+        write_json(store.root / f"{identity}.dispatch.json", {
+            "request_id": identity, "publication_id": present, "sha": SHA,
+            "workflows": ["ci"], "dispatched_at": "2026-10-20T00:00:00+00:00"})
+        window = dt.date(2026, 10, 1)
+
+        with patch.object(store, "_rows", wraps=store._rows) as scan:
+            pages = store.matching_many({
+                "present": ([present], window), "empty": ([empty], window),
+                "both": ([present, empty], window)})
+
+        self.assertEqual(pages, {
+            "present": {"items": [identity], "incomplete": False},
+            "empty": {"items": [], "incomplete": False},
+            "both": {"items": [identity], "incomplete": False}})
+        scan.assert_called_once()
+        self.assertEqual(store._seek_read(empty), ([], False))
+        self.assertEqual(store._seek_read(present), (None, False))
+
+    def test_batch_empty_certification_falls_back_for_unknown_ledger(self):
+        for case in ("malformed", "over_budget"):
+            with self.subTest(case=case):
+                policy = dataclasses.replace(
+                    self.config.ci_requests,
+                    name_processing_limit=2 if case == "over_budget" else 100)
+                store = CiRequests(self.project.root / case, policy)
+                mkdir(store.root)
+                publication = "f" * 64
+                if case == "malformed":
+                    identity = request_id("e" * 64, SHA, ["ci"])
+                    (store.root / f"{identity}.dispatch.json").write_bytes(b"not JSON")
+                else:
+                    for number in range(3):
+                        other = f"{number + 1:064x}"
+                        identity = request_id(other, SHA, ["ci"])
+                        write_json(store.root / f"{identity}.dispatch.json", {
+                            "request_id": identity, "publication_id": other, "sha": SHA,
+                            "workflows": ["ci"],
+                            "dispatched_at": "2026-10-20T00:00:00+00:00"})
+
+                with patch.object(store, "_rows", return_value=([], True)) as scan:
+                    page = store.matching([publication], not_before=dt.date(2026, 10, 1))
+
+                scan.assert_called_once()
+                self.assertEqual(page, {"items": [], "incomplete": True})
+                self.assertFalse(store._seek_path(publication).exists())
+
     def test_activity_boundary_uses_the_exact_instant_not_its_date(self):
         """A fresh-looking token cannot replace a publication-local proof."""
         store = CiRequests(self.project.root, CiRequestEvidence())
@@ -1936,7 +2025,7 @@ class CiRequestTests(Fixture):
         publication = self.fresh_receipt()["publication_id"]
         self.make_legacy_publication(publication)
         instant = dt.datetime.fromisoformat("2036-10-22T12:00:00+00:00")
-        with patch.object(store, "establish_publication_empty", return_value=None):
+        with patch.object(store, "establish_publications_empty", return_value=None):
             for window in (instant, instant + dt.timedelta(microseconds=1)):
                 with self.subTest(window=window), \
                         patch.object(store, "_rows", return_value=([], True)) as scan:
@@ -1980,9 +2069,9 @@ class CiRequestTests(Fixture):
         window = dt.date(2026, 1, 1)
         for failure in (None, Denied("proof unavailable"), OSError("unreadable")):
             with self.subTest(failure=failure):
-                proof = (patch.object(store, "establish_publication_empty",
+                proof = (patch.object(store, "establish_publications_empty",
                                       return_value=None) if failure is None else
-                         patch.object(store, "establish_publication_empty",
+                         patch.object(store, "establish_publications_empty",
                                       side_effect=failure))
                 with proof, patch.object(store, "_rows", wraps=store._rows) as scan:
                     page = store.matching([publication], not_before=window)
