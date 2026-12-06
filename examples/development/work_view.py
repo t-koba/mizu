@@ -125,13 +125,16 @@ used by ``--outside-fact-liveness``. It returns the project's validated
 ``outside_fact_resolution_plan``: the no-write ``mizu:wait-resolution-v1`` append
 arguments with status ``open``, the current holder and scope, the wait revision and
 canonical wait digest, evidence ``{queue, message_id}``, the proof digest and bundle,
-and refs ``[current wait-event id, candidate id]``. Under ``manual`` it still prints the
+and refs ``[current wait-event id, candidate id]``. The candidate queue's current
+``read`` declaration must grant the holder access; otherwise the plan refuses instead
+of widening access. Under ``manual`` it still prints the
 no-write candidate; policy prevents automatic reconciliation, not explicit holder
 action. It refuses when liveness is ``unknown``, the match is absent, ambiguous,
-delayed, removed, unsupported or malformed, or the waiter is not an appendable blocked
-holder wait; on refusal retry from the beginning. The plan is neither external truth
-nor proof until appended by an authorized writer and queue-replayed; it does not
-append, resolve the wait or prove a status change.
+delayed, removed, unsupported or malformed, the holder cannot read the candidate queue,
+or the waiter is not an appendable blocked holder wait; on refusal retry from the
+beginning. The plan is neither external truth nor proof until appended by an
+authorized writer and queue-replayed; it does not append, resolve the wait or prove a
+status change.
 
 ``--wait-results`` requires the held waiter ``--item`` and
 excludes ``--catalog``, ``--status``, ``--deliveries`` (including ``--deliveries-for``),

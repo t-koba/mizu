@@ -458,15 +458,19 @@ schema, queue_declarations)` replays one validated blocked `outside_fact` waiter
 requires the same currently matching single due live `host`/`operator` candidate used
 by the outside-fact liveness diagnostic: the wait's named queue must declare the
 `outside_fact_digest` index and that index must hold exactly one due live message
-matching both the digest and the verbatim body. It builds the exact append arguments
+matching both the digest and the verbatim body. The candidate queue's declared `read`
+principals must also grant the current holder access; otherwise the plan refuses,
+without widening access, because the holder's append would reject that reference. It
+builds the exact append arguments
 for a worker resolution: status `open`, holder and scope preserved,
 `reason="mizu:wait-resolution-v1"`, the wait revision and canonical digest, evidence
 `{queue, message_id}`, and the canonical `proof_bundle` with its `proof` digest. It uses
 only bounded exact `work` and digest-index reads and returns
 `{"body": ..., "refs": [wait_event_id, candidate_id]}` without appending anything. It
 refuses an absent, malformed or unreplayable waiter, a waiter without a current blocked
-`outside_fact` wait and holder, an unappendable tail, or any `unknown` liveness (absent,
-ambiguous, delayed, removed, unsupported or malformed evidence). The plan is neither
+`outside_fact` wait and holder, a holder without candidate-queue read access, an
+unappendable tail, or any `unknown` liveness (absent, ambiguous, delayed, removed,
+unsupported or malformed evidence). The plan is neither
 external truth nor proof until appended and queue-replayed.
 
 The operator-only `work_view.py PROJECT --item WI_ID --outside-fact-resolution-plan`
@@ -476,8 +480,10 @@ command displays those arguments under `outside_fact_resolution_plan` alongside
 `--pages`, `--object-wait-liveness`, `--object-wait-resolution-plan`, and
 `--outside-fact-liveness` cannot be combined with this mode. Under `manual`,
 automatic reconciliation leaves the item blocked for explicit holder action; the CLI
-still displays the same no-write candidate and does not apply it. On refusal it exits 1
-with no JSON; retry the whole command because the reads are not atomic across queues.
+still displays the same no-write candidate and does not apply it. It refuses rather
+than changing queue grants when the holder cannot read the candidate queue. On refusal
+it exits 1 with no JSON; retry the whole command because the reads are not atomic across
+queues.
 This is not a resolution itself or proof of an append, status change, wake, reopen or
 readiness change. Replay validates the planned transition only if it is later appended
 by an authorized writer.

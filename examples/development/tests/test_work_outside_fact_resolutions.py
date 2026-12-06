@@ -38,7 +38,9 @@ def outside_digest(observation):
 
 class _OutsideFactResolutionCase(unittest.TestCase):
     def setUp(self):
-        self.store = QueueStore(Path(self.enterContext(tempfile.TemporaryDirectory())), DECLARATIONS)
+        self.declarations = DECLARATIONS
+        self.store = QueueStore(Path(self.enterContext(tempfile.TemporaryDirectory())),
+                                self.declarations)
         self.reads = []
 
     def query(self, request, *, actor=OPERATOR):
@@ -69,7 +71,8 @@ class _OutsideFactResolutionCase(unittest.TestCase):
         return self.append("notices", body, author, **kwargs)
 
     def build(self, waiter=WAITER, **kwargs):
-        return build_outside_fact_resolution(self.query, waiter, SCHEMA, DECLARATIONS, **kwargs)
+        return build_outside_fact_resolution(self.query, waiter, SCHEMA,
+                                             self.declarations, **kwargs)
 
     def message_lookup(self, key):
         return self.store.message(key, OPERATOR)
@@ -79,6 +82,52 @@ class _OutsideFactResolutionCase(unittest.TestCase):
 
 
 class PlanShapeTests(_OutsideFactResolutionCase):
+    def test_candidate_plan_requires_holder_read_grant(self):
+        for readers, can_plan in (([OPERATOR], False),
+                                  ([OPERATOR, WORKER], True)):
+            with self.subTest(readers=readers):
+                queues = {name: dict(spec) for name, spec in QUEUES.items()}
+                queues["private_facts"] = {
+                    "write": ["host"],
+                    "read": readers,
+                    "query_indexes": ["outside_fact_digest"],
+                    "schema": {
+                        "body": {"type": "string", "required": True},
+                        "outside_fact_digest": {"type": "digest"},
+                    },
+                }
+                self.declarations = parse_queues(queues)
+                self.store = QueueStore(
+                    Path(self.enterContext(tempfile.TemporaryDirectory())),
+                    self.declarations)
+                self.reads.clear()
+                self.waiting(WAITER, outside_wait("private_facts", "Release installed"))
+                candidate = self.append(
+                    "private_facts",
+                    {"body": "Release installed",
+                     "outside_fact_digest": outside_digest("Release installed")},
+                    "host")
+                observed = observe_outside_fact(
+                    self.query, WAITER, SCHEMA, self.declarations)
+                self.assertEqual(
+                    observed,
+                    {"status": "due", "reason": "single_due_match",
+                     "candidate": candidate["id"]})
+                before = [self.store.delivered("work", seq, OPERATOR)
+                          for seq in (1, 2, 3)]
+                if can_plan:
+                    planned = self.build()
+                    self.assertEqual(planned["refs"][1], candidate["id"])
+                else:
+                    with self.assertRaisesRegex(
+                            ConversionError, "candidate queue is not readable by holder"):
+                        self.build()
+                self.assertEqual(
+                    [self.store.delivered("work", seq, OPERATOR)
+                     for seq in (1, 2, 3)], before)
+                view = work_view.project_thread(self.query, WAITER, SCHEMA)["item"]
+                self.assertEqual(view["status"], "blocked")
+
     def test_due_notice_builds_canonical_open_transition_with_two_refs(self):
         self.waiting(WAITER, outside_wait("notices", "Release installed"))
         candidate = self.notice("Release installed")

@@ -5,6 +5,7 @@ import hashlib
 from collections.abc import Mapping
 
 from convert_work import WAIT_RESOLUTION_REASON, ConversionError, canonical
+from mizu.kernel.queues import allows
 from work_object_waits import exact_work_reader
 from work_outside_fact_liveness import observe_outside_fact_wait
 import work_transitions
@@ -69,6 +70,11 @@ def build_outside_fact_resolution(queue_query: work_view.QueueQuery, waiter_id: 
         raise ConversionError("outside-fact resolution candidate is malformed")
     if result.get("reason") != "single_due_match":
         raise ConversionError("outside-fact has no single due live match: unknown")
+    declaration = queue_declarations.get(queue)
+    readers = getattr(declaration, "read", None)
+    holder = item["holder"]
+    if not isinstance(readers, tuple) or not allows(readers, holder):
+        raise ConversionError("outside-fact candidate queue is not readable by holder")
 
     bundle = {
         "wait_rev": item["rev"],
