@@ -86,7 +86,7 @@ def chain_rows(root: Path, items: list[str], schema: dict) -> list[dict]:
             if not isinstance(identifier, str) or identifier in seen:
                 raise ConversionError("duplicate converted message id")
             seen.add(identifier)
-            row = {"seq": len(rows) + 1, "id": identifier, "body": message["body"]}
+            row = {"seq": len(rows) + 1, "id": identifier, "body": message["body"], "author": "host"}
             if "refs" in message:
                 row["refs"] = message["refs"]
             rows.append(row)

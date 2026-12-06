@@ -27,9 +27,8 @@ integer ``seq``, 32-hex ``id`` and object ``body``; live outside-fact resolution
 also require an authenticated fact ref and trusted timestamps. A worker
 transition applying an operator open request requires the exact live request
 ref. Every body is checked against ``queues.toml`` ``[queues.work.schema]``, including undeclared
-keys. The reader selects only
-v2 events or proof-bearing v3 events covered by the latest valid post-chain
-``chain-seal`` manifest; an unsealed prefix leaves the previous complete
+keys. Converted v2–v5 events require a valid post-chain ``chain-seal``
+manifest; an unsealed prefix leaves the previous complete
 view in use, or fails closed when no prior view exists. A seal verifies the
 converted manifest and links, not lifecycle completeness: replay the full
 sealed/live chain before ranking it against archival views, and refuse invalid
@@ -42,8 +41,9 @@ interleaving with an incomplete generation fail closed.
 ``project_query_pages(pages, item, schema)`` replays role-authorized
 ``queue_query`` results for one item without CLI or configuration access. Pass
 ``(cursor_used, result)`` pairs for one unchanged query from start to exhaustion
-and supply the declared work schema. Queries that may contain live
-outside-fact resolutions must select the kernel ``at`` metadata. It ignores
+and supply the declared work schema. Select kernel ``at`` metadata to expose
+native seed creation times; it is required for live outside-fact resolutions.
+The reader ignores
 visible rows for other items and fails closed on removed rows or null messages
 with unavailable attribution, except for an older inventory or archival-chain
 candidate explicitly superseded by a later live host v2 projection for the same
@@ -77,7 +77,12 @@ completion with a reason at ``MAX_REVISIONS`` and no proof fields.
 A done item reopens only through an audited challenge; that transition cannot
 retain holder/snapshot state, while transitions omit completion proof
 fields except for an evidenced ``mizu:wait-resolution-v1`` event. Dropped work can
-only be corrected to done. A seed's ``origin`` is immutable. Host-authored
+only be corrected to done. A seed's ``origin`` and ``created_at`` are immutable.
+Only host-authored item projections can carry an explicit ``created_at``;
+converted chains put it on the seed only. For a native ``role:worker`` seed,
+replay uses authenticated row ``at`` when available, not a value from its body.
+Both sources must be timezone-aware ISO timestamps. Old conversions and native
+rows lacking that metadata keep the field absent. Host-authored
 archival history preserves title and optional description exactly; an
 authenticated live ``role:worker`` transition may revise them only when both
 the previous and next states are active; omitting the optional ``body``
@@ -117,16 +122,16 @@ overlays cannot change the
 holder, and completion metadata cannot claim one.
 Host-authored archival rows remain projections and keep their recorded holder.
 Duplicate message ids, unknown kinds, duplicate seeds, gaps, conflicts and
-malformed or unbounded values fail closed. A v2, proof-bearing v3 or
-smoke-reference v4 chain is selected only after a matching post-chain seal
+malformed or unbounded values fail closed. A v2–v5 chain is selected only after
+a matching post-chain seal
 validates; an unsealed prefix leaves the prior complete view selected. Version-2 seals
 restore audited reopen markers for archival done-to-open transitions. Live
 challenges require a proof-bearing prior completion, authenticated worker
 author and bounded reason. Explicitly linked live descendants extend a sealed
 chain; forks and unlinked events fail closed.
 The result is one current view per item, sorted by id, with the fields of its
-latest declared body plus parsed ``wait``, bound ``wait_resolution`` and
-verified ``reopen`` when present.
+latest declared body, preserved seed fields, parsed ``wait``, bound
+``wait_resolution`` and verified ``reopen`` when present.
 """
 from __future__ import annotations
 
@@ -145,10 +150,9 @@ from pathlib import Path
 from convert_work import (
     CHAIN_SEAL_REASON, WAIT_RESOLUTION_REASON, ConversionError, IDENTIFIER, ITEM_ID,
     MAX_EVENT_BYTES, MAX_REOPEN_EVENTS, MAX_REOPEN_REV, MAX_REVISIONS, MAX_TEXT,
-    MESSAGE_ID, bounded, canonical, chain_manifest, chain_message_id,
-    chain_message_id_v3, chain_message_id_v4, chain_seal_id, cli, declaration, declared,
-    integer, inventory_version, legacy_chain_message_id, smoke_refs_field,
-    origin_field, reject_constant, scope_field, validate,
+    MESSAGE_ID, bounded, canonical, chain_event_version, chain_manifest,
+    chain_seal_id, cli, declaration, declared, integer, inventory_version,
+    origin_field, reject_constant, scope_field, smoke_refs_field, timestamp, validate,
 )
 
 from mizu.completion_evidence import (
@@ -348,6 +352,8 @@ def checked_body(row: dict, schema: dict) -> dict:
         scope_field(body["scope"])
     if body.get("kind") not in KINDS:
         raise ConversionError("unknown work message kind")
+    if "created_at" in body and (body["kind"] != "item" or row.get("author") != "host"):
+        raise ConversionError("work created_at is only valid on host-authored item messages")
     if "smoke_refs" in body:
         if body["kind"] not in {"item", "transition"}:
             raise ConversionError("work smoke_refs are only valid on item or transition messages")
@@ -406,10 +412,7 @@ def checked_seal(row: dict, body: dict) -> dict:
                     or type(challenged_rev) is not int or not isinstance(challenger, str)
                     or not IDENTIFIER.fullmatch(challenger) or not isinstance(reason_digest, str)
                     or not re.fullmatch(r"[0-9a-f]{64}", reason_digest)
-                    or identifier not in (
-                            chain_message_id(body["item"], event_rev, "transition"),
-                            chain_message_id_v3(body["item"], event_rev, "transition"),
-                            chain_message_id_v4(body["item"], event_rev, "transition"))
+                    or chain_event_version(body["item"], event_rev, "transition", identifier) < 2
                     or identifier in seen):
                 raise ConversionError("malformed chain-seal reopen values")
             previous_rev = event_rev
@@ -575,19 +578,16 @@ def is_digest(value) -> bool:
 
 def checked_instant(value, source: str) -> dt.datetime:
     """Parse one bounded, timezone-aware kernel timestamp or fail closed."""
-    if not isinstance(value, str) or len(value) > 64:
-        raise ConversionError(f"{source} timestamp is unavailable")
     try:
-        instant = dt.datetime.fromisoformat(value)
-    except (ValueError, OverflowError):
-        instant = None
-    if instant is None or instant.tzinfo is None or instant.utcoffset() is None:
-        raise ConversionError(f"{source} timestamp is unavailable")
-    return instant
+        return timestamp(value, source)
+    except ConversionError:
+        raise ConversionError(f"{source} timestamp is unavailable") from None
 
 
 def terminal_digest_of(view: dict) -> str:
-    """SHA-256 of one terminal projection's canonical JSON (with trailing LF)."""
+    """Hash terminal state without creation metadata to preserve existing proof digests."""
+    if "created_at" in view:
+        view = {name: value for name, value in view.items() if name != "created_at"}
     return hashlib.sha256(canonical(view)).hexdigest()
 
 
@@ -711,6 +711,9 @@ def replay_item(events: list[tuple[dict, dict]], schema: dict,
                 raise ConversionError("work item seed is not at revision 1")
             check_live_seed(row, body)
             current = dict(body)
+            if row.get("author") == "role:worker" and (created_at := row.get("at")) is not None:
+                checked_instant(created_at, "work seed created_at")
+                current["created_at"] = created_at
             record_state(state_timeline, current["rev"], current["status"],
                          None, row["seq"])
             blocked_wait_pending = current["status"] == "blocked"
@@ -788,8 +791,9 @@ def replay_item(events: list[tuple[dict, dict]], schema: dict,
                 raise ConversionError("chain-seal reopen marker does not name a challenge")
             check_live_transition(current, row, body, resolution)
             replacement = dict(body)
-            if "origin" in current:
-                replacement["origin"] = current["origin"]
+            for name in ("origin", "created_at"):
+                if name in current:
+                    replacement[name] = current[name]
             if reopening:
                 replacement["reopen"] = marker
             if resolution is not None:
@@ -1005,11 +1009,10 @@ def prior_complete_view(legacy: list[tuple[dict, dict]],
     return None
 
 
-def non_live_message_ids(v2_ids: set[str], v3_ids: set[str], v4_ids: set[str],
-                         seal_ids: set[str], legacy_ids: set[str],
+def non_live_message_ids(sealed_versions: dict[str, int], other_archives: set[str],
                          inventory_ids: set[str]) -> set[str]:
-    """Combine already classified archive ids once before native-row filtering."""
-    return set().union(v2_ids, v3_ids, v4_ids, seal_ids, legacy_ids, inventory_ids)
+    """Combine archive ids once before native-row filtering."""
+    return other_archives.union(sealed_versions, inventory_ids)
 
 
 def index_state_events(index: StateEvents, events: Iterable[tuple[dict, dict]]) -> None:
@@ -1054,17 +1057,12 @@ def _replay(messages, schema: dict, *, snapshot_lookup: FactLookup | None,
             include_selected_events: bool = False) -> tuple[list[dict], StateEvents, dict, dict[str, str]]:
     """Validate the lifecycle first, then let the reader prove continuation edges."""
     seen: set[str] = set()
-    v2_events: dict[str, list[tuple[dict, dict]]] = {}
-    v3_events: dict[str, list[tuple[dict, dict]]] = {}
-    v4_events: dict[str, list[tuple[dict, dict]]] = {}
+    sealed_events: dict[str, dict[int, list[tuple[dict, dict]]]] = {}
     seals: dict[str, list[tuple[dict, dict, dict]]] = {}
     legacy_events: dict[str, list[tuple[dict, dict]]] = {}
     inventories: dict[str, list[tuple[dict, dict]]] = {}
-    v2_ids: set[str] = set()
-    v3_ids: set[str] = set()
-    v4_ids: set[str] = set()
-    seal_ids: set[str] = set()
-    legacy_ids: set[str] = set()
+    sealed_versions: dict[str, int] = {}
+    other_archives: set[str] = set()
     inventory_ids: set[str] = set()
     all_items: dict[str, list[tuple[dict, dict]]] = {}
     for index, raw in enumerate(messages):
@@ -1076,33 +1074,29 @@ def _replay(messages, schema: dict, *, snapshot_lookup: FactLookup | None,
         body = checked_body(row, schema)
         item, rev, kind = body["item"], body["rev"], body["kind"]
         all_items.setdefault(item, []).append((row, body))
-        if kind in EVENT_KINDS and message_id == chain_message_id_v4(item, rev, kind):
-            v4_events.setdefault(item, []).append((row, body))
-            v4_ids.add(message_id)
-        elif kind in EVENT_KINDS and message_id == chain_message_id_v3(item, rev, kind):
-            v3_events.setdefault(item, []).append((row, body))
-            v3_ids.add(message_id)
-        elif kind in EVENT_KINDS and message_id == chain_message_id(item, rev, kind):
-            v2_events.setdefault(item, []).append((row, body))
-            v2_ids.add(message_id)
-        elif kind in EVENT_KINDS and message_id == legacy_chain_message_id(item, rev, kind):
+        version = chain_event_version(item, rev, kind, message_id)
+        if version >= 2:
+            sealed_events.setdefault(item, {}).setdefault(version, []).append((row, body))
+            sealed_versions[message_id] = version
+        elif version == 1:
             legacy_events.setdefault(item, []).append((row, body))
-            legacy_ids.add(message_id)
+            other_archives.add(message_id)
         elif (kind == "transition" and body.get("reason") == CHAIN_SEAL_REASON
               and not work_open_requests.is_request_transition(row, body)):
             seals.setdefault(item, []).append((row, body, checked_seal(row, body)))
-            seal_ids.add(message_id)
+            other_archives.add(message_id)
         else:
             version = inventory_version(body, message_id, row.get("refs"))
-            if version:
-                inventory_ids.add(message_id)
-                # A removed standalone v1 successor could expire while an
-                # older v1 projection survives, so v1 is never a fallback.
-                if version == 2:
-                    inventories.setdefault(item, []).append((row, body))
+            if not version:
+                continue
+            inventory_ids.add(message_id)
+            # A removed standalone v1 successor could expire while an
+            # older v1 projection survives, so v1 is never a fallback.
+            if version == 2:
+                inventories.setdefault(item, []).append((row, body))
 
-    non_live_ids = non_live_message_ids(
-        v2_ids, v3_ids, v4_ids, seal_ids, legacy_ids, inventory_ids)
+    non_live_ids = non_live_message_ids(sealed_versions, other_archives, inventory_ids)
+
     for item_rows in all_items.values():
         for row, _body in item_rows:
             author = row.get("author")
@@ -1198,13 +1192,11 @@ def _replay(messages, schema: dict, *, snapshot_lookup: FactLookup | None,
     timeline_index: dict[str, list] = {}
     items = set(all_items) | set(seals)
     for item in sorted(items):
-        versions = {2: v2_events.get(item, []), 3: v3_events.get(item, []),
-                    4: v4_events.get(item, [])}
+        versions = sealed_events.get(item, {})
         complete = []
         for seal in seals.get(item, []):
             last_id = seal[2]["last"]
-            version = (4 if last_id in v4_ids else 3 if last_id in v3_ids
-                       else 2 if last_id in v2_ids else 0)
+            version = sealed_versions.get(last_id, 0)
             events = versions.get(version, [])
             before = [(row, body) for row, body in events if row["seq"] < seal[0]["seq"]]
             markers = validate_sealed_events(seal, before)
@@ -1246,7 +1238,7 @@ def _replay(messages, schema: dict, *, snapshot_lookup: FactLookup | None,
             if (not live_rows and selected[3]
                     and selected[3][-1][0]["id"] == latest[2]["last"]):
                 selected_seals[item] = seal_row["id"]
-        elif any(versions.values()):
+        elif versions:
             if live_rows:
                 raise ConversionError("live work events require a complete sealed converted chain")
             selected = prior_complete_view(legacy, inventory, schema, inventory_ids,

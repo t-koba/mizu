@@ -52,10 +52,14 @@ changes. Only evidence-bearing wait resolutions and
 [operator open requests](#work_open_requests) add a second ref. Replay verifies these links so
 unlinked events and forks are refused rather than creating a view a fact reader
 cannot traverse. Replay permits a done-to-open edge only with an audited
-challenge and allows a dropped item to be corrected only to done. Origin is
-immutable. Host-authored archival chains preserve title and optional description
-exactly; an authenticated live `role:worker` transition may revise them only
-when both its previous and next states are active (`open`, `doing`, `blocked`).
+challenge and allows a dropped item to be corrected only to done. Origin and
+creation time are immutable. Explicit `created_at` is allowed only on host
+inventory item messages or converted chain seeds; it must be a timezone-aware
+ISO timestamp. A native `role:worker` seed takes its creation time from trusted
+kernel `at` metadata when present, never its own body. Omit the field in
+legacy views without a source time. Host-authored archival chains preserve title
+and optional description exactly. An authenticated live `role:worker` transition
+may revise them only when both states are active (`open`, `doing`, `blocked`).
 Its optional `body` description is cleared when omitted. Terminal transitions,
 reopens and
 completions preserve the latest content, and any repeated origin must match
@@ -209,7 +213,8 @@ open transition releases the holder. Replay verifies only these live proofs:
 - `object_resolved`: the wait's `subject` is `{type: "work_item", id: ITEM_ID}`.
   Evidence `{event, rev, state, digest}` names the same item in `event`, and
   binds the exact terminal projection's revision, `done` or `dropped`
-  state, and SHA-256 of its canonical replayed JSON (including the trailing LF).
+  state, and SHA-256 of its canonical replayed JSON (including the trailing LF,
+  excluding the added `created_at` field so existing terminal proof digests stay stable).
   The target thread must fully replay so that projection is the target's last
   validated state before the resolution sequence and is proven complete before
   that sequence in `work` order, including any required chain seal. A prior

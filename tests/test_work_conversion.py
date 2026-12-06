@@ -64,7 +64,7 @@ def capture_main(main, argv):
 
 
 def chain_id(item, rev, kind):
-    seed = json.dumps(["work-item-chain-conversion-v2", item, rev, kind],
+    seed = json.dumps(["work-item-chain-conversion-v5", item, rev, kind],
                       separators=(",", ":"), ensure_ascii=False).encode("utf-8")
     return hashlib.sha256(seed).hexdigest()[:32]
 
@@ -160,10 +160,12 @@ class WorkConversion(Fixture):
 
         self.assertEqual(by_item[opened]["body"], {
             "kind": "item", "item": opened, "rev": 1, "title": "Open item",
-            "status": "open", "body": "Open description", "scope": "Open scope"})
+            "status": "open", "body": "Open description", "scope": "Open scope",
+            "created_at": self.store.get(opened)["created_at"]})
         self.assertEqual(by_item[doing]["body"], {
             "kind": "item", "item": doing, "rev": 2, "title": "Doing item",
-            "status": "doing", "body": "Doing description", "holder": "role:worker"})
+            "status": "doing", "body": "Doing description", "holder": "role:worker",
+            "created_at": self.store.get(doing)["created_at"]})
         self.assertEqual(by_item[dropped]["body"], {
             "kind": "item", "item": dropped, "rev": 2, "title": "Dropped item",
             "status": "dropped", "body": "Dropped description",
@@ -196,7 +198,9 @@ class WorkConversion(Fixture):
         self.assertEqual(second.returncode, 0, second.stderr)
         self.assertEqual(self.messages(), before)
         self.assertEqual([(r["id"], r["refs"]) for r in before],
-                         [(legacy, []), (expected_id(body, [legacy]), [legacy])])
+                         [(legacy, []), (expected_id(
+                             {**body, "created_at": self.store.get(item)["created_at"]}, [legacy]),
+                             [legacy])])
 
         # A later source revision creates a new projection which links the
         # older snapshots; the exact evidence is stable on retry.
@@ -399,7 +403,8 @@ class WorkConversion(Fixture):
         # remain readable from stored seeds, so test that shape at the emitter.
         structured = {"message": message_id, "kind": "proposal"}
         body = load_script().chain_body(
-            {"title": "Structured origin", "status": "open", "origin": structured},
+            {"title": "Structured origin", "status": "open", "origin": structured,
+             "created_at": "2030-01-01T00:00:00+00:00"},
             "wi_" + "b" * 32, 1, "item", SCHEMA)
         self.assertEqual(body["origin"], canonical(structured).decode("utf-8"))
         self.assertEqual(json.loads(body["origin"]), structured)
@@ -424,7 +429,7 @@ class WorkConversion(Fixture):
 
         converter = load_script()
         planned = converter.chain_plan(self.project.root, item, SCHEMA)[1]
-        self.assertTrue(all(row["id"] == converter.chain_message_id_v4(
+        self.assertTrue(all(row["id"] == converter.chain_message_id_v5(
             item, row["body"]["rev"], row["body"]["kind"])
                             for row in planned[:-1]))
         self.assertTrue(converter._archival_chain_candidate(
@@ -438,11 +443,12 @@ class WorkConversion(Fixture):
         self.assertEqual(json.loads(wait["body"]["body"])["smoke_refs"], [refs[1]])
 
         # Previously emitted v2 bodies remain immutable. Reconstruct that
-        # generation without refs, then prove the newer v4 chain wins replay.
+        # generation without smoke refs or created_at, then prove v5 wins replay.
         old_events = []
         previous = None
         for event in planned[:-1]:
             body = copy.deepcopy(event["body"])
+            body.pop("created_at", None)
             body.pop("smoke_refs", None)
             if body["kind"] == "wait":
                 payload = json.loads(body["body"])
@@ -483,7 +489,7 @@ class WorkConversion(Fixture):
         self.assertEqual(replayed["smoke_refs"], [refs[2]])
         self.assertEqual(replayed["wait"]["smoke_refs"], [refs[1]])
 
-    def test_smoke_ref_v4_chain_keeps_completion_reopen_markers(self):
+    def test_smoke_ref_v5_chain_keeps_completion_reopen_markers(self):
         from mizu import smoke_retention
         from mizu.fs import now
 
@@ -508,7 +514,7 @@ class WorkConversion(Fixture):
         transition = next(row for row in rows
                           if row["body"]["kind"] == "transition"
                           and row["body"]["rev"] == reopened["rev"])
-        self.assertEqual(transition["id"], convert_work.chain_message_id_v4(
+        self.assertEqual(transition["id"], convert_work.chain_message_id_v5(
             item, reopened["rev"], "transition"))
         seal = next(row for row in rows if row["body"].get("reason") ==
                     convert_work.CHAIN_SEAL_REASON)
@@ -652,10 +658,11 @@ class WorkConversion(Fixture):
                          hashlib.sha256(canonical(bundle)).hexdigest())
 
         converter = load_script()
-        self.assertEqual(rows[0]["id"], converter.chain_message_id_v3(item, 1, "item"))
+        self.assertEqual(rows[0]["id"], converter.chain_message_id_v5(item, 1, "item"))
         old_events = []
         for row in rows[:-1]:
             body = copy.deepcopy(row["body"])
+            body.pop("created_at", None)
             if body.get("kind") == "transition" and body.get("rev") == opened["rev"]:
                 body["reason"] = opened["reason"]
                 body.pop("proof", None)
@@ -847,6 +854,10 @@ class WorkConversion(Fixture):
                     for row in event_rows}
         self.assertEqual((by_event[(1, "item")]["body"], by_event[(1, "item")]["scope"]),
                          (description, scope))
+        created = self.store.get(item)["created_at"]
+        self.assertEqual(event_rows[0]["body"]["created_at"], created)
+        for row in rows[1:]:
+            self.assertNotIn("created_at", row["body"])
         self.assertEqual(by_event[(3, "transition")]["reason"], reason)
         self.assertEqual(by_event[(3, "wait")]["body"],
                          json.dumps(wait, ensure_ascii=False, sort_keys=True,
@@ -861,6 +872,16 @@ class WorkConversion(Fixture):
         self.assertEqual(viewed.returncode, 0, viewed.stderr)
         view = json.loads(viewed.stdout)["items"][0]
         self.assertEqual(view["snapshot"], by_event[(6, "transition")]["snapshot"])
+        self.assertEqual(view["created_at"], created)
+        # A source revision may not substitute another valid creation time.
+        revision = self.project.root / "work-items" / item / "2.json"
+        original = revision.read_bytes()
+        revision.write_bytes(canonical({**json.loads(original), "created_at": "2030-01-01T00:00:00Z"}))
+        try:
+            with self.assertRaisesRegex(convert_work.ConversionError, "immutable creation data"):
+                convert_work.chain_plan(self.project.root, item, SCHEMA)
+        finally:
+            revision.write_bytes(original)
         self.assertEqual(by_event[(2, "transition")]["holder"], "role:worker")
         self.assertNotIn("holder", by_event[(6, "completion")])
         for row in rows:
@@ -886,12 +907,13 @@ class WorkConversion(Fixture):
         self.assertEqual(self.messages(), rows)
         self.assertEqual(self.seed_fingerprint(), before_files)
 
-    def test_v2_chain_is_selected_over_immutable_inventory_and_v1_projections(self):
+    def test_v5_chain_is_selected_over_immutable_inventory_and_v1_projections(self):
         item = self.make_item("migration", "Migration", "Full description")
         inventory = self.convert()
         self.assertEqual(inventory.returncode, 0, inventory.stderr)
         planned = load_script().chain_plan(self.project.root, item, SCHEMA)[1]
-        seed_body = planned[0]["body"]
+        seed_body = {key: value for key, value in planned[0]["body"].items()
+                     if key != "created_at"}
         legacy_id = legacy_chain_id(item, 1, "item")
         legacy = self.cli_json("queue", "sample", "write", "work", "--body",
                                json.dumps(seed_body, ensure_ascii=False), "--id", legacy_id,
@@ -901,7 +923,7 @@ class WorkConversion(Fixture):
         converted = self.convert_chain(item)
         self.assertEqual(converted.returncode, 0, converted.stderr)
         rows = self.messages()
-        self.assertEqual(len(rows), 4)  # inventory, prior v1 chain seed, v2 seed and seal
+        self.assertEqual(len(rows), 4)  # inventory, prior v1 chain seed, v5 seed and seal
         retained = next(row for row in rows if row["id"] == legacy_id)
         self.assertEqual(retained["body"], seed_body)
         self.assertEqual(retained.get("refs", []), [])
@@ -1143,6 +1165,14 @@ class WorkConversion(Fixture):
 
 
 class InventoryQueryRules(unittest.TestCase):
+    def test_inventory_requires_an_aware_creation_timestamp_when_supplied(self):
+        row = {"id": "wi_" + "a" * 32, "rev": 1, "status": "open", "title": "Title"}
+        for fields in ({"created_at": None}, {"created_at": "not a time"},
+                       {"created_at": "2030-01-01T00:00:00"}):
+            with self.subTest(fields=fields), self.assertRaisesRegex(
+                    convert_work.ConversionError, "created_at.*timestamp"):
+                convert_work.inventory_body({**row, **fields}, SCHEMA)
+
     def test_complete_cursor_view_and_count_are_required(self):
         module = load_script()
         body = {"kind": "item", "item": "wi_" + "a" * 32, "rev": 1,

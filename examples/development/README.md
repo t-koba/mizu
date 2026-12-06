@@ -146,10 +146,11 @@ nothing here specially.
   pages through every open and closed work item before appending deterministic
   `work` messages. `--limit` and `--closed` are per-page sizes (1–100; defaults
   25 and 10), not inventory caps. Keep both the source and the work queue
-  quiesced through conversion. Inventory fields are previews, so the result
-  is a projection, not a lossless conversion. It uses a non-consuming, indexed
-  host `queue_query` (at most 64 pages per item) to find every older host-authored
-  v1/v2 inventory projection and v1/v2 archival chain event or seal that replay
+  quiesced through conversion. Use the development `work` declaration. Inventory
+  text fields are previews, and `created_at` is copied from the source row only
+  when present (the closed CLI inventory omits it). Inventory uses a non-consuming,
+  indexed host `queue_query` (at most 64 pages per item) to find every older host-authored
+  v1/v2 inventory projection and v1–v5 archival chain event or seal that replay
   could select. The v2 id binds the body and exact ordered `refs` list. Those
   refs keep a removed projection's tombstone visible while any older candidate
   identity survives. Incomplete coverage or more candidates than the
@@ -171,12 +172,11 @@ nothing here specially.
   item's provenance as a canonical-JSON `origin`. Before reading the chain or
   writing queue messages, it requires DIR to resolve to the project selected
   by `MIZU_CONFIG` (or the platform default), preventing same-name config
-  mismatches. Full-chain events use versioned v2 ids; when a validated source
-  `wait_resolution` adds proof fields, the converter uses a distinct v3 id
-  generation so append-only queues retain older v2 bodies. Histories with
-  item or wait smoke refs use v4 ids and carry refs on item/transition events
-  or within the canonical wait payload; readers validate unique exact 32-hex
-  IDs, with at most 64 per field. Events link to their predecessor.
+  mismatches. All new chains use v5 identities and carry the source `created_at`
+  only on the seed. Prior v1–v4 chains remain replayable and are not rewritten;
+  timestamps missing from them stay absent. Events link to their predecessor.
+  Smoke refs stay on item/transition events or in canonical wait payloads and
+  must be unique exact 32-hex IDs, with at most 64 per field.
   `work_smoke_refs.collect_refs()` is a pure pre-cutover projection over an
   exhausted, global (`item=None`) `work_catalog.project_catalog` result; it
   checks the explicit `item_filter` marker before pinning item and wait refs
@@ -186,9 +186,12 @@ nothing here specially.
   not wired into runtime retention or an authority switch. `work_ready.py`
   projects only the globally catalogued no-wait cohort (role-visible open work
   and held doing work), preserving role capacity with deterministic status/item-ID
-  ordering and bounded cursors. The catalog does not preserve the store's source
-  creation time, so the helper reports `ordering_basis="status_item_id_v1"` and
-  `runtime_parity=false`; it does not claim the store's creation-time ordering.
+  ordering and bounded cursors. The catalog exposes `created_at` through its
+  replayed `view` when known: host conversion copies the source time, while a
+  native worker seed uses authenticated kernel `at` metadata, not a worker body
+  claim. Replay requires timezone-aware ISO timestamps and never takes a new
+  timestamp from a transition. Readiness does not use that field: it reports
+  `ordering_basis="status_item_id_v1"` and `runtime_parity=false`.
   It excludes role-visible blocked or wait-bearing items, reports
   `unsupported_count`, and sets `coverage_complete` false when any are present;
   it never substitutes for wait-liveness evaluation or live readiness. Both
@@ -209,7 +212,7 @@ nothing here specially.
   ordinary live events must reference the current tail;
   the first links to the final converted event, never the seal. Forks and
   malformed same-item links fail closed. After cutover, new facts use the selected
-  converted chain identity (v2, v3 or v4); prior fact references are not rewritten.
+  converted chain identity; prior fact references are not rewritten.
   A completion carries the canonical-JSON `proof_bundle` string beside its
   `proof` digest, so the
   attested evidence stays inspectable after the store is retired. The bundle
@@ -280,7 +283,7 @@ nothing here specially.
   proven empty source) and exhausts both open and closed cursors, at most 100
   rows per page, on the quiesced source. It replays each
   stored chain into the same declared current view as the queue, requires
-  every deterministic event and final seal with matching ids, bodies and
+  every current-generation (v5) event and final seal with matching ids, bodies and
   predecessor refs, and compares both views as exact canonical JSON restricted
   to the inventoried ids. Inconsistent or lost pages, duplicate or malformed
   ids, missing chains, malformed rows, extra queue items and mismatches all

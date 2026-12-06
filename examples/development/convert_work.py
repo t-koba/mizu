@@ -36,8 +36,10 @@ inventory exposes bounded ``description_preview``, ``scope_preview`` and
 ``body``/``scope``/``reason`` when present, with no undeclared truncation flags.
 It exposes no ``checks``, so that declared field is omitted. A work-item holder
 is a role name in the store and becomes a ``role:`` principal in the message.
-Closed rows carry ``snapshot_id``, mapped to the declared ``snapshot`` digest;
-open rows do not expose one. Every row is validated before the first append;
+Open inventory rows carry the source ``created_at`` verbatim as an aware ISO
+instant; the CLI's closed rows omit it (use chain mode for closed creation
+times). Closed rows carry ``snapshot_id`` mapped to ``snapshot``; open rows do
+not expose one. Every row is validated before the first append;
 a malformed row, invalid JSON or a CLI failure stops the run with a bounded
 error.
 
@@ -62,22 +64,20 @@ store's durable shape and the declared schema before any append. Revisions
 must be contiguous from 2 to the highest numbered file, with no unknown or
 unsafe directory entries, matching the store's fail-closed replay rule. Ids
 are SHA-256 over compact JSON ``[chain tag, item id, revision, kind]`` (first
-32 hex characters), with a v2 tag distinct from inventory and earlier chain
-ids, so adding references does not change any existing v1 retry fingerprint.
-Histories carrying a source ``wait_resolution`` use a distinct v3 tag; histories
-carrying item or wait smoke refs use a distinct v4 tag so changed bodies never
-reuse an existing message id. The declared ``smoke_refs`` list on item and
+32 hex characters). All new chains use the v5 tag because the seed alone
+carries the source ``created_at``. This preserves the retry fingerprints of
+v1–v4 events. The declared ``smoke_refs`` list on item and
 transition events and inside canonical wait payloads preserves live retention
 pins. Each event after the seed directly references its predecessor, making
 transitions, waits and completions discoverable with ``message_refs``. The
-userland ``work_view.py`` selects the newest complete v2/v3/v4 chain for an
+userland ``work_view.py`` selects the newest complete sealed v2–v5 chain for an
 item and keeps older projections archival without deleting them. Version-2 seal manifests bind each
 audited completion reopen's event id, revision, challenger and reason digest; the reopen event body and id stay unchanged, so
 retrying an already-emitted chain remains safe. Older version-1 seals remain
 readable, but a markerless done-to-open history cannot pass replay. After a
-cutover, new facts use the selected converted chain identity (v2, v3 or v4);
-existing facts are not rewritten. Store-only bookkeeping without a declared
-counterpart (timestamps, ordinary transition actors and delivery-binding
+cutover, new facts use the selected converted chain identity; existing facts
+are not rewritten. Store-only bookkeeping without a declared counterpart
+(update timestamps, ordinary transition actors and delivery-binding
 details) is not renamed or invented; declared completion proof fields are
 carried by the event mapping. A completion reopen's original challenger is the explicit exception
 carried in the seal. A completion carries both the canonical SHA-256 digest
@@ -87,7 +87,8 @@ the declared `proof_bundle` string, bounded to the durable event ceiling, so a
 reader can inspect what was attested after the dedicated store is retired.
 
 Inventory mode also reads the declared queue through a non-consuming indexed
-query; chain mode reads one stored history. Both append only host-authored
+query; chain mode reads one stored history. Both require the development work
+queue declaration and append only host-authored
 archival messages and change no runtime authority: the dedicated work-item store
 remains authoritative until cutover. There is no runtime dual-write or product
 migration command.
@@ -114,6 +115,7 @@ INVENTORY_QUERY_PAGES = 64
 CHAIN_TAG = "work-item-chain-conversion-v2"
 RESOLVED_CHAIN_TAG = "work-item-chain-conversion-v3"
 SMOKE_CHAIN_TAG = "work-item-chain-conversion-v4"
+CREATED_CHAIN_TAG = "work-item-chain-conversion-v5"
 CHAIN_SEAL_TAG = "work-item-chain-seal-v1"
 CHAIN_SEAL_REASON = "chain-seal-v1"
 WAIT_RESOLUTION_REASON = "mizu:wait-resolution-v1"
@@ -275,11 +277,14 @@ def declaration() -> dict:
 
 def validate(value: object, spec: dict, where: str) -> None:
     """Enforce the declared shape of one emitted field, using its own bounds."""
+    kind = spec.get("type")
+    if kind == "instant":
+        timestamp(value, where)
+        return
     if value is None:
         if spec.get("required"):
             raise ConversionError(f"{where} is required")
         return
-    kind = spec.get("type")
     if kind == "string":
         if not isinstance(value, str) or len(value) > spec.get("max", 1 << 20):
             raise ConversionError(f"{where} exceeds its declared string bound")
@@ -385,8 +390,24 @@ def chain_message_id_v4(item: str, rev: int, kind: str) -> str:
     return _identity(SMOKE_CHAIN_TAG, item, rev, kind)
 
 
+def chain_message_id_v5(item: str, rev: int, kind: str) -> str:
+    """Use a fresh generation for chains carrying the source creation time."""
+    return _identity(CREATED_CHAIN_TAG, item, rev, kind)
+
+
 def legacy_chain_message_id(item: str, rev: int, kind: str) -> str:
     return _identity("work-item-chain-conversion-v1", item, rev, kind)
+
+
+def chain_event_version(item: str, rev: int, kind: str, identifier: str) -> int:
+    """Classify deterministic chain events independently of their author."""
+    if kind in CHAIN_EVENT_KINDS:
+        versions = (legacy_chain_message_id, chain_message_id, chain_message_id_v3,
+                    chain_message_id_v4, chain_message_id_v5)
+        for version in range(len(versions), 0, -1):
+            if identifier == versions[version - 1](item, rev, kind):
+                return version
+    return 0
 
 
 def chain_manifest(messages: list[dict], reopens: list[list] | None = None) -> dict:
@@ -425,6 +446,8 @@ def inventory_body(row: object, schema: dict) -> dict:
         raise ConversionError("malformed inventory row: status is not a string")
 
     body = {"kind": "item", "item": item, "rev": rev, "title": title, "status": status}
+    if "created_at" in row:
+        body["created_at"] = row["created_at"]
     preview(row, ("description", "description_preview"), "body", body, schema)
     preview(row, ("scope", "scope_preview"), "scope", body, schema)
     preview(row, ("reason", "reason_preview"), "reason", body, schema)
@@ -456,13 +479,8 @@ def _archival_chain_candidate(body: dict, identifier: str) -> bool:
         return False
     if kind == "transition" and body.get("reason") == CHAIN_SEAL_REASON:
         return True
-    if (isinstance(kind, str) and type(rev) is int and 1 <= rev <= MAX_REVISIONS
-            and kind in CHAIN_EVENT_KINDS):
-        return identifier in (legacy_chain_message_id(item, rev, kind),
-                              chain_message_id(item, rev, kind),
-                              chain_message_id_v3(item, rev, kind),
-                              chain_message_id_v4(item, rev, kind))
-    return False
+    return (isinstance(kind, str) and type(rev) is int and 1 <= rev <= MAX_REVISIONS
+            and chain_event_version(item, rev, kind, identifier) > 0)
 
 
 def inventory_candidates(store: QueueStore, item: str) -> dict[str, dict]:
@@ -758,15 +776,16 @@ def text_field(value: object, where: str, *, limit: int = MAX_TEXT) -> str:
     return value
 
 
-def timestamp(value: object, where: str) -> None:
-    if not isinstance(value, str):
+def timestamp(value: object, where: str) -> dt.datetime:
+    if not isinstance(value, str) or len(value) > 64:  # Declared instant bound.
         raise ConversionError(f"{where} is not a timestamp")
     try:
         moment = dt.datetime.fromisoformat(value)
-    except (ValueError, TypeError):
+    except (ValueError, OverflowError):
         raise ConversionError(f"{where} is not a timestamp") from None
-    if moment.tzinfo is None:
+    if moment.tzinfo is None or moment.utcoffset() is None:
         raise ConversionError(f"{where} is not an aware timestamp")
+    return moment
 
 
 def scope_field(value: object) -> None:
@@ -1070,6 +1089,8 @@ def chain_body(record: dict, item: str, rev: int, kind: str, schema: dict,
     """Build one declared body from a stored record, without guessing values."""
     body = {"kind": kind, "item": item, "rev": rev, "title": record["title"]}
     body["status"] = status if status is not None else record["status"]
+    if kind == "item":
+        body["created_at"] = record.get("created_at")
     if payload is not None:
         body["body"] = payload
     elif "description" in record:
@@ -1144,20 +1165,12 @@ def chain_plan(root: Path, item: str, schema: dict) -> tuple[str, list[dict]]:
     messages = []
     reopens = []
     previous_id = None
-    has_smoke_refs = any(
-        "smoke_refs" in record
-        or (isinstance(record.get("wait"), dict) and "smoke_refs" in record["wait"])
-        for record in chain
-    )
-    message_id = (chain_message_id_v4 if has_smoke_refs else
-                  chain_message_id_v3 if any("wait_resolution" in record for record in chain) else
-                  chain_message_id)
 
     def append(record: dict, kind: str, **kwargs) -> None:
         nonlocal previous_id
         rev = kwargs.pop("rev", record["rev"])
         body = chain_body(record, item, rev, kind, schema, **kwargs)
-        current = {"id": message_id(item, rev, kind), "body": body}
+        current = {"id": chain_message_id_v5(item, rev, kind), "body": body}
         if previous_id is not None:
             current["refs"] = [previous_id]
         messages.append(current)

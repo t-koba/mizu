@@ -12,9 +12,9 @@ runtime readiness and prompt projections still consume that store. The
 queue-backed `examples/development/work_ready.py` is only a conservative
 pre-cutover projection of role-visible no-wait items: it reports excluded
 blocked or wait-bearing items as unsupported and is not a replacement for
-wait-liveness evaluation. Its status/item-ID ordering is deterministic but does
-not reproduce store creation-time ordering, which the catalog does not retain;
-its result explicitly denies runtime parity. The development queue converter,
+wait-liveness evaluation. Its status/item-ID ordering does not use the catalog's
+optional `created_at` or reproduce store creation-time ordering; its result
+explicitly denies runtime parity. The development queue converter,
 replay view, no-wait readiness projection, and verification gate are
 preparation, not a runtime switch or dual-write path. Completion requires an explicit,
 verified cutover to the declared work queue and deletion of the dedicated
@@ -217,20 +217,19 @@ shipped `work` declaration uses `retain_days = 0`, so age does not expire an
 unresolved latest wait or transition; only host/operator explicit removal is
 granted before cutover, and only when no conversion proof or cutover depends
 on those messages.
-The public inventory exposes bounded previews, so these messages are a
-projection, not a lossless conversion. The later chain slice adds a separate
+The public inventory exposes bounded previews and copies the source
+`created_at` when present (the closed CLI inventory omits it), so these
+messages are projections, not a lossless conversion. Chain mode is a separate
 operator-run mode that reads one item's creation record, whole revision chain
 and optional retirement sidecar directly from the store and emits full-text
 item, transition, wait and completion messages within the declared schema.
-These chain messages use versioned v2 ids; histories with proof-bearing
-wait resolutions use a distinct v3 id generation. Histories carrying item or
-wait smoke refs use a distinct v4 id generation, with refs declared on item and
-transition events and preserved inside canonical wait payloads. Each field is
-bounded to 64 unique exact 32-hex IDs. Each new format uses fresh ids so
-append-only queues never reuse ids for changed bodies. Each event after the
-seed refers to its predecessor, so linked history is discoverable without
-changing retry fingerprints for
-already-emitted v1 rows. The converter appends a deterministic
+All new chains use v5 ids and preserve the source `created_at` only on the seed.
+Earlier v1–v4 chains remain replayable without it. A native worker seed derives
+creation time from authenticated kernel `at` metadata when present; neither
+worker bodies nor later events can supply it. Replay rejects malformed or
+unaware timestamps and does not invent a time for legacy data. Each event after
+the seed refers to its predecessor, so linked history is discoverable without
+changing retry fingerprints for already-emitted rows. The converter appends a deterministic
 `chain-seal` metadata message, using existing `kind=transition` and the
 reserved `reason="chain-seal-v1"` fields, only after every event. Its canonical
 manifest commits to the ordered event ids, bodies and refs, their count, and the
@@ -253,8 +252,8 @@ the work-event ref pins the removed result tombstone for replay, not its body.
 Forks, malformed links or live events
 interleaved with an incomplete conversion
 fail closed, while deterministic inventory/v1 projections remain archival.
-After cutover, new facts use the selected converted chain identity (v2, v3 or v4);
-old fact references are not rewritten. Neither slice changes runtime authority before
+After cutover, new facts use the selected converted chain identity; old fact
+references are not rewritten. Neither mode changes runtime authority before
 cutover.
 A separate operator-run proof reader,
 `examples/development/work_view.py`, pages the declared `work` messages through

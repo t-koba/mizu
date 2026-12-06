@@ -92,7 +92,8 @@ class WorkCatalog(unittest.TestCase):
         return catalog.existing_candidate_write(self.query, SCHEMA, item, **options)
 
     def test_existing_open_and_doing_work_use_the_same_exact_candidate(self):
-        self.write(self.seed)
+        created = "2025-01-01T00:00:00+00:00"
+        seed = self.write(self.seed, now=created)
         # An unrelated broken thread must not affect the per-item plan.
         self.write(event("transition", ITEM_B, 2, 8, refs=[self.seed["id"]]))
         request = self.plan_existing()
@@ -108,6 +109,8 @@ class WorkCatalog(unittest.TestCase):
         self.assertEqual(self.write(retry), first)
         active, = self.project(item=ITEM_A)["active"]
         self.assertEqual((active["id"], active["view"]["status"]), (request["id"], "doing"))
+        self.assertEqual(active["view"]["created_at"], seed["at"])
+        self.assertNotIn("created_at", seed["body"])
 
     def test_existing_blocked_work_remains_discoverable(self):
         self.write(self.seed)

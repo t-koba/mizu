@@ -129,6 +129,7 @@ rev = {type = "integer", min = 1, max = 256}
 title = {type = "string", max = 200}
 body = {type = "string", max = 32768}
 origin = {type = "string", max = 4096}
+created_at = {type = "instant"} # Optional host-projected source creation timestamp
 scope = {type = "string", max = 32768}
 reason = {type = "string", max = 16384}
 status = {type = "string", values = ["open", "doing", "blocked", "done", "dropped"]}

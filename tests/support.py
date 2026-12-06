@@ -246,6 +246,22 @@ class Fixture(unittest.TestCase):
         return response
 
 
+class DevelopmentWorkFixture(Fixture):
+    """Use the exact Stage-3 example declaration for development work tests."""
+
+    def setUp(self):
+        super().setUp()
+        from mizu.project import Project
+        policy = (ROOT / "examples/development/queues.toml").read_text(encoding="utf-8")
+        work = policy[policy.index("[queues.work]"):policy.index("[queues.work_open_requests]")]
+        config = self.file.read_text(encoding="utf-8")
+        start = config.index("[queues.work]")
+        end = config.index("[queues.notices]", start)
+        self.file.write_text(config[:start] + work + config[end:], encoding="utf-8")
+        self.config = load(self.file)
+        self.project = Project(self.config, self.project.name)
+
+
 class ScriptDriver:
     #: Test double: executes no commands, so Engine skips host sandbox checks.
     requires_sandbox = False

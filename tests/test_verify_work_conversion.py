@@ -19,7 +19,7 @@ from pathlib import Path
 from unittest.mock import call, patch
 
 import support  # noqa: F401  (puts src on the path)
-from support import Fixture, bind_delivery, configure, write_fixture_json
+from support import DevelopmentWorkFixture, bind_delivery, configure, write_fixture_json
 from mizu.config import load
 from mizu.errors import Denied
 from mizu.fs import canonical
@@ -82,7 +82,7 @@ def inventory_page(ids, *, cursor=None, next_cursor=None, overflow=0, total=None
             "truncated": overflow > 0, "coverage_complete": True}
 
 
-class CutoverGate(Fixture):
+class CutoverGate(DevelopmentWorkFixture):
     def setUp(self):
         super().setUp()
         policy = (ROOT / "examples" / "development" / "queues.toml").read_text(
@@ -417,7 +417,8 @@ class CutoverGate(Fixture):
             title = f"Item {i}"
             item = self.make_item(f"paged-{i}", title, "Body", origin="paged")
             state = {"item": item, "title": title, "body": "Body", "kind": "item",
-                     "status": "open", "rev": 1, "origin": '"paged"\n'}
+                     "status": "open", "rev": 1, "origin": '"paged"\n',
+                     "created_at": self.store.get(item)["created_at"]}
             if i < 101:
                 self.store.transition(item, expected_rev=1, status="dropped", actor="worker",
                                       reason="Closed")
