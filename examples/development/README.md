@@ -237,8 +237,9 @@ nothing here specially.
   appending; mixing the two modes' options fails closed.
 - `work_view.py` is the operator-run proof reader for those messages:
   `python3 examples/development/work_view.py PROJECT [--pages N] [--status STATE]`,
-  `python3 examples/development/work_view.py PROJECT --catalog [--pages N] [--item wi_<32hex>]`, or
-  `python3 examples/development/work_view.py PROJECT --item wi_<32hex> [--deliveries]`.
+  `python3 examples/development/work_view.py PROJECT --catalog [--pages N] [--item wi_<32hex>]`,
+  `python3 examples/development/work_view.py PROJECT --item wi_<32hex> [--deliveries]`, or
+  `python3 examples/development/work_view.py PROJECT --item wi_<32hex> --object-wait-liveness`.
   `--catalog` uses bounded indexed candidate and activation queries to report
   validated `active`, `stale` and `incomplete` catalog evidence without a global
   `work` scan. Its `coverage_incomplete` field reports discovered catalog gaps,
@@ -264,6 +265,14 @@ nothing here specially.
   explicit actor and coverage labels; it preserves the thread output. This is a
   bounded, non-consuming diagnostic, not evidence of other principals' activity,
   status or any acknowledgement.
+  `--object-wait-liveness` requires the blocked waiter's `--item` and excludes
+  `--catalog`, `--status`, `--deliveries`, and `--pages`. It returns only
+  `{"project": ..., "object_wait_liveness": {"status": ..., "reason": ...}}`:
+  `due` (`target_terminal`), `pending` (`target_active`), or `unknown`
+  (`target_thread_absent`) when the exact target index is empty, which is not
+  proof of source absence. Both threads use bounded, non-consuming exact index
+  reads. Invalid or unavailable evidence exits 1 with no JSON; retry the whole
+  command. The reads are not atomic and the result is not a resolution proof.
   The full-history mode pages the
   `work` queue through the public CLI with explicit
   cursors of 512 rows, validates each kernel row, authenticated author and

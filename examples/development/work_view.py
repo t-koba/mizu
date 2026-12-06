@@ -5,6 +5,7 @@ The CLI is an operator-only userland proof, not a product command or runtime pat
     python3 examples/development/work_view.py PROJECT [--pages N] [--status STATE]
     python3 examples/development/work_view.py PROJECT --catalog [--pages N] [--item WI_ID]
     python3 examples/development/work_view.py PROJECT --item WI_ID [--deliveries]
+    python3 examples/development/work_view.py PROJECT --item WI_ID --object-wait-liveness
 
 ``--pages`` is 1-64 (default 64) and bounds the full-history mode or catalog
 index reads. ``--status`` filters fully replayed full-history views to one of
@@ -46,6 +47,14 @@ from the beginning, not from a saved cursor. The queries are not an atomic
 snapshot or evidence of other principals' activity, work status, terminal-event
 acknowledgement or wait-result acknowledgement. ``MIZU_CONFIG`` and
 ``PYTHONPATH`` are handled by the CLI helper in ``convert_work.py``.
+
+``--object-wait-liveness`` requires ``--item`` and excludes ``--catalog``,
+``--status``, ``--deliveries`` and ``--pages``. It uses only bounded, exact
+work-item index reads to replay the blocked waiter and its work-item target.
+It returns only ``{"project": ..., "object_wait_liveness": {"status": ...,
+"reason": ...}}``. An empty target index is ``unknown``, not proof of source
+absence. Invalid or unavailable evidence refuses the output. The reads are
+non-consuming and not atomic across threads; the result is not a resolution proof.
 
 Queue-backed readers require authenticated ``author`` metadata alongside the
 integer ``seq``, 32-hex ``id`` and object ``body``; live outside-fact resolutions
@@ -228,6 +237,8 @@ def parser() -> argparse.ArgumentParser:
                             help="Replay one indexed work item; with --catalog, filter to that item")
     cli_parser.add_argument("--deliveries", action="store_true",
                             help="With --item, show only your own delivery facts for selected events")
+    cli_parser.add_argument("--object-wait-liveness", action="store_true",
+                            help="Requires --item; report only object-wait liveness")
     cli_parser.add_argument("--status", choices=sorted(STATUS_STATES),
                             help="Filter fully replayed full-history views by current status")
     return cli_parser
@@ -1684,6 +1695,12 @@ def main(argv: list[str] | None = None) -> int:
         args = parser().parse_args(argv)
         if not IDENTIFIER.fullmatch(args.project):
             raise ConversionError("invalid project name")
+        if args.object_wait_liveness:
+            if args.item is None:
+                raise ConversionError("--object-wait-liveness requires --item")
+            if args.catalog or args.status is not None or args.deliveries:
+                raise ConversionError(
+                    "--object-wait-liveness cannot be combined with --catalog, --status or --deliveries")
         if args.deliveries and args.item is None:
             raise ConversionError("--deliveries requires --item")
         if args.item is not None and not ITEM_ID.fullmatch(args.item):
@@ -1733,6 +1750,11 @@ def main(argv: list[str] | None = None) -> int:
                              else "indexed_candidate_evidence_only")
             output = {"project": args.project, "catalog": catalog,
                       "catalog_scope": catalog_scope, "source_coverage_proved": False}
+        elif args.object_wait_liveness:
+            from work_object_liveness import observe_object_wait
+
+            output = {"project": args.project,
+                      "object_wait_liveness": observe_object_wait(queue_query, args.item, schema)}
         elif args.item is not None:
             thread = project_thread(
                 queue_query, args.item, schema, snapshot_lookup=snapshot_lookup,

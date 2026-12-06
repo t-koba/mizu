@@ -102,16 +102,17 @@ unreplayable targets, and exhausted bounds refuse the whole check. The reads
 are non-consuming, not atomic across threads, and do not append a wait or
 change status.
 
-The separate `examples/development/work_object_liveness.py` helper observes
-an existing blocked work-item wait and its target through the same exact
-replay. A validated `done` or `dropped` target is diagnostically `due`; another
-validated state is `pending`. An empty exact target query is `unknown`, not
-proof that the target is absent from the dedicated store. Invalid or
-unavailable evidence refuses the observation. This is neither traversal for
-registration cycles nor replay of an exact historical resolution proof. It
-has no runtime caller, does not reopen or wake work, and does not extend the
-no-wait readiness projection. The dedicated store still owns live registration
-and resolution.
+The operator-only `work_view.py PROJECT --item WI_ID --object-wait-liveness`
+mode calls `work_object_liveness.py` to observe a blocked work-item waiter
+and its target through bounded, exact index replay. It returns just the project
+and an `object_wait_liveness` status and reason: a validated `done` or `dropped`
+target is `due`, another validated state is `pending`, and an empty exact
+target index is `unknown`, not proof of source absence. Invalid or unavailable
+evidence refuses the observation. This read-only, non-atomic diagnostic is
+neither a registration cycle check nor a historical resolution proof. It has
+no runtime caller, does not reopen or wake work, and does not extend the no-wait
+readiness projection. The dedicated store still owns live registration and
+resolution.
 
 Previously stored waits the current policy no longer evaluates remain bounded
 inert history (4096 bytes) and diagnose as `unknown`; new registrations are

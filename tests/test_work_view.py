@@ -434,6 +434,62 @@ class WorkView(DevelopmentWorkFixture):
             VIEW.project_query_pages(without_event_time, ITEM_B, SCHEMA,
                                      message_lookup={notice["id"]: notice}.get)
 
+    def test_cli_object_wait_liveness_reads_each_exact_index_once(self):
+        queue = self.project.kernel_queues
+        wait = {"kind": "object_resolved", "subject": {"type": "work_item", "id": ITEM_B}}
+
+        def append(*events):
+            for event in events:
+                queue.append("work", event["body"], "role:worker", id=event["id"], refs=event["refs"])
+
+        append(row("item", ITEM_A, 1, 1),
+               row("transition", ITEM_A, 2, 2, status="blocked", holder="role:worker"),
+               row("wait", ITEM_A, 2, 3, status="blocked", body=json.dumps(wait)))
+        seed = row("item", ITEM_B, 1, 4)
+        cases = (
+            ("unknown", "target_thread_absent", ()),
+            ("pending", "target_active", (seed,)),
+            ("due", "target_terminal", (
+                row("transition", ITEM_B, 2, 5, status="dropped", reason="Closed"),
+                row("completion", ITEM_B, 2, 6, status="dropped", reason="Closed"),
+            )),
+        )
+        args = ["--item", ITEM_A, "--object-wait-liveness"]
+        with (patch.dict(os.environ, {"MIZU_CONFIG": str(self.file)}),
+              patch.object(sys, "path", [str(VIEW_SCRIPT.parent), *sys.path]),
+              patch.object(VIEW, "read_messages", side_effect=AssertionError("global scan"))):
+            for status, reason, events in cases:
+                with self.subTest(status=status):
+                    append(*events)
+                    output, errors = io.StringIO(), io.StringIO()
+                    with (patch.object(VIEW, "query_queue", wraps=query_queue) as queries,
+                          contextlib.redirect_stdout(output), contextlib.redirect_stderr(errors)):
+                        self.assertEqual(VIEW.main(["sample", *args]), 0, errors.getvalue())
+                    self.assertEqual(errors.getvalue(), "")
+                    self.assertEqual(json.loads(output.getvalue()), {
+                        "project": "sample", "object_wait_liveness": {"status": status, "reason": reason}})
+                    self.assertEqual([(c.args[1:], c.kwargs["query"]["scope"])
+                                      for c in queries.call_args_list], [
+                        (("work", "operator"), {"field": "body.item", "value": item})
+                        for item in (ITEM_A, ITEM_B)])
+
+        queue.remove(seed["id"], "operator")
+        refused = self.view(*args)
+        self.assertEqual(refused.returncode, 1, refused.stderr)
+        self.assertEqual(refused.stdout, "")
+        self.assertTrue(refused.stderr.startswith("work_view: "), refused.stderr)
+        self.assertIn("removed", refused.stderr)
+        self.assertLessEqual(len(refused.stderr), 1024)
+
+        # The original item view neither observes nor needs the target thread.
+        legacy = self.view("--item", ITEM_A)
+        self.assertEqual(legacy.returncode, 0, legacy.stderr)
+        self.assertEqual(legacy.stderr, "")
+        thread = VIEW.project_thread(lambda request: query_queue(
+            queue, request["queue"], "operator", query=request["query"], cursor=request.get("cursor")), ITEM_A, SCHEMA)
+        self.assertEqual(legacy.stdout, json.dumps(
+            {"project": "sample", "thread": thread}, ensure_ascii=True, sort_keys=True, allow_nan=False) + "\n")
+
     def test_queue_replay_of_result_resolution_does_not_mutate_the_work_store_or_deliver_result(self):
         self.make_item("legacy", "Legacy work", "Unrelated authoritative item")
         queue = self.project.kernel_queues
@@ -3503,7 +3559,13 @@ class PageRules(unittest.TestCase):
                      ["sample", "--catalog", "--item", ITEM_A, "--status", "open"],
                      ["sample", "--catalog", "--item", ITEM_A, "--deliveries"],
                      ["sample", "--catalog", "--status", "open"],
-                     ["sample", "--catalog", "--deliveries"], [], ["sAMPLE"]):
+                     ["sample", "--catalog", "--deliveries"],
+                     ["sample", "--object-wait-liveness"],
+                     ["sample", "--object-wait-liveness", "--item", ITEM_A, "--catalog"],
+                     ["sample", "--object-wait-liveness", "--item", ITEM_A, "--status", "open"],
+                     ["sample", "--object-wait-liveness", "--item", ITEM_A, "--deliveries"],
+                     ["sample", "--object-wait-liveness", "--item", ITEM_A, "--pages", "1"],
+                     [], ["sAMPLE"]):
             with self.subTest(args=args), patch.object(VIEW, "cli") as call_cli:
                 stderr = io.StringIO()
                 with contextlib.redirect_stderr(stderr):
