@@ -112,7 +112,14 @@ evidence refuses the observation. This read-only, non-atomic diagnostic is
 neither a registration cycle check nor a historical resolution proof. It has
 no runtime caller, does not reopen or wake work, and does not extend the no-wait
 readiness projection. The dedicated store still owns live registration and
-resolution.
+resolution. The separate `examples/development/work_wait_resolutions.py`
+planner turns a validated terminal target into the exact worker resolution
+transition (`open`, preserved holder and scope, `mizu:wait-resolution-v1`,
+wait digest, terminal revision/state/digest evidence and canonical proof
+bundle) without appending it. It uses the same exact index reads and refuses
+absent, nonterminal or malformed threads. A caller that later appends the
+planned transition still relies on replay to validate it; the planner has no
+runtime caller and changes no status.
 
 Previously stored waits the current policy no longer evaluates remain bounded
 inert history (4096 bytes) and diagnose as `unknown`; new registrations are

@@ -207,8 +207,12 @@ nothing here specially.
   [object-wait diagnostic](policies/messages.md#current-object-wait-diagnosis)
   observes a validated target without checking registration cycles, proving a
   resolution, or adding it to readiness. An empty target index means unknown,
-  not absence from the dedicated store. These projections are advisory
-  pre-cutover evidence only. A validated source `wait_resolution`
+  not absence from the dedicated store. A due observation can be planned into
+  the exact worker resolution transition with
+  `work_wait_resolutions.build_object_wait_resolution`: it returns the status,
+  holder, scope, wait digest, terminal evidence and canonical proof bundle
+  without appending them, and replay validates the result only after a caller
+  writes it. These projections are advisory pre-cutover evidence only. A validated source `wait_resolution`
   becomes a `reason="mizu:wait-resolution-v1"`
   transition with a canonical `proof_bundle`
   carrying `wait_rev`, `wait_digest` and `evidence`; replay verifies the binding

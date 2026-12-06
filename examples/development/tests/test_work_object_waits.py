@@ -17,6 +17,8 @@ DEVELOPMENT = Path(__file__).resolve().parents[1]
 with patch.object(sys, "path", [str(DEVELOPMENT), *sys.path]):
     from work_object_liveness import observe_object_wait
     from work_object_waits import ConversionError, check_object_wait_registration
+    from work_wait_resolutions import build_object_wait_resolution
+    import work_view
 
 QUEUES = tomllib.loads((DEVELOPMENT / "queues.toml").read_text(encoding="utf-8"))["queues"]
 SCHEMA = QUEUES["work"]["schema"]
@@ -212,3 +214,97 @@ class ObjectWaitLivenessTests(_WorkQueueCase):
         with self.assertRaisesRegex(ConversionError, "evidence outside the work-item index"):
             self.observe()
         self.assert_reads(WAITER, A)
+
+
+class ObjectWaitResolutionTests(_WorkQueueCase):
+    def build(self, waiter=WAITER):
+        return build_object_wait_resolution(self.query, waiter, SCHEMA)
+
+    def done_target(self, item=A):
+        bundle = canonical({"completion_policy": VERIFIED_SNAPSHOT})
+        return self.close(item, "done", proof=hashlib.sha256(bundle).hexdigest(),
+                          proof_bundle=bundle.decode())
+
+    def wait_event(self, waiter=WAITER):
+        thread = work_view.project_thread(self.query, waiter, SCHEMA)
+        self.reads.clear()
+        return thread["events"][-1][0]["id"]
+
+    def assert_resolution_replays(self, waiter=WAITER, target=A, state="done"):
+        wait_event = self.wait_event(waiter)
+        target_view = work_view.project_thread(self.query, target, SCHEMA)["item"]
+        self.reads.clear()
+        planned = self.build(waiter)
+        self.assert_reads(waiter, target)
+        body = planned["body"]
+        bundle = json.loads(body["proof_bundle"])
+        self.assertEqual(planned["refs"], [wait_event])
+        self.assertEqual(body["kind"], "transition")
+        self.assertEqual((body["item"], body["rev"], body["status"]), (waiter, 3, "open"))
+        self.assertEqual((body["title"], body["holder"]), ("Example", WORKER))
+        self.assertEqual(body["reason"], "mizu:wait-resolution-v1")
+        self.assertEqual(canonical(bundle).decode(), body["proof_bundle"])
+        self.assertEqual(hashlib.sha256(canonical(bundle)).hexdigest(), body["proof"])
+        self.assertEqual(bundle["wait_rev"], 2)
+        self.assertEqual(bundle["evidence"], {
+            "event": target, "digest": work_view.terminal_digest_of(target_view),
+            "rev": 2, "state": state})
+        self.store.append("work", body, WORKER, refs=planned["refs"])
+        view = work_view.project_thread(self.query, waiter, SCHEMA)["item"]
+        self.assertEqual((view["status"], view["holder"]), ("open", WORKER))
+        self.assertNotIn("wait", view)
+        self.assertEqual(view["wait_resolution"], bundle)
+
+    def test_done_target_resolution_replays_to_open(self):
+        self.waiting(WAITER, object_wait(A))
+        self.done_target()
+        self.assert_resolution_replays()
+
+    def test_dropped_target_resolution_replays_to_open(self):
+        self.waiting(WAITER, object_wait(A))
+        self.close(A, "dropped")
+        self.assert_resolution_replays(state="dropped")
+
+    def test_refuses_absent_nonblocked_and_nonobject_waiters_before_target_reads(self):
+        self.waiting(A, object_wait(B), status="doing")
+        self.waiting(C, {"kind": "code_change"})
+        self.waiting(WAITER, {**object_wait(A), "legacy": True})
+        for waiter, error in ((WAITER, "malformed active"), (A, "not blocked"),
+                              (C, "exact work-item subject")):
+            with self.subTest(waiter=waiter), self.assertRaisesRegex(ConversionError, error):
+                self.build(waiter)
+            self.assert_reads(waiter)
+        absent = "wi_" + "d" * 32
+        with self.assertRaisesRegex(ConversionError, "waiter thread absent"):
+            self.build(absent)
+        self.assert_reads(absent)
+
+    def test_refuses_absent_active_and_reopened_targets(self):
+        self.waiting(WAITER, object_wait(A))
+        with self.assertRaisesRegex(ConversionError, "target thread absent"):
+            self.build()
+        self.assert_reads(WAITER, A)
+        self.append(A, "item", 1, "open")
+        with self.assertRaisesRegex(ConversionError, "not terminal"):
+            self.build()
+        self.assert_reads(WAITER, A)
+        self.waiting(B, object_wait(C))
+        completion = self.done_target(C)
+        self.append(C, "transition", 3, "open", [completion], reason="Challenge")
+        with self.assertRaisesRegex(ConversionError, "not terminal"):
+            self.build(B)
+        self.assert_reads(B, C)
+
+    def test_build_is_read_only_and_a_second_resolution_refuses(self):
+        self.waiting(WAITER, object_wait(A))
+        self.done_target()
+        planned = self.build()
+        self.assert_reads(WAITER, A)
+        view = work_view.project_thread(self.query, WAITER, SCHEMA)["item"]
+        self.assertEqual((view["status"], view["holder"]), ("blocked", WORKER))
+        self.assertIn("wait", view)
+        self.store.append("work", planned["body"], WORKER, refs=planned["refs"])
+        self.reads.clear()
+        with self.assertRaisesRegex(ConversionError, "not blocked"):
+            self.build()
+        self.assert_reads(WAITER, A)  # Replay still follows the recorded resolution's target.

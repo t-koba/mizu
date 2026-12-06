@@ -417,6 +417,19 @@ prove a resolution at a particular transition. Even `due` is not a resolution
 proof: there are no queue writes, wake or reopen actions, or readiness
 changes. `work_ready.py` still covers only the no-wait cohort.
 
+`work_wait_resolutions.build_object_wait_resolution(queue_query, waiter_id,
+schema)` turns a `due` observation into the exact append arguments for a
+worker resolution: status `open`, holder and scope preserved,
+`reason="mizu:wait-resolution-v1"`, the wait revision and canonical digest,
+the target's terminal revision, state and canonical digest as evidence, and
+the canonical `proof_bundle` with its `proof` digest. It uses only the same
+exact `body.item` reads and returns `{"body": ..., "refs": [wait_event_id]}`
+without appending anything. An absent, nonterminal, malformed or unreplayable
+waiter or target refuses; retry from the waiter. The planned transition is
+validated only when replay reads it back, so the planner is preparation for a
+future userland resolver, not a resolution proof, wake, reopen or readiness
+change.
+
 ### Wait-resolution policy
 
 The project-level [`work_item_wait_resolution`](../work_policy.toml) setting
