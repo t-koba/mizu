@@ -117,9 +117,9 @@ overlays cannot change the
 holder, and completion metadata cannot claim one.
 Host-authored archival rows remain projections and keep their recorded holder.
 Duplicate message ids, unknown kinds, duplicate seeds, gaps, conflicts and
-malformed or unbounded values fail closed. A v2 or proof-bearing v3 chain is
-selected only after a matching post-chain seal validates; an unsealed prefix
-leaves the prior v2 inventory or v1 chain view selected. Version-2 seals
+malformed or unbounded values fail closed. A v2, proof-bearing v3 or
+smoke-reference v4 chain is selected only after a matching post-chain seal
+validates; an unsealed prefix leaves the prior complete view selected. Version-2 seals
 restore audited reopen markers for archival done-to-open transitions. Live
 challenges require a proof-bearing prior completion, authenticated worker
 author and bounded reason. Explicitly linked live descendants extend a sealed
@@ -146,8 +146,8 @@ from convert_work import (
     CHAIN_SEAL_REASON, WAIT_RESOLUTION_REASON, ConversionError, IDENTIFIER, ITEM_ID,
     MAX_EVENT_BYTES, MAX_REOPEN_EVENTS, MAX_REOPEN_REV, MAX_REVISIONS, MAX_TEXT,
     MESSAGE_ID, bounded, canonical, chain_manifest, chain_message_id,
-    chain_message_id_v3, chain_seal_id, cli, declaration, declared,
-    integer, inventory_version, legacy_chain_message_id,
+    chain_message_id_v3, chain_message_id_v4, chain_seal_id, cli, declaration, declared,
+    integer, inventory_version, legacy_chain_message_id, smoke_refs_field,
     origin_field, reject_constant, scope_field, validate,
 )
 
@@ -348,6 +348,10 @@ def checked_body(row: dict, schema: dict) -> dict:
         scope_field(body["scope"])
     if body.get("kind") not in KINDS:
         raise ConversionError("unknown work message kind")
+    if "smoke_refs" in body:
+        if body["kind"] not in {"item", "transition"}:
+            raise ConversionError("work smoke_refs are only valid on item or transition messages")
+        smoke_refs_field(body["smoke_refs"], "work message smoke_refs")
     item = body.get("item")
     if not isinstance(item, str) or not ITEM_ID.fullmatch(item):
         raise ConversionError("malformed work item id")
@@ -404,7 +408,8 @@ def checked_seal(row: dict, body: dict) -> dict:
                     or not re.fullmatch(r"[0-9a-f]{64}", reason_digest)
                     or identifier not in (
                             chain_message_id(body["item"], event_rev, "transition"),
-                            chain_message_id_v3(body["item"], event_rev, "transition"))
+                            chain_message_id_v3(body["item"], event_rev, "transition"),
+                            chain_message_id_v4(body["item"], event_rev, "transition"))
                     or identifier in seen):
                 raise ConversionError("malformed chain-seal reopen values")
             previous_rev = event_rev
@@ -498,6 +503,8 @@ def parsed_wait(payload: object, schema: dict) -> dict:
         raise ConversionError("work wait is not an object")
     if size > declared(schema, "body").get("max", 32768):
         raise ConversionError("work wait exceeds its declared bound")
+    if "smoke_refs" in wait:
+        smoke_refs_field(wait["smoke_refs"], "work wait smoke_refs")
     return wait
 
 
@@ -998,10 +1005,11 @@ def prior_complete_view(legacy: list[tuple[dict, dict]],
     return None
 
 
-def non_live_message_ids(v2_ids: set[str], v3_ids: set[str], seal_ids: set[str],
-                         legacy_ids: set[str], inventory_ids: set[str]) -> set[str]:
+def non_live_message_ids(v2_ids: set[str], v3_ids: set[str], v4_ids: set[str],
+                         seal_ids: set[str], legacy_ids: set[str],
+                         inventory_ids: set[str]) -> set[str]:
     """Combine already classified archive ids once before native-row filtering."""
-    return set().union(v2_ids, v3_ids, seal_ids, legacy_ids, inventory_ids)
+    return set().union(v2_ids, v3_ids, v4_ids, seal_ids, legacy_ids, inventory_ids)
 
 
 def index_state_events(index: StateEvents, events: Iterable[tuple[dict, dict]]) -> None:
@@ -1048,11 +1056,13 @@ def _replay(messages, schema: dict, *, snapshot_lookup: FactLookup | None,
     seen: set[str] = set()
     v2_events: dict[str, list[tuple[dict, dict]]] = {}
     v3_events: dict[str, list[tuple[dict, dict]]] = {}
+    v4_events: dict[str, list[tuple[dict, dict]]] = {}
     seals: dict[str, list[tuple[dict, dict, dict]]] = {}
     legacy_events: dict[str, list[tuple[dict, dict]]] = {}
     inventories: dict[str, list[tuple[dict, dict]]] = {}
     v2_ids: set[str] = set()
     v3_ids: set[str] = set()
+    v4_ids: set[str] = set()
     seal_ids: set[str] = set()
     legacy_ids: set[str] = set()
     inventory_ids: set[str] = set()
@@ -1066,7 +1076,10 @@ def _replay(messages, schema: dict, *, snapshot_lookup: FactLookup | None,
         body = checked_body(row, schema)
         item, rev, kind = body["item"], body["rev"], body["kind"]
         all_items.setdefault(item, []).append((row, body))
-        if kind in EVENT_KINDS and message_id == chain_message_id_v3(item, rev, kind):
+        if kind in EVENT_KINDS and message_id == chain_message_id_v4(item, rev, kind):
+            v4_events.setdefault(item, []).append((row, body))
+            v4_ids.add(message_id)
+        elif kind in EVENT_KINDS and message_id == chain_message_id_v3(item, rev, kind):
             v3_events.setdefault(item, []).append((row, body))
             v3_ids.add(message_id)
         elif kind in EVENT_KINDS and message_id == chain_message_id(item, rev, kind):
@@ -1088,7 +1101,8 @@ def _replay(messages, schema: dict, *, snapshot_lookup: FactLookup | None,
                 if version == 2:
                     inventories.setdefault(item, []).append((row, body))
 
-    non_live_ids = non_live_message_ids(v2_ids, v3_ids, seal_ids, legacy_ids, inventory_ids)
+    non_live_ids = non_live_message_ids(
+        v2_ids, v3_ids, v4_ids, seal_ids, legacy_ids, inventory_ids)
     for item_rows in all_items.values():
         for row, _body in item_rows:
             author = row.get("author")
@@ -1184,11 +1198,13 @@ def _replay(messages, schema: dict, *, snapshot_lookup: FactLookup | None,
     timeline_index: dict[str, list] = {}
     items = set(all_items) | set(seals)
     for item in sorted(items):
-        versions = {2: v2_events.get(item, []), 3: v3_events.get(item, [])}
+        versions = {2: v2_events.get(item, []), 3: v3_events.get(item, []),
+                    4: v4_events.get(item, [])}
         complete = []
         for seal in seals.get(item, []):
             last_id = seal[2]["last"]
-            version = 3 if last_id in v3_ids else 2 if last_id in v2_ids else 0
+            version = (4 if last_id in v4_ids else 3 if last_id in v3_ids
+                       else 2 if last_id in v2_ids else 0)
             events = versions.get(version, [])
             before = [(row, body) for row, body in events if row["seq"] < seal[0]["seq"]]
             markers = validate_sealed_events(seal, before)
@@ -1232,11 +1248,11 @@ def _replay(messages, schema: dict, *, snapshot_lookup: FactLookup | None,
                 selected_seals[item] = seal_row["id"]
         elif any(versions.values()):
             if live_rows:
-                raise ConversionError("live work events require a complete sealed v2/v3 chain")
+                raise ConversionError("live work events require a complete sealed converted chain")
             selected = prior_complete_view(legacy, inventory, schema, inventory_ids,
                                            state_events=state_events)
             if selected is None:
-                raise ConversionError("v2/v3 work chain has no complete seal or legacy view")
+                raise ConversionError("converted work chain has no complete seal or legacy view")
         elif legacy or inventory:
             if live_rows:
                 raise ConversionError("live work events require a sealed converted chain")

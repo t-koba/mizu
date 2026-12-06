@@ -135,6 +135,10 @@ class ShippedQueueDeclarations(unittest.TestCase):
                 self.assertEqual(fields["rev"].min, 1)
                 self.assertEqual(fields["rev"].max, 256)
                 self.assertEqual(fields["checks"].max_items, 64)
+                self.assertEqual(fields["smoke_refs"].type, "list")
+                self.assertEqual(fields["smoke_refs"].max_items, 64)
+                self.assertEqual(fields["smoke_refs"].item.type, "string")
+                self.assertEqual(fields["smoke_refs"].item.max, 32)
 
     def test_development_completion_policy_matches_shipped_default(self):
         config = tomllib.loads(

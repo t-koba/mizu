@@ -64,16 +64,18 @@ unsafe directory entries, matching the store's fail-closed replay rule. Ids
 are SHA-256 over compact JSON ``[chain tag, item id, revision, kind]`` (first
 32 hex characters), with a v2 tag distinct from inventory and earlier chain
 ids, so adding references does not change any existing v1 retry fingerprint.
-Histories carrying a source ``wait_resolution`` use a distinct v3 tag for all
-chain events, because appending proof changes their bodies. Each event after
-the seed directly references its predecessor, making transitions, waits and
-completions discoverable with ``message_refs``. The userland ``work_view.py``
-selects the newest complete v2/v3 chain for an item and keeps older
-projections archival without deleting them. Version-2 seal manifests bind each
+Histories carrying a source ``wait_resolution`` use a distinct v3 tag; histories
+carrying item or wait smoke refs use a distinct v4 tag so changed bodies never
+reuse an existing message id. The declared ``smoke_refs`` list on item and
+transition events and inside canonical wait payloads preserves live retention
+pins. Each event after the seed directly references its predecessor, making
+transitions, waits and completions discoverable with ``message_refs``. The
+userland ``work_view.py`` selects the newest complete v2/v3/v4 chain for an
+item and keeps older projections archival without deleting them. Version-2 seal manifests bind each
 audited completion reopen's event id, revision, challenger and reason digest; the reopen event body and id stay unchanged, so
 retrying an already-emitted chain remains safe. Older version-1 seals remain
 readable, but a markerless done-to-open history cannot pass replay. After a
-cutover, new facts use the selected converted chain identity (v2 or v3);
+cutover, new facts use the selected converted chain identity (v2, v3 or v4);
 existing facts are not rewritten. Store-only bookkeeping without a declared
 counterpart (timestamps, ordinary transition actors and delivery-binding
 details) is not renamed or invented; declared completion proof fields are
@@ -111,6 +113,7 @@ INVENTORY_TAG = "work-item-conversion-v2"
 INVENTORY_QUERY_PAGES = 64
 CHAIN_TAG = "work-item-chain-conversion-v2"
 RESOLVED_CHAIN_TAG = "work-item-chain-conversion-v3"
+SMOKE_CHAIN_TAG = "work-item-chain-conversion-v4"
 CHAIN_SEAL_TAG = "work-item-chain-seal-v1"
 CHAIN_SEAL_REASON = "chain-seal-v1"
 WAIT_RESOLUTION_REASON = "mizu:wait-resolution-v1"
@@ -127,6 +130,7 @@ MAX_REOPEN_REV = 252
 # Two source revisions per challenge bound tuples inside the declared seal body.
 MAX_REOPEN_EVENTS = MAX_REVISIONS // 2
 MAX_WAIT_BYTES = 4096
+MAX_SMOKE_REFS = 64
 # Canonical source wait-resolution record bound, including its proof envelope.
 MAX_WAIT_RESOLUTION_BYTES = 521
 MAX_DIRECTORY_ENTRIES = MAX_REVISIONS + 3
@@ -139,6 +143,7 @@ ROLE = re.compile(r"[a-z][a-z0-9_-]{0,62}\Z")
 IDENTIFIER = re.compile(r"[a-z0-9][a-z0-9_-]{0,62}\Z")
 PRINCIPAL = re.compile(r"(?:role:(?:\*|[a-z][a-z0-9_-]{0,62})|host|operator)\Z")
 DIGEST = re.compile(r"[0-9a-f]{64}\Z")
+SMOKE_ID = re.compile(r"[0-9a-f]{32}\Z")
 REVISION_FILE = re.compile(r"(?:[2-9]|[1-9][0-9]{1,2})\.json\Z")
 TEMP_FILE = re.compile(r"\.new-[A-Za-z0-9_]{8}\Z")
 STATUSES = frozenset({"open", "doing", "blocked", "done", "dropped"})
@@ -375,6 +380,11 @@ def chain_message_id_v3(item: str, rev: int, kind: str) -> str:
     return _identity(RESOLVED_CHAIN_TAG, item, rev, kind)
 
 
+def chain_message_id_v4(item: str, rev: int, kind: str) -> str:
+    """Use fresh identities when smoke-reference bodies are added."""
+    return _identity(SMOKE_CHAIN_TAG, item, rev, kind)
+
+
 def legacy_chain_message_id(item: str, rev: int, kind: str) -> str:
     return _identity("work-item-chain-conversion-v1", item, rev, kind)
 
@@ -450,7 +460,8 @@ def _archival_chain_candidate(body: dict, identifier: str) -> bool:
             and kind in CHAIN_EVENT_KINDS):
         return identifier in (legacy_chain_message_id(item, rev, kind),
                               chain_message_id(item, rev, kind),
-                              chain_message_id_v3(item, rev, kind))
+                              chain_message_id_v3(item, rev, kind),
+                              chain_message_id_v4(item, rev, kind))
     return False
 
 
@@ -785,9 +796,18 @@ def origin_field(value: object) -> None:
     raise ConversionError("work-item origin is malformed")
 
 
+def smoke_refs_field(value: object, where: str = "work-item smoke_refs") -> None:
+    if (not isinstance(value, list) or len(value) > MAX_SMOKE_REFS
+            or any(not isinstance(ref, str) or not SMOKE_ID.fullmatch(ref) for ref in value)
+            or len(set(value)) != len(value)):
+        raise ConversionError(f"{where} are malformed")
+
+
 def wait_field(value: object) -> None:
     if not isinstance(value, dict) or not isinstance(value.get("kind"), str) or not value["kind"].strip():
         raise ConversionError("work-item wait is malformed")
+    if "smoke_refs" in value:
+        smoke_refs_field(value["smoke_refs"], "work-item wait smoke_refs")
     try:
         size = len(canonical(value))
     except (ValueError, TypeError, RecursionError):
@@ -826,8 +846,8 @@ def validate_seed(seed: object, item: str, *, imported: bool) -> dict:
         text_field(seed["scope"], "create.json scope")
     if "checks" in seed:
         checks_field(seed["checks"])
-    if "smoke_refs" in seed and not isinstance(seed["smoke_refs"], list):
-        raise ConversionError("create.json smoke_refs are malformed")
+    if "smoke_refs" in seed:
+        smoke_refs_field(seed["smoke_refs"], "create.json smoke_refs")
     if "wait" in seed:
         wait_field(seed["wait"])
     origin_field(seed["origin"])
@@ -954,8 +974,8 @@ def validate_revision(record: dict, previous: dict, item: str, rev: int) -> None
         raise ConversionError("revision cleared the accepted scope")
     if "checks" in record:
         checks_field(record["checks"])
-    if "smoke_refs" in record and not isinstance(record["smoke_refs"], list):
-        raise ConversionError("revision smoke_refs are malformed")
+    if "smoke_refs" in record:
+        smoke_refs_field(record["smoke_refs"], "revision smoke_refs")
     if "blocked_since" in record and record["blocked_since"] is not None:
         timestamp(record["blocked_since"], "revision blocked_since")
     if "wait_resolution" in record:
@@ -1061,6 +1081,9 @@ def chain_body(record: dict, item: str, rev: int, kind: str, schema: dict,
         if len(encoded) > MAX_ORIGIN_MESSAGE_CHARS:
             raise ConversionError("work-item origin exceeds its declared field")
         body["origin"] = encoded
+    if kind in {"item", "transition"} and "smoke_refs" in record:
+        smoke_refs_field(record["smoke_refs"], "stored work-item smoke_refs")
+        body["smoke_refs"] = record["smoke_refs"]
     if kind == "transition" and "wait_resolution" in record:
         body["reason"] = WAIT_RESOLUTION_REASON
     elif reason is not None:
@@ -1121,9 +1144,14 @@ def chain_plan(root: Path, item: str, schema: dict) -> tuple[str, list[dict]]:
     messages = []
     reopens = []
     previous_id = None
-    message_id = (chain_message_id_v3 if any("wait_resolution" in record
-                                                   for record in chain)
-                  else chain_message_id)
+    has_smoke_refs = any(
+        "smoke_refs" in record
+        or (isinstance(record.get("wait"), dict) and "smoke_refs" in record["wait"])
+        for record in chain
+    )
+    message_id = (chain_message_id_v4 if has_smoke_refs else
+                  chain_message_id_v3 if any("wait_resolution" in record for record in chain) else
+                  chain_message_id)
 
     def append(record: dict, kind: str, **kwargs) -> None:
         nonlocal previous_id

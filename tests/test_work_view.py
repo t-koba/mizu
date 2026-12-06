@@ -2304,6 +2304,40 @@ class ReplayRules(unittest.TestCase):
         with self.assertRaisesRegex(VIEW.ConversionError, "revision gap"):
             VIEW.project([seed, gap], SCHEMA)
 
+    def test_replay_rejects_malformed_item_and_wait_smoke_refs(self):
+        for refs in (["g" * 32], ["a" * 32, "a" * 32]):
+            seed = row("item", ITEM_A, 1, 1, smoke_refs=refs, author="host")
+            seed["id"] = CONVERTER.chain_message_id(ITEM_A, 1, "item")
+            with self.subTest(refs=refs), self.assertRaisesRegex(
+                    VIEW.ConversionError, "smoke_refs"):
+                VIEW.project([seed], SCHEMA)
+
+        misplaced = row("completion", ITEM_B, 1, 1, status="dropped",
+                        smoke_refs=["b" * 32], author="host")
+        misplaced["id"] = CONVERTER.chain_message_id(ITEM_B, 1, "completion")
+        with self.assertRaisesRegex(VIEW.ConversionError, "only valid on item or transition"):
+            VIEW.project([misplaced], SCHEMA)
+
+        seed = row("item", ITEM_A, 1, 1, status="blocked", author="host")
+        seed["id"] = CONVERTER.chain_message_id(ITEM_A, 1, "item")
+        wait_payload = json.dumps(
+            {"kind": "deadline", "at": "2035-01-01T00:00:00+00:00",
+             "smoke_refs": ["g" * 32]}, sort_keys=True, separators=(",", ":"))
+        wait = row("wait", ITEM_A, 1, 2, status="blocked", body=wait_payload,
+                   refs=[seed["id"]], author="host")
+        wait["id"] = CONVERTER.chain_message_id(ITEM_A, 1, "wait")
+        manifest = CONVERTER.chain_manifest([seed, wait])
+        last = wait["body"]
+        seal_body = {"kind": "transition", "item": ITEM_A, "rev": 1,
+                     "title": last["title"], "status": "blocked",
+                     "reason": CONVERTER.CHAIN_SEAL_REASON,
+                     "body": canonical(manifest).decode("utf-8").rstrip("\n")}
+        seal = {"queue": "work", "seq": 3, "id": CONVERTER.chain_seal_id(
+                    ITEM_A, manifest["count"], manifest["digest"]),
+                "author": "host", "body": seal_body, "refs": [manifest["last"]]}
+        with self.assertRaisesRegex(VIEW.ConversionError, "wait smoke_refs"):
+            VIEW.project([seed, wait, seal], SCHEMA)
+
     def test_non_live_message_ids_are_combined_once_for_many_events(self):
         inventory_item = f"wi_{100:032x}"
         inventory = row("item", inventory_item, 4, 1, status="doing")

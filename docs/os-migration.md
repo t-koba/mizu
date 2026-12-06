@@ -211,9 +211,13 @@ operator-run mode that reads one item's creation record, whole revision chain
 and optional retirement sidecar directly from the store and emits full-text
 item, transition, wait and completion messages within the declared schema.
 These chain messages use versioned v2 ids; histories with proof-bearing
-wait resolutions use a distinct v3 id generation so append-only queues do not
-reuse ids for changed bodies. Each event after the seed refers to its predecessor,
-so linked history is discoverable without changing retry fingerprints for
+wait resolutions use a distinct v3 id generation. Histories carrying item or
+wait smoke refs use a distinct v4 id generation, with refs declared on item and
+transition events and preserved inside canonical wait payloads. Each field is
+bounded to 64 unique exact 32-hex IDs. Each new format uses fresh ids so
+append-only queues never reuse ids for changed bodies. Each event after the
+seed refers to its predecessor, so linked history is discoverable without
+changing retry fingerprints for
 already-emitted v1 rows. The converter appends a deterministic
 `chain-seal` metadata message, using existing `kind=transition` and the
 reserved `reason="chain-seal-v1"` fields, only after every event. Its canonical
@@ -237,7 +241,7 @@ the work-event ref pins the removed result tombstone for replay, not its body.
 Forks, malformed links or live events
 interleaved with an incomplete conversion
 fail closed, while deterministic inventory/v1 projections remain archival.
-After cutover, new facts use the selected converted chain identity (v2 or v3);
+After cutover, new facts use the selected converted chain identity (v2, v3 or v4);
 old fact references are not rewritten. Neither slice changes runtime authority before
 cutover.
 A separate operator-run proof reader,

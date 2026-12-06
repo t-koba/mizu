@@ -404,6 +404,132 @@ class WorkConversion(Fixture):
         self.assertEqual(body["origin"], canonical(structured).decode("utf-8"))
         self.assertEqual(json.loads(body["origin"]), structured)
 
+    def test_chain_conversion_preserves_smoke_refs_and_upgrades_old_ids(self):
+        from mizu import smoke_retention
+        from mizu.fs import now
+
+        refs = [f"{letter * 32}" for letter in "abc"]
+        for smoke_id in refs:
+            smoke_retention.publish(
+                self.project.config.data, smoke_id,
+                {"status": "pass", "time": now(), "result": {"synthetic": True}}, None)
+        created = self.store.create(idempotency_key="smoke-refs", title="Smoke refs",
+                                    actor="worker", smoke_refs=[refs[0]])
+        item = created["record"]["work_item"]["id"]
+        self.store.transition(
+            item, expected_rev=1, status="blocked", actor="worker",
+            smoke_refs=[refs[2]],
+            wait={"kind": "deadline", "at": "2035-01-01T00:00:00+00:00",
+                  "smoke_refs": [refs[1]]})
+
+        converter = load_script()
+        planned = converter.chain_plan(self.project.root, item, SCHEMA)[1]
+        self.assertTrue(all(row["id"] == converter.chain_message_id_v4(
+            item, row["body"]["rev"], row["body"]["kind"])
+                            for row in planned[:-1]))
+        self.assertTrue(converter._archival_chain_candidate(
+            planned[0]["body"], planned[0]["id"]))
+        self.assertEqual(planned[0]["body"]["smoke_refs"], [refs[0]])
+        transition = next(row for row in planned
+                          if row["body"]["kind"] == "transition"
+                          and row["body"]["rev"] == 2)
+        wait = next(row for row in planned if row["body"]["kind"] == "wait")
+        self.assertEqual(transition["body"]["smoke_refs"], [refs[2]])
+        self.assertEqual(json.loads(wait["body"]["body"])["smoke_refs"], [refs[1]])
+
+        # Previously emitted v2 bodies remain immutable. Reconstruct that
+        # generation without refs, then prove the newer v4 chain wins replay.
+        old_events = []
+        previous = None
+        for event in planned[:-1]:
+            body = copy.deepcopy(event["body"])
+            body.pop("smoke_refs", None)
+            if body["kind"] == "wait":
+                payload = json.loads(body["body"])
+                payload.pop("smoke_refs", None)
+                body["body"] = json.dumps(payload, ensure_ascii=False, sort_keys=True,
+                                          separators=(",", ":"), allow_nan=False)
+            identifier = converter.chain_message_id(item, body["rev"], body["kind"])
+            refs_to_previous = [] if previous is None else [previous]
+            old_events.append({"queue": "work", "seq": len(old_events) + 1,
+                               "author": "host", "id": identifier, "body": body,
+                               "refs": refs_to_previous})
+            previous = identifier
+        manifest = converter.chain_manifest(old_events)
+        last = old_events[-1]["body"]
+        old_seal_body = {"kind": "transition", "item": item, "rev": last["rev"],
+                         "title": last["title"], "status": last["status"],
+                         "reason": converter.CHAIN_SEAL_REASON,
+                         "body": converter.canonical(manifest).decode("utf-8").rstrip("\n")}
+        old_seal = {"queue": "work", "seq": len(old_events) + 1, "author": "host",
+                    "id": converter.chain_seal_id(item, manifest["count"], manifest["digest"]),
+                    "body": old_seal_body, "refs": [manifest["last"]]}
+        new_rows = []
+        next_seq = old_seal["seq"] + 1
+        for event in planned:
+            new_rows.append({"queue": "work", "seq": next_seq, "author": "host",
+                             "id": event["id"], "body": copy.deepcopy(event["body"]),
+                             "refs": list(event.get("refs", []))})
+            next_seq += 1
+        views = work_view.project([*old_events, old_seal, *new_rows], SCHEMA)
+        self.assertEqual(len(views), 1)
+        self.assertEqual(views[0]["smoke_refs"], [refs[2]])
+        self.assertEqual(views[0]["wait"]["smoke_refs"], [refs[1]])
+
+        result = self.convert_chain(item)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        emitted = self.messages()
+        replayed, = work_view.project(emitted, SCHEMA)
+        self.assertEqual(replayed["smoke_refs"], [refs[2]])
+        self.assertEqual(replayed["wait"]["smoke_refs"], [refs[1]])
+
+    def test_smoke_ref_v4_chain_keeps_completion_reopen_markers(self):
+        from mizu import smoke_retention
+        from mizu.fs import now
+
+        smoke_id = "d" * 32
+        smoke_retention.publish(
+            self.project.config.data, smoke_id,
+            {"status": "pass", "time": now(), "result": {"synthetic": True}}, None)
+        created = self.store.create(idempotency_key="smoke-ref-reopen", title="Reopen refs",
+                                    actor="worker", smoke_refs=[smoke_id])
+        item = created["record"]["work_item"]["id"]
+        snapshot = self.make_snapshot("smoke-ref-reopen")
+        self.store.transition(item, expected_rev=1, status="doing", actor="worker")
+        bind_delivery(self.project, item, snapshot["id"], expected_rev=2)
+        self.store.transition(item, expected_rev=3, status="done", actor="worker",
+                              reason="Completed", snapshot_id=snapshot["id"])
+        reopened = self.store.reopen(item, expected_rev=4, reason="Challenge",
+                                     actor="1reviewer")
+
+        result = self.convert_chain(item)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        rows = self.messages()
+        transition = next(row for row in rows
+                          if row["body"]["kind"] == "transition"
+                          and row["body"]["rev"] == reopened["rev"])
+        self.assertEqual(transition["id"], convert_work.chain_message_id_v4(
+            item, reopened["rev"], "transition"))
+        seal = next(row for row in rows if row["body"].get("reason") ==
+                    convert_work.CHAIN_SEAL_REASON)
+        manifest = json.loads(seal["body"]["body"])
+        self.assertEqual(manifest["reopens"][0][0], transition["id"])
+        view, = work_view.project(rows, SCHEMA)
+        self.assertEqual((view["status"], view["smoke_refs"]), ("open", [smoke_id]))
+
+    def test_source_smoke_refs_are_validated_as_unique_exact_ids(self):
+        item = self.make_item("bad-smoke-refs", "Bad refs", "Description")
+        seed, = self.store.history(item)
+        module = load_script()
+        for refs in (["g" * 32], ["a" * 32, "a" * 32]):
+            corrupted = {**seed, "smoke_refs": refs}
+            with self.subTest(refs=refs), self.assertRaisesRegex(
+                    module.ConversionError, "smoke_refs"):
+                module.validate_seed(corrupted, item, imported=False)
+        with self.assertRaisesRegex(module.ConversionError, "smoke_refs"):
+            module.wait_field({"kind": "deadline", "at": "2035-01-01T00:00:00+00:00",
+                               "smoke_refs": ["not-a-smoke-id"]})
+
     def test_reopen_marker_roundtrips_and_upgrades_an_existing_seal(self):
         item = self.make_item("reopened", "Reopened", "Reopen description")
         snapshot = self.make_snapshot("reopen-conversion")
