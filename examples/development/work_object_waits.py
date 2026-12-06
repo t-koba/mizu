@@ -1,4 +1,4 @@
-"""Pre-cutover checks for proposed work-item wait edges."""
+"""Pre-cutover work-item wait registration and shared exact readers."""
 from __future__ import annotations
 
 from convert_work import ConversionError, ITEM_ID
@@ -9,7 +9,7 @@ def _item_id(value: object) -> bool:
     return isinstance(value, str) and ITEM_ID.fullmatch(value) is not None
 
 
-def _target(wait: object) -> str | None:
+def object_wait_target(wait: object) -> str | None:
     """Return an evaluated work-item edge; reject malformed evaluated waits."""
     if type(wait) is not dict or wait.get("kind") != "object_resolved":
         return None
@@ -20,6 +20,22 @@ def _target(wait: object) -> str | None:
             or not _item_id(subject.get("id"))):
         raise ConversionError("malformed active object_resolved work-item wait")
     return subject["id"]
+
+
+def exact_work_reader(queue_query: work_view.QueueQuery) -> work_view.QueueQuery:
+    """Allow only exact work-item index queries, including replay dependencies."""
+    def read_item(request: dict) -> dict:
+        scope = request["query"].get("scope", {})
+        if (request["queue"] != work_view.QUEUE or not isinstance(scope, dict)
+                or set(scope) != {"field", "value"} or scope["field"] != "body.item"
+                or not _item_id(scope["value"])):
+            raise ConversionError("object wait requires evidence outside the work-item index")
+        try:
+            return queue_query(request)
+        except Exception:
+            raise ConversionError("object wait query unavailable") from None
+
+    return read_item
 
 
 def check_object_wait_registration(queue_query: work_view.QueueQuery, waiter_id: str, wait: object,
@@ -35,7 +51,7 @@ def check_object_wait_registration(queue_query: work_view.QueueQuery, waiter_id:
     if not _item_id(waiter_id):
         raise ConversionError("invalid object wait waiter id")
     try:
-        target = _target(wait)
+        target = object_wait_target(wait)
     except ConversionError:
         raise ConversionError("object_resolved registration requires an exact work-item subject") from None
     if target is None:
@@ -43,16 +59,7 @@ def check_object_wait_registration(queue_query: work_view.QueueQuery, waiter_id:
     if target == waiter_id:
         raise ConversionError("object wait cannot target itself")
 
-    def read_item(request: dict) -> dict:
-        scope = request["query"].get("scope", {})
-        if (request["queue"] != work_view.QUEUE or scope.get("field") != "body.item"
-                or not _item_id(scope.get("value"))):
-            raise ConversionError("object wait target requires evidence outside the work-item index")
-        try:
-            return queue_query(request)
-        except Exception:
-            raise ConversionError("object wait target query unavailable") from None
-
+    read_item = exact_work_reader(queue_query)
     path: list[str] = []
     seen = {waiter_id}
     while target is not None:
@@ -66,5 +73,5 @@ def check_object_wait_registration(queue_query: work_view.QueueQuery, waiter_id:
         path.append(target)
         seen.add(target)
         item = thread["item"]
-        target = _target(item.get("wait")) if item["status"] == "blocked" else None
+        target = object_wait_target(item.get("wait")) if item["status"] == "blocked" else None
     return path

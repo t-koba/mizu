@@ -1,0 +1,32 @@
+"""Read-only diagnosis of a current work-item object wait before cutover."""
+from __future__ import annotations
+
+from convert_work import ConversionError
+from work_object_waits import exact_work_reader, object_wait_target
+import work_view
+
+
+def observe_object_wait(queue_query: work_view.QueueQuery, waiter_id: str, schema: dict) -> dict[str, str]:
+    """Observe the target of a validated blocked waiter through exact work reads.
+
+    Use the declared work schema and a trusted, authorized, non-consuming reader.
+    Results are diagnostic, not atomic across threads or a resolution proof.
+    Invalid or unavailable replay evidence raises ConversionError.
+    """
+    read_item = exact_work_reader(queue_query)
+    waiter = work_view.project_thread(read_item, waiter_id, schema)
+    if waiter is None:
+        raise ConversionError("object wait waiter thread absent")
+    item = waiter["item"]
+    if item["status"] != "blocked":
+        raise ConversionError("object wait waiter is not blocked")
+    target = object_wait_target(item.get("wait"))
+    if target is None:
+        raise ConversionError("object wait requires an exact work-item subject")
+
+    thread = work_view.project_thread(read_item, target, schema)
+    if thread is None:
+        return {"status": "unknown", "reason": "target_thread_absent"}
+    if thread["item"]["status"] in work_view.TERMINAL:
+        return {"status": "due", "reason": "target_terminal"}
+    return {"status": "pending", "reason": "target_active"}

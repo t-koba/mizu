@@ -99,9 +99,20 @@ current blocked waits with exact work-item subjects. Callers supply the
 `object_wait_chain_limit` development policy (default 64 target hops) as
 `max_hops`. Self-edges, cycles, malformed active work-item waits, missing or
 unreplayable targets, and exhausted bounds refuse the whole check. The reads
-are non-consuming, not atomic across
-threads, and do not append a wait or change status. The dedicated store still
-owns live registration and resolution.
+are non-consuming, not atomic across threads, and do not append a wait or
+change status.
+
+The separate `examples/development/work_object_liveness.py` helper observes
+an existing blocked work-item wait and its target through the same exact
+replay. A validated `done` or `dropped` target is diagnostically `due`; another
+validated state is `pending`. An empty exact target query is `unknown`, not
+proof that the target is absent from the dedicated store. Invalid or
+unavailable evidence refuses the observation. This is neither traversal for
+registration cycles nor replay of an exact historical resolution proof. It
+has no runtime caller, does not reopen or wake work, and does not extend the
+no-wait readiness projection. The dedicated store still owns live registration
+and resolution.
+
 Previously stored waits the current policy no longer evaluates remain bounded
 inert history (4096 bytes) and diagnose as `unknown`; new registrations are
 strict. Queue policy must not infer resolution or accept results for an

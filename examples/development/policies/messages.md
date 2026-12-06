@@ -390,6 +390,33 @@ preparation-only, with no runtime caller and no queue writes. Its reads are not
 an atomic snapshot or a proof of terminal resolution; live registration still
 uses the dedicated work store.
 
+### Current object-wait diagnosis
+
+`work_object_liveness.observe_object_wait(queue_query, waiter_id, schema)`
+uses `work_view.project_thread` with the declared `work` schema and an
+authorized, non-consuming reader. It validates the current waiter first and
+requires a `blocked` item with the same exact `object_resolved` work-item
+subject as registration. It then validates that target without following the
+target's current wait. Reads are limited to exact `work` queries scoped to
+`body.item`, including any exact history dependencies needed by replay, and
+use replay's existing page bounds. If replay is invalid, incomplete, or needs
+unavailable evidence (including lineage or external facts), the helper raises
+`ConversionError`. Retry from the waiter; reads are not atomic across threads.
+
+The result contains only `status` and `reason`:
+
+| `status` | `reason` | Meaning |
+| --- | --- | --- |
+| `pending` | `target_active` | The validated target state is neither `done` nor `dropped`. |
+| `due` | `target_terminal` | The validated target state is `done` or `dropped`. |
+| `unknown` | `target_thread_absent` | The exact target query is empty; it cannot prove absence from the authoritative dedicated store. |
+
+This preparation-only observation has no runtime caller. It checks neither
+registration cycles nor the historical revision, state and digest needed to
+prove a resolution at a particular transition. Even `due` is not a resolution
+proof: there are no queue writes, wake or reopen actions, or readiness
+changes. `work_ready.py` still covers only the no-wait cohort.
+
 ### Wait-resolution policy
 
 The project-level [`work_item_wait_resolution`](../work_policy.toml) setting

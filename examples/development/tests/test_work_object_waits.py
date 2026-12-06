@@ -1,4 +1,5 @@
-"""The proposed-edge guard replays only exact, non-consuming work queries."""
+"""Registration and liveness replay only exact, non-consuming work queries."""
+import hashlib
 import json
 from pathlib import Path
 import sys
@@ -7,11 +8,14 @@ import tomllib
 import unittest
 from unittest.mock import patch
 
+from mizu.completion_evidence import VERIFIED_SNAPSHOT
+from mizu.fs import canonical
 from mizu.kernel import QueueStore, parse_queues
 from mizu.kernel.queue_query import query_queue
 
 DEVELOPMENT = Path(__file__).resolve().parents[1]
 with patch.object(sys, "path", [str(DEVELOPMENT), *sys.path]):
+    from work_object_liveness import observe_object_wait
     from work_object_waits import ConversionError, check_object_wait_registration
 
 QUEUES = tomllib.loads((DEVELOPMENT / "queues.toml").read_text(encoding="utf-8"))["queues"]
@@ -24,14 +28,14 @@ def object_wait(item):
     return {"kind": "object_resolved", "subject": {"type": "work_item", "id": item}}
 
 
-class ObjectWaitRegistrationTests(unittest.TestCase):
+class _WorkQueueCase(unittest.TestCase):
     def setUp(self):
         self.store = QueueStore(Path(self.enterContext(tempfile.TemporaryDirectory())), parse_queues(QUEUES))
         self.reads = []
 
-    def query(self, request):
+    def query(self, request, *, actor=WORKER):
         self.reads.append((request["queue"], request["query"].get("scope")))
-        return query_queue(self.store, request["queue"], WORKER,
+        return query_queue(self.store, request["queue"], actor,
                            query=request["query"], cursor=request.get("cursor"))
 
     def assert_reads(self, *items):
@@ -47,6 +51,13 @@ class ObjectWaitRegistrationTests(unittest.TestCase):
         transition = self.append(item, "transition", 2, status, [seed], holder=WORKER)
         self.append(item, "wait", 2, status, [transition], body=json.dumps(wait))
 
+    def close(self, item, status, **completion):
+        seed = self.append(item, "item", 1, "open")
+        transition = self.append(item, "transition", 2, status, [seed], reason="Closed")
+        return self.append(item, "completion", 2, status, [transition], reason="Closed", **completion)
+
+
+class ObjectWaitRegistrationTests(_WorkQueueCase):
     def check(self, target, *, max_hops=4):
         return check_object_wait_registration(self.query, WAITER, object_wait(target), SCHEMA, max_hops=max_hops)
 
@@ -70,9 +81,7 @@ class ObjectWaitRegistrationTests(unittest.TestCase):
 
     def test_terminal_target_stops_if_replay_stays_in_the_item_index(self):
         for item, status in ((A, "dropped"), (B, "continued")):
-            seed = self.append(item, "item", 1, "open")
-            close = self.append(item, "transition", 2, status, [seed], reason="Closed")
-            self.append(item, "completion", 2, status, [close], reason="Closed")
+            self.close(item, status)
         self.assertEqual(self.check(A, max_hops=1), [A])
         self.assert_reads(A)
         with self.assertRaisesRegex(ConversionError, "evidence outside the work-item index"):
@@ -133,3 +142,73 @@ class ObjectWaitRegistrationTests(unittest.TestCase):
             with self.subTest(bound=bound), self.assertRaisesRegex(ConversionError, "positive integer"):
                 self.check(A, max_hops=bound)
         self.assert_reads()
+
+
+class ObjectWaitLivenessTests(_WorkQueueCase):
+    def observe(self, waiter=WAITER):
+        return observe_object_wait(self.query, waiter, SCHEMA)
+
+    def test_active_target_reads_only_exact_indexes_without_following_its_wait(self):
+        self.append(C, "wait", 1, "blocked", body="not JSON")  # unrelated first row
+        self.waiting(WAITER, object_wait(A))
+        self.waiting(A, object_wait(C))
+        with patch.object(self.store, "_message", wraps=self.store._message) as loads:
+            self.assertEqual(self.observe(), {"status": "pending", "reason": "target_active"})
+        self.assert_reads(WAITER, A)
+        self.assertNotIn(("work", 1), [call.args for call in loads.call_args_list])
+
+    def test_terminal_targets_are_due_but_a_reopened_target_is_pending(self):
+        self.waiting(WAITER, object_wait(A))
+        self.waiting(B, object_wait(C))
+        bundle = canonical({"completion_policy": VERIFIED_SNAPSHOT})
+        completion = self.close(A, "done", proof=hashlib.sha256(bundle).hexdigest(), proof_bundle=bundle.decode())
+        self.close(C, "dropped")
+        for waiter, target in ((WAITER, A), (B, C)):
+            with self.subTest(target=target):
+                self.assertEqual(self.observe(waiter), {"status": "due", "reason": "target_terminal"})
+                self.assert_reads(waiter, target)
+        self.append(A, "transition", 3, "open", [completion], reason="Challenge")
+        self.assertEqual(self.observe(), {"status": "pending", "reason": "target_active"})
+        self.assert_reads(WAITER, A)
+
+    def test_empty_target_index_is_unknown(self):
+        self.waiting(WAITER, object_wait(A))
+        self.assertEqual(self.observe(), {"status": "unknown", "reason": "target_thread_absent"})
+        self.assert_reads(WAITER, A)
+
+    def test_refuses_absent_nonblocked_and_malformed_waiters_before_target_reads(self):
+        self.waiting(A, object_wait(WAITER), status="doing")
+        self.waiting(B, object_wait("bad"))
+        self.waiting(C, {"kind": "code_change"})
+        for waiter, error in ((WAITER, "thread absent"), (A, "not blocked"),
+                              (B, "malformed active"), (C, "exact work-item subject")):
+            with self.subTest(waiter=waiter), self.assertRaisesRegex(ConversionError, error):
+                self.observe(waiter)
+            self.assert_reads(waiter)
+
+    def test_removed_target_is_not_an_empty_target_index(self):
+        self.waiting(WAITER, object_wait(A))
+        removed = self.append(A, "item", 1, "open")
+        self.store.remove(removed, "operator")
+        with self.assertRaisesRegex(ConversionError, "removed"):
+            self.observe()
+        self.assert_reads(WAITER, A)
+
+    def test_unavailable_exact_query_fails_closed(self):
+        self.waiting(WAITER, object_wait(A))
+        self.append(A, "item", 1, "open")
+        for unavailable, reads in ((WAITER, (WAITER,)), (A, (WAITER, A))):
+            def query(request):
+                actor = "ungranted" if request["query"]["scope"]["value"] == unavailable else WORKER
+                return self.query(request, actor=actor)
+
+            with self.subTest(unavailable=unavailable), self.assertRaisesRegex(ConversionError, "query unavailable"):
+                observe_object_wait(query, WAITER, SCHEMA)
+            self.assert_reads(*reads)
+
+    def test_refuses_replay_that_needs_evidence_outside_the_work_index(self):
+        self.waiting(WAITER, object_wait(A))
+        self.close(A, "continued")
+        with self.assertRaisesRegex(ConversionError, "evidence outside the work-item index"):
+            self.observe()
+        self.assert_reads(WAITER, A)

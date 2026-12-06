@@ -202,8 +202,13 @@ nothing here specially.
   replace full runtime readiness.
   It excludes role-visible blocked or wait-bearing items, reports
   `unsupported_count`, and sets `coverage_complete` false when any are present;
-  it never substitutes for wait-liveness evaluation or live readiness. Both
-  projections are advisory pre-cutover evidence only. A validated source `wait_resolution`
+  it never substitutes for wait-liveness evaluation or live readiness. For
+  an existing blocked work-item wait, the separate
+  [object-wait diagnostic](policies/messages.md#current-object-wait-diagnosis)
+  observes a validated target without checking registration cycles, proving a
+  resolution, or adding it to readiness. An empty target index means unknown,
+  not absence from the dedicated store. These projections are advisory
+  pre-cutover evidence only. A validated source `wait_resolution`
   becomes a `reason="mizu:wait-resolution-v1"`
   transition with a canonical `proof_bundle`
   carrying `wait_rev`, `wait_digest` and `evidence`; replay verifies the binding
