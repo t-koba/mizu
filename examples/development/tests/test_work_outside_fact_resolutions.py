@@ -13,6 +13,7 @@ from unittest.mock import patch
 DEVELOPMENT = Path(__file__).resolve().parents[1]
 with patch.object(sys, "path", [str(DEVELOPMENT), *sys.path]):
     import work_view
+    from work_outside_fact_liveness import observe_outside_fact
     from work_outside_fact_resolutions import build_outside_fact_resolution
     from convert_work import ConversionError, WAIT_RESOLUTION_REASON, canonical
     from mizu.kernel import QueueStore, parse_queues
@@ -67,11 +68,14 @@ class _OutsideFactResolutionCase(unittest.TestCase):
             body["outside_fact_digest"] = digest if digest is not None else outside_digest(observation)
         return self.append("notices", body, author, **kwargs)
 
-    def build(self, waiter=WAITER):
-        return build_outside_fact_resolution(self.query, waiter, SCHEMA, DECLARATIONS)
+    def build(self, waiter=WAITER, **kwargs):
+        return build_outside_fact_resolution(self.query, waiter, SCHEMA, DECLARATIONS, **kwargs)
 
     def message_lookup(self, key):
         return self.store.message(key, OPERATOR)
+
+    def snapshot_lookup(self, key):
+        raise AssertionError("snapshot lookup unused for outside-fact")
 
 
 class PlanShapeTests(_OutsideFactResolutionCase):
@@ -124,11 +128,16 @@ class PlanShapeTests(_OutsideFactResolutionCase):
         self.assertNotIn("wait", after)
         self.assertEqual(after["wait_resolution"]["wait_rev"], 2)
         self.assertEqual(after["wait_resolution"]["evidence"], {"queue": "notices", "message_id": candidate["id"]})
-        # A second plan now refuses: the waiter is no longer blocked (replay without
-        # a message lookup cannot validate the appended outside-fact proof, so any
-        # fail-closed refusal is acceptable and still performs no write).
+        # A second plan now refuses: the waiter is no longer blocked. With the
+        # authorized lookup the replay validates the prior resolution and reports
+        # not blocked; without it the replay fails closed as unavailable. Either
+        # way no write occurs.
         self.reads.clear()
-        with self.assertRaises(ConversionError):
+        with self.assertRaisesRegex(ConversionError, "not blocked"):
+            self.build(message_lookup=self.message_lookup,
+                       snapshot_lookup=self.snapshot_lookup)
+        self.reads.clear()
+        with self.assertRaisesRegex(ConversionError, "fact source is unavailable"):
             self.build()
 
     def test_scope_is_preserved(self):
@@ -246,6 +255,111 @@ class RefusalTests(_OutsideFactResolutionCase):
             build_outside_fact_resolution(denied, WAITER, SCHEMA, DECLARATIONS)
 
 
+class RecurringOutsideFactResolutionTests(_OutsideFactResolutionCase):
+    def test_recurring_outside_fact_plans_and_applies_twice(self):
+        self.waiting(WAITER, outside_wait("notices", "First fact"))
+        first = self.notice("First fact")
+        due_first = observe_outside_fact(
+            self.query, WAITER, SCHEMA, DECLARATIONS,
+            snapshot_lookup=self.snapshot_lookup, message_lookup=self.message_lookup)
+        self.assertEqual(due_first, {"status": "due", "reason": "single_due_match",
+                                     "candidate": first["id"]})
+        self.reads.clear()
+        planned_first = self.build(snapshot_lookup=self.snapshot_lookup,
+                                   message_lookup=self.message_lookup)
+        self.assertEqual(planned_first["refs"][1], first["id"])
+        self.assertEqual((planned_first["body"]["rev"], planned_first["body"]["status"]), (3, "open"))
+        self.assertEqual(planned_first["body"]["holder"], WORKER)
+        self.store.append("work", planned_first["body"], WORKER, refs=planned_first["refs"])
+        after_first = work_view.project_thread(
+            self.query, WAITER, SCHEMA, message_lookup=self.message_lookup)["item"]
+        self.assertEqual((after_first["status"], after_first["rev"], after_first["holder"]), ("open", 3, WORKER))
+        self.assertNotIn("wait", after_first)
+        self.assertEqual(after_first["wait_resolution"]["wait_rev"], 2)
+        self.assertEqual(after_first["wait_resolution"]["evidence"],
+                         {"queue": "notices", "message_id": first["id"]})
+        thread = work_view.project_thread(
+            self.query, WAITER, SCHEMA, message_lookup=self.message_lookup)
+        tail = thread["events"][-1][0]["id"]
+        reblock = self.append(
+            "work", {"item": WAITER, "title": "Example", "kind": "transition",
+                     "rev": 4, "status": "blocked", "holder": WORKER},
+            WORKER, refs=[tail])
+        self.append(
+            "work", {"item": WAITER, "title": "Example", "kind": "wait",
+                     "rev": 4, "status": "blocked",
+                     "body": json.dumps(outside_wait("notices", "Second fact"))},
+            WORKER, refs=[reblock["id"]])
+        second = self.notice("Second fact")
+        # Without the authorized lookups the prior resolution cannot replay.
+        with self.assertRaisesRegex(ConversionError, "fact source is unavailable"):
+            self.build()
+        with self.assertRaisesRegex(ConversionError, "fact source is unavailable"):
+            observe_outside_fact(self.query, WAITER, SCHEMA, DECLARATIONS)
+        self.reads.clear()
+        due_second = observe_outside_fact(
+            self.query, WAITER, SCHEMA, DECLARATIONS,
+            snapshot_lookup=self.snapshot_lookup, message_lookup=self.message_lookup)
+        self.assertEqual(due_second, {"status": "due", "reason": "single_due_match",
+                                      "candidate": second["id"]})
+        planned_second = self.build(snapshot_lookup=self.snapshot_lookup,
+                                    message_lookup=self.message_lookup)
+        wait_row = work_view.project_thread(
+            self.query, WAITER, SCHEMA, message_lookup=self.message_lookup)["events"][-1][0]["id"]
+        self.assertEqual(planned_second["refs"], [wait_row, second["id"]])
+        self.assertEqual((planned_second["body"]["rev"], planned_second["body"]["status"]), (5, "open"))
+        self.assertEqual(planned_second["body"]["holder"], WORKER)
+        self.assertEqual(planned_second["body"]["reason"], WAIT_RESOLUTION_REASON)
+        bundle = json.loads(planned_second["body"]["proof_bundle"])
+        self.assertEqual(bundle["wait_rev"], 4)
+        self.assertEqual(bundle["evidence"], {"queue": "notices", "message_id": second["id"]})
+        self.store.append("work", planned_second["body"], WORKER, refs=planned_second["refs"])
+        after_second = work_view.project_thread(
+            self.query, WAITER, SCHEMA, message_lookup=self.message_lookup)["item"]
+        self.assertEqual((after_second["status"], after_second["rev"], after_second["holder"]), ("open", 5, WORKER))
+        self.assertNotIn("wait", after_second)
+        self.assertEqual(after_second["wait_resolution"]["wait_rev"], 4)
+        self.assertEqual(after_second["wait_resolution"]["evidence"],
+                         {"queue": "notices", "message_id": second["id"]})
+        # Replay without the authorized lookup still fails closed once proofs exist.
+        with self.assertRaisesRegex(ConversionError, "fact source is unavailable"):
+            work_view.project_thread(self.query, WAITER, SCHEMA)
+
+    def test_unavailable_message_lookup_refuses_after_first_resolution(self):
+        self.waiting(WAITER, outside_wait("notices", "First fact"))
+        first = self.notice("First fact")
+        planned = self.build(snapshot_lookup=self.snapshot_lookup,
+                             message_lookup=self.message_lookup)
+        self.assertEqual(planned["refs"][1], first["id"])
+        self.store.append("work", planned["body"], WORKER, refs=planned["refs"])
+        thread = work_view.project_thread(
+            self.query, WAITER, SCHEMA, message_lookup=self.message_lookup)
+        tail = thread["events"][-1][0]["id"]
+        reblock = self.append(
+            "work", {"item": WAITER, "title": "Example", "kind": "transition",
+                     "rev": 4, "status": "blocked", "holder": WORKER},
+            WORKER, refs=[tail])
+        self.append(
+            "work", {"item": WAITER, "title": "Example", "kind": "wait",
+                     "rev": 4, "status": "blocked",
+                     "body": json.dumps(outside_wait("notices", "Second fact"))},
+            WORKER, refs=[reblock["id"]])
+        self.notice("Second fact")
+        def missing(key):
+            return None
+        def failing(key):
+            raise ConversionError("boom")
+        for lookup in (None, missing, failing):
+            with self.subTest(lookup=getattr(lookup, "__name__", None)):
+                kwargs = {} if lookup is None else {"message_lookup": lookup}
+                if lookup is None:
+                    kwargs["snapshot_lookup"] = self.snapshot_lookup
+                with self.assertRaises(ConversionError):
+                    build_outside_fact_resolution(self.query, WAITER, SCHEMA, DECLARATIONS, **kwargs)
+                with self.assertRaises(ConversionError):
+                    observe_outside_fact(self.query, WAITER, SCHEMA, DECLARATIONS, **kwargs)
+
+
 class CliTests(unittest.TestCase):
     def test_parser_exposes_resolution_plan_flag(self):
         args = work_view.parser().parse_args(["sample", "--item", WAITER, "--outside-fact-resolution-plan"])
@@ -292,6 +406,44 @@ class CliTests(unittest.TestCase):
                                                            query=request["query"], cursor=request.get("cursor")),
             WAITER, SCHEMA)["item"]
         self.assertEqual(view["status"], "blocked")
+
+    def test_cli_recurring_plan_uses_authorized_lookups(self):
+        store = QueueStore(Path(self.enterContext(tempfile.TemporaryDirectory())), DECLARATIONS)
+        seed = store.append("work", {"item": WAITER, "title": "Example", "kind": "item", "rev": 1, "status": "open"}, WORKER)
+        transition = store.append("work", {"item": WAITER, "title": "Example", "kind": "transition", "rev": 2, "status": "blocked", "holder": WORKER}, WORKER, refs=[seed["id"]])
+        store.append("work", {"item": WAITER, "title": "Example", "kind": "wait", "rev": 2, "status": "blocked", "body": json.dumps(outside_wait("notices", "First fact"))}, WORKER, refs=[transition["id"]])
+        first = store.append("notices", {"body": "First fact", "outside_fact_digest": outside_digest("First fact")}, "host")
+        fake_project = type("FakeProject", (), {})()
+        fake_project.config = type("Config", (), {"queues": DECLARATIONS})()
+        fake_project.settings = {"work_item_wait_resolution": "manual"}
+        fake_project.kernel_queues = store
+        fake_project.snapshots = type("Snapshots", (), {"binding": staticmethod(lambda key: (_ for _ in ()).throw(AssertionError("unused")))})()
+        def run_plan():
+            with patch("mizu.project.Project", return_value=fake_project), \
+                 patch("mizu.config.load", return_value=object()), \
+                 patch.object(work_view, "declaration", return_value=SCHEMA):
+                buf = io.StringIO()
+                with redirect_stdout(buf):
+                    code = work_view.main(["sample", "--item", WAITER, "--outside-fact-resolution-plan"])
+            self.assertEqual(code, 0)
+            return json.loads(buf.getvalue())["outside_fact_resolution_plan"]
+        planned_first = run_plan()
+        self.assertEqual(planned_first["refs"][1], first["id"])
+        store.append("work", planned_first["body"], WORKER, refs=planned_first["refs"])
+        query = lambda request, *, actor=OPERATOR: query_queue(store, request["queue"], actor, query=request["query"], cursor=request.get("cursor"))
+        message_lookup = lambda key: store.message(key, OPERATOR)
+        thread = work_view.project_thread(query, WAITER, SCHEMA, message_lookup=message_lookup)
+        reblock = store.append("work", {"item": WAITER, "title": "Example", "kind": "transition", "rev": 4, "status": "blocked", "holder": WORKER}, WORKER, refs=[thread["events"][-1][0]["id"]])
+        store.append("work", {"item": WAITER, "title": "Example", "kind": "wait", "rev": 4, "status": "blocked", "body": json.dumps(outside_wait("notices", "Second fact"))}, WORKER, refs=[reblock["id"]])
+        second = store.append("notices", {"body": "Second fact", "outside_fact_digest": outside_digest("Second fact")}, "host")
+        # The CLI must replay the prior resolution via its authorized lookups.
+        planned_second = run_plan()
+        self.assertEqual(planned_second["refs"][1], second["id"])
+        self.assertEqual((planned_second["body"]["rev"], planned_second["body"]["status"]), (5, "open"))
+        store.append("work", planned_second["body"], WORKER, refs=planned_second["refs"])
+        after = work_view.project_thread(query, WAITER, SCHEMA, message_lookup=message_lookup)["item"]
+        self.assertEqual((after["status"], after["rev"]), ("open", 5))
+        self.assertEqual(after["wait_resolution"]["evidence"], {"queue": "notices", "message_id": second["id"]})
 
 
 if __name__ == "__main__":

@@ -1963,7 +1963,9 @@ def main(argv: list[str] | None = None) -> int:
 
             output = {"project": args.project,
                       "outside_fact_liveness": observe_outside_fact(
-                          queue_query, args.item, schema, fact_project().config.queues)}
+                          queue_query, args.item, schema, fact_project().config.queues,
+                          snapshot_lookup=snapshot_lookup,
+                          message_lookup=message_lookup)}
         elif args.object_wait_resolution_plan:
             from work_wait_resolutions import build_object_wait_resolution
 
@@ -1980,7 +1982,9 @@ def main(argv: list[str] | None = None) -> int:
                       fact_project().settings.get("work_item_wait_resolution", "reopen"),
                       "outside_fact_resolution_plan":
                       build_outside_fact_resolution(
-                          queue_query, args.item, schema, fact_project().config.queues)}
+                          queue_query, args.item, schema, fact_project().config.queues,
+                          snapshot_lookup=snapshot_lookup,
+                          message_lookup=message_lookup)}
         elif args.item is not None:
             thread = project_thread(
                 queue_query, args.item, schema, snapshot_lookup=snapshot_lookup,

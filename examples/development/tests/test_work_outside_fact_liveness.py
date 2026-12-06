@@ -1,10 +1,12 @@
 """Bounded exact-index outside-fact liveness never scans queues or delivers."""
 import hashlib
+import io
 import json
 import sys
 import tempfile
 import tomllib
 import unittest
+from contextlib import redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
 
@@ -12,6 +14,7 @@ DEVELOPMENT = Path(__file__).resolve().parents[1]
 with patch.object(sys, "path", [str(DEVELOPMENT), *sys.path]):
     import work_view
     from work_outside_fact_liveness import observe_outside_fact
+    from work_outside_fact_resolutions import build_outside_fact_resolution
     from convert_work import ConversionError
     from mizu.kernel import QueueStore, parse_queues
     from mizu.kernel.queue_query import query_queue
@@ -68,8 +71,14 @@ class _OutsideFactCase(unittest.TestCase):
             body["outside_fact_digest"] = digest if digest is not None else outside_digest(observation)
         return self.append("proposals", body, author, **kwargs)
 
-    def observe(self, waiter=WAITER):
-        return observe_outside_fact(self.query, waiter, SCHEMA, DECLARATIONS)
+    def message_lookup(self, key):
+        return self.store.message(key, OPERATOR)
+
+    def snapshot_lookup(self, key):
+        raise AssertionError("snapshot lookup unused for outside-fact")
+
+    def observe(self, waiter=WAITER, **kwargs):
+        return observe_outside_fact(self.query, waiter, SCHEMA, DECLARATIONS, **kwargs)
 
 
 class DeclarationTests(unittest.TestCase):
@@ -243,6 +252,132 @@ class UnknownTests(_OutsideFactCase):
                  self.store.delivered("work", 1, OPERATOR),
                  self.store.delivered("work", 1, WORKER))
         self.assertEqual(after, before)
+
+
+class RecurringOutsideFactLivenessTests(_OutsideFactCase):
+    def test_second_wait_needs_authorized_lookups(self):
+        self.waiting(WAITER, outside_wait("notices", "First fact"))
+        first = self.notice("First fact")
+        planned = build_outside_fact_resolution(
+            self.query, WAITER, SCHEMA, DECLARATIONS,
+            snapshot_lookup=self.snapshot_lookup, message_lookup=self.message_lookup)
+        self.assertEqual(planned["refs"][1], first["id"])
+        self.store.append("work", planned["body"], WORKER, refs=planned["refs"])
+        thread = work_view.project_thread(
+            self.query, WAITER, SCHEMA, message_lookup=self.message_lookup)
+        tail = thread["events"][-1][0]["id"]
+        self.assertEqual(thread["item"]["rev"], 3)
+        reblock = self.append(
+            "work", {"item": WAITER, "title": "Example", "kind": "transition",
+                     "rev": 4, "status": "blocked", "holder": WORKER},
+            WORKER, refs=[tail])
+        self.append(
+            "work", {"item": WAITER, "title": "Example", "kind": "wait",
+                     "rev": 4, "status": "blocked",
+                     "body": json.dumps(outside_wait("notices", "Second fact"))},
+            WORKER, refs=[reblock["id"]])
+        second = self.notice("Second fact")
+        # Without the authorized lookups the prior resolution cannot replay.
+        self.reads.clear()
+        with self.assertRaisesRegex(ConversionError, "fact source is unavailable"):
+            self.observe()
+        self.reads.clear()
+        due = self.observe(snapshot_lookup=self.snapshot_lookup,
+                           message_lookup=self.message_lookup)
+        self.assertEqual(due, {"status": "due", "reason": "single_due_match",
+                              "candidate": second["id"]})
+        self.assert_scopes(
+            ("work", {"field": "body.item", "value": WAITER}),
+            ("notices", {"field": "body.outside_fact_digest",
+                         "value": outside_digest("Second fact")}),
+        )
+
+    def test_unavailable_message_lookup_refuses(self):
+        self.waiting(WAITER, outside_wait("notices", "First fact"))
+        first = self.notice("First fact")
+        planned = build_outside_fact_resolution(
+            self.query, WAITER, SCHEMA, DECLARATIONS,
+            snapshot_lookup=self.snapshot_lookup, message_lookup=self.message_lookup)
+        self.store.append("work", planned["body"], WORKER, refs=planned["refs"])
+        thread = work_view.project_thread(
+            self.query, WAITER, SCHEMA, message_lookup=self.message_lookup)
+        tail = thread["events"][-1][0]["id"]
+        reblock = self.append(
+            "work", {"item": WAITER, "title": "Example", "kind": "transition",
+                     "rev": 4, "status": "blocked", "holder": WORKER},
+            WORKER, refs=[tail])
+        self.append(
+            "work", {"item": WAITER, "title": "Example", "kind": "wait",
+                     "rev": 4, "status": "blocked",
+                     "body": json.dumps(outside_wait("notices", "Second fact"))},
+            WORKER, refs=[reblock["id"]])
+        self.notice("Second fact")
+        def missing(key):
+            return None
+        def failing(key):
+            raise ConversionError("boom")
+        for lookup in (None, missing, failing):
+            with self.subTest(lookup=getattr(lookup, "__name__", None)):
+                kwargs = {} if lookup is None else {"message_lookup": lookup}
+                if lookup is None:
+                    # snapshot alone cannot replay the prior outside-fact proof.
+                    kwargs["snapshot_lookup"] = self.snapshot_lookup
+                with self.assertRaises(ConversionError):
+                    observe_outside_fact(self.query, WAITER, SCHEMA, DECLARATIONS,
+                                         **kwargs)
+
+
+class CliTests(unittest.TestCase):
+    def test_parser_exposes_liveness_flag(self):
+        args = work_view.parser().parse_args(["sample", "--item", WAITER, "--outside-fact-liveness"])
+        self.assertTrue(args.outside_fact_liveness)
+        self.assertEqual(args.item, WAITER)
+
+    def test_cli_requires_item_and_rejects_combinations(self):
+        self.assertEqual(work_view.main(["sample", "--outside-fact-liveness"]), 1)
+        self.assertEqual(work_view.main(["sample", "--item", WAITER, "--outside-fact-liveness", "--catalog"]), 1)
+        self.assertEqual(work_view.main(["sample", "--item", WAITER, "--outside-fact-liveness", "--outside-fact-resolution-plan"]), 1)
+        self.assertEqual(work_view.main(["sample", "--item", WAITER, "--outside-fact-liveness", "--object-wait-resolution-plan"]), 1)
+        self.assertEqual(work_view.main(["sample", "--item", WAITER, "--outside-fact-liveness", "--object-wait-liveness"]), 1)
+        self.assertEqual(work_view.main(["sample", "--item", WAITER, "--outside-fact-liveness", "--pages", "2"]), 1)
+
+    def test_cli_liveness_reports_due_without_writing(self):
+        store = QueueStore(Path(self.enterContext(tempfile.TemporaryDirectory())), DECLARATIONS)
+        seed = store.append("work", {"item": WAITER, "title": "Example", "kind": "item", "rev": 1, "status": "open"}, WORKER)
+        transition = store.append("work", {"item": WAITER, "title": "Example", "kind": "transition", "rev": 2, "status": "blocked", "holder": WORKER}, WORKER, refs=[seed["id"]])
+        store.append("work", {"item": WAITER, "title": "Example", "kind": "wait", "rev": 2, "status": "blocked", "body": json.dumps(outside_wait("notices", "First fact"))}, WORKER, refs=[transition["id"]])
+        first = store.append("notices", {"body": "First fact", "outside_fact_digest": outside_digest("First fact")}, "host")
+        fake_project = type("FakeProject", (), {})()
+        fake_project.config = type("Config", (), {"queues": DECLARATIONS})()
+        fake_project.settings = {}
+        fake_project.kernel_queues = store
+        fake_project.snapshots = type("Snapshots", (), {"binding": staticmethod(lambda key: (_ for _ in ()).throw(AssertionError("unused")))})()
+        def run_cli(extra):
+            with patch("mizu.project.Project", return_value=fake_project), \
+                 patch("mizu.config.load", return_value=object()), \
+                 patch.object(work_view, "declaration", return_value=SCHEMA):
+                buf = io.StringIO()
+                with redirect_stdout(buf):
+                    code = work_view.main(["sample", "--item", WAITER, *extra])
+            return code, json.loads(buf.getvalue())
+        code, output = run_cli(["--outside-fact-liveness"])
+        self.assertEqual(code, 0)
+        self.assertEqual(output["outside_fact_liveness"]["candidate"], first["id"])
+        # Resolve the first wait, re-block on a second fact, and prove the CLI
+        # still reports the second candidate with its authorized lookups.
+        query = lambda request, *, actor=OPERATOR: query_queue(store, request["queue"], actor, query=request["query"], cursor=request.get("cursor"))
+        message_lookup = lambda key: store.message(key, OPERATOR)
+        planned = build_outside_fact_resolution(
+            query, WAITER, SCHEMA, DECLARATIONS, message_lookup=message_lookup)
+        store.append("work", planned["body"], WORKER, refs=planned["refs"])
+        thread = work_view.project_thread(query, WAITER, SCHEMA, message_lookup=message_lookup)
+        reblock = store.append("work", {"item": WAITER, "title": "Example", "kind": "transition", "rev": 4, "status": "blocked", "holder": WORKER}, WORKER, refs=[thread["events"][-1][0]["id"]])
+        store.append("work", {"item": WAITER, "title": "Example", "kind": "wait", "rev": 4, "status": "blocked", "body": json.dumps(outside_wait("notices", "Second fact"))}, WORKER, refs=[reblock["id"]])
+        second = store.append("notices", {"body": "Second fact", "outside_fact_digest": outside_digest("Second fact")}, "host")
+        code, output = run_cli(["--outside-fact-liveness"])
+        self.assertEqual(code, 0)
+        self.assertEqual(output["outside_fact_liveness"],
+                         {"status": "due", "reason": "single_due_match", "candidate": second["id"]})
 
 
 if __name__ == "__main__":

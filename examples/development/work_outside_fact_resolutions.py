@@ -12,7 +12,9 @@ import work_view
 
 
 def build_outside_fact_resolution(queue_query: work_view.QueueQuery, waiter_id: str,
-                                  schema: dict, queue_declarations: Mapping) -> dict:
+                                  schema: dict, queue_declarations: Mapping, *,
+                                  snapshot_lookup: work_view.FactLookup | None = None,
+                                  message_lookup: work_view.FactLookup | None = None) -> dict:
     """Return append arguments for one validated blocked outside-fact waiter.
 
     Use the declared work schema, the declared queue map, and a trusted,
@@ -27,10 +29,14 @@ def build_outside_fact_resolution(queue_query: work_view.QueueQuery, waiter_id: 
     The plan is neither external truth nor a proof: the candidate is
     diagnostic only until the planned transition is appended by an authorized
     writer and replayed against the queue, which verifies the message id,
-    queue, author, verbatim observation, and availability.
+    queue, author, verbatim observation, and availability. The optional trusted
+    authorized read-only ``snapshot_lookup``/``message_lookup`` closures replay
+    prior resolutions in the waiter thread; an unavailable lookup fails closed.
     """
     read_item = exact_work_reader(queue_query)
-    waiter = work_view.project_thread(read_item, waiter_id, schema)
+    waiter = work_view.project_thread(read_item, waiter_id, schema,
+                                      snapshot_lookup=snapshot_lookup,
+                                      message_lookup=message_lookup)
     if waiter is None:
         raise ConversionError("outside-fact waiter thread absent")
     item = waiter["item"]

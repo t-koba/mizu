@@ -31,7 +31,9 @@ def _observation_digest(observation: str) -> str:
 
 
 def observe_outside_fact(queue_query: work_view.QueueQuery, waiter_id: str, schema: dict,
-                         queue_declarations: Mapping) -> dict:
+                         queue_declarations: Mapping, *,
+                         snapshot_lookup: work_view.FactLookup | None = None,
+                         message_lookup: work_view.FactLookup | None = None) -> dict:
     """Report one due live match for a validated blocked outside-fact waiter.
 
     Uses only bounded exact index reads: the work-item index for the waiter
@@ -46,10 +48,14 @@ def observe_outside_fact(queue_query: work_view.QueueQuery, waiter_id: str, sche
     The candidate is diagnostic only, not truth or resolution proof. Reads are
     non-consuming and not atomic across queues. Invalid or unavailable replay
     evidence raises ConversionError; query-level absence never proves the
-    source lacks the fact.
+    source lacks the fact. The optional trusted authorized read-only
+    ``snapshot_lookup``/``message_lookup`` closures replay prior resolutions
+    in the waiter thread; an unavailable lookup fails closed.
     """
     read_item = exact_work_reader(queue_query)
-    waiter = work_view.project_thread(read_item, waiter_id, schema)
+    waiter = work_view.project_thread(read_item, waiter_id, schema,
+                                      snapshot_lookup=snapshot_lookup,
+                                      message_lookup=message_lookup)
     if waiter is None:
         raise ConversionError("outside-fact waiter thread absent")
     item = waiter["item"]
