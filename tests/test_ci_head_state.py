@@ -243,7 +243,7 @@ class CiHeadStateTests(Fixture):
         self.assertEqual(rows["release"], driver._row(
             "release", SHA, requests=[release_request]))
 
-    def test_two_legacy_publications_share_one_conservative_request_scan(self):
+    def test_two_legacy_publications_share_one_bounded_index_build(self):
         main_receipt = self.receipt(SHA, branch="main", code_digest="1" * 64)
         release_receipt = self.receipt(SHA, branch="release", code_digest="2" * 64)
         main_request = self.request(SHA, main_receipt)
@@ -253,12 +253,15 @@ class CiHeadStateTests(Fixture):
         if seek_dir.is_dir():
             for path in seek_dir.glob("*.json"):
                 path.unlink()
-        real_rows = CiRequests._rows
+        real_index = CiRequests._seek_index_entries_many
         with patch.object(CiRequests, "_rows", autospec=True,
-                          side_effect=lambda store, **kwargs: real_rows(store, **kwargs)) as scan:
+                          side_effect=AssertionError("conservative request scan used")), \
+                patch.object(CiRequests, "_seek_index_entries_many", autospec=True,
+                             side_effect=lambda store, ids: real_index(store, ids)) as build:
             rows = {row["subject"]: row for row in self.facts(self.two_branches())}
-        self.assertEqual(scan.call_count, 1)
-        self.assertEqual(set(scan.call_args.kwargs), {"dropped"})
+        self.assertEqual(build.call_count, 1)
+        self.assertEqual(set(build.call_args.args[1]), {
+            main_receipt["publication_id"], release_receipt["publication_id"]})
         self.assertEqual(rows["main"], driver._row("main", SHA, requests=[main_request]))
         self.assertEqual(rows["release"], driver._row(
             "release", SHA, requests=[release_request]))
