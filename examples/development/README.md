@@ -280,10 +280,15 @@ nothing here specially.
   excludes `--catalog`, `--status`, `--deliveries`, `--pages`, and
   `--object-wait-liveness`. It uses the same bounded, non-consuming exact index
   reads and returns `project`, `work_item_wait_resolution` (`reopen` or `manual`),
-  and `object_wait_resolution_plan` only for a replayable blocked object wait
-  with a terminal target. The policy is read from the project's
-  validated settings (default `reopen`); `manual` leaves automatic reconciliation
-  read-only and requires explicit holder action. The displayed plan is still only
+  and `object_wait_resolution_plan` only when replay validates the blocked
+  object wait and terminal target and the selected tail is appendable. Native
+  live worker-authored tails and directly sealed converted tails can accept the
+  planned append; unsealed host-authored archival history is refused before
+  JSON output. `--object-wait-liveness` remains independent and may report a
+  terminal target without claiming appendability. The policy is read from
+  the project's validated settings (default `reopen`); `manual` leaves
+  automatic reconciliation read-only and requires explicit holder action. The
+  displayed plan is still only
   a no-write candidate: it does not resolve the wait or prove that anything was
   appended or changed status. On refusal it exits 1 with no JSON; rerun from the waiter.
   The full-history mode pages the
