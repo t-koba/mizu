@@ -490,6 +490,69 @@ class WorkView(DevelopmentWorkFixture):
         self.assertEqual(legacy.stdout, json.dumps(
             {"project": "sample", "thread": thread}, ensure_ascii=True, sort_keys=True, allow_nan=False) + "\n")
 
+    def test_cli_object_wait_resolution_plan_is_exact_and_non_consuming(self):
+        queue = self.project.kernel_queues
+        wait = {"kind": "object_resolved", "subject": {"type": "work_item", "id": ITEM_B}}
+        target = row("item", ITEM_B, 1, 4)
+        cases = (
+            ("waiter thread absent", (), (ITEM_A,)),
+            ("waiter is not blocked", (row("item", ITEM_A, 1, 1),), (ITEM_A,)),
+            ("target thread absent", (
+                row("transition", ITEM_A, 2, 2, status="blocked", holder="role:worker"),
+                row("wait", ITEM_A, 2, 3, status="blocked", body=json.dumps(wait)),
+            ), (ITEM_A, ITEM_B)),
+            ("target is not terminal", (target,), (ITEM_A, ITEM_B)),
+            (None, (
+                row("transition", ITEM_B, 2, 5, status="dropped", reason="Closed"),
+                row("completion", ITEM_B, 2, 6, status="dropped", reason="Closed"),
+            ), (ITEM_A, ITEM_B)),
+        )
+
+        def query(request):
+            return query_queue(queue, request["queue"], "operator",
+                               query=request["query"], cursor=request.get("cursor"))
+
+        args = ["--item", ITEM_A, "--object-wait-resolution-plan"]
+        with (patch.dict(os.environ, {"MIZU_CONFIG": str(self.file)}),
+              patch.object(sys, "path", [str(VIEW_SCRIPT.parent), *sys.path]),
+              patch.object(VIEW, "read_messages", side_effect=AssertionError("global scan")),
+              patch.object(QueueStore, "read", side_effect=AssertionError("consuming scan"))):
+            from work_wait_resolutions import build_object_wait_resolution
+
+            for refusal, events, items in cases:
+                with self.subTest(refusal=refusal):
+                    for event in events:
+                        queue.append("work", event["body"], "role:worker", id=event["id"], refs=event["refs"])
+                    head = queue._stored_head("work")
+                    output, errors = io.StringIO(), io.StringIO()
+                    with (patch.object(VIEW, "query_queue", wraps=query_queue) as queries,
+                          contextlib.redirect_stdout(output), contextlib.redirect_stderr(errors)):
+                        code = VIEW.main(["sample", *args])
+                    if refusal is None:
+                        self.assertEqual(code, 0, errors.getvalue())
+                        self.assertEqual(errors.getvalue(), "")
+                        self.assertEqual(json.loads(output.getvalue()), {
+                            "project": "sample", "object_wait_resolution_plan":
+                            build_object_wait_resolution(query, ITEM_A, SCHEMA)})
+                    else:
+                        self.assertEqual(code, 1, errors.getvalue())
+                        self.assertEqual(output.getvalue(), "")
+                        self.assertIn(refusal, errors.getvalue())
+                    self.assertEqual([(c.args[1:], c.kwargs["query"]["scope"])
+                                      for c in queries.call_args_list], [
+                        (("work", "operator"), {"field": "body.item", "value": item}) for item in items])
+                    self.assertEqual(queue._stored_head("work"), head)
+
+        self.assertEqual(VIEW.project_thread(query, ITEM_A, SCHEMA)["item"]["status"], "blocked")
+        for seq in range(1, 7):
+            self.assertFalse(queue.delivered("work", seq, "operator"))
+
+        queue.remove(target["id"], "operator")
+        refused = self.view(*args)
+        self.assertEqual(refused.returncode, 1, refused.stderr)
+        self.assertEqual(refused.stdout, "")
+        self.assertIn("removed", refused.stderr)
+
     def test_queue_replay_of_result_resolution_does_not_mutate_the_work_store_or_deliver_result(self):
         self.make_item("legacy", "Legacy work", "Unrelated authoritative item")
         queue = self.project.kernel_queues
@@ -3574,6 +3637,21 @@ class PageRules(unittest.TestCase):
                 self.assertIn("work_view:", stderr.getvalue())
                 self.assertLessEqual(len(stderr.getvalue()), 1024)
                 call_cli.assert_not_called()
+
+    def test_cli_object_wait_resolution_plan_refuses_argument_conflicts(self):
+        flag = "--object-wait-resolution-plan"
+        conflicts = (("--catalog",), ("--status", "open"), ("--deliveries",),
+                     ("--pages", "64"), ("--object-wait-liveness",))
+        cases = [([], "requires --item"), *(
+            (["--item", ITEM_A, *conflict], "cannot be combined") for conflict in conflicts)]
+        for args, message in cases:
+            with self.subTest(args=args), patch.object(VIEW, "declaration") as declaration:
+                output, errors = io.StringIO(), io.StringIO()
+                with contextlib.redirect_stdout(output), contextlib.redirect_stderr(errors):
+                    self.assertEqual(VIEW.main(["sample", flag, *args]), 1)
+                self.assertEqual(output.getvalue(), "")
+                self.assertIn(f"work_view: {flag} {message}", errors.getvalue())
+                declaration.assert_not_called()
 
     def test_status_filter_runs_after_full_replay_and_preserves_default_output(self):
         rows = [

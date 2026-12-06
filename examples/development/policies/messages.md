@@ -418,17 +418,24 @@ proof: there are no queue writes, wake or reopen actions, or readiness
 changes. `work_ready.py` still covers only the no-wait cohort.
 
 `work_wait_resolutions.build_object_wait_resolution(queue_query, waiter_id,
-schema)` turns a `due` observation into the exact append arguments for a
-worker resolution: status `open`, holder and scope preserved,
+schema)` replays the blocked waiter and terminal target to build the exact
+append arguments for a worker resolution: status `open`, holder and scope preserved,
 `reason="mizu:wait-resolution-v1"`, the wait revision and canonical digest,
 the target's terminal revision, state and canonical digest as evidence, and
 the canonical `proof_bundle` with its `proof` digest. It uses only the same
 exact `body.item` reads and returns `{"body": ..., "refs": [wait_event_id]}`
-without appending anything. An absent, nonterminal, malformed or unreplayable
-waiter or target refuses; retry from the waiter. The planned transition is
-validated only when replay reads it back, so the planner is preparation for a
-future userland resolver, not a resolution proof, wake, reopen or readiness
-change.
+without appending anything. It refuses an absent, malformed or unreplayable
+waiter or target, a nonterminal target, or a waiter without both a current
+blocked work-item wait and a holder.
+
+The operator-only `work_view.py PROJECT --item WI_ID --object-wait-resolution-plan`
+command displays those arguments under `object_wait_resolution_plan` alongside
+`project`. `WI_ID` selects the waiter; `--catalog`, `--status`, `--deliveries`,
+`--pages`, and `--object-wait-liveness` cannot be combined with this mode. On
+refusal it exits 1 with no JSON; retry the whole command because the thread
+reads are not atomic. This is a no-write plan, not a resolution itself or proof
+of an append, status change, wake, reopen or readiness change. Replay validates
+the planned transition only if it is later appended by an authorized writer.
 
 ### Wait-resolution policy
 

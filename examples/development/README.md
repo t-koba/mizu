@@ -207,12 +207,10 @@ nothing here specially.
   [object-wait diagnostic](policies/messages.md#current-object-wait-diagnosis)
   observes a validated target without checking registration cycles, proving a
   resolution, or adding it to readiness. An empty target index means unknown,
-  not absence from the dedicated store. A due observation can be planned into
-  the exact worker resolution transition with
-  `work_wait_resolutions.build_object_wait_resolution`: it returns the status,
-  holder, scope, wait digest, terminal evidence and canonical proof bundle
-  without appending them, and replay validates the result only after a caller
-  writes it. These projections are advisory pre-cutover evidence only. A validated source `wait_resolution`
+  not absence from the dedicated store. For a terminal target, the separate
+  [resolution planner](policies/messages.md#current-object-wait-diagnosis)
+  builds a proposed worker transition without appending it. These projections
+  are advisory pre-cutover evidence only. A validated source `wait_resolution`
   becomes a `reason="mizu:wait-resolution-v1"`
   transition with a canonical `proof_bundle`
   carrying `wait_rev`, `wait_digest` and `evidence`; replay verifies the binding
@@ -242,8 +240,9 @@ nothing here specially.
 - `work_view.py` is the operator-run proof reader for those messages:
   `python3 examples/development/work_view.py PROJECT [--pages N] [--status STATE]`,
   `python3 examples/development/work_view.py PROJECT --catalog [--pages N] [--item wi_<32hex>]`,
-  `python3 examples/development/work_view.py PROJECT --item wi_<32hex> [--deliveries]`, or
-  `python3 examples/development/work_view.py PROJECT --item wi_<32hex> --object-wait-liveness`.
+  `python3 examples/development/work_view.py PROJECT --item wi_<32hex> [--deliveries]`,
+  `python3 examples/development/work_view.py PROJECT --item wi_<32hex> --object-wait-liveness`, or
+  `python3 examples/development/work_view.py PROJECT --item wi_<32hex> --object-wait-resolution-plan`.
   `--catalog` uses bounded indexed candidate and activation queries to report
   validated `active`, `stale` and `incomplete` catalog evidence without a global
   `work` scan. Its `coverage_incomplete` field reports discovered catalog gaps,
@@ -277,6 +276,13 @@ nothing here specially.
   proof of source absence. Both threads use bounded, non-consuming exact index
   reads. Invalid or unavailable evidence exits 1 with no JSON; retry the whole
   command. The reads are not atomic and the result is not a resolution proof.
+  `--object-wait-resolution-plan` requires the blocked waiter's `--item` and
+  excludes `--catalog`, `--status`, `--deliveries`, `--pages`, and
+  `--object-wait-liveness`. It uses the same bounded, non-consuming exact index
+  reads and returns `{"project": ..., "object_wait_resolution_plan": {"body": ..., "refs": [...]}}`
+  only for a replayable blocked object wait with a terminal target. On refusal
+  it exits 1 with no JSON; rerun from the waiter. This no-write plan does not
+  resolve the wait or prove that anything was appended or changed status.
   The full-history mode pages the
   `work` queue through the public CLI with explicit
   cursors of 512 rows, validates each kernel row, authenticated author and

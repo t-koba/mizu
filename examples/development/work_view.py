@@ -6,6 +6,7 @@ The CLI is an operator-only userland proof, not a product command or runtime pat
     python3 examples/development/work_view.py PROJECT --catalog [--pages N] [--item WI_ID]
     python3 examples/development/work_view.py PROJECT --item WI_ID [--deliveries]
     python3 examples/development/work_view.py PROJECT --item WI_ID --object-wait-liveness
+    python3 examples/development/work_view.py PROJECT --item WI_ID --object-wait-resolution-plan
 
 ``--pages`` is 1-64 (default 64) and bounds the full-history mode or catalog
 index reads. ``--status`` filters fully replayed full-history views to one of
@@ -55,6 +56,14 @@ It returns only ``{"project": ..., "object_wait_liveness": {"status": ...,
 "reason": ...}}``. An empty target index is ``unknown``, not proof of source
 absence. Invalid or unavailable evidence refuses the output. The reads are
 non-consuming and not atomic across threads; the result is not a resolution proof.
+
+``--object-wait-resolution-plan`` requires the blocked waiter's ``--item`` and
+excludes ``--catalog``, ``--status``, ``--deliveries``, ``--pages`` and
+``--object-wait-liveness``. It uses the same bounded, non-consuming exact item
+index reads and requires a validated terminal target. It returns only
+``{"project": ..., "object_wait_resolution_plan": {"body": ..., "refs": [...]}}``.
+On refusal, retry from the beginning. The plan does not append a transition,
+resolve the wait or prove a status change.
 
 Queue-backed readers require authenticated ``author`` metadata alongside the
 integer ``seq``, 32-hex ``id`` and object ``body``; live outside-fact resolutions
@@ -239,6 +248,8 @@ def parser() -> argparse.ArgumentParser:
                             help="With --item, show only your own delivery facts for selected events")
     cli_parser.add_argument("--object-wait-liveness", action="store_true",
                             help="Requires --item; report only object-wait liveness")
+    cli_parser.add_argument("--object-wait-resolution-plan", action="store_true",
+                            help="Requires --item; print a no-write object-wait resolution plan")
     cli_parser.add_argument("--status", choices=sorted(STATUS_STATES),
                             help="Filter fully replayed full-history views by current status")
     return cli_parser
@@ -1695,6 +1706,14 @@ def main(argv: list[str] | None = None) -> int:
         args = parser().parse_args(argv)
         if not IDENTIFIER.fullmatch(args.project):
             raise ConversionError("invalid project name")
+        if args.object_wait_resolution_plan:
+            if args.item is None:
+                raise ConversionError("--object-wait-resolution-plan requires --item")
+            if (args.catalog or args.status is not None or args.deliveries
+                    or args.pages is not None or args.object_wait_liveness):
+                raise ConversionError(
+                    "--object-wait-resolution-plan cannot be combined with --catalog, --status, "
+                    "--deliveries, --pages or --object-wait-liveness")
         if args.object_wait_liveness:
             if args.item is None:
                 raise ConversionError("--object-wait-liveness requires --item")
@@ -1755,6 +1774,11 @@ def main(argv: list[str] | None = None) -> int:
 
             output = {"project": args.project,
                       "object_wait_liveness": observe_object_wait(queue_query, args.item, schema)}
+        elif args.object_wait_resolution_plan:
+            from work_wait_resolutions import build_object_wait_resolution
+
+            output = {"project": args.project, "object_wait_resolution_plan":
+                      build_object_wait_resolution(queue_query, args.item, schema)}
         elif args.item is not None:
             thread = project_thread(
                 queue_query, args.item, schema, snapshot_lookup=snapshot_lookup,
