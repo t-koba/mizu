@@ -702,6 +702,108 @@ class WorkView(DevelopmentWorkFixture):
                 finally:
                     path.write_bytes(original)
 
+    def test_audit_deliveries_reports_granted_target_without_consuming(self):
+        queue = self.project.kernel_queues
+        seed = row("item", ITEM_A, 1, 1)
+        tail = row("transition", ITEM_A, 2, 2, status="doing", holder="role:worker")
+        other = row("item", ITEM_B, 1, 3)
+        for event in (seed, tail, other):
+            queue.append("work", event["body"], "role:worker", id=event["id"], refs=event["refs"])
+        queue.read("work", "operator", limit=1, unit="fixture")
+        queue.read("work", "role:worker", cursor=seed["seq"], limit=1, unit="fixture")
+        delivery = self.project.root / "queues" / "work" / "delivery"
+        before = {path: path.read_bytes() for path in delivery.rglob("*.json")}
+        default = self.view("--item", ITEM_A, "--deliveries")
+        self.assertEqual(default.returncode, 0, default.stderr)
+        own = json.loads(default.stdout)["deliveries"]
+        self.assertEqual(own["actor"], "operator")
+        self.assertNotIn("target", own)
+        self.assertEqual([entry["delivered"] for entry in own["events"]], [True, False])
+        audited = self.view("--item", ITEM_A, "--deliveries",
+                            "--deliveries-for", "role:worker")
+        self.assertEqual(audited.returncode, 0, audited.stderr)
+        rendered = json.loads(audited.stdout)
+        # Exact-thread anchoring: only the selected item's two events.
+        self.assertEqual(rendered["project"], "sample")
+        self.assertEqual(rendered["thread"], json.loads(default.stdout)["thread"])
+        # Appends credit their role:worker author, so the worker has both
+        # events while the operator has only the seed: the tail distinguishes
+        # the principals and the unrelated item stays excluded.
+        self.assertEqual(rendered["deliveries"], {
+            "actor": "operator", "target": "role:worker",
+            "authorization": "delivery_audit",
+            "coverage": "selected_thread_events_only", "events": [
+                {"id": seed["id"], "delivered": True},
+                {"id": tail["id"], "delivered": True},
+            ],
+        })
+        self.assertNotEqual(rendered["deliveries"]["events"], own["events"])
+        # Non-consuming: no delivery fact was created and the next real
+        # operator read still receives the worker-only event.
+        self.assertEqual({path: path.read_bytes() for path in delivery.rglob("*.json")}, before)
+        next_read = queue.read("work", "operator", limit=1, unit="fixture")
+        self.assertEqual([event["id"] for event in next_read["messages"]], [tail["id"]])
+
+    def test_audit_deliveries_denies_unauthorized_target_without_leakage(self):
+        queue = self.project.kernel_queues
+        seed = row("item", ITEM_A, 1, 1)
+        tail = row("transition", ITEM_A, 2, 2, status="doing", holder="role:worker")
+        for event in (seed, tail):
+            queue.append("work", event["body"], "role:worker", id=event["id"], refs=event["refs"])
+        queue.read("work", "operator", limit=1, unit="fixture")
+        queue.read("work", "role:worker", cursor=seed["seq"], limit=1, unit="fixture")
+        delivery = self.project.root / "queues" / "work" / "delivery"
+        before = {path: path.read_bytes() for path in delivery.rglob("*.json")}
+        # role:auditor can read work but is not in the work delivery_audit map.
+        denied = self.view("--item", ITEM_A, "--deliveries",
+                           "--deliveries-for", "role:auditor")
+        self.assertNotEqual(denied.returncode, 0)
+        self.assertEqual(denied.stdout, "")
+        self.assertIn("is not authorized", denied.stderr)
+        self.assertEqual({path: path.read_bytes() for path in delivery.rglob("*.json")}, before)
+        # Invalid combinations default to no cross-principal visibility.
+        for args in (["--item", ITEM_A, "--deliveries-for", "role:worker"],
+                     ["--item", ITEM_A, "--deliveries", "--deliveries-for", "operator"],
+                     ["--catalog", "--item", ITEM_A, "--deliveries",
+                      "--deliveries-for", "role:worker"]):
+            with self.subTest(args=args):
+                result = self.view(*args)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(result.stdout, "")
+                self.assertIn("work_view:", result.stderr)
+        # An audit target must also have queue read access, independently of
+        # the explicit delivery_audit mapping.
+        config = self.file.read_text(encoding="utf-8")
+        target_read = 'read = ["role:*", "operator", "host"]\n'
+        worker_wake = 'wake = ["role:worker"]\n'
+        start = config.index("[queues.work]")
+        end = config.index("[queues.notices]", start)
+        work_config = config[start:end]
+        self.assertEqual(work_config.count(target_read), 1)
+        self.assertEqual(work_config.count(worker_wake), 1)
+        work_config = work_config.replace(
+            target_read, 'read = ["operator", "host", "role:auditor"]\n', 1)
+        work_config = work_config.replace(worker_wake, 'wake = ["role:auditor"]\n', 1)
+        self.file.write_text(config[:start] + work_config + config[end:], encoding="utf-8")
+        try:
+            unreadable = self.view("--item", ITEM_A, "--deliveries",
+                                   "--deliveries-for", "role:worker")
+            self.assertEqual(unreadable.returncode, 1)
+            self.assertEqual(unreadable.stdout, "")
+            self.assertIn("requires queue read access", unreadable.stderr)
+            self.assertEqual({path: path.read_bytes() for path in delivery.rglob("*.json")}, before)
+        finally:
+            self.file.write_text(config, encoding="utf-8")
+        # The unchanged default still reports only the requester's own facts.
+        default = self.view("--item", ITEM_A, "--deliveries")
+        self.assertEqual(default.returncode, 0, default.stderr)
+        self.assertNotIn("target", json.loads(default.stdout)["deliveries"])
+        missing_thread = self.view("--item", "wi_" + "c" * 32, "--deliveries",
+                                   "--deliveries-for", "role:worker")
+        self.assertEqual(missing_thread.returncode, 1)
+        self.assertEqual(missing_thread.stdout, "")
+        self.assertIn("thread evidence unavailable", missing_thread.stderr)
+
     def test_worker_query_replays_a_sealed_chain_without_delivery(self):
         ctx = self.context("worker")  # Uses shipped queues capability and work read ACL.
         queue = self.project.kernel_queues
@@ -3644,6 +3746,17 @@ class PageRules(unittest.TestCase):
                      ["sample", "--object-wait-liveness", "--item", ITEM_A, "--status", "open"],
                      ["sample", "--object-wait-liveness", "--item", ITEM_A, "--deliveries"],
                      ["sample", "--object-wait-liveness", "--item", ITEM_A, "--pages", "1"],
+                     ["sample", "--object-wait-liveness", "--item", ITEM_A,
+                      "--deliveries", "--deliveries-for", "role:worker"],
+                     ["sample", "--item", ITEM_A, "--deliveries-for", "role:worker"],
+                     ["sample", "--deliveries-for", "role:worker"],
+                     ["sample", "--item", ITEM_A, "--deliveries",
+                      "--deliveries-for", "operator"],
+                     ["sample", "--item", ITEM_A, "--deliveries",
+                      "--deliveries-for", "not a principal"],
+                     ["sample", "--catalog", "--item", ITEM_A, "--deliveries",
+                      "--deliveries-for", "role:worker"],
+                     ["sample", "--catalog", "--deliveries-for", "role:worker"],
                      [], ["sAMPLE"]):
             with self.subTest(args=args), patch.object(VIEW, "cli") as call_cli:
                 stderr = io.StringIO()
@@ -3657,6 +3770,7 @@ class PageRules(unittest.TestCase):
     def test_cli_object_wait_resolution_plan_refuses_argument_conflicts(self):
         flag = "--object-wait-resolution-plan"
         conflicts = (("--catalog",), ("--status", "open"), ("--deliveries",),
+                     ("--deliveries", "--deliveries-for", "role:worker"),
                      ("--pages", "64"), ("--object-wait-liveness",))
         cases = [([], "requires --item"), *(
             (["--item", ITEM_A, *conflict], "cannot be combined") for conflict in conflicts)]

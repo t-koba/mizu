@@ -240,7 +240,7 @@ nothing here specially.
 - `work_view.py` is the operator-run proof reader for those messages:
   `python3 examples/development/work_view.py PROJECT [--pages N] [--status STATE]`,
   `python3 examples/development/work_view.py PROJECT --catalog [--pages N] [--item wi_<32hex>]`,
-  `python3 examples/development/work_view.py PROJECT --item wi_<32hex> [--deliveries]`,
+  `python3 examples/development/work_view.py PROJECT --item wi_<32hex> [--deliveries [--deliveries-for PRINCIPAL]]`,
   `python3 examples/development/work_view.py PROJECT --item wi_<32hex> --object-wait-liveness`, or
   `python3 examples/development/work_view.py PROJECT --item wi_<32hex> --object-wait-resolution-plan`.
   `--catalog` uses bounded indexed candidate and activation queries to report
@@ -267,7 +267,16 @@ nothing here specially.
   the operator's own delivery booleans for exact selected replay events, with
   explicit actor and coverage labels; it preserves the thread output. This is a
   bounded, non-consuming diagnostic, not evidence of other principals' activity,
-  status or any acknowledgement.
+  status or any acknowledgement. Add `--deliveries-for PRINCIPAL` together with
+  `--deliveries` to report that named target's facts for the same exact thread
+  instead: the operator-only audit is authorized only by the exact `work`
+  queue's configured `delivery_audit` mapping for `operator` (both requester
+  and target need queue `read`), uses the same bounded non-consuming
+  metadata-only exact id/seq `deliveries`-relation lookups anchored to the
+  selected item, and refuses the whole output with no JSON when the target is
+  unauthorized, unreadable, or otherwise unavailable (never inferred as
+  undelivered). The audited output adds explicit `target` and `authorization`
+  labels; without it no cross-principal visibility occurs.
   `--object-wait-liveness` requires the blocked waiter's `--item` and excludes
   `--catalog`, `--status`, `--deliveries`, and `--pages`. It returns only
   `{"project": ..., "object_wait_liveness": {"status": ..., "reason": ...}}`:
