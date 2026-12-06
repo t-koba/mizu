@@ -10,17 +10,23 @@ import work_view
 
 
 def build_object_wait_resolution(queue_query: work_view.QueueQuery, waiter_id: str,
-                                 schema: dict) -> dict:
+                                 schema: dict, *,
+                                 snapshot_lookup: work_view.FactLookup | None = None,
+                                 message_lookup: work_view.FactLookup | None = None) -> dict:
     """Return append arguments for one validated blocked waiter's resolution.
 
     Use the declared work schema and a trusted, authorized, non-consuming reader.
+    The same optional trusted, authorized, non-consuming snapshot and message
+    lookups replay both the waiter and target, including their prior resolutions.
     The waiter must be blocked on an exact work-item subject whose current target
     projection is terminal. The result is a planned transition, not a write: it
     does not append, wake, reopen or change status, and its two thread reads are
     not an atomic snapshot.
     """
     read_item = exact_work_reader(queue_query)
-    waiter = work_view.project_thread(read_item, waiter_id, schema)
+    waiter = work_view.project_thread(read_item, waiter_id, schema,
+                                      snapshot_lookup=snapshot_lookup,
+                                      message_lookup=message_lookup)
     if waiter is None:
         raise ConversionError("object wait waiter thread absent")
     item = waiter["item"]
@@ -33,7 +39,9 @@ def build_object_wait_resolution(queue_query: work_view.QueueQuery, waiter_id: s
     if target is None:
         raise ConversionError("object wait requires an exact work-item subject")
 
-    thread = work_view.project_thread(read_item, target, schema)
+    thread = work_view.project_thread(read_item, target, schema,
+                                      snapshot_lookup=snapshot_lookup,
+                                      message_lookup=message_lookup)
     if thread is None:
         raise ConversionError("object wait target thread absent")
     target_view = thread["item"]

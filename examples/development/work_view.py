@@ -69,20 +69,23 @@ requester's own facts are reported and no cross-principal visibility occurs.
 
 ``--object-wait-liveness`` requires ``--item`` and excludes ``--catalog``,
 ``--status``, ``--deliveries`` (including ``--deliveries-for``), ``--pages``,
-``--outside-fact-liveness`` and ``--outside-fact-resolution-plan``. It uses only bounded, exact
-work-item index reads to replay the blocked waiter and its work-item target.
-It returns only ``{"project": ..., "object_wait_liveness": {"status": ...,
-"reason": ...}}``. An empty target index is ``unknown``, not proof of source
+``--outside-fact-liveness`` and ``--outside-fact-resolution-plan``. It uses
+bounded, exact work-item index reads to replay the blocked waiter and its
+work-item target, with trusted, authorized, non-consuming snapshot and message
+lookups for prior resolutions. It returns only
+``{"project": ..., "object_wait_liveness": {"status": ..., "reason": ...}}``. An empty target index is ``unknown``, not proof of source
 absence. Invalid or unavailable evidence refuses the output. The reads are
 non-consuming and not atomic across threads; the result is not a resolution proof.
 
 ``--object-wait-resolution-plan`` requires the blocked waiter's ``--item`` and
 excludes ``--catalog``, ``--status``, ``--deliveries`` (including ``--deliveries-for``),
 ``--pages``,
-``--object-wait-liveness``, ``--outside-fact-liveness`` and ``--outside-fact-resolution-plan``. It uses the same bounded, non-consuming exact item
-index reads and requires a validated terminal target. It returns the project's
-validated ``work_item_wait_resolution`` policy (``reopen`` or ``manual``) with
-``project`` and ``object_wait_resolution_plan``. Under ``manual`` it still
+``--object-wait-liveness``, ``--outside-fact-liveness`` and
+``--outside-fact-resolution-plan``. It uses the same bounded, non-consuming exact
+item index reads and trusted, authorized, non-consuming snapshot and message
+lookups for prior resolutions, then requires a validated terminal target. It
+returns the project's validated ``work_item_wait_resolution`` policy
+(``reopen`` or ``manual``) with ``project`` and ``object_wait_resolution_plan``. Under ``manual`` it still
 prints the no-write candidate; policy prevents automatic reconciliation, not
 explicit holder action. On refusal, retry from the beginning. The plan does not
 append a transition, resolve the wait or prove a status change.
@@ -1999,7 +2002,10 @@ def main(argv: list[str] | None = None) -> int:
             from work_object_liveness import observe_object_wait
 
             output = {"project": args.project,
-                      "object_wait_liveness": observe_object_wait(queue_query, args.item, schema)}
+                      "object_wait_liveness": observe_object_wait(
+                          queue_query, args.item, schema,
+                          snapshot_lookup=snapshot_lookup,
+                          message_lookup=message_lookup)}
         elif args.outside_fact_liveness:
             from work_outside_fact_liveness import observe_outside_fact
 
@@ -2015,7 +2021,10 @@ def main(argv: list[str] | None = None) -> int:
                       "work_item_wait_resolution":
                       fact_project().settings.get("work_item_wait_resolution", "reopen"),
                       "object_wait_resolution_plan":
-                      build_object_wait_resolution(queue_query, args.item, schema)}
+                      build_object_wait_resolution(
+                          queue_query, args.item, schema,
+                          snapshot_lookup=snapshot_lookup,
+                          message_lookup=message_lookup)}
         elif args.outside_fact_resolution_plan:
             from work_outside_fact_resolutions import build_outside_fact_resolution
 

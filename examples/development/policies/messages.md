@@ -374,16 +374,18 @@ ready-work set.
 
 Before a future queue-side registration, use
 `work_object_waits.check_object_wait_registration(queue_query, waiter_id, wait,
-schema, max_hops=...)` with the declared `work` schema and an authorized,
-non-consuming reader. The proposed wait must be exactly
+schema, max_hops=..., snapshot_lookup=..., message_lookup=...)` with the declared
+`work` schema, an authorized non-consuming reader, and (when earlier resolutions
+require them) trusted, authorized, non-consuming snapshot and message lookups.
+The proposed wait must be exactly
 `{"kind":"object_resolved","subject":{"type":"work_item","id":ITEM_ID}}`.
 The helper refuses a self-edge before reading. It replays each target using
-only exact `work` queries scoped to `body.item`, and follows only current
-`blocked` waits of that exact form. A nonblocked item, absent wait, or other
-wait ends the chain; a malformed active work-item wait refuses the check. Replay
-may read exact work history for earlier proofs, but
-refuses a target if necessary evidence is unavailable through these reads
-(for example, if replay requires a lineage query).
+only exact `work` queries scoped to `body.item`, passes the same fact lookups to
+each target-thread replay, and follows only current `blocked` waits of that exact
+form. A nonblocked item, absent wait, or other wait ends the chain; a malformed
+active work-item wait refuses the check. Replay may read exact work history for
+earlier proofs, but refuses a target if necessary evidence is unavailable (for
+example, if replay requires a lineage query).
 
 Pass `object_wait_chain_limit` from [development policy](../work_policy.toml)
 as `max_hops`: a positive integer, default 64 target threads, including the
@@ -397,14 +399,16 @@ uses the dedicated work store.
 
 ### Current object-wait diagnosis
 
-`work_object_liveness.observe_object_wait(queue_query, waiter_id, schema)`
-uses `work_view.project_thread` with the declared `work` schema and an
-authorized, non-consuming reader. It validates the current waiter first and
-requires a `blocked` item with the same exact `object_resolved` work-item
-subject as registration. It then validates that target without following the
-target's current wait. Reads are limited to exact `work` queries scoped to
-`body.item`, including any exact history dependencies needed by replay, and
-use replay's existing page bounds. If replay is invalid, incomplete, or needs
+`work_object_liveness.observe_object_wait(queue_query, waiter_id, schema,
+snapshot_lookup=..., message_lookup=...)` uses `work_view.project_thread` with
+the declared `work` schema, an authorized non-consuming reader, and the same
+trusted, authorized, non-consuming fact lookups for the waiter and target. It
+validates the current waiter first and requires a `blocked` item with the same
+exact `object_resolved` work-item subject as registration. It then validates
+the target without following its current wait. Work history reads are limited to
+exact `work` queries scoped to `body.item`, including exact history dependencies,
+using replay's existing page bounds; prior proofs may also require the supplied
+read-only snapshot/message lookups. If replay is invalid, incomplete, or needs
 unavailable evidence (including lineage or external facts), the helper raises
 `ConversionError`. Retry from the waiter; reads are not atomic across threads.
 
@@ -423,15 +427,18 @@ proof: there are no queue writes, wake or reopen actions, or readiness
 changes. `work_ready.py` still covers only the no-wait cohort.
 
 `work_wait_resolutions.build_object_wait_resolution(queue_query, waiter_id,
-schema)` replays the blocked waiter and terminal target to build the exact
-append arguments for a worker resolution: status `open`, holder and scope preserved,
-`reason="mizu:wait-resolution-v1"`, the wait revision and canonical digest,
-the target's terminal revision, state and canonical digest as evidence, and
-the canonical `proof_bundle` with its `proof` digest. It uses only the same
-exact `body.item` reads and returns `{"body": ..., "refs": [wait_event_id]}`
-without appending anything. It refuses an absent, malformed or unreplayable
-waiter or target, a nonterminal target, or a waiter without both a current
-blocked work-item wait and a holder.
+schema, snapshot_lookup=..., message_lookup=...)` replays the blocked waiter and
+terminal target with the same trusted, authorized, non-consuming fact lookups
+to build the exact append arguments for a worker resolution: status `open`,
+holder and scope preserved, `reason="mizu:wait-resolution-v1"`, the wait
+revision and canonical digest, the target's terminal revision, state and
+canonical digest as evidence, and the canonical `proof_bundle` with its `proof`
+digest. It uses exact `body.item` work reads and the same trusted, authorized,
+non-consuming snapshot and message lookups for prior waiter and target
+resolutions. It returns `{"body": ..., "refs": [wait_event_id]}` without
+appending anything. It refuses
+an absent, malformed or unreplayable waiter or target, a nonterminal target, or
+a waiter without both a current blocked work-item wait and a holder.
 
 The operator-only `work_view.py PROJECT --item WI_ID --object-wait-resolution-plan`
 command displays those arguments under `object_wait_resolution_plan` alongside

@@ -39,12 +39,16 @@ def exact_work_reader(queue_query: work_view.QueueQuery) -> work_view.QueueQuery
 
 
 def check_object_wait_registration(queue_query: work_view.QueueQuery, waiter_id: str, wait: object,
-                                   schema: dict, *, max_hops: int) -> list[str]:
+                                   schema: dict, *, max_hops: int,
+                                   snapshot_lookup: work_view.FactLookup | None = None,
+                                   message_lookup: work_view.FactLookup | None = None) -> list[str]:
     """Return the exact path checked for a proposed edge, or refuse the whole check.
 
     Use an authorized, non-consuming queue reader and the declared work schema.
-    Only current blocked object waits contribute edges. This reads no consistent
-    multi-thread snapshot, makes no writes, and is not a resolution proof.
+    The optional trusted, authorized, non-consuming snapshot and message lookups
+    replay prior resolutions in each traversed target thread. Only current blocked
+    object waits contribute edges. This reads no consistent multi-thread snapshot,
+    makes no writes, and is not a resolution proof.
     """
     if type(max_hops) is not int or max_hops < 1:
         raise ConversionError("object wait max_hops must be a positive integer")
@@ -67,7 +71,9 @@ def check_object_wait_registration(queue_query: work_view.QueueQuery, waiter_id:
             raise ConversionError(f"object wait cycle at {target}")
         if len(path) == max_hops:
             raise ConversionError("object wait traversal limit exceeded")
-        thread = work_view.project_thread(read_item, target, schema)
+        thread = work_view.project_thread(read_item, target, schema,
+                                          snapshot_lookup=snapshot_lookup,
+                                          message_lookup=message_lookup)
         if thread is None:
             raise ConversionError(f"object wait target missing: {target}")
         path.append(target)

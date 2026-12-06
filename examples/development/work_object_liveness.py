@@ -6,15 +6,21 @@ from work_object_waits import exact_work_reader, object_wait_target
 import work_view
 
 
-def observe_object_wait(queue_query: work_view.QueueQuery, waiter_id: str, schema: dict) -> dict[str, str]:
+def observe_object_wait(queue_query: work_view.QueueQuery, waiter_id: str, schema: dict, *,
+                       snapshot_lookup: work_view.FactLookup | None = None,
+                       message_lookup: work_view.FactLookup | None = None) -> dict[str, str]:
     """Observe the target of a validated blocked waiter through exact work reads.
 
     Use the declared work schema and a trusted, authorized, non-consuming reader.
+    The optional trusted, authorized, non-consuming snapshot and message lookups
+    are passed to both thread replays so prior resolutions can be validated.
     Results are diagnostic, not atomic across threads or a resolution proof.
     Invalid or unavailable replay evidence raises ConversionError.
     """
     read_item = exact_work_reader(queue_query)
-    waiter = work_view.project_thread(read_item, waiter_id, schema)
+    waiter = work_view.project_thread(read_item, waiter_id, schema,
+                                      snapshot_lookup=snapshot_lookup,
+                                      message_lookup=message_lookup)
     if waiter is None:
         raise ConversionError("object wait waiter thread absent")
     item = waiter["item"]
@@ -24,7 +30,9 @@ def observe_object_wait(queue_query: work_view.QueueQuery, waiter_id: str, schem
     if target is None:
         raise ConversionError("object wait requires an exact work-item subject")
 
-    thread = work_view.project_thread(read_item, target, schema)
+    thread = work_view.project_thread(read_item, target, schema,
+                                      snapshot_lookup=snapshot_lookup,
+                                      message_lookup=message_lookup)
     if thread is None:
         return {"status": "unknown", "reason": "target_thread_absent"}
     if thread["item"]["status"] in work_view.TERMINAL:
