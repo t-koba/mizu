@@ -3494,10 +3494,14 @@ class PageRules(unittest.TestCase):
     def test_cli_arguments_and_errors_are_bounded(self):
         for args in (["sample", "--pages", "0"], ["sample", "--pages", "65"],
                      ["sample", "--pages", "nope"], ["sample", "--item", "invalid"],
+                     ["sample", "--catalog", "--item", "invalid"],
+                     ["sample", "--catalog", "--pages", "0"],
+                     ["sample", "--catalog", "--item", ITEM_A, "--pages", "65"],
                      ["sample", "--status", "invalid"],
                      ["sample", "--item", ITEM_A, "--pages", "1"],
                      ["sample", "--item", ITEM_A, "--status", "open"],
-                     ["sample", "--catalog", "--item", ITEM_A],
+                     ["sample", "--catalog", "--item", ITEM_A, "--status", "open"],
+                     ["sample", "--catalog", "--item", ITEM_A, "--deliveries"],
                      ["sample", "--catalog", "--status", "open"],
                      ["sample", "--catalog", "--deliveries"], [], ["sAMPLE"]):
             with self.subTest(args=args), patch.object(VIEW, "cli") as call_cli:
@@ -3626,6 +3630,53 @@ class PageRules(unittest.TestCase):
             self.assertEqual(store._stored_head("work"), work_head)
             self.assertEqual(store._stored_head(WORK_CATALOG.QUEUE), catalog_head)
             self.assertEqual(errors.getvalue(), "")
+
+            observed.clear()
+            target_output, target_errors = io.StringIO(), io.StringIO()
+            with (patch.dict(os.environ, {"MIZU_CONFIG": str(Path(root) / "config.toml")}),
+                  patch("mizu.config.load", return_value=object()),
+                  patch("mizu.project.Project", return_value=project),
+                  patch.object(VIEW, "query_queue", side_effect=observe_query),
+                  patch.object(VIEW, "read_messages", side_effect=AssertionError("global scan")),
+                  patch.object(VIEW, "cli", side_effect=AssertionError("CLI page scan")),
+                  contextlib.redirect_stdout(target_output),
+                  contextlib.redirect_stderr(target_errors)):
+                self.assertEqual(
+                    VIEW.main(["sample", "--catalog", "--item", ITEM_A, "--pages", "1"]),
+                    0, target_errors.getvalue())
+            targeted = json.loads(target_output.getvalue())
+            self.assertEqual(targeted["catalog_scope"], "indexed_item_candidate_evidence_only")
+            self.assertFalse(targeted["source_coverage_proved"])
+            self.assertEqual(targeted["catalog"]["item_filter"], ITEM_A)
+            self.assertEqual([entry["item"] for entry in targeted["catalog"]["active"]], [ITEM_A])
+            self.assertEqual(targeted["catalog"]["incomplete"], [])
+            targeted_scopes = [query["scope"] for _, query in observed]
+            self.assertTrue(targeted_scopes)
+            self.assertTrue(all(scope == {"field": "body.item", "value": ITEM_A}
+                                for scope in targeted_scopes))
+            self.assertFalse(store.delivered("work", 1, "operator"))
+            self.assertFalse(store.delivered(WORK_CATALOG.QUEUE, 1, "operator"))
+            self.assertEqual(store._stored_head("work"), work_head)
+            self.assertEqual(store._stored_head(WORK_CATALOG.QUEUE), catalog_head)
+
+            observed.clear()
+            incomplete_output = io.StringIO()
+            with (patch.dict(os.environ, {"MIZU_CONFIG": str(Path(root) / "config.toml")}),
+                  patch("mizu.config.load", return_value=object()),
+                  patch("mizu.project.Project", return_value=project),
+                  patch.object(VIEW, "query_queue", side_effect=observe_query),
+                  patch.object(VIEW, "read_messages", side_effect=AssertionError("global scan")),
+                  patch.object(VIEW, "cli", side_effect=AssertionError("CLI page scan")),
+                  contextlib.redirect_stdout(incomplete_output),
+                  contextlib.redirect_stderr(io.StringIO())):
+                self.assertEqual(VIEW.main(["sample", "--catalog", "--item", ITEM_B]), 0)
+            incomplete = json.loads(incomplete_output.getvalue())
+            self.assertEqual(incomplete["catalog"]["item_filter"], ITEM_B)
+            self.assertTrue(incomplete["catalog"]["coverage_incomplete"])
+            self.assertFalse(incomplete["source_coverage_proved"])
+            self.assertEqual(incomplete["catalog"]["incomplete"][0]["reason"], "missing_work")
+            self.assertTrue(all(query["scope"] == {"field": "body.item", "value": ITEM_B}
+                                for _, query in observed))
 
     def test_indexed_item_mode_replays_without_global_queue_scan(self):
         with tempfile.TemporaryDirectory() as root:

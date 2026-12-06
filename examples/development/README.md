@@ -232,24 +232,26 @@ nothing here specially.
   appending; mixing the two modes' options fails closed.
 - `work_view.py` is the operator-run proof reader for those messages:
   `python3 examples/development/work_view.py PROJECT [--pages N] [--status STATE]`,
-  `python3 examples/development/work_view.py PROJECT --catalog [--pages N]`, or
+  `python3 examples/development/work_view.py PROJECT --catalog [--pages N] [--item wi_<32hex>]`, or
   `python3 examples/development/work_view.py PROJECT --item wi_<32hex> [--deliveries]`.
   `--catalog` uses bounded indexed candidate and activation queries to report
   validated `active`, `stale` and `incomplete` catalog evidence without a global
   `work` scan. Its `coverage_incomplete` field reports discovered catalog gaps,
   not source-wide inventory coverage, and the top-level
-  `source_coverage_proved` is always `false`. For the separate source-bound
-  check on a quiesced project, run
+  `source_coverage_proved` is always `false`. With `--catalog --item`, the same
+  checks use the exact item index and return only that item's candidate evidence;
+  absence is not proof the item is absent from the source or queue. For the
+  separate source-bound check on a quiesced project, run
   `python3 examples/development/verify_work_conversion.py --project-root DIR --catalog-coverage`.
   `--pages` (1-64, default 64) bounds full-history pages or each catalog index
-  query; `--status` selects
-  one current lifecycle state (`open`, `doing`, `blocked`, `done`, `dropped`, or
-  `continued`) from the fully replayed output and cannot be combined with
-  `--item`.
+  query; `--status` selects one current lifecycle state (`open`, `doing`,
+  `blocked`, `done`, `dropped`, or `continued`) from the fully replayed output
+  and cannot be combined with `--item` or `--catalog`.
   It reduces output only: the reader still validates the complete bounded
   history before filtering and still refuses history beyond the page limit.
-  `--item` is a read-only, exact indexed query for one work thread and cannot be
-  combined with `--pages`. Item mode returns `{"project": ..., "thread": ...}`; `thread` is
+  `--item` alone is a read-only, exact indexed query for one work thread and cannot be
+  combined with `--pages`; with `--catalog`, it filters catalog evidence and
+  `--pages` bounds those indexed queries. Item mode returns `{"project": ..., "thread": ...}`; `thread` is
   `null` when a complete indexed query finds no queue thread. It reads at most
   64 pages per thread plus the shared 64-page dependency budget. It does not scan all
   work messages or record queue deliveries. Add `--deliveries` to also report

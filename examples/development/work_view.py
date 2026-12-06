@@ -3,21 +3,25 @@
 The CLI is an operator-only userland proof, not a product command or runtime path::
 
     python3 examples/development/work_view.py PROJECT [--pages N] [--status STATE]
-    python3 examples/development/work_view.py PROJECT --catalog [--pages N]
+    python3 examples/development/work_view.py PROJECT --catalog [--pages N] [--item WI_ID]
     python3 examples/development/work_view.py PROJECT --item WI_ID [--deliveries]
 
 ``--pages`` is 1-64 (default 64) and bounds the full-history mode or catalog
 index reads. ``--status`` filters fully replayed full-history views to one of
 ``open``, ``doing``, ``blocked``, ``done``, ``dropped`` or ``continued``;
-``--item`` uses the work queue's exact item index to replay one thread.
+``--item`` uses the work queue's exact item index to replay one thread, or with
+``--catalog`` filters candidate diagnostics to that exact item.
 ``--catalog`` uses indexed candidate and activation queries to report validated
 active, stale, and incomplete catalog evidence without scanning the global
 ``work`` queue. Its output always sets ``source_coverage_proved`` to false:
 ``coverage_incomplete`` describes only discovered catalog gaps, not missing
-source items. Use ``verify_work_conversion.py --catalog-coverage`` for the
-separate source-bound check. ``--status`` and ``--item`` cannot be combined;
-``--catalog`` cannot be combined with ``--item``, ``--status`` or
-``--deliveries``; neither can ``--item`` and ``--pages``. Each full-history page is
+source items. Item-scoped catalog output reports only indexed evidence for the
+requested ID; absence does not prove that the source or queue lacks that item.
+Use ``verify_work_conversion.py --catalog-coverage`` for the separate
+source-bound check. ``--status`` cannot be combined with ``--item`` or
+``--catalog``; ``--catalog`` cannot be combined with ``--deliveries``; and
+``--item`` cannot be combined with ``--pages`` unless ``--catalog`` is selected.
+Each full-history page is
 read through the public CLI as
 ``mizu queue PROJECT read work --host --cursor <seq> --limit 512``. The explicit
 cursor pages history, including rows already delivered to the host: reading
@@ -219,8 +223,9 @@ def parser() -> argparse.ArgumentParser:
     cli_parser.add_argument("--pages", type=int, default=None,
                             help="Read page bound for history/catalog queries (1-64; default: 64)")
     cli_parser.add_argument("--catalog", action="store_true",
-                            help="Inspect indexed advisory catalog evidence without a global work scan")
-    cli_parser.add_argument("--item", help="Replay one indexed work item (wi_<32hex>)")
+                            help="Inspect indexed advisory catalog evidence, optionally for one item")
+    cli_parser.add_argument("--item",
+                            help="Replay one indexed work item; with --catalog, filter to that item")
     cli_parser.add_argument("--deliveries", action="store_true",
                             help="With --item, show only your own delivery facts for selected events")
     cli_parser.add_argument("--status", choices=sorted(STATUS_STATES),
@@ -1685,12 +1690,10 @@ def main(argv: list[str] | None = None) -> int:
             raise ConversionError("invalid work item id")
         if args.item is not None and args.status is not None:
             raise ConversionError("--status cannot be combined with --item")
-        if args.catalog and (args.item is not None or args.status is not None
-                             or args.deliveries):
-            raise ConversionError(
-                "--catalog cannot be combined with --item, --status, or --deliveries")
-        if args.item is not None and args.pages is not None:
-            raise ConversionError("--item cannot be combined with --pages")
+        if args.catalog and (args.status is not None or args.deliveries):
+            raise ConversionError("--catalog cannot be combined with --status or --deliveries")
+        if args.item is not None and args.pages is not None and not args.catalog:
+            raise ConversionError("--item cannot be combined with --pages outside catalog mode")
         pages = integer(args.pages if args.pages is not None else MAX_PAGES,
                         1, MAX_PAGES, "--pages")
         schema = declaration()
@@ -1724,11 +1727,12 @@ def main(argv: list[str] | None = None) -> int:
                     raise
 
             catalog = project_catalog(
-                queue_query, schema, page_limit=pages, snapshot_lookup=snapshot_lookup,
-                message_lookup=catalog_message_lookup)
+                queue_query, schema, item=args.item, page_limit=pages,
+                snapshot_lookup=snapshot_lookup, message_lookup=catalog_message_lookup)
+            catalog_scope = ("indexed_item_candidate_evidence_only" if args.item is not None
+                             else "indexed_candidate_evidence_only")
             output = {"project": args.project, "catalog": catalog,
-                      "catalog_scope": "indexed_candidate_evidence_only",
-                      "source_coverage_proved": False}
+                      "catalog_scope": catalog_scope, "source_coverage_proved": False}
         elif args.item is not None:
             thread = project_thread(
                 queue_query, args.item, schema, snapshot_lookup=snapshot_lookup,

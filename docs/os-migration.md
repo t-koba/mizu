@@ -14,9 +14,11 @@ pre-cutover projection of role-visible no-wait items: it reports excluded
 blocked or wait-bearing items as unsupported and is not a replacement for
 wait-liveness evaluation. The operator-only `work_view.py --catalog` mode
 exposes bounded, indexed active/stale/incomplete candidate evidence without
-scanning the global `work` queue, but does not prove source-wide catalog
-coverage; the separate `verify_work_conversion.py --catalog-coverage` gate
-binds that claim to a quiesced source inventory. For candidates with
+scanning the global `work` queue. Its optional `--item WI_ID` form scopes every
+catalog query to the exact item index for targeted diagnostics; neither form
+proves source-wide catalog coverage or source presence for an item with no
+candidate. The separate `verify_work_conversion.py --catalog-coverage` gate
+binds completeness to a quiesced source inventory. For candidates with
 `created_at`, it orders by status,
 normalized UTC-microsecond creation time, then item ID, matching the store's
 ready-page order. Legacy candidates without timestamps remain included after
