@@ -9,11 +9,21 @@ policy text. A stage is complete only when its dedicated code is deleted.
 Stage 3 is **not complete**. `Project.work_items` and the `src/mizu/work_items.py`,
 `work_item_*`, and completion modules still own the authoritative lifecycle;
 runtime readiness and prompt projections still consume that store. The
-queue-backed `examples/development/work_ready.py` is only a conservative
-pre-cutover projection of role-visible no-wait items: it reports excluded
-blocked or wait-bearing items as unsupported and is not a replacement for
-wait-liveness evaluation. The operator-only `work_view.py --catalog` mode
-exposes bounded, indexed active/stale/incomplete candidate evidence without
+queue-backed `examples/development/work_ready.py` remains a conservative
+pre-cutover projection: it covers role-visible no-wait items and a bounded
+`object_resolved` slice for blocked/held-doing waiters. That slice requires an
+explicit replay budget and exact non-consuming waiter/target replay; a terminal
+`done`/`dropped` target is due, an active target is pending, and absent,
+malformed or unavailable evidence is excluded with incomplete coverage. For
+`done` targets, replay validates the recorded terminal structure and bundle
+format, not retained snapshot acceptance or CI; the dedicated store remains
+authoritative. Other wait kinds remain unsupported. The projection does not use
+standalone liveness/plan outputs as readiness authority, apply `reopen`/`manual`, append,
+change status, deliver, acknowledge, wake, or alter runtime readiness; it
+remains `runtime_parity=false` and is not a runtime switch or cutover. The
+catalog and exact replays are not one atomic snapshot; concurrent changes can
+stale the projection, so rerun before any separate action. The operator-only
+`work_view.py --catalog` mode exposes bounded, indexed active/stale/incomplete candidate evidence without
 scanning the global `work` queue. Its optional `--item WI_ID` form scopes every
 catalog query to the exact item index for targeted diagnostics; neither form
 proves source-wide catalog coverage or source presence for an item with no

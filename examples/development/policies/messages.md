@@ -367,8 +367,10 @@ item listing; traversal and partial queue reads do not establish the current
 wait. A missing query grant, a failed or incomplete cursor chain, a removed
 row or null `message`, an inconsistent page, or no valid replay leaves history
 and wait state unknown. Do not infer absence or satisfaction; keep the item
-visible. The queue does not decide which facts satisfy a wait or project a
-ready-work set.
+visible. Queue storage itself does not decide which facts satisfy a wait or
+project a ready-work set. The separate `work_ready.py` pre-cutover projection
+applies only its documented no-wait and bounded object-resolved rules; it is
+non-atomic, read-only, and not runtime readiness.
 
 ### Object-wait registration
 
@@ -424,7 +426,14 @@ This preparation-only observation has no runtime caller. It checks neither
 registration cycles nor the historical revision, state and digest needed to
 prove a resolution at a particular transition. Even `due` is not a resolution
 proof: there are no queue writes, wake or reopen actions, or readiness
-changes. `work_ready.py` still covers only the no-wait cohort.
+changes. Separately, `work_ready.py` includes a blocked or held-doing
+object-resolved waiter only when an exact, non-consuming replay within an
+explicit budget validates its target as `done` or `dropped`; for `done`, this
+validates terminal structure and proof-bundle format, not retained snapshot or
+CI acceptance. This projection preserves the recorded status and does not
+consume this diagnostic or perform a resolution, wake, or reopen. Unknown or
+incomplete evidence stays excluded with incomplete coverage; runtime parity
+remains false.
 
 `work_wait_resolutions.build_object_wait_resolution(queue_query, waiter_id,
 schema, snapshot_lookup=..., message_lookup=...)` replays the blocked waiter and

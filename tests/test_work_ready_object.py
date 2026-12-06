@@ -1,0 +1,399 @@
+"""Queue-backed regression tests for the bounded object_resolved ready slice."""
+import hashlib
+import json
+import sys
+import tempfile
+import tomllib
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from mizu.completion_evidence import VERIFIED_SNAPSHOT
+from mizu.fs import canonical
+from mizu.kernel import parse_queues
+from mizu.kernel.queue_query import query_queue
+from mizu.kernel.queues import QueueStore
+
+ROOT = Path(__file__).resolve().parents[1]
+DEV = ROOT / "examples" / "development"
+QUEUES = tomllib.loads((DEV / "queues.toml").read_text(encoding="utf-8"))["queues"]
+SCHEMA = QUEUES["work"]["schema"]
+WORKER = "role:worker"
+SEARCHER = "role:searcher"
+
+
+def _load(name):
+    with patch("sys.path", [str(DEV), *sys.path]):
+        return __import__(name)
+
+
+work_ready = _load("work_ready")
+work_view = _load("work_view")
+
+WAITER = "wi_" + "0" * 32
+TARGET_A = "wi_" + "a" * 32
+TARGET_B = "wi_" + "b" * 32
+TARGET_C = "wi_" + "c" * 32
+
+
+def object_wait(item):
+    return {"kind": "object_resolved", "subject": {"type": "work_item", "id": item}}
+
+
+class ReadyQueueCase(unittest.TestCase):
+    def setUp(self):
+        self.tmp = self.enterContext(tempfile.TemporaryDirectory())
+        self.root = Path(self.tmp)
+        self.store = QueueStore(self.root / "queues", parse_queues(QUEUES))
+        self.appended = []
+        self.reads = []
+
+    def query(self, request, *, actor=WORKER):
+        scope = request.get("query", {}).get("scope")
+        self.reads.append((request.get("queue"), dict(scope) if isinstance(scope, dict) else scope))
+        return query_queue(self.store, request["queue"], actor,
+                           query=request["query"], cursor=request.get("cursor"))
+
+    def snapshot_lookup(self, key):
+        return None
+
+    def message_lookup(self, key):
+        return None
+
+    def append(self, item, kind, rev, status, refs=(), **fields):
+        row = self.store.append("work", {"item": item, "title": "Example", "kind": kind,
+                                         "rev": rev, "status": status, **fields},
+                                WORKER, refs=list(refs))
+        self.appended.append(row)
+        return row["id"]
+
+    def waiting(self, item, wait, *, status="blocked", holder=WORKER):
+        seed = self.append(item, "item", 1, "open")
+        transition = self.append(item, "transition", 2, status, [seed], holder=holder)
+        self.append(item, "wait", 2, status, [transition], body=json.dumps(wait))
+        return seed
+
+    def close(self, item, status, **completion):
+        seed = self.append(item, "item", 1, "open")
+        transition = self.append(item, "transition", 2, status, [seed], reason="Closed")
+        return self.append(item, "completion", 2, status, [transition], reason="Closed", **completion)
+
+    def recorded_done_target(self, item):
+        bundle = canonical({"completion_policy": VERIFIED_SNAPSHOT})
+        return self.close(item, "done", proof=hashlib.sha256(bundle).hexdigest(),
+                          proof_bundle=bundle.decode())
+
+    def catalog_entry(self, item_id, view, *, candidate=None, seed=None, index=0):
+        return {"id": candidate or f"{1000 + index:032x}",
+                "item": item_id,
+                "seed_event": seed or f"{2000 + index:032x}",
+                "view": view}
+
+    def view_for_catalog(self, item_id):
+        thread = work_view.project_thread(self.query, item_id, SCHEMA,
+                                          snapshot_lookup=self.snapshot_lookup,
+                                          message_lookup=self.message_lookup)
+        self.reads.clear()
+        assert thread is not None, f"thread absent for {item_id}"
+        item = thread["item"]
+        view = {"item": item["item"], "title": item["title"], "status": item["status"],
+                "rev": item["rev"], "holder": item.get("holder")}
+        if item.get("origin") is not None:
+            view["origin"] = item["origin"]
+        if item.get("created_at") is not None:
+            view["created_at"] = item["created_at"]
+        if item.get("wait") is not None:
+            view["wait"] = item["wait"]
+        if item.get("wait_resolution") is not None:
+            view["wait_resolution"] = item["wait_resolution"]
+        return view
+
+    def catalog(self, views):
+        entries = [self.catalog_entry(view["item"], view, index=index)
+                   for index, view in enumerate(views)]
+        return {"active": entries, "stale": [], "incomplete": [],
+                "coverage_incomplete": False, "item_filter": None}
+
+    def ready(self, catalog, **kwargs):
+        kwargs.setdefault("role", WORKER)
+        kwargs.setdefault("capacity_limit", 10)
+        kwargs.setdefault("queue_query", self.query)
+        kwargs.setdefault("schema", SCHEMA)
+        kwargs.setdefault("snapshot_lookup", self.snapshot_lookup)
+        kwargs.setdefault("message_lookup", self.message_lookup)
+        if "replay_budget" not in kwargs:
+            kwargs["replay_budget"] = 8
+        return work_ready.project_ready(catalog, **kwargs)
+
+    def delivery_snapshot(self):
+        principals = (WORKER, SEARCHER, "operator", "host")
+        return {(row["seq"], principal): self.store.delivered("work", row["seq"], principal)
+                for row in self.appended for principal in principals}
+
+    def snapshot_tree(self):
+        return sorted((str(path.relative_to(self.root)),
+                       hashlib.sha256(path.read_bytes()).hexdigest() if path.is_file() else None)
+                      for path in self.root.rglob("*"))
+
+    def threads(self, *items):
+        out = {}
+        for item in items:
+            thread = work_view.project_thread(self.query, item, SCHEMA,
+                                              snapshot_lookup=self.snapshot_lookup,
+                                              message_lookup=self.message_lookup)
+            out[item] = None if thread is None else thread["item"]
+        self.reads.clear()
+        return out
+
+
+class DuePendingAbsentTests(ReadyQueueCase):
+    def test_due_dropped_target_preserves_blocked_status(self):
+        self.waiting(WAITER, object_wait(TARGET_A))
+        self.close(TARGET_A, "dropped")
+        before_threads = self.threads(WAITER, TARGET_A)
+        catalog = self.catalog([self.view_for_catalog(WAITER)])
+        before_tree = self.snapshot_tree()
+        before_delivery = self.delivery_snapshot()
+        page = self.ready(catalog)
+        self.assertEqual([row["id"] for row in page["items"]], [WAITER])
+        self.assertEqual(page["items"][0]["status"], "blocked")
+        self.assertEqual(page["items"][0]["holder"], WORKER)
+        self.assertEqual(page["items"][0]["wait"], object_wait(TARGET_A))
+        self.assertEqual(page["total"], 1)
+        self.assertTrue(page["coverage_complete"])
+        self.assertEqual(page["unsupported_count"], 0)
+        self.assertFalse(page["runtime_parity"])
+        self.assertEqual(self.threads(WAITER, TARGET_A), before_threads)
+        self.assertEqual(self.snapshot_tree(), before_tree)
+        self.assertEqual(self.delivery_snapshot(), before_delivery)
+
+    def test_recorded_done_target_with_digest_bound_bundle_is_ready(self):
+        self.waiting(WAITER, object_wait(TARGET_A))
+        self.recorded_done_target(TARGET_A)
+        catalog = self.catalog([self.view_for_catalog(WAITER)])
+        page = self.ready(catalog)
+        self.assertEqual([row["id"] for row in page["items"]], [WAITER])
+        self.assertEqual(page["items"][0]["status"], "blocked")
+        self.assertTrue(page["coverage_complete"])
+
+    def test_pending_open_target_is_excluded_with_complete_coverage(self):
+        self.waiting(WAITER, object_wait(TARGET_A))
+        self.append(TARGET_A, "item", 1, "open")
+        catalog = self.catalog([self.view_for_catalog(WAITER)])
+        page = self.ready(catalog)
+        self.assertEqual(page["items"], [])
+        self.assertEqual(page["total"], 0)
+        self.assertTrue(page["coverage_complete"])
+        self.assertEqual(page["unsupported_count"], 0)
+
+    def test_pending_blocked_target_is_excluded(self):
+        self.waiting(WAITER, object_wait(TARGET_A))
+        self.waiting(TARGET_A, {"kind": "deadline", "at": "2999-01-01T00:00:00+00:00"})
+        catalog = self.catalog([self.view_for_catalog(WAITER)])
+        page = self.ready(catalog)
+        self.assertEqual(page["items"], [])
+        self.assertTrue(page["coverage_complete"])
+        self.assertEqual(page["unsupported_count"], 0)
+
+    def test_absent_target_is_unsupported_incomplete(self):
+        self.waiting(WAITER, object_wait(TARGET_A))
+        catalog = self.catalog([self.view_for_catalog(WAITER)])
+        page = self.ready(catalog)
+        self.assertEqual(page["items"], [])
+        self.assertFalse(page["coverage_complete"])
+        self.assertEqual(page["unsupported_count"], 1)
+
+    def test_unavailable_target_query_is_unsupported_incomplete(self):
+        self.waiting(WAITER, object_wait(TARGET_A))
+        self.append(TARGET_A, "item", 1, "open")
+        catalog = self.catalog([self.view_for_catalog(WAITER)])
+
+        def failing(request):
+            scope = request.get("query", {}).get("scope", {})
+            if scope.get("value") == TARGET_A:
+                raise Exception("boom")
+            return self.query(request)
+
+        page = work_ready.project_ready(
+            catalog, role=WORKER, capacity_limit=10, queue_query=failing,
+            schema=SCHEMA, snapshot_lookup=self.snapshot_lookup,
+            message_lookup=self.message_lookup, replay_budget=8)
+        self.assertEqual(page["items"], [])
+        self.assertFalse(page["coverage_complete"])
+        self.assertEqual(page["unsupported_count"], 1)
+
+    def test_malformed_target_thread_is_unsupported_incomplete(self):
+        self.waiting(WAITER, object_wait(TARGET_A))
+        # Target blocked without its same-revision wait: replay fails closed.
+        seed = self.append(TARGET_A, "item", 1, "open")
+        self.append(TARGET_A, "transition", 2, "blocked", [seed], holder=WORKER)
+        catalog = self.catalog([self.view_for_catalog(WAITER)])
+        page = self.ready(catalog)
+        self.assertEqual(page["items"], [])
+        self.assertFalse(page["coverage_complete"])
+        self.assertEqual(page["unsupported_count"], 1)
+
+    def test_stale_catalog_wait_mismatch_is_unsupported(self):
+        self.waiting(WAITER, object_wait(TARGET_A))
+        self.close(TARGET_A, "dropped")
+        self.close(TARGET_B, "dropped")
+        view = self.view_for_catalog(WAITER)
+        view["wait"] = object_wait(TARGET_B)  # Catalog disagrees with replayed waiter.
+        catalog = self.catalog([view])
+        page = self.ready(catalog)
+        self.assertEqual(page["items"], [])
+        self.assertFalse(page["coverage_complete"])
+        self.assertEqual(page["unsupported_count"], 1)
+
+    def test_stale_catalog_revision_mismatch_is_unsupported(self):
+        self.waiting(WAITER, object_wait(TARGET_A))
+        self.close(TARGET_A, "dropped")
+        view = self.view_for_catalog(WAITER)
+        view["rev"] += 1
+        page = self.ready(self.catalog([view]))
+        self.assertEqual(page["items"], [])
+        self.assertFalse(page["coverage_complete"])
+        self.assertEqual(page["unsupported_count"], 1)
+
+    def test_non_object_waits_stay_unsupported_without_budget(self):
+        self.waiting(WAITER, {"kind": "deadline", "at": "2999-01-01T00:00:00+00:00"})
+        view = self.view_for_catalog(WAITER)
+        catalog = self.catalog([view])
+        page = work_ready.project_ready(catalog, role=WORKER, capacity_limit=10)
+        self.assertEqual(page["items"], [])
+        self.assertFalse(page["coverage_complete"])
+        self.assertEqual(page["unsupported_count"], 1)
+
+
+class BudgetVisibilityPropagationTests(ReadyQueueCase):
+    def test_positive_budget_required_when_relevant_waits_present(self):
+        self.waiting(WAITER, object_wait(TARGET_A))
+        self.close(TARGET_A, "dropped")
+        catalog = self.catalog([self.view_for_catalog(WAITER)])
+        for bad in (None, 0, -1, True, "8", 1.0):
+            kwargs = {"role": WORKER, "capacity_limit": 10, "queue_query": self.query,
+                      "schema": SCHEMA}
+            if bad is not None:
+                kwargs["replay_budget"] = bad
+            with self.subTest(budget=bad):
+                with self.assertRaises(work_ready.ConversionError):
+                    work_ready.project_ready(catalog, **kwargs)
+        # Missing queue query or schema also fails closed when relevant waits exist.
+        with self.assertRaises(work_ready.ConversionError):
+            work_ready.project_ready(catalog, role=WORKER, capacity_limit=10,
+                                     schema=SCHEMA, replay_budget=8)
+        with self.assertRaises(work_ready.ConversionError):
+            work_ready.project_ready(catalog, role=WORKER, capacity_limit=10,
+                                     queue_query=self.query, replay_budget=8)
+
+    def test_budget_exhaustion_keeps_known_results(self):
+        self.waiting(WAITER, object_wait(TARGET_A))
+        self.waiting(TARGET_B, object_wait(TARGET_C))
+        self.close(TARGET_A, "dropped")
+        self.close(TARGET_C, "dropped")
+        catalog = self.catalog([self.view_for_catalog(WAITER), self.view_for_catalog(TARGET_B)])
+        full = self.ready(catalog, replay_budget=8)
+        self.assertEqual({row["id"] for row in full["items"]}, {WAITER, TARGET_B})
+        self.assertTrue(full["coverage_complete"])
+        limited = self.ready(catalog, replay_budget=1)
+        self.assertEqual(len(limited["items"]), 1)
+        self.assertEqual(limited["unsupported_count"], 1)
+        self.assertFalse(limited["coverage_complete"])
+        self.assertEqual(limited["total"], 1)
+
+    def test_role_invisible_waiter_makes_no_query(self):
+        self.waiting(WAITER, object_wait(TARGET_A))
+        self.close(TARGET_A, "dropped")
+        view = self.view_for_catalog(WAITER)
+        self.assertEqual(view["holder"], WORKER)
+        catalog = self.catalog([view])
+        self.reads.clear()
+        # Blocked waiter held by worker is invisible to searcher: no replay, no budget.
+        page = work_ready.project_ready(catalog, role=SEARCHER, capacity_limit=10)
+        self.assertEqual(page["items"], [])
+        self.assertTrue(page["coverage_complete"])
+        self.assertEqual(page["unsupported_count"], 0)
+        self.assertEqual(self.reads, [])
+
+    def test_exact_lookup_callbacks_propagate(self):
+        self.waiting(WAITER, object_wait(TARGET_A))
+        self.close(TARGET_A, "dropped")
+        catalog = self.catalog([self.view_for_catalog(WAITER)])
+        seen_scopes = []
+
+        def strict_query(request):
+            self.assertEqual(request.get("queue"), "work")
+            scope = request.get("query", {}).get("scope")
+            self.assertEqual(set(scope), {"field", "value"})
+            self.assertEqual(scope["field"], "body.item")
+            self.assertTrue(scope["value"] in (WAITER, TARGET_A))
+            seen_scopes.append(scope["value"])
+            return self.query(request)
+
+        snapshot, message = self.snapshot_lookup, self.message_lookup
+        captured = {}
+        original = work_view.project_thread
+
+        def spy(queue_query, item, schema, *, snapshot_lookup=None, message_lookup=None):
+            captured.setdefault(item, []).append((snapshot_lookup, message_lookup))
+            return original(queue_query, item, schema,
+                            snapshot_lookup=snapshot_lookup, message_lookup=message_lookup)
+
+        with patch.object(work_view, "project_thread", side_effect=spy):
+            page = work_ready.project_ready(
+                catalog, role=WORKER, capacity_limit=10, queue_query=strict_query,
+                schema=SCHEMA, snapshot_lookup=snapshot, message_lookup=message,
+                replay_budget=8)
+        self.assertEqual([row["id"] for row in page["items"]], [WAITER])
+        self.assertEqual(sorted(seen_scopes), sorted([WAITER, TARGET_A]))
+        # Both waiter and target replays received the injected lookups verbatim.
+        self.assertEqual(set(captured), {WAITER, TARGET_A})
+        for item, calls in captured.items():
+            for snapshot_passed, message_passed in calls:
+                self.assertIs(snapshot_passed, snapshot)
+                self.assertIs(message_passed, message)
+
+    def test_held_doing_due_is_ready_and_open_respects_capacity(self):
+        self.waiting(WAITER, object_wait(TARGET_A), status="doing")
+        self.close(TARGET_A, "dropped")
+        self.append(TARGET_B, "item", 1, "open")
+        waiter_view = self.view_for_catalog(WAITER)
+        open_view = self.view_for_catalog(TARGET_B)
+        catalog = self.catalog([waiter_view, open_view])
+        # Doing slot is occupied by the waiter itself; open still fits with limit 10.
+        page = self.ready(catalog, replay_budget=8)
+        self.assertEqual([row["id"] for row in page["items"]], [WAITER, TARGET_B])
+        self.assertEqual(page["items"][0]["status"], "doing")
+        self.assertEqual(page["capacity_in_use"], 1)
+        # At capacity with an unrelated held doing item, open stays gated but due doing stays.
+        self.waiting(TARGET_C, {"kind": "deadline", "at": "2999-01-01T00:00:00+00:00"}, status="doing")
+        doing_view = self.view_for_catalog(TARGET_C)
+        gated = self.catalog([waiter_view, open_view, doing_view])
+        gated_page = work_ready.project_ready(
+            gated, role=WORKER, capacity_limit=1, queue_query=self.query, schema=SCHEMA,
+            snapshot_lookup=self.snapshot_lookup, message_lookup=self.message_lookup,
+            replay_budget=8)
+        self.assertEqual([row["id"] for row in gated_page["items"]], [WAITER])
+        self.assertEqual(gated_page["capacity_in_use"], 2)
+
+    def test_ordering_cursors_and_parity_with_due_rows(self):
+        self.waiting(WAITER, object_wait(TARGET_A))
+        self.close(TARGET_A, "dropped")
+        self.append(TARGET_B, "item", 1, "open")
+        catalog = self.catalog([self.view_for_catalog(WAITER), self.view_for_catalog(TARGET_B)])
+        page = self.ready(catalog, replay_budget=8)
+        self.assertEqual([row["id"] for row in page["items"]], [WAITER, TARGET_B])
+        self.assertFalse(page["runtime_parity"])
+        first = self.ready(catalog, replay_budget=8, limit=1)
+        self.assertTrue(first["truncated"])
+        self.assertIsNotNone(first["next_cursor"])
+        second = work_ready.project_ready(
+            catalog, role=WORKER, capacity_limit=10, queue_query=self.query, schema=SCHEMA,
+            snapshot_lookup=self.snapshot_lookup, message_lookup=self.message_lookup,
+            replay_budget=8, limit=1, cursor=first["next_cursor"])
+        self.assertEqual([row["id"] for row in second["items"]], [TARGET_B])
+        self.assertFalse(second["runtime_parity"])
+
+
+if __name__ == "__main__":
+    unittest.main()

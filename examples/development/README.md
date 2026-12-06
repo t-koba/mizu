@@ -184,8 +184,27 @@ nothing here specially.
   requires caller-supplied complete pair manifests. Filtered or incomplete
   catalogs, bad refs, missing pairs, or budget overflow refuse; this helper is
   not wired into runtime retention or an authority switch. `work_ready.py`
-  projects only the globally catalogued no-wait cohort (role-visible open work
-  and held doing work), preserving role capacity and bounded cursors. When
+  projects the globally catalogued no-wait cohort (role-visible open work
+  and held doing work) plus a bounded, preparation-only `object_resolved`
+  slice, preserving role visibility, doing capacity and bounded cursors. A
+  visible blocked or held-doing waiter with an exact `object_resolved`
+  work-item subject is revalidated through a readiness-specific exact replay
+  (`work_view.project_thread` with injected trusted, authorized,
+  non-consuming `queue_query`, `snapshot_lookup` and `message_lookup`): a
+  validated terminal `done`/`dropped` target is due and included preserving
+  the recorded `blocked`/`doing` status, a validated active target is known
+  pending and excluded, and an absent, malformed, unavailable or ambiguous
+  replay is excluded with `coverage_complete=false`. Other wait kinds stay
+  unsupported, never promoted from missing evidence. For `done` targets, the
+  replay validates recorded terminal structure and proof-bundle format, not
+  retained snapshot acceptance or CI; the dedicated store remains authoritative.
+  The caller supplies an explicit positive `replay_budget` (one unit per
+  relevant waiter) when object waits are present; after exhaustion the
+  remaining relevant waits are
+  unsupported while known no-wait results are kept. Invisible items never
+  consume budget or queries. The catalog and exact replays are not one atomic
+  snapshot; concurrent queue changes can stale the projection, so rerun before
+  any separate action. When
   available, `created_at` orders candidates by status, normalized UTC
   microseconds, then item ID, matching store ordering for the timestamped
   cohort. Legacy candidates without a timestamp remain after known timestamps
@@ -198,11 +217,14 @@ nothing here specially.
   transition. The projection reports
   `ordering_basis="status_created_at_item_id_v1"` when complete and
   `status_created_at_item_id_legacy_id_fallback_v1` when fallback is needed;
-  `runtime_parity=false` remains because this no-wait projection does not
-  replace full runtime readiness.
-  It excludes role-visible blocked or wait-bearing items, reports
-  `unsupported_count`, and sets `coverage_complete` false when any are present;
-  it never substitutes for wait-liveness evaluation or live readiness. For
+  `runtime_parity=false` remains because this projection does not
+  replace full runtime readiness and performs no `reopen`/`manual` transition.
+  It excludes pending non-due waits, reports
+  `unsupported_count`, and sets `coverage_complete` false when unsupported or
+  unreadable waits are present;
+  it never substitutes for wait-liveness evaluation or live readiness. The
+  projection is pure: it performs no writes, reconciliation, status changes,
+  delivery, acknowledgement, wake or runtime wiring. For
   an existing blocked work-item wait, the separate
   [object-wait diagnostic](policies/messages.md#current-object-wait-diagnosis)
   observes a validated target without checking registration cycles, proving a

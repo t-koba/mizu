@@ -6,6 +6,8 @@ import heapq
 import re
 
 from convert_work import ConversionError, ITEM_ID, MESSAGE_ID, canonical, timestamp
+from work_object_waits import exact_work_reader, object_wait_target
+import work_view
 
 MAX_PAGE_ROWS = 100
 MAX_CURSOR_CHARS = 67
@@ -114,17 +116,44 @@ def _cursor_token(row):
 
 
 def project_ready(catalog: dict, *, role: str, capacity_limit: int,
-                  limit: int = 25, cursor: str | None = None) -> dict:
-    """Project no-wait candidates, with honest coverage and ordering diagnostics.
+                  limit: int = 25, cursor: str | None = None,
+                  queue_query=None, schema: dict | None = None,
+                  snapshot_lookup=None, message_lookup=None,
+                  replay_budget: int | None = None) -> dict:
+    """Project ready candidates, with a bounded object_resolved slice.
 
     The global catalog is mandatory. Open work and held doing work without a
-    wait are decided exactly; role-visible blocked or wait-bearing work is
-    excluded and counted as unsupported, never promoted from missing evidence.
-    Timestamped candidates follow the store's status, normalized UTC-microsecond
-    creation time, then item-id ordering. Legacy candidates without a timestamp
-    remain in the page after timestamped candidates of the same status, ordered
-    by item id; fallback is reported rather than hidden. This is advisory
-    migration evidence, not a runtime or authority switch.
+    wait are decided exactly. Role-visible blocked or wait-bearing doing work
+    with an exact ``object_resolved`` work-item subject is revalidated through a
+    readiness-specific exact queue replay (``work_view.project_thread`` with the
+    injected trusted, authorized, non-consuming ``queue_query``,
+    ``snapshot_lookup`` and ``message_lookup``): a validated terminal
+    ``done``/``dropped`` target is due and included preserving the recorded
+    ``blocked``/``doing`` status, a validated active target is known pending and
+    excluded, and an absent, malformed, unavailable or ambiguous replay is
+    excluded with coverage incomplete. Other wait kinds stay unsupported, never
+    promoted from missing evidence. For ``done`` targets, replay validates the
+    recorded terminal structure and proof-bundle format, not retained snapshot
+    acceptance or CI; the dedicated store remains authoritative. No resolution
+    planner output is readiness authority, and no ``reopen``/``manual``
+    transition is performed here; returned rows preserve the currently
+    recorded status.
+
+    Extra proof work is bounded by the explicit caller-supplied ``replay_budget``:
+    one unit per relevant object-wait candidate. When relevant candidates are
+    present the budget must be an explicit positive integer (no environment
+    default); after exhaustion the remaining relevant waits are unsupported while
+    known no-wait results are kept. Invisible items never consume budget or
+    queries. Timestamped candidates follow the store's status, normalized
+    UTC-microsecond creation time, then item-id ordering. Legacy candidates
+    without a timestamp remain in the page after timestamped candidates of the
+    same status, ordered by item id; fallback is reported rather than hidden.
+    This is advisory migration evidence, not a runtime or authority switch.
+    The global catalog and the exact waiter/target replays are not one atomic
+    snapshot; concurrent queue changes can stale a result, so rerun before a
+    separate action. The projection is pure: no writes, reconciliation, status
+    changes, delivery, acknowledgement, wake or runtime wiring, and
+    ``runtime_parity`` remains false.
     """
     if (not isinstance(catalog, dict) or "item_filter" not in catalog
             or catalog["item_filter"] is not None):
@@ -141,38 +170,73 @@ def project_ready(catalog: dict, *, role: str, capacity_limit: int,
         raise ConversionError("invalid ready-work capacity limit")
     if type(limit) is not int or not 1 <= limit <= MAX_PAGE_ROWS:
         raise ConversionError("invalid ready-work page size")
+    if queue_query is not None and not callable(queue_query):
+        raise ConversionError("invalid ready-work queue query")
+    if schema is not None and not isinstance(schema, dict):
+        raise ConversionError("invalid ready-work schema")
+    if snapshot_lookup is not None and not callable(snapshot_lookup):
+        raise ConversionError("invalid ready-work snapshot lookup")
+    if message_lookup is not None and not callable(message_lookup):
+        raise ConversionError("invalid ready-work message lookup")
+    if replay_budget is not None and type(replay_budget) is not int:
+        raise ConversionError("invalid ready-work replay budget")
+    if replay_budget is not None and replay_budget < 0:
+        raise ConversionError("invalid ready-work replay budget")
     after = _cursor_key(cursor)
-
     doing_in_use = sum(
         isinstance(entry, dict) and isinstance(entry.get("view"), dict)
         and entry["view"].get("status") == "doing"
         and entry["view"].get("holder") == role
         for entry in catalog["active"])
+    parsed = []
     seen = set()
-    unsupported = total = eligible = ordering_fallback_count = 0
-    selected = []
     for entry in catalog["active"]:
         view, row, key = _row(entry)
         item_id = row["id"]
         if item_id in seen:
             raise ConversionError("duplicate ready-work item")
         seen.add(item_id)
+        parsed.append((view, row, key))
+    def _visible(status, holder):
+        if status == "open":
+            return holder in (None, role)
+        if status == "doing":
+            return holder == role
+        return holder in (None, role)
+    has_relevant = False
+    for view, row, key in parsed:
         status, holder = row["status"], row["holder"]
-        visible = (holder in (None, role) if status == "open"
-                   else holder == role if status == "doing"
-                   else holder in (None, role))
-        if not visible:
+        if not _visible(status, holder):
             continue
-        if status == "blocked" or view.get("wait") is not None:
-            unsupported += 1
+        if status != "blocked" and view.get("wait") is None:
             continue
-        if status == "open" and doing_in_use >= capacity_limit:
+        try:
+            target = object_wait_target(view.get("wait"))
+        except ConversionError:
             continue
+        if target is not None:
+            has_relevant = True
+    if has_relevant:
+        if replay_budget is None or type(replay_budget) is not int or replay_budget < 1:
+            raise ConversionError("ready-work object waits require a positive replay budget")
+        if queue_query is None or not callable(queue_query):
+            raise ConversionError("ready-work object waits require a queue query")
+        if not isinstance(schema, dict):
+            raise ConversionError("ready-work object waits require a declared schema")
+    read_item = exact_work_reader(queue_query) if has_relevant else None
+    remaining = replay_budget if replay_budget is not None else 0
+    unsupported = total = eligible = ordering_fallback_count = 0
+    selected = []
+
+    def select(row, key):
+        nonlocal total, eligible, ordering_fallback_count
+        if row["status"] == "open" and doing_in_use >= capacity_limit:
+            return
         total += 1
         if row["ordering_fallback"]:
             ordering_fallback_count += 1
         if after is not None and key <= after:
-            continue
+            return
         eligible += 1
         candidate = (_ReverseKey(key), key, row)
         if len(selected) < limit:
@@ -180,6 +244,82 @@ def project_ready(catalog: dict, *, role: str, capacity_limit: int,
         elif key < selected[0][1]:
             heapq.heapreplace(selected, candidate)
 
+    for view, row, key in parsed:
+        status, holder = row["status"], row["holder"]
+        visible = _visible(status, holder)
+        if not visible:
+            continue
+        wait = view.get("wait")
+        is_wait_bearing = (status == "blocked" or wait is not None)
+        if not is_wait_bearing:
+            select(row, key)
+            continue
+        try:
+            target = object_wait_target(wait)
+        except ConversionError:
+            unsupported += 1
+            continue
+        if target is None:
+            unsupported += 1
+            continue
+        if remaining < 1:
+            unsupported += 1
+            continue
+        remaining -= 1
+        try:
+            waiter_thread = work_view.project_thread(
+                read_item, row["id"], schema,
+                snapshot_lookup=snapshot_lookup, message_lookup=message_lookup)
+            if waiter_thread is None:
+                unsupported += 1
+                continue
+            waiter_view = waiter_thread.get("item")
+            if (not isinstance(waiter_view, dict) or waiter_view.get("item") != row["id"]
+                    or waiter_view.get("status") != status
+                    or waiter_view.get("rev") != row["rev"]
+                    or waiter_view.get("title") != row["title"]
+                    or waiter_view.get("holder") != holder
+                    or waiter_view.get("origin") != view.get("origin")
+                    or waiter_view.get("created_at") != view.get("created_at")
+                    or waiter_view.get("wait") != wait
+                    or waiter_view.get("wait_resolution") != view.get("wait_resolution")):
+                unsupported += 1
+                continue
+            try:
+                replay_target = object_wait_target(waiter_view.get("wait"))
+            except ConversionError:
+                unsupported += 1
+                continue
+            if replay_target != target:
+                unsupported += 1
+                continue
+            target_thread = work_view.project_thread(
+                read_item, target, schema,
+                snapshot_lookup=snapshot_lookup, message_lookup=message_lookup)
+            if target_thread is None:
+                unsupported += 1
+                continue
+            target_view = target_thread.get("item")
+            if not isinstance(target_view, dict) or target_view.get("item") != target:
+                unsupported += 1
+                continue
+            target_status = target_view.get("status")
+            if target_status in work_view.TERMINAL:
+                due_row = dict(row)
+                due_row["wait"] = wait
+                select(due_row, key)
+                continue
+            if isinstance(target_status, str) and target_status in work_view.STATUS_STATES:
+                continue
+            unsupported += 1
+            continue
+        except ConversionError:
+            unsupported += 1
+            continue
+        except Exception:
+            # Unreadable replay evidence never promotes a waiter; keep known rows.
+            unsupported += 1
+            continue
     ordered = sorted(selected, key=lambda value: value[1])
     rows = [value[2] for value in ordered]
     overflow = max(0, eligible - len(rows))
