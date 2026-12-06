@@ -188,9 +188,11 @@ nothing here specially.
   and held doing work) plus a bounded, preparation-only `object_resolved`
   slice, preserving role visibility, doing capacity and bounded cursors. A
   visible blocked or held-doing waiter with an exact `object_resolved`
-  work-item subject is revalidated through a readiness-specific exact replay
-  (`work_view.project_thread` with injected trusted, authorized,
-  non-consuming `queue_query`, `snapshot_lookup` and `message_lookup`): a
+  work-item subject is revalidated through a readiness-specific exact replay;
+  optional schema-supported `smoke_refs` are validated and preserved but do not
+  alter target evaluation. Waiter and target replays use
+  `work_view.project_thread` with injected trusted, authorized,
+  non-consuming `queue_query`, `snapshot_lookup` and `message_lookup`: a
   validated terminal `done`/`dropped` target is due and included preserving
   the recorded `blocked`/`doing` status, a validated active target is known
   pending and excluded, and an absent, malformed, unavailable or ambiguous

@@ -10,15 +10,22 @@ def _item_id(value: object) -> bool:
 
 
 def object_wait_target(wait: object) -> str | None:
-    """Return an evaluated work-item edge; reject malformed evaluated waits."""
+    """Return an evaluated work-item edge; reject malformed evaluated waits.
+
+    The schema-supported optional ``smoke_refs`` field is validated but does
+    not change the edge being evaluated.
+    """
     if type(wait) is not dict or wait.get("kind") != "object_resolved":
         return None
     subject = wait.get("subject")
     if type(subject) is not dict or subject.get("type") != "work_item":
         return None  # The store treats non-work-item subjects as inert history.
-    if (set(wait) != {"kind", "subject"} or set(subject) != {"type", "id"}
+    if (set(wait) - {"kind", "subject", "smoke_refs"}
+            or set(subject) != {"type", "id"}
             or not _item_id(subject.get("id"))):
         raise ConversionError("malformed active object_resolved work-item wait")
+    if "smoke_refs" in wait:
+        work_view.smoke_refs_field(wait["smoke_refs"], "work wait smoke_refs")
     return subject["id"]
 
 

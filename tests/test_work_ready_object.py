@@ -36,8 +36,9 @@ TARGET_B = "wi_" + "b" * 32
 TARGET_C = "wi_" + "c" * 32
 
 
-def object_wait(item):
-    return {"kind": "object_resolved", "subject": {"type": "work_item", "id": item}}
+def object_wait(item, **metadata):
+    return {"kind": "object_resolved", "subject": {"type": "work_item", "id": item},
+            **metadata}
 
 
 class ReadyQueueCase(unittest.TestCase):
@@ -166,6 +167,35 @@ class DuePendingAbsentTests(ReadyQueueCase):
         self.assertEqual(self.threads(WAITER, TARGET_A), before_threads)
         self.assertEqual(self.snapshot_tree(), before_tree)
         self.assertEqual(self.delivery_snapshot(), before_delivery)
+
+    def test_due_wait_with_smoke_refs_is_preserved_without_side_effects(self):
+        wait = object_wait(TARGET_A, smoke_refs=[])
+        self.waiting(WAITER, wait)
+        self.close(TARGET_A, "dropped")
+        catalog = self.catalog([self.view_for_catalog(WAITER)])
+        before_tree = self.snapshot_tree()
+        before_delivery = self.delivery_snapshot()
+
+        page = self.ready(catalog)
+
+        self.assertEqual([row["id"] for row in page["items"]], [WAITER])
+        self.assertEqual(page["items"][0]["wait"], wait)
+        self.assertEqual(page["items"][0]["status"], "blocked")
+        self.assertTrue(page["coverage_complete"])
+        self.assertEqual(self.snapshot_tree(), before_tree)
+        self.assertEqual(self.delivery_snapshot(), before_delivery)
+
+    def test_malformed_wait_metadata_is_unsupported(self):
+        for wait in (object_wait(TARGET_A, smoke_refs=["bad"]),
+                     {**object_wait(TARGET_A), "unexpected": True}):
+            with self.subTest(wait=wait):
+                view = {"item": WAITER, "title": "Example", "status": "blocked",
+                        "rev": 2, "holder": WORKER, "wait": wait}
+                page = work_ready.project_ready(
+                    self.catalog([view]), role=WORKER, capacity_limit=10)
+                self.assertEqual(page["items"], [])
+                self.assertFalse(page["coverage_complete"])
+                self.assertEqual(page["unsupported_count"], 1)
 
     def test_recorded_done_target_with_digest_bound_bundle_is_ready(self):
         self.waiting(WAITER, object_wait(TARGET_A))
