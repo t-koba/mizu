@@ -45,9 +45,17 @@ those status diagnostics too. The queue-backed
 `examples/development/work_view.py` is a read-only proof reader, not a
 replacement for the complete interface. Its `--item` mode replays one exact
 indexed thread without scanning the queue, and `--catalog` exposes advisory
-indexed candidate evidence without proving source-wide coverage; it does not
-provide the full store-backed CLI inventory, delivery summaries or audit/repair
-interface.
+indexed candidate evidence without proving source-wide coverage. `--deliveries`
+in `--item WI_ID` mode reports only the operator's per-event delivery booleans
+for that thread. `--deliveries-for PRINCIPAL` requires both `--deliveries` and
+`--item WI_ID`; it reports the same exact thread's target-principal delivery
+booleans only when the configured `work` queue `delivery_audit` policy
+authorizes the operator-target pair and both principals have queue `read`. Both modes use bounded, non-consuming
+metadata-only lookups and report selected-thread coverage only; they do not
+expose acknowledgement or terminal-event state or prove source-wide coverage.
+Consequently, `work_view.py` still does not provide the full store-backed CLI
+inventory, complete event-delivery and acknowledgement summaries, or
+audit/repair interface.
 Before removing these store-backed CLI projections, provide queue-backed or
 other userland equivalents for operator capabilities and define integrity
 auditing over replay (the queue path
