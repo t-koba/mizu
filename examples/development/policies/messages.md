@@ -430,12 +430,15 @@ blocked work-item wait and a holder.
 
 The operator-only `work_view.py PROJECT --item WI_ID --object-wait-resolution-plan`
 command displays those arguments under `object_wait_resolution_plan` alongside
-`project`. `WI_ID` selects the waiter; `--catalog`, `--status`, `--deliveries`,
-`--pages`, and `--object-wait-liveness` cannot be combined with this mode. On
-refusal it exits 1 with no JSON; retry the whole command because the thread
-reads are not atomic. This is a no-write plan, not a resolution itself or proof
-of an append, status change, wake, reopen or readiness change. Replay validates
-the planned transition only if it is later appended by an authorized writer.
+`project` and the validated `work_item_wait_resolution` project setting (default
+`reopen`). `WI_ID` selects the waiter; `--catalog`, `--status`, `--deliveries`,
+`--pages`, and `--object-wait-liveness` cannot be combined with this mode. Under
+`manual`, automatic reconciliation leaves the item blocked for explicit holder
+action; the CLI still displays the same no-write candidate and does not apply it.
+On refusal it exits 1 with no JSON; retry the whole command because the thread
+reads are not atomic. This is not a resolution itself or proof of an append,
+status change, wake, reopen or readiness change. Replay validates the planned
+transition only if it is later appended by an authorized writer.
 
 ### Wait-resolution policy
 

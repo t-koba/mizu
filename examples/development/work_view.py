@@ -60,10 +60,12 @@ non-consuming and not atomic across threads; the result is not a resolution proo
 ``--object-wait-resolution-plan`` requires the blocked waiter's ``--item`` and
 excludes ``--catalog``, ``--status``, ``--deliveries``, ``--pages`` and
 ``--object-wait-liveness``. It uses the same bounded, non-consuming exact item
-index reads and requires a validated terminal target. It returns only
-``{"project": ..., "object_wait_resolution_plan": {"body": ..., "refs": [...]}}``.
-On refusal, retry from the beginning. The plan does not append a transition,
-resolve the wait or prove a status change.
+index reads and requires a validated terminal target. It returns the project's
+validated ``work_item_wait_resolution`` policy (``reopen`` or ``manual``) with
+``project`` and ``object_wait_resolution_plan``. Under ``manual`` it still
+prints the no-write candidate; policy prevents automatic reconciliation, not
+explicit holder action. On refusal, retry from the beginning. The plan does not
+append a transition, resolve the wait or prove a status change.
 
 Queue-backed readers require authenticated ``author`` metadata alongside the
 integer ``seq``, 32-hex ``id`` and object ``body``; live outside-fact resolutions
@@ -1777,7 +1779,10 @@ def main(argv: list[str] | None = None) -> int:
         elif args.object_wait_resolution_plan:
             from work_wait_resolutions import build_object_wait_resolution
 
-            output = {"project": args.project, "object_wait_resolution_plan":
+            output = {"project": args.project,
+                      "work_item_wait_resolution":
+                      fact_project().settings.get("work_item_wait_resolution", "reopen"),
+                      "object_wait_resolution_plan":
                       build_object_wait_resolution(queue_query, args.item, schema)}
         elif args.item is not None:
             thread = project_thread(

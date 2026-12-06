@@ -279,10 +279,13 @@ nothing here specially.
   `--object-wait-resolution-plan` requires the blocked waiter's `--item` and
   excludes `--catalog`, `--status`, `--deliveries`, `--pages`, and
   `--object-wait-liveness`. It uses the same bounded, non-consuming exact index
-  reads and returns `{"project": ..., "object_wait_resolution_plan": {"body": ..., "refs": [...]}}`
-  only for a replayable blocked object wait with a terminal target. On refusal
-  it exits 1 with no JSON; rerun from the waiter. This no-write plan does not
-  resolve the wait or prove that anything was appended or changed status.
+  reads and returns `project`, `work_item_wait_resolution` (`reopen` or `manual`),
+  and `object_wait_resolution_plan` only for a replayable blocked object wait
+  with a terminal target. The policy is read from the project's
+  validated settings (default `reopen`); `manual` leaves automatic reconciliation
+  read-only and requires explicit holder action. The displayed plan is still only
+  a no-write candidate: it does not resolve the wait or prove that anything was
+  appended or changed status. On refusal it exits 1 with no JSON; rerun from the waiter.
   The full-history mode pages the
   `work` queue through the public CLI with explicit
   cursors of 512 rows, validates each kernel row, authenticated author and

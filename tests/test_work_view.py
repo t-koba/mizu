@@ -531,9 +531,10 @@ class WorkView(DevelopmentWorkFixture):
                     if refusal is None:
                         self.assertEqual(code, 0, errors.getvalue())
                         self.assertEqual(errors.getvalue(), "")
+                        plan = build_object_wait_resolution(query, ITEM_A, SCHEMA)
                         self.assertEqual(json.loads(output.getvalue()), {
-                            "project": "sample", "object_wait_resolution_plan":
-                            build_object_wait_resolution(query, ITEM_A, SCHEMA)})
+                            "project": "sample", "work_item_wait_resolution": "reopen",
+                            "object_wait_resolution_plan": plan})
                     else:
                         self.assertEqual(code, 1, errors.getvalue())
                         self.assertEqual(output.getvalue(), "")
@@ -543,6 +544,21 @@ class WorkView(DevelopmentWorkFixture):
                         (("work", "operator"), {"field": "body.item", "value": item}) for item in items])
                     self.assertEqual(queue._stored_head("work"), head)
 
+        self.assertEqual(VIEW.project_thread(query, ITEM_A, SCHEMA)["item"]["status"], "blocked")
+        settings_path = self.project.root / "project.toml"
+        original_settings = settings_path.read_text(encoding="utf-8")
+        self.assertNotIn("work_item_wait_resolution", original_settings)
+        try:
+            settings_path.write_text('work_item_wait_resolution = "manual"\n' + original_settings,
+                                    encoding="utf-8")
+            manual = self.view(*args)
+        finally:
+            settings_path.write_text(original_settings, encoding="utf-8")
+        self.assertEqual(manual.returncode, 0, manual.stderr)
+        self.assertEqual(manual.stderr, "")
+        manual_output = json.loads(manual.stdout)
+        self.assertEqual(manual_output["work_item_wait_resolution"], "manual")
+        self.assertEqual(manual_output["object_wait_resolution_plan"], plan)
         self.assertEqual(VIEW.project_thread(query, ITEM_A, SCHEMA)["item"]["status"], "blocked")
         for seq in range(1, 7):
             self.assertFalse(queue.delivered("work", seq, "operator"))
