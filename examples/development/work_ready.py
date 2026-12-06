@@ -1,16 +1,18 @@
 """Conservative, pre-cutover queue projection of role-ready work candidates."""
 from __future__ import annotations
 
+import datetime as dt
 import heapq
 import re
 
-from convert_work import ConversionError, ITEM_ID, MESSAGE_ID, canonical
+from convert_work import ConversionError, ITEM_ID, MESSAGE_ID, canonical, timestamp
 
 MAX_PAGE_ROWS = 100
-MAX_CURSOR_CHARS = 64
+MAX_CURSOR_CHARS = 66
 MAX_ACTIVE = 32_768  # work_catalog's 64-page by 512-row query ceiling
 MAX_ORIGIN_BYTES = 512
 STATUS_ORDER = {"doing": 0, "blocked": 1, "open": 2}
+_CURSOR_TIME = re.compile(r"(?:0|[1-9][0-9]{0,17})\Z")
 _ROLE = re.compile(r"role:[a-z][a-z0-9_-]{0,62}\Z")
 
 
@@ -24,16 +26,32 @@ class _ReverseKey:
         return self.value > other.value
 
 
+def _timestamp_order(value):
+    """Return exact UTC microseconds, matching the store's ready-page key."""
+    moment = timestamp(value, "ready-work created_at")
+    try:
+        delta = moment - dt.datetime(1, 1, 1, tzinfo=dt.timezone.utc)
+    except (OverflowError, TypeError, ValueError) as exc:
+        raise ConversionError("invalid ready-work created_at") from exc
+    return ((delta.days * 86400 + delta.seconds) * 1_000_000) + delta.microseconds
+
+
 def _cursor_key(cursor):
     if cursor is None:
         return None
     if not isinstance(cursor, str) or len(cursor) > MAX_CURSOR_CHARS:
         raise ConversionError("invalid ready-work cursor")
     parts = cursor.split("|")
-    if (len(parts) != 3 or parts[0] != "wr1" or parts[1] not in STATUS_ORDER
-            or not ITEM_ID.fullmatch(parts[2])):
+    if (len(parts) != 4 or parts[0] != "wr2" or parts[1] not in STATUS_ORDER
+            or not ITEM_ID.fullmatch(parts[3])):
         raise ConversionError("invalid ready-work cursor")
-    return STATUS_ORDER[parts[1]], int(parts[2][3:], 16)
+    if parts[2] == "-":
+        instant_rank, instant = 1, 0
+    elif _CURSOR_TIME.fullmatch(parts[2]):
+        instant_rank, instant = 0, int(parts[2])
+    else:
+        raise ConversionError("invalid ready-work cursor")
+    return STATUS_ORDER[parts[1]], instant_rank, instant, int(parts[3][3:], 16)
 
 
 def _principal(value):
@@ -77,16 +95,22 @@ def _row(entry):
         raise ConversionError("doing work has no holder")
     if view["status"] == "blocked" and not isinstance(wait, dict):
         raise ConversionError("blocked work has no validated wait")
+    created_order = (_timestamp_order(view["created_at"]) if "created_at" in view else None)
     row = {"id": entry["item"], "title": view["title"], "origin": view.get("origin"),
-           "status": view["status"], "rev": view["rev"], "holder": view.get("holder")}
+           "status": view["status"], "rev": view["rev"], "holder": view.get("holder"),
+           "ordering_fallback": created_order is None}
+    if created_order is not None:
+        row["created_at"] = view["created_at"]
     if "wait_resolution" in view:
         row["wait_resolution"] = view["wait_resolution"]
-    key = (STATUS_ORDER[view["status"]], int(entry["item"][3:], 16))
+    key = (STATUS_ORDER[view["status"]], 1 if created_order is None else 0,
+           0 if created_order is None else created_order, int(entry["item"][3:], 16))
     return view, row, key
 
 
 def _cursor_token(row):
-    return f"wr1|{row['status']}|{row['id']}"
+    instant = "-" if "created_at" not in row else str(_timestamp_order(row["created_at"]))
+    return f"wr2|{row['status']}|{instant}|{row['id']}"
 
 
 def project_ready(catalog: dict, *, role: str, capacity_limit: int,
@@ -96,9 +120,11 @@ def project_ready(catalog: dict, *, role: str, capacity_limit: int,
     The global catalog is mandatory. Open work and held doing work without a
     wait are decided exactly; role-visible blocked or wait-bearing work is
     excluded and counted as unsupported, never promoted from missing evidence.
-    The catalog lacks store creation timestamps, so ordering is explicitly by
-    status then item id; it is not equivalent to the store's ready ordering.
-    This is advisory migration evidence, not a runtime or authority switch.
+    Timestamped candidates follow the store's status, normalized UTC-microsecond
+    creation time, then item-id ordering. Legacy candidates without a timestamp
+    remain in the page after timestamped candidates of the same status, ordered
+    by item id; fallback is reported rather than hidden. This is advisory
+    migration evidence, not a runtime or authority switch.
     """
     if (not isinstance(catalog, dict) or "item_filter" not in catalog
             or catalog["item_filter"] is not None):
@@ -123,7 +149,7 @@ def project_ready(catalog: dict, *, role: str, capacity_limit: int,
         and entry["view"].get("holder") == role
         for entry in catalog["active"])
     seen = set()
-    unsupported = total = eligible = 0
+    unsupported = total = eligible = ordering_fallback_count = 0
     selected = []
     for entry in catalog["active"]:
         view, row, key = _row(entry)
@@ -143,6 +169,8 @@ def project_ready(catalog: dict, *, role: str, capacity_limit: int,
         if status == "open" and doing_in_use >= capacity_limit:
             continue
         total += 1
+        if row["ordering_fallback"]:
+            ordering_fallback_count += 1
         if after is not None and key <= after:
             continue
         eligible += 1
@@ -157,9 +185,13 @@ def project_ready(catalog: dict, *, role: str, capacity_limit: int,
     overflow = max(0, eligible - len(rows))
     truncated = overflow > 0
     next_cursor = _cursor_token(rows[-1]) if truncated and rows else None
+    fallback = ordering_fallback_count > 0
     return {"items": rows, "total": total, "cursor": cursor,
             "next_cursor": next_cursor, "overflow_count": overflow,
             "truncated": truncated, "coverage_complete": unsupported == 0,
             "unsupported_count": unsupported, "capacity_in_use": doing_in_use,
-            "capacity_limit": capacity_limit, "ordering_basis": "status_item_id_v1",
-            "runtime_parity": False}
+            "capacity_limit": capacity_limit,
+            "ordering_basis": ("status_created_at_item_id_legacy_id_fallback_v1"
+                               if fallback else "status_created_at_item_id_v1"),
+            "ordering_fallback_count": ordering_fallback_count,
+            "ordering_complete": not fallback, "runtime_parity": False}

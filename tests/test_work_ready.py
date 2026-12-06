@@ -35,6 +35,8 @@ class WorkReadyProjectionTests(Fixture):
                 "holder": ("role:" + item["holder"] if item.get("holder") is not None else None)}
         if item.get("origin") is not None:
             view["origin"] = item["origin"]
+        if item.get("created_at") is not None:
+            view["created_at"] = item["created_at"]
         if item.get("wait") is not None:
             view["wait"] = item["wait"]
         return {"id": candidate * 32, "item": item["id"], "seed_event": seed * 32,
@@ -64,7 +66,11 @@ class WorkReadyProjectionTests(Fixture):
         self.assertEqual(queue_all["capacity_in_use"], store_page["capacity_in_use"])
         self.assertTrue(queue_all["coverage_complete"])
         self.assertEqual(queue_all["unsupported_count"], 0)
-        self.assertEqual(queue_all["ordering_basis"], "status_item_id_v1")
+        self.assertEqual([row["id"] for row in queue_all["items"]],
+                         [row["id"] for row in store_page["items"]])
+        self.assertEqual(queue_all["ordering_basis"], "status_created_at_item_id_v1")
+        self.assertEqual(queue_all["ordering_fallback_count"], 0)
+        self.assertTrue(queue_all["ordering_complete"])
         self.assertFalse(queue_all["runtime_parity"])
 
         first = work_ready.project_ready(
@@ -77,12 +83,60 @@ class WorkReadyProjectionTests(Fixture):
         self.assertEqual(first["overflow_count"], queue_all["total"] - 1)
         self.assertTrue(first["truncated"])
         self.assertEqual(first["next_cursor"],
-                         f"wr1|{first['items'][0]['status']}|{first['items'][0]['id']}")
+                         f"wr2|{first['items'][0]['status']}|"
+                         f"{work_ready._timestamp_order(first['items'][0]['created_at'])}|"
+                         f"{first['items'][0]['id']}")
         reversed_catalog = {**catalog, "active": list(reversed(catalog["active"]))}
         reversed_page = work_ready.project_ready(
             reversed_catalog, role="role:worker", capacity_limit=2, limit=100)
         self.assertEqual([row["id"] for row in queue_all["items"]],
                          [row["id"] for row in reversed_page["items"]])
+
+    def test_timestamp_order_normalizes_offsets_and_legacy_rows_remain_paginated(self):
+        items = [self.item(f"timestamp-{index}") for index in range(4)]
+        catalog = self.catalog(*items)
+        entries = {entry["item"]: entry for entry in catalog["active"]}
+        entries[items[0]["id"]]["view"]["created_at"] = "2026-02-03T01:04:05+01:00"
+        entries[items[1]["id"]]["view"]["created_at"] = "2026-02-03T00:04:05Z"
+        for item in items[2:]:
+            entries[item["id"]]["view"].pop("created_at")
+        catalog["active"].reverse()
+
+        known = sorted(items[:2], key=lambda item: int(item["id"][3:], 16))
+        legacy = sorted(items[2:], key=lambda item: int(item["id"][3:], 16))
+        first = work_ready.project_ready(
+            catalog, role="role:worker", capacity_limit=4, limit=2)
+        second = work_ready.project_ready(
+            catalog, role="role:worker", capacity_limit=4, limit=1,
+            cursor=first["next_cursor"])
+        third = work_ready.project_ready(
+            catalog, role="role:worker", capacity_limit=4, limit=1,
+            cursor=second["next_cursor"])
+
+        self.assertEqual([row["id"] for row in first["items"]],
+                         [item["id"] for item in known])
+        self.assertEqual([row["id"] for row in second["items"]], [legacy[0]["id"]])
+        self.assertEqual([row["id"] for row in third["items"]], [legacy[1]["id"]])
+        self.assertEqual(second["next_cursor"], f"wr2|open|-|{legacy[0]['id']}")
+        self.assertFalse(first["items"][0]["ordering_fallback"])
+        self.assertTrue(second["items"][0]["ordering_fallback"])
+        self.assertNotIn("created_at", second["items"][0])
+        for page in (first, second, third):
+            self.assertEqual(page["total"], 4)
+            self.assertTrue(page["coverage_complete"])
+            self.assertEqual(page["ordering_basis"],
+                             "status_created_at_item_id_legacy_id_fallback_v1")
+            self.assertEqual(page["ordering_fallback_count"], 2)
+            self.assertFalse(page["ordering_complete"])
+            self.assertFalse(page["runtime_parity"])
+
+    def test_malformed_source_timestamp_fails_closed(self):
+        item = self.item("bad-created-at")
+        for value in (None, 42, "2026-02-03T00:04:05", "not-a-timestamp"):
+            catalog = self.catalog(item)
+            catalog["active"][0]["view"]["created_at"] = value
+            with self.subTest(value=value), self.assertRaises(work_ready.ConversionError):
+                work_ready.project_ready(catalog, role="role:worker", capacity_limit=1)
 
     def test_capacity_and_other_role_ownership_are_applied_before_selection(self):
         items = [self.item("open"), self.item("doing", status="doing"),
@@ -127,6 +181,9 @@ class WorkReadyProjectionTests(Fixture):
         page = work_ready.project_ready(catalog, role="role:worker", capacity_limit=1)
         self.assertEqual([entry["id"] for entry in page["items"]], [ITEM_A])
         self.assertTrue(page["coverage_complete"])
+        self.assertEqual(page["ordering_fallback_count"], 0)
+        self.assertTrue(page["ordering_complete"])
+        self.assertEqual(page["ordering_basis"], "status_created_at_item_id_v1")
 
     def test_waiting_and_blocked_work_are_never_promoted(self):
         self.store.doing_limit = 3
@@ -162,9 +219,12 @@ class WorkReadyProjectionTests(Fixture):
             **catalog["active"][0]["view"], "status": []})]}
         with self.assertRaisesRegex(work_ready.ConversionError, "invalid ready-work item view"):
             work_ready.project_ready(malformed, role="role:worker", capacity_limit=1)
-        with self.assertRaisesRegex(work_ready.ConversionError, "cursor"):
-            work_ready.project_ready(catalog, role="role:worker", capacity_limit=1,
-                                     cursor="not-a-cursor")
+        for cursor in ("not-a-cursor", "wr1|open|" + item["id"],
+                       "wr2|open|x|" + item["id"]):
+            with self.subTest(cursor=cursor), self.assertRaisesRegex(
+                    work_ready.ConversionError, "cursor"):
+                work_ready.project_ready(catalog, role="role:worker", capacity_limit=1,
+                                         cursor=cursor)
 
 
 if __name__ == "__main__":

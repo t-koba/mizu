@@ -185,13 +185,21 @@ nothing here specially.
   catalogs, bad refs, missing pairs, or budget overflow refuse; this helper is
   not wired into runtime retention or an authority switch. `work_ready.py`
   projects only the globally catalogued no-wait cohort (role-visible open work
-  and held doing work), preserving role capacity with deterministic status/item-ID
-  ordering and bounded cursors. The catalog exposes `created_at` through its
-  replayed `view` when known: host conversion copies the source time, while a
-  native worker seed uses authenticated kernel `at` metadata, not a worker body
-  claim. Replay requires timezone-aware ISO timestamps and never takes a new
-  timestamp from a transition. Readiness does not use that field: it reports
-  `ordering_basis="status_item_id_v1"` and `runtime_parity=false`.
+  and held doing work), preserving role capacity and bounded cursors. When
+  available, `created_at` orders candidates by status, normalized UTC
+  microseconds, then item ID, matching store ordering for the timestamped
+  cohort. Legacy candidates without a timestamp remain after known timestamps
+  of the same status, ordered by item ID; `ordering_fallback_count`,
+  `ordering_complete`, and each row's `ordering_fallback` expose that fallback.
+  The catalog exposes `created_at` through its replayed `view` when known: host
+  conversion copies the source time, while a native worker seed uses
+  authenticated kernel `at` metadata, not a worker body claim. Replay requires
+  timezone-aware ISO timestamps and never takes a new timestamp from a
+  transition. The projection reports
+  `ordering_basis="status_created_at_item_id_v1"` when complete and
+  `status_created_at_item_id_legacy_id_fallback_v1` when fallback is needed;
+  `runtime_parity=false` remains because this no-wait projection does not
+  replace full runtime readiness.
   It excludes role-visible blocked or wait-bearing items, reports
   `unsupported_count`, and sets `coverage_complete` false when any are present;
   it never substitutes for wait-liveness evaluation or live readiness. Both

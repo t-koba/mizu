@@ -12,9 +12,14 @@ runtime readiness and prompt projections still consume that store. The
 queue-backed `examples/development/work_ready.py` is only a conservative
 pre-cutover projection of role-visible no-wait items: it reports excluded
 blocked or wait-bearing items as unsupported and is not a replacement for
-wait-liveness evaluation. Its status/item-ID ordering does not use the catalog's
-optional `created_at` or reproduce store creation-time ordering; its result
-explicitly denies runtime parity. The development queue converter,
+wait-liveness evaluation. For candidates with `created_at`, it orders by status,
+normalized UTC-microsecond creation time, then item ID, matching the store's
+ready-page order. Legacy candidates without timestamps remain included after
+timestamped peers of the same status in item-ID order; `ordering_fallback_count`,
+`ordering_complete`, and per-row `ordering_fallback` make that limitation
+visible. Candidate coverage remains separate from ordering completeness, and
+`runtime_parity=false` because this no-wait projection is not full runtime
+readiness. The development queue converter,
 replay view, no-wait readiness projection, and verification gate are
 preparation, not a runtime switch or dual-write path. Completion requires an explicit,
 verified cutover to the declared work queue and deletion of the dedicated
