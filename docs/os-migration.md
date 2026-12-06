@@ -120,7 +120,34 @@ evidence refuses the observation. This read-only, non-atomic diagnostic is
 neither a registration cycle check nor a historical resolution proof. It has
 no runtime caller, does not reopen or wake work, and does not extend the no-wait
 readiness projection. The dedicated store still owns live registration and
-resolution. The separate `examples/development/work_wait_resolutions.py`
+resolution. The operator-only `work_view.py PROJECT --item WI_ID
+--outside-fact-liveness` mode calls `work_outside_fact_liveness.py` to observe
+one validated blocked `outside_fact` waiter against its named queue. It replays
+that waiter through the exact `work` item index, then queries only the named
+queue through its exact `body.outside_fact_digest` index for the SHA-256
+digest of the exact UTF-8 `observation`. A queue is supported only when the
+project declaration has a string `body` field and indexes the digest field;
+the shipped `proposals` and `notices` declarations opt in. Other queues are
+`unknown` (`unsupported_queue`) without scanning. Writers make
+a message discoverable by storing `outside_fact_digest` alongside `body` as
+the 64-hex SHA-256 of the exact UTF-8 `body` text (for example
+`python3 -c "import hashlib,sys; print(hashlib.sha256(sys.argv[1].encode('utf-8')).hexdigest())" "text"`);
+the digest keeps the index fixed-size and is optional: indexing raw `body`
+would cost 733,184 extra bytes for 20 repeated 16-KiB bodies, so `body` itself
+is never indexed. The diagnostic verifies the verbatim `body.body` text after
+the digest lookup; a missing or mismatched digest, or a body mismatch, yields
+`unknown` without proving source-wide absence. It returns just the project and
+`outside_fact_liveness`: `due` (`single_due_match`) with the exact message id
+only when exactly one due live `host`/`operator` message matches both digest
+and verbatim body, otherwise `unknown` (`no_live_match` for no match,
+delayed/pending, removed, missing or mismatched digest, body mismatch,
+role-authored only, or empty index; `ambiguous_match`; `unsupported_queue`).
+`unknown` never proves the source lacks the fact, including when the digest is
+absent. Both reads are bounded (64 pages of up to 64 rows), non-consuming, and
+not atomic across queues; the candidate is diagnostic only, not truth or a
+resolution proof, and implies no status, wake, readiness, or runtime-authority
+change. Invalid or unavailable evidence (including an unreadable observation
+query) refuses the output. The separate `examples/development/work_wait_resolutions.py`
 planner turns a validated terminal target into the exact worker resolution
 transition (`open`, preserved holder and scope, `mizu:wait-resolution-v1`,
 wait digest, terminal revision/state/digest evidence and canonical proof

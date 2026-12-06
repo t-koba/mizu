@@ -490,6 +490,73 @@ class WorkView(DevelopmentWorkFixture):
         self.assertEqual(legacy.stdout, json.dumps(
             {"project": "sample", "thread": thread}, ensure_ascii=True, sort_keys=True, allow_nan=False) + "\n")
 
+    def test_cli_outside_fact_liveness_uses_named_digest_index_without_delivery(self):
+        observation = "Release installed"
+        wait = {"kind": "outside_fact", "queue": "notices", "observation": observation}
+        with tempfile.TemporaryDirectory() as root:
+            queue = QueueStore(Path(root), parse_queues(QUEUES))
+            events = (
+                row("item", ITEM_A, 1, 1, author="role:worker"),
+                row("transition", ITEM_A, 2, 2, status="blocked", holder="role:worker",
+                    author="role:worker"),
+                row("wait", ITEM_A, 2, 3, status="blocked", body=json.dumps(wait),
+                    author="role:worker"),
+            )
+            for event in events:
+                queue.append("work", event["body"], "role:worker", id=event["id"], refs=event["refs"])
+            digest = hashlib.sha256(observation.encode("utf-8")).hexdigest()
+            notice = queue.append("notices", {"body": observation, "outside_fact_digest": digest}, "host")
+            before = {(queue_name, seq, actor): queue.delivered(queue_name, seq, actor)
+                      for queue_name, seq in (("work", 1), ("work", 2), ("work", 3),
+                                             ("notices", notice["seq"]))
+                      for actor in ("operator", "role:worker")}
+            project = SimpleNamespace(kernel_queues=queue, config=SimpleNamespace(queues=parse_queues(QUEUES)),
+                                      snapshots=SimpleNamespace(binding=lambda _: None))
+            with (patch.dict(os.environ, {"MIZU_CONFIG": str(self.file)}),
+                  patch.object(sys, "path", [str(VIEW_SCRIPT.parent), *sys.path]),
+                  patch("mizu.config.load", return_value=object()),
+                  patch("mizu.project.Project", return_value=project),
+                  patch.object(VIEW, "read_messages", side_effect=AssertionError("global scan")),
+                  patch.object(QueueStore, "read", side_effect=AssertionError("consuming read")),
+                  patch.object(QueueStore, "append", side_effect=AssertionError("queue write"))):
+                output, errors = io.StringIO(), io.StringIO()
+                with (patch.object(VIEW, "query_queue", wraps=query_queue) as queries,
+                      contextlib.redirect_stdout(output), contextlib.redirect_stderr(errors)):
+                    self.assertEqual(VIEW.main(["sample", "--item", ITEM_A,
+                                                "--outside-fact-liveness"]), 0, errors.getvalue())
+            self.assertEqual(errors.getvalue(), "")
+            self.assertEqual(json.loads(output.getvalue()), {
+                "project": "sample", "outside_fact_liveness": {
+                    "status": "due", "reason": "single_due_match", "candidate": notice["id"]}})
+            self.assertEqual([(call.args[1], call.args[2], call.kwargs["query"]["scope"])
+                              for call in queries.call_args_list], [
+                ("work", "operator", {"field": "body.item", "value": ITEM_A}),
+                ("notices", "operator", {"field": "body.outside_fact_digest", "value": digest}),
+            ])
+            after = {(queue_name, seq, actor): queue.delivered(queue_name, seq, actor)
+                     for queue_name, seq in (("work", 1), ("work", 2), ("work", 3),
+                                            ("notices", notice["seq"]))
+                     for actor in ("operator", "role:worker")}
+            self.assertEqual(after, before)
+
+    def test_cli_outside_fact_liveness_refuses_argument_conflicts(self):
+        flag = "--outside-fact-liveness"
+        conflicts = (("--catalog",), ("--status", "blocked"), ("--deliveries",),
+                     ("--deliveries", "--deliveries-for", "role:worker"),
+                     ("--pages", "64"), ("--object-wait-liveness",),
+                     ("--object-wait-resolution-plan",))
+        cases = [([], "requires --item"), *(
+            (["--item", ITEM_A, *conflict], "cannot be combined") for conflict in conflicts)]
+        for args, message in cases:
+            with self.subTest(args=args), patch.object(VIEW, "declaration") as declaration:
+                output, errors = io.StringIO(), io.StringIO()
+                with contextlib.redirect_stdout(output), contextlib.redirect_stderr(errors):
+                    self.assertEqual(VIEW.main(["sample", flag, *args]), 1)
+                self.assertEqual(output.getvalue(), "")
+                self.assertIn("work_view:", errors.getvalue())
+                self.assertIn(message, errors.getvalue())
+                declaration.assert_not_called()
+
     def test_cli_object_wait_resolution_plan_is_exact_and_non_consuming(self):
         queue = self.project.kernel_queues
         wait = {"kind": "object_resolved", "subject": {"type": "work_item", "id": ITEM_B}}

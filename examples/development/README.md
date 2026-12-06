@@ -241,8 +241,9 @@ nothing here specially.
   `python3 examples/development/work_view.py PROJECT [--pages N] [--status STATE]`,
   `python3 examples/development/work_view.py PROJECT --catalog [--pages N] [--item wi_<32hex>]`,
   `python3 examples/development/work_view.py PROJECT --item wi_<32hex> [--deliveries [--deliveries-for PRINCIPAL]]`,
-  `python3 examples/development/work_view.py PROJECT --item wi_<32hex> --object-wait-liveness`, or
-  `python3 examples/development/work_view.py PROJECT --item wi_<32hex> --object-wait-resolution-plan`.
+  `python3 examples/development/work_view.py PROJECT --item wi_<32hex> --object-wait-liveness`,
+  `python3 examples/development/work_view.py PROJECT --item wi_<32hex> --object-wait-resolution-plan`, or
+  `python3 examples/development/work_view.py PROJECT --item wi_<32hex> --outside-fact-liveness`.
   `--catalog` uses bounded indexed candidate and activation queries to report
   validated `active`, `stale` and `incomplete` catalog evidence without a global
   `work` scan. Its `coverage_incomplete` field reports discovered catalog gaps,
@@ -278,7 +279,8 @@ nothing here specially.
   undelivered). The audited output adds explicit `target` and `authorization`
   labels; without it no cross-principal visibility occurs.
   `--object-wait-liveness` requires the blocked waiter's `--item` and excludes
-  `--catalog`, `--status`, `--deliveries`, and `--pages`. It returns only
+  `--catalog`, `--status`, `--deliveries`, `--pages`, `--object-wait-resolution-plan`,
+  and `--outside-fact-liveness`. It returns only
   `{"project": ..., "object_wait_liveness": {"status": ..., "reason": ...}}`:
   `due` (`target_terminal`), `pending` (`target_active`), or `unknown`
   (`target_thread_absent`) when the exact target index is empty, which is not
@@ -286,8 +288,8 @@ nothing here specially.
   reads. Invalid or unavailable evidence exits 1 with no JSON; retry the whole
   command. The reads are not atomic and the result is not a resolution proof.
   `--object-wait-resolution-plan` requires the blocked waiter's `--item` and
-  excludes `--catalog`, `--status`, `--deliveries`, `--pages`, and
-  `--object-wait-liveness`. It uses the same bounded, non-consuming exact index
+  excludes `--catalog`, `--status`, `--deliveries`, `--pages`,
+  `--object-wait-liveness`, and `--outside-fact-liveness`. It uses the same bounded, non-consuming exact index
   reads and returns `project`, `work_item_wait_resolution` (`reopen` or `manual`),
   and `object_wait_resolution_plan` only when replay validates the blocked
   object wait and terminal target and the selected tail is appendable. Native
@@ -300,6 +302,36 @@ nothing here specially.
   displayed plan is still only
   a no-write candidate: it does not resolve the wait or prove that anything was
   appended or changed status. On refusal it exits 1 with no JSON; rerun from the waiter.
+  `--outside-fact-liveness` requires the blocked waiter's `--item` and excludes
+  `--catalog`, `--status`, `--deliveries`, `--pages`, `--object-wait-liveness`,
+  and `--object-wait-resolution-plan`. It replays that one waiter through the
+  exact `work` item index, then queries only the wait's named queue through its
+  exact `body.outside_fact_digest` index for the SHA-256 digest of the exact
+  UTF-8 `observation`. A queue is supported only when the project declares a
+  string `body` field and indexes the digest field; the shipped `proposals` and
+  `notices` declarations opt in. Other queues report `unknown`
+  (`unsupported_queue`) without scanning. To make a message
+  discoverable, store `outside_fact_digest` alongside `body` as the 64-hex
+  SHA-256 of the exact UTF-8 `body` text (for example
+  `python3 -c "import hashlib,sys; print(hashlib.sha256(sys.argv[1].encode('utf-8')).hexdigest())" "text"`);
+  the digest keeps the index fixed-size (indexing raw `body` would cost
+  733,184 extra bytes for 20 repeated 16-KiB bodies) and is optional. It
+  returns only
+  `{"project": ..., "outside_fact_liveness": {"status": ..., "reason": ...}}`,
+  plus `candidate` only when `due`: `due` (`single_due_match`) names the exact
+  message id when exactly one due live `host`/`operator` message matches both
+  the digest and the verbatim body, while
+  `unknown` covers `no_live_match` (no match, delayed/pending, removed,
+  missing or mismatched digest, body mismatch, role-authored only, or empty
+  index), `ambiguous_match`, and
+  `unsupported_queue`. `unknown` never proves the source lacks the fact,
+  including when the digest is absent. Both
+  reads are bounded (64 pages of up to 64 rows), non-consuming, and not atomic
+  across queues; the candidate is diagnostic only, not truth or a resolution
+  proof. Invalid or unavailable evidence (including an unreadable observation
+  query) exits 1 with no JSON; rerun from the
+  waiter. Neither mode writes queues, consumes deliveries, or changes
+  status, wakes, readiness, or runtime authority.
   The full-history mode pages the
   `work` queue through the public CLI with explicit
   cursors of 512 rows, validates each kernel row, authenticated author and

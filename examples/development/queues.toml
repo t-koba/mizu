@@ -6,9 +6,11 @@
 write = ["role:*", "operator", "host"]
 read = ["role:worker", "role:auditor", "operator"]
 wake = ["role:worker"]
+query_indexes = ["outside_fact_digest"] # fixed-size digest candidate queries; no raw body index
 [queues.proposals.schema]
 title = {type = "string", max = 240, required = true}
 body = {type = "string", max = 65536, required = true}
+outside_fact_digest = {type = "digest"} # optional SHA-256 of exact UTF-8 body text for outside-fact liveness
 
 [queues.questions]       # threads: a question, and the operator's answer referring to it
 write = ["role:*", "operator"]
@@ -24,8 +26,10 @@ answer = {type = "string", max = 16384}
 write = ["operator", "host"]
 read = ["role:*", "operator"]
 wake = ["role:worker"]
+query_indexes = ["outside_fact_digest"] # fixed-size digest candidate queries; no raw body index
 [queues.notices.schema]
 body = {type = "string", max = 16384, required = true}
+outside_fact_digest = {type = "digest"} # optional SHA-256 of exact UTF-8 body text for outside-fact liveness
 
 [queues.work]           # stage-3 work: items, transitions, waits, completions
 write = ["role:worker", "host", "operator"]

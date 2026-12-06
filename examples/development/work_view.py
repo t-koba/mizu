@@ -7,6 +7,7 @@ The CLI is an operator-only userland proof, not a product command or runtime pat
     python3 examples/development/work_view.py PROJECT --item WI_ID [--deliveries [--deliveries-for PRINCIPAL]]
     python3 examples/development/work_view.py PROJECT --item WI_ID --object-wait-liveness
     python3 examples/development/work_view.py PROJECT --item WI_ID --object-wait-resolution-plan
+    python3 examples/development/work_view.py PROJECT --item WI_ID --outside-fact-liveness
 
 ``--pages`` is 1-64 (default 64) and bounds the full-history mode or catalog
 index reads. ``--status`` filters fully replayed full-history views to one of
@@ -65,7 +66,8 @@ requester's own facts are reported and no cross-principal visibility occurs.
 ``PYTHONPATH`` are handled by the CLI helper in ``convert_work.py``.
 
 ``--object-wait-liveness`` requires ``--item`` and excludes ``--catalog``,
-``--status``, ``--deliveries`` (including ``--deliveries-for``) and ``--pages``. It uses only bounded, exact
+``--status``, ``--deliveries`` (including ``--deliveries-for``), ``--pages`` and
+``--outside-fact-liveness``. It uses only bounded, exact
 work-item index reads to replay the blocked waiter and its work-item target.
 It returns only ``{"project": ..., "object_wait_liveness": {"status": ...,
 "reason": ...}}``. An empty target index is ``unknown``, not proof of source
@@ -74,14 +76,37 @@ non-consuming and not atomic across threads; the result is not a resolution proo
 
 ``--object-wait-resolution-plan`` requires the blocked waiter's ``--item`` and
 excludes ``--catalog``, ``--status``, ``--deliveries`` (including ``--deliveries-for``),
-``--pages`` and
-``--object-wait-liveness``. It uses the same bounded, non-consuming exact item
+``--pages``,
+``--object-wait-liveness`` and ``--outside-fact-liveness``. It uses the same bounded, non-consuming exact item
 index reads and requires a validated terminal target. It returns the project's
 validated ``work_item_wait_resolution`` policy (``reopen`` or ``manual``) with
 ``project`` and ``object_wait_resolution_plan``. Under ``manual`` it still
 prints the no-write candidate; policy prevents automatic reconciliation, not
 explicit holder action. On refusal, retry from the beginning. The plan does not
 append a transition, resolve the wait or prove a status change.
+
+``--outside-fact-liveness`` requires the blocked waiter's ``--item`` and
+excludes ``--catalog``, ``--status``, ``--deliveries`` (including ``--deliveries-for``),
+``--pages``, ``--object-wait-liveness`` and ``--object-wait-resolution-plan``.
+It replays the blocked waiter through the exact work-item index, then queries
+only the wait's named queue through its exact ``body.outside_fact_digest``
+index for the SHA-256 digest of the exact UTF-8 ``observation``. A queue is
+supported only when its project declaration has a string ``body`` field and
+indexes the digest field; the shipped ``proposals`` and ``notices`` declarations
+opt in. Other queues are ``unknown``. To make a message discoverable, the
+writer stores ``outside_fact_digest`` as the 64-hex SHA-256 of the exact UTF-8
+``body`` text alongside ``body``; the digest keeps the index fixed-size (no
+raw ``body`` index). It returns only ``{"project": ...,
+"outside_fact_liveness": {"status": ..., "reason": ...[, "candidate": ...]}}``:
+``due`` with ``single_due_match`` and the exact message id only when exactly
+one due live ``host``/``operator`` message matches both digest and verbatim
+body; otherwise ``unknown`` with ``no_live_match``, ``ambiguous_match`` or
+``unsupported_queue``. A delayed or pending message, a removed row, a missing
+or mismatched digest, a body mismatch, a role-authored message, an ambiguous
+pair and an empty index are all ``unknown``, never proof the source lacks the
+fact. Invalid or unavailable evidence refuses the output. The reads are
+non-consuming and not atomic across queues; the candidate is diagnostic only,
+not truth or a resolution proof.
 
 Queue-backed readers require authenticated ``author`` metadata alongside the
 integer ``seq``, 32-hex ``id`` and object ``body``; live outside-fact resolutions
@@ -271,6 +296,8 @@ def parser() -> argparse.ArgumentParser:
                             help="Requires --item; report only object-wait liveness")
     cli_parser.add_argument("--object-wait-resolution-plan", action="store_true",
                             help="Requires --item; print a no-write object-wait resolution plan")
+    cli_parser.add_argument("--outside-fact-liveness", action="store_true",
+                            help="Requires --item; report only outside-fact liveness")
     cli_parser.add_argument("--status", choices=sorted(STATUS_STATES),
                             help="Filter fully replayed full-history views by current status")
     return cli_parser
@@ -1800,18 +1827,33 @@ def main(argv: list[str] | None = None) -> int:
                 raise ConversionError("--object-wait-resolution-plan requires --item")
             if (args.catalog or args.status is not None or args.deliveries
                     or args.deliveries_for is not None
-                    or args.pages is not None or args.object_wait_liveness):
+                    or args.pages is not None or args.object_wait_liveness
+                    or args.outside_fact_liveness):
                 raise ConversionError(
                     "--object-wait-resolution-plan cannot be combined with --catalog, --status, "
-                    "--deliveries, --deliveries-for, --pages or --object-wait-liveness")
+                    "--deliveries, --deliveries-for, --pages, --object-wait-liveness "
+                    "or --outside-fact-liveness")
         if args.object_wait_liveness:
             if args.item is None:
                 raise ConversionError("--object-wait-liveness requires --item")
             if (args.catalog or args.status is not None or args.deliveries
-                    or args.deliveries_for is not None):
+                    or args.deliveries_for is not None
+                    or args.object_wait_resolution_plan or args.outside_fact_liveness):
                 raise ConversionError(
                     "--object-wait-liveness cannot be combined with --catalog, --status, "
-                    "--deliveries or --deliveries-for")
+                    "--deliveries, --deliveries-for, --object-wait-resolution-plan "
+                    "or --outside-fact-liveness")
+        if args.outside_fact_liveness:
+            if args.item is None:
+                raise ConversionError("--outside-fact-liveness requires --item")
+            if (args.catalog or args.status is not None or args.deliveries
+                    or args.deliveries_for is not None
+                    or args.pages is not None or args.object_wait_liveness
+                    or args.object_wait_resolution_plan):
+                raise ConversionError(
+                    "--outside-fact-liveness cannot be combined with --catalog, --status, "
+                    "--deliveries, --deliveries-for, --pages, --object-wait-liveness "
+                    "or --object-wait-resolution-plan")
         if args.deliveries and args.item is None:
             raise ConversionError("--deliveries requires --item")
         if args.deliveries_for is not None and not args.deliveries:
@@ -1881,6 +1923,12 @@ def main(argv: list[str] | None = None) -> int:
 
             output = {"project": args.project,
                       "object_wait_liveness": observe_object_wait(queue_query, args.item, schema)}
+        elif args.outside_fact_liveness:
+            from work_outside_fact_liveness import observe_outside_fact
+
+            output = {"project": args.project,
+                      "outside_fact_liveness": observe_outside_fact(
+                          queue_query, args.item, schema, fact_project().config.queues)}
         elif args.object_wait_resolution_plan:
             from work_wait_resolutions import build_object_wait_resolution
 

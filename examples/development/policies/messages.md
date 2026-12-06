@@ -277,7 +277,12 @@ in the named queue can prove a live resolution; a role-authored proposal can
 still prompt reevaluation. The `work` schema
 declares this field as a string: encode the object as JSON text when writing
 the message, and decode that string before interpreting it. These are userland
-fields, not kernel schema. Do not set `deliver_at` to guess when an external
+fields, not kernel schema. For the bounded outside-fact diagnostic, a
+`proposals` or `notices` message may include `outside_fact_digest`: the
+lowercase 64-hex SHA-256 of the exact UTF-8 `body` text. The diagnostic
+indexes this fixed-size hint, then verifies the verbatim body; a missing or
+mismatched digest only yields `unknown` and never proves absence or truth.
+Do not set `deliver_at` to guess when an external
 fact will become true, and do not change the item to `blocked` merely because
 that fact is absent. Both shipped `work` declarations use `retain_days = 0`, so
 messages do not expire by age; before cutover, only `host` and `operator` may

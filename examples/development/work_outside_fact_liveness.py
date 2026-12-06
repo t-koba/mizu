@@ -1,0 +1,108 @@
+"""Read-only diagnosis of a blocked outside-fact wait against its named queue."""
+from __future__ import annotations
+
+import hashlib
+from collections.abc import Mapping
+
+from convert_work import ConversionError
+from work_object_waits import exact_work_reader
+import work_view
+
+_LIVE_AUTHORS = frozenset({"host", "operator"})
+_SELECT = ["seq", "id", "queue", "author", "at", "deliver_at", "removed",
+           "body.body", "body.outside_fact_digest"]
+
+
+def _wait_observation(wait: object) -> tuple[str, str]:
+    if not isinstance(wait, dict) or wait.get("kind") != "outside_fact":
+        raise ConversionError("outside-fact waiter requires an exact outside_fact wait")
+    queue = wait.get("queue")
+    observation = wait.get("observation")
+    if not isinstance(queue, str) or not queue:
+        raise ConversionError("outside-fact wait has a malformed queue")
+    if not isinstance(observation, str) or not observation.strip() or "\x00" in observation:
+        raise ConversionError("outside-fact wait has a malformed observation")
+    return queue, observation
+
+
+def _observation_digest(observation: str) -> str:
+    """SHA-256 of the exact UTF-8 observation bytes as a fixed-size index key."""
+    return hashlib.sha256(observation.encode("utf-8")).hexdigest()
+
+
+def observe_outside_fact(queue_query: work_view.QueueQuery, waiter_id: str, schema: dict,
+                         queue_declarations: Mapping) -> dict:
+    """Report one due live match for a validated blocked outside-fact waiter.
+
+    Uses only bounded exact index reads: the work-item index for the waiter
+    and the wait's named queue exact ``body.outside_fact_digest`` index for the
+    observation digest. The digest is SHA-256 of the exact UTF-8
+    ``observation`` text. Rows are verified against the verbatim ``body.body``
+    text after lookup; a row whose digest is missing or mismatched, or whose
+    body differs, is skipped as ``unknown``. A missing digest never proves
+    source-wide absence.
+    Returns ``due`` with a ``candidate`` id only when exactly one due live
+    ``host``/``operator`` message matches verbatim; otherwise ``unknown``.
+    The candidate is diagnostic only, not truth or resolution proof. Reads are
+    non-consuming and not atomic across queues. Invalid or unavailable replay
+    evidence raises ConversionError; query-level absence never proves the
+    source lacks the fact.
+    """
+    read_item = exact_work_reader(queue_query)
+    waiter = work_view.project_thread(read_item, waiter_id, schema)
+    if waiter is None:
+        raise ConversionError("outside-fact waiter thread absent")
+    item = waiter["item"]
+    if item["status"] != "blocked":
+        raise ConversionError("outside-fact waiter is not blocked")
+    queue, observation = _wait_observation(item.get("wait"))
+    declaration = queue_declarations.get(queue) if isinstance(queue_declarations, Mapping) else None
+    fields = getattr(declaration, "fields", None)
+    if (not isinstance(fields, Mapping)
+            or getattr(fields.get("body"), "type", None) != "string"
+            or getattr(fields.get("outside_fact_digest"), "type", None) != "digest"
+            or "outside_fact_digest" not in getattr(declaration, "query_indexes", ())):
+        return {"status": "unknown", "reason": "unsupported_queue"}
+    digest = _observation_digest(observation)
+    args = {"queue": queue, "query": {
+        "scope": {"field": "body.outside_fact_digest", "value": digest},
+        "select": list(_SELECT),
+        "limit": work_view.MAX_ROWS,
+    }}
+    try:
+        pages = work_view._query_pages(queue_query, args)
+        rows = list(work_view._query_result_rows(pages))
+    except ConversionError:
+        raise
+    except Exception as exc:
+        raise ConversionError("outside-fact observation query unavailable") from exc
+    candidates: list[str] = []
+    for raw in rows:
+        if not isinstance(raw, dict) or set(raw) != set(_SELECT):
+            raise ConversionError("malformed outside-fact observation row")
+        if raw.get("queue") != queue or raw.get("removed") is not False:
+            continue
+        if raw.get("body.outside_fact_digest") != digest:
+            continue
+        if raw.get("body.body") != observation:
+            continue
+        author = raw.get("author")
+        identifier = raw.get("id")
+        seq = raw.get("seq")
+        if author not in _LIVE_AUTHORS:
+            continue
+        if (not isinstance(identifier, str) or work_view.MESSAGE_ID.fullmatch(identifier) is None
+                or type(seq) is not int or seq < 1):
+            continue
+        try:
+            work_view.timestamp(raw.get("at"), "outside-fact message")
+        except ConversionError:
+            continue
+        if identifier in candidates:
+            raise ConversionError("duplicate outside-fact observation row")
+        candidates.append(identifier)
+    if len(candidates) == 1:
+        return {"status": "due", "reason": "single_due_match", "candidate": candidates[0]}
+    if len(candidates) > 1:
+        return {"status": "unknown", "reason": "ambiguous_match"}
+    return {"status": "unknown", "reason": "no_live_match"}
