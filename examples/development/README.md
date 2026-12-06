@@ -259,7 +259,11 @@ nothing here specially.
   both revisions are nonterminal; scope changes require a reason, and a closing
   transition binds the accepted scope. The preparation-only `work_revisions.py`
   planner builds one worker scope-change append for a fully replayed, unheld
-  open item; callers must serialize per item, obtain the thread through
+  open item. It refuses an unsealed host-authored archival tail before append,
+  because extending it would make the thread unreplayable; native worker-authored
+  live histories and converted histories whose seal directly covers the current
+  tail remain eligible.
+  Callers must serialize per item, obtain the thread through
   `work_view.project_thread`, and retry the exact id/body/refs. Its ordinary
   reason cannot be the reserved `mizu:wait-resolution-v1` or `chain-seal-v1`
   token; those require evidence-bearing protocol events. The separate operator
