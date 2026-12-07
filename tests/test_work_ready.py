@@ -113,6 +113,10 @@ class WorkReadyProjectionTests(Fixture):
             catalog, role="role:worker", capacity_limit=4, limit=1,
             cursor=second["next_cursor"])
 
+        self.assertEqual((first["overflow_count"], first["truncated"]), (2, True))
+        self.assertEqual((second["overflow_count"], second["truncated"]), (1, True))
+        self.assertEqual((third["overflow_count"], third["truncated"]), (0, False))
+        self.assertIsNone(third["next_cursor"])
         self.assertEqual([row["id"] for row in first["items"]],
                          [item["id"] for item in known])
         self.assertEqual([row["id"] for row in second["items"]], [legacy[0]["id"]])
