@@ -142,6 +142,12 @@ def project_ready(catalog: dict, *, role: str, capacity_limit: int,
     ``coverage_complete`` describes only handling of candidates in the supplied
     validated catalog; ``source_coverage_proved`` is always false because that
     catalog is advisory and does not establish a complete source inventory.
+    ``total`` counts only proven eligible rows after role and capacity filters.
+    ``overflow_count`` and ``truncated`` describe pagination within that proven
+    subset, starting after ``cursor``; if coverage is incomplete, an exhausted
+    cursor does not mean every supplied candidate was counted. Raising
+    ``replay_budget`` on a later call can evaluate more lower-priority waits;
+    missing or invalid evidence remains unsupported regardless of budget.
 
     Extra proof work is bounded by the explicit caller-supplied ``replay_budget``:
     one unit per relevant object-wait candidate. When relevant candidates are

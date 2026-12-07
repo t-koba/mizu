@@ -210,7 +210,12 @@ nothing here specially.
   same status, normalized UTC-microsecond creation-time and item-id order as
   returned rows, independent of catalog enumeration; lower-priority waits are
   the first left unsupported when the budget runs out. Invisible items never
-  consume budget or queries.
+  consume budget or queries. `total` counts only proven eligible rows after
+  role and capacity filters; `overflow_count` and `truncated` page that proven
+  subset. When `coverage_complete=false`, an exhausted cursor does not establish
+  a complete ready-candidate count because unsupported waits are excluded.
+  Increase `replay_budget` on a later call to evaluate more lower-priority waits;
+  missing or invalid evidence remains unsupported regardless of budget.
   The catalog and exact replays are not one atomic
   snapshot; concurrent queue changes can stale the projection, so rerun before
   any separate action. When
