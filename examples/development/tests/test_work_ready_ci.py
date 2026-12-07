@@ -633,14 +633,14 @@ class PublicationCiTests(unittest.TestCase):
 
     def test_host_outcome_must_match_current_item_revision_holder_and_digests(self):
         wait = publication_ci_wait()
-        mutations = (("rev", 1), ("holder", OTHER), ("wait_digest", "5" * 64),
-                     ("snapshot_id", "5" * 64), ("code_digest", "5" * 64),
-                     ("source_digest", "bad"))
+        mutations = (("work_item", SECOND), ("rev", 1), ("holder", OTHER),
+                     ("wait_digest", "5" * 64), ("snapshot_id", "5" * 64),
+                     ("code_digest", "5" * 64), ("source_digest", "bad"))
         for field, value in mutations:
             with self.subTest(field=field):
                 record = publication_outcome_for(wait)
                 record[field] = value
-                evidence = publication_ci_envelope(wait, "publication_outcome",
+                evidence = publication_ci_envelope(wait, None,
                                                    publication_outcome=record)
                 result = self.project(wait, evidence)
                 self.assertFalse(result["coverage_complete"])
