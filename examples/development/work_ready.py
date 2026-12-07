@@ -139,6 +139,10 @@ def project_ready(catalog: dict, *, role: str, capacity_limit: int,
     transition is performed here; returned rows preserve the currently
     recorded status.
 
+    ``coverage_complete`` describes only handling of candidates in the supplied
+    validated catalog; ``source_coverage_proved`` is always false because that
+    catalog is advisory and does not establish a complete source inventory.
+
     Extra proof work is bounded by the explicit caller-supplied ``replay_budget``:
     one unit per relevant object-wait candidate. When relevant candidates are
     present the budget must be an explicit positive integer (no environment
@@ -329,6 +333,7 @@ def project_ready(catalog: dict, *, role: str, capacity_limit: int,
     return {"items": rows, "total": total, "cursor": cursor,
             "next_cursor": next_cursor, "overflow_count": overflow,
             "truncated": truncated, "coverage_complete": unsupported == 0,
+            "source_coverage_proved": False,
             "unsupported_count": unsupported, "capacity_in_use": doing_in_use,
             "capacity_limit": capacity_limit,
             "ordering_basis": ("status_created_at_item_id_legacy_id_fallback_v1"

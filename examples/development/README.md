@@ -227,8 +227,11 @@ nothing here specially.
   It excludes pending non-due waits, reports
   `unsupported_count`, and sets `coverage_complete` false when unsupported or
   unreadable waits are present;
-  it never substitutes for wait-liveness evaluation or live readiness. The
-  projection is pure: it performs no writes, reconciliation, status changes,
+  it never substitutes for wait-liveness evaluation or live readiness.
+  `coverage_complete` applies only to the supplied validated catalog candidates;
+  `source_coverage_proved` is always false because the advisory catalog does not
+  prove source-wide inventory coverage. The projection is pure: it performs no
+  writes, reconciliation, status changes,
   delivery, acknowledgement, wake or runtime wiring. For
   an existing blocked work-item wait, the separate
   [object-wait diagnostic](policies/messages.md#current-object-wait-diagnosis)

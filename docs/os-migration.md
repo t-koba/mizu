@@ -14,7 +14,10 @@ pre-cutover projection: it covers role-visible no-wait items and a bounded
 `object_resolved` slice for blocked/held-doing waiters. That slice requires an
 explicit replay budget and exact non-consuming waiter/target replay; a terminal
 `done`/`dropped` target is due, an active target is pending, and absent,
-malformed or unavailable evidence is excluded with incomplete coverage. For
+malformed or unavailable evidence is excluded with incomplete coverage.
+`coverage_complete` describes only handling of the supplied validated catalog
+candidates; `source_coverage_proved` is always false because the advisory
+catalog does not prove a complete source inventory. For
 `done` targets, replay validates the recorded terminal structure and bundle
 format, not retained snapshot acceptance or CI; the dedicated store remains
 authoritative. Other wait kinds remain unsupported. The projection does not use

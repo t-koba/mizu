@@ -166,6 +166,13 @@ class ReadyQueueCase(unittest.TestCase):
 
 
 class DuePendingAbsentTests(ReadyQueueCase):
+    def test_complete_candidate_slice_does_not_claim_source_coverage(self):
+        page = self.ready(self.catalog([]))
+
+        self.assertTrue(page["coverage_complete"])
+        self.assertFalse(page["source_coverage_proved"])
+        self.assertEqual(page["items"], [])
+
     def test_due_dropped_target_preserves_blocked_status(self):
         self.waiting(WAITER, object_wait(TARGET_A))
         self.close(TARGET_A, "dropped")
@@ -180,6 +187,7 @@ class DuePendingAbsentTests(ReadyQueueCase):
         self.assertEqual(page["items"][0]["wait"], object_wait(TARGET_A))
         self.assertEqual(page["total"], 1)
         self.assertTrue(page["coverage_complete"])
+        self.assertFalse(page["source_coverage_proved"])
         self.assertEqual(page["unsupported_count"], 0)
         self.assertFalse(page["runtime_parity"])
         self.assertEqual(self.threads(WAITER, TARGET_A), before_threads)
