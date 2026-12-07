@@ -30,9 +30,14 @@ def _validate_ci_wait(wait):
     """Validate a stored receipt-pinned ``ci`` wait in normalized form."""
     from mizu import ci_waits, vcs
     from mizu.publication import SHA
+    from mizu.smoke_refs import validate_refs
 
+    # WorkItems._stored_wait strips, validates and reattaches this outer field
+    # around the core ci_waits.normalize(..., stored=True) schema.
+    allowed = {"kind", "publication_id", "branch", "sha", "checks", "smoke_refs"}
     required = {"kind", "publication_id", "branch", "sha", "checks"}
-    if not isinstance(wait, dict) or set(wait) != required or wait.get("kind") != "ci":
+    if (not isinstance(wait, dict) or wait.get("kind") != "ci"
+            or set(wait) - allowed or not required <= set(wait)):
         raise ConversionError("invalid ready-work ci wait")
     if not _is_digest(wait["publication_id"]):
         raise ConversionError("invalid ready-work ci wait")
@@ -49,8 +54,14 @@ def _validate_ci_wait(wait):
         raise ConversionError("invalid ready-work ci wait checks") from exc
     if checks != sorted(checks):
         raise ConversionError("invalid ready-work ci wait check order")
-    return {"kind": "ci", "publication_id": wait["publication_id"],
-            "branch": wait["branch"], "sha": wait["sha"], "checks": list(checks)}
+    normalized = {"kind": "ci", "publication_id": wait["publication_id"],
+                  "branch": wait["branch"], "sha": wait["sha"], "checks": list(checks)}
+    if "smoke_refs" in wait:
+        try:
+            normalized["smoke_refs"] = validate_refs(wait["smoke_refs"])
+        except Exception as exc:
+            raise ConversionError("invalid ready-work ci wait smoke_refs") from exc
+    return normalized
 
 
 def _ci_verdict(wait, evidence):
@@ -254,10 +265,10 @@ def project_ready(catalog: dict, *, role: str, capacity_limit: int,
     known no-wait results are preserved; no queue queries or replay budgets are
     needed. Role-visible blocked or held-doing work with a validated ``ci``
     wait has a separate preparation-only exact status lookup that never touches
-    the queue and never dispatches CI: the stored wait must equal the exact
-    authoritative stored form (``kind``, ``publication_id``, ``branch``,
-    ``sha`` and sorted ``checks`` only; even
-    well-formed ``smoke_refs`` are invalid), and the injected
+    the queue and never dispatches CI: the stored wait must equal the
+    authoritative outer stored form: core ``kind``, ``publication_id``,
+    ``branch``, ``sha`` and sorted ``checks``, plus optional validated
+    ``smoke_refs``. The injected
     trusted, authorized, non-consuming ``ci_status_lookup`` is asked for exactly
     that wait's ``publication_id`` (never direct VCS/network calls). The
     returned normalized envelope must include a ``publication`` receipt with

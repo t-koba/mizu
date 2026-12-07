@@ -51,14 +51,15 @@ known no-wait results are kept. The `ci` slice takes a separate explicit
 `ci_budget` (one unit per visible valid candidate; missing required budget or
 lookup rejects the call) and uses only the injected trusted, authorized,
 non-consuming exact status lookup for the wait's publication ID; it never
-calls VCS or dispatches CI. The stored wait must contain exactly `kind`,
-`publication_id`, `branch`, `sha` and sorted `checks`, matching the authoritative
-stored CI wait schema; even well-formed `smoke_refs` or any other extra field is
-unsupported before lookup or budget use. The normalized lookup envelope must
-contain the matching immutable `publication` receipt (`publication_id`, `branch`,
-`published_sha`, valid `code_digest`), exact status `branch`/`sha`, and explicit
-complete-view markers (`complete=true`, `truncated=false`, `scan_stopped=false`,
-`cursor=null`). Exact check rows are parsed and assessed with the existing
+calls VCS or dispatches CI. The stored wait must contain the core `kind`,
+`publication_id`, `branch`, `sha` and sorted `checks`, with optional validated
+`smoke_refs` preserved by the outer `WorkItems._stored_wait` wrapper around
+`ci_waits.normalize(..., stored=True)`. Any other extra field or malformed refs
+is unsupported before lookup or budget use. The normalized lookup envelope
+must contain the matching immutable `publication` receipt (`publication_id`,
+`branch`, `published_sha`, valid `code_digest`), exact status `branch`/`sha`,
+and explicit complete-view markers (`complete=true`, `truncated=false`,
+`scan_stopped=false`, `cursor=null`). Exact check rows are parsed and assessed with the existing
 `ci_waits` semantics: one row per requested check at the pinned SHA, all
 `success`/`failure` means due, and a complete exact set with other observed
 states is pending. Missing, duplicated, wrong-SHA, malformed, incomplete,
