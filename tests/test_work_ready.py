@@ -296,6 +296,30 @@ class WorkReadyProjectionTests(Fixture):
                 work_ready.project_ready(catalog, role="role:worker", capacity_limit=1,
                                          cursor=cursor)
 
+    def test_duplicate_candidate_ids_fail_before_wait_observers(self):
+        wait = {"kind": "code_change"}
+        items = [self.item("duplicate-candidate-one", status="blocked", wait=wait),
+                 self.item("duplicate-candidate-two", status="blocked", wait=wait)]
+        catalog = self.catalog(*items)
+        current = "c" * 64
+        calls = []
+
+        def lookup(snapshot_id):
+            calls.append(snapshot_id)
+            return {"id": snapshot_id, "code_digest": "f" * 64}
+
+        params = {"role": "role:worker", "capacity_limit": 10,
+                  "current_snapshot_id": current, "snapshot_lookup": lookup}
+        self.assertEqual(work_ready.project_ready(catalog, **params)["total"], 2)
+        self.assertEqual(calls, [current])
+
+        duplicate = {**catalog, "active": [dict(entry) for entry in catalog["active"]]}
+        duplicate["active"][1]["id"] = duplicate["active"][0]["id"]
+        calls.clear()
+        with self.assertRaisesRegex(work_ready.ConversionError, "duplicate.*candidate"):
+            work_ready.project_ready(duplicate, **params)
+        self.assertEqual(calls, [])
+
 
 if __name__ == "__main__":
     import unittest

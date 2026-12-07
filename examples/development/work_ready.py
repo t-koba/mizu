@@ -582,8 +582,10 @@ def project_ready(catalog: dict, *, role: str, capacity_limit: int,
                   proposal_merged_budget: int | None = None) -> dict:
     """Project ready candidates with bounded, preparation-only wait evidence slices.
 
-    The global catalog is mandatory. Open work and held doing work without a
-    wait are decided exactly. Role-visible blocked or wait-bearing doing work
+    The global catalog is mandatory; active work-item and catalog message IDs
+    must be unique, with duplicates rejected before readiness observations. Open
+    work and held doing work without a wait are decided exactly. Role-visible
+    blocked or wait-bearing doing work
     with an exact ``object_resolved`` work-item subject is revalidated through a
     readiness-specific exact queue replay (``work_view.project_thread`` with the
     injected trusted, authorized, non-consuming ``queue_query``,
@@ -925,13 +927,16 @@ def project_ready(catalog: dict, *, role: str, capacity_limit: int,
         and entry["view"].get("holder") == role
         for entry in catalog["active"])
     parsed = []
-    seen = set()
+    seen_items, seen_candidates = set(), set()
     for entry in catalog["active"]:
         view, row, key = _row(entry)
-        item_id = row["id"]
-        if item_id in seen:
+        item_id, candidate_id = row["id"], entry["id"]
+        if item_id in seen_items:
             raise ConversionError("duplicate ready-work item")
-        seen.add(item_id)
+        if candidate_id in seen_candidates:
+            raise ConversionError("duplicate ready-work catalog candidate")
+        seen_items.add(item_id)
+        seen_candidates.add(candidate_id)
         parsed.append((view, row, key))
     def _visible(status, holder):
         if status == "open":
