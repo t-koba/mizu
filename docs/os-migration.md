@@ -13,7 +13,8 @@ queue-backed `examples/development/work_ready.py` remains a conservative
 pre-cutover projection: it covers role-visible no-wait items and blocked or
 held-doing waiters with a bounded `object_resolved` slice, exact `code_change`
 slice, bounded exact `outside_fact` slice, `deadline` slice, bounded exact
-`ci` slice, or bounded exact `proposal_merged` slice.
+`ci` slice, bounded exact `publication_ci` slice, or bounded exact
+`proposal_merged` slice.
 That object slice requires an explicit replay budget and exact non-consuming
 waiter/target replay; a terminal `done`/`dropped` target is due, an active
 target is pending, and absent, malformed or unavailable evidence is excluded

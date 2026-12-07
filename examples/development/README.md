@@ -188,8 +188,9 @@ nothing here specially.
   and held doing work) plus a bounded, preparation-only `object_resolved`
   slice, a preparation-only exact `code_change` slice, a bounded,
   preparation-only exact `outside_fact` slice, a preparation-only
-  `deadline` slice, a bounded preparation-only exact `ci` slice, and a
-  bounded preparation-only exact `proposal_merged` slice,
+  `deadline` slice, a bounded preparation-only exact `ci` slice, a bounded
+  preparation-only exact `publication_ci` slice, and a bounded preparation-only
+  exact `proposal_merged` slice,
   preserving role
   visibility, doing capacity and bounded cursors. A
   visible blocked or held-doing waiter with an exact `object_resolved`
