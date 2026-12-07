@@ -43,10 +43,19 @@ class ValidationOrderingTests(unittest.TestCase):
         self.assertEqual(result["total"], 1)
         self.assertEqual(calls, [CURRENT])
 
+        valid = catalog()
+        incomplete_without_flag = {**valid, "incomplete": [{"item": ITEM}]}
+        incomplete_missing = {key: value for key, value in valid.items()
+                              if key != "incomplete"}
+        incomplete_malformed = {**valid, "incomplete": None}
         invalid_inputs = (
-            ("cursor", catalog(), {"cursor": "not-a-cursor"}),
-            ("incomplete", {**catalog(), "coverage_incomplete": True}, {}),
-            ("filtered", {**catalog(), "item_filter": ITEM}, {}),
+            ("cursor", valid, {"cursor": "not-a-cursor"}),
+            ("coverage_flag", {**valid, "coverage_incomplete": True}, {}),
+            # The incomplete list is an independent fail-closed signal.
+            ("incomplete_nonempty", incomplete_without_flag, {}),
+            ("incomplete_missing", incomplete_missing, {}),
+            ("incomplete_malformed", incomplete_malformed, {}),
+            ("filtered", {**valid, "item_filter": ITEM}, {}),
         )
         for label, source, extra in invalid_inputs:
             with self.subTest(label=label):
