@@ -169,6 +169,25 @@ class WorkReadyProjectionTests(Fixture):
             with self.subTest(value=value), self.assertRaises(work_ready.ConversionError):
                 work_ready.project_ready(catalog, role="role:worker", capacity_limit=1)
 
+    def test_origin_string_bound_counts_utf8_bytes(self):
+        item = self.item("origin-byte-bound")
+        for value in ("x" * 512, "é" * 256):
+            with self.subTest(bytes=len(value.encode("utf-8"))):
+                catalog = self.catalog(item)
+                catalog["active"][0]["view"]["origin"] = value
+                page = work_ready.project_ready(
+                    catalog, role="role:worker", capacity_limit=1)
+                self.assertEqual(page["items"][0]["origin"], value)
+
+        for value in ("x" * 513, "é" * 257, "", "   ", "bad\x00origin"):
+            with self.subTest(value=value[:16]):
+                catalog = self.catalog(item)
+                catalog["active"][0]["view"]["origin"] = value
+                with self.assertRaisesRegex(
+                        work_ready.ConversionError, "invalid ready-work item view"):
+                    work_ready.project_ready(
+                        catalog, role="role:worker", capacity_limit=1)
+
     def test_capacity_and_other_role_ownership_are_applied_before_selection(self):
         items = [self.item("open"), self.item("doing", status="doing"),
                  self.item("other-role", actor="searcher", status="doing")]

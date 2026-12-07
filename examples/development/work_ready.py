@@ -65,8 +65,9 @@ def _origin(value):
         if value is None:
             return True
         if isinstance(value, str):
-            return (1 <= len(value) <= MAX_ORIGIN_BYTES and value.strip()
-                    and "\x00" not in value)
+            return (1 <= len(value) <= MAX_ORIGIN_BYTES
+                    and len(value.encode("utf-8")) <= MAX_ORIGIN_BYTES
+                    and value.strip() and "\x00" not in value)
         return isinstance(value, dict) and len(canonical(value)) <= MAX_ORIGIN_BYTES
     except (TypeError, ValueError, RecursionError):
         return False
