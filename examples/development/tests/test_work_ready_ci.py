@@ -8,6 +8,7 @@ from unittest.mock import patch
 DEVELOPMENT = Path(__file__).resolve().parents[1]
 with patch.object(sys, "path", [str(DEVELOPMENT), *sys.path]):
     from convert_work import ConversionError
+    from mizu.fs import canonical
     from work_ready import project_ready
 
 WORKER = "role:worker"
@@ -24,6 +25,8 @@ OTHER_SHA = "c" * 40
 BRANCH = "main"
 SMOKE = "b" * 32
 CODE_DIGEST = "c" * 64
+SNAPSHOT = "9" * 64
+REPLACEMENT_SNAPSHOT = "8" * 64
 
 
 def ci_wait(checks=("build",), publication_id=PUB, branch=BRANCH, sha=SHA, **extra):
@@ -73,6 +76,63 @@ def lookup_for(mapping, calls=None):
         if calls is not None:
             calls.append(publication_id)
         value = mapping.get(publication_id)
+        if isinstance(value, Exception):
+            raise value
+        return value
+    return lookup
+
+
+def publication_ci_wait(checks=("build",), snapshot_id=SNAPSHOT,
+                        code_digest=CODE_DIGEST, branch=BRANCH, **extra):
+    wait = {"kind": "publication_ci", "snapshot_id": snapshot_id,
+            "code_digest": code_digest, "branch": branch, "checks": list(checks)}
+    wait.update(extra)
+    return wait
+
+
+def publication_ci_envelope(wait, state, *, receipt_matches=0, publication=None,
+                            status=None, publication_outcome=None, **flags):
+    evidence = {"snapshot": {"id": wait["snapshot_id"],
+                              "code_digest": wait["code_digest"]},
+               "publication_state": state, "receipt_matches": receipt_matches,
+               "publication": publication, "status": status,
+               "publication_outcome": publication_outcome, "complete": True,
+               "truncated": False, "scan_stopped": False, "cursor": None}
+    evidence.update(flags)
+    return evidence
+
+
+def publication_ci_status_for(wait, states, **flags):
+    receipt = {"publication_id": PUB, "branch": wait["branch"],
+               "published_sha": SHA, "code_digest": wait["code_digest"]}
+    status = {"branch": wait["branch"], "sha": SHA, "complete": True,
+              "truncated": False, "scan_stopped": False, "cursor": None,
+              "checks": [{"check": name, "state": state, "sha": SHA}
+                         for name, state in zip(wait["checks"], states)]}
+    return publication_ci_envelope(wait, "published", receipt_matches=1,
+                                   publication=receipt, status=status, **flags)
+
+
+def publication_outcome_for(wait, item=WAITER, rev=2, holder=WORKER,
+                            outcome=None, **flags):
+    if outcome is None:
+        outcome = {"outcome": "refused", "reason": "publisher refused this snapshot"}
+    record = {"kind": "publication_outcome", "trust": "host-record",
+              "work_item": item, "rev": rev, "holder": holder,
+              "snapshot_id": wait["snapshot_id"], "code_digest": wait["code_digest"],
+              "wait_digest": hashlib.sha256(canonical(wait)).hexdigest(),
+              "source_record": "host/publication_wait/" + wait["snapshot_id"],
+              "source_digest": "7" * 64, "outcome": outcome,
+              "observed_at": "2026-12-07T10:00:00+00:00"}
+    record.update(flags)
+    return record
+
+
+def publication_lookup_for(mapping, calls=None):
+    def lookup(request):
+        if calls is not None:
+            calls.append(request)
+        value = mapping.get(request.get("snapshot_id"))
         if isinstance(value, Exception):
             raise value
         return value
@@ -467,6 +527,254 @@ class BudgetTests(unittest.TestCase):
         self.assertNotIn("os.environ", source)
         for forbidden in ("urllib", "socket", "subprocess", "invoke("):
             self.assertNotIn(forbidden, source)
+
+
+class PublicationCiTests(unittest.TestCase):
+    def project(self, wait, evidence, **kwargs):
+        lookup = publication_lookup_for({wait["snapshot_id"]: evidence})
+        return ready([entry_for(WAITER, wait=wait)],
+                     publication_ci_status_lookup=lookup,
+                     publication_ci_branch=BRANCH, publication_ci_budget=1, **kwargs)
+
+    def test_published_terminal_status_is_due_and_preserves_wait(self):
+        wait = publication_ci_wait(checks=["build", "lint"], smoke_refs=[SMOKE])
+        evidence = publication_ci_status_for(wait, ["success", "failure"])
+        result = self.project(wait, evidence, replay_budget=0, outside_fact_budget=0, ci_budget=0)
+        self.assertTrue(result["coverage_complete"])
+        self.assertEqual(result["unsupported_count"], 0)
+        self.assertEqual(result["items"][0]["status"], "blocked")
+        self.assertEqual(result["items"][0]["wait"], wait)
+
+    def test_due_for_held_doing_preserves_status_and_holder(self):
+        wait = publication_ci_wait()
+        evidence = publication_ci_status_for(wait, ["success"])
+        result = ready([entry_for(WAITER, status="doing", holder=WORKER, wait=wait)],
+                       publication_ci_status_lookup=publication_lookup_for(
+                           {SNAPSHOT: evidence}),
+                       publication_ci_branch=BRANCH, publication_ci_budget=1)
+        self.assertTrue(result["coverage_complete"])
+        self.assertEqual(result["items"][0]["status"], "doing")
+        self.assertEqual(result["items"][0]["holder"], WORKER)
+
+    def test_published_nonterminal_status_is_pending(self):
+        wait = publication_ci_wait(checks=["build"])
+        evidence = publication_ci_status_for(wait, ["in_progress"])
+        result = self.project(wait, evidence)
+        self.assertTrue(result["coverage_complete"])
+        self.assertEqual(result["unsupported_count"], 0)
+        self.assertEqual(result["items"], [])
+
+    def test_explicit_prepublication_states_are_pending(self):
+        wait = publication_ci_wait()
+        for state in ("awaiting_review", "approved_queued"):
+            with self.subTest(state=state):
+                result = self.project(wait, publication_ci_envelope(wait, state))
+                self.assertTrue(result["coverage_complete"])
+                self.assertEqual(result["items"], [])
+
+    def test_missing_receipt_without_explicit_state_is_unsupported(self):
+        wait = publication_ci_wait()
+        evidence = publication_ci_envelope(wait, None)
+        result = self.project(wait, evidence)
+        self.assertFalse(result["coverage_complete"])
+        self.assertEqual(result["unsupported_count"], 1)
+        self.assertEqual(result["items"], [])
+
+    def test_unrecognized_publication_state_is_unsupported(self):
+        wait = publication_ci_wait()
+        result = self.project(wait, publication_ci_envelope(wait, "changes_requested"))
+        self.assertFalse(result["coverage_complete"])
+        self.assertEqual(result["unsupported_count"], 1)
+
+    def test_malformed_publication_state_is_unsupported_not_an_exception(self):
+        wait = publication_ci_wait()
+        result = self.project(wait, publication_ci_envelope(wait, []))
+        self.assertFalse(result["coverage_complete"])
+        self.assertEqual(result["unsupported_count"], 1)
+
+    def test_lookup_request_is_exactly_bound_to_candidate(self):
+        wait = publication_ci_wait(smoke_refs=[SMOKE])
+        evidence = publication_ci_status_for(wait, ["success"])
+        calls = []
+        result = ready([entry_for(WAITER, wait=wait)],
+                       publication_ci_status_lookup=publication_lookup_for(
+                           {SNAPSHOT: evidence}, calls),
+                       publication_ci_branch=BRANCH, publication_ci_budget=1)
+        self.assertEqual(result["total"], 1)
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(set(calls[0]), {"snapshot_id", "code_digest", "branch",
+                                         "work_item", "rev", "holder", "wait_digest"})
+        self.assertEqual(calls[0]["snapshot_id"], SNAPSHOT)
+        self.assertEqual(calls[0]["code_digest"], CODE_DIGEST)
+        self.assertEqual(calls[0]["branch"], BRANCH)
+        self.assertEqual(calls[0]["work_item"], WAITER)
+        self.assertEqual(calls[0]["rev"], 2)
+        self.assertEqual(calls[0]["holder"], WORKER)
+        self.assertEqual(calls[0]["wait_digest"], hashlib.sha256(canonical(wait)).hexdigest())
+
+    def test_exact_host_refusal_is_due(self):
+        wait = publication_ci_wait()
+        record = publication_outcome_for(wait)
+        evidence = publication_ci_envelope(wait, None, publication_outcome=record)
+        result = self.project(wait, evidence)
+        self.assertTrue(result["coverage_complete"])
+        self.assertEqual(result["items"][0]["wait"], wait)
+
+    def test_exact_host_supersession_is_due(self):
+        wait = publication_ci_wait()
+        outcome = {"outcome": "superseded",
+                   "replacement": {"snapshot_id": REPLACEMENT_SNAPSHOT,
+                                  "code_digest": "6" * 64}}
+        record = publication_outcome_for(wait, outcome=outcome)
+        evidence = publication_ci_envelope(wait, None, publication_outcome=record)
+        result = self.project(wait, evidence)
+        self.assertTrue(result["coverage_complete"])
+        self.assertEqual(result["total"], 1)
+
+    def test_host_outcome_must_match_current_item_revision_holder_and_digests(self):
+        wait = publication_ci_wait()
+        mutations = (("rev", 1), ("holder", OTHER), ("wait_digest", "5" * 64),
+                     ("snapshot_id", "5" * 64), ("code_digest", "5" * 64),
+                     ("source_digest", "bad"))
+        for field, value in mutations:
+            with self.subTest(field=field):
+                record = publication_outcome_for(wait)
+                record[field] = value
+                evidence = publication_ci_envelope(wait, "publication_outcome",
+                                                   publication_outcome=record)
+                result = self.project(wait, evidence)
+                self.assertFalse(result["coverage_complete"])
+                self.assertEqual(result["unsupported_count"], 1)
+
+    def test_receipt_snapshot_and_code_digest_must_match(self):
+        wait = publication_ci_wait()
+        for field, value in (("code_digest", "5" * 64), ("snapshot_id", "5" * 64)):
+            with self.subTest(field=field):
+                evidence = publication_ci_status_for(wait, ["success"])
+                evidence["publication"][field] = value
+                result = self.project(wait, evidence)
+                self.assertFalse(result["coverage_complete"])
+                self.assertEqual(result["items"], [])
+
+    def test_publication_requires_one_exact_receipt(self):
+        wait = publication_ci_wait()
+        for count in (0, 2):
+            with self.subTest(count=count):
+                evidence = publication_ci_status_for(wait, ["success"])
+                evidence["receipt_matches"] = count
+                result = self.project(wait, evidence)
+                self.assertFalse(result["coverage_complete"])
+                self.assertEqual(result["items"], [])
+
+    def test_duplicate_or_wrong_sha_checks_are_unsupported(self):
+        wait = publication_ci_wait(checks=["build", "lint"])
+        evidence = publication_ci_status_for(wait, ["success", "failure"])
+        evidence["status"]["checks"][1]["check"] = "build"
+        result = self.project(wait, evidence)
+        self.assertFalse(result["coverage_complete"])
+        evidence = publication_ci_status_for(wait, ["success", "failure"])
+        evidence["status"]["checks"][1]["sha"] = OTHER_SHA
+        result = self.project(wait, evidence)
+        self.assertFalse(result["coverage_complete"])
+
+    def test_status_must_be_complete_and_exact(self):
+        wait = publication_ci_wait()
+        evidence = publication_ci_status_for(wait, ["success"])
+        evidence["status"]["complete"] = False
+        result = self.project(wait, evidence)
+        self.assertFalse(result["coverage_complete"])
+        self.assertEqual(result["total"], 0)
+
+    def test_wrong_status_sha_is_unsupported(self):
+        wait = publication_ci_wait()
+        evidence = publication_ci_status_for(wait, ["success"])
+        evidence["status"]["sha"] = OTHER_SHA
+        result = self.project(wait, evidence)
+        self.assertFalse(result["coverage_complete"])
+        self.assertEqual(result["items"], [])
+
+    def test_extra_wait_fields_fail_before_lookup_or_budget(self):
+        malformed = publication_ci_wait(unrelated="extra")
+        calls = []
+        result = ready([entry_for(WAITER, wait=malformed)],
+                       publication_ci_status_lookup=publication_lookup_for({}, calls),
+                       publication_ci_branch=BRANCH, publication_ci_budget=1)
+        self.assertFalse(result["coverage_complete"])
+        self.assertEqual(result["unsupported_count"], 1)
+        self.assertEqual(calls, [])
+
+    def test_malformed_wait_fails_before_lookup_or_budget(self):
+        malformed = publication_ci_wait(smoke_refs=["bad"])
+        valid = publication_ci_wait(snapshot_id="4" * 64)
+        calls = []
+        mapping = {SNAPSHOT: publication_ci_envelope(malformed, "awaiting_review"),
+                   valid["snapshot_id"]: publication_ci_status_for(valid, ["success"])}
+        result = ready([entry_for(SECOND, wait=malformed), entry_for(WAITER, wait=valid)],
+                       publication_ci_status_lookup=publication_lookup_for(mapping, calls),
+                       publication_ci_branch=BRANCH, publication_ci_budget=1)
+        self.assertFalse(result["coverage_complete"])
+        self.assertEqual(result["unsupported_count"], 1)
+        self.assertEqual(result["items"][0]["wait"], valid)
+        self.assertEqual([call["snapshot_id"] for call in calls], [valid["snapshot_id"]])
+
+    def test_branch_policy_mismatch_is_rejected_before_lookup(self):
+        wait = publication_ci_wait()
+        calls = []
+        lookup = publication_lookup_for({SNAPSHOT: publication_ci_status_for(wait, ["success"])}, calls)
+        result = ready([entry_for(WAITER, wait=wait)], publication_ci_status_lookup=lookup,
+                       publication_ci_branch="other", publication_ci_budget=1)
+        self.assertFalse(result["coverage_complete"])
+        self.assertEqual(result["unsupported_count"], 1)
+        self.assertEqual(calls, [])
+
+    def test_required_budget_lookup_and_branch_policy(self):
+        wait = publication_ci_wait()
+        evidence = publication_ci_status_for(wait, ["success"])
+        lookup = publication_lookup_for({SNAPSHOT: evidence})
+        with self.assertRaises(ConversionError):
+            ready([entry_for(WAITER, wait=wait)], publication_ci_status_lookup=lookup,
+                  publication_ci_branch=BRANCH)
+        with self.assertRaises(ConversionError):
+            ready([entry_for(WAITER, wait=wait)], publication_ci_branch=BRANCH,
+                  publication_ci_budget=1)
+        with self.assertRaises(ConversionError):
+            ready([entry_for(WAITER, wait=wait)], publication_ci_status_lookup=lookup,
+                  publication_ci_budget=1)
+
+    def test_invisible_candidate_needs_no_publication_ci_configuration(self):
+        wait = publication_ci_wait()
+        result = ready([entry_for(WAITER, holder=OTHER, wait=wait)])
+        self.assertTrue(result["coverage_complete"])
+        self.assertEqual(result["items"], [])
+
+    def test_publication_ci_budget_preserves_ordered_known_rows(self):
+        first = "wi_" + "00" * 16
+        second = "wi_" + "ff" * 16
+        wait_first = publication_ci_wait(snapshot_id="4" * 64)
+        wait_second = publication_ci_wait(snapshot_id="5" * 64)
+        calls = []
+        mapping = {wait_first["snapshot_id"]: publication_ci_status_for(wait_first, ["success"]),
+                   wait_second["snapshot_id"]: publication_ci_status_for(wait_second, ["success"])}
+        result = ready([entry_for(second, wait=wait_second),
+                        entry_for(first, wait=wait_first)],
+                       publication_ci_status_lookup=publication_lookup_for(mapping, calls),
+                       publication_ci_branch=BRANCH, publication_ci_budget=1)
+        self.assertFalse(result["coverage_complete"])
+        self.assertEqual(result["unsupported_count"], 1)
+        self.assertEqual([item["id"] for item in result["items"]], [first])
+        self.assertEqual([call["snapshot_id"] for call in calls], [wait_first["snapshot_id"]])
+
+    def test_publication_ci_budget_is_independent_of_other_wait_budgets(self):
+        wait = publication_ci_wait()
+        ci = ci_wait(checks=["build"])
+        entries = [entry_for(SECOND, wait=ci), entry_for(WAITER, wait=wait)]
+        result = ready(entries, lookup_for({PUB: status_for(ci, ["success"])}),
+                       ci_budget=1, publication_ci_status_lookup=
+                       publication_lookup_for({SNAPSHOT: publication_ci_status_for(wait, ["success"])}),
+                       publication_ci_branch=BRANCH, publication_ci_budget=1,
+                       replay_budget=0, outside_fact_budget=0)
+        self.assertTrue(result["coverage_complete"])
+        self.assertEqual({item["id"] for item in result["items"]}, {SECOND, WAITER})
 
 
 if __name__ == "__main__":

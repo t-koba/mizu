@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 import datetime as dt
+import hashlib
 import heapq
 import re
 
@@ -20,6 +21,7 @@ STATUS_ORDER = {"doing": 0, "blocked": 1, "open": 2}
 _CURSOR_TIME = re.compile(r"-?(?:0|[1-9][0-9]{0,17})\Z")
 _ROLE = re.compile(r"role:[a-z][a-z0-9_-]{0,62}\Z")
 _DIGEST = re.compile(r"[0-9a-f]{64}\Z")
+_HOST_RECORD = re.compile(r"host/[a-z][a-z0-9_-]{0,62}/[0-9a-f]{64}\Z")
 
 
 def _is_digest(value):
@@ -98,6 +100,130 @@ def _ci_verdict(wait, evidence):
     if (len(observations) == len(wait["checks"])
             and all(state in ("terminal", "nonterminal") for state in observations)):
         return "pending"
+    return None
+
+
+def _validate_publication_ci_wait(wait):
+    """Validate the outer stored ``publication_ci`` wait, including smoke refs."""
+    from mizu import ci_waits, vcs
+    from mizu.smoke_refs import validate_refs
+
+    allowed = {"kind", "snapshot_id", "code_digest", "branch", "checks", "smoke_refs"}
+    required = {"kind", "snapshot_id", "code_digest", "branch", "checks"}
+    if (not isinstance(wait, dict) or wait.get("kind") != "publication_ci"
+            or set(wait) - allowed or not required <= set(wait)):
+        raise ConversionError("invalid ready-work publication_ci wait")
+    if not _is_digest(wait["snapshot_id"]) or not _is_digest(wait["code_digest"]):
+        raise ConversionError("invalid ready-work publication_ci snapshot binding")
+    try:
+        vcs.check_branch(wait["branch"])
+        ci_waits._check_names(wait["checks"])
+    except Exception as exc:
+        raise ConversionError("invalid ready-work publication_ci branch or checks") from exc
+    if wait["checks"] != sorted(wait["checks"]):
+        raise ConversionError("invalid ready-work publication_ci check order")
+    normalized = {"kind": "publication_ci", "snapshot_id": wait["snapshot_id"],
+                  "code_digest": wait["code_digest"], "branch": wait["branch"],
+                  "checks": list(wait["checks"])}
+    if "smoke_refs" in wait:
+        try:
+            normalized["smoke_refs"] = validate_refs(wait["smoke_refs"])
+        except Exception as exc:
+            raise ConversionError("invalid ready-work publication_ci smoke_refs") from exc
+    return normalized
+
+
+def _publication_outcome_is_exact(wait, row, record):
+    """Check the trusted observer's host outcome against this exact waiter."""
+    # The injected observer authenticates and validates the host source record;
+    # this projection independently binds its returned envelope to the candidate.
+    fields = {"kind", "trust", "work_item", "rev", "holder", "snapshot_id",
+              "code_digest", "wait_digest", "source_record", "source_digest",
+              "outcome", "observed_at"}
+    if (not isinstance(record, dict) or set(record) != fields
+            or record.get("kind") != "publication_outcome"
+            or record.get("trust") != "host-record"
+            or record.get("work_item") != row["id"]
+            or type(record.get("rev")) is not int or record["rev"] != row["rev"]
+            or record.get("holder") != row["holder"]
+            or record.get("snapshot_id") != wait["snapshot_id"]
+            or record.get("code_digest") != wait["code_digest"]
+            or record.get("wait_digest") != hashlib.sha256(canonical(wait)).hexdigest()
+            or not isinstance(record.get("source_record"), str)
+            or _HOST_RECORD.fullmatch(record["source_record"]) is None
+            or not record["source_record"].endswith("/" + wait["snapshot_id"])
+            or not _is_digest(record.get("source_digest"))):
+        return False
+    try:
+        timestamp(record.get("observed_at"), "ready-work publication outcome observed_at")
+    except ConversionError:
+        return False
+    outcome = record.get("outcome")
+    if not isinstance(outcome, dict):
+        return False
+    if outcome.get("outcome") == "refused":
+        return (set(outcome) == {"outcome", "reason"}
+                and isinstance(outcome.get("reason"), str)
+                and bool(outcome["reason"].strip()) and "\x00" not in outcome["reason"])
+    if outcome.get("outcome") == "superseded":
+        replacement = outcome.get("replacement")
+        return (set(outcome) == {"outcome", "replacement"}
+                and isinstance(replacement, dict)
+                and set(replacement) == {"snapshot_id", "code_digest"}
+                and _is_digest(replacement.get("snapshot_id"))
+                and replacement["snapshot_id"] != wait["snapshot_id"]
+                and _is_digest(replacement.get("code_digest")))
+    return False
+
+
+def _publication_ci_verdict(wait, row, evidence):
+    """Assess one exact snapshot publication/status observation."""
+    fields = {"snapshot", "publication_state", "receipt_matches", "publication",
+              "status", "publication_outcome", "complete", "truncated",
+              "scan_stopped", "cursor"}
+    if (not isinstance(evidence, dict) or set(evidence) != fields
+            or evidence.get("complete") is not True
+            or evidence.get("truncated") is not False
+            or evidence.get("scan_stopped") is not False
+            or "cursor" not in evidence or evidence.get("cursor") is not None
+            or type(evidence.get("receipt_matches")) is not int):
+        return None
+    snapshot = evidence.get("snapshot")
+    if (not isinstance(snapshot, dict) or set(snapshot) != {"id", "code_digest"}
+            or snapshot.get("id") != wait["snapshot_id"]
+            or snapshot.get("code_digest") != wait["code_digest"]):
+        return None
+    state = evidence.get("publication_state")
+    receipt, status = evidence.get("publication"), evidence.get("status")
+    outcome = evidence.get("publication_outcome")
+    if (state is None and evidence["receipt_matches"] == 0
+            and receipt is None and status is None
+            and _publication_outcome_is_exact(wait, row, outcome)):
+        return "due"
+    if not isinstance(state, str):
+        return None
+    if (state in {"awaiting_review", "approved_queued"}
+            and evidence["receipt_matches"] == 0
+            and receipt is None and status is None and outcome is None):
+        # Pending is proven by an explicit exact publication state, never by a
+        # missing receipt alone.
+        return "pending"
+    if (state == "published" and evidence["receipt_matches"] == 1
+            and isinstance(receipt, dict) and isinstance(status, dict) and outcome is None):
+        from mizu.publication import SHA
+        if (not _is_digest(receipt.get("publication_id"))
+                or receipt.get("branch") != wait["branch"]
+                or receipt.get("code_digest") != wait["code_digest"]
+                or ("snapshot_id" in receipt and receipt["snapshot_id"] != wait["snapshot_id"])
+                or not isinstance(receipt.get("published_sha"), str)
+                or SHA.fullmatch(receipt["published_sha"]) is None
+                or set(status) != {"branch", "sha", "complete", "truncated",
+                                   "scan_stopped", "cursor", "checks"}):
+            return None
+        receipt_wait = {"kind": "ci", "publication_id": receipt["publication_id"],
+                        "branch": wait["branch"], "sha": receipt["published_sha"],
+                        "checks": wait["checks"]}
+        return _ci_verdict(receipt_wait, {**status, "publication": receipt})
     return None
 
 
@@ -209,8 +335,11 @@ def project_ready(catalog: dict, *, role: str, capacity_limit: int,
                   outside_fact_budget: int | None = None,
                   current_time: str | None = None,
                   ci_status_lookup=None,
-                  ci_budget: int | None = None) -> dict:
-    """Project ready candidates, with bounded object, code-change, outside-fact, deadline, and ci slices.
+                  ci_budget: int | None = None,
+                  publication_ci_status_lookup=None,
+                  publication_ci_branch: str | None = None,
+                  publication_ci_budget: int | None = None) -> dict:
+    """Project ready candidates with bounded, preparation-only wait evidence slices.
 
     The global catalog is mandatory. Open work and held doing work without a
     wait are decided exactly. Role-visible blocked or wait-bearing doing work
@@ -287,8 +416,51 @@ def project_ready(catalog: dict, *, role: str, capacity_limit: int,
     incomplete, mismatched or unavailable evidence excludes that candidate with
     coverage incomplete, never promoting it, while known no-wait results are
     kept. The ``ci`` slice spends no ``replay_budget`` or ``outside_fact_budget``
-    and performs no queue replay. All other wait kinds
-    stay unsupported, never promoted from missing evidence. For ``done``
+    and performs no queue replay. Role-visible blocked or held-doing work with a
+    validated ``publication_ci`` wait has a separate preparation-only exact
+    snapshot/publication/status observation, with no VCS call or CI dispatch. Its
+    stored outer form is ``kind``, ``snapshot_id``, ``code_digest``, ``branch``
+    and sorted ``checks``, plus optional validated ``smoke_refs``; any extra or
+    malformed field is unsupported before lookup or budget use. The injected
+    trusted, authorized, non-consuming ``publication_ci_status_lookup`` receives
+    an exact request carrying the snapshot and digest, branch, item id/revision,
+    holder, and SHA-256 digest of the normalized stored wait. Its response must
+    have exactly ``snapshot``, ``publication_state``, ``receipt_matches``,
+    ``publication``, ``status``, ``publication_outcome``, ``complete``,
+    ``truncated``, ``scan_stopped`` and ``cursor``. ``snapshot`` is exactly
+    ``{id, code_digest}``. ``receipt_matches`` is the complete count of immutable
+    receipts matching the exact snapshot/digest/branch tuple; count one returns
+    that unique receipt. Complete views require ``complete=True``,
+    ``truncated=False``, ``scan_stopped=False`` and ``cursor=None``. Only explicit
+    ``awaiting_review`` or ``approved_queued`` with zero receipt matches and
+    null receipt/status/outcome proves pending; a missing receipt or unknown
+    state is unsupported. ``published``
+    requires exactly one matching receipt for the configured branch, snapshot
+    and digest (receipt fields include ``publication_id``, ``branch``,
+    ``published_sha`` and ``code_digest``, with optional ``snapshot_id``), plus
+    a status object with exactly ``branch``, ``sha``, the complete-view fields
+    and ``checks``, with one exact row per
+    check; terminal success/failure is due and a complete set of nonterminal
+    rows is pending. Exact refusal/supersession is due only with a host-recorded
+    outcome bound to this item revision, holder, wait digest, snapshot and code
+    digest. A host outcome is represented by null ``publication_state``, zero
+    receipts, null receipt/status and the exact host outcome record with the
+    ``publication_result`` fields
+    ``kind``, ``trust``, ``work_item``, ``rev``, ``holder``, snapshot/digest,
+    wait digest, source-record id/digest, payload, and ``observed_at``. Its
+    payload is either a nonblank ``refused`` reason or a ``superseded`` exact
+    replacement snapshot/digest; the trusted observer must validate the host
+    record and its descendant relation before returning it. Any missing,
+    ambiguous, malformed, incomplete, mismatched, or unavailable evidence is
+    unsupported, never inferred pending or due. The
+    ``publication_ci`` slice spends no other wait budget and performs no queue
+    replay. The observer bounds its own receipt/status scans; the explicit
+    ``publication_ci_budget`` bounds calls, one per valid visible candidate. Each
+    candidate is looked up at most once per invocation. The read is synchronous,
+    with no durable request or cancellation state; retrying starts a new exact
+    observation and may see newer state. An exception or incomplete response is
+    unsupported. ``proposal_merged`` and other unimplemented wait kinds stay
+    unsupported, never promoted from missing evidence. For ``done``
     targets, replay validates the recorded terminal structure and
     proof-bundle format, not retained snapshot acceptance or CI; the dedicated
     store remains authoritative. No resolution planner output is
@@ -302,8 +474,9 @@ def project_ready(catalog: dict, *, role: str, capacity_limit: int,
     ``overflow_count`` and ``truncated`` describe pagination within that proven
     subset, starting after ``cursor``; if coverage is incomplete, an exhausted
     cursor does not mean every supplied candidate was counted. Raising
-    ``replay_budget``, ``outside_fact_budget`` or ``ci_budget`` on a later call can evaluate
-    more lower-priority waits of that kind; missing or invalid evidence remains
+    ``replay_budget``, ``outside_fact_budget``, ``ci_budget`` or
+    ``publication_ci_budget`` on a later call can evaluate more lower-priority
+    waits of that kind; missing or invalid evidence remains
     unsupported regardless of budget. ``deadline`` waits never require a budget
     or configuration: a later call with a valid ``current_time`` re-evaluates
     them without extra budget.
@@ -351,10 +524,15 @@ def project_ready(catalog: dict, *, role: str, capacity_limit: int,
     budget pays for another kind's work: ``ci_budget`` never pays for
     object-wait replay or outside-fact queries, and neither ``replay_budget``
     nor ``outside_fact_budget`` pays for CI status lookups. This is advisory migration
-    evidence, not a runtime or authority switch.
-    The global catalog and the exact waiter/target replays are not one atomic
-    snapshot; concurrent queue changes can stale a result, so rerun before a
-    separate action. The projection is pure: no writes, reconciliation, status
+    evidence, not a runtime or authority switch. Exact snapshot/publication/status
+    work is separately bounded by the explicit positive ``publication_ci_budget``,
+    one unit per visible valid waiter, and requires a callable lookup plus a
+    configured valid ``publication_ci_branch``. It uses the same deterministic
+    ordering as output; lower-priority waiters are unsupported after exhaustion,
+    while invisible rows spend no budget or lookup. No budget pays for another
+    wait kind. The catalog, exact queue replays, and injected external observations
+    are not one atomic snapshot; concurrent changes can stale a result, so rerun
+    before any separate action. The projection is pure: no writes, reconciliation, status
     changes, delivery, acknowledgement, wake or runtime wiring, and
     ``runtime_parity`` remains false.
     """
@@ -397,6 +575,16 @@ def project_ready(catalog: dict, *, role: str, capacity_limit: int,
         raise ConversionError("invalid ready-work ci budget")
     if ci_budget is not None and ci_budget < 0:
         raise ConversionError("invalid ready-work ci budget")
+    if (publication_ci_status_lookup is not None
+            and not callable(publication_ci_status_lookup)):
+        raise ConversionError("invalid ready-work publication_ci status lookup")
+    if publication_ci_budget is not None and type(publication_ci_budget) is not int:
+        raise ConversionError("invalid ready-work publication_ci budget")
+    if publication_ci_budget is not None and publication_ci_budget < 0:
+        raise ConversionError("invalid ready-work publication_ci budget")
+    if (publication_ci_branch is not None
+            and not isinstance(publication_ci_branch, str)):
+        raise ConversionError("invalid ready-work publication_ci branch policy")
     try:
         current_moment = (timestamp(current_time, "ready-work current_time")
                           if current_time is not None else None)
@@ -428,8 +616,10 @@ def project_ready(catalog: dict, *, role: str, capacity_limit: int,
     has_outside_fact = False
     has_deadline = False
     has_ci = False
+    has_publication_ci = False
     validated_outside_waits = {}
     validated_ci_waits = {}
+    validated_publication_ci_waits = {}
     for view, row, key in parsed:
         status, holder = row["status"], row["holder"]
         if not _visible(status, holder):
@@ -467,6 +657,17 @@ def project_ready(catalog: dict, *, role: str, capacity_limit: int,
                 has_ci = True
                 validated_ci_waits[row["id"]] = validated_ci
             continue
+        if isinstance(wait_value, dict) and wait_value.get("kind") == "publication_ci":
+            if status in ("blocked", "doing"):
+                try:
+                    validated_wait = _validate_publication_ci_wait(wait_value)
+                except Exception:
+                    continue
+                if validated_wait != wait_value:
+                    continue
+                has_publication_ci = True
+                validated_publication_ci_waits[row["id"]] = validated_wait
+            continue
         try:
             target = object_wait_target(view.get("wait"))
         except ConversionError:
@@ -493,12 +694,29 @@ def project_ready(catalog: dict, *, role: str, capacity_limit: int,
             raise ConversionError("ready-work ci waits require a positive ci budget")
         if ci_status_lookup is None or not callable(ci_status_lookup):
             raise ConversionError("ready-work ci waits require a ci status lookup")
-    if has_relevant or has_code_change or has_outside_fact or has_deadline or has_ci:
+    if has_publication_ci:
+        if (publication_ci_budget is None or type(publication_ci_budget) is not int
+                or publication_ci_budget < 1):
+            raise ConversionError("ready-work publication_ci waits require a positive budget")
+        if (publication_ci_status_lookup is None
+                or not callable(publication_ci_status_lookup)):
+            raise ConversionError("ready-work publication_ci waits require a status lookup")
+        if publication_ci_branch is None:
+            raise ConversionError("ready-work publication_ci waits require a branch policy")
+        try:
+            from mizu import vcs
+            vcs.check_branch(publication_ci_branch)
+        except Exception as exc:
+            raise ConversionError("invalid ready-work publication_ci branch policy") from exc
+    if (has_relevant or has_code_change or has_outside_fact or has_deadline
+            or has_ci or has_publication_ci):
         parsed.sort(key=lambda candidate: candidate[2])
     read_item = exact_work_reader(queue_query) if has_relevant else None
     remaining = replay_budget if replay_budget is not None else 0
     remaining_outside = outside_fact_budget if outside_fact_budget is not None else 0
     remaining_ci = ci_budget if ci_budget is not None else 0
+    remaining_publication_ci = (publication_ci_budget
+                                if publication_ci_budget is not None else 0)
     unsupported = total = eligible = ordering_fallback_count = 0
     selected = []
     snapshot_lookup_attempted = False
@@ -635,6 +853,38 @@ def project_ready(catalog: dict, *, role: str, capacity_limit: int,
                 unsupported += 1
                 continue
             verdict = _ci_verdict(validated_wait, evidence)
+            if verdict == "due":
+                due_row = dict(row)
+                due_row["wait"] = wait
+                select(due_row, key)
+                continue
+            if verdict == "pending":
+                continue
+            unsupported += 1
+            continue
+        if isinstance(wait, dict) and wait.get("kind") == "publication_ci":
+            validated_wait = validated_publication_ci_waits.get(row["id"])
+            if validated_wait is None:
+                unsupported += 1
+                continue
+            if validated_wait["branch"] != publication_ci_branch:
+                unsupported += 1
+                continue
+            if remaining_publication_ci < 1:
+                unsupported += 1
+                continue
+            remaining_publication_ci -= 1
+            request = {"snapshot_id": validated_wait["snapshot_id"],
+                       "code_digest": validated_wait["code_digest"],
+                       "branch": validated_wait["branch"], "work_item": row["id"],
+                       "rev": row["rev"], "holder": row["holder"],
+                       "wait_digest": hashlib.sha256(canonical(validated_wait)).hexdigest()}
+            try:
+                evidence = publication_ci_status_lookup(request)
+            except Exception:
+                unsupported += 1
+                continue
+            verdict = _publication_ci_verdict(validated_wait, row, evidence)
             if verdict == "due":
                 due_row = dict(row)
                 due_row["wait"] = wait

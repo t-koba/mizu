@@ -65,8 +65,46 @@ and explicit complete-view markers (`complete=true`, `truncated=false`,
 states is pending. Missing, duplicated, wrong-SHA, malformed, incomplete,
 mismatched or unavailable evidence is unsupported with incomplete coverage.
 The CI slice spends neither `replay_budget` nor `outside_fact_budget`; those
-budgets likewise do not pay for CI lookups. All other wait kinds, including
-`publication_ci` and `proposal_merged`, remain unsupported.
+budgets likewise do not pay for CI lookups. The separate `publication_ci`
+slice uses an injected trusted, authorized, non-consuming exact snapshot and
+publication observer, never direct VCS/network calls, CI dispatch, queue reads,
+or status changes. It requires a valid configured `publication_ci_branch`, a
+callable lookup, and an explicit positive `publication_ci_budget` (one unit per
+visible valid candidate, ordered with returned rows and independent of every
+other wait budget). The stored wait accepts only `kind`, `snapshot_id`,
+`code_digest`, `branch`, sorted `checks`, and optional validated `smoke_refs`.
+The lookup request binds the snapshot/digest, branch, work-item id/revision/holder,
+and canonical wait digest. Its response has exactly `snapshot`,
+`publication_state`, `receipt_matches`, `publication`, `status`,
+`publication_outcome`, `complete`, `truncated`, `scan_stopped` and `cursor`;
+`snapshot` is exactly `{id, code_digest}`. `receipt_matches` is the exhaustive
+count of immutable receipts matching the exact snapshot/digest/branch tuple; a
+count of one returns that unique receipt. Complete views require `complete=true`,
+`truncated=false`, `scan_stopped=false`, `cursor=null`. Only
+explicit `awaiting_review` or
+`approved_queued` with zero receipts and null receipt/status/outcome is pending;
+missing receipt or unknown state is unsupported. A published result requires exactly one receipt matching
+the configured branch, snapshot and digest (receipt has `publication_id`,
+`branch`, `published_sha`, `code_digest`, and optional `snapshot_id`), plus
+a status object with exactly `branch`, `sha`, complete-view fields and `checks`
+at the receipt SHA; terminal `success`/`failure` is due and a complete exact set
+of nonterminal rows is pending. A refusal/supersession is due only with a
+host-recorded outcome under a null `publication_state`, with zero receipts and
+null receipt/status, bound to the current item
+revision, holder, wait digest, snapshot and code digest. The outcome carries the
+exact `publication_result` fields, including
+its source-record id/digest and observation time; its payload is a refusal reason
+or an exact superseding snapshot/digest. The trusted observer authenticates and
+validates the host record and replacement ancestry. All ambiguity, incompleteness,
+mismatch, malformed or unavailable
+evidence stays unsupported with incomplete coverage. `proposal_merged` and other
+unimplemented wait kinds remain unsupported. The observer bounds its own
+receipt/status scans; `publication_ci_budget` bounds calls, one per valid visible
+candidate whose branch matches policy. Branch mismatches are unsupported without
+lookup; each candidate is observed at most once per invocation. Reads are
+synchronous and non-consuming with no durable request or cancellation state; a
+retry starts a fresh exact observation and can see newer evidence. Exceptions or
+incomplete responses are unsupported.
 `coverage_complete` describes only handling of the supplied validated catalog
 candidates; `source_coverage_proved` is always false because the advisory
 catalog does not prove a complete source inventory. For

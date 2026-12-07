@@ -259,9 +259,46 @@ nothing here specially.
   exact set with recognized nonterminal rows is pending and excluded without
   coverage loss. Missing, duplicated, wrong-SHA, malformed, incomplete,
   mismatched or unavailable evidence excludes with `coverage_complete=false`,
-  spending no `replay_budget` or `outside_fact_budget`. Other wait kinds,
-  including `publication_ci` and `proposal_merged`, stay unsupported, never
-  promoted from missing evidence. For
+  spending no `replay_budget` or `outside_fact_budget`. A visible blocked or
+  held-doing `publication_ci` wait uses a separate injected trusted, authorized,
+  non-consuming exact snapshot/publication/status observer; it never calls VCS,
+  dispatches CI, queries queues or changes work status. The wait must have only
+  `kind`, `snapshot_id`, `code_digest`, `branch`, sorted `checks`, and optional
+  validated `smoke_refs`. Its lookup request binds snapshot/digest, configured
+  branch, item id/revision/holder, and the canonical wait digest. The exact response
+  envelope has exactly `snapshot`, `publication_state`, `receipt_matches`,
+  `publication`, `status`, `publication_outcome`, `complete`, `truncated`,
+  `scan_stopped` and `cursor`; the snapshot object is exactly `{id, code_digest}`.
+  `receipt_matches` is the exhaustive count of immutable receipts matching the
+  exact snapshot/digest/branch tuple; a count of one returns that unique receipt.
+  Complete views require `complete=true`, `truncated=false`, `scan_stopped=false`,
+  `cursor=null`.
+  Only explicit `awaiting_review` or `approved_queued` with zero receipts and
+  null receipt/status/outcome is pending; a missing receipt or unknown state is
+  unsupported. `published` requires
+  one receipt exactly matching branch, snapshot and digest and complete check
+  status with exactly `branch`, `sha`, complete-view fields and `checks` at its
+  pinned SHA. A host outcome is represented by null `publication_state`, zero
+  receipts, null receipt/status and the exact host record; refusal/supersession is due only
+  when tied to the current item
+  revision, holder, wait digest and snapshot. The
+  exact host outcome carries `kind`, `trust`, work-item id/revision/holder,
+  snapshot/code/wait digests, source-record id/digest, outcome payload and
+  `observed_at`; refusal contains a reason, while supersession contains a
+  replacement snapshot/digest. The trusted observer authenticates and validates
+  that host record and replacement ancestry. Every absent, ambiguous, malformed,
+  incomplete, mismatched or unavailable record is
+  unsupported. Terminal `success`/`failure` rows are due; a complete exact set of
+  nonterminal rows is pending. Its explicit `publication_ci_budget` is independent
+  of `replay_budget`, `outside_fact_budget` and `ci_budget`; visible candidates
+  matching visible candidates consume one unit in output order; branch mismatches
+  are unsupported without lookup and invisible candidates consume none. The
+  observer bounds its own receipt/status scans and is called at most once per
+  candidate per invocation. Reads are synchronous and non-consuming with no
+  durable request/cancellation state; retry starts a fresh observation that may
+  see newer evidence. Exceptions or incomplete responses are unsupported.
+  `proposal_merged` and other unsupported wait kinds are never promoted from
+  missing evidence. For
   `done` targets, the replay validates recorded terminal structure and
   proof-bundle format, not retained snapshot acceptance or CI; the dedicated
   store remains authoritative.
@@ -291,14 +328,15 @@ nothing here specially.
   role and capacity filters; `overflow_count` and `truncated` page that proven
   subset. When `coverage_complete=false`, an exhausted cursor does not establish
   a complete ready-candidate count because unsupported waits are excluded.
-  Increase `replay_budget`, `outside_fact_budget` or `ci_budget` on a later call
-  to evaluate more lower-priority waits of that kind;
+  Increase `replay_budget`, `outside_fact_budget`, `ci_budget` or
+  `publication_ci_budget` on a later call to evaluate more lower-priority waits
+  of that kind;
   missing or invalid evidence remains unsupported regardless of budget.
   `deadline` waits need no budget: a later call with a valid `current_time`
   re-evaluates them without extra budget.
-  The catalog and exact replays are not one atomic
-  snapshot; concurrent queue changes can stale the projection, so rerun before
-  any separate action. When
+  The catalog, exact queue replays and injected snapshot/publication/status
+  observations are not one atomic snapshot; concurrent changes can stale the
+  projection, so rerun before any separate action. When
   available, `created_at` orders candidates by status, normalized UTC
   microseconds, then item ID, matching store ordering for the timestamped
   cohort. Legacy candidates without a timestamp remain after known timestamps
