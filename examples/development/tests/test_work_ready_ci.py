@@ -888,17 +888,6 @@ class StrictDescendantTests(unittest.TestCase):
         self.assertEqual(calls[0]["wait_digest"],
                          hashlib.sha256(canonical(wait)).hexdigest())
 
-    def test_strict_descendant_success_is_due(self):
-        wait = publication_ci_wait()
-        cand = self.candidate(wait, states=["success"])
-        evidence = self.envelope(wait, "approved_queued", [cand])
-        result = self.project_desc(wait, evidence)
-        self.assertTrue(result["coverage_complete"])
-        self.assertEqual(result["unsupported_count"], 0)
-        self.assertEqual(result["total"], 1)
-        self.assertEqual(result["items"][0]["wait"], wait)
-        self.assertEqual(result["items"][0]["status"], "blocked")
-
     def test_strict_descendant_failure_is_due(self):
         wait = publication_ci_wait(checks=["build"])
         cand = self.candidate(wait, states=["failure"])

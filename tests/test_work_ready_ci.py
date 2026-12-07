@@ -102,6 +102,35 @@ class PublicationCiDescendantBoundsTests(ReadyQueueCase):
                           "publication_ci_descendant_budget"})
         self.assertEqual(calls[0]["publication_ci_descendant_budget"], 1)
 
+    def test_verified_descendant_at_exact_candidate_budget_is_due(self):
+        wait = wait_for_ci()
+        snapshot_id = "b" * 64
+        code_digest = "e" * 64
+        sha = "b" * 40
+        candidate = {
+            "snapshot": {"id": snapshot_id, "code_digest": code_digest},
+            "ancestry_distance": 1,
+            "ancestry_proof": "a" * 64,
+            "receipt_matches": 1,
+            "publication": {"publication_id": "f" * 64, "branch": BRANCH,
+                            "published_sha": sha, "code_digest": code_digest,
+                            "snapshot_id": snapshot_id},
+            "status": {"branch": BRANCH, "sha": sha, "complete": True,
+                       "truncated": False, "scan_stopped": False, "cursor": None,
+                       "checks": [{"check": "build", "state": "success", "sha": sha}]},
+        }
+        evidence = pending_evidence(wait, [candidate])
+        calls = []
+        page = self.project(wait, evidence, calls=calls,
+                            publication_ci_descendant_budget=1)
+        self.assertTrue(page["coverage_complete"])
+        self.assertEqual(page["unsupported_count"], 0)
+        self.assertEqual(page["total"], 1)
+        self.assertEqual(page["items"][0]["wait"], wait)
+        self.assertEqual(page["items"][0]["status"], "blocked")
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(calls[0]["publication_ci_descendant_budget"], 1)
+
     def test_exact_terminal_is_due_even_with_over_budget_descendants(self):
         wait = wait_for_ci()
         page = self.project(wait, terminal_evidence(wait, [{}, {}]),

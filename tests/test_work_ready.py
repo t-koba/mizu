@@ -313,6 +313,35 @@ class WorkReadyProjectionTests(Fixture):
                 work_ready.project_ready(catalog, role="role:worker", capacity_limit=1,
                                          cursor=cursor)
 
+    def test_incomplete_catalog_list_fails_before_snapshot_lookup(self):
+        item = self.item("incomplete-list-before-lookup")
+        source = self.catalog(item)
+        view = dict(source["active"][0]["view"])
+        view.update({"status": "blocked", "rev": 2, "holder": "role:worker",
+                     "wait": {"kind": "code_change", "digest": "b" * 64}})
+        source["active"][0]["view"] = view
+        current = "c" * 64
+        calls = []
+
+        def lookup(snapshot_id):
+            calls.append(snapshot_id)
+            return {"id": snapshot_id, "code_digest": "f" * 64}
+
+        missing = {key: value for key, value in source.items() if key != "incomplete"}
+        invalid_catalogs = (
+            ("nonempty", {**source, "incomplete": [{"item": item["id"]}]}),
+            ("missing", missing),
+            ("malformed", {**source, "incomplete": None}),
+        )
+        for label, catalog in invalid_catalogs:
+            with self.subTest(label=label):
+                calls.clear()
+                with self.assertRaises(work_ready.ConversionError):
+                    work_ready.project_ready(
+                        catalog, role="role:worker", capacity_limit=1,
+                        current_snapshot_id=current, snapshot_lookup=lookup)
+                self.assertEqual(calls, [])
+
     def test_malformed_candidate_and_view_fields_fail_closed(self):
         item = self.item("malformed-ready-row")
         source = self.catalog(item)
