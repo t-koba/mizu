@@ -186,8 +186,9 @@ nothing here specially.
   not wired into runtime retention or an authority switch. `work_ready.py`
   projects the globally catalogued no-wait cohort (role-visible open work
   and held doing work) plus a bounded, preparation-only `object_resolved`
-  slice, a preparation-only exact `code_change` slice, and a bounded,
-  preparation-only exact `outside_fact` slice, preserving role
+  slice, a preparation-only exact `code_change` slice, a bounded,
+  preparation-only exact `outside_fact` slice, and a preparation-only
+  `deadline` slice, preserving role
   visibility, doing capacity and bounded cursors. A
   visible blocked or held-doing waiter with an exact `object_resolved`
   work-item subject is revalidated through a readiness-specific exact replay;
@@ -227,7 +228,17 @@ nothing here specially.
   status and wait; unknown, no match, missing or malformed index/digest,
   duplicate/ambiguous, removed/pending, or unavailable evidence excludes with
   `coverage_complete=false`, never inferring source-wide absence or turning
-  unknown into pending/due, and spending no `replay_budget`. All other
+  unknown into pending/due, and spending no `replay_budget`. A visible blocked
+  or held-doing waiter with a validated `deadline` wait is decided only by an
+  explicit timezone-aware `current_time` instant that is validated and parsed
+  once with the existing trusted instant parser (never wall-clock, time, or
+  environment) and spends no budget or queue queries: the stored wait must
+  equal its validated form (optional `smoke_refs` must also validate), `now >=
+  wait.at` is due and included preserving the recorded `blocked`/`doing`
+  status and wait, while a valid future deadline is pending and excluded
+  without coverage loss. Missing, malformed, or unavailable `current_time` or
+  wait evidence excludes with `coverage_complete=false` while known no-wait
+  results are kept. All other
   wait kinds stay unsupported, never promoted from missing evidence. For
   `done` targets, the replay validates recorded terminal structure and
   proof-bundle format, not retained snapshot acceptance or CI; the dedicated
@@ -238,6 +249,8 @@ nothing here specially.
   unsupported while known no-wait results are kept. `code_change` candidates
   never consume `replay_budget` or queue queries, and no snapshot lookup runs
   when no role-visible blocked or held-doing `code_change` waiter exists.
+  `deadline` candidates likewise never consume budget or queue queries and are
+  decided only by the explicit `current_time` instant.
   The caller separately supplies an explicit positive `outside_fact_budget`
   (one unit per visible `outside_fact` candidate) when outside-fact waits are
   present; missing budget, queue query or declarations rejects the projection
@@ -255,6 +268,8 @@ nothing here specially.
   Increase `replay_budget` or `outside_fact_budget` on a later call to evaluate
   more lower-priority waits of that kind;
   missing or invalid evidence remains unsupported regardless of budget.
+  `deadline` waits need no budget: a later call with a valid `current_time`
+  re-evaluates them without extra budget.
   The catalog and exact replays are not one atomic
   snapshot; concurrent queue changes can stale the projection, so rerun before
   any separate action. When

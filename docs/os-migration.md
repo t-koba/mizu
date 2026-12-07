@@ -12,8 +12,9 @@ runtime readiness and prompt projections still consume that store. The
 queue-backed `examples/development/work_ready.py` remains a conservative
 pre-cutover projection: it covers role-visible no-wait items, a bounded
 `object_resolved` slice for blocked/held-doing waiters, a preparation-only
-exact `code_change` slice for blocked/held-doing waiters, and a bounded
-preparation-only exact `outside_fact` slice for blocked/held-doing waiters.
+exact `code_change` slice for blocked/held-doing waiters, a bounded
+preparation-only exact `outside_fact` slice for blocked/held-doing waiters,
+and a preparation-only `deadline` slice for blocked/held-doing waiters.
 That object slice requires an explicit replay budget and exact non-consuming
 waiter/target replay; a terminal `done`/`dropped` target is due, an active
 target is pending, and absent, malformed or unavailable evidence is excluded
@@ -39,13 +40,24 @@ included preserving the recorded `blocked`/`doing` status and wait; unknown, no
 match, missing or malformed index/digest, duplicate/ambiguous, removed/pending,
 or unavailable evidence excludes with incomplete coverage, never inferring
 source-wide absence or turning unknown into pending/due, and spending no `replay_budget`.
+The `deadline` slice takes an explicit timezone-aware `current_time` parsed once
+with the existing trusted instant parser (never wall-clock, time, or environment)
+and spends no budget or queue queries. The stored wait must equal its validated
+`deadline` shape (including optional validated `smoke_refs`); extra or malformed
+fields exclude with incomplete coverage. When `now >= wait.at` the candidate is due
+and included preserving the recorded `blocked`/`doing` status and wait, while a valid
+future deadline is pending and excluded without coverage loss. Missing, malformed, or
+unavailable `current_time` or wait evidence excludes with incomplete coverage while
+known no-wait results are kept.
 `coverage_complete` describes only handling of the supplied validated catalog
 candidates; `source_coverage_proved` is always false because the advisory
 catalog does not prove a complete source inventory. For
 `done` targets, replay validates the recorded terminal structure and bundle
 format, not retained snapshot acceptance or CI; the dedicated store remains
 authoritative. The `outside_fact` slice never reuses or spends `replay_budget`, and
-`replay_budget` never pays for outside-fact queries. All other wait kinds remain
+`replay_budget` never pays for outside-fact queries. The `deadline` slice never
+consumes budget or queue queries; a later call with a valid `current_time`
+re-evaluates it without extra budget. All other wait kinds remain
 unsupported. The projection does not use
 standalone liveness/plan outputs as readiness authority, apply `reopen`/`manual`, append,
 change status, deliver, acknowledge, wake, or alter runtime readiness; it

@@ -370,7 +370,7 @@ and wait state unknown. Do not infer absence or satisfaction; keep the item
 visible. Queue storage itself does not decide which facts satisfy a wait or
 project a ready-work set. The separate `work_ready.py` pre-cutover projection
 applies only its documented no-wait, bounded object-resolved, exact code-change,
-and bounded exact outside-fact rules; it is
+bounded exact outside-fact, and deadline rules; it is
 non-atomic, read-only, and not runtime readiness.
 
 ### Object-wait registration
@@ -447,7 +447,13 @@ unit per relevant waiter) that never spends `replay_budget`. Unknown, no match,
 missing or malformed index/digest, duplicate/ambiguous, removed/pending, or
 unavailable evidence stays excluded with incomplete coverage, never inferring
 source-wide absence or turning unknown into pending/due; runtime parity remains
-false.
+false. Separately, `work_ready.py` includes a blocked or held-doing
+deadline waiter only when the stored wait equals its validated form (optional
+`smoke_refs` validated) and the explicit timezone-aware `current_time`, parsed
+once with the trusted instant parser, satisfies `now >= wait.at`; a valid future
+deadline is pending and excluded without coverage loss, while missing, malformed,
+or unavailable `current_time` or wait evidence stays excluded with incomplete
+coverage, spending no budget or queue queries; runtime parity remains false.
 
 `work_wait_resolutions.build_object_wait_resolution(queue_query, waiter_id,
 schema, snapshot_lookup=..., message_lookup=...)` replays the blocked waiter and

@@ -131,8 +131,9 @@ def project_ready(catalog: dict, *, role: str, capacity_limit: int,
                   replay_budget: int | None = None,
                   current_snapshot_id: str | None = None,
                   queue_declarations: Mapping | None = None,
-                  outside_fact_budget: int | None = None) -> dict:
-    """Project ready candidates, with bounded object, code-change, and outside-fact slices.
+                  outside_fact_budget: int | None = None,
+                  current_time: str | None = None) -> dict:
+    """Project ready candidates, with bounded object, code-change, outside-fact, and deadline slices.
 
     The global catalog is mandatory. Open work and held doing work without a
     wait are decided exactly. Role-visible blocked or wait-bearing doing work
@@ -172,7 +173,20 @@ def project_ready(catalog: dict, *, role: str, capacity_limit: int,
     unavailable evidence excludes that candidate with coverage incomplete, never
     promoting it and never inferring source-wide absence or turning unknown
     into pending/due. The outside-fact slice spends no object-wait
-    ``replay_budget`` and performs no work-thread replay. All other wait kinds
+    ``replay_budget`` and performs no work-thread replay. Role-visible blocked
+    or held-doing work with a validated ``deadline`` wait has a separate
+    preparation-only instant comparison that never touches the queue and spends
+    no budget: the stored wait must equal its validated form (optional
+    ``smoke_refs`` must also validate), and the explicit caller-supplied
+    timezone-aware ``current_time`` is validated and parsed once with the
+    existing trusted instant parser (never wall-clock, time, or environment).
+    When ``now >= wait.at`` the wait is due and the candidate is included
+    preserving the recorded ``blocked``/``doing`` status and wait, while a
+    valid future deadline is pending and excluded without coverage loss.
+    Missing, malformed, or unavailable ``current_time`` or wait evidence
+    excludes that candidate with coverage incomplete, never promoting it, while
+    known no-wait results are preserved; no queue queries or replay budgets are
+    needed. All other wait kinds
     stay unsupported, never promoted from missing evidence. For ``done``
     targets, replay validates the recorded terminal structure and
     proof-bundle format, not retained snapshot acceptance or CI; the dedicated
@@ -189,7 +203,9 @@ def project_ready(catalog: dict, *, role: str, capacity_limit: int,
     cursor does not mean every supplied candidate was counted. Raising
     ``replay_budget`` or ``outside_fact_budget`` on a later call can evaluate
     more lower-priority waits of that kind; missing or invalid evidence remains
-    unsupported regardless of budget.
+    unsupported regardless of budget. ``deadline`` waits never require a budget
+    or configuration: a later call with a valid ``current_time`` re-evaluates
+    them without extra budget.
 
     Extra proof work is bounded by the explicit caller-supplied ``replay_budget``:
     one unit per relevant object-wait candidate. When relevant candidates are
@@ -204,7 +220,10 @@ def project_ready(catalog: dict, *, role: str, capacity_limit: int,
     ``code_change`` candidates never consume budget or queue queries: they are
     decided only by the exact ``current_snapshot_id`` binding above, and no
     snapshot lookup runs when no role-visible blocked or held-doing
-    ``code_change`` waiter exists. Extra outside-fact observation work is
+    ``code_change`` waiter exists. ``deadline`` candidates likewise never
+    consume budget or queue queries: they are decided only by the explicit
+    ``current_time`` instant above, and no wall-clock, time, or environment
+    read ever supplies it. Extra outside-fact observation work is
     bounded separately by the explicit caller-supplied ``outside_fact_budget``:
     one unit per visible ``outside_fact`` candidate, consumed in the same ordering
     key as returned rows, independent of catalog enumeration and of
@@ -258,6 +277,11 @@ def project_ready(catalog: dict, *, role: str, capacity_limit: int,
         raise ConversionError("invalid ready-work outside-fact budget")
     if outside_fact_budget is not None and outside_fact_budget < 0:
         raise ConversionError("invalid ready-work outside-fact budget")
+    try:
+        current_moment = (timestamp(current_time, "ready-work current_time")
+                          if current_time is not None else None)
+    except ConversionError:
+        current_moment = None
     after = _cursor_key(cursor)
     doing_in_use = sum(
         isinstance(entry, dict) and isinstance(entry.get("view"), dict)
@@ -282,6 +306,7 @@ def project_ready(catalog: dict, *, role: str, capacity_limit: int,
     has_relevant = False
     has_code_change = False
     has_outside_fact = False
+    has_deadline = False
     for view, row, key in parsed:
         status, holder = row["status"], row["holder"]
         if not _visible(status, holder):
@@ -289,6 +314,10 @@ def project_ready(catalog: dict, *, role: str, capacity_limit: int,
         if status != "blocked" and view.get("wait") is None:
             continue
         wait_value = view.get("wait")
+        if isinstance(wait_value, dict) and wait_value.get("kind") == "deadline":
+            if status in ("blocked", "doing"):
+                has_deadline = True
+            continue
         if isinstance(wait_value, dict) and wait_value.get("kind") == "outside_fact":
             if status in ("blocked", "doing"):
                 has_outside_fact = True
@@ -318,7 +347,7 @@ def project_ready(catalog: dict, *, role: str, capacity_limit: int,
             raise ConversionError("ready-work outside-fact waits require a queue query")
         if not isinstance(queue_declarations, Mapping):
             raise ConversionError("ready-work outside-fact waits require queue declarations")
-    if has_relevant or has_code_change or has_outside_fact:
+    if has_relevant or has_code_change or has_outside_fact or has_deadline:
         parsed.sort(key=lambda candidate: candidate[2])
     read_item = exact_work_reader(queue_query) if has_relevant else None
     remaining = replay_budget if replay_budget is not None else 0
@@ -353,6 +382,28 @@ def project_ready(catalog: dict, *, role: str, capacity_limit: int,
         is_wait_bearing = (status == "blocked" or wait is not None)
         if not is_wait_bearing:
             select(row, key)
+            continue
+        if isinstance(wait, dict) and wait.get("kind") == "deadline":
+            try:
+                validated_wait = validate_stored_wait(wait)
+            except Exception:
+                unsupported += 1
+                continue
+            if validated_wait != wait:
+                unsupported += 1
+                continue
+            if current_moment is None:
+                unsupported += 1
+                continue
+            try:
+                due_at = timestamp(validated_wait["at"], "ready-work deadline wait")
+            except ConversionError:
+                unsupported += 1
+                continue
+            if current_moment >= due_at:
+                due_row = dict(row)
+                due_row["wait"] = wait
+                select(due_row, key)
             continue
         if isinstance(wait, dict) and wait.get("kind") == "code_change":
             try:
