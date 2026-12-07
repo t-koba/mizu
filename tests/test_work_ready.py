@@ -296,6 +296,46 @@ class WorkReadyProjectionTests(Fixture):
                 work_ready.project_ready(catalog, role="role:worker", capacity_limit=1,
                                          cursor=cursor)
 
+    def test_malformed_candidate_and_view_fields_fail_closed(self):
+        item = self.item("malformed-ready-row")
+        source = self.catalog(item)
+        original = source["active"][0]
+
+        def rejects(label, *, entry_changes=None, view_changes=None,
+                    remove_wait=False):
+            entry = dict(original)
+            view = dict(original["view"])
+            entry["view"] = view
+            if entry_changes:
+                entry.update(entry_changes)
+            if view_changes:
+                view.update(view_changes)
+            if remove_wait:
+                view.pop("wait", None)
+            catalog = {**source, "active": [entry]}
+            with self.subTest(label=label), self.assertRaises(work_ready.ConversionError):
+                work_ready.project_ready(catalog, role="role:worker", capacity_limit=1)
+
+        for field in ("item", "seed_event", "id"):
+            rejects("malformed_" + field, entry_changes={field: "bad-id"})
+
+        for label, changes in (
+                ("item_mismatch", {"item": "wi_" + "e" * 32}),
+                ("boolean_revision", {"rev": True}),
+                ("revision_too_low", {"rev": 0}),
+                ("revision_too_high", {"rev": 257}),
+                ("blank_title", {"title": "  "}),
+                ("non_string_title", {"title": None}),
+                ("long_title", {"title": "x" * 201}),
+                ("nul_title", {"title": "bad\x00title"}),
+                ("invalid_holder", {"holder": "worker"})):
+            rejects(label, view_changes=changes)
+
+        rejects("blocked_without_wait", view_changes={"status": "blocked"},
+                remove_wait=True)
+        rejects("open_with_wait", view_changes={"wait": {"kind": "deadline"}})
+        rejects("doing_without_holder", view_changes={"status": "doing", "holder": None})
+
     def test_duplicate_candidate_ids_fail_before_wait_observers(self):
         wait = {"kind": "code_change"}
         items = [self.item("duplicate-candidate-one", status="blocked", wait=wait),
