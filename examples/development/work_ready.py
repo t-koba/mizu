@@ -16,7 +16,7 @@ import work_view
 
 MAX_PAGE_ROWS = 100
 MAX_CURSOR_CHARS = 67
-MAX_ACTIVE = 32_768  # work_catalog's 64-page by 512-row query ceiling
+MAX_ACTIVE = 2 * work_view.MAX_PAGES * work_view.MAX_ROWS  # candidates and activations
 STATUS_ORDER = {"doing": 0, "blocked": 1, "open": 2}
 _CURSOR_TIME = re.compile(r"-?(?:0|[1-9][0-9]{0,17})\Z")
 _ROLE = re.compile(r"role:[a-z][a-z0-9_-]{0,62}\Z")

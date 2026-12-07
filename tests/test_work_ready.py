@@ -273,6 +273,18 @@ class WorkReadyProjectionTests(Fixture):
         self.assertEqual(page["unsupported_count"], 3)
         self.assertFalse(page["coverage_complete"])
 
+    def test_active_catalog_size_ceiling_matches_query_bound(self):
+        active_limit = 2 * work_catalog.MAX_PAGES * work_catalog.MAX_ROWS
+        self.assertEqual(work_ready.MAX_ACTIVE, active_limit)
+
+        for count, error in ((active_limit, "malformed ready-work catalog candidate"),
+                             (active_limit + 1, "complete catalog")):
+            catalog = self.catalog()
+            catalog["active"] = [None] * count
+            with self.subTest(count=count), self.assertRaisesRegex(
+                    work_ready.ConversionError, error):
+                work_ready.project_ready(catalog, role="role:worker", capacity_limit=1)
+
     def test_incomplete_filtered_duplicate_and_malformed_catalogs_fail_closed(self):
         item = self.item("open")
         catalog = self.catalog(item)
