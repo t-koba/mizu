@@ -282,8 +282,13 @@ class WorkReadyProjectionTests(Fixture):
         with self.assertRaisesRegex(work_ready.ConversionError, "complete catalog"):
             work_ready.project_ready({**catalog, "coverage_incomplete": True},
                                      role="role:worker", capacity_limit=1)
-        with self.assertRaisesRegex(work_ready.ConversionError, "duplicate"):
-            work_ready.project_ready({**catalog, "active": catalog["active"] * 2},
+        duplicate = dict(catalog["active"][0])
+        duplicate["id"] = "b" * 32
+        duplicate["seed_event"] = "f" * 32
+        duplicate["view"] = dict(duplicate["view"])
+        with self.assertRaisesRegex(work_ready.ConversionError,
+                                    "duplicate ready-work item"):
+            work_ready.project_ready({**catalog, "active": [catalog["active"][0], duplicate]},
                                      role="role:worker", capacity_limit=1)
         malformed = {**catalog, "active": [dict(catalog["active"][0], view={
             **catalog["active"][0]["view"], "status": []})]}
