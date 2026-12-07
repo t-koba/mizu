@@ -369,9 +369,11 @@ row or null `message`, an inconsistent page, or no valid replay leaves history
 and wait state unknown. Do not infer absence or satisfaction; keep the item
 visible. Queue storage itself does not decide which facts satisfy a wait or
 project a ready-work set. The separate `work_ready.py` pre-cutover projection
-applies only its documented no-wait, bounded object-resolved, exact code-change,
-bounded exact outside-fact, and deadline rules; it is
-non-atomic, read-only, and not runtime readiness.
+applies only its documented no-wait, bounded `object_resolved`, exact
+`code_change`, bounded exact `outside_fact`, `deadline`, exact receipt-pinned
+`ci`, bounded exact `publication_ci` (with separately budgeted strict-descendant
+evidence only when explicitly enabled), and bounded exact `proposal_merged`
+rules. It is non-atomic, read-only, and not runtime readiness.
 
 ### Object-wait registration
 
