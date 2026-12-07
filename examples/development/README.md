@@ -186,7 +186,8 @@ nothing here specially.
   not wired into runtime retention or an authority switch. `work_ready.py`
   projects the globally catalogued no-wait cohort (role-visible open work
   and held doing work) plus a bounded, preparation-only `object_resolved`
-  slice, preserving role visibility, doing capacity and bounded cursors. A
+  slice and a preparation-only exact `code_change` slice, preserving role
+  visibility, doing capacity and bounded cursors. A
   visible blocked or held-doing waiter with an exact `object_resolved`
   work-item subject is revalidated through a readiness-specific exact replay;
   optional schema-supported `smoke_refs` are validated and preserved but do not
@@ -198,15 +199,29 @@ nothing here specially.
   pending and excluded, and an absent, malformed, unavailable or ambiguous
   replay is excluded with `coverage_complete=false`. Exact
   `work_lineage.body.source_event` reads are allowed only to validate continued
-  target history; `continued` remains active and never makes a wait due. Other
+  target history; `continued` remains active and never makes a wait due. A
+  visible blocked or held-doing waiter with an exact `code_change` wait is
+  decided only by an exact snapshot comparison that never touches the queue:
+  the recorded baseline `wait.digest` and the explicit caller-supplied
+  `current_snapshot_id` must both be 64-hex digests, and the already injected
+  trusted `snapshot_lookup` is asked for exactly that snapshot id (never local
+  files, environment or wall-clock). The binding is accepted only when the
+  returned record's `id` equals the requested id and its `code_digest` is a
+  valid 64-hex digest; an equal digest proves pending and excludes without
+  coverage loss, a different digest proves changed code and includes as due
+  preserving the recorded `blocked`/`doing` status and wait, and missing,
+  malformed, unavailable, mismatched or untrusted binding evidence excludes
+  with `coverage_complete=false`. All other
   wait kinds stay unsupported, never promoted from missing evidence. For
   `done` targets, the replay validates recorded terminal structure and
   proof-bundle format, not retained snapshot acceptance or CI; the dedicated
   store remains authoritative.
   The caller supplies an explicit positive `replay_budget` (one unit per
-  relevant waiter) when object waits are present; after exhaustion the
-  remaining relevant waits are
-  unsupported while known no-wait results are kept. The budget is spent in the
+  relevant object waiter) when object waits are present; after exhaustion the
+  remaining relevant object waits are
+  unsupported while known no-wait results are kept. `code_change` candidates
+  never consume `replay_budget` or queue queries, and no snapshot lookup runs
+  when no role-visible blocked or held-doing `code_change` waiter exists. The budget is spent in the
   same status, normalized UTC-microsecond creation-time and item-id order as
   returned rows, independent of catalog enumeration; lower-priority waits are
   the first left unsupported when the budget runs out. Invisible items never

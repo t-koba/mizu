@@ -16,6 +16,11 @@ MAX_ACTIVE = 32_768  # work_catalog's 64-page by 512-row query ceiling
 STATUS_ORDER = {"doing": 0, "blocked": 1, "open": 2}
 _CURSOR_TIME = re.compile(r"-?(?:0|[1-9][0-9]{0,17})\Z")
 _ROLE = re.compile(r"role:[a-z][a-z0-9_-]{0,62}\Z")
+_DIGEST = re.compile(r"[0-9a-f]{64}\Z")
+
+
+def _is_digest(value):
+    return isinstance(value, str) and _DIGEST.fullmatch(value) is not None
 
 
 class _ReverseKey:
@@ -120,8 +125,9 @@ def project_ready(catalog: dict, *, role: str, capacity_limit: int,
                   limit: int = 25, cursor: str | None = None,
                   queue_query=None, schema: dict | None = None,
                   snapshot_lookup=None, message_lookup=None,
-                  replay_budget: int | None = None) -> dict:
-    """Project ready candidates, with a bounded object_resolved slice.
+                  replay_budget: int | None = None,
+                  current_snapshot_id: str | None = None) -> dict:
+    """Project ready candidates, with bounded object and code-change slices.
 
     The global catalog is mandatory. Open work and held doing work without a
     wait are decided exactly. Role-visible blocked or wait-bearing doing work
@@ -132,13 +138,27 @@ def project_ready(catalog: dict, *, role: str, capacity_limit: int,
     ``done``/``dropped`` target is due and included preserving the recorded
     ``blocked``/``doing`` status, a validated active target is known pending and
     excluded, and an absent, malformed, unavailable or ambiguous replay is
-    excluded with coverage incomplete. Other wait kinds stay unsupported, never
-    promoted from missing evidence. For ``done`` targets, replay validates the
-    recorded terminal structure and proof-bundle format, not retained snapshot
-    acceptance or CI; the dedicated store remains authoritative. No resolution
-    planner output is readiness authority, and no ``reopen``/``manual``
-    transition is performed here; returned rows preserve the currently
-    recorded status.
+    excluded with coverage incomplete. Role-visible blocked or held-doing work
+    with an exact ``code_change`` wait has a separate preparation-only exact
+    snapshot comparison that never touches the queue: the recorded baseline
+    ``wait.digest`` and the explicit caller-supplied ``current_snapshot_id``
+    must both be 64-hex digests, and the already injected trusted
+    ``snapshot_lookup`` is asked for exactly that snapshot id (never local
+    files, environment or wall-clock). The binding is accepted only when the
+    returned record's ``id`` equals the requested id and its ``code_digest``
+    is a valid 64-hex digest; an equal digest proves the wait pending and the
+    candidate is excluded without coverage loss, while a different digest
+    proves changed code and the candidate is due and included preserving the
+    recorded ``blocked``/``doing`` status and wait. Missing, malformed,
+    unavailable, mismatched or untrusted binding evidence excludes that
+    candidate with coverage incomplete, never promoting it. The code-change
+    slice spends no object-wait ``replay_budget`` and performs no queue replay.
+    All other wait kinds stay unsupported, never promoted from missing
+    evidence. For ``done`` targets, replay validates the recorded terminal
+    structure and proof-bundle format, not retained snapshot acceptance or CI;
+    the dedicated store remains authoritative. No resolution planner output is
+    readiness authority, and no ``reopen``/``manual`` transition is performed
+    here; returned rows preserve the currently recorded status.
 
     ``coverage_complete`` describes only handling of candidates in the supplied
     validated catalog; ``source_coverage_proved`` is always false because that
@@ -160,7 +180,11 @@ def project_ready(catalog: dict, *, role: str, capacity_limit: int,
     After exhaustion the lower-priority relevant waits are unsupported while
     known no-wait results are kept. Invisible items never consume budget or
     queries, and the legacy timestamp fallback is reported rather than hidden.
-    This is advisory migration evidence, not a runtime or authority switch.
+    ``code_change`` candidates never consume budget or queue queries: they are
+    decided only by the exact ``current_snapshot_id`` binding above, and no
+    snapshot lookup runs when no role-visible blocked or held-doing
+    ``code_change`` waiter exists. This is advisory migration evidence, not a
+    runtime or authority switch.
     The global catalog and the exact waiter/target replays are not one atomic
     snapshot; concurrent queue changes can stale a result, so rerun before a
     separate action. The projection is pure: no writes, reconciliation, status
@@ -216,11 +240,17 @@ def project_ready(catalog: dict, *, role: str, capacity_limit: int,
             return holder == role
         return holder in (None, role)
     has_relevant = False
+    has_code_change = False
     for view, row, key in parsed:
         status, holder = row["status"], row["holder"]
         if not _visible(status, holder):
             continue
         if status != "blocked" and view.get("wait") is None:
+            continue
+        wait_value = view.get("wait")
+        if isinstance(wait_value, dict) and wait_value.get("kind") == "code_change":
+            if status in ("blocked", "doing"):
+                has_code_change = True
             continue
         try:
             target = object_wait_target(view.get("wait"))
@@ -236,10 +266,14 @@ def project_ready(catalog: dict, *, role: str, capacity_limit: int,
         if not isinstance(schema, dict):
             raise ConversionError("ready-work object waits require a declared schema")
         parsed.sort(key=lambda candidate: candidate[2])
+    elif has_code_change:
+        parsed.sort(key=lambda candidate: candidate[2])
     read_item = exact_work_reader(queue_query) if has_relevant else None
     remaining = replay_budget if replay_budget is not None else 0
     unsupported = total = eligible = ordering_fallback_count = 0
     selected = []
+    snapshot_lookup_attempted = False
+    snapshot_code_digest = None
 
     def select(row, key):
         nonlocal total, eligible, ordering_fallback_count
@@ -266,6 +300,33 @@ def project_ready(catalog: dict, *, role: str, capacity_limit: int,
         is_wait_bearing = (status == "blocked" or wait is not None)
         if not is_wait_bearing:
             select(row, key)
+            continue
+        if isinstance(wait, dict) and wait.get("kind") == "code_change":
+            baseline = wait.get("digest")
+            if not _is_digest(baseline) or not _is_digest(current_snapshot_id):
+                unsupported += 1
+                continue
+            if snapshot_lookup is None or not callable(snapshot_lookup):
+                unsupported += 1
+                continue
+            if not snapshot_lookup_attempted:
+                snapshot_lookup_attempted = True
+                try:
+                    binding = snapshot_lookup(current_snapshot_id)
+                except Exception:
+                    binding = None
+                if (isinstance(binding, dict)
+                        and binding.get("id") == current_snapshot_id
+                        and _is_digest(binding.get("code_digest"))):
+                    snapshot_code_digest = binding["code_digest"]
+            if snapshot_code_digest is None:
+                unsupported += 1
+                continue
+            if snapshot_code_digest == baseline:
+                continue
+            due_row = dict(row)
+            due_row["wait"] = wait
+            select(due_row, key)
             continue
         try:
             target = object_wait_target(wait)

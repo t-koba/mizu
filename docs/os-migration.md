@@ -10,17 +10,25 @@ Stage 3 is **not complete**. `Project.work_items` and the `src/mizu/work_items.p
 `work_item_*`, and completion modules still own the authoritative lifecycle;
 runtime readiness and prompt projections still consume that store. The
 queue-backed `examples/development/work_ready.py` remains a conservative
-pre-cutover projection: it covers role-visible no-wait items and a bounded
-`object_resolved` slice for blocked/held-doing waiters. That slice requires an
-explicit replay budget and exact non-consuming waiter/target replay; a terminal
-`done`/`dropped` target is due, an active target is pending, and absent,
-malformed or unavailable evidence is excluded with incomplete coverage.
+pre-cutover projection: it covers role-visible no-wait items, a bounded
+`object_resolved` slice for blocked/held-doing waiters, and a preparation-only
+exact `code_change` slice for blocked/held-doing waiters. That object slice
+requires an explicit replay budget and exact non-consuming waiter/target
+replay; a terminal `done`/`dropped` target is due, an active target is pending,
+and absent, malformed or unavailable evidence is excluded with incomplete
+coverage. The `code_change` slice takes an explicit `current_snapshot_id` and
+uses only the injected trusted `snapshot_lookup` to fetch that exact snapshot:
+an equal `code_digest` proves pending and excludes without coverage loss, a
+different digest proves changed code and includes as due preserving the
+recorded `blocked`/`doing` status and wait, and missing, malformed,
+unavailable, mismatched or untrusted binding evidence excludes with
+incomplete coverage without spending replay budget or touching the queue.
 `coverage_complete` describes only handling of the supplied validated catalog
 candidates; `source_coverage_proved` is always false because the advisory
 catalog does not prove a complete source inventory. For
 `done` targets, replay validates the recorded terminal structure and bundle
 format, not retained snapshot acceptance or CI; the dedicated store remains
-authoritative. Other wait kinds remain unsupported. The projection does not use
+authoritative. All other wait kinds remain unsupported. The projection does not use
 standalone liveness/plan outputs as readiness authority, apply `reopen`/`manual`, append,
 change status, deliver, acknowledge, wake, or alter runtime readiness; it
 remains `runtime_parity=false` and is not a runtime switch or cutover. The
@@ -38,9 +46,9 @@ ready-page order. Legacy candidates without timestamps remain included after
 timestamped peers of the same status in item-ID order; `ordering_fallback_count`,
 `ordering_complete`, and per-row `ordering_fallback` make that limitation
 visible. Candidate coverage remains separate from ordering completeness, and
-`runtime_parity=false` because this no-wait projection is not full runtime
+`runtime_parity=false` because this bounded-slice projection is not full runtime
 readiness. The development queue converter,
-replay view, no-wait readiness projection, and verification gate are
+replay view, bounded-slice readiness projection, and verification gate are
 preparation, not a runtime switch or dual-write path. Completion requires an explicit,
 verified cutover to the declared work queue and deletion of the dedicated
 lifecycle implementation. Before any external push or pull request for that
