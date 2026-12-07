@@ -17,10 +17,12 @@ requires an explicit replay budget and exact non-consuming waiter/target
 replay; a terminal `done`/`dropped` target is due, an active target is pending,
 and absent, malformed or unavailable evidence is excluded with incomplete
 coverage. The `code_change` slice takes an explicit `current_snapshot_id` and
-uses only the injected trusted `snapshot_lookup` to fetch that exact snapshot:
-an equal `code_digest` proves pending and excludes without coverage loss, a
-different digest proves changed code and includes as due preserving the
-recorded `blocked`/`doing` status and wait, and missing, malformed,
+uses only the injected trusted `snapshot_lookup` to fetch that exact snapshot.
+The stored wait must match the validated `code_change` shape (including
+optional validated `smoke_refs`); extra or malformed fields exclude with
+incomplete coverage. An equal `code_digest` proves pending and excludes
+without coverage loss; a different digest proves changed code and includes as
+due preserving the recorded `blocked`/`doing` status and wait. Missing, malformed,
 unavailable, mismatched or untrusted binding evidence excludes with
 incomplete coverage without spending replay budget or touching the queue.
 `coverage_complete` describes only handling of the supplied validated catalog

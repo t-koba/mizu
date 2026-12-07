@@ -89,6 +89,34 @@ class CodeChangeSliceTests(ReadyQueueCase):
         self.assertEqual([row["id"] for row in page["items"]], [WAITER_A])
         self.assertTrue(page["coverage_complete"])
 
+    def test_malformed_stored_code_change_wait_is_unsupported(self):
+        malformed = {**code_wait(BASELINE), "unexpected": True}
+        for current_digest in (BASELINE, CHANGED):
+            with self.subTest(current_digest=current_digest):
+                calls = []
+                def lookup(key):
+                    calls.append(key)
+                    return {"id": key, "code_digest": current_digest}
+
+                page = work_ready.project_ready(
+                    self.catalog([blocked_view(WAITER_A, malformed)]),
+                    role=WORKER, capacity_limit=10,
+                    snapshot_lookup=lookup, current_snapshot_id=SNAPSHOT_ID)
+                self.assertEqual(page["items"], [])
+                self.assertFalse(page["coverage_complete"])
+                self.assertEqual(page["unsupported_count"], 1)
+                self.assertEqual(calls, [])
+
+    def test_valid_stored_code_change_smoke_refs_are_preserved(self):
+        wait = {**code_wait(BASELINE), "smoke_refs": ["f" * 32]}
+        page = work_ready.project_ready(
+            self.catalog([blocked_view(WAITER_A, wait)]),
+            role=WORKER, capacity_limit=10,
+            snapshot_lookup=lambda key: {"id": key, "code_digest": CHANGED},
+            current_snapshot_id=SNAPSHOT_ID)
+        self.assertEqual(page["items"][0]["wait"], wait)
+        self.assertTrue(page["coverage_complete"])
+
     def test_exact_snapshot_id_binding_is_required(self):
         page = work_ready.project_ready(
             self.catalog([blocked_view(WAITER_A, code_wait(BASELINE))]),

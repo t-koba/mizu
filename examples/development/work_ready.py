@@ -7,6 +7,7 @@ import re
 
 from convert_work import ConversionError, ITEM_ID, MESSAGE_ID, canonical, timestamp
 from mizu.work_item_seed import MAX_ORIGIN_CHARS
+from mizu.work_item_waits import stored_wait as validate_stored_wait
 from work_object_waits import exact_work_reader, object_wait_target
 import work_view
 
@@ -302,7 +303,15 @@ def project_ready(catalog: dict, *, role: str, capacity_limit: int,
             select(row, key)
             continue
         if isinstance(wait, dict) and wait.get("kind") == "code_change":
-            baseline = wait.get("digest")
+            try:
+                validated_wait = validate_stored_wait(wait)
+            except Exception:
+                unsupported += 1
+                continue
+            if validated_wait != wait:
+                unsupported += 1
+                continue
+            baseline = validated_wait["digest"]
             if not _is_digest(baseline) or not _is_digest(current_snapshot_id):
                 unsupported += 1
                 continue

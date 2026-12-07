@@ -205,13 +205,16 @@ nothing here specially.
   the recorded baseline `wait.digest` and the explicit caller-supplied
   `current_snapshot_id` must both be 64-hex digests, and the already injected
   trusted `snapshot_lookup` is asked for exactly that snapshot id (never local
-  files, environment or wall-clock). The binding is accepted only when the
-  returned record's `id` equals the requested id and its `code_digest` is a
-  valid 64-hex digest; an equal digest proves pending and excludes without
-  coverage loss, a different digest proves changed code and includes as due
-  preserving the recorded `blocked`/`doing` status and wait, and missing,
-  malformed, unavailable, mismatched or untrusted binding evidence excludes
-  with `coverage_complete=false`. All other
+  files, environment or wall-clock). The stored wait must match the exact
+  validated `code_change` shape (optional `smoke_refs` must also validate), so
+  extra or malformed fields exclude the candidate with incomplete coverage.
+  The binding is accepted only when the returned record's `id` equals the
+  requested id and its `code_digest` is a valid 64-hex digest; an equal digest
+  proves pending and excludes without coverage loss, while a different digest
+  proves changed code and includes as due, preserving the recorded
+  `blocked`/`doing` status and wait. Missing, malformed, unavailable,
+  mismatched or untrusted binding evidence excludes with
+  `coverage_complete=false`. All other
   wait kinds stay unsupported, never promoted from missing evidence. For
   `done` targets, the replay validates recorded terminal structure and
   proof-bundle format, not retained snapshot acceptance or CI; the dedicated
