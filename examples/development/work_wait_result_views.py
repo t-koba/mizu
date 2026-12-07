@@ -5,9 +5,9 @@ from convert_work import ConversionError
 import work_view
 
 if __package__:
-    from .work_wait_results import query_current_candidates
+    from .work_wait_results import query_ack_receipt, query_current_candidates
 else:
-    from work_wait_results import query_current_candidates
+    from work_wait_results import query_ack_receipt, query_current_candidates
 
 _HOLDER = "role:worker"
 _SUPPORTED = frozenset({"ci", "publication_ci", "proposal_merged"})
@@ -36,7 +36,7 @@ def _wait_event_row(thread: dict, waiter_id: str, item: dict) -> dict:
 def observe_wait_results(queue_query: work_view.QueueQuery, waiter_id: str, schema: dict, *,
                          snapshot_lookup: work_view.FactLookup | None = None,
                          message_lookup: work_view.FactLookup | None = None) -> dict:
-    """Report only current live result candidates for one held receipt wait.
+    """Report current live result candidates and any exact live ack receipts.
 
     Replays the waiter through the exact ``work`` item index, requires a
     current held ``blocked``/``doing`` wait whose parsed kind is ``ci``,
@@ -47,14 +47,29 @@ def observe_wait_results(queue_query: work_view.QueueQuery, waiter_id: str, sche
     current wait-event id. The shared helper bounds pages (16 rows, 16 pages),
     requires an exhaustive stable view, performs no deliveries, checks each
     candidate with ``work_wait_results.validate_result`` against the exact
-    replayed wait event and holder, and refuses duplicate result kinds. The
-    work and result queue observations are not one atomic snapshot; a
-    concurrent waiter change can make candidates stale, so rerun
-    before a separate action. This never calls ``message_read`` (which would
-    record a delivery) and never writes, removes, acknowledges, wakes, or
-    changes work status, readiness, runtime or authority. The returned
-    candidates are diagnostic only: not source truth, delivery,
-    acknowledgement, resolution, or historical/source coverage.
+    replayed wait event and holder, and refuses duplicate result kinds. Each
+    current candidate is then checked for a live acknowledgement through the
+    shared ``work_wait_results.query_ack_receipt`` helper, which queries only
+    ``work_wait_result_acks`` through its exact ``body.source_id`` index for
+    that candidate id with bounded exhaustive stable-view non-consuming pages
+    (at most 16 rows in at most 16 pages per candidate, including removed rows)
+    and validates the live row as host-authored with the exact acknowledgement
+    schema, ``source_queue`` ``work_wait_results``, ``source_id`` equal to the
+    candidate id, ``refs`` exactly ``[candidate id]``, source and refs digests
+    against the exact candidate body and refs, the computed
+    ``mizu.message_acks.Source(..., ACK_QUEUE).token('worker')``, row id equal
+    to ``token[:32]`` and principal ``role:worker``. Removed, malformed,
+    duplicate, unexhausted or inconsistent acknowledgement evidence refuses the
+    entire output. The work, result and acknowledgement queue observations are
+    not one atomic snapshot; a concurrent waiter change can make candidates
+    stale, so rerun before a separate action. This never calls ``message_read``
+    (which would record a delivery) and never writes, removes, acknowledges,
+    wakes, or changes work status, readiness, runtime or authority. The
+    candidate details are diagnostic only: not source truth, result delivery,
+    work resolution, or historical/source coverage. Only a per-candidate
+    ``live_receipt`` proves that exact candidate's acknowledgement;
+    ``no_live_receipt_observed`` and a false aggregate
+    ``acknowledgement_proved`` never prove non-acknowledgement.
     """
     if not isinstance(waiter_id, str) or work_view.ITEM_ID.fullmatch(waiter_id) is None:
         raise ConversionError("malformed work item id")
@@ -99,12 +114,32 @@ def observe_wait_results(queue_query: work_view.QueueQuery, waiter_id: str, sche
 
     listed = []
     for candidate, detail in pairs:
+        try:
+            ack = query_ack_receipt(queue_query, candidate)
+        except ConversionError:
+            raise
+        except (ValueError, TypeError, RecursionError) as exc:
+            text = str(exc)
+            if "wait result acknowledgement" in text:
+                raise ConversionError(text[:300]) from None
+            raise ConversionError("invalid wait result acknowledgement: " + text[:300]) from None
+        except Exception as exc:
+            raise ConversionError("wait result acknowledgement query unavailable: " + str(exc)[:200]) from None
         body = candidate["body"]
-        listed.append({"id": candidate["id"], "kind": body["kind"],
-                       "observed_at": body["observed_at"],
-                       "source_digest": body["source_digest"], "detail": detail})
+        entry = {"id": candidate["id"], "kind": body["kind"],
+                 "observed_at": body["observed_at"],
+                 "source_digest": body["source_digest"], "detail": detail}
+        if ack is None:
+            entry["acknowledgement"] = {"status": "no_live_receipt_observed"}
+        else:
+            entry["acknowledgement"] = {"status": "live_receipt",
+                                          "receipt": ack["id"],
+                                          "principal": ack["body"]["principal"]}
+        listed.append(entry)
+    acknowledgement_proved = bool(listed) and all(
+        entry["acknowledgement"]["status"] == "live_receipt" for entry in listed)
     return {"wait_event": wait_event_id, "wait_kind": wait["kind"], "holder": holder,
             "candidates": listed, "coverage": "exact_current_wait_event_only",
             "source_truth_proved": False, "delivery_proved": False,
-            "acknowledgement_proved": False, "resolution_proved": False,
+            "acknowledgement_proved": acknowledgement_proved, "resolution_proved": False,
             "historical_coverage_proved": False}

@@ -146,18 +146,39 @@ with holder ``role:worker``, then queries only ``work_wait_results`` through its
 ``body.wait_event`` index for the current wait-event id. Pages are bounded (16 rows,
 16 pages), exhaustive, stable-view and non-consuming; each candidate is checked with
 ``work_wait_results.validate_result`` against the exact replayed wait event and holder
-and duplicate result kinds are refused. It never calls ``message_read`` (which would
-record a delivery) and never writes, removes, acknowledges, wakes, or changes work
-status, readiness, runtime, store or authority. It returns only ``{"project": ...,
+and duplicate result kinds are refused. Each current candidate is then checked for a
+live acknowledgement by querying only ``work_wait_result_acks`` through its exact
+``body.source_id`` index for that candidate id. Those pages are bounded (at most 16
+rows in at most 16 pages per candidate), exhaustive, stable-view and non-consuming and
+include removed rows; each live row is checked as host-authored with the exact
+acknowledgement schema, ``source_queue`` ``work_wait_results``, ``source_id`` equal to
+the candidate id, ``refs`` exactly ``[candidate id]``, a valid timezone-aware
+``at``, no delayed ``deliver_at``, source and refs digests against
+the exact candidate body and refs, the computed
+``mizu.message_acks.Source(..., ACK_QUEUE).token('worker')``, row id equal to
+``token[:32]`` and principal ``role:worker``. Removed, malformed, duplicate,
+unexhausted or inconsistent acknowledgement evidence refuses the entire output. It
+never calls ``message_read`` (which would record a delivery) and never writes, removes,
+acknowledges, wakes, or changes work status, readiness, runtime, store or authority.
+It returns only ``{"project": ...,
 "wait_results": {...}}`` with the current ``wait_event``, ``wait_kind``, ``holder``,
-live ``candidates`` (each ``{id, kind, observed_at, source_digest, detail}`` listed in
-stable index order, possibly empty), ``coverage`` ``exact_current_wait_event_only``,
-and explicit ``*_proved`` false labels for source truth, delivery, acknowledgement,
-resolution and historical coverage. The candidates are diagnostic only: not source
-truth, delivery, acknowledgement, resolution, or historical/source coverage. The work
-and result queue reads are not one atomic snapshot; concurrent waiter changes can stale
-candidates, so rerun before any separate action. Invalid or unavailable evidence refuses
-the output; retry from the beginning.
+live ``candidates`` (each ``{id, kind, observed_at, source_digest, detail,
+acknowledgement}`` listed in stable index order, possibly empty), ``coverage``
+``exact_current_wait_event_only``, explicit ``*_proved`` false labels for source truth,
+delivery, resolution and historical coverage, and aggregate ``acknowledgement_proved``.
+Each ``acknowledgement`` is ``{status: live_receipt, receipt, principal}`` with the
+exact receipt id and principal, or ``{status: no_live_receipt_observed}`` when no live
+receipt is observed; the latter is only the absence of a live receipt in this view,
+never proof of historical non-acknowledgement. Aggregate ``acknowledgement_proved`` is
+true only when there is at least one candidate and every current candidate has a
+verified live receipt; false otherwise, and false never proves non-acknowledgement.
+Candidate details are diagnostic only: not source truth, result delivery, work
+resolution, or historical/source coverage. Only a per-candidate ``live_receipt``
+proves that exact candidate's acknowledgement; ``no_live_receipt_observed`` and a
+false aggregate never prove non-acknowledgement. The work, result and acknowledgement queue
+reads are not one atomic snapshot; concurrent waiter changes can stale candidates, so
+rerun before any separate action. Invalid or unavailable evidence refuses the output;
+retry from the beginning.
 
 Queue-backed readers require authenticated ``author`` metadata alongside the
 integer ``seq``, 32-hex ``id`` and object ``body``; live outside-fact resolutions

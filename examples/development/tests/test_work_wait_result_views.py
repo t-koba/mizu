@@ -13,10 +13,12 @@ DEVELOPMENT = Path(__file__).resolve().parents[1]
 with patch.object(sys, "path", [str(DEVELOPMENT), *sys.path]):
     import work_view
     from work_wait_result_views import observe_wait_results
-    from work_wait_results import QUEUE, build_result
+    from work_wait_results import ACK_QUEUE, QUEUE, build_result
     from convert_work import ConversionError
+    from mizu.fs import canonical, digest
     from mizu.kernel import QueueStore, parse_queues
     from mizu.kernel.queue_query import query_queue
+    from mizu.message_acks import Source
 
 QUEUES = tomllib.loads((DEVELOPMENT / "queues.toml").read_text(encoding="utf-8"))["queues"]
 SCHEMA = QUEUES["work"]["schema"]
@@ -75,11 +77,27 @@ class _Case(unittest.TestCase):
                                           observed_at="2026-01-01T00:00:00+00:00",
                                           detail={"seen": True} if detail is None else detail))
 
+    def ack(self, candidate):
+        binding = Source(QUEUE, candidate["id"], digest(canonical(candidate["body"])),
+                         digest(canonical(candidate["refs"])), ACK_QUEUE)
+        token = binding.token("worker")
+        self.assertTrue(binding.append(self.store, "worker", token))
+        page = query_queue(self.store, ACK_QUEUE, OPERATOR, query={
+            "scope": {"field": "body.source_id", "value": candidate["id"]},
+            "select": ["seq", "queue", "id"], "limit": 1,
+        })
+        self.assertEqual(len(page["rows"]), 1)
+        row = page["rows"][0]
+        self.assertEqual(row["id"], token[:32])
+        self.rows.append((row["queue"], row["seq"]))
+        return row
+
     def delivered_snapshot(self):
         return {
             (queue, seq, principal): self.store.delivered(queue, seq, principal)
             for queue, seq in self.rows
             for principal in (OPERATOR, WORKER)
+            if not (queue == ACK_QUEUE and principal == WORKER)
         }
 
 
@@ -92,6 +110,17 @@ class GrantTests(unittest.TestCase):
         self.assertNotIn(OPERATOR, queue.write)
         # Removal is a separate, pre-existing grant; the diagnostic never uses it.
         self.assertIn(OPERATOR, queue.remove)
+
+    def test_ack_queue_grants_support_operator_inspection(self):
+        queue = DECLARATIONS[ACK_QUEUE]
+        self.assertIn(OPERATOR, queue.read)
+        self.assertIn("host", queue.read)
+        self.assertNotIn(WORKER, queue.read)
+        self.assertEqual(queue.write, ("host",))
+        self.assertNotIn(OPERATOR, queue.write)
+        self.assertNotIn(WORKER, queue.write)
+        self.assertIn(OPERATOR, queue.remove)
+        self.assertEqual(queue.query_indexes, ("ack_token", "source_id"))
 
 
 class ValidTests(_Case):
@@ -116,19 +145,68 @@ class ValidTests(_Case):
         self.assertEqual((cand["id"], cand["kind"]), (row["id"], "ci"))
         self.assertEqual(cand["observed_at"], "2026-01-01T00:00:00+00:00")
         self.assertEqual(cand["detail"], {"seen": True})
+        # No live receipt is observed; false never proves non-acknowledgement.
+        self.assertEqual(cand["acknowledgement"], {"status": "no_live_receipt_observed"})
         self.assertEqual(self.delivered_snapshot(), before)
         scopes = [scope for queue, scope in self.reads]
         self.assertIn({"field": "body.item", "value": WAITER}, scopes)
         self.assertIn({"field": "body.wait_event", "value": event["id"]}, scopes)
-        self.assertTrue(all(queue in ("work", QUEUE, "work_lineage") for queue, _ in self.reads))
+        self.assertTrue(all(queue in ("work", QUEUE, ACK_QUEUE, "work_lineage") for queue, _ in self.reads))
         result_scopes = [s for q, s in self.reads if q == QUEUE]
         self.assertEqual(result_scopes, [{"field": "body.wait_event", "value": event["id"]}] * len(result_scopes))
+        ack_scopes = [s for q, s in self.reads if q == ACK_QUEUE]
+        self.assertEqual(ack_scopes, [{"field": "body.source_id", "value": row["id"]}] * len(ack_scopes))
+        self.assertTrue(ack_scopes)
+
+    def test_live_receipt_is_reported_and_proved(self):
+        from work_wait_results import query_current_candidates
+        event = self.waiting(WAITER, ci_wait())
+        row = self.result(event)
+        pairs = query_current_candidates(self.query, event, holder=WORKER)
+        self.assertEqual(len(pairs), 1)
+        ack_row = self.ack(pairs[0][0])
+        before = self.delivered_snapshot()
+        with patch.object(self.store, "message", wraps=self.store.message) as read:
+            out = observe_wait_results(self.query, WAITER, SCHEMA)
+        self.assertEqual(read.call_count, 0)
+        self.assertTrue(out["acknowledgement_proved"])
+        self.assertEqual(len(out["candidates"]), 1)
+        cand = out["candidates"][0]
+        self.assertEqual(cand["id"], row["id"])
+        self.assertEqual(cand["acknowledgement"],
+                         {"status": "live_receipt", "receipt": ack_row["id"], "principal": WORKER})
+        self.assertEqual(self.delivered_snapshot(), before)
+
+    def test_mixed_acknowledgements_are_not_proved(self):
+        from work_wait_results import query_current_candidates
+        event = self.waiting(WAITER, publication_ci_wait())
+        first = self.append(QUEUE, actor="host",
+                            **build_result("publication_recorded", event, holder=WORKER,
+                                           observed_at="2026-01-01T00:00:00+00:00",
+                                           detail={"n": 1}))
+        second = self.append(QUEUE, actor="host",
+                             **build_result("ci", event, holder=WORKER,
+                                            observed_at="2026-01-02T00:00:00+00:00",
+                                            detail={"n": 2}))
+        pairs = query_current_candidates(self.query, event, holder=WORKER)
+        by_id = {candidate["id"]: candidate for candidate, _ in pairs}
+        self.ack(by_id[second["id"]])
+        out = observe_wait_results(self.query, WAITER, SCHEMA)
+        self.assertFalse(out["acknowledgement_proved"])
+        by_kind = {c["kind"]: c for c in out["candidates"]}
+        self.assertEqual(by_kind["ci"]["acknowledgement"]["status"], "live_receipt")
+        self.assertEqual(by_kind["ci"]["acknowledgement"]["principal"], WORKER)
+        self.assertEqual(by_kind["publication_recorded"]["acknowledgement"],
+                         {"status": "no_live_receipt_observed"})
 
     def test_empty_candidates_is_valid(self):
         self.waiting(WAITER, ci_wait())
         before = self.delivered_snapshot()
         out = observe_wait_results(self.query, WAITER, SCHEMA)
         self.assertEqual(out["candidates"], [])
+        # Empty coverage cannot prove acknowledgement; false proves nothing.
+        self.assertFalse(out["acknowledgement_proved"])
+        self.assertFalse([q for q, _ in self.reads if q == ACK_QUEUE])
         self.assertEqual(self.delivered_snapshot(), before)
 
     def test_multiple_kinds_are_all_listed(self):
@@ -149,6 +227,13 @@ class ValidTests(_Case):
         self.assertEqual(by_kind["ci"]["id"], second["id"])
         self.assertEqual(by_kind["publication_recorded"]["id"], first["id"])
         self.assertEqual(by_kind["ci"]["detail"], {"n": 2})
+        for cand in out["candidates"]:
+            self.assertEqual(cand["acknowledgement"], {"status": "no_live_receipt_observed"})
+        self.assertFalse(out["acknowledgement_proved"])
+        ack_scopes = [s for q, s in self.reads if q == ACK_QUEUE]
+        self.assertEqual(len(ack_scopes), 2)
+        self.assertEqual(sorted(s["value"] for s in ack_scopes), sorted([first["id"], second["id"]]))
+        self.assertTrue(all(s["field"] == "body.source_id" for s in ack_scopes))
 
     def test_stale_wait_event_results_are_not_returned(self):
         event = self.waiting(WAITER, ci_wait())
@@ -305,6 +390,173 @@ class PageTests(_Case):
         self.assertEqual(self.delivered_snapshot(), before)
 
 
+class AckTests(_Case):
+    def setUp(self):
+        super().setUp()
+        from work_wait_results import query_current_candidates
+        self.event = self.waiting(WAITER, ci_wait())
+        self.row = self.result(self.event)
+        pairs = query_current_candidates(self.query, self.event, holder=WORKER)
+        self.assertEqual(len(pairs), 1)
+        self.candidate = pairs[0][0]
+        self.reads.clear()
+
+    def test_removed_ack_refuses_entire_output(self):
+        ack_row = self.ack(self.candidate)
+        before = self.delivered_snapshot()
+        self.store.remove(ack_row["id"], "host")
+        with self.assertRaisesRegex(ConversionError, "removed wait result acknowledgement"):
+            observe_wait_results(self.query, WAITER, SCHEMA)
+        self.assertEqual(self.delivered_snapshot(), before)
+
+    def test_malformed_ack_pages_are_refused_without_delivery(self):
+        self.ack(self.candidate)
+        cases = ({"view_at": "bad"}, {"pending": True}, {"more": True},
+                 {"count_wrong": True}, {"repeat_cursor": True}, {"repeat_row": True},
+                 {"scope_mismatch": True}, {"bad_row": True}, {"bad_at": True},
+                 {"delayed": True}, {"bad_token": True},
+                 {"bad_refs": True}, {"bad_principal": True})
+        for changes in cases:
+            before = self.delivered_snapshot()
+
+            def changed(request):
+                page = query_queue(self.store, request["queue"], OPERATOR,
+                                   query=request["query"], cursor=request.get("cursor"))
+                if request["queue"] != ACK_QUEUE:
+                    return page
+                if "view_at" in changes:
+                    return {**page, "view_at": changes["view_at"]}
+                if "pending" in changes:
+                    return {**page, "pending": changes["pending"]}
+                if "more" in changes:
+                    return {**page, "more": changes["more"]}
+                if "count_wrong" in changes:
+                    return {**page, "count": 999}
+                if "repeat_cursor" in changes:
+                    return {**page, "next": "cursor-x", "pending": True,
+                            "more": None, "count": None}
+                if "repeat_row" in changes:
+                    return {**page, "rows": page["rows"] + page["rows"]}
+                if "scope_mismatch" in changes:
+                    row = dict(page["rows"][0])
+                    body = dict(row["message"]["body"])
+                    body["source_id"] = "0" * 32
+                    row["message"] = {"body": body, "refs": row["message"]["refs"]}
+                    return {**page, "rows": [row]}
+                if "bad_row" in changes:
+                    row = dict(page["rows"][0])
+                    row["author"] = WORKER
+                    return {**page, "rows": [row]}
+                if "bad_at" in changes:
+                    row = dict(page["rows"][0])
+                    row["at"] = "invalid"
+                    return {**page, "rows": [row]}
+                if "delayed" in changes:
+                    row = dict(page["rows"][0])
+                    row["deliver_at"] = "2000-01-01T00:00:00+00:00"
+                    return {**page, "rows": [row]}
+                if "bad_token" in changes:
+                    row = dict(page["rows"][0])
+                    body = dict(row["message"]["body"])
+                    body["ack_token"] = "c" * 64
+                    row["message"] = {"body": body, "refs": row["message"]["refs"]}
+                    return {**page, "rows": [row]}
+                if "bad_refs" in changes:
+                    row = dict(page["rows"][0])
+                    row["message"] = {"body": row["message"]["body"], "refs": []}
+                    return {**page, "rows": [row]}
+                if "bad_principal" in changes:
+                    row = dict(page["rows"][0])
+                    body = dict(row["message"]["body"])
+                    body["principal"] = "role:other"
+                    row["message"] = {"body": body, "refs": row["message"]["refs"]}
+                    return {**page, "rows": [row]}
+                return page
+
+            with self.subTest(changes=changes):
+                with patch.object(self.store, "message", wraps=self.store.message) as read:
+                    with self.assertRaises(ConversionError):
+                        observe_wait_results(changed, WAITER, SCHEMA)
+                    self.assertEqual(read.call_count, 0)
+                self.assertEqual(self.delivered_snapshot(), before)
+
+    def test_forged_live_ack_is_refused(self):
+        forged = {"source_queue": QUEUE, "source_id": self.row["id"],
+                  "source_digest": "c" * 64, "source_refs_digest": "d" * 64,
+                  "ack_token": "e" * 64, "principal": WORKER}
+        self.append(ACK_QUEUE, forged, "host", id="f" * 32, refs=[self.row["id"]])
+        before = self.delivered_snapshot()
+        with self.assertRaises(ConversionError):
+            observe_wait_results(self.query, WAITER, SCHEMA)
+        self.assertEqual(self.delivered_snapshot(), before)
+
+    def test_duplicate_live_ack_is_refused(self):
+        self.ack(self.candidate)
+
+        def duplicated(request):
+            page = self.query(request)
+            if request["queue"] == ACK_QUEUE:
+                return {**page, "rows": page["rows"] + page["rows"]}
+            return page
+
+        with self.assertRaisesRegex(ConversionError, "duplicate|order or identity"):
+            observe_wait_results(duplicated, WAITER, SCHEMA)
+
+    def test_unexhausted_ack_query_is_refused(self):
+        self.ack(self.candidate)
+        with patch("work_wait_results._MAX_PAGES", 0):
+            # The result query already exceeds the bound; isolate the ack bound
+            # through the shared helper on the exact candidate.
+            from work_wait_results import query_ack_receipt
+            with self.assertRaisesRegex(ValueError, "exceeds 0 pages"):
+                query_ack_receipt(self.query, self.candidate)
+        before = self.delivered_snapshot()
+        with patch("work_wait_results._MAX_PAGES", 0):
+            with self.assertRaisesRegex(ConversionError, "exceeds 0 pages"):
+                observe_wait_results(self.query, WAITER, SCHEMA)
+        self.assertEqual(self.delivered_snapshot(), before)
+
+    def test_inconsistent_ack_view_is_refused(self):
+        self.ack(self.candidate)
+        # Forge a second live row for the same candidate so the ack query paginates.
+        forged = {"source_queue": QUEUE, "source_id": self.row["id"],
+                  "source_digest": "c" * 64, "source_refs_digest": "d" * 64,
+                  "ack_token": "e" * 64, "principal": WORKER}
+        self.append(ACK_QUEUE, forged, "host", id="e" * 32, refs=[self.row["id"]])
+        calls = []
+
+        def flip(request):
+            page = self.query(request)
+            if request["queue"] == ACK_QUEUE and request.get("cursor") is not None:
+                calls.append(request)
+                return {**page, "view_at": "2999-01-01T00:00:00+00:00"}
+            return page
+
+        with patch("work_wait_results._PAGE_SIZE", 1):
+            with self.assertRaisesRegex(ConversionError, "inconsistent"):
+                observe_wait_results(flip, WAITER, SCHEMA)
+        self.assertTrue(calls)
+
+    def test_ack_query_scope_and_no_side_effects(self):
+        self.ack(self.candidate)
+        before = self.delivered_snapshot()
+        with patch.object(self.store, "message", wraps=self.store.message) as read, \
+                patch.object(self.store, "append", wraps=self.store.append) as appended, \
+                patch.object(self.store, "remove", wraps=self.store.remove) as removed:
+            out = observe_wait_results(self.query, WAITER, SCHEMA)
+            self.assertEqual(read.call_count, 0)
+            self.assertEqual(appended.call_count, 0)
+            self.assertEqual(removed.call_count, 0)
+        self.assertTrue(out["acknowledgement_proved"])
+        self.assertEqual(self.delivered_snapshot(), before)
+        ack_queries = [req for req in self.reads if req[0] == ACK_QUEUE]
+        self.assertTrue(ack_queries)
+        for queue, scope in ack_queries:
+            self.assertEqual(scope, {"field": "body.source_id", "value": self.row["id"]})
+        # Only exact body.source_id scopes on the ack queue; never message_read.
+        self.assertTrue(all(queue in ("work", QUEUE, ACK_QUEUE, "work_lineage") for queue, _ in self.reads))
+
+
 class CliTests(unittest.TestCase):
     def test_parser_exposes_flag(self):
         args = work_view.parser().parse_args(["sample", "--item", WAITER, "--wait-results"])
@@ -347,7 +599,8 @@ class CliTests(unittest.TestCase):
     def delivered_snapshot(store, rows):
         return {(row["queue"], row["seq"], principal):
                 store.delivered(row["queue"], row["seq"], principal)
-                for row in rows for principal in (OPERATOR, WORKER)}
+                for row in rows for principal in (OPERATOR, WORKER)
+                if not (row["queue"] == ACK_QUEUE and principal == WORKER)}
 
     def test_cli_reports_candidates_without_writing(self):
         store = QueueStore(Path(self.enterContext(tempfile.TemporaryDirectory())), DECLARATIONS)
@@ -364,6 +617,8 @@ class CliTests(unittest.TestCase):
         self.assertEqual(results["wait_event"], event["id"])
         self.assertEqual([c["id"] for c in results["candidates"]], [row["id"]])
         self.assertEqual(results["candidates"][0]["detail"], {"seen": True})
+        self.assertEqual(results["candidates"][0]["acknowledgement"],
+                         {"status": "no_live_receipt_observed"})
         self.assertEqual(results["coverage"], "exact_current_wait_event_only")
         self.assertFalse(results["source_truth_proved"])
         self.assertFalse(results["delivery_proved"])
@@ -371,6 +626,31 @@ class CliTests(unittest.TestCase):
         self.assertFalse(results["resolution_proved"])
         self.assertFalse(results["historical_coverage_proved"])
         self.assertEqual(self.delivered_snapshot(store, [*work_rows, row]), before)
+
+    def test_cli_reports_live_receipt_without_writing(self):
+        from mizu.fs import canonical as _canonical, digest as _digest
+        from mizu.message_acks import Source as _Source
+        store = QueueStore(Path(self.enterContext(tempfile.TemporaryDirectory())), DECLARATIONS)
+        event, work_rows = self.waiting(store, ci_wait())
+        row = store.append(QUEUE, actor="host",
+                           **build_result("ci", event, holder=WORKER,
+                                          observed_at="2026-01-01T00:00:00+00:00",
+                                          detail={"seen": True}))
+        binding = _Source(QUEUE, row["id"], _digest(_canonical(row["body"])),
+                          _digest(_canonical(row["refs"])), ACK_QUEUE)
+        token = binding.token("worker")
+        self.assertTrue(binding.append(store, "worker", token))
+        ack_row = store.message(token[:32], OPERATOR)
+        before = self.delivered_snapshot(store, [*work_rows, row, ack_row])
+        code, output = self.run_cli(store, ["--wait-results"])
+        self.assertEqual(code, 0)
+        results = output["wait_results"]
+        self.assertTrue(results["acknowledgement_proved"])
+        self.assertEqual(len(results["candidates"]), 1)
+        cand = results["candidates"][0]
+        self.assertEqual(cand["acknowledgement"],
+                         {"status": "live_receipt", "receipt": ack_row["id"], "principal": WORKER})
+        self.assertEqual(self.delivered_snapshot(store, [*work_rows, row, ack_row]), before)
 
     def test_cli_empty_and_refusal(self):
         store = QueueStore(Path(self.enterContext(tempfile.TemporaryDirectory())), DECLARATIONS)
