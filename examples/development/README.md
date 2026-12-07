@@ -206,8 +206,12 @@ nothing here specially.
   The caller supplies an explicit positive `replay_budget` (one unit per
   relevant waiter) when object waits are present; after exhaustion the
   remaining relevant waits are
-  unsupported while known no-wait results are kept. Invisible items never
-  consume budget or queries. The catalog and exact replays are not one atomic
+  unsupported while known no-wait results are kept. The budget is spent in the
+  same status, normalized UTC-microsecond creation-time and item-id order as
+  returned rows, independent of catalog enumeration; lower-priority waits are
+  the first left unsupported when the budget runs out. Invisible items never
+  consume budget or queries.
+  The catalog and exact replays are not one atomic
   snapshot; concurrent queue changes can stale the projection, so rerun before
   any separate action. When
   available, `created_at` orders candidates by status, normalized UTC

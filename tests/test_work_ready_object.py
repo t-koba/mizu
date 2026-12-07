@@ -383,6 +383,24 @@ class BudgetVisibilityPropagationTests(ReadyQueueCase):
         self.assertFalse(limited["coverage_complete"])
         self.assertEqual(limited["total"], 1)
 
+    def test_replay_budget_uses_readiness_order_not_catalog_order(self):
+        other = "wi_" + "1" * 32
+        self.waiting(WAITER, object_wait(TARGET_A))
+        self.close(TARGET_A, "dropped")
+        self.waiting(other, object_wait(TARGET_B))
+        self.close(TARGET_B, "dropped")
+        views = [self.view_for_catalog(WAITER), self.view_for_catalog(other)]
+        entries = self.catalog(views)["active"]
+        expected = min((work_ready._row(entry)[2], entry["item"]) for entry in entries)[1]
+
+        for ordered in (entries, list(reversed(entries))):
+            with self.subTest(order=[entry["item"] for entry in ordered]):
+                catalog = {**self.catalog([]), "active": ordered}
+                page = self.ready(catalog, replay_budget=1)
+                self.assertEqual([row["id"] for row in page["items"]], [expected])
+                self.assertEqual(page["unsupported_count"], 1)
+                self.assertFalse(page["coverage_complete"])
+
     def test_role_invisible_waiter_makes_no_query(self):
         self.waiting(WAITER, object_wait(TARGET_A))
         self.close(TARGET_A, "dropped")

@@ -146,12 +146,13 @@ def project_ready(catalog: dict, *, role: str, capacity_limit: int,
     Extra proof work is bounded by the explicit caller-supplied ``replay_budget``:
     one unit per relevant object-wait candidate. When relevant candidates are
     present the budget must be an explicit positive integer (no environment
-    default); after exhaustion the remaining relevant waits are unsupported while
+    default); it is consumed in the same ordering key as returned rows,
+    independent of catalog enumeration. The key is status, normalized
+    UTC-microsecond creation time, then item id; legacy candidates without a
+    timestamp follow timestamped candidates of the same status and use item id.
+    After exhaustion the lower-priority relevant waits are unsupported while
     known no-wait results are kept. Invisible items never consume budget or
-    queries. Timestamped candidates follow the store's status, normalized
-    UTC-microsecond creation time, then item-id ordering. Legacy candidates
-    without a timestamp remain in the page after timestamped candidates of the
-    same status, ordered by item id; fallback is reported rather than hidden.
+    queries, and the legacy timestamp fallback is reported rather than hidden.
     This is advisory migration evidence, not a runtime or authority switch.
     The global catalog and the exact waiter/target replays are not one atomic
     snapshot; concurrent queue changes can stale a result, so rerun before a
@@ -227,6 +228,7 @@ def project_ready(catalog: dict, *, role: str, capacity_limit: int,
             raise ConversionError("ready-work object waits require a queue query")
         if not isinstance(schema, dict):
             raise ConversionError("ready-work object waits require a declared schema")
+        parsed.sort(key=lambda candidate: candidate[2])
     read_item = exact_work_reader(queue_query) if has_relevant else None
     remaining = replay_budget if replay_budget is not None else 0
     unsupported = total = eligible = ordering_fallback_count = 0
