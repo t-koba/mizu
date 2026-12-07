@@ -199,6 +199,33 @@ class UnknownTests(_ReadyOutsideCase):
         self.assertEqual(result["unsupported_count"], 1)
         self.assert_scopes()
 
+    def test_malformed_before_due_does_not_starve_budget(self):
+        self.notice("Release installed")
+        malformed = {"kind": "outside_fact", "queue": "notices", "observation": "   "}
+        valid = outside_wait("notices", "Release installed")
+        # OTHER sorts before WAITER; input order is reversed to prove the
+        # pre-scan reserves no budget unit for the malformed candidate.
+        entries = [
+            entry_for(WAITER, wait=valid, seed="valid", ident="valid"),
+            entry_for(OTHER, wait=malformed, seed="bad", ident="bad"),
+        ]
+        result = self.ready(entries, outside_fact_budget=1)
+        self.assertFalse(result["coverage_complete"])
+        self.assertEqual(result["unsupported_count"], 1)
+        self.assertEqual(result["total"], 1)
+        self.assertEqual([item["id"] for item in result["items"]], [WAITER])
+        self.assertEqual(result["items"][0]["wait"], valid)
+        self.assert_scopes(("notices", {"field": "body.outside_fact_digest",
+                                        "value": outside_digest("Release installed")}))
+
+    def test_only_malformed_needs_no_budget_or_query(self):
+        malformed = {"kind": "outside_fact", "queue": "notices", "observation": "   "}
+        result = self.ready([entry_for(WAITER, wait=malformed)])
+        self.assertEqual(result["items"], [])
+        self.assertEqual(result["unsupported_count"], 1)
+        self.assertFalse(result["coverage_complete"])
+        self.assert_scopes()
+
     def test_oversized_stored_wait_is_unsupported_before_budget_or_query(self):
         wait = outside_wait("notices", "Release installed")
         wait["extra"] = "x" * 5000

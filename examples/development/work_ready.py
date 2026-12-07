@@ -11,7 +11,7 @@ from convert_work import ConversionError, ITEM_ID, MESSAGE_ID, canonical, timest
 from mizu.work_item_seed import MAX_ORIGIN_CHARS
 from mizu.work_item_waits import stored_wait as validate_stored_wait
 from work_object_waits import exact_work_reader, object_wait_target
-from work_outside_fact_liveness import observe_outside_fact_wait
+from work_outside_fact_liveness import _wait_observation, observe_outside_fact_wait
 import work_view
 
 MAX_PAGE_ROWS = 100
@@ -765,6 +765,10 @@ def project_ready(catalog: dict, *, role: str, capacity_limit: int,
                 except Exception:
                     continue
                 if validated_wait != wait_value:
+                    continue
+                try:
+                    _wait_observation(validated_wait)
+                except Exception:
                     continue
                 has_outside_fact = True
                 validated_outside_waits[row["id"]] = validated_wait
