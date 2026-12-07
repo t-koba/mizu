@@ -187,8 +187,9 @@ nothing here specially.
   projects the globally catalogued no-wait cohort (role-visible open work
   and held doing work) plus a bounded, preparation-only `object_resolved`
   slice, a preparation-only exact `code_change` slice, a bounded,
-  preparation-only exact `outside_fact` slice, and a preparation-only
-  `deadline` slice, preserving role
+  preparation-only exact `outside_fact` slice, a preparation-only
+  `deadline` slice, and a bounded preparation-only exact `ci` slice,
+  preserving role
   visibility, doing capacity and bounded cursors. A
   visible blocked or held-doing waiter with an exact `object_resolved`
   work-item subject is revalidated through a readiness-specific exact replay;
@@ -238,8 +239,29 @@ nothing here specially.
   status and wait, while a valid future deadline is pending and excluded
   without coverage loss. Missing, malformed, or unavailable `current_time` or
   wait evidence excludes with `coverage_complete=false` while known no-wait
-  results are kept. All other
-  wait kinds stay unsupported, never promoted from missing evidence. For
+  results are kept. A visible blocked or held-doing waiter with a validated
+  `ci` wait is decided only by an injected trusted, authorized, non-consuming
+  exact CI status lookup for that wait's `publication_id` (never direct
+  VCS/network calls or CI dispatch): the stored wait must equal its validated
+  normalized form (`kind`, `publication_id`, `branch`, `sha` and sorted
+  `checks`, with optional `smoke_refs` also validated), and the returned
+  evidence must include a nested `publication` receipt with matching
+  `publication_id`, `branch` and `published_sha` plus a valid `code_digest`;
+  the status `branch`/`sha` must also match the wait. A complete status view
+  explicitly carries `complete=true`, `truncated=false`, `scan_stopped=false`
+  and `cursor=null` (missing completeness fields are unknown). Checks are
+  parsed and assessed with the established `mizu.ci_waits` terminal semantics:
+  one exact row per named check, all at the pinned SHA, with complete status
+  coverage. The injected lookup returns this normalized receipt/status envelope
+  for the exact `publication_id`; it is trusted, authorized and non-consuming.
+  All terminal `success`/`failure` rows mean due and include the candidate
+  preserving the recorded `blocked`/`doing` status and wait, while a complete
+  exact set with recognized nonterminal rows is pending and excluded without
+  coverage loss. Missing, duplicated, wrong-SHA, malformed, incomplete,
+  mismatched or unavailable evidence excludes with `coverage_complete=false`,
+  spending no `replay_budget` or `outside_fact_budget`. Other wait kinds,
+  including `publication_ci` and `proposal_merged`, stay unsupported, never
+  promoted from missing evidence. For
   `done` targets, the replay validates recorded terminal structure and
   proof-bundle format, not retained snapshot acceptance or CI; the dedicated
   store remains authoritative.
@@ -257,7 +279,11 @@ nothing here specially.
   call rather than proving pending. After exhaustion, remaining outside-fact
   waits are unsupported while known no-wait results are kept. `outside_fact_budget`
   never pays for object-wait replay and `replay_budget` never pays for
-  outside-fact queries. Each budget is spent in the
+  outside-fact queries. The caller separately supplies an explicit positive
+  `ci_budget` (one unit per visible valid `ci` candidate) when `ci` waits are
+  present, with a callable `ci_status_lookup`; no lookup runs when no
+  role-visible blocked or held-doing `ci` waiter exists, and no budget pays
+  for another kind's work. Each budget is spent in the
   same status, normalized UTC-microsecond creation-time and item-id order as
   returned rows, independent of catalog enumeration; lower-priority waits are
   the first left unsupported when the budget runs out. Invisible items never
@@ -265,8 +291,8 @@ nothing here specially.
   role and capacity filters; `overflow_count` and `truncated` page that proven
   subset. When `coverage_complete=false`, an exhausted cursor does not establish
   a complete ready-candidate count because unsupported waits are excluded.
-  Increase `replay_budget` or `outside_fact_budget` on a later call to evaluate
-  more lower-priority waits of that kind;
+  Increase `replay_budget`, `outside_fact_budget` or `ci_budget` on a later call
+  to evaluate more lower-priority waits of that kind;
   missing or invalid evidence remains unsupported regardless of budget.
   `deadline` waits need no budget: a later call with a valid `current_time`
   re-evaluates them without extra budget.

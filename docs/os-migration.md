@@ -10,11 +10,10 @@ Stage 3 is **not complete**. `Project.work_items` and the `src/mizu/work_items.p
 `work_item_*`, and completion modules still own the authoritative lifecycle;
 runtime readiness and prompt projections still consume that store. The
 queue-backed `examples/development/work_ready.py` remains a conservative
-pre-cutover projection: it covers role-visible no-wait items, a bounded
-`object_resolved` slice for blocked/held-doing waiters, a preparation-only
-exact `code_change` slice for blocked/held-doing waiters, a bounded
-preparation-only exact `outside_fact` slice for blocked/held-doing waiters,
-and a preparation-only `deadline` slice for blocked/held-doing waiters.
+pre-cutover projection: it covers role-visible no-wait items and blocked or
+held-doing waiters with a bounded `object_resolved` slice, exact `code_change`
+slice, bounded exact `outside_fact` slice, `deadline` slice, or bounded exact
+`ci` slice.
 That object slice requires an explicit replay budget and exact non-consuming
 waiter/target replay; a terminal `done`/`dropped` target is due, an active
 target is pending, and absent, malformed or unavailable evidence is excluded
@@ -48,7 +47,22 @@ fields exclude with incomplete coverage. When `now >= wait.at` the candidate is 
 and included preserving the recorded `blocked`/`doing` status and wait, while a valid
 future deadline is pending and excluded without coverage loss. Missing, malformed, or
 unavailable `current_time` or wait evidence excludes with incomplete coverage while
-known no-wait results are kept.
+known no-wait results are kept. The `ci` slice takes a separate explicit
+`ci_budget` (one unit per visible valid candidate; missing required budget or
+lookup rejects the call) and uses only the injected trusted, authorized,
+non-consuming exact status lookup for the wait's publication ID; it never
+calls VCS or dispatches CI. The normalized lookup envelope must contain the
+matching immutable `publication` receipt (`publication_id`, `branch`,
+`published_sha`, valid `code_digest`), exact status `branch`/`sha`, and explicit
+complete-view markers (`complete=true`, `truncated=false`, `scan_stopped=false`,
+`cursor=null`). Exact check rows are parsed and assessed with the existing
+`ci_waits` semantics: one row per requested check at the pinned SHA, all
+`success`/`failure` means due, and a complete exact set with other observed
+states is pending. Missing, duplicated, wrong-SHA, malformed, incomplete,
+mismatched or unavailable evidence is unsupported with incomplete coverage.
+The CI slice spends neither `replay_budget` nor `outside_fact_budget`; those
+budgets likewise do not pay for CI lookups. All other wait kinds, including
+`publication_ci` and `proposal_merged`, remain unsupported.
 `coverage_complete` describes only handling of the supplied validated catalog
 candidates; `source_coverage_proved` is always false because the advisory
 catalog does not prove a complete source inventory. For
@@ -57,8 +71,7 @@ format, not retained snapshot acceptance or CI; the dedicated store remains
 authoritative. The `outside_fact` slice never reuses or spends `replay_budget`, and
 `replay_budget` never pays for outside-fact queries. The `deadline` slice never
 consumes budget or queue queries; a later call with a valid `current_time`
-re-evaluates it without extra budget. All other wait kinds remain
-unsupported. The projection does not use
+re-evaluates it without extra budget. The projection does not use
 standalone liveness/plan outputs as readiness authority, apply `reopen`/`manual`, append,
 change status, deliver, acknowledge, wake, or alter runtime readiness; it
 remains `runtime_parity=false` and is not a runtime switch or cutover. The

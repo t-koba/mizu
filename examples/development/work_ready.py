@@ -26,6 +26,82 @@ def _is_digest(value):
     return isinstance(value, str) and _DIGEST.fullmatch(value) is not None
 
 
+def _validate_ci_wait(wait):
+    """Validate a stored receipt-pinned ``ci`` wait in normalized form."""
+    from mizu import ci_waits, vcs
+    from mizu.publication import SHA
+    from mizu.smoke_refs import validate_refs
+
+    if not isinstance(wait, dict) or wait.get("kind") != "ci":
+        raise ConversionError("invalid ready-work ci wait")
+    allowed = {"kind", "publication_id", "branch", "sha", "checks", "smoke_refs"}
+    required = {"kind", "publication_id", "branch", "sha", "checks"}
+    if set(wait) - allowed or not required <= set(wait):
+        raise ConversionError("invalid ready-work ci wait")
+    if not _is_digest(wait["publication_id"]):
+        raise ConversionError("invalid ready-work ci wait")
+    try:
+        vcs.check_branch(wait["branch"])
+    except Exception as exc:
+        raise ConversionError("invalid ready-work ci wait branch") from exc
+    if not isinstance(wait["sha"], str) or SHA.fullmatch(wait["sha"]) is None:
+        raise ConversionError("invalid ready-work ci wait SHA")
+    checks = wait["checks"]
+    try:
+        ci_waits._check_names(checks)
+    except Exception as exc:
+        raise ConversionError("invalid ready-work ci wait checks") from exc
+    if checks != sorted(checks):
+        raise ConversionError("invalid ready-work ci wait check order")
+    if "smoke_refs" in wait:
+        try:
+            validate_refs(wait["smoke_refs"])
+        except Exception as exc:
+            raise ConversionError("invalid ready-work ci wait smoke_refs") from exc
+    normalized = {"kind": "ci", "publication_id": wait["publication_id"],
+                  "branch": wait["branch"], "sha": wait["sha"], "checks": list(checks)}
+    if "smoke_refs" in wait:
+        normalized["smoke_refs"] = list(wait["smoke_refs"])
+    return normalized
+
+
+def _ci_verdict(wait, evidence):
+    """Assess receipt-pinned CI evidence as ``due``, ``pending`` or unknown."""
+    if not isinstance(evidence, dict):
+        return None
+    receipt = evidence.get("publication")
+    if (not isinstance(receipt, dict)
+            or receipt.get("publication_id") != wait["publication_id"]
+            or receipt.get("branch") != wait["branch"]
+            or receipt.get("published_sha") != wait["sha"]
+            or not _is_digest(receipt.get("code_digest"))):
+        return None
+    if evidence.get("branch") != wait["branch"] or evidence.get("sha") != wait["sha"]:
+        return None
+    if (evidence.get("complete") is not True
+            or evidence.get("truncated") is not False
+            or evidence.get("scan_stopped") is not False
+            or "cursor" not in evidence or evidence.get("cursor") is not None):
+        return None
+    # Reuse the wait resolver's exact check parsing and terminal rules. Only
+    # success/failure is terminal; a complete exact set with other observed
+    # states remains pending. Parse failures and partial/ambiguous sets are
+    # unknown rather than pending or due.
+    from mizu import ci_waits
+    try:
+        diagnostics = ci_waits.diagnose(wait, evidence)
+        terminal = ci_waits.terminal(wait, evidence)
+    except Exception:
+        return None
+    observations = [entry.get("observation") for entry in diagnostics]
+    if terminal is not None:
+        return "due"
+    if (len(observations) == len(wait["checks"])
+            and all(state in ("terminal", "nonterminal") for state in observations)):
+        return "pending"
+    return None
+
+
 class _ReverseKey:
     """Let a min-heap retain the greatest key at its root."""
 
@@ -132,8 +208,10 @@ def project_ready(catalog: dict, *, role: str, capacity_limit: int,
                   current_snapshot_id: str | None = None,
                   queue_declarations: Mapping | None = None,
                   outside_fact_budget: int | None = None,
-                  current_time: str | None = None) -> dict:
-    """Project ready candidates, with bounded object, code-change, outside-fact, and deadline slices.
+                  current_time: str | None = None,
+                  ci_status_lookup=None,
+                  ci_budget: int | None = None) -> dict:
+    """Project ready candidates, with bounded object, code-change, outside-fact, deadline, and ci slices.
 
     The global catalog is mandatory. Open work and held doing work without a
     wait are decided exactly. Role-visible blocked or wait-bearing doing work
@@ -186,7 +264,30 @@ def project_ready(catalog: dict, *, role: str, capacity_limit: int,
     Missing, malformed, or unavailable ``current_time`` or wait evidence
     excludes that candidate with coverage incomplete, never promoting it, while
     known no-wait results are preserved; no queue queries or replay budgets are
-    needed. All other wait kinds
+    needed. Role-visible blocked or held-doing work with a validated ``ci``
+    wait has a separate preparation-only exact status lookup that never touches
+    the queue and never dispatches CI: the stored wait must equal its validated
+    normalized form (``kind``, ``publication_id``, ``branch``, ``sha`` and sorted
+    ``checks``, with optional ``smoke_refs`` also validated), and the injected
+    trusted, authorized, non-consuming ``ci_status_lookup`` is asked for exactly
+    that wait's ``publication_id`` (never direct VCS/network calls). The
+    returned normalized envelope must include a ``publication`` receipt with
+    the matching ``publication_id``, ``branch``, ``published_sha`` and a valid
+    ``code_digest``; its explicit status ``branch``/``sha`` must also match the
+    wait. A complete status view explicitly carries ``complete=True``,
+    ``truncated=False``, ``scan_stopped=False`` and ``cursor=None``; missing
+    completeness fields are unknown. Checks are validated and assessed with
+    the established ``mizu.ci_waits`` parser and terminal semantics: one exact
+    row per named check, all at the pinned SHA, with complete status coverage.
+    When every selected row is terminal
+    ``success`` or ``failure`` the wait is due and the candidate is included
+    preserving the recorded ``blocked``/``doing`` status and wait, while a
+    complete exact set containing recognized nonterminal rows is pending and
+    excluded without coverage loss. Missing, duplicated, wrong-SHA, malformed,
+    incomplete, mismatched or unavailable evidence excludes that candidate with
+    coverage incomplete, never promoting it, while known no-wait results are
+    kept. The ``ci`` slice spends no ``replay_budget`` or ``outside_fact_budget``
+    and performs no queue replay. All other wait kinds
     stay unsupported, never promoted from missing evidence. For ``done``
     targets, replay validates the recorded terminal structure and
     proof-bundle format, not retained snapshot acceptance or CI; the dedicated
@@ -201,7 +302,7 @@ def project_ready(catalog: dict, *, role: str, capacity_limit: int,
     ``overflow_count`` and ``truncated`` describe pagination within that proven
     subset, starting after ``cursor``; if coverage is incomplete, an exhausted
     cursor does not mean every supplied candidate was counted. Raising
-    ``replay_budget`` or ``outside_fact_budget`` on a later call can evaluate
+    ``replay_budget``, ``outside_fact_budget`` or ``ci_budget`` on a later call can evaluate
     more lower-priority waits of that kind; missing or invalid evidence remains
     unsupported regardless of budget. ``deadline`` waits never require a budget
     or configuration: a later call with a valid ``current_time`` re-evaluates
@@ -236,7 +337,20 @@ def project_ready(catalog: dict, *, role: str, capacity_limit: int,
     invalid required budget/configuration raises ``ConversionError``; it never
     implies that a waiter is pending. ``outside_fact_budget`` never pays for
     object-wait replay (nor does
-    ``replay_budget`` pay for outside-fact queries). This is advisory migration
+    ``replay_budget`` pay for outside-fact queries). Extra exact CI status work
+    is bounded separately by the explicit caller-supplied ``ci_budget``: one
+    unit per visible valid ``ci`` candidate, consumed in the same ordering key
+    as returned rows, independent of catalog enumeration and of the other
+    budgets. When relevant ``ci`` candidates are present the budget must be an
+    explicit positive integer (no environment default) and ``ci_status_lookup``
+    must be callable; after exhaustion the lower-priority ``ci`` waits are
+    unsupported while known no-wait results are kept. Invisible items never
+    consume ``ci_budget`` or status lookups, and no status lookup runs when no
+    role-visible blocked or held-doing ``ci`` waiter exists. Missing, malformed,
+    or unavailable ``ci`` evidence stays unsupported regardless of budget. No
+    budget pays for another kind's work: ``ci_budget`` never pays for
+    object-wait replay or outside-fact queries, and neither ``replay_budget``
+    nor ``outside_fact_budget`` pays for CI status lookups. This is advisory migration
     evidence, not a runtime or authority switch.
     The global catalog and the exact waiter/target replays are not one atomic
     snapshot; concurrent queue changes can stale a result, so rerun before a
@@ -277,6 +391,12 @@ def project_ready(catalog: dict, *, role: str, capacity_limit: int,
         raise ConversionError("invalid ready-work outside-fact budget")
     if outside_fact_budget is not None and outside_fact_budget < 0:
         raise ConversionError("invalid ready-work outside-fact budget")
+    if ci_status_lookup is not None and not callable(ci_status_lookup):
+        raise ConversionError("invalid ready-work ci status lookup")
+    if ci_budget is not None and type(ci_budget) is not int:
+        raise ConversionError("invalid ready-work ci budget")
+    if ci_budget is not None and ci_budget < 0:
+        raise ConversionError("invalid ready-work ci budget")
     try:
         current_moment = (timestamp(current_time, "ready-work current_time")
                           if current_time is not None else None)
@@ -307,7 +427,9 @@ def project_ready(catalog: dict, *, role: str, capacity_limit: int,
     has_code_change = False
     has_outside_fact = False
     has_deadline = False
+    has_ci = False
     validated_outside_waits = {}
+    validated_ci_waits = {}
     for view, row, key in parsed:
         status, holder = row["status"], row["holder"]
         if not _visible(status, holder):
@@ -334,6 +456,17 @@ def project_ready(catalog: dict, *, role: str, capacity_limit: int,
             if status in ("blocked", "doing"):
                 has_code_change = True
             continue
+        if isinstance(wait_value, dict) and wait_value.get("kind") == "ci":
+            if status in ("blocked", "doing"):
+                try:
+                    validated_ci = _validate_ci_wait(wait_value)
+                except Exception:
+                    continue
+                if validated_ci != wait_value:
+                    continue
+                has_ci = True
+                validated_ci_waits[row["id"]] = validated_ci
+            continue
         try:
             target = object_wait_target(view.get("wait"))
         except ConversionError:
@@ -355,11 +488,17 @@ def project_ready(catalog: dict, *, role: str, capacity_limit: int,
             raise ConversionError("ready-work outside-fact waits require a queue query")
         if not isinstance(queue_declarations, Mapping):
             raise ConversionError("ready-work outside-fact waits require queue declarations")
-    if has_relevant or has_code_change or has_outside_fact or has_deadline:
+    if has_ci:
+        if ci_budget is None or type(ci_budget) is not int or ci_budget < 1:
+            raise ConversionError("ready-work ci waits require a positive ci budget")
+        if ci_status_lookup is None or not callable(ci_status_lookup):
+            raise ConversionError("ready-work ci waits require a ci status lookup")
+    if has_relevant or has_code_change or has_outside_fact or has_deadline or has_ci:
         parsed.sort(key=lambda candidate: candidate[2])
     read_item = exact_work_reader(queue_query) if has_relevant else None
     remaining = replay_budget if replay_budget is not None else 0
     remaining_outside = outside_fact_budget if outside_fact_budget is not None else 0
+    remaining_ci = ci_budget if ci_budget is not None else 0
     unsupported = total = eligible = ordering_fallback_count = 0
     selected = []
     snapshot_lookup_attempted = False
@@ -479,6 +618,31 @@ def project_ready(catalog: dict, *, role: str, capacity_limit: int,
             due_row = dict(row)
             due_row["wait"] = wait
             select(due_row, key)
+            continue
+        if isinstance(wait, dict) and wait.get("kind") == "ci":
+            validated_wait = validated_ci_waits.get(row["id"])
+            if validated_wait is None:
+                unsupported += 1
+                continue
+            if remaining_ci < 1:
+                unsupported += 1
+                continue
+            remaining_ci -= 1
+            try:
+                evidence = ci_status_lookup(validated_wait["publication_id"])
+            except Exception:
+                # Unreadable status evidence never promotes a waiter; keep known rows.
+                unsupported += 1
+                continue
+            verdict = _ci_verdict(validated_wait, evidence)
+            if verdict == "due":
+                due_row = dict(row)
+                due_row["wait"] = wait
+                select(due_row, key)
+                continue
+            if verdict == "pending":
+                continue
+            unsupported += 1
             continue
         try:
             target = object_wait_target(wait)
