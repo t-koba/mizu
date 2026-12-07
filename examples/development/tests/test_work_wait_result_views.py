@@ -334,6 +334,29 @@ class QueryFailureTests(_Case):
         self.assertEqual(str(raised.exception), "wait result acknowledgement query unavailable")
         self.assertNotIn(self.SENTINEL, str(raised.exception))
 
+    def test_common_query_exception_types_are_sanitized(self):
+        failures = (ValueError, TypeError, RecursionError, ConversionError)
+        paths = (("work", "wait-results waiter query unavailable"),
+                 (QUEUE, "wait result query unavailable"),
+                 (ACK_QUEUE, "wait result acknowledgement query unavailable"))
+        for exception_type in failures:
+            for failed_queue, expected in paths:
+                with self.subTest(exception=exception_type.__name__, queue=failed_queue):
+                    self.reset_store()
+                    if failed_queue != "work":
+                        event = self.waiting(WAITER, ci_wait())
+                        self.result(event)
+
+                    def fail(request):
+                        if request["queue"] == failed_queue:
+                            raise exception_type(self.SENTINEL)
+                        return self.query(request)
+
+                    with self.assertRaises(ConversionError) as raised:
+                        observe_wait_results(fail, WAITER, SCHEMA)
+                    self.assertEqual(str(raised.exception), expected)
+                    self.assertNotIn(self.SENTINEL, str(raised.exception))
+
 
 class PageTests(_Case):
     def setUp(self):

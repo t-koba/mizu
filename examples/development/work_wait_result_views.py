@@ -13,6 +13,20 @@ _HOLDER = "role:worker"
 _SUPPORTED = frozenset({"ci", "publication_ci", "proposal_merged"})
 
 
+class _QueueQueryFailure(Exception):
+    """Mark a failure at the untrusted queue-query boundary without its detail."""
+
+
+def _safe_queue_query(queue_query: work_view.QueueQuery) -> work_view.QueueQuery:
+    def query(request: dict) -> dict:
+        try:
+            return queue_query(request)
+        except Exception:
+            raise _QueueQueryFailure from None
+
+    return query
+
+
 def _wait_event_row(thread: dict, waiter_id: str, item: dict) -> dict:
     events = thread.get("events")
     if not isinstance(events, list) or not events:
@@ -73,9 +87,10 @@ def observe_wait_results(queue_query: work_view.QueueQuery, waiter_id: str, sche
     """
     if not isinstance(waiter_id, str) or work_view.ITEM_ID.fullmatch(waiter_id) is None:
         raise ConversionError("malformed work item id")
+    safe_query = _safe_queue_query(queue_query)
     try:
         thread = work_view.project_thread(
-            queue_query, waiter_id, schema,
+            safe_query, waiter_id, schema,
             snapshot_lookup=snapshot_lookup, message_lookup=message_lookup)
     except ConversionError:
         raise
@@ -101,7 +116,7 @@ def observe_wait_results(queue_query: work_view.QueueQuery, waiter_id: str, sche
     # stable-view query, validates every candidate and refuses duplicate kinds.
     # This view never calls ``message_read`` and never writes.
     try:
-        pairs = query_current_candidates(queue_query, wait_row, holder=holder)
+        pairs = query_current_candidates(safe_query, wait_row, holder=holder)
     except ConversionError:
         raise
     except (ValueError, TypeError, RecursionError) as exc:
@@ -115,7 +130,7 @@ def observe_wait_results(queue_query: work_view.QueueQuery, waiter_id: str, sche
     listed = []
     for candidate, detail in pairs:
         try:
-            ack = query_ack_receipt(queue_query, candidate)
+            ack = query_ack_receipt(safe_query, candidate)
         except ConversionError:
             raise
         except (ValueError, TypeError, RecursionError) as exc:
