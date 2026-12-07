@@ -6,13 +6,13 @@ import heapq
 import re
 
 from convert_work import ConversionError, ITEM_ID, MESSAGE_ID, canonical, timestamp
+from mizu.work_item_seed import MAX_ORIGIN_CHARS
 from work_object_waits import exact_work_reader, object_wait_target
 import work_view
 
 MAX_PAGE_ROWS = 100
 MAX_CURSOR_CHARS = 67
 MAX_ACTIVE = 32_768  # work_catalog's 64-page by 512-row query ceiling
-MAX_ORIGIN_BYTES = 512
 STATUS_ORDER = {"doing": 0, "blocked": 1, "open": 2}
 _CURSOR_TIME = re.compile(r"-?(?:0|[1-9][0-9]{0,17})\Z")
 _ROLE = re.compile(r"role:[a-z][a-z0-9_-]{0,62}\Z")
@@ -65,10 +65,10 @@ def _origin(value):
         if value is None:
             return True
         if isinstance(value, str):
-            return (1 <= len(value) <= MAX_ORIGIN_BYTES
-                    and len(value.encode("utf-8")) <= MAX_ORIGIN_BYTES
-                    and value.strip() and "\x00" not in value)
-        return isinstance(value, dict) and len(canonical(value)) <= MAX_ORIGIN_BYTES
+            return (1 <= len(value) <= MAX_ORIGIN_CHARS and value.strip()
+                    and "\x00" not in value)
+        # Stored legacy dict origins use the same bound on canonical bytes as the store.
+        return isinstance(value, dict) and len(canonical(value)) <= MAX_ORIGIN_CHARS
     except (TypeError, ValueError, RecursionError):
         return False
 

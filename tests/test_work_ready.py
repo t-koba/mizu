@@ -5,9 +5,11 @@ from unittest.mock import patch
 
 from support import Fixture
 from mizu.errors import Denied
+from mizu.fs import canonical
 from mizu.kernel import parse_queues
 from mizu.kernel.queue_query import query_queue
 from mizu.kernel.queues import QueueStore
+from mizu.work_item_seed import MAX_ORIGIN_CHARS
 from test_work_view import ITEM_A, QUEUES, SCHEMA, row
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -169,17 +171,17 @@ class WorkReadyProjectionTests(Fixture):
             with self.subTest(value=value), self.assertRaises(work_ready.ConversionError):
                 work_ready.project_ready(catalog, role="role:worker", capacity_limit=1)
 
-    def test_origin_string_bound_counts_utf8_bytes(self):
-        item = self.item("origin-byte-bound")
-        for value in ("x" * 512, "é" * 256):
-            with self.subTest(bytes=len(value.encode("utf-8"))):
+    def test_origin_bounds_match_store_string_and_legacy_dict_rules(self):
+        item = self.item("origin-contract-boundaries")
+        for value in ("x" * MAX_ORIGIN_CHARS, "é" * 257, "é" * MAX_ORIGIN_CHARS):
+            with self.subTest(characters=len(value), bytes=len(value.encode("utf-8"))):
                 catalog = self.catalog(item)
                 catalog["active"][0]["view"]["origin"] = value
                 page = work_ready.project_ready(
                     catalog, role="role:worker", capacity_limit=1)
                 self.assertEqual(page["items"][0]["origin"], value)
 
-        for value in ("x" * 513, "é" * 257, "", "   ", "bad\x00origin"):
+        for value in ("x" * (MAX_ORIGIN_CHARS + 1), "", "   ", "bad\x00origin"):
             with self.subTest(value=value[:16]):
                 catalog = self.catalog(item)
                 catalog["active"][0]["view"]["origin"] = value
@@ -187,6 +189,24 @@ class WorkReadyProjectionTests(Fixture):
                         work_ready.ConversionError, "invalid ready-work item view"):
                     work_ready.project_ready(
                         catalog, role="role:worker", capacity_limit=1)
+
+        exact = {"x": "y" * (MAX_ORIGIN_CHARS - 9)}
+        over = {"x": "y" * (MAX_ORIGIN_CHARS - 8)}
+        self.assertEqual(len(canonical(exact)), MAX_ORIGIN_CHARS)
+        self.assertEqual(len(canonical(over)), MAX_ORIGIN_CHARS + 1)
+        for value, accepted in ((exact, True), (over, False)):
+            with self.subTest(structured_bytes=len(canonical(value))):
+                catalog = self.catalog(item)
+                catalog["active"][0]["view"]["origin"] = value
+                if accepted:
+                    page = work_ready.project_ready(
+                        catalog, role="role:worker", capacity_limit=1)
+                    self.assertEqual(page["items"][0]["origin"], value)
+                else:
+                    with self.assertRaisesRegex(
+                            work_ready.ConversionError, "invalid ready-work item view"):
+                        work_ready.project_ready(
+                            catalog, role="role:worker", capacity_limit=1)
 
     def test_capacity_and_other_role_ownership_are_applied_before_selection(self):
         items = [self.item("open"), self.item("doing", status="doing"),
