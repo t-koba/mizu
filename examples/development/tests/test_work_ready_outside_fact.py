@@ -199,6 +199,20 @@ class UnknownTests(_ReadyOutsideCase):
         self.assertEqual(result["unsupported_count"], 1)
         self.assert_scopes()
 
+    def test_oversized_stored_wait_is_unsupported_before_budget_or_query(self):
+        wait = outside_wait("notices", "Release installed")
+        wait["extra"] = "x" * 5000
+        self.notice("Release installed")
+        open_id = "wi_" + "a" * 32
+        open_entry = entry_for(open_id, status="open", holder=WORKER,
+                               wait=None, seed="open", ident="open")
+        result = self.ready([entry_for(WAITER, wait=wait), open_entry])
+        self.assertFalse(result["coverage_complete"])
+        self.assertEqual(result["unsupported_count"], 1)
+        self.assertEqual(result["total"], 1)
+        self.assertEqual([item["id"] for item in result["items"]], [open_id])
+        self.assert_scopes()
+
     def test_body_mismatch_is_unknown(self):
         # Stored digest does not match verbatim body text.
         self.store.append("notices",

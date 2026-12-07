@@ -307,6 +307,7 @@ def project_ready(catalog: dict, *, role: str, capacity_limit: int,
     has_code_change = False
     has_outside_fact = False
     has_deadline = False
+    validated_outside_waits = {}
     for view, row, key in parsed:
         status, holder = row["status"], row["holder"]
         if not _visible(status, holder):
@@ -320,7 +321,14 @@ def project_ready(catalog: dict, *, role: str, capacity_limit: int,
             continue
         if isinstance(wait_value, dict) and wait_value.get("kind") == "outside_fact":
             if status in ("blocked", "doing"):
+                try:
+                    validated_wait = validate_stored_wait(wait_value)
+                except Exception:
+                    continue
+                if validated_wait != wait_value:
+                    continue
                 has_outside_fact = True
+                validated_outside_waits[row["id"]] = validated_wait
             continue
         if isinstance(wait_value, dict) and wait_value.get("kind") == "code_change":
             if status in ("blocked", "doing"):
@@ -441,12 +449,17 @@ def project_ready(catalog: dict, *, role: str, capacity_limit: int,
             select(due_row, key)
             continue
         if isinstance(wait, dict) and wait.get("kind") == "outside_fact":
+            validated_wait = validated_outside_waits.get(row["id"])
+            if validated_wait is None:
+                unsupported += 1
+                continue
             if remaining_outside < 1:
                 unsupported += 1
                 continue
             remaining_outside -= 1
             try:
-                observation = observe_outside_fact_wait(queue_query, wait, queue_declarations)
+                observation = observe_outside_fact_wait(
+                    queue_query, validated_wait, queue_declarations)
             except ConversionError:
                 unsupported += 1
                 continue
