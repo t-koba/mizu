@@ -382,6 +382,9 @@ class BudgetVisibilityPropagationTests(ReadyQueueCase):
         self.assertEqual(limited["unsupported_count"], 1)
         self.assertFalse(limited["coverage_complete"])
         self.assertEqual(limited["total"], 1)
+        self.assertEqual(limited["overflow_count"], 0)
+        self.assertFalse(limited["truncated"])
+        self.assertIsNone(limited["next_cursor"])
 
     def test_replay_budget_uses_readiness_order_not_catalog_order(self):
         other = "wi_" + "1" * 32
