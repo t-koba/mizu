@@ -443,9 +443,11 @@ with the injected trusted, authorized, non-consuming queue query and the
 caller-supplied queue declarations proves exactly one due live `host`/`operator`
 match on the wait-named queue's declared `body.outside_fact_digest` index with
 verbatim body agreement, within an explicit separate `outside_fact_budget` (one
-unit per relevant waiter) that never spends `replay_budget`. Unknown, no match,
-missing or malformed index/digest, duplicate/ambiguous, removed/pending, or
-unavailable evidence stays excluded with incomplete coverage, never inferring
+unit per supported-queue observation attempt; unsupported queue declarations
+perform no query and spend no budget but still leave coverage incomplete) that
+never spends `replay_budget`. Unknown, no match, missing or malformed
+index/digest, duplicate/ambiguous, removed/pending, or unavailable evidence stays
+excluded with incomplete coverage, never inferring
 source-wide absence or turning unknown into pending/due; runtime parity remains
 false. Separately, `work_ready.py` includes a blocked or held-doing
 deadline waiter only when the stored wait equals its validated form (optional
