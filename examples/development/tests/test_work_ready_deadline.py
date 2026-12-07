@@ -53,20 +53,6 @@ def ready(entries, **kwargs):
 
 
 class DueTests(unittest.TestCase):
-    def test_due_at_equal_now_is_included_preserving_status_and_wait(self):
-        wait = deadline_wait()
-        result = ready([entry_for(WAITER, wait=wait)], current_time=DUE_AT)
-        self.assertTrue(result["coverage_complete"])
-        self.assertEqual(result["unsupported_count"], 0)
-        self.assertEqual(result["total"], 1)
-        self.assertEqual(len(result["items"]), 1)
-        item = result["items"][0]
-        self.assertEqual(item["id"], WAITER)
-        self.assertEqual(item["status"], "blocked")
-        self.assertEqual(item["wait"], wait)
-        self.assertFalse(result["source_coverage_proved"])
-        self.assertFalse(result["runtime_parity"])
-
     def test_due_after_now_is_included_for_held_doing(self):
         wait = deadline_wait()
         result = ready(

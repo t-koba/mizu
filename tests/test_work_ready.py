@@ -1,4 +1,5 @@
 """Parity and fail-closed tests for the pre-cutover ready-work projection."""
+import hashlib
 import sys
 from pathlib import Path
 from unittest.mock import patch
@@ -17,6 +18,35 @@ DEV = ROOT / "examples" / "development"
 with patch("sys.path", [str(DEV), *sys.path]):
     import work_catalog
     import work_ready
+
+
+def proposal_merge_evidence(wait, row):
+    subject = {"work_item": row["id"], "rev": row["rev"], "holder": row["holder"]}
+    envelope = {
+        "schema": 1,
+        "id": f"proposal-wait:{row['id']}:{row['rev']}",
+        "kind": "proposal.wait",
+        "created_at": "2025-01-01T00:01:00+00:00",
+        "writer": "host.vcs",
+        "subject": subject,
+        "payload": {**subject, "kind": "proposal_merged", "trust": "external-untrusted",
+                    "wait": wait, "state": "merged"},
+    }
+    return {
+        **subject,
+        "wait_digest": hashlib.sha256(canonical(wait)).hexdigest(),
+        "observation_id": "e" * 32,
+        "proposal": {"id": wait["proposal_id"], "state": "merged",
+                     "head": dict(wait["head"]), "base": dict(wait["base"])},
+        "merge_record": {
+            "envelope": envelope,
+            "record_digest": hashlib.sha256(canonical(envelope)).hexdigest(),
+        },
+        "complete": True,
+        "truncated": False,
+        "scan_stopped": False,
+        "cursor": None,
+    }
 
 
 class WorkReadyProjectionTests(Fixture):
@@ -272,6 +302,58 @@ class WorkReadyProjectionTests(Fixture):
         self.assertEqual(page["capacity_in_use"], 2)
         self.assertEqual(page["unsupported_count"], 3)
         self.assertFalse(page["coverage_complete"])
+
+    def test_deadline_is_due_at_exact_deadline(self):
+        due_at = "2025-01-01T00:00:00+00:00"
+        wait = {"kind": "deadline", "at": due_at}
+        item = self.item("deadline-at-exact-time", status="blocked", wait=wait)
+        page = work_ready.project_ready(
+            self.catalog(item), role="role:worker", capacity_limit=1,
+            current_time=due_at)
+
+        self.assertTrue(page["coverage_complete"])
+        self.assertEqual(page["unsupported_count"], 0)
+        self.assertEqual(page["total"], 1)
+        self.assertEqual(page["items"][0]["status"], "blocked")
+        self.assertEqual(page["items"][0]["wait"], wait)
+
+    def test_exact_proposal_merge_record_makes_wait_due(self):
+        head = {"repo": "acme/widget", "ref": "main", "sha": "a" * 40}
+        base = {"repo": "acme/widget", "ref": "main", "sha": "b" * 40}
+        wait = {"kind": "proposal_merged", "publication_id": "c" * 64,
+                "proposal_id": "pr-17", "head": head, "base": base,
+                "smoke_refs": ["d" * 32]}
+        item = self.item("proposal-merge-ready")
+        catalog = self.catalog(item)
+        view = dict(catalog["active"][0]["view"])
+        view.update({"status": "blocked", "rev": 2, "holder": "role:worker",
+                     "wait": wait})
+        catalog["active"][0]["view"] = view
+        row = {"id": item["id"], "rev": view["rev"], "holder": view["holder"]}
+        expected = {
+            "work_item": row["id"], "rev": row["rev"], "holder": row["holder"],
+            "wait_digest": hashlib.sha256(canonical(wait)).hexdigest(),
+            "publication_id": wait["publication_id"], "proposal_id": wait["proposal_id"],
+            "head": head, "base": base,
+        }
+        calls = []
+
+        def lookup(request):
+            calls.append(request)
+            self.assertEqual(request, expected)
+            return proposal_merge_evidence(wait, row)
+
+        page = work_ready.project_ready(
+            catalog, role="role:worker", capacity_limit=1,
+            proposal_merged_status_lookup=lookup, proposal_merged_budget=1)
+
+        self.assertEqual(calls, [expected])
+        self.assertTrue(page["coverage_complete"])
+        self.assertEqual(page["unsupported_count"], 0)
+        self.assertEqual(page["total"], 1)
+        self.assertEqual(page["items"][0]["id"], item["id"])
+        self.assertEqual(page["items"][0]["status"], "blocked")
+        self.assertEqual(page["items"][0]["wait"], wait)
 
     def test_active_catalog_size_ceiling_matches_query_bound(self):
         active_limit = 2 * work_catalog.MAX_PAGES * work_catalog.MAX_ROWS

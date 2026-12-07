@@ -109,18 +109,6 @@ class ProposalMergedReadinessTests(unittest.TestCase):
         self.assertEqual(result["items"], [])
         self.assertTrue(result["coverage_complete"])
 
-    def test_exact_host_merge_record_is_due_and_preserves_wait(self):
-        wait = proposal_wait(smoke_refs=[SMOKE])
-        entry = entry_for(wait=wait)
-        row = {"id": WAIT_ID, "rev": 2, "holder": WORKER}
-        result = ready([entry], lambda _: evidence_for(wait, row, "merged"),
-                       proposal_merged_budget=1)
-        self.assertEqual(len(result["items"]), 1)
-        self.assertEqual(result["items"][0]["id"], WAIT_ID)
-        self.assertEqual(result["items"][0]["status"], "blocked")
-        self.assertEqual(result["items"][0]["wait"], wait)
-        self.assertTrue(result["coverage_complete"])
-
     def test_merger_state_without_exact_record_is_unsupported(self):
         wait = proposal_wait()
         entry = entry_for(wait=wait)
