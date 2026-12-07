@@ -864,6 +864,7 @@ class StrictDescendantTests(unittest.TestCase):
 
     def project_desc(self, wait, evidence, **kwargs):
         kwargs.setdefault("ci_wait_descendants", True)
+        kwargs.setdefault("publication_ci_descendant_budget", 2)
         lookup = publication_lookup_for({wait["snapshot_id"]: evidence})
         return ready([entry_for(WAITER, wait=wait)],
                      publication_ci_status_lookup=lookup,
@@ -878,10 +879,12 @@ class StrictDescendantTests(unittest.TestCase):
                        publication_ci_status_lookup=publication_lookup_for(
                            {SNAPSHOT: evidence}, calls),
                        publication_ci_branch=BRANCH, publication_ci_budget=1,
-                       ci_wait_descendants=True)
+                       ci_wait_descendants=True,
+                       publication_ci_descendant_budget=2)
         self.assertTrue(result["coverage_complete"])
         self.assertEqual(len(calls), 1)
         self.assertIs(calls[0]["ci_wait_descendants"], True)
+        self.assertEqual(calls[0]["publication_ci_descendant_budget"], 2)
         self.assertEqual(calls[0]["wait_digest"],
                          hashlib.sha256(canonical(wait)).hexdigest())
 
@@ -1269,12 +1272,104 @@ class StrictDescendantTests(unittest.TestCase):
                         entry_for(first, wait=wait_first)],
                        publication_ci_status_lookup=publication_lookup_for(mapping, calls),
                        publication_ci_branch=BRANCH, publication_ci_budget=1,
-                       ci_wait_descendants=True)
+                       ci_wait_descendants=True,
+                       publication_ci_descendant_budget=2)
         self.assertFalse(result["coverage_complete"])
         self.assertEqual(result["unsupported_count"], 1)
         self.assertEqual([call["snapshot_id"] for call in calls],
                          [wait_first["snapshot_id"]])
         self.assertTrue(all(call["ci_wait_descendants"] is True for call in calls))
+        self.assertTrue(all(call["publication_ci_descendant_budget"] == 2
+                            for call in calls))
+
+    def test_descendant_budget_is_required_when_enabled(self):
+        wait = publication_ci_wait()
+        evidence = self.envelope(wait, "approved_queued", [])
+        lookup = publication_lookup_for({SNAPSHOT: evidence})
+        with self.assertRaises(ConversionError):
+            ready([entry_for(WAITER, wait=wait)],
+                  publication_ci_status_lookup=lookup,
+                  publication_ci_branch=BRANCH, publication_ci_budget=1,
+                  ci_wait_descendants=True)
+        for bad in (0, -1, "2", 2.0, True):
+            with self.subTest(bad=bad):
+                with self.assertRaises(ConversionError):
+                    ready([entry_for(WAITER, wait=wait)],
+                          publication_ci_status_lookup=lookup,
+                          publication_ci_branch=BRANCH, publication_ci_budget=1,
+                          ci_wait_descendants=True,
+                          publication_ci_descendant_budget=bad)
+
+    def test_descendant_request_shape_carries_budget_bound(self):
+        wait = publication_ci_wait()
+        evidence = self.envelope(wait, "approved_queued", [])
+        calls = []
+        result = ready([entry_for(WAITER, wait=wait)],
+                       publication_ci_status_lookup=publication_lookup_for(
+                           {SNAPSHOT: evidence}, calls),
+                       publication_ci_branch=BRANCH, publication_ci_budget=1,
+                       ci_wait_descendants=True,
+                       publication_ci_descendant_budget=3)
+        self.assertTrue(result["coverage_complete"])
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(set(calls[0]),
+                         {"snapshot_id", "code_digest", "branch", "work_item",
+                          "rev", "holder", "wait_digest", "ci_wait_descendants",
+                          "publication_ci_descendant_budget"})
+        self.assertEqual(calls[0]["publication_ci_descendant_budget"], 3)
+
+    def test_over_budget_candidates_are_unsupported_never_pending(self):
+        wait = publication_ci_wait()
+        low = self.candidate(wait, snapshot_id="6" * 64, states=["pending"])
+        high = self.candidate(wait, snapshot_id=self.DESC_SNAPSHOT,
+                              states=["pending"])
+        evidence = self.envelope(wait, "approved_queued", [low, high])
+        result = self.project_desc(
+            wait, evidence, publication_ci_descendant_budget=1)
+        self.assertFalse(result["coverage_complete"])
+        self.assertEqual(result["unsupported_count"], 1)
+        self.assertEqual(result["items"], [])
+
+    def test_over_budget_terminal_candidate_is_still_unsupported(self):
+        wait = publication_ci_wait()
+        low = self.candidate(wait, snapshot_id="6" * 64, states=["success"])
+        high = self.candidate(wait, snapshot_id=self.DESC_SNAPSHOT,
+                              states=["success"])
+        evidence = self.envelope(wait, "approved_queued", [low, high])
+        result = self.project_desc(
+            wait, evidence, publication_ci_descendant_budget=1)
+        self.assertFalse(result["coverage_complete"])
+        self.assertEqual(result["unsupported_count"], 1)
+        self.assertEqual(result["items"], [])
+
+    def test_exact_terminal_with_over_budget_descendants_is_still_due(self):
+        wait = publication_ci_wait()
+        exact = publication_ci_status_for(wait, ["success"])
+        low = self.candidate(wait, snapshot_id="6" * 64, states=["pending"])
+        high = self.candidate(wait, snapshot_id=self.DESC_SNAPSHOT,
+                              states=["pending"])
+        exact["descendants"] = self.section(wait, [low, high])
+        result = self.project_desc(
+            wait, exact, publication_ci_descendant_budget=1)
+        self.assertTrue(result["coverage_complete"])
+        self.assertEqual(result["total"], 1)
+        self.assertEqual(result["items"][0]["wait"], wait)
+
+    def test_false_needs_no_descendant_budget_and_sends_no_bound(self):
+        wait = publication_ci_wait()
+        evidence = publication_ci_status_for(wait, ["success"])
+        calls = []
+        result = ready([entry_for(WAITER, wait=wait)],
+                       publication_ci_status_lookup=publication_lookup_for(
+                           {SNAPSHOT: evidence}, calls),
+                       publication_ci_branch=BRANCH, publication_ci_budget=1,
+                       ci_wait_descendants=False)
+        self.assertTrue(result["coverage_complete"])
+        self.assertEqual(result["total"], 1)
+        self.assertEqual(set(calls[0]),
+                         {"snapshot_id", "code_digest", "branch", "work_item",
+                          "rev", "holder", "wait_digest",
+                          "ci_wait_descendants"})
 
 
 if __name__ == "__main__":

@@ -268,7 +268,9 @@ nothing here specially.
   `kind`, `snapshot_id`, `code_digest`, `branch`, sorted `checks`, and optional
   validated `smoke_refs`. Its lookup request binds snapshot/digest, configured
   branch, item id/revision/holder, the canonical wait digest, and the explicit
-  strict-boolean `ci_wait_descendants` policy (never a silent exact-only default).
+  strict-boolean `ci_wait_descendants` policy (never a silent exact-only default),
+  plus the explicit positive `publication_ci_descendant_budget` bound when
+  `ci_wait_descendants` is true.
   The exact response
   envelope has exactly `snapshot`, `publication_state`, `receipt_matches`,
   `publication`, `status`, `publication_outcome`, `complete`, `truncated`,
@@ -279,7 +281,12 @@ nothing here specially.
   `receipt_matches` is the exhaustive count of immutable receipts matching the
   exact snapshot/digest/branch tuple; a count of one returns that unique receipt.
   Complete views require `complete=true`, `truncated=false`, `scan_stopped=false`,
-  `cursor=null`.
+  `cursor=null`. When `ci_wait_descendants` is true the same request also carries
+  `publication_ci_descendant_budget`, and the bounded `descendants` observation
+  holds at most that many candidates. The observer must honor the bound while
+  enumerating descendants, and the projection enforces `len(candidates)` before
+  per-candidate validation; over-budget or missing-bound evidence is unsupported
+  and never proves pending, while a verified exact terminal result stays due.
   Only explicit `awaiting_review` or `approved_queued` with zero receipts and
   null receipt/status/outcome is pending; a missing receipt or unknown state is
   unsupported. `published` requires
@@ -314,15 +321,21 @@ nothing here specially.
   candidate snapshot id), and a complete `status` object at the receipt SHA validated
   with the same `mizu.ci_waits` terminal semantics. Every binding and check row is
   validated; duplicates, out-of-order ids, wrong-SHA rows, or any missing, ambiguous,
-  malformed, incomplete, mismatched, or unavailable descendant evidence is unsupported.
-  A verified exact terminal result is independently sufficient due even when descendant
-  coverage is absent or invalid, and a fully verified strict-descendant terminal
+  malformed, incomplete, mismatched, unavailable, over-budget, or missing-bound
+  descendant evidence is unsupported. A verified exact terminal result is
+  independently sufficient due even when descendant coverage is absent, invalid,
+  or over-budget, and a fully verified strict-descendant terminal
   candidate is due even when the exact pin's state/status is unknown, provided the
-  descendant section's own bindings, proof, receipt, and checks validate. Exact pending
+  descendant section's own bindings, proof, receipt, and checks validate within the
+  caller-supplied `publication_ci_descendant_budget`. Exact pending
   alone is never pending when descendants are enabled: pending needs the complete
   descendant view to prove no terminal candidate (a complete empty view or all complete
-  nonterminal views); missing or incomplete descendant data never justifies pending. An
-  exact `approved_queued` pin with missing descendant coverage is unsupported, not pending. Its explicit `publication_ci_budget` is independent
+  nonterminal views); missing, invalid-bound, over-budget, or incomplete descendant
+  data never justifies pending. An exact `approved_queued` pin with missing descendant
+  coverage is unsupported, not pending. The explicit positive
+  `publication_ci_descendant_budget` bounds `len(descendants.candidates)` per observation
+  and is carried in the exact lookup request when descendants are enabled. Its explicit
+  `publication_ci_budget` is independent
   of `replay_budget`, `outside_fact_budget` and `ci_budget`; visible candidates
   matching visible candidates consume one unit in output order (one call per valid
   visible waiter, candidate ordering/pagination/capacity preserved); branch mismatches
@@ -396,9 +409,9 @@ nothing here specially.
   a complete ready-candidate count because unsupported waits are excluded.
   Increase `replay_budget`, `outside_fact_budget`, `ci_budget`,
   `publication_ci_budget` or `proposal_merged_budget` on a later call to evaluate
-  more lower-priority waits
-  of that kind;
-  missing or invalid evidence remains unsupported regardless of budget.
+  more lower-priority waits of those kinds. Increasing
+  `publication_ci_descendant_budget` allows more descendant candidates per
+  observation. Missing or invalid evidence remains unsupported regardless of budget.
   `deadline` waits need no budget: a later call with a valid `current_time`
   re-evaluates them without extra budget.
   The catalog, exact queue replays and injected snapshot/publication/status

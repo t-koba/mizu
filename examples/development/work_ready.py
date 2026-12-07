@@ -367,7 +367,7 @@ def _descendant_candidate_verdict(wait, candidate):
     return _ci_verdict(receipt_wait, {**status, "publication": receipt})
 
 
-def _descendant_section_verdict(wait, row, section):
+def _descendant_section_verdict(wait, row, section, *, descendant_budget=None):
     """Validate the bounded descendant-observation section.
 
     Returns ``(has_terminal, proved_empty_or_nonterminal)`` on a fully valid
@@ -377,7 +377,9 @@ def _descendant_section_verdict(wait, row, section):
     snapshot id order; duplicates, equal ids, or decreasing ids are
     unsupported and history order never proves ancestry. Every candidate is
     validated even after a terminal match so duplicates and incomplete rows
-    cannot hide behind ordering.
+    cannot hide behind ordering. The caller-supplied per-observation
+    ``descendant_budget`` bounds ``len(candidates)`` before any candidate is
+    assessed; a missing/invalid bound or an over-budget list is unsupported.
     """
     if (not isinstance(section, dict) or set(section) != _DESCENDANT_SECTION_FIELDS):
         return None
@@ -394,8 +396,12 @@ def _descendant_section_verdict(wait, row, section):
             or section.get("scan_stopped") is not False
             or "cursor" not in section or section.get("cursor") is not None):
         return None
+    if type(descendant_budget) is not int or descendant_budget < 1:
+        return None
     candidates = section.get("candidates")
     if not isinstance(candidates, list):
+        return None
+    if len(candidates) > descendant_budget:
         return None
     seen = set()
     prev = None
@@ -417,24 +423,29 @@ def _descendant_section_verdict(wait, row, section):
     return (has_terminal, True)
 
 
-def _publication_ci_verdict(wait, row, evidence, *, ci_wait_descendants=False):
+def _publication_ci_verdict(wait, row, evidence, *, ci_wait_descendants=False,
+                            descendant_budget=None):
     """Assess exact and, when enabled, strict-descendant CI evidence.
 
     With ``ci_wait_descendants=False`` this is the exact-only observation:
     any descendant section is rejected and descendant evidence never makes a
     waiter due or pending. With ``ci_wait_descendants=True`` a verified exact
     terminal result is independently sufficient due even when descendant
-    coverage is absent or invalid, and a fully verified strict-descendant
-    terminal candidate is due even when the exact pin's state/status is
-    unknown, provided the descendant section's own bindings, proof, receipt,
-    and checks validate. Otherwise the response must carry a separate bounded
-    ``descendants`` observation bound to this item id/revision/holder, the
-    original snapshot id/digest/branch, and the canonical wait digest, with
-    its own complete/nontruncated/nonstopped/null-cursor coverage. Exact
+    coverage is absent, invalid, or over-budget, and a fully verified
+    strict-descendant terminal candidate is due even when the exact pin's
+    state/status is unknown, provided the descendant section's own bindings,
+    proof, receipt, and checks validate within the caller-supplied
+    per-observation ``descendant_budget``. Otherwise the response must carry
+    a separate bounded ``descendants`` observation bound to this item
+    id/revision/holder, the original snapshot id/digest/branch, and the
+    canonical wait digest, with its own
+    complete/nontruncated/nonstopped/null-cursor coverage and at most
+    ``descendant_budget`` candidates assessed before any iteration. Exact
     pending alone is never pending when descendants are enabled: pending
     additionally requires the complete descendant view to prove no terminal
     candidate (a complete empty view or all complete nonterminal candidate
-    views). Missing or incomplete descendant data never justifies pending.
+    views). Missing, invalid-bound, over-budget, or incomplete descendant
+    data never justifies pending.
     """
     if ci_wait_descendants is False:
         return _publication_ci_exact_verdict(wait, row, evidence)
@@ -454,7 +465,8 @@ def _publication_ci_verdict(wait, row, evidence, *, ci_wait_descendants=False):
         return "due"
     if set(evidence) != fields:
         return None
-    section = _descendant_section_verdict(wait, row, evidence.get("descendants"))
+    section = _descendant_section_verdict(wait, row, evidence.get("descendants"),
+                                           descendant_budget=descendant_budget)
     if section is None:
         return None
     has_terminal, _ = section
@@ -578,6 +590,7 @@ def project_ready(catalog: dict, *, role: str, capacity_limit: int,
                   publication_ci_branch: str | None = None,
                   publication_ci_budget: int | None = None,
                   ci_wait_descendants: bool | None = None,
+                  publication_ci_descendant_budget: int | None = None,
                   proposal_merged_status_lookup=None,
                   proposal_merged_budget: int | None = None) -> dict:
     """Project ready candidates with bounded, preparation-only wait evidence slices.
@@ -669,14 +682,17 @@ def project_ready(catalog: dict, *, role: str, capacity_limit: int,
     an exact request carrying the snapshot and digest, branch, item id/revision,
     holder, SHA-256 digest of the normalized stored wait, and the explicit
     strict-boolean ``ci_wait_descendants`` policy (never a silent exact-only
-    default; the configured runtime default does not apply here). Its response must
+    default; the configured runtime default does not apply here), plus the
+    explicit positive ``publication_ci_descendant_budget`` bound when
+    ``ci_wait_descendants`` is true. Its response must
     have exactly ``snapshot``, ``publication_state``, ``receipt_matches``,
     ``publication``, ``status``, ``publication_outcome``, ``complete``,
     ``truncated``, ``scan_stopped`` and ``cursor`` when ``ci_wait_descendants``
     is false, with no descendant section accepted. When ``ci_wait_descendants``
     is true the response must carry exactly those exact fields plus a separate
-    bounded ``descendants`` observation; receipt-pinned ``ci`` semantics never
-    change. ``snapshot`` is exactly
+    bounded ``descendants`` observation with at most
+    ``publication_ci_descendant_budget`` candidates; receipt-pinned ``ci``
+    semantics never change. ``snapshot`` is exactly
     ``{id, code_digest}``. ``receipt_matches`` is the complete count of immutable
     receipts matching the exact snapshot/digest/branch tuple; count one returns
     that unique receipt. Complete views require ``complete=True``,
@@ -727,9 +743,12 @@ def project_ready(catalog: dict, *, role: str, capacity_limit: int,
     Every binding and every check row is validated with the same
     ``mizu.ci_waits`` terminal semantics; duplicates, out-of-order ids,
     wrong-SHA rows, or any missing, ambiguous, malformed, incomplete,
-    mismatched, or unavailable descendant evidence is unsupported. A verified
-    exact terminal result is independently sufficient due even when descendant
-    coverage is absent or invalid, and a fully verified strict-descendant
+    mismatched, unavailable, over-budget, or missing-bound descendant evidence
+    is unsupported, with ``len(candidates)`` enforced against
+    ``publication_ci_descendant_budget`` before any candidate is assessed. A
+    verified exact terminal result is independently sufficient due even when
+    descendant coverage is absent, invalid, or over-budget, and a fully verified
+    strict-descendant
     terminal candidate is due even when the exact pin's state/status is
     unknown, provided the descendant section's own bindings, proof, receipt,
     and checks validate. Exact pending alone is never pending
@@ -740,8 +759,12 @@ def project_ready(catalog: dict, *, role: str, capacity_limit: int,
     ``approved_queued`` pin with missing descendant coverage is unsupported,
     not pending. The
     ``publication_ci`` slice spends no other wait budget and performs no queue
-    replay. The observer bounds its own receipt/status scans; the explicit
-    ``publication_ci_budget`` bounds calls, one per valid visible candidate. Each
+    replay. The observer bounds its own receipt/status scans and must honor the
+    explicit positive ``publication_ci_descendant_budget`` while enumerating
+    descendants. The projection also rejects a returned candidate list larger
+    than that bound before validating individual rows. The separate explicit
+    ``publication_ci_budget`` bounds calls, one per valid visible candidate.
+    Each
     candidate is looked up at most once per invocation, with candidate ordering
     preserved and pagination/capacity unchanged. The read is synchronous,
     with no durable request or cancellation state; retrying starts a new exact
@@ -791,8 +814,10 @@ def project_ready(catalog: dict, *, role: str, capacity_limit: int,
     cursor does not mean every supplied candidate was counted. Raising
     ``replay_budget``, ``outside_fact_budget``, ``ci_budget``,
     ``publication_ci_budget`` or ``proposal_merged_budget`` on a later call can
-    evaluate more lower-priority waits of those kinds; missing or invalid evidence remains
-    unsupported regardless of budget. ``deadline`` waits never require a budget
+    evaluate more lower-priority waits of those kinds. Raising
+    ``publication_ci_descendant_budget`` allows more descendant candidates per
+    observation; missing or invalid evidence remains unsupported regardless of
+    budget. ``deadline`` waits never require a budget
     or configuration: a later call with a valid ``current_time`` re-evaluates
     them without extra budget.
 
@@ -846,7 +871,11 @@ def project_ready(catalog: dict, *, role: str, capacity_limit: int,
     work is separately bounded by the explicit positive ``publication_ci_budget``,
     one unit per visible valid waiter, and requires a callable lookup plus a
     configured valid ``publication_ci_branch`` and an explicit strict-boolean
-    ``ci_wait_descendants`` policy carried in the exact lookup request. It uses the same deterministic
+    ``ci_wait_descendants`` policy carried in the exact lookup request. When
+    ``ci_wait_descendants`` is true it additionally requires an explicit
+    positive ``publication_ci_descendant_budget`` carried in the same request
+    to bound ``len(descendants.candidates)`` per observation. It uses the same
+    deterministic
     ordering as output; lower-priority waiters are unsupported after exhaustion,
     while invisible rows spend no budget or lookup. Proposal-merge status reads
     are bounded independently by positive ``proposal_merged_budget`` and a
@@ -915,6 +944,12 @@ def project_ready(catalog: dict, *, role: str, capacity_limit: int,
         raise ConversionError("invalid ready-work publication_ci branch policy")
     if ci_wait_descendants is not None and type(ci_wait_descendants) is not bool:
         raise ConversionError("invalid ready-work publication_ci descendants policy")
+    if (publication_ci_descendant_budget is not None
+            and type(publication_ci_descendant_budget) is not int):
+        raise ConversionError("invalid ready-work publication_ci descendant budget")
+    if (publication_ci_descendant_budget is not None
+            and publication_ci_descendant_budget < 0):
+        raise ConversionError("invalid ready-work publication_ci descendant budget")
     try:
         current_moment = (timestamp(current_time, "ready-work current_time")
                           if current_time is not None else None)
@@ -1056,6 +1091,12 @@ def project_ready(catalog: dict, *, role: str, capacity_limit: int,
         if type(ci_wait_descendants) is not bool:
             raise ConversionError(
                 "ready-work publication_ci waits require an explicit ci_wait_descendants policy")
+        if ci_wait_descendants is True and (
+                publication_ci_descendant_budget is None
+                or type(publication_ci_descendant_budget) is not int
+                or publication_ci_descendant_budget < 1):
+            raise ConversionError(
+                "ready-work publication_ci waits require a positive descendant budget")
         try:
             from mizu import vcs
             vcs.check_branch(publication_ci_branch)
@@ -1254,6 +1295,9 @@ def project_ready(catalog: dict, *, role: str, capacity_limit: int,
                        "rev": row["rev"], "holder": row["holder"],
                        "wait_digest": hashlib.sha256(canonical(validated_wait)).hexdigest(),
                        "ci_wait_descendants": ci_wait_descendants}
+            if ci_wait_descendants is True:
+                request["publication_ci_descendant_budget"] = (
+                    publication_ci_descendant_budget)
             try:
                 evidence = publication_ci_status_lookup(request)
             except Exception:
@@ -1261,7 +1305,8 @@ def project_ready(catalog: dict, *, role: str, capacity_limit: int,
                 continue
             verdict = _publication_ci_verdict(
                 validated_wait, row, evidence,
-                ci_wait_descendants=ci_wait_descendants)
+                ci_wait_descendants=ci_wait_descendants,
+                descendant_budget=publication_ci_descendant_budget)
             if verdict == "due":
                 due_row = dict(row)
                 due_row["wait"] = wait
