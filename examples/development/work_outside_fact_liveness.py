@@ -30,6 +30,23 @@ def _observation_digest(observation: str) -> str:
     return hashlib.sha256(observation.encode("utf-8")).hexdigest()
 
 
+def outside_fact_queue_supported(queue_declarations: Mapping | None, queue: object) -> bool:
+    """Report whether ``queue`` declares outside-fact index support.
+
+    A queue is supported only when its declaration carries a ``body``
+    string field, an ``outside_fact_digest`` digest field, and an
+    ``outside_fact_digest`` query index. Any missing declaration,
+    unconfigured queue name, or non-mapping declaration table is
+    unsupported.
+    """
+    declaration = queue_declarations.get(queue) if isinstance(queue_declarations, Mapping) else None
+    fields = getattr(declaration, "fields", None)
+    return (isinstance(fields, Mapping)
+            and getattr(fields.get("body"), "type", None) == "string"
+            and getattr(fields.get("outside_fact_digest"), "type", None) == "digest"
+            and "outside_fact_digest" in getattr(declaration, "query_indexes", ()))
+
+
 def observe_outside_fact(queue_query: work_view.QueueQuery, waiter_id: str, schema: dict,
                          queue_declarations: Mapping, *,
                          snapshot_lookup: work_view.FactLookup | None = None,
@@ -68,12 +85,7 @@ def observe_outside_fact_wait(queue_query: work_view.QueueQuery, wait: object,
                               queue_declarations: Mapping) -> dict:
     """Observe one already validated wait without rereading its work thread."""
     queue, observation = _wait_observation(wait)
-    declaration = queue_declarations.get(queue) if isinstance(queue_declarations, Mapping) else None
-    fields = getattr(declaration, "fields", None)
-    if (not isinstance(fields, Mapping)
-            or getattr(fields.get("body"), "type", None) != "string"
-            or getattr(fields.get("outside_fact_digest"), "type", None) != "digest"
-            or "outside_fact_digest" not in getattr(declaration, "query_indexes", ())):
+    if not outside_fact_queue_supported(queue_declarations, queue):
         return {"status": "unknown", "reason": "unsupported_queue"}
     digest = _observation_digest(observation)
     args = {"queue": queue, "query": {

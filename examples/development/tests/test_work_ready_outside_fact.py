@@ -192,6 +192,24 @@ class UnknownTests(_ReadyOutsideCase):
         # Unsupported declaration performs no queue query.
         self.assert_scopes()
 
+    def test_only_unsupported_needs_no_budget_or_query(self):
+        unsupported = outside_wait("questions", "Release installed")
+        open_id = "wi_" + "a" * 32
+        open_entry = entry_for(open_id, status="open", holder=WORKER,
+                               wait=None, seed="open", ident="open")
+        entries = [entry_for(WAITER, wait=unsupported), open_entry]
+        for budget in (None, 0):
+            for query in (self.query, None):
+                kwargs = {"queue_query": query}
+                if budget is not None:
+                    kwargs["outside_fact_budget"] = budget
+                result = self.ready(entries, **kwargs)
+                self.assertFalse(result["coverage_complete"])
+                self.assertEqual(result["unsupported_count"], 1)
+                self.assertEqual(result["total"], 1)
+                self.assertEqual([item["id"] for item in result["items"]], [open_id])
+                self.assert_scopes()
+
     def test_unsupported_queue_does_not_consume_budget(self):
         self.notice("Release installed")
         unsupported = outside_wait("questions", "Release installed")

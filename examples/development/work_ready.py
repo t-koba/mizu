@@ -11,7 +11,11 @@ from convert_work import ConversionError, ITEM_ID, MESSAGE_ID, canonical, timest
 from mizu.work_item_seed import MAX_ORIGIN_CHARS
 from mizu.work_item_waits import stored_wait as validate_stored_wait
 from work_object_waits import exact_work_reader, object_wait_target
-from work_outside_fact_liveness import _wait_observation, observe_outside_fact_wait
+from work_outside_fact_liveness import (
+    _wait_observation,
+    observe_outside_fact_wait,
+    outside_fact_queue_supported,
+)
 import work_view
 
 MAX_PAGE_ROWS = 100
@@ -841,14 +845,17 @@ def project_ready(catalog: dict, *, role: str, capacity_limit: int,
     bounded separately by the explicit caller-supplied ``outside_fact_budget``:
     one unit per supported-queue observation attempt, consumed in the same
     ordering key as returned rows, independent of catalog enumeration and of
-    ``replay_budget``. When relevant outside-fact candidates are present the
+    ``replay_budget``. When supported outside-fact candidates are present the
     budget must be an explicit positive integer (no environment default); after
     exhaustion the lower-priority relevant outside-fact waits are unsupported
-    while known no-wait results are kept. Unsupported queue declarations (a
-    queue lacking the required ``body`` string, digest field, or
-    ``outside_fact_digest`` index) perform no queue query and spend no budget,
-    but still leave coverage incomplete. Invisible items never consume
-    outside-fact budget or queries. Missing, malformed, or unavailable
+    while known no-wait results are kept. Unsupported or unconfigured queue
+    declarations (a queue lacking the required ``body`` string, digest field,
+    or ``outside_fact_digest`` index) perform no queue query and spend no
+    budget, but still leave coverage incomplete. When the supplied declaration
+    mapping shows no supported waiter, no budget or queue query is required;
+    a missing mapping remains invalid configuration for a syntactically valid
+    outside-fact waiter. Invisible items never consume outside-fact budget or
+    queries. Missing, malformed, or unavailable
     outside-fact evidence stays unsupported regardless of budget. Missing or
     invalid required budget/configuration raises ``ConversionError``; it never
     implies that a waiter is pending. ``outside_fact_budget`` never pays for
@@ -1010,8 +1017,11 @@ def project_ready(catalog: dict, *, role: str, capacity_limit: int,
                 if validated_wait != wait_value:
                     continue
                 try:
-                    _wait_observation(validated_wait)
+                    queue, _ = _wait_observation(validated_wait)
                 except Exception:
+                    continue
+                if (isinstance(queue_declarations, Mapping)
+                        and not outside_fact_queue_supported(queue_declarations, queue)):
                     continue
                 has_outside_fact = True
                 validated_outside_waits[row["id"]] = validated_wait
