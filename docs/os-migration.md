@@ -11,26 +11,42 @@ Stage 3 is **not complete**. `Project.work_items` and the `src/mizu/work_items.p
 runtime readiness and prompt projections still consume that store. The
 queue-backed `examples/development/work_ready.py` remains a conservative
 pre-cutover projection: it covers role-visible no-wait items, a bounded
-`object_resolved` slice for blocked/held-doing waiters, and a preparation-only
-exact `code_change` slice for blocked/held-doing waiters. That object slice
-requires an explicit replay budget and exact non-consuming waiter/target
-replay; a terminal `done`/`dropped` target is due, an active target is pending,
-and absent, malformed or unavailable evidence is excluded with incomplete
-coverage. The `code_change` slice takes an explicit `current_snapshot_id` and
-uses only the injected trusted `snapshot_lookup` to fetch that exact snapshot.
-The stored wait must match the validated `code_change` shape (including
-optional validated `smoke_refs`); extra or malformed fields exclude with
-incomplete coverage. An equal `code_digest` proves pending and excludes
-without coverage loss; a different digest proves changed code and includes as
-due preserving the recorded `blocked`/`doing` status and wait. Missing, malformed,
-unavailable, mismatched or untrusted binding evidence excludes with
-incomplete coverage without spending replay budget or touching the queue.
+`object_resolved` slice for blocked/held-doing waiters, a preparation-only
+exact `code_change` slice for blocked/held-doing waiters, and a bounded
+preparation-only exact `outside_fact` slice for blocked/held-doing waiters.
+That object slice requires an explicit replay budget and exact non-consuming
+waiter/target replay; a terminal `done`/`dropped` target is due, an active
+target is pending, and absent, malformed or unavailable evidence is excluded
+with incomplete coverage. The `code_change` slice takes an explicit
+`current_snapshot_id` and uses only the injected trusted `snapshot_lookup` to
+fetch that exact snapshot. The stored wait must match the validated
+`code_change` shape (including optional validated `smoke_refs`); extra or
+malformed fields exclude with incomplete coverage. An equal `code_digest`
+proves pending and excludes without coverage loss; a different digest proves
+changed code and includes as due preserving the recorded `blocked`/`doing`
+status and wait. Missing, malformed, unavailable, mismatched or untrusted
+binding evidence excludes with incomplete coverage without spending replay
+budget or touching the queue. The `outside_fact` slice takes explicit queue
+declarations and a separate explicit `outside_fact_budget` (one unit per
+visible outside-fact candidate; missing required budget/query/declarations
+rejects the call) and uses only
+`work_outside_fact_liveness.observe_outside_fact_wait` with the injected
+trusted, authorized, non-consuming queue query to read the wait-named queue's
+declared `body.outside_fact_digest` index for the SHA-256 of the exact UTF-8
+observation; the message's stored `outside_fact_digest` and verbatim `body.body`
+must both match, and the author must be `host` or `operator`. Only exactly one due live match is due and
+included preserving the recorded `blocked`/`doing` status and wait; unknown, no
+match, missing or malformed index/digest, duplicate/ambiguous, removed/pending,
+or unavailable evidence excludes with incomplete coverage, never inferring
+source-wide absence or turning unknown into pending/due, and spending no `replay_budget`.
 `coverage_complete` describes only handling of the supplied validated catalog
 candidates; `source_coverage_proved` is always false because the advisory
 catalog does not prove a complete source inventory. For
 `done` targets, replay validates the recorded terminal structure and bundle
 format, not retained snapshot acceptance or CI; the dedicated store remains
-authoritative. All other wait kinds remain unsupported. The projection does not use
+authoritative. The `outside_fact` slice never reuses or spends `replay_budget`, and
+`replay_budget` never pays for outside-fact queries. All other wait kinds remain
+unsupported. The projection does not use
 standalone liveness/plan outputs as readiness authority, apply `reopen`/`manual`, append,
 change status, deliver, acknowledge, wake, or alter runtime readiness; it
 remains `runtime_parity=false` and is not a runtime switch or cutover. The

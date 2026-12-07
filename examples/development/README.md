@@ -186,7 +186,8 @@ nothing here specially.
   not wired into runtime retention or an authority switch. `work_ready.py`
   projects the globally catalogued no-wait cohort (role-visible open work
   and held doing work) plus a bounded, preparation-only `object_resolved`
-  slice and a preparation-only exact `code_change` slice, preserving role
+  slice, a preparation-only exact `code_change` slice, and a bounded,
+  preparation-only exact `outside_fact` slice, preserving role
   visibility, doing capacity and bounded cursors. A
   visible blocked or held-doing waiter with an exact `object_resolved`
   work-item subject is revalidated through a readiness-specific exact replay;
@@ -214,7 +215,19 @@ nothing here specially.
   proves changed code and includes as due, preserving the recorded
   `blocked`/`doing` status and wait. Missing, malformed, unavailable,
   mismatched or untrusted binding evidence excludes with
-  `coverage_complete=false`. All other
+  `coverage_complete=false`. A visible blocked or held-doing waiter with an
+  validated `outside_fact` wait is decided only by
+  `work_outside_fact_liveness.observe_outside_fact_wait` with the injected
+  trusted, authorized, non-consuming `queue_query` and the caller-supplied
+  queue declarations: only the wait-named queue's declared
+  `body.outside_fact_digest` index is queried for the SHA-256 of the exact
+  UTF-8 `observation`, the stored digest and verbatim `body.body` text must
+  both match, and the author must be `host` or `operator`. Only exactly one
+  due live match is due and included preserving the recorded `blocked`/`doing`
+  status and wait; unknown, no match, missing or malformed index/digest,
+  duplicate/ambiguous, removed/pending, or unavailable evidence excludes with
+  `coverage_complete=false`, never inferring source-wide absence or turning
+  unknown into pending/due, and spending no `replay_budget`. All other
   wait kinds stay unsupported, never promoted from missing evidence. For
   `done` targets, the replay validates recorded terminal structure and
   proof-bundle format, not retained snapshot acceptance or CI; the dedicated
@@ -224,7 +237,14 @@ nothing here specially.
   remaining relevant object waits are
   unsupported while known no-wait results are kept. `code_change` candidates
   never consume `replay_budget` or queue queries, and no snapshot lookup runs
-  when no role-visible blocked or held-doing `code_change` waiter exists. The budget is spent in the
+  when no role-visible blocked or held-doing `code_change` waiter exists.
+  The caller separately supplies an explicit positive `outside_fact_budget`
+  (one unit per visible `outside_fact` candidate) when outside-fact waits are
+  present; missing budget, queue query or declarations rejects the projection
+  call rather than proving pending. After exhaustion, remaining outside-fact
+  waits are unsupported while known no-wait results are kept. `outside_fact_budget`
+  never pays for object-wait replay and `replay_budget` never pays for
+  outside-fact queries. Each budget is spent in the
   same status, normalized UTC-microsecond creation-time and item-id order as
   returned rows, independent of catalog enumeration; lower-priority waits are
   the first left unsupported when the budget runs out. Invisible items never
@@ -232,7 +252,8 @@ nothing here specially.
   role and capacity filters; `overflow_count` and `truncated` page that proven
   subset. When `coverage_complete=false`, an exhausted cursor does not establish
   a complete ready-candidate count because unsupported waits are excluded.
-  Increase `replay_budget` on a later call to evaluate more lower-priority waits;
+  Increase `replay_budget` or `outside_fact_budget` on a later call to evaluate
+  more lower-priority waits of that kind;
   missing or invalid evidence remains unsupported regardless of budget.
   The catalog and exact replays are not one atomic
   snapshot; concurrent queue changes can stale the projection, so rerun before

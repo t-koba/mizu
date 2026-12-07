@@ -369,7 +369,8 @@ row or null `message`, an inconsistent page, or no valid replay leaves history
 and wait state unknown. Do not infer absence or satisfaction; keep the item
 visible. Queue storage itself does not decide which facts satisfy a wait or
 project a ready-work set. The separate `work_ready.py` pre-cutover projection
-applies only its documented no-wait and bounded object-resolved rules; it is
+applies only its documented no-wait, bounded object-resolved, exact code-change,
+and bounded exact outside-fact rules; it is
 non-atomic, read-only, and not runtime readiness.
 
 ### Object-wait registration
@@ -436,7 +437,17 @@ validates terminal structure and proof-bundle format, not retained snapshot or
 CI acceptance. This projection preserves the recorded status and does not
 consume this diagnostic or perform a resolution, wake, or reopen. Unknown or
 incomplete evidence stays excluded with incomplete coverage; runtime parity
-remains false.
+remains false. Separately, `work_ready.py` includes a blocked or held-doing
+outside-fact waiter only when `work_outside_fact_liveness.observe_outside_fact_wait`
+with the injected trusted, authorized, non-consuming queue query and the
+caller-supplied queue declarations proves exactly one due live `host`/`operator`
+match on the wait-named queue's declared `body.outside_fact_digest` index with
+verbatim body agreement, within an explicit separate `outside_fact_budget` (one
+unit per relevant waiter) that never spends `replay_budget`. Unknown, no match,
+missing or malformed index/digest, duplicate/ambiguous, removed/pending, or
+unavailable evidence stays excluded with incomplete coverage, never inferring
+source-wide absence or turning unknown into pending/due; runtime parity remains
+false.
 
 `work_wait_resolutions.build_object_wait_resolution(queue_query, waiter_id,
 schema, snapshot_lookup=..., message_lookup=...)` replays the blocked waiter and

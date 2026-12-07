@@ -1,6 +1,7 @@
 """Conservative, pre-cutover queue projection of role-ready work candidates."""
 from __future__ import annotations
 
+from collections.abc import Mapping
 import datetime as dt
 import heapq
 import re
@@ -9,6 +10,7 @@ from convert_work import ConversionError, ITEM_ID, MESSAGE_ID, canonical, timest
 from mizu.work_item_seed import MAX_ORIGIN_CHARS
 from mizu.work_item_waits import stored_wait as validate_stored_wait
 from work_object_waits import exact_work_reader, object_wait_target
+from work_outside_fact_liveness import observe_outside_fact_wait
 import work_view
 
 MAX_PAGE_ROWS = 100
@@ -127,8 +129,10 @@ def project_ready(catalog: dict, *, role: str, capacity_limit: int,
                   queue_query=None, schema: dict | None = None,
                   snapshot_lookup=None, message_lookup=None,
                   replay_budget: int | None = None,
-                  current_snapshot_id: str | None = None) -> dict:
-    """Project ready candidates, with bounded object and code-change slices.
+                  current_snapshot_id: str | None = None,
+                  queue_declarations: Mapping | None = None,
+                  outside_fact_budget: int | None = None) -> dict:
+    """Project ready candidates, with bounded object, code-change, and outside-fact slices.
 
     The global catalog is mandatory. Open work and held doing work without a
     wait are decided exactly. Role-visible blocked or wait-bearing doing work
@@ -154,10 +158,25 @@ def project_ready(catalog: dict, *, role: str, capacity_limit: int,
     unavailable, mismatched or untrusted binding evidence excludes that
     candidate with coverage incomplete, never promoting it. The code-change
     slice spends no object-wait ``replay_budget`` and performs no queue replay.
-    All other wait kinds stay unsupported, never promoted from missing
-    evidence. For ``done`` targets, replay validates the recorded terminal
-    structure and proof-bundle format, not retained snapshot acceptance or CI;
-    the dedicated store remains authoritative. No resolution planner output is
+    Role-visible blocked or held-doing work with a validated ``outside_fact`` wait
+    has a separate preparation-only exact observation that queries only the
+    wait-named queue's declared ``body.outside_fact_digest`` index via
+    ``work_outside_fact_liveness.observe_outside_fact_wait`` with the injected
+    trusted, authorized, non-consuming ``queue_query`` and the caller-supplied
+    ``queue_declarations``: the SHA-256 of the exact UTF-8 ``observation`` text
+    must match the declared digest index, the stored row's digest and verbatim
+    ``body.body`` text must both match, and the author must be ``host`` or
+    ``operator``. Only exactly one due live match is due and included preserving
+    the recorded ``blocked``/``doing`` status and wait; unknown, no match,
+    missing or malformed index/digest, duplicate/ambiguous, removed/pending, or
+    unavailable evidence excludes that candidate with coverage incomplete, never
+    promoting it and never inferring source-wide absence or turning unknown
+    into pending/due. The outside-fact slice spends no object-wait
+    ``replay_budget`` and performs no work-thread replay. All other wait kinds
+    stay unsupported, never promoted from missing evidence. For ``done``
+    targets, replay validates the recorded terminal structure and
+    proof-bundle format, not retained snapshot acceptance or CI; the dedicated
+    store remains authoritative. No resolution planner output is
     readiness authority, and no ``reopen``/``manual`` transition is performed
     here; returned rows preserve the currently recorded status.
 
@@ -168,8 +187,9 @@ def project_ready(catalog: dict, *, role: str, capacity_limit: int,
     ``overflow_count`` and ``truncated`` describe pagination within that proven
     subset, starting after ``cursor``; if coverage is incomplete, an exhausted
     cursor does not mean every supplied candidate was counted. Raising
-    ``replay_budget`` on a later call can evaluate more lower-priority waits;
-    missing or invalid evidence remains unsupported regardless of budget.
+    ``replay_budget`` or ``outside_fact_budget`` on a later call can evaluate
+    more lower-priority waits of that kind; missing or invalid evidence remains
+    unsupported regardless of budget.
 
     Extra proof work is bounded by the explicit caller-supplied ``replay_budget``:
     one unit per relevant object-wait candidate. When relevant candidates are
@@ -184,8 +204,21 @@ def project_ready(catalog: dict, *, role: str, capacity_limit: int,
     ``code_change`` candidates never consume budget or queue queries: they are
     decided only by the exact ``current_snapshot_id`` binding above, and no
     snapshot lookup runs when no role-visible blocked or held-doing
-    ``code_change`` waiter exists. This is advisory migration evidence, not a
-    runtime or authority switch.
+    ``code_change`` waiter exists. Extra outside-fact observation work is
+    bounded separately by the explicit caller-supplied ``outside_fact_budget``:
+    one unit per visible ``outside_fact`` candidate, consumed in the same ordering
+    key as returned rows, independent of catalog enumeration and of
+    ``replay_budget``. When relevant outside-fact candidates are present the
+    budget must be an explicit positive integer (no environment default); after
+    exhaustion the lower-priority relevant outside-fact waits are unsupported
+    while known no-wait results are kept. Invisible items never consume
+    outside-fact budget or queries. Missing, malformed, or unavailable
+    outside-fact evidence stays unsupported regardless of budget. Missing or
+    invalid required budget/configuration raises ``ConversionError``; it never
+    implies that a waiter is pending. ``outside_fact_budget`` never pays for
+    object-wait replay (nor does
+    ``replay_budget`` pay for outside-fact queries). This is advisory migration
+    evidence, not a runtime or authority switch.
     The global catalog and the exact waiter/target replays are not one atomic
     snapshot; concurrent queue changes can stale a result, so rerun before a
     separate action. The projection is pure: no writes, reconciliation, status
@@ -219,6 +252,12 @@ def project_ready(catalog: dict, *, role: str, capacity_limit: int,
         raise ConversionError("invalid ready-work replay budget")
     if replay_budget is not None and replay_budget < 0:
         raise ConversionError("invalid ready-work replay budget")
+    if queue_declarations is not None and not isinstance(queue_declarations, Mapping):
+        raise ConversionError("invalid ready-work queue declarations")
+    if outside_fact_budget is not None and type(outside_fact_budget) is not int:
+        raise ConversionError("invalid ready-work outside-fact budget")
+    if outside_fact_budget is not None and outside_fact_budget < 0:
+        raise ConversionError("invalid ready-work outside-fact budget")
     after = _cursor_key(cursor)
     doing_in_use = sum(
         isinstance(entry, dict) and isinstance(entry.get("view"), dict)
@@ -242,6 +281,7 @@ def project_ready(catalog: dict, *, role: str, capacity_limit: int,
         return holder in (None, role)
     has_relevant = False
     has_code_change = False
+    has_outside_fact = False
     for view, row, key in parsed:
         status, holder = row["status"], row["holder"]
         if not _visible(status, holder):
@@ -249,6 +289,10 @@ def project_ready(catalog: dict, *, role: str, capacity_limit: int,
         if status != "blocked" and view.get("wait") is None:
             continue
         wait_value = view.get("wait")
+        if isinstance(wait_value, dict) and wait_value.get("kind") == "outside_fact":
+            if status in ("blocked", "doing"):
+                has_outside_fact = True
+            continue
         if isinstance(wait_value, dict) and wait_value.get("kind") == "code_change":
             if status in ("blocked", "doing"):
                 has_code_change = True
@@ -266,11 +310,19 @@ def project_ready(catalog: dict, *, role: str, capacity_limit: int,
             raise ConversionError("ready-work object waits require a queue query")
         if not isinstance(schema, dict):
             raise ConversionError("ready-work object waits require a declared schema")
-        parsed.sort(key=lambda candidate: candidate[2])
-    elif has_code_change:
+    if has_outside_fact:
+        if (outside_fact_budget is None or type(outside_fact_budget) is not int
+                or outside_fact_budget < 1):
+            raise ConversionError("ready-work outside-fact waits require a positive outside-fact budget")
+        if queue_query is None or not callable(queue_query):
+            raise ConversionError("ready-work outside-fact waits require a queue query")
+        if not isinstance(queue_declarations, Mapping):
+            raise ConversionError("ready-work outside-fact waits require queue declarations")
+    if has_relevant or has_code_change or has_outside_fact:
         parsed.sort(key=lambda candidate: candidate[2])
     read_item = exact_work_reader(queue_query) if has_relevant else None
     remaining = replay_budget if replay_budget is not None else 0
+    remaining_outside = outside_fact_budget if outside_fact_budget is not None else 0
     unsupported = total = eligible = ordering_fallback_count = 0
     selected = []
     snapshot_lookup_attempted = False
@@ -332,6 +384,33 @@ def project_ready(catalog: dict, *, role: str, capacity_limit: int,
                 unsupported += 1
                 continue
             if snapshot_code_digest == baseline:
+                continue
+            due_row = dict(row)
+            due_row["wait"] = wait
+            select(due_row, key)
+            continue
+        if isinstance(wait, dict) and wait.get("kind") == "outside_fact":
+            if remaining_outside < 1:
+                unsupported += 1
+                continue
+            remaining_outside -= 1
+            try:
+                observation = observe_outside_fact_wait(queue_query, wait, queue_declarations)
+            except ConversionError:
+                unsupported += 1
+                continue
+            except Exception:
+                # Unreadable observation evidence never promotes a waiter; keep known rows.
+                unsupported += 1
+                continue
+            if (not isinstance(observation, dict)
+                    or observation.get("status") != "due"
+                    or observation.get("reason") != "single_due_match"):
+                unsupported += 1
+                continue
+            candidate = observation.get("candidate")
+            if not isinstance(candidate, str) or MESSAGE_ID.fullmatch(candidate) is None:
+                unsupported += 1
                 continue
             due_row = dict(row)
             due_row["wait"] = wait
