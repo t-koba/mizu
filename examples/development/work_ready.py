@@ -812,12 +812,15 @@ def project_ready(catalog: dict, *, role: str, capacity_limit: int,
     ``current_time`` instant above, and no wall-clock, time, or environment
     read ever supplies it. Extra outside-fact observation work is
     bounded separately by the explicit caller-supplied ``outside_fact_budget``:
-    one unit per visible ``outside_fact`` candidate, consumed in the same ordering
-    key as returned rows, independent of catalog enumeration and of
+    one unit per supported-queue observation attempt, consumed in the same
+    ordering key as returned rows, independent of catalog enumeration and of
     ``replay_budget``. When relevant outside-fact candidates are present the
     budget must be an explicit positive integer (no environment default); after
     exhaustion the lower-priority relevant outside-fact waits are unsupported
-    while known no-wait results are kept. Invisible items never consume
+    while known no-wait results are kept. Unsupported queue declarations (a
+    queue lacking the required ``body`` string, digest field, or
+    ``outside_fact_digest`` index) perform no queue query and spend no budget,
+    but still leave coverage incomplete. Invisible items never consume
     outside-fact budget or queries. Missing, malformed, or unavailable
     outside-fact evidence stays unsupported regardless of budget. Missing or
     invalid required budget/configuration raises ``ConversionError``; it never
@@ -1167,17 +1170,29 @@ def project_ready(catalog: dict, *, role: str, capacity_limit: int,
             if remaining_outside < 1:
                 unsupported += 1
                 continue
-            remaining_outside -= 1
             try:
                 observation = observe_outside_fact_wait(
                     queue_query, validated_wait, queue_declarations)
             except ConversionError:
+                # A supported-queue observation was attempted; charge the unit
+                # so the failure cannot be retried for free.
+                remaining_outside -= 1
                 unsupported += 1
                 continue
             except Exception:
                 # Unreadable observation evidence never promotes a waiter; keep known rows.
+                # A supported-queue observation was attempted; charge the unit.
+                remaining_outside -= 1
                 unsupported += 1
                 continue
+            if (isinstance(observation, dict)
+                    and observation.get("status") == "unknown"
+                    and observation.get("reason") == "unsupported_queue"):
+                # Unsupported declarations perform no queue query; spend no budget.
+                unsupported += 1
+                continue
+            # A supported-queue observation was attempted; charge the one unit.
+            remaining_outside -= 1
             if (not isinstance(observation, dict)
                     or observation.get("status") != "due"
                     or observation.get("reason") != "single_due_match"):

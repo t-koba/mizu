@@ -374,9 +374,12 @@ nothing here specially.
   `deadline` candidates likewise never consume budget or queue queries and are
   decided only by the explicit `current_time` instant.
   The caller separately supplies an explicit positive `outside_fact_budget`
-  (one unit per visible `outside_fact` candidate) when outside-fact waits are
-  present; missing budget, queue query or declarations rejects the projection
-  call rather than proving pending. After exhaustion, remaining outside-fact
+  (one unit per supported-queue observation attempt) when outside-fact waits
+  are present; missing budget, queue query or declarations rejects the
+  projection call rather than proving pending. Unsupported queue declarations
+  (a queue lacking the required `body` string, digest field, or
+  `outside_fact_digest` index) perform no queue query and spend no budget but
+  still leave coverage incomplete. After exhaustion, remaining outside-fact
   waits are unsupported while known no-wait results are kept. `outside_fact_budget`
   never pays for object-wait replay and `replay_budget` never pays for
   outside-fact queries. The caller separately supplies an explicit positive

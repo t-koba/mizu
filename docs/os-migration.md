@@ -29,8 +29,9 @@ status and wait. Missing, malformed, unavailable, mismatched or untrusted
 binding evidence excludes with incomplete coverage without spending replay
 budget or touching the queue. The `outside_fact` slice takes explicit queue
 declarations and a separate explicit `outside_fact_budget` (one unit per
-visible outside-fact candidate; missing required budget/query/declarations
-rejects the call) and uses only
+supported-queue observation attempt; unsupported declarations perform no query
+and spend no budget but still leave coverage incomplete; missing required
+budget/query/declarations rejects the call) and uses only
 `work_outside_fact_liveness.observe_outside_fact_wait` with the injected
 trusted, authorized, non-consuming queue query to read the wait-named queue's
 declared `body.outside_fact_digest` index for the SHA-256 of the exact UTF-8

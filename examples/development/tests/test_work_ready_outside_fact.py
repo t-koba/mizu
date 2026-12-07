@@ -192,6 +192,25 @@ class UnknownTests(_ReadyOutsideCase):
         # Unsupported declaration performs no queue query.
         self.assert_scopes()
 
+    def test_unsupported_queue_does_not_consume_budget(self):
+        self.notice("Release installed")
+        unsupported = outside_wait("questions", "Release installed")
+        valid = outside_wait("notices", "Release installed")
+        # OTHER sorts before WAITER; input order is reversed to prove the
+        # unsupported declaration reserves no budget unit for itself.
+        entries = [
+            entry_for(WAITER, wait=valid, seed="valid", ident="valid"),
+            entry_for(OTHER, wait=unsupported, seed="bad", ident="bad"),
+        ]
+        result = self.ready(entries, outside_fact_budget=1)
+        self.assertFalse(result["coverage_complete"])
+        self.assertEqual(result["unsupported_count"], 1)
+        self.assertEqual(result["total"], 1)
+        self.assertEqual([item["id"] for item in result["items"]], [WAITER])
+        self.assertEqual(result["items"][0]["wait"], valid)
+        self.assert_scopes(("notices", {"field": "body.outside_fact_digest",
+                                        "value": outside_digest("Release installed")}))
+
     def test_malformed_observation_is_unsupported(self):
         wait = {"kind": "outside_fact", "queue": "notices", "observation": "   "}
         result = self.ready([entry_for(WAITER, wait=wait)], outside_fact_budget=1)
