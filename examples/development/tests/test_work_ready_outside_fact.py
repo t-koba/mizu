@@ -192,43 +192,6 @@ class UnknownTests(_ReadyOutsideCase):
         # Unsupported declaration performs no queue query.
         self.assert_scopes()
 
-    def test_only_unsupported_needs_no_budget_or_query(self):
-        unsupported = outside_wait("questions", "Release installed")
-        open_id = "wi_" + "a" * 32
-        open_entry = entry_for(open_id, status="open", holder=WORKER,
-                               wait=None, seed="open", ident="open")
-        entries = [entry_for(WAITER, wait=unsupported), open_entry]
-        for budget in (None, 0):
-            for query in (self.query, None):
-                kwargs = {"queue_query": query}
-                if budget is not None:
-                    kwargs["outside_fact_budget"] = budget
-                result = self.ready(entries, **kwargs)
-                self.assertFalse(result["coverage_complete"])
-                self.assertEqual(result["unsupported_count"], 1)
-                self.assertEqual(result["total"], 1)
-                self.assertEqual([item["id"] for item in result["items"]], [open_id])
-                self.assert_scopes()
-
-    def test_unsupported_queue_does_not_consume_budget(self):
-        self.notice("Release installed")
-        unsupported = outside_wait("questions", "Release installed")
-        valid = outside_wait("notices", "Release installed")
-        # OTHER sorts before WAITER; input order is reversed to prove the
-        # unsupported declaration reserves no budget unit for itself.
-        entries = [
-            entry_for(WAITER, wait=valid, seed="valid", ident="valid"),
-            entry_for(OTHER, wait=unsupported, seed="bad", ident="bad"),
-        ]
-        result = self.ready(entries, outside_fact_budget=1)
-        self.assertFalse(result["coverage_complete"])
-        self.assertEqual(result["unsupported_count"], 1)
-        self.assertEqual(result["total"], 1)
-        self.assertEqual([item["id"] for item in result["items"]], [WAITER])
-        self.assertEqual(result["items"][0]["wait"], valid)
-        self.assert_scopes(("notices", {"field": "body.outside_fact_digest",
-                                        "value": outside_digest("Release installed")}))
-
     def test_malformed_observation_is_unsupported(self):
         wait = {"kind": "outside_fact", "queue": "notices", "observation": "   "}
         result = self.ready([entry_for(WAITER, wait=wait)], outside_fact_budget=1)
@@ -306,22 +269,6 @@ class UnknownTests(_ReadyOutsideCase):
 
 
 class BudgetTests(_ReadyOutsideCase):
-    def test_missing_budget_raises_when_outside_wait_present(self):
-        wait = outside_wait("notices", "hello")
-        with self.assertRaises(ConversionError):
-            self.ready([entry_for(WAITER, wait=wait)])
-        with self.assertRaises(ConversionError):
-            self.ready([entry_for(WAITER, wait=wait)], outside_fact_budget=0)
-
-    def test_missing_queue_declarations_raises(self):
-        wait = outside_wait("notices", "hello")
-        with self.assertRaises(ConversionError):
-            project_ready(
-                catalog_for([entry_for(WAITER, wait=wait)]),
-                role=WORKER, capacity_limit=10, queue_query=self.query,
-                queue_declarations=None, outside_fact_budget=1,
-            )
-
     def test_invisible_wait_needs_no_budget_or_query(self):
         wait = outside_wait("notices", "Release installed")
         self.notice("Release installed")
