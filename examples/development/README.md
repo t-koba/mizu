@@ -378,7 +378,8 @@ nothing here specially.
   blocked holder wait; on refusal it exits 1 with no JSON and reruns from the waiter.
   The plan is neither external truth nor proof until appended by an authorized writer
   and queue-replayed; it does not append, resolve the wait, or prove a status change.
-  `--wait-results` requires the held waiter `--item` and excludes `--catalog`,
+  `--wait-results` requires exactly one held waiter `--item` and excludes
+  `--catalog`,
   `--status`, `--deliveries`, `--pages`, `--object-wait-liveness`,
   `--object-wait-resolution-plan`, `--outside-fact-liveness`, and
   `--outside-fact-resolution-plan`. It replays that one waiter through the exact `work`

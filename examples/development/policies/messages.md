@@ -646,7 +646,8 @@ message and reader contract stays the same.
 
 Only `host` can append; `role:worker` reads for handling and `host` reads to
 verify acknowledgements. `operator` has read access for the non-consuming
-`work_view.py --wait-results` query; that diagnostic does not record delivery.
+`work_view.py --wait-results` query; the CLI requires exactly one `--item` and
+the diagnostic does not record delivery.
 Other `queue_read`/`message_read` calls still record delivery. `host` remains the only
 appender; the separate existing `operator` removal grant is unchanged and unused by this
 diagnostic. Delivery wakes the worker to reconsider the wait,

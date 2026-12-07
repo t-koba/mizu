@@ -3982,6 +3982,26 @@ class PageRules(unittest.TestCase):
                 self.assertLessEqual(len(stderr.getvalue()), 1024)
                 call_cli.assert_not_called()
 
+    def test_wait_results_rejects_repeated_item_before_queue_access(self):
+        output, errors = io.StringIO(), io.StringIO()
+        with (
+            patch.object(VIEW, "declaration", side_effect=AssertionError("queue setup")) as declaration,
+            patch.object(VIEW, "query_queue", side_effect=AssertionError("queue read")) as query,
+            contextlib.redirect_stdout(output),
+            contextlib.redirect_stderr(errors),
+        ):
+            code = VIEW.main(["sample", "--item", ITEM_A, "--wait-results",
+                              "--item", ITEM_B])
+        self.assertEqual(code, 1)
+        self.assertEqual(output.getvalue(), "")
+        self.assertIn("work_view: --wait-results accepts only one --item", errors.getvalue())
+        declaration.assert_not_called()
+        query.assert_not_called()
+
+        # Item repetition remains the existing last-value behavior for unrelated modes.
+        parsed = VIEW.parser().parse_args(["sample", "--item", ITEM_A, "--item", ITEM_B])
+        self.assertEqual(parsed.item, ITEM_B)
+
     def test_cli_object_wait_resolution_plan_refuses_argument_conflicts(self):
         flag = "--object-wait-resolution-plan"
         conflicts = (("--catalog",), ("--status", "open"), ("--deliveries",),

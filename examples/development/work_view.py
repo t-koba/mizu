@@ -136,8 +136,8 @@ beginning. The plan is neither external truth nor proof until appended by an
 authorized writer and queue-replayed; it does not append, resolve the wait or prove a
 status change.
 
-``--wait-results`` requires the held waiter ``--item`` and
-excludes ``--catalog``, ``--status``, ``--deliveries`` (including ``--deliveries-for``),
+``--wait-results`` requires exactly one held waiter ``--item`` and excludes
+``--catalog``, ``--status``, ``--deliveries`` (including ``--deliveries-for``),
 ``--pages``, ``--object-wait-liveness``, ``--object-wait-resolution-plan``,
 ``--outside-fact-liveness`` and ``--outside-fact-resolution-plan``. It replays that one
 waiter through the exact work-item index, requires a current held ``blocked`` or
@@ -329,6 +329,15 @@ class Parser(argparse.ArgumentParser):
         raise ConversionError("argument error: " + bounded(message))
 
 
+class ItemAction(argparse.Action):
+    """Keep the last item value and record repeats for mode-specific validation."""
+
+    def __call__(self, parser, namespace, values, option_string=None):
+        setattr(namespace, self.dest, values)
+        setattr(namespace, "_item_occurrences",
+                getattr(namespace, "_item_occurrences", 0) + 1)
+
+
 def parser() -> argparse.ArgumentParser:
     cli_parser = Parser(description="Operator-only proof reader for declared work messages.")
     cli_parser.add_argument("project", help="Managed project name")
@@ -336,7 +345,7 @@ def parser() -> argparse.ArgumentParser:
                             help="Read page bound for history/catalog queries (1-64; default: 64)")
     cli_parser.add_argument("--catalog", action="store_true",
                             help="Inspect indexed advisory catalog evidence, optionally for one item")
-    cli_parser.add_argument("--item",
+    cli_parser.add_argument("--item", action=ItemAction,
                             help="Replay one indexed work item; with --catalog, filter to that item")
     cli_parser.add_argument("--deliveries", action="store_true",
                             help="With --item, show only your own delivery facts for selected events")
@@ -1875,6 +1884,8 @@ def project_by_id(queue_query: QueueQuery, item: str, schema: dict, *,
 def main(argv: list[str] | None = None) -> int:
     try:
         args = parser().parse_args(argv)
+        if args.wait_results and getattr(args, "_item_occurrences", 0) > 1:
+            raise ConversionError("--wait-results accepts only one --item")
         if not IDENTIFIER.fullmatch(args.project):
             raise ConversionError("invalid project name")
         if args.object_wait_resolution_plan:
