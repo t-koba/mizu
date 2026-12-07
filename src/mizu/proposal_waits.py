@@ -315,12 +315,10 @@ def _selected(context, tokens):
     if len(set(tokens)) != len(tokens) or any(token not in allowed for token in tokens):
         raise Denied("Proposal token is not in this unit's manifest")
     entries = [allowed[token] for token in tokens]
+    # Acknowledgement records receipt of the exact host-delivered envelope.
+    # Current waiter/source checks belong to resolution and new-delivery paths,
+    # not to settlement after the holder has acted on this event.
     for entry in entries:
-        envelope, _ = shared.get(entry.record_id, expected_digest=entry.record_digest)
-        item = store.current(envelope["subject"]["work_item"])
-        if (item["status"] not in ("blocked", "doing") or item["holder"] != context.role.name
-                or envelope != _envelope(item)):
-            raise Denied("Proposal waiter revision or holder changed")
         shared.received(context.role.name, entry.record_id, entry.record_digest)
     return shared, entries
 
@@ -331,7 +329,7 @@ def validate_selection(context, tokens):
 
 
 def complete(context, finished):
-    """Apply explicitly selected current proposal-wait receipts after success."""
+    """Apply explicitly selected frozen proposal-wait receipts after success."""
     if (not context.proposal_wait_manifest or finished.get("wait_for_check")
             or finished.get("outcome") == "bounded" or context.bound_hit):
         return

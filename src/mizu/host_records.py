@@ -157,7 +157,8 @@ def publication_result(work_items, item, *, sync=True):
     """Exact source lookup only; no receipt/absence/head inference.
 
     The existing CI-wait delivery owns holder/revision receipts. This record is
-    the permanent source authority and is revalidated on delivery and ack.
+    the permanent source authority and is revalidated before each delivery;
+    acknowledgement settles the exact envelope that was delivered.
     """
     wait = item['wait']
     if wait['kind'] != 'publication_ci':

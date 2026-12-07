@@ -88,9 +88,12 @@ existing wait delivery binds the source record ID/digest to the current item,
 revision, holder and wait digest in its existing `ci.wait` envelope. Delivery is
 `kind: publication_outcome`, `trust: host-record`, with the bounded `outcome`
 payload and source identity; positive receipt-bound CI delivery is unchanged.
-The source is revalidated before delivery and explicit acknowledgement. Missing,
-unknown, malformed, mismatched, oversized or conflicting evidence remains
-pending, including a source outcome conflicting with retained terminal CI
+Source evidence and current waiter routing are revalidated before each new
+delivery. Acknowledgement validates the exact token against the unit's frozen
+role/record/digest manifest and the retained envelope at that digest; it does not
+re-derive eligibility from the mutable waiter or source. Missing, unknown,
+malformed, mismatched, oversized or conflicting evidence remains pending for
+delivery, including a source outcome conflicting with retained terminal CI
 evidence. There is no inference from silence, elapsed time, another snapshot or
 branch head. When the declaration enables wake, writes touch the existing
 `waits` platform-watch hint; admission rechecks exact eligibility. Only the
@@ -119,10 +122,13 @@ terminal evidence, but a separate identity
 identity or the terminal snapshot-relation alias. Legacy alias
 handling stays limited to terminal events. The exact envelope/digest is frozen into the
 unit's delivery manifest and acknowledged only through the holder's explicit `ack_events`
-token; a replay revalidates the notice against the current item and its exact receipt.
-A later terminal CI result does not invalidate a frozen notice ack; a changed receipt,
-revision, holder or wait does. Reading, acknowledging or replaying a notice never changes
-work-item status, rev, wait, wait liveness or CI settlement.
+token. Acknowledgement validates that frozen role/token/digest binding and the exact
+retained envelope, not the current item or receipt; every new delivery still revalidates
+the current item and exact receipt. A later terminal CI result or a changed receipt,
+revision, holder or wait does not invalidate acknowledgement of an already-delivered
+notice while its exact envelope remains retained, but it prevents a new delivery.
+Reading, acknowledging or replaying a notice never changes work-item status, rev, wait,
+wait liveness or CI settlement.
 
 Readiness probes and holder pages consider both the notice and the terminal/outcome route
 for each eligible waiter, with the notice first for the same waiter. Selection is oldest-first
@@ -189,7 +195,7 @@ The record digest is `sha256(canonical(record))`; it is recomputed, not self-ass
 
 Kind policy declares a closed payload validator/size bound, authorized writer, structured route, role subscription/filter, whether a wake is permitted, the source-current eligibility predicate, and retention. These are declarations, not executable expressions. Resolved recipient sets are not immutable record fields (typed addressee/source fields may be): current trusted policy resolves delivery and wake independently. New subscribers see retained events that are still source-eligible; removed recipients receive no new deliveries or wakes. Remove/re-add does not erase a role's exact prior receipts. Policy changes cannot rewrite an already-frozen delivery manifest or let one role acknowledge another's delivery.
 
-Source-current eligibility is distinct from retention and acknowledgement. A retained obsolete CI result whose wait revision/holder moved must not be newly delivered or woken, even without a receipt. Revalidate eligibility and current routing at delivery/wake; neither retention nor absence of a receipt proves eligibility. CI waits retain their current-revision refusal: an ack records handling of that delivery only and never mutates or revives the source. Retention keeps evidence, not delivery authority.
+Source-current eligibility is distinct from retention and acknowledgement. A retained obsolete CI result whose wait revision/holder moved must not be newly delivered or woken, even without a receipt. Revalidate eligibility and current routing at each new delivery/wake; neither retention nor absence of a receipt proves eligibility. Once a record has been delivered through a frozen manifest, acknowledgement records receipt of that exact event using its role-bound token and retained digest-pinned envelope, even if the waiter or source has since moved. It never mutates or revives the source or authorizes another delivery. Retention keeps evidence, not delivery authority.
 
 Keep each kind's existing event-time meaning, including the blocked revision's `updated_at` for a CI waiter, rather than replacing it with projection/arrival time. Filter source-ineligible and exactly acknowledged rows before bounded oldest-first selection. If the oldest eligible payload exceeds a page, deliver a bounded digest-pinned preview/reference with paged retrieval of the exact immutable content; the delivery manifest still binds the full record digest. Retrieval must validate that identity across pages. Do not silently skip the row or stall forever behind it. The byte budget must accommodate the bounded reference and metadata; otherwise report an explicit configuration/budget failure, not an empty successful page.
 

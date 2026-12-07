@@ -121,7 +121,7 @@ class SharedCiWaitTests(CiWaitFixture):
         self.assertEqual(replay, self.pending())
         self.assertNotIn(token, [e["ack_token"] for e in replay])
 
-    def test_finish_rejects_unknown_duplicate_foreign_and_stale_tokens_before_intent(self):
+    def test_finish_rejects_unknown_duplicate_foreign_and_cross_revision_tokens(self):
         item = self.block()
         self.poll()
         context = self.context()
@@ -136,18 +136,29 @@ class SharedCiWaitTests(CiWaitFixture):
         with self.assertRaises(Denied):
             context._op_finish({**args, "ack_events": [token]})
         context.role = role
+        # A delivered token settles its exact event even after the unit acts on it.
+        self.complete(context, [token])
+        self.assertEqual(len(self.receipts()), 1)
         opened = self.store.transition(item["id"], expected_rev=2, status="open", actor="reviewer",
                                        reason="receipt_route_terminal: invalidate prior delivery")
-        self.store.transition(opened["id"], expected_rev=opened["rev"], status="doing", actor="reviewer")
+        doing = self.store.transition(opened["id"], expected_rev=opened["rev"], status="doing", actor="reviewer")
+        blocked = self.store.transition(doing["id"], expected_rev=doing["rev"], status="blocked",
+                                        actor="reviewer", wait=self.wait)
+        self.poll()
+        fresh = self.delivery_context("reviewer")
+        fresh_token = fresh.wait_events[0]["ack_token"]
+        self.assertNotEqual(fresh_token, token)
         with self.assertRaises(Denied):
-            context._op_finish({**args, "ack_events": [token]})
-        self.assertIsNone(context.finished)
-        self.assertEqual(self.receipts(), [])
+            ci_waits.validate_selection(fresh, [token])
         with self.assertRaises(Denied):
-            self.complete(context, [token])
-        self.assertEqual(self.receipts(), [])
+            ci_waits.validate_selection(context, [fresh_token])
+        self.complete(fresh, [fresh_token])
+        # Moving the waiter retired the superseded, unpinned receipt.
+        self.assertEqual(len(self.receipts()), 1)
+        self.assertEqual(fresh.wait_events[0]["rev"], blocked["rev"])
+        self.assertEqual(self.store.get(item["id"]), blocked)
 
-    def test_changed_revision_holder_or_evidence_refuses_whole_selected_batch(self):
+    def test_changed_evidence_or_waiter_blocks_delivery_but_not_frozen_ack(self):
         a, b = self.block("a"), self.block("b")
         self.poll()
         context = self.context()
@@ -160,19 +171,35 @@ class SharedCiWaitTests(CiWaitFixture):
             changed = json.loads(raw)
             changed[key] = value
             path.write_bytes(canonical(changed))
-            with self.subTest(key=key, value=value), self.assertRaises(Denied):
-                self.complete(context, tokens)
-            self.assertEqual(self.receipts(), [])
-        path.write_bytes(raw)
-        self.store.transition(b["id"], expected_rev=2, status="open", actor="worker",
-                              reason="Explicitly reopen before registering the changed wait")
-        self.store.transition(b["id"], expected_rev=3, status="blocked", actor="worker", wait=self.wait)
+            with self.subTest(key=key, value=value):
+                self.assertNotIn(b["id"], [e["work_item"] for e in self.pending()])
+            path.write_bytes(raw)
+        # Every later source change is irrelevant to the exact frozen deliveries.
+        shared = ci_waits.shared_store(self.store)
+        self.complete(context, tokens)
+        for entry in context.ci_wait_manifest:
+            self.assertTrue(shared.received("worker", entry.record_id, entry.record_digest))
+        # A re-registered waiter gets a fresh frozen record; the old token is
+        # not in its manifest and cannot acknowledge it.
+        opened = self.store.transition(b["id"], expected_rev=2, status="open", actor="worker",
+                                       reason="Explicitly reopen before registering the changed wait")
+        current = self.store.transition(opened["id"], expected_rev=opened["rev"], status="blocked",
+                                        actor="worker", wait=self.wait)
+        self.poll()
+        fresh = self.context()
+        fresh_event, = fresh.wait_events
+        self.assertEqual(fresh_event["rev"], current["rev"])
+        self.assertNotEqual(fresh_event["ack_token"], tokens[1])
         with self.assertRaises(Denied):
-            self.complete(context, tokens)
-        self.assertEqual(self.receipts(), [])
-        self.assertEqual([e["work_item"] for e in self.pending()], [a["id"]])
+            ci_waits.validate_selection(fresh, [tokens[1]])
+        self.complete(fresh, [fresh_event["ack_token"]])
+        retry, = fresh.ci_wait_manifest
+        self.assertTrue(shared.received("worker", retry.record_id, retry.record_digest))
+        # b's superseded, unpinned receipt retired with its envelope.
+        self.assertEqual(len(self.receipts()), 2)
+        self.assertEqual(self.pending(), [])
 
-    def test_publication_and_full_ledger_authority_are_rechecked(self):
+    def test_publication_and_ledger_authority_gate_delivery_not_frozen_ack(self):
         item = self.block()
         self.poll()
         context = self.context()
@@ -182,15 +209,16 @@ class SharedCiWaitTests(CiWaitFixture):
         events, manifest = self.page()
         self.assertEqual(events, [])
         self.assertFalse(manifest)
-        with self.assertRaises(Denied):
-            self.complete(context, tokens)
+        self.complete(context, tokens)
+        entry, = context.ci_wait_manifest
+        self.assertTrue(ci_waits.shared_store(self.store).received(
+            "worker", entry.record_id, entry.record_digest))
         for error in (Denied("history corrupt"), OSError("history unavailable")):
             with patch("mizu.ledger.Ledger.read", side_effect=error):
                 with self.assertRaises(type(error)):
                     self.page()
-                with self.assertRaises(type(error)):
-                    self.complete(context, tokens)
-        self.assertEqual(self.receipts(), [])
+                self.complete(context, tokens)  # the frozen ack reads no ledger
+        self.assertEqual(len(self.receipts()), 1)
         self.assertFalse(ci_waits._path(self.store, item, "ack").exists())
 
     def test_missing_publication_receipt_does_not_hide_another_waiter(self):
@@ -224,22 +252,32 @@ class SharedCiWaitTests(CiWaitFixture):
         shared = ci_waits.shared_store(self.store)
         record = self.store.root / shared.record_name(entries[a["id"]].record_id)
         source = ci_waits._path(self.store, a)
-        for path in (source, record):
-            raw = path.read_bytes()
-            path.write_bytes(b'not json')
-            self.assertEqual([e["work_item"] for e in self.pending()], [b["id"]])
-            with self.assertRaises(Denied):
-                self.complete(context, [entry.ack_token for entry in entries.values()])
-            self.assertEqual(path.read_bytes(), b'not json')
-            path.write_bytes(raw)
+        raw = record.read_bytes()
+        record.write_bytes(b'not json')
+        self.assertEqual([e["work_item"] for e in self.pending()], [b["id"]])
+        with self.assertRaises(Denied):
+            self.complete(context, [entry.ack_token for entry in entries.values()])
+        self.assertEqual(record.read_bytes(), b'not json')
+        record.write_bytes(raw)
         receipt = self.store.root / shared._receipt_name("worker", entries[a["id"]].record_id)
         receipt.parent.mkdir(parents=True, exist_ok=True)
-        for raw in (b'not json', canonical({"role": "reviewer"})):
-            receipt.write_bytes(raw)
+        for broken in (b'not json', canonical({"role": "reviewer"})):
+            receipt.write_bytes(broken)
             self.assertEqual([e["work_item"] for e in self.pending()], [b["id"]])
             with self.assertRaises(Denied):
                 self.complete(context, [entries[a["id"]].ack_token])
-            self.assertEqual(receipt.read_bytes(), raw)
+            self.assertEqual(receipt.read_bytes(), broken)
+        receipt.unlink()
+        # A corrupt source record suppresses new delivery, but the exact
+        # envelope frozen in this unit remains acknowledgeable.
+        raw_source = source.read_bytes()
+        source.write_bytes(b'not json')
+        self.assertEqual([e["work_item"] for e in self.pending()], [b["id"]])
+        self.complete(context, [entries[a["id"]].ack_token])
+        self.assertTrue(shared.received("worker", entries[a["id"]].record_id,
+                                        entries[a["id"]].record_digest))
+        self.assertEqual(source.read_bytes(), b'not json')
+        source.write_bytes(raw_source)
         self.complete(context, [entries[b["id"]].ack_token])
         self.assertEqual(self.pending(), [])
 
@@ -687,16 +725,15 @@ class PublicationNoticeTests(CiWaitFixture):
         subject = {key: item["wait"][key] for key in ("snapshot_id", "code_digest")}
         host_records.write_publisher(self.project, kind=KIND, subject=subject, payload=payload)
         self.assertIsNone(ci_waits.publication_notice(self.store, item))
-        with self.assertRaises(Denied):
-            self.complete(context, [token])
+        self.complete(context, [token])
         self.assertEqual([event["kind"] for event in self.pending()], ["publication_outcome"])
-        self.assertEqual(self.receipts(), [])
+        self.assertEqual(len(self.receipts()), 1)
 
-    def test_refused_publisher_outcome_suppresses_and_invalidates_notice(self):
+    def test_refused_publisher_outcome_suppresses_new_notice_and_delivers_outcome(self):
         self._frozen_notice_then_outcome(
             {"outcome": "refused", "reason": "Approval was refused"})
 
-    def test_superseded_publisher_outcome_suppresses_and_invalidates_notice(self):
+    def test_superseded_publisher_outcome_suppresses_new_notice_and_delivers_outcome(self):
         child = self.descendant("newer candidate", publish=False)
 
         def payload():
@@ -705,7 +742,7 @@ class PublicationNoticeTests(CiWaitFixture):
 
         self._frozen_notice_then_outcome(payload())
 
-    def test_notice_ack_replay_is_exact_and_stale_or_tampered_tokens_refuse(self):
+    def test_notice_ack_replay_is_exact_and_foreign_tokens_refuse(self):
         self.publish()
         item = self.block()
         context = self.context()
@@ -727,21 +764,33 @@ class PublicationNoticeTests(CiWaitFixture):
 
         opened = self.store.transition(item["id"], expected_rev=item["rev"], status="open",
                                        actor="reviewer", reason="Changed holder and revision")
-        self.store.transition(opened["id"], expected_rev=opened["rev"], status="blocked",
-                              actor="reviewer", wait=self.wait)
+        doing = self.store.transition(opened["id"], expected_rev=opened["rev"], status="doing",
+                                      actor="reviewer")
+        blocked = self.store.transition(doing["id"], expected_rev=doing["rev"], status="blocked",
+                                        actor="reviewer", wait=self.wait)
+        fresh = self.reader(capabilities=("finish", "vcs_read", "work_items_read"))
+        fresh.role = self.config.roles["reviewer"]
+        fresh.wait_events, fresh.ci_wait_manifest = ci_waits.delivery(self.store, "reviewer")
+        fresh_event, = fresh.wait_events
+        self.assertEqual(fresh_event["rev"], blocked["rev"])
+        self.assertNotEqual(fresh_event["ack_token"], token)
         with self.assertRaises(Denied):
-            ci_waits.validate_selection(context, [token])
+            ci_waits.validate_selection(fresh, [token])
+        with self.assertRaises(Denied):
+            ci_waits.validate_selection(context, [fresh_event["ack_token"]])
+        self.complete(fresh, [fresh_event["ack_token"]])
+        self.assertEqual(len(self.receipts()), 2)
 
-    def test_changed_receipt_invalidates_a_frozen_notice_ack(self):
+    def test_changed_receipt_prevents_new_notice_but_not_frozen_ack(self):
         self.publish()
         item = self.block()
         context = self.context()
         token = context.wait_events[0]["ack_token"]
         self.publish(source="e" * 40)  # a second exact receipt makes the key ambiguous
         self.assertIsNone(ci_waits.publication_notice(self.store, item))
-        with self.assertRaises(Denied):
-            ci_waits.validate_selection(context, [token])
-        self.assertEqual(self.receipts(), [])
+        self.complete(context, [token])
+        self.assertEqual(len(self.receipts()), 1)
+        self.assertEqual(self.pending(), [])
 
     def test_later_terminal_ci_result_does_not_invalidate_the_notice_ack(self):
         self.publish()

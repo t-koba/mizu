@@ -986,23 +986,10 @@ def _selected(context, tokens):
     if len(set(tokens)) != len(tokens) or any(token not in allowed for token in tokens):
         raise Denied("CI token is not in this unit's manifest")
     selected = [allowed[token] for token in tokens]
+    # Acknowledgement records receipt of the exact host-delivered envelope.
+    # Current waiter/source checks belong to resolution and new-delivery paths,
+    # not to settlement after the holder has acted on this event.
     for entry in selected:
-        envelope, _ = shared.get(entry.record_id, expected_digest=entry.record_digest)
-        store = context.project.work_items
-        item_id = envelope["subject"]["work_item"]
-        item = store.current(item_id)
-        if (item["status"] not in ("blocked", "doing") or item["holder"] != context.role.name
-                or item["rev"] != envelope["subject"]["rev"]
-                or (item.get("wait") or {}).get("kind") not in ("ci", "publication_ci")):
-            raise Denied("CI waiter revision or holder changed")
-        if envelope["payload"].get("kind") == "publication_recorded":
-            # A later terminal CI result must not invalidate a frozen notice ack;
-            # only the notice's own bindings and exact receipt are rederived.
-            event = publication_notice(store, item)
-        else:
-            event = _evidence(store, item)
-        if event is None or digest(canonical(_envelope(item, event))) != entry.record_digest:
-            raise Denied("CI evidence changed")
         shared.received(context.role.name, entry.record_id, entry.record_digest)
     return shared, selected
 
@@ -1013,7 +1000,7 @@ def validate_selection(context, tokens):
 
 
 def complete(context, finished):
-    """Apply explicitly selected current CI/publication-wait receipts after success."""
+    """Apply explicitly selected frozen CI/publication-wait receipts after success."""
     if (not context.ci_wait_manifest or finished.get("wait_for_check")
             or finished.get("outcome") == "bounded" or context.bound_hit):
         return

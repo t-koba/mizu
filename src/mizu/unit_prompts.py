@@ -124,8 +124,11 @@ def _ci_wait_contract(context: Context) -> dict:
     return {"ci_wait_delivery": (
         "CI wait ack_tokens are enabled. Select only handled tokens in finish.ack_events; "
         "omitted/empty/partial selections leave other rows pending oldest-first. "
-        "Finishing alone acknowledges no CI rows. Current blocked revision, holder, "
-        "publication and evidence are revalidated. Snapshot-bound publication CI events "
+        "Finishing alone acknowledges no CI rows. Each new delivery revalidates the "
+        "current blocked revision, holder, publication and evidence; acknowledgement "
+        "checks the token against this unit's frozen delivery and retained record digest, "
+        "so acting on the event in this unit does not make its token stale. "
+        "Snapshot-bound publication CI events "
         "state snapshot_relation as exact or strict_descendant; the host validates this "
         "relation against the pinned snapshot, and strict_descendant also names "
         "observed_snapshot. Bounded/bound-hit units and finishes waiting for another check "
@@ -139,8 +142,10 @@ def _proposal_wait_contract(context: Context) -> dict:
     return {"proposal_wait_delivery": (
         "Exact change-proposal merge wait ack_tokens are enabled. Select only handled tokens "
         "in finish.ack_events; omitted/empty/partial selections leave other rows pending "
-        "oldest-first. Finishing alone acknowledges no proposal rows. The current blocked "
-        "revision, holder and exact merge evidence are revalidated. Bounded/bound-hit units "
+        "oldest-first. Finishing alone acknowledges no proposal rows. Each new delivery "
+        "revalidates the current blocked revision, holder and exact merge evidence; "
+        "acknowledgement checks the frozen token and retained record digest, so acting on "
+        "the merge in this unit does not make its token stale. Bounded/bound-hit units "
         "and finishes waiting for another check acknowledge no proposal rows. Evidence is "
         "external-untrusted; observing a merge or acknowledging it never transitions a work item.")}
 

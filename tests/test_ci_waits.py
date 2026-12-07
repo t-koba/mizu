@@ -616,16 +616,25 @@ class CiWaitTests(CiWaitFixture):
             pins = [self.delivery_context() for _ in range(pin_count)]
             for pin in pins:
                 delivery_settlement.register(pin)
-            self.acknowledge_delivery(old)
-            self.assertTrue(record.is_file() and receipt.is_file())
+            self.assertFalse(receipt.exists())
+            self.assertTrue(record.is_file())
             with patch.object(type(shared), "records", side_effect=AssertionError("scanned shared records")):
                 opened = self.store.transition(item["id"], expected_rev=item["rev"], status="open", actor="worker",
                                                reason="receipt_route_terminal: continue after CI")
             for pin in pins:
-                self.assertTrue(record.is_file() and receipt.is_file())
-                with self.assertRaisesRegex(Denied, "waiter revision or holder changed"):
-                    self.acknowledge_delivery(pin)
-                delivery_settlement.begin(pin, {"ack_events": []})
+                self.assertTrue(record.is_file())
+                token, = [entry.ack_token for entry in pin.ci_wait_manifest]
+                finished = {"outcome": "wait", "summary": "Acknowledge delivered CI result",
+                            "state": "Now: CI result acknowledged.\nNext: Continue work.",
+                            "ack_events": [token]}
+                pin.role = dataclasses.replace(
+                    pin.role, capabilities=(*pin.role.capabilities, "finish"))
+                self.assertEqual(pin.handle("finish", finished), {"sealed": True})
+                delivery_settlement.begin(pin, finished)
+                ci_waits.complete(pin, finished)
+                self.assertTrue(shared.received("worker", entry.record_id, entry.record_digest))
+                self.assertEqual(self.store.get(item["id"]), opened)
+                delivery_settlement.succeeded(pin, "ci")
                 delivery_settlement.finalized(pin)
                 pin.closed = True
                 delivery_settlement.closed(pin)
@@ -780,10 +789,10 @@ class CiWaitTests(CiWaitFixture):
                                            reason="receipt_route_terminal: continue after CI")
         self.assertTrue(record.is_file() and receipt.is_file())
         self.assertTrue(settlement_path.is_file())
-        # The live manifest still pins the envelope, but its token is stale:
-        # the waiter revision moved, so a replayed ack must stay denied.
-        with self.assertRaisesRegex(Denied, "waiter revision or holder changed"):
-            self.acknowledge_delivery(live)
+        # The live manifest still pins the exact envelope; the same unit can
+        # acknowledge that delivery after the waiter has moved.
+        self.acknowledge_delivery(live)
+        self.assertTrue(shared.received("worker", entry.record_id, entry.record_digest))
         # Terminal close of the live execution releases the sole pin and
         # completes the deferred retirement.
         delivery_settlement.begin(live, {"ack_events": [entry.ack_token]})
@@ -1142,7 +1151,7 @@ class CiWaitTests(CiWaitFixture):
                 "wake_generation": self.project.control()["wake_generation"]}
         self.assertFalse(should_run(self.project, snap, role_name="worker"))
 
-    def test_failed_evidence_write_never_wakes_and_tampered_evidence_fails_closed(self):
+    def test_failed_evidence_write_blocks_new_delivery_but_not_frozen_ack(self):
         item = self.block()
         with patch("mizu.ci_waits.write_json", side_effect=OSError("unwritable")):
             result, _ = self.poll()
@@ -1159,8 +1168,10 @@ class CiWaitTests(CiWaitFixture):
         result, reader = self.poll()
         self.assertFalse(result["ok"])
         reader.assert_not_called()
-        with self.assertRaises(Denied):
-            self.acknowledge_delivery(context)
+        self.acknowledge_delivery(context)
+        entry, = context.ci_wait_manifest
+        self.assertTrue(ci_waits.shared_store(self.store).received(
+            "worker", entry.record_id, entry.record_digest))
         self.assertFalse(ci_waits._path(self.store, item, "ack").exists())
         self.assertEqual(read_json(path), record)
         self.assertEqual(event["conclusion"], "success")
@@ -1225,17 +1236,19 @@ class CiWaitTests(CiWaitFixture):
             self.acknowledge_delivery(context)
             self.assertEqual(ci_waits.pending(self.store, "worker"), [])
 
-    def test_missing_receipt_never_delivers_and_ledger_errors_stay_global(self):
+    def test_missing_receipt_blocks_delivery_but_not_frozen_ack(self):
         self.block()
         self.poll()
         context = self.delivery_context()
         self.publication.path("receipt").unlink()
         forget_ledger(self.project.root)  # The wait's receipt is validated on rebuild.
-        # History replay tolerates the absent exact receipt so the work can be
-        # inspected, but terminal CI evidence is neither delivered nor acked.
+        # No new terminal result is delivered without its exact publication
+        # receipt, but the already-frozen envelope remains acknowledgeable.
         self.assertEqual(ci_waits.pending(self.store, "worker"), [])
-        with self.assertRaises(Denied):
-            self.acknowledge_delivery(context)
+        self.acknowledge_delivery(context)
+        entry, = context.ci_wait_manifest
+        self.assertTrue(ci_waits.shared_store(self.store).received(
+            "worker", entry.record_id, entry.record_digest))
         result, reader = self.poll()
         self.assertFalse(result["ok"])
         self.assertEqual(result["errors"], ["denied"])
@@ -1827,7 +1840,7 @@ class PublicationCiWaitTests(CiWaitFixture):
                         if event["kind"] == "ci")
         self.assertEqual(terminal["conclusion"], "success")
 
-    def test_evidence_revalidates_unique_receipt_and_stale_waiter_tokens(self):
+    def test_frozen_ack_survives_receipt_ambiguity_and_waiter_move(self):
         item = self.block()
         self.receipt_for()
         self.poll()
@@ -1838,11 +1851,12 @@ class PublicationCiWaitTests(CiWaitFixture):
         self.receipt_for(source="e" * 40)
         self.assertEqual(ci_waits.pending(self.store, "worker"), [])
         self.assertEqual(self.store.page_ready(role_name="worker")["unknown_blocked"], 1)
-        with self.assertRaises(Denied):
-            self.acknowledge_delivery(context)
+        self.acknowledge_delivery(context)
+        shared = ci_waits.shared_store(self.store)
+        for entry in context.ci_wait_manifest:
+            self.assertTrue(shared.received("worker", entry.record_id, entry.record_digest))
         opened = self.store.transition(item["id"], expected_rev=2, status="open", actor="worker")
-        with self.assertRaises(Denied):
-            self.acknowledge_delivery(context)
+        self.acknowledge_delivery(context)  # exact retained token is idempotent after the move
         self.assertEqual(self.store.get(item["id"]), opened)
 
 
@@ -2681,7 +2695,7 @@ class PublicationCiWaitTests(CiWaitFixture):
         self.assertEqual(event['observed_snapshot']['snapshot_id'], healthy['id'])
         self.assertEqual(event['snapshot_id'], item['wait']['snapshot_id'])
 
-    def test_frozen_descendant_evidence_is_revalidated_for_delivery_and_ack(self):
+    def test_frozen_descendant_delivery_revalidates_source_but_ack_uses_record(self):
         item = self.block()
         child = self.descendant('child')
         receipt = self.publish_descendant(child)
@@ -2696,19 +2710,24 @@ class PublicationCiWaitTests(CiWaitFixture):
             with self.subTest(changes=changes):
                 write_json(path, {**original, **changes})
                 self.assertEqual(ci_waits.pending(self.store, 'worker'), [])
-                with self.assertRaises(Denied):
-                    self.acknowledge_delivery(context)
+                fresh = self.delivery_context()
+                self.assertEqual(fresh.wait_events, [])
         write_json(path, original)
         manifest = self.project.snapshots.root / 'snapshots' / (child['id'] + '.json')
         raw = manifest.read_bytes()
         write_json(manifest, {**child, 'parent': None})  # invalid immutable identity
         with self.assertRaisesRegex(Denied, 'integrity'):
-            self.acknowledge_delivery(context)
+            ci_waits._evidence(self.store, item)
         manifest.write_bytes(raw)
-        # New ambiguity for the frozen digest refuses ack, rather than selecting another descendant.
+        # New ambiguity blocks another source projection, not receipt of the
+        # already-delivered immutable event.
         self.publish_descendant(child, source='e' * 40)
         with self.assertRaisesRegex(Denied, 'unique'):
-            self.acknowledge_delivery(context)
+            ci_waits._evidence(self.store, item)
+        self.acknowledge_delivery(context)
+        entry, = context.ci_wait_manifest
+        self.assertTrue(ci_waits.shared_store(self.store).received(
+            "worker", entry.record_id, entry.record_digest))
         self.assertEqual(ci_waits._read(self.store, item), original)
         self.assertEqual(original['publication_id'], receipt['publication_id'])
 

@@ -745,7 +745,8 @@ status metadata (`complete` other than true, `truncated`/`scan_stopped` other th
 false, a non-null `cursor`) or supplied branch/SHA mismatches leave this wait
 pending. Status without those optional metadata fields follows the existing
 bounded checks-array contract. Receipt uniqueness is rechecked before recording
-and when delivering/acknowledging a result. There is no first-match or latest-head
+and each time a result is delivered; acknowledgement settles the exact frozen
+envelope and token. There is no first-match or latest-head
 fallback. No receipt alone releases the wait; missing publication, refusal and
 supersession are not inferred from silence, another snapshot or a changed head.
 An explicitly declared [host publisher outcome](shared-records.md#declared-host-publisher-outcomes)
@@ -935,10 +936,11 @@ a resumed proof, the terminal record retains the exact host checkpoint and
 replays its last hop and bounded suffix. Both forms must reach the exact pin
 and need not reopen its manifest. Missing or corrupt proof inputs remain
 unreadable, never success or proof of non-ancestry. The relation and distance are part of the
-immutable `ci.wait` payload and its digest. Delivery and explicit
-acknowledgement revalidate this **frozen** binding, ancestry proof, receipt
-uniqueness and exact-SHA check binding, never reselecting a later descendant or
-querying a moving head.
+immutable `ci.wait` payload and its digest. Delivery revalidates this **frozen**
+binding, ancestry proof, receipt uniqueness and exact-SHA check binding, never
+reselecting a later descendant or querying a moving head. Explicit
+acknowledgement validates the delivered token and exact envelope digest, so it
+records receipt without repeating that proof against later state.
 Already retained evidence remains readable after history rolls forward or the
 policy is disabled. The result retains `kind:"ci"` and the same shared event/ack
 route. It includes conclusion and observation time. When the provider reports
@@ -964,11 +966,14 @@ enter the oldest-first bounded page (ten rows or the existing generic 1 MiB
 frame measured against the actual serialized `wait_events` prompt contribution).
 Legacy per-item auto-ack files are not imported or rewritten; still-current
 results without a shared receipt replay. Current WorkItems history, the completed
-Publication receipt, exact wait digest, holder and declared check set are still
-revalidated at delivery and acknowledgement. The per-source 128 KiB evidence
-limit and existing generic record bound are unchanged; no smaller aggregate cap
-is added. A page stops before the next oldest row that would exceed the
-remaining frame; after the delivered prefix is explicitly receipted, replay
+Publication receipt, exact wait digest, holder and declared check set are
+revalidated for each new delivery. Acknowledgement instead validates the unit's
+frozen role/token/record-digest manifest and exact retained envelope, so a
+same-unit waiter transition does not invalidate receipt of the event already
+delivered. The per-source 128 KiB evidence limit and existing generic record
+bound are unchanged; no smaller aggregate cap is added. A page stops before the
+next oldest row that would exceed the remaining frame; after the delivered
+prefix is explicitly receipted, replay
 starts at that row. Each individually valid source event fits an empty frame
 under the per-source bound. No timestamp cursor is introduced.
 
@@ -977,11 +982,13 @@ The unit freezes a holder-only host manifest. Rows add `record_id`,
 `ci_wait_delivery` contract. Only unique exact tokens explicitly selected in
 `finish.ack_events` may produce generic per-role SharedRecords receipts after
 successful completion. Omitted/empty/partial selections leave other events
-pending. Current revision, blocked status, holder, wait digest, exact publication
-and terminal evidence are rechecked both before finish intent and under the
-lifecycle lock before receipt writes. A stale selected source refuses the batch
-without any CI receipt. Bounded/bound-hit units and finishes registering another
-check wait write none. Finishing alone is never handling.
+pending. The frozen manifest token and exact retained record digest are checked
+both before finish intent and under the lifecycle lock before receipt writes;
+current revision, status, holder, wait digest, publication and terminal evidence
+remain eligibility checks for new delivery and work-item transitions, not for
+receipting an event already delivered. A missing or mismatched retained envelope
+fails closed. Bounded/bound-hit units and finishes registering another check
+wait write none. Finishing alone is never handling.
 
 Status diagnostics remain holder-only, bounded and read-only; they report a
 corrupt shared receipt only after validating the current source evidence. Legacy

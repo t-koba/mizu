@@ -192,6 +192,49 @@ class ProposalWaitTests(Fixture):
                          without_blocked_age(ready))
         self.assertEqual(self.store.get(blocked["id"]), blocked)
 
+    def test_same_unit_reopen_acknowledges_frozen_record_only(self):
+        self.poll()
+        blocked = self.block()
+        self.row["state"] = "merged"
+        self.poll()
+        ctx = self.context()
+        event, = ctx.wait_events
+        entry, = ctx.proposal_wait_manifest
+        shared = proposal_waits.shared_store(self.store)
+        delivery_settlement.register(ctx)
+        original, _ = shared.get(entry.record_id, expected_digest=entry.record_digest)
+
+        opened = self.store.transition(
+            blocked["id"], expected_rev=blocked["rev"], status="open", actor="worker",
+            reason="receipt_route_terminal: continue after proposal merge")
+        retained, _ = shared.get(entry.record_id, expected_digest=entry.record_digest)
+        self.assertEqual(retained, original)
+
+        finish = {"outcome": "wait", "summary": "Acknowledge delivered proposal result",
+                  "state": "Now: Proposal result acknowledged.\nNext: Continue work.",
+                  "ack_events": [event["ack_token"]]}
+        self.assertEqual(ctx.handle("finish", finish), {"sealed": True})
+        delivery_settlement.begin(ctx, finish)
+        proposal_waits.complete(ctx, finish)
+        delivery_settlement.succeeded(ctx, "proposal")
+        delivery_settlement.finalized(ctx)
+        ctx.closed = True
+        delivery_settlement.closed(ctx)
+        self.assertTrue(shared.received("worker", entry.record_id, entry.record_digest))
+        self.assertEqual(self.store.get(blocked["id"]), opened)
+
+        current = self.store.transition(
+            opened["id"], expected_rev=opened["rev"], status="blocked", actor="worker", wait=self.wait)
+        self.poll()
+        fresh = self.context()
+        fresh_event, = fresh.wait_events
+        self.assertEqual(fresh_event["rev"], current["rev"])
+        self.assertNotEqual(fresh_event["record_id"], event["record_id"])
+        self.assertNotEqual(fresh_event["ack_token"], event["ack_token"])
+        with self.assertRaises(Denied):
+            proposal_waits.validate_selection(fresh, [event["ack_token"]])
+        self.assertEqual(proposal_waits.pending(self.store, "worker"), [fresh_event])
+
     def test_unsafe_or_corrupt_evidence_fails_closed(self):
         self.poll()
         blocked = self.block()

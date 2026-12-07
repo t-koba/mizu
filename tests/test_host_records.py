@@ -4,7 +4,7 @@ import json
 from unittest.mock import patch
 
 from test_ci_waits import CiWaitFixture
-from mizu import ci_waits, host_records
+from mizu import ci_waits, delivery_settlement, host_records
 from mizu.cli import parser, execute
 from mizu.config import load
 from mizu.errors import ConfigError, Denied
@@ -257,7 +257,7 @@ class HostRecordTests(CiWaitFixture):
         with self.assertRaisesRegex(Denied, r'Skipped reference records \(shared-records/host'):
             reclaim(self.project, apply=True)
 
-    def test_disabled_wake_and_stale_ack_remain_pending(self):
+    def test_disabled_wake_suppresses_delivery_but_frozen_ack_settles(self):
         item = self.block()
         self.write()
         kinds = {KIND: {**self.config.record_kinds[KIND], 'wake': False}}
@@ -269,12 +269,15 @@ class HostRecordTests(CiWaitFixture):
             self.write()
             wake_hint.assert_not_called()
         context = self.delivery_context()
+        delivery_settlement.register(context)
         self.store.transition(item['id'], expected_rev=item['rev'], actor='worker',
                               status='open', reason='Reconsider wait')
-        with self.assertRaises(Denied):
-            self.acknowledge_delivery(context)
+        self.acknowledge_delivery(context)
+        entry, = context.ci_wait_manifest
+        self.assertTrue(ci_waits.shared_store(self.store).received(
+            'worker', entry.record_id, entry.record_digest))
 
-    def test_source_is_revalidated_for_ack_and_conflicting_ci_stays_pending(self):
+    def test_source_is_revalidated_for_delivery_and_conflicting_ci_stays_pending(self):
         self.block()
         self.write()
         context = self.delivery_context()
@@ -282,8 +285,11 @@ class HostRecordTests(CiWaitFixture):
         path = self.project.root / self.shared().record_name(event['source_record'])
         original = path.read_bytes()
         path.write_bytes(b'{}')
-        with self.assertRaises(Denied):
-            self.acknowledge_delivery(context)
+        self.assertEqual(ci_waits.pending(self.store, 'worker'), [])
+        self.acknowledge_delivery(context)
+        entry, = context.ci_wait_manifest
+        self.assertTrue(ci_waits.shared_store(self.store).received(
+            'worker', entry.record_id, entry.record_digest))
         path.write_bytes(original)
         # Existing source evidence is never silently replaced by a publisher outcome.
         with patch('mizu.ci_waits._read', return_value={'kind': 'ci'}):
