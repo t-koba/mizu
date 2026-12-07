@@ -189,7 +189,7 @@ nothing here specially.
   slice, a preparation-only exact `code_change` slice, a bounded,
   preparation-only exact `outside_fact` slice, a preparation-only
   `deadline` slice, a bounded preparation-only exact `ci` slice, a bounded
-  preparation-only exact `publication_ci` slice, and a bounded preparation-only
+  preparation-only exact/strict-descendant `publication_ci` slice, and a bounded preparation-only
   exact `proposal_merged` slice,
   preserving role
   visibility, doing capacity and bounded cursors. A
@@ -267,10 +267,15 @@ nothing here specially.
   dispatches CI, queries queues or changes work status. The wait must have only
   `kind`, `snapshot_id`, `code_digest`, `branch`, sorted `checks`, and optional
   validated `smoke_refs`. Its lookup request binds snapshot/digest, configured
-  branch, item id/revision/holder, and the canonical wait digest. The exact response
+  branch, item id/revision/holder, the canonical wait digest, and the explicit
+  strict-boolean `ci_wait_descendants` policy (never a silent exact-only default).
+  The exact response
   envelope has exactly `snapshot`, `publication_state`, `receipt_matches`,
   `publication`, `status`, `publication_outcome`, `complete`, `truncated`,
-  `scan_stopped` and `cursor`; the snapshot object is exactly `{id, code_digest}`.
+  `scan_stopped` and `cursor` when `ci_wait_descendants` is false, with no
+  descendant section accepted; when true it carries exactly those exact fields
+  plus a separate bounded `descendants` observation. Receipt-pinned `ci` semantics
+  never change; the snapshot object is exactly `{id, code_digest}`.
   `receipt_matches` is the exhaustive count of immutable receipts matching the
   exact snapshot/digest/branch tuple; a count of one returns that unique receipt.
   Complete views require `complete=true`, `truncated=false`, `scan_stopped=false`,
@@ -291,9 +296,36 @@ nothing here specially.
   that host record and replacement ancestry. Every absent, ambiguous, malformed,
   incomplete, mismatched or unavailable record is
   unsupported. Terminal `success`/`failure` rows are due; a complete exact set of
-  nonterminal rows is pending. Its explicit `publication_ci_budget` is independent
+  nonterminal rows is pending. When `ci_wait_descendants` is false that exact-only
+  contract is preserved and any descendant section is rejected: descendant evidence
+  never makes a waiter due or pending. When true the `descendants` section is a
+  bounded strict-descendant observation from the same trusted, authorized,
+  non-consuming observer, with no VCS/network call, dispatch, status mutation,
+  acknowledgement, or cutover. It binds `work_item`/`rev`/`holder`,
+  `snapshot_id`/`code_digest`/`branch`, the canonical `wait_digest`, and
+  `ci_wait_descendants=true`, and it explicitly reports its own
+  `complete`/`truncated`/`scan_stopped`/`cursor` coverage plus a strictly increasing
+  snapshot id ordered `candidates` list (history order is never ancestry). Each
+  candidate carries exactly `snapshot` (strictly different from the original), a
+  strictly positive `ancestry_distance`, an `ancestry_proof` digest from the
+  observer's proof of the exact original-to-descendant relation (history order is
+  never ancestry), `receipt_matches=1` with that descendant snapshot/digest and the
+  configured branch (the receipt carries mandatory `snapshot_id` equal to the
+  candidate snapshot id), and a complete `status` object at the receipt SHA validated
+  with the same `mizu.ci_waits` terminal semantics. Every binding and check row is
+  validated; duplicates, out-of-order ids, wrong-SHA rows, or any missing, ambiguous,
+  malformed, incomplete, mismatched, or unavailable descendant evidence is unsupported.
+  A verified exact terminal result is independently sufficient due even when descendant
+  coverage is absent or invalid, and a fully verified strict-descendant terminal
+  candidate is due even when the exact pin's state/status is unknown, provided the
+  descendant section's own bindings, proof, receipt, and checks validate. Exact pending
+  alone is never pending when descendants are enabled: pending needs the complete
+  descendant view to prove no terminal candidate (a complete empty view or all complete
+  nonterminal views); missing or incomplete descendant data never justifies pending. An
+  exact `approved_queued` pin with missing descendant coverage is unsupported, not pending. Its explicit `publication_ci_budget` is independent
   of `replay_budget`, `outside_fact_budget` and `ci_budget`; visible candidates
-  matching visible candidates consume one unit in output order; branch mismatches
+  matching visible candidates consume one unit in output order (one call per valid
+  visible waiter, candidate ordering/pagination/capacity preserved); branch mismatches
   are unsupported without lookup and invisible candidates consume none. The
   observer bounds its own receipt/status scans and is called at most once per
   candidate per invocation. Reads are synchronous and non-consuming with no
