@@ -294,6 +294,47 @@ class WaiterTests(_Case):
             observe_wait_results(self.query, WAITER, SCHEMA)
 
 
+class QueryFailureTests(_Case):
+    SENTINEL = "synthetic_private_path_marker"
+
+    def test_waiter_query_failure_hides_exception_detail(self):
+        def fail(_request):
+            raise OSError(self.SENTINEL)
+
+        with self.assertRaises(ConversionError) as raised:
+            observe_wait_results(fail, WAITER, SCHEMA)
+        self.assertEqual(str(raised.exception), "wait-results waiter query unavailable")
+        self.assertNotIn(self.SENTINEL, str(raised.exception))
+
+    def test_result_query_failure_hides_exception_detail(self):
+        self.event = self.waiting(WAITER, ci_wait())
+        self.result(self.event)
+
+        def fail(request):
+            if request["queue"] == QUEUE:
+                raise OSError(self.SENTINEL)
+            return self.query(request)
+
+        with self.assertRaises(ConversionError) as raised:
+            observe_wait_results(fail, WAITER, SCHEMA)
+        self.assertEqual(str(raised.exception), "wait result query unavailable")
+        self.assertNotIn(self.SENTINEL, str(raised.exception))
+
+    def test_ack_query_failure_hides_exception_detail(self):
+        event = self.waiting(WAITER, ci_wait())
+        self.result(event)
+
+        def fail(request):
+            if request["queue"] == ACK_QUEUE:
+                raise OSError(self.SENTINEL)
+            return self.query(request)
+
+        with self.assertRaises(ConversionError) as raised:
+            observe_wait_results(fail, WAITER, SCHEMA)
+        self.assertEqual(str(raised.exception), "wait result acknowledgement query unavailable")
+        self.assertNotIn(self.SENTINEL, str(raised.exception))
+
+
 class PageTests(_Case):
     def setUp(self):
         super().setUp()

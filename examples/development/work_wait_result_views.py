@@ -79,8 +79,8 @@ def observe_wait_results(queue_query: work_view.QueueQuery, waiter_id: str, sche
             snapshot_lookup=snapshot_lookup, message_lookup=message_lookup)
     except ConversionError:
         raise
-    except Exception as exc:
-        raise ConversionError("wait-results waiter query unavailable: " + str(exc)[:200]) from None
+    except Exception:
+        raise ConversionError("wait-results waiter query unavailable") from None
     if thread is None:
         raise ConversionError("wait-results waiter thread absent")
     item = thread.get("item")
@@ -109,8 +109,8 @@ def observe_wait_results(queue_query: work_view.QueueQuery, waiter_id: str, sche
         if "wait result query" in text or "duplicate live wait result kind" in text:
             raise ConversionError(text[:300]) from None
         raise ConversionError("invalid wait result candidate: " + text[:300]) from None
-    except Exception as exc:
-        raise ConversionError("wait result query unavailable: " + str(exc)[:200]) from None
+    except Exception:
+        raise ConversionError("wait result query unavailable") from None
 
     listed = []
     for candidate, detail in pairs:
@@ -123,8 +123,8 @@ def observe_wait_results(queue_query: work_view.QueueQuery, waiter_id: str, sche
             if "wait result acknowledgement" in text:
                 raise ConversionError(text[:300]) from None
             raise ConversionError("invalid wait result acknowledgement: " + text[:300]) from None
-        except Exception as exc:
-            raise ConversionError("wait result acknowledgement query unavailable: " + str(exc)[:200]) from None
+        except Exception:
+            raise ConversionError("wait result acknowledgement query unavailable") from None
         body = candidate["body"]
         entry = {"id": candidate["id"], "kind": body["kind"],
                  "observed_at": body["observed_at"],
