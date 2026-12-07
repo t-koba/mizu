@@ -119,13 +119,19 @@ class DueTests(unittest.TestCase):
         self.assertEqual(result["items"][0]["status"], "doing")
         self.assertEqual(result["items"][0]["wait"], wait)
 
-    def test_due_with_valid_smoke_refs_is_included(self):
-        wait = ci_wait(checks=["build"], smoke_refs=[SMOKE])
-        lookup = lookup_for({PUB: status_for(wait, ["success"])})
-        result = ready([entry_for(WAITER, wait=wait)], lookup, ci_budget=1)
-        self.assertTrue(result["coverage_complete"])
+    def test_valid_smoke_refs_are_rejected_before_lookup_or_budget_use(self):
+        malformed = ci_wait(checks=["build"], smoke_refs=[SMOKE])
+        valid = ci_wait(checks=["build"], publication_id=PUB2, sha=SHA2)
+        calls = []
+        lookup = lookup_for({PUB: status_for(malformed, ["success"]),
+                             PUB2: status_for(valid, ["success"])}, calls)
+        result = ready([entry_for(SECOND, wait=malformed), entry_for(WAITER, wait=valid)],
+                       lookup, ci_budget=1)
+        self.assertFalse(result["coverage_complete"])
+        self.assertEqual(result["unsupported_count"], 1)
         self.assertEqual(result["total"], 1)
-        self.assertEqual(result["items"][0]["wait"], wait)
+        self.assertEqual([item["id"] for item in result["items"]], [WAITER])
+        self.assertEqual(calls, [PUB2])
 
     def test_due_needs_no_queue_query_or_other_budgets(self):
         wait = ci_wait(checks=["build"])
@@ -328,10 +334,6 @@ class UnknownTests(unittest.TestCase):
              "checks": ["build"]},
             {"kind": "ci", "publication_id": PUB, "branch": BRANCH, "sha": SHA,
              "checks": ["build"], "extra": 1},
-            {"kind": "ci", "publication_id": PUB, "branch": BRANCH, "sha": SHA,
-             "checks": ["build"], "smoke_refs": ["bad"]},
-            {"kind": "ci", "publication_id": PUB, "branch": BRANCH, "sha": SHA,
-             "checks": ["build"], "smoke_refs": [SMOKE, SMOKE]},
         ]
         for bad in bad_waits:
             with self.subTest(bad=bad):
