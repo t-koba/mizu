@@ -321,6 +321,8 @@ class WorkReadyProjectionTests(Fixture):
 
         for label, changes in (
                 ("item_mismatch", {"item": "wi_" + "e" * 32}),
+                ("terminal_done", {"status": "done"}),
+                ("terminal_dropped", {"status": "dropped"}),
                 ("boolean_revision", {"rev": True}),
                 ("revision_too_low", {"rev": 0}),
                 ("revision_too_high", {"rev": 257}),
