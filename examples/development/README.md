@@ -196,10 +196,13 @@ nothing here specially.
   validated terminal `done`/`dropped` target is due and included preserving
   the recorded `blocked`/`doing` status, a validated active target is known
   pending and excluded, and an absent, malformed, unavailable or ambiguous
-  replay is excluded with `coverage_complete=false`. Other wait kinds stay
-  unsupported, never promoted from missing evidence. For `done` targets, the
-  replay validates recorded terminal structure and proof-bundle format, not
-  retained snapshot acceptance or CI; the dedicated store remains authoritative.
+  replay is excluded with `coverage_complete=false`. Exact
+  `work_lineage.body.source_event` reads are allowed only to validate continued
+  target history; `continued` remains active and never makes a wait due. Other
+  wait kinds stay unsupported, never promoted from missing evidence. For
+  `done` targets, the replay validates recorded terminal structure and
+  proof-bundle format, not retained snapshot acceptance or CI; the dedicated
+  store remains authoritative.
   The caller supplies an explicit positive `replay_budget` (one unit per
   relevant waiter) when object waits are present; after exhaustion the
   remaining relevant waits are

@@ -382,12 +382,13 @@ require them) trusted, authorized, non-consuming snapshot and message lookups.
 The proposed wait must be exactly
 `{"kind":"object_resolved","subject":{"type":"work_item","id":ITEM_ID}}`.
 The helper refuses a self-edge before reading. It replays each target using
-only exact `work` queries scoped to `body.item`, passes the same fact lookups to
+exact `work.body.item` queries plus the exact `work_lineage.body.source_event`
+index needed to validate continuation proofs, passes the same fact lookups to
 each target-thread replay, and follows only current `blocked` waits of that exact
-form. A nonblocked item, absent wait, or other wait ends the chain; a malformed
-active work-item wait refuses the check. Replay may read exact work history for
-earlier proofs, but refuses a target if necessary evidence is unavailable (for
-example, if replay requires a lineage query).
+form. It refuses other lineage indexes and broad queries. A nonblocked item,
+absent wait, or other wait ends the chain; a malformed active work-item wait
+refuses the check. Replay may read exact work history for earlier proofs, but
+refuses a target if necessary evidence is unavailable.
 
 Pass `object_wait_chain_limit` from [development policy](../work_policy.toml)
 as `max_hops`: a positive integer, default 64 target threads, including the
@@ -408,11 +409,13 @@ trusted, authorized, non-consuming fact lookups for the waiter and target. It
 validates the current waiter first and requires a `blocked` item with the same
 exact `object_resolved` work-item subject as registration. It then validates
 the target without following its current wait. Work history reads are limited to
-exact `work` queries scoped to `body.item`, including exact history dependencies,
-using replay's existing page bounds; prior proofs may also require the supplied
-read-only snapshot/message lookups. If replay is invalid, incomplete, or needs
-unavailable evidence (including lineage or external facts), the helper raises
-`ConversionError`. Retry from the waiter; reads are not atomic across threads.
+exact `work.body.item` queries and the exact `work_lineage.body.source_event`
+index needed for continuation proofs, using replay's existing page bounds; prior
+proofs may also require the supplied read-only snapshot/message lookups. If
+replay is invalid, incomplete, or needs unavailable evidence (including lineage
+or external facts), the helper raises `ConversionError`. Retry from the waiter;
+reads are not atomic across threads. A validated `continued` target is pending,
+not terminal or resolving.
 
 The result contains only `status` and `reason`:
 

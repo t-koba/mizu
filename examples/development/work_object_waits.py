@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from convert_work import ConversionError, ITEM_ID
+import work_lineage
 import work_view
 
 
@@ -30,19 +31,42 @@ def object_wait_target(wait: object) -> str | None:
 
 
 def exact_work_reader(queue_query: work_view.QueueQuery) -> work_view.QueueQuery:
-    """Allow only exact work-item index queries, including replay dependencies."""
-    def read_item(request: dict) -> dict:
-        scope = request["query"].get("scope", {})
-        if (request["queue"] != work_view.QUEUE or not isinstance(scope, dict)
-                or set(scope) != {"field", "value"} or scope["field"] != "body.item"
-                or not _item_id(scope["value"])):
-            raise ConversionError("object wait requires evidence outside the work-item index")
+    """Allow only exact work-item and continuation-proof indexed queries."""
+    work_select = ["seq", "queue", "id", "author", "at", "removed", "message"]
+    lineage_select = ["seq", "queue", "id", "author", "removed", "message"]
+
+    def read_exact(request: dict) -> dict:
+        if not isinstance(request, dict) or set(request) - {"queue", "query", "cursor"}:
+            raise ConversionError("object wait requires an exact indexed replay query")
+        query = request.get("query")
+        if not isinstance(query, dict) or set(query) != {"scope", "select", "limit"}:
+            raise ConversionError("object wait requires an exact indexed replay query")
+        scope = query.get("scope")
+        if not isinstance(scope, dict) or set(scope) != {"field", "value"}:
+            raise ConversionError("object wait requires an exact indexed replay query")
+        queue = request.get("queue")
+        if queue == work_view.QUEUE:
+            valid = (scope["field"] == "body.item" and _item_id(scope["value"])
+                     and query["select"] == work_select
+                     and type(query["limit"]) is int
+                     and 1 <= query["limit"] <= work_view.MAX_ROWS)
+        elif queue == work_lineage.QUEUE:
+            valid = (scope["field"] == "body.source_event"
+                     and isinstance(scope["value"], str)
+                     and work_lineage.MESSAGE_ID.fullmatch(scope["value"]) is not None
+                     and query["select"] == lineage_select
+                     and type(query["limit"]) is int
+                     and 1 <= query["limit"] <= work_lineage.MAX_PAGE)
+        else:
+            valid = False
+        if not valid:
+            raise ConversionError("object wait requires an exact work-item or lineage index query")
         try:
             return queue_query(request)
         except Exception:
             raise ConversionError("object wait query unavailable") from None
 
-    return read_item
+    return read_exact
 
 
 def check_object_wait_registration(queue_query: work_view.QueueQuery, waiter_id: str, wait: object,

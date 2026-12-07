@@ -112,8 +112,10 @@ registration check.
 
 The queue-side `examples/development/work_object_waits.py` registration helper
 is preparation-only and has no runtime caller. It replays targets through
-`work_view.project_thread` using exact `work.body.item` queries and follows only
-current blocked waits with exact work-item subjects. Callers supply the
+`work_view.project_thread` using exact `work.body.item` queries plus the exact
+`work_lineage.body.source_event` index needed for continuation proofs, and
+follows only current blocked waits with exact work-item subjects. Continued
+items remain active and cannot make an object wait due. Callers supply the
 `object_wait_chain_limit` development policy (default 64 target hops) as
 `max_hops`. Self-edges, cycles, malformed active work-item waits, missing or
 unreplayable targets, and exhausted bounds refuse the whole check. The reads
@@ -122,13 +124,15 @@ change status.
 
 The operator-only `work_view.py PROJECT --item WI_ID --object-wait-liveness`
 mode calls `work_object_liveness.py` to observe a blocked work-item waiter
-and its target through bounded, exact index replay. It returns just the project
-and an `object_wait_liveness` status and reason: a validated `done` or `dropped`
-target is `due`, another validated state is `pending`, and an empty exact
-target index is `unknown`, not proof of source absence. Invalid or unavailable
-evidence refuses the observation. This read-only, non-atomic diagnostic is
-neither a registration cycle check nor a historical resolution proof. It has
-no runtime caller, does not reopen or wake work, and does not extend the no-wait
+and its target through bounded, exact work-item and continuation-proof index
+replay. A validated `continued` target remains pending. It returns just the
+project and an `object_wait_liveness` status and reason: a validated `done` or
+`dropped` target is `due`, another validated state is `pending`, and an empty
+exact target index is `unknown`, not proof of source absence. Invalid or
+unavailable evidence refuses the observation. This read-only, non-atomic
+diagnostic is neither a registration cycle check nor a historical resolution
+proof. It has no runtime caller, does not reopen or wake work, and does not
+extend the no-wait
 readiness projection. The dedicated store still owns live registration and
 resolution. The operator-only `work_view.py PROJECT --item WI_ID
 --outside-fact-liveness` mode calls `work_outside_fact_liveness.py` to observe

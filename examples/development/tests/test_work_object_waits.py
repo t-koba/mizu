@@ -17,8 +17,9 @@ DEVELOPMENT = Path(__file__).resolve().parents[1]
 with patch.object(sys, "path", [str(DEVELOPMENT), *sys.path]):
     import convert_work
     from work_object_liveness import observe_object_wait
-    from work_object_waits import ConversionError, check_object_wait_registration
+    from work_object_waits import ConversionError, check_object_wait_registration, exact_work_reader
     from work_wait_resolutions import build_object_wait_resolution
+    import work_lineage
     import work_view
 
 QUEUES = tomllib.loads((DEVELOPMENT / "queues.toml").read_text(encoding="utf-8"))["queues"]
@@ -33,7 +34,10 @@ def object_wait(item):
 
 class _WorkQueueCase(unittest.TestCase):
     def setUp(self):
-        self.store = QueueStore(Path(self.enterContext(tempfile.TemporaryDirectory())), parse_queues(QUEUES))
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.store = QueueStore(self.root, parse_queues(QUEUES))
+        self.appended = []
+        self.lineage_appended = []
         self.reads = []
 
     def query(self, request, *, actor=WORKER):
@@ -41,13 +45,30 @@ class _WorkQueueCase(unittest.TestCase):
         return query_queue(self.store, request["queue"], actor,
                            query=request["query"], cursor=request.get("cursor"))
 
-    def assert_reads(self, *items):
-        self.assertEqual(self.reads, [("work", {"field": "body.item", "value": item}) for item in items])
+    def assert_scopes(self, *expected):
+        self.assertEqual(self.reads, [(queue, {"field": field, "value": value})
+                                      for queue, field, value in expected])
         self.reads.clear()
 
+    def assert_reads(self, *items):
+        self.assert_scopes(*(("work", "body.item", item) for item in items))
+
+    def snapshot_tree(self):
+        return sorted((str(path.relative_to(self.root)), hashlib.sha256(path.read_bytes()).hexdigest())
+                      for path in self.root.rglob("*") if path.is_file())
+
+    def delivery_snapshot(self):
+        principals = (WORKER, "operator", "host")
+        return {(queue, row["seq"], principal): self.store.delivered(queue, row["seq"], principal)
+                for queue, rows in (("work", self.appended), ("work_lineage", self.lineage_appended))
+                for row in rows for principal in principals}
+
     def append(self, item, kind, rev, status, refs=(), **fields):
-        return self.store.append("work", {"item": item, "title": "Example", "kind": kind,
-                                          "rev": rev, "status": status, **fields}, WORKER, refs=list(refs))["id"]
+        row = self.store.append("work", {"item": item, "title": "Example", "kind": kind,
+                                         "rev": rev, "status": status, **fields}, WORKER,
+                                refs=list(refs))
+        self.appended.append(row)
+        return row["id"]
 
     def waiting(self, item, wait, *, status="blocked"):
         seed = self.append(item, "item", 1, "open")
@@ -58,6 +79,22 @@ class _WorkQueueCase(unittest.TestCase):
         seed = self.append(item, "item", 1, "open")
         transition = self.append(item, "transition", 2, status, [seed], reason="Closed")
         return self.append(item, "completion", 2, status, [transition], reason="Closed", **completion)
+
+    def continued(self, item, target, *, edge=True):
+        seed = self.append(item, "item", 1, "open")
+        source_event = self.append(item, "transition", 2, "continued", [seed], reason="Continued")
+        self.append(item, "completion", 2, "continued", [source_event], reason="Continued")
+        target_event = self.append(target, "item", 1, "open")
+        if edge:
+            body = {"kind": "continuation", "source_item": item,
+                    "source_event": source_event, "source_rev": 2,
+                    "target_item": target, "target_event": target_event,
+                    "target_rev": 1}
+            row = self.store.append("work_lineage", body, WORKER,
+                                    refs=[source_event, target_event],
+                                    id=work_lineage.edge_id(item, source_event, target))
+            self.lineage_appended.append(row)
+        return source_event, target_event
 
     def archived_waiting(self, item, wait, *, sealed=False):
         identify = convert_work.chain_message_id if sealed else convert_work.legacy_chain_message_id
@@ -107,14 +144,45 @@ class ObjectWaitRegistrationTests(_WorkQueueCase):
                 self.assertEqual(self.check(item, max_hops=1), [item])
                 self.assert_reads(item)
 
-    def test_terminal_target_stops_if_replay_stays_in_the_item_index(self):
-        for item, status in ((A, "dropped"), (B, "continued")):
-            self.close(item, status)
+    def test_terminal_and_continued_targets_stop_after_exact_replay(self):
+        self.close(A, "dropped")
         self.assertEqual(self.check(A, max_hops=1), [A])
         self.assert_reads(A)
-        with self.assertRaisesRegex(ConversionError, "evidence outside the work-item index"):
-            self.check(B)  # A continuation needs a proof from outside the work queue.
-        self.assert_reads(B)
+        source_event, _ = self.continued(B, C)
+        before_tree = self.snapshot_tree()
+        before_delivery = self.delivery_snapshot()
+        self.assertEqual(self.check(B, max_hops=1), [B])
+        self.assert_scopes(("work", "body.item", B),
+                           ("work_lineage", "body.source_event", source_event),
+                           ("work", "body.item", C))
+        self.assertEqual(self.snapshot_tree(), before_tree)
+        self.assertEqual(self.delivery_snapshot(), before_delivery)
+
+    def test_exact_reader_rejects_malformed_or_broader_queries(self):
+        read = exact_work_reader(self.query)
+        lineage_query = {"scope": {"field": "body.source_event", "value": "0" * 32},
+                         "select": ["seq", "queue", "id", "author", "removed", "message"],
+                         "limit": work_lineage.MAX_PAGE}
+        work_query = {"scope": {"field": "body.item", "value": A},
+                      "select": ["seq", "queue", "id", "author", "at", "removed", "message"],
+                      "limit": work_view.MAX_ROWS}
+        requests = (
+            {"queue": "work_lineage", "query": {**lineage_query,
+             "scope": {"field": "body.source_item", "value": A}}},
+            {"queue": "work_lineage", "query": {**lineage_query,
+             "scope": {"field": "body.source_event", "value": "g" * 32}}},
+            {"queue": "work_lineage", "query": {**lineage_query, "where": {"op": "eq"}}},
+            {"queue": "work_lineage", "query": {**lineage_query,
+             "limit": work_lineage.MAX_PAGE + 1}},
+            {"queue": "work_lineage", "query": {**lineage_query, "select": ["message"]}},
+            {"queue": "other", "query": lineage_query},
+            {"queue": "work", "query": {**work_query, "limit": work_view.MAX_ROWS + 1}},
+        )
+        for request in requests:
+            with self.subTest(request=request), self.assertRaisesRegex(
+                    ConversionError, "exact indexed replay query|exact work-item or lineage index"):
+                read(request)
+        self.assert_reads()
 
     def test_rejects_self_edge_without_reads(self):
         with self.assertRaisesRegex(ConversionError, "itself"):
@@ -234,12 +302,47 @@ class ObjectWaitLivenessTests(_WorkQueueCase):
                 observe_object_wait(query, WAITER, SCHEMA)
             self.assert_reads(*reads)
 
-    def test_refuses_replay_that_needs_evidence_outside_the_work_index(self):
+    def test_continued_target_is_pending_after_exact_lineage_replay(self):
         self.waiting(WAITER, object_wait(A))
-        self.close(A, "continued")
-        with self.assertRaisesRegex(ConversionError, "evidence outside the work-item index"):
+        source_event, _ = self.continued(A, C)
+        before_tree = self.snapshot_tree()
+        before_delivery = self.delivery_snapshot()
+        self.assertEqual(self.observe(), {"status": "pending", "reason": "target_active"})
+        self.assert_scopes(("work", "body.item", WAITER),
+                           ("work", "body.item", A),
+                           ("work_lineage", "body.source_event", source_event),
+                           ("work", "body.item", C))
+        self.assertEqual(self.snapshot_tree(), before_tree)
+        self.assertEqual(self.delivery_snapshot(), before_delivery)
+
+    def test_missing_continuation_edge_remains_unproven(self):
+        self.waiting(WAITER, object_wait(A))
+        source_event, _ = self.continued(A, C, edge=False)
+        with self.assertRaisesRegex(ConversionError, "no outgoing edge"):
             self.observe()
-        self.assert_reads(WAITER, A)
+        self.assert_scopes(("work", "body.item", WAITER),
+                           ("work", "body.item", A),
+                           ("work_lineage", "body.source_event", source_event))
+
+    def test_unavailable_continuation_query_remains_unproven(self):
+        self.waiting(WAITER, object_wait(A))
+        source_event, _ = self.continued(A, C)
+        before_tree = self.snapshot_tree()
+        before_delivery = self.delivery_snapshot()
+        lineage_reads = []
+
+        def query(request):
+            if request["queue"] == "work_lineage":
+                lineage_reads.append(request["query"]["scope"])
+                raise PermissionError("not authorized")
+            return self.query(request)
+
+        with self.assertRaisesRegex(ConversionError, "query unavailable"):
+            observe_object_wait(query, WAITER, SCHEMA)
+        self.assert_scopes(("work", "body.item", WAITER), ("work", "body.item", A))
+        self.assertEqual(lineage_reads, [{"field": "body.source_event", "value": source_event}])
+        self.assertEqual(self.snapshot_tree(), before_tree)
+        self.assertEqual(self.delivery_snapshot(), before_delivery)
 
 
 class ObjectWaitResolutionTests(_WorkQueueCase):

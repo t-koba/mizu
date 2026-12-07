@@ -28,6 +28,7 @@ def _load(name):
 
 
 work_ready = _load("work_ready")
+work_lineage = _load("work_lineage")
 work_view = _load("work_view")
 
 WAITER = "wi_" + "0" * 32
@@ -47,6 +48,7 @@ class ReadyQueueCase(unittest.TestCase):
         self.root = Path(self.tmp)
         self.store = QueueStore(self.root / "queues", parse_queues(QUEUES))
         self.appended = []
+        self.lineage_appended = []
         self.reads = []
 
     def query(self, request, *, actor=WORKER):
@@ -78,6 +80,21 @@ class ReadyQueueCase(unittest.TestCase):
         seed = self.append(item, "item", 1, "open")
         transition = self.append(item, "transition", 2, status, [seed], reason="Closed")
         return self.append(item, "completion", 2, status, [transition], reason="Closed", **completion)
+
+    def continued(self, item, target):
+        seed = self.append(item, "item", 1, "open")
+        source_event = self.append(item, "transition", 2, "continued", [seed], reason="Continued")
+        self.append(item, "completion", 2, "continued", [source_event], reason="Continued")
+        target_event = self.append(target, "item", 1, "open")
+        body = {"kind": "continuation", "source_item": item,
+                "source_event": source_event, "source_rev": 2,
+                "target_item": target, "target_event": target_event,
+                "target_rev": 1}
+        row = self.store.append("work_lineage", body, WORKER,
+                                refs=[source_event, target_event],
+                                id=work_lineage.edge_id(item, source_event, target))
+        self.lineage_appended.append(row)
+        return source_event, target_event
 
     def recorded_done_target(self, item):
         bundle = canonical({"completion_policy": VERIFIED_SNAPSHOT})
@@ -128,8 +145,9 @@ class ReadyQueueCase(unittest.TestCase):
 
     def delivery_snapshot(self):
         principals = (WORKER, SEARCHER, "operator", "host")
-        return {(row["seq"], principal): self.store.delivered("work", row["seq"], principal)
-                for row in self.appended for principal in principals}
+        return {(queue, row["seq"], principal): self.store.delivered(queue, row["seq"], principal)
+                for queue, rows in (("work", self.appended), ("work_lineage", self.lineage_appended))
+                for row in rows for principal in principals}
 
     def snapshot_tree(self):
         return sorted((str(path.relative_to(self.root)),
@@ -196,6 +214,32 @@ class DuePendingAbsentTests(ReadyQueueCase):
                 self.assertEqual(page["items"], [])
                 self.assertFalse(page["coverage_complete"])
                 self.assertEqual(page["unsupported_count"], 1)
+
+    def test_continued_target_is_pending_after_exact_lineage_replay(self):
+        self.waiting(WAITER, object_wait(TARGET_A))
+        source_event, _ = self.continued(TARGET_A, TARGET_B)
+        before_threads = self.threads(WAITER, TARGET_A, TARGET_B)
+        catalog = self.catalog([self.view_for_catalog(WAITER)])
+        before_tree = self.snapshot_tree()
+        before_delivery = self.delivery_snapshot()
+        self.reads.clear()
+
+        page = self.ready(catalog)
+
+        self.assertEqual(page["items"], [])
+        self.assertEqual(page["total"], 0)
+        self.assertTrue(page["coverage_complete"])
+        self.assertEqual(page["unsupported_count"], 0)
+        self.assertFalse(page["runtime_parity"])
+        self.assertEqual(self.reads, [
+            ("work", {"field": "body.item", "value": WAITER}),
+            ("work", {"field": "body.item", "value": TARGET_A}),
+            ("work_lineage", {"field": "body.source_event", "value": source_event}),
+            ("work", {"field": "body.item", "value": TARGET_B}),
+        ])
+        self.assertEqual(self.threads(WAITER, TARGET_A, TARGET_B), before_threads)
+        self.assertEqual(self.snapshot_tree(), before_tree)
+        self.assertEqual(self.delivery_snapshot(), before_delivery)
 
     def test_recorded_done_target_with_digest_bound_bundle_is_ready(self):
         self.waiting(WAITER, object_wait(TARGET_A))
