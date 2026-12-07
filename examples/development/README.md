@@ -188,7 +188,8 @@ nothing here specially.
   and held doing work) plus a bounded, preparation-only `object_resolved`
   slice, a preparation-only exact `code_change` slice, a bounded,
   preparation-only exact `outside_fact` slice, a preparation-only
-  `deadline` slice, and a bounded preparation-only exact `ci` slice,
+  `deadline` slice, a bounded preparation-only exact `ci` slice, and a
+  bounded preparation-only exact `proposal_merged` slice,
   preserving role
   visibility, doing capacity and bounded cursors. A
   visible blocked or held-doing waiter with an exact `object_resolved`
@@ -297,8 +298,37 @@ nothing here specially.
   candidate per invocation. Reads are synchronous and non-consuming with no
   durable request/cancellation state; retry starts a fresh observation that may
   see newer evidence. Exceptions or incomplete responses are unsupported.
-  `proposal_merged` and other unsupported wait kinds are never promoted from
-  missing evidence. For
+  A visible blocked or held-doing `proposal_merged` wait has its own
+  preparation-only exact proposal observation; no VCS call, proposal mutation,
+  queue delivery, status change, or acknowledgement occurs. Its stored form is
+  exactly `kind`, `publication_id`, `proposal_id`, pinned `head`/`base`, and
+  optional validated `smoke_refs`. The trusted, authorized, non-consuming
+  `proposal_merged_status_lookup` receives exactly `work_item`, `rev`, `holder`,
+  `wait_digest`, `publication_id`, `proposal_id`, `head` and `base`. Its response
+  has exactly `work_item`, `rev`, `holder`, `wait_digest`, `observation_id`,
+  `proposal`, `merge_record`, `complete`, `truncated`, `scan_stopped` and
+  `cursor`; it must bind the current item revision/holder and canonical wait
+  digest to a 32-hex observation id and a complete exact current proposal view.
+  The proposal view is exactly `{id, state, head, base}` with the pinned id and
+  endpoints. The lookup revalidates the current stored item and immutable
+  publication receipt, then reads the current complete proposal inventory and
+  observation without delivery. `merge_record=null` is valid only when
+  `proposal_waits.evidence` reports clean absence; corruption or unavailable
+  evidence must be unsupported, not treated as absence. Only complete
+  `open`/`closed` state with that clean absence proves pending. A `merged`
+  observation is due only when `merge_record` is exactly
+  `{envelope, record_digest}` and the host envelope is the current
+  `proposal_waits.evidence` record: `schema=1`, id `proposal-wait:<item>:<rev>`,
+  kind `proposal.wait`, writer `host.vcs`, exact subject and payload binding
+  item/revision/holder/wait, `state=merged`, and a digest matching canonical
+  envelope bytes. The payload retains `trust=external-untrusted`; host record
+  integrity does not upgrade the VCS fact. Acknowledgement settles delivery
+  only, so it does not erase this current merge fact; this projection never
+  delivers or acknowledges. Missing, ambiguous, incomplete, malformed,
+  mismatched or unavailable evidence is unsupported, never inferred pending or
+  due. The explicit positive `proposal_merged_budget` is independent of every
+  other wait budget and charges one call per valid visible waiter in candidate
+  order. Other unsupported wait kinds are never promoted from missing evidence. For
   `done` targets, the replay validates recorded terminal structure and
   proof-bundle format, not retained snapshot acceptance or CI; the dedicated
   store remains authoritative.
@@ -328,8 +358,9 @@ nothing here specially.
   role and capacity filters; `overflow_count` and `truncated` page that proven
   subset. When `coverage_complete=false`, an exhausted cursor does not establish
   a complete ready-candidate count because unsupported waits are excluded.
-  Increase `replay_budget`, `outside_fact_budget`, `ci_budget` or
-  `publication_ci_budget` on a later call to evaluate more lower-priority waits
+  Increase `replay_budget`, `outside_fact_budget`, `ci_budget`,
+  `publication_ci_budget` or `proposal_merged_budget` on a later call to evaluate
+  more lower-priority waits
   of that kind;
   missing or invalid evidence remains unsupported regardless of budget.
   `deadline` waits need no budget: a later call with a valid `current_time`

@@ -176,6 +176,92 @@ def _publication_outcome_is_exact(wait, row, record):
     return False
 
 
+def _validate_proposal_merged_wait(wait):
+    """Validate the exact normalized stored ``proposal_merged`` wait shape."""
+    from mizu import vcs
+    from mizu.smoke_refs import validate_refs
+
+    allowed = {"kind", "publication_id", "proposal_id", "head", "base", "smoke_refs"}
+    required = allowed - {"smoke_refs"}
+    if (not isinstance(wait, dict) or wait.get("kind") != "proposal_merged"
+            or set(wait) - allowed or not required <= set(wait)):
+        raise ConversionError("invalid ready-work proposal_merged wait")
+    if not _is_digest(wait["publication_id"]):
+        raise ConversionError("invalid ready-work proposal_merged publication id")
+    proposal_id = wait["proposal_id"]
+    if not isinstance(proposal_id, str) or not 1 <= len(proposal_id) <= 128:
+        raise ConversionError("invalid ready-work proposal_merged proposal id")
+    try:
+        vcs._reject_terminal_controls(proposal_id, "invalid proposal id")
+        endpoints = {name: vcs._check_endpoint(wait[name]) for name in ("head", "base")}
+    except Exception as exc:
+        raise ConversionError("invalid ready-work proposal_merged endpoint") from exc
+    if any(set(endpoint) != {"repo", "ref", "sha"} for endpoint in endpoints.values()):
+        raise ConversionError("invalid ready-work proposal_merged endpoint")
+    normalized = {"kind": "proposal_merged", "publication_id": wait["publication_id"],
+                  "proposal_id": proposal_id, **endpoints}
+    if "smoke_refs" in wait:
+        try:
+            normalized["smoke_refs"] = validate_refs(wait["smoke_refs"])
+        except Exception as exc:
+            raise ConversionError("invalid ready-work proposal_merged smoke_refs") from exc
+    return normalized
+
+
+def _proposal_merged_verdict(wait, row, evidence):
+    """Assess complete proposal facts and the exact host-recorded merge result."""
+    fields = {"work_item", "rev", "holder", "wait_digest", "observation_id",
+              "proposal", "merge_record", "complete", "truncated", "scan_stopped", "cursor"}
+    if (not isinstance(evidence, dict) or set(evidence) != fields
+            or evidence.get("work_item") != row["id"]
+            or type(evidence.get("rev")) is not int or evidence["rev"] != row["rev"]
+            or evidence.get("holder") != row["holder"]
+            or evidence.get("wait_digest") != hashlib.sha256(canonical(wait)).hexdigest()
+            or not isinstance(evidence.get("observation_id"), str)
+            or MESSAGE_ID.fullmatch(evidence["observation_id"]) is None
+            or evidence.get("complete") is not True
+            or evidence.get("truncated") is not False
+            or evidence.get("scan_stopped") is not False
+            or "cursor" not in evidence or evidence.get("cursor") is not None):
+        return None
+    proposal = evidence.get("proposal")
+    if (not isinstance(proposal, dict) or set(proposal) != {"id", "state", "head", "base"}
+            or proposal.get("id") != wait["proposal_id"]
+            or proposal.get("head") != wait["head"] or proposal.get("base") != wait["base"]):
+        return None
+    from mizu import vcs
+    state = proposal.get("state")
+    if not isinstance(state, str) or state not in vcs.PROPOSAL_STATES:
+        return None
+    record = evidence.get("merge_record")
+    if state in {"open", "closed"}:
+        return "pending" if record is None else None
+    if (state != "merged" or not isinstance(record, dict)
+            or set(record) != {"envelope", "record_digest"}):
+        return None
+    envelope, record_digest = record["envelope"], record["record_digest"]
+    if not isinstance(envelope, dict) or set(envelope) != {
+            "schema", "id", "kind", "created_at", "writer", "subject", "payload"}:
+        return None
+    expected_subject = {"work_item": row["id"], "rev": row["rev"], "holder": row["holder"]}
+    expected_payload = {**expected_subject, "kind": "proposal_merged",
+                        "trust": "external-untrusted", "wait": wait, "state": "merged"}
+    if (type(envelope.get("schema")) is not int or envelope["schema"] != 1
+            or envelope.get("id") != f"proposal-wait:{row['id']}:{row['rev']}"
+            or envelope.get("kind") != "proposal.wait"
+            or envelope.get("writer") != "host.vcs"
+            or envelope.get("subject") != expected_subject
+            or envelope.get("payload") != expected_payload
+            or not _is_digest(record_digest)):
+        return None
+    try:
+        timestamp(envelope.get("created_at"), "ready-work proposal merge record created_at")
+        computed = hashlib.sha256(canonical(envelope)).hexdigest()
+    except (ConversionError, TypeError, ValueError, RecursionError):
+        return None
+    return "due" if computed == record_digest else None
+
+
 def _publication_ci_verdict(wait, row, evidence):
     """Assess one exact snapshot publication/status observation."""
     fields = {"snapshot", "publication_state", "receipt_matches", "publication",
@@ -338,7 +424,9 @@ def project_ready(catalog: dict, *, role: str, capacity_limit: int,
                   ci_budget: int | None = None,
                   publication_ci_status_lookup=None,
                   publication_ci_branch: str | None = None,
-                  publication_ci_budget: int | None = None) -> dict:
+                  publication_ci_budget: int | None = None,
+                  proposal_merged_status_lookup=None,
+                  proposal_merged_budget: int | None = None) -> dict:
     """Project ready candidates with bounded, preparation-only wait evidence slices.
 
     The global catalog is mandatory. Open work and held doing work without a
@@ -459,8 +547,36 @@ def project_ready(catalog: dict, *, role: str, capacity_limit: int,
     candidate is looked up at most once per invocation. The read is synchronous,
     with no durable request or cancellation state; retrying starts a new exact
     observation and may see newer state. An exception or incomplete response is
-    unsupported. ``proposal_merged`` and other unimplemented wait kinds stay
-    unsupported, never promoted from missing evidence. For ``done``
+    unsupported. Role-visible blocked or held-doing work with a validated
+    ``proposal_merged`` wait has a separate preparation-only observation, with
+    no VCS call, proposal mutation, or message delivery. Its exact stored form is
+    ``kind``, ``publication_id``, ``proposal_id``, pinned ``head``/``base``
+    endpoints, and optional validated ``smoke_refs``. The injected trusted,
+    authorized, non-consuming ``proposal_merged_status_lookup`` receives the
+    item id/revision/holder, SHA-256 digest of the normalized wait, publication
+    and proposal ids, and endpoint pins. A response binds those fields plus a
+    fact-derived ``observation_id`` to a complete exact proposal observation;
+    it must revalidate the current stored item and immutable publication receipt,
+    and read the current complete poll inventory and proposal observation without
+    delivery. It must carry ``complete=True``, ``truncated=False``,
+    ``scan_stopped=False`` and ``cursor=None``, with the same proposal id and
+    endpoints. ``merge_record=None`` is valid only when
+    ``proposal_waits.evidence`` reports clean absence; corrupt or unavailable
+    evidence is unsupported, not absence. Explicit ``open``/``closed`` state
+    with that clean absence proves pending; a ``merged``
+    state is due only with the current revision's exact ``proposal_waits.evidence``
+    host envelope, writer ``host.vcs``, exact item/revision/holder/wait payload,
+    and matching canonical ``record_digest``. The payload's
+    ``trust=external-untrusted`` remains visible; the projection validates the
+    host-record envelope but does not upgrade the underlying VCS claim. Missing,
+    incomplete, ambiguous, corrupt, mismatched, or unavailable observations are
+    unsupported, never inferred pending or due. Acknowledgement records settle
+    delivery only, so they do not erase the current merge fact; this projection
+    neither delivers nor acknowledges. The explicit ``proposal_merged_budget``
+    bounds calls independently, one per valid visible candidate, in the same
+    deterministic ordering; each candidate is observed at most once per call.
+    Other unimplemented wait kinds stay unsupported, never promoted from missing
+    evidence. For ``done``
     targets, replay validates the recorded terminal structure and
     proof-bundle format, not retained snapshot acceptance or CI; the dedicated
     store remains authoritative. No resolution planner output is
@@ -474,9 +590,9 @@ def project_ready(catalog: dict, *, role: str, capacity_limit: int,
     ``overflow_count`` and ``truncated`` describe pagination within that proven
     subset, starting after ``cursor``; if coverage is incomplete, an exhausted
     cursor does not mean every supplied candidate was counted. Raising
-    ``replay_budget``, ``outside_fact_budget``, ``ci_budget`` or
-    ``publication_ci_budget`` on a later call can evaluate more lower-priority
-    waits of that kind; missing or invalid evidence remains
+    ``replay_budget``, ``outside_fact_budget``, ``ci_budget``,
+    ``publication_ci_budget`` or ``proposal_merged_budget`` on a later call can
+    evaluate more lower-priority waits of those kinds; missing or invalid evidence remains
     unsupported regardless of budget. ``deadline`` waits never require a budget
     or configuration: a later call with a valid ``current_time`` re-evaluates
     them without extra budget.
@@ -529,8 +645,10 @@ def project_ready(catalog: dict, *, role: str, capacity_limit: int,
     one unit per visible valid waiter, and requires a callable lookup plus a
     configured valid ``publication_ci_branch``. It uses the same deterministic
     ordering as output; lower-priority waiters are unsupported after exhaustion,
-    while invisible rows spend no budget or lookup. No budget pays for another
-    wait kind. The catalog, exact queue replays, and injected external observations
+    while invisible rows spend no budget or lookup. Proposal-merge status reads
+    are bounded independently by positive ``proposal_merged_budget`` and a
+    callable exact lookup, one call per visible valid waiter. No budget pays for
+    another wait kind. The catalog, exact queue replays, and injected external observations
     are not one atomic snapshot; concurrent changes can stale a result, so rerun
     before any separate action. The projection is pure: no writes, reconciliation, status
     changes, delivery, acknowledgement, wake or runtime wiring, and
@@ -582,6 +700,13 @@ def project_ready(catalog: dict, *, role: str, capacity_limit: int,
         raise ConversionError("invalid ready-work publication_ci budget")
     if publication_ci_budget is not None and publication_ci_budget < 0:
         raise ConversionError("invalid ready-work publication_ci budget")
+    if (proposal_merged_status_lookup is not None
+            and not callable(proposal_merged_status_lookup)):
+        raise ConversionError("invalid ready-work proposal_merged status lookup")
+    if proposal_merged_budget is not None and type(proposal_merged_budget) is not int:
+        raise ConversionError("invalid ready-work proposal_merged budget")
+    if proposal_merged_budget is not None and proposal_merged_budget < 0:
+        raise ConversionError("invalid ready-work proposal_merged budget")
     if (publication_ci_branch is not None
             and not isinstance(publication_ci_branch, str)):
         raise ConversionError("invalid ready-work publication_ci branch policy")
@@ -617,9 +742,11 @@ def project_ready(catalog: dict, *, role: str, capacity_limit: int,
     has_deadline = False
     has_ci = False
     has_publication_ci = False
+    has_proposal_merged = False
     validated_outside_waits = {}
     validated_ci_waits = {}
     validated_publication_ci_waits = {}
+    validated_proposal_merged_waits = {}
     for view, row, key in parsed:
         status, holder = row["status"], row["holder"]
         if not _visible(status, holder):
@@ -668,6 +795,17 @@ def project_ready(catalog: dict, *, role: str, capacity_limit: int,
                 has_publication_ci = True
                 validated_publication_ci_waits[row["id"]] = validated_wait
             continue
+        if isinstance(wait_value, dict) and wait_value.get("kind") == "proposal_merged":
+            if status in ("blocked", "doing") and holder == role:
+                try:
+                    validated_wait = _validate_proposal_merged_wait(wait_value)
+                except Exception:
+                    continue
+                if validated_wait != wait_value:
+                    continue
+                has_proposal_merged = True
+                validated_proposal_merged_waits[row["id"]] = validated_wait
+            continue
         try:
             target = object_wait_target(view.get("wait"))
         except ConversionError:
@@ -708,8 +846,15 @@ def project_ready(catalog: dict, *, role: str, capacity_limit: int,
             vcs.check_branch(publication_ci_branch)
         except Exception as exc:
             raise ConversionError("invalid ready-work publication_ci branch policy") from exc
+    if has_proposal_merged:
+        if (proposal_merged_budget is None or type(proposal_merged_budget) is not int
+                or proposal_merged_budget < 1):
+            raise ConversionError("ready-work proposal_merged waits require a positive budget")
+        if (proposal_merged_status_lookup is None
+                or not callable(proposal_merged_status_lookup)):
+            raise ConversionError("ready-work proposal_merged waits require a status lookup")
     if (has_relevant or has_code_change or has_outside_fact or has_deadline
-            or has_ci or has_publication_ci):
+            or has_ci or has_publication_ci or has_proposal_merged):
         parsed.sort(key=lambda candidate: candidate[2])
     read_item = exact_work_reader(queue_query) if has_relevant else None
     remaining = replay_budget if replay_budget is not None else 0
@@ -717,6 +862,8 @@ def project_ready(catalog: dict, *, role: str, capacity_limit: int,
     remaining_ci = ci_budget if ci_budget is not None else 0
     remaining_publication_ci = (publication_ci_budget
                                 if publication_ci_budget is not None else 0)
+    remaining_proposal_merged = (proposal_merged_budget
+                                  if proposal_merged_budget is not None else 0)
     unsupported = total = eligible = ordering_fallback_count = 0
     selected = []
     snapshot_lookup_attempted = False
@@ -885,6 +1032,36 @@ def project_ready(catalog: dict, *, role: str, capacity_limit: int,
                 unsupported += 1
                 continue
             verdict = _publication_ci_verdict(validated_wait, row, evidence)
+            if verdict == "due":
+                due_row = dict(row)
+                due_row["wait"] = wait
+                select(due_row, key)
+                continue
+            if verdict == "pending":
+                continue
+            unsupported += 1
+            continue
+        if isinstance(wait, dict) and wait.get("kind") == "proposal_merged":
+            validated_wait = validated_proposal_merged_waits.get(row["id"])
+            if validated_wait is None:
+                unsupported += 1
+                continue
+            if remaining_proposal_merged < 1:
+                unsupported += 1
+                continue
+            remaining_proposal_merged -= 1
+            request = {"work_item": row["id"], "rev": row["rev"],
+                       "holder": row["holder"],
+                       "wait_digest": hashlib.sha256(canonical(validated_wait)).hexdigest(),
+                       "publication_id": validated_wait["publication_id"],
+                       "proposal_id": validated_wait["proposal_id"],
+                       "head": validated_wait["head"], "base": validated_wait["base"]}
+            try:
+                evidence = proposal_merged_status_lookup(request)
+            except Exception:
+                unsupported += 1
+                continue
+            verdict = _proposal_merged_verdict(validated_wait, row, evidence)
             if verdict == "due":
                 due_row = dict(row)
                 due_row["wait"] = wait

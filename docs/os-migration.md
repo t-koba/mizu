@@ -12,8 +12,8 @@ runtime readiness and prompt projections still consume that store. The
 queue-backed `examples/development/work_ready.py` remains a conservative
 pre-cutover projection: it covers role-visible no-wait items and blocked or
 held-doing waiters with a bounded `object_resolved` slice, exact `code_change`
-slice, bounded exact `outside_fact` slice, `deadline` slice, or bounded exact
-`ci` slice.
+slice, bounded exact `outside_fact` slice, `deadline` slice, bounded exact
+`ci` slice, or bounded exact `proposal_merged` slice.
 That object slice requires an explicit replay budget and exact non-consuming
 waiter/target replay; a terminal `done`/`dropped` target is due, an active
 target is pending, and absent, malformed or unavailable evidence is excluded
@@ -97,15 +97,39 @@ its source-record id/digest and observation time; its payload is a refusal reaso
 or an exact superseding snapshot/digest. The trusted observer authenticates and
 validates the host record and replacement ancestry. All ambiguity, incompleteness,
 mismatch, malformed or unavailable
-evidence stays unsupported with incomplete coverage. `proposal_merged` and other
-unimplemented wait kinds remain unsupported. The observer bounds its own
+evidence stays unsupported with incomplete coverage. Other unimplemented wait
+kinds remain unsupported. The observer bounds its own
 receipt/status scans; `publication_ci_budget` bounds calls, one per valid visible
 candidate whose branch matches policy. Branch mismatches are unsupported without
 lookup; each candidate is observed at most once per invocation. Reads are
 synchronous and non-consuming with no durable request or cancellation state; a
 retry starts a fresh exact observation and can see newer evidence. Exceptions or
-incomplete responses are unsupported.
-`coverage_complete` describes only handling of the supplied validated catalog
+incomplete responses are unsupported. The separate `proposal_merged` slice
+uses only an injected trusted, authorized, non-consuming exact proposal
+observer; it performs no VCS call, proposal mutation, queue delivery, status
+change or acknowledgement. Its stored wait is exactly `kind`, `publication_id`,
+`proposal_id`, pinned `head`/`base`, and optional validated `smoke_refs`. The
+lookup request carries item id/revision/holder, canonical wait digest,
+publication/proposal IDs and endpoint pins. Its exact response binds those
+fields plus a 32-hex `observation_id` and carries a complete exact proposal
+view `{id, state, head, base}` with `complete=true`, `truncated=false`,
+`scan_stopped=false`, `cursor=null`. The lookup revalidates the current item
+and immutable receipt, then reads the complete proposal inventory and exact
+observation without delivery. `merge_record=null` is valid only when
+`proposal_waits.evidence` reports clean absence; corruption or unavailable
+evidence is unsupported, not absence. Explicit `open`/`closed` state with that
+clean absence is pending. `merged` is due only with the current
+`proposal_waits.evidence` envelope (`schema=1`, id `proposal-wait:<item>:<rev>`,
+kind `proposal.wait`, writer `host.vcs`) whose subject and payload bind the
+current item id/revision/holder and exact wait, with `state=merged` and a
+matching canonical `record_digest`. Its `trust=external-untrusted` remains
+visible; host-record integrity does not upgrade the VCS fact. Acknowledgements
+settle delivery only and do not erase the current merge fact. Missing,
+ambiguous, malformed, incomplete, mismatched or unavailable evidence is
+unsupported, never inferred pending or due. A separate positive
+`proposal_merged_budget` charges one call per visible valid waiter in the same
+candidate order and is independent of all other budgets. Other unsupported
+wait kinds remain unsupported. `coverage_complete` describes only handling of the supplied validated catalog
 candidates; `source_coverage_proved` is always false because the advisory
 catalog does not prove a complete source inventory. For
 `done` targets, replay validates the recorded terminal structure and bundle
