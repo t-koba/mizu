@@ -77,9 +77,15 @@ retrying an already-emitted chain remains safe. Older version-1 seals remain
 readable, but a markerless done-to-open history cannot pass replay. After a
 cutover, new facts use the selected converted chain identity; existing facts
 are not rewritten. Store-only bookkeeping without a declared counterpart
-(update timestamps, ordinary transition actors and delivery-binding
-details) is not renamed or invented; declared completion proof fields are
-carried by the event mapping. A completion reopen's original challenger is the explicit exception
+(update timestamps and ordinary transition actors) is not renamed or
+invented; declared completion proof fields are
+carried by the event mapping. Delivery-binding details use their own
+explicit declared projection: a transition whose source record carries
+``delivery_schema`` also carries ``delivery_schema`` (integer version 1)
+and ``delivery`` (bounded canonical JSON string holding the exact
+``{snapshot_id, code_digest, scope_digest, binding_rev}`` object, or
+canonical ``null`` when the source carries the schema but no binding;
+``scope_digest`` is null when the item has no accepted scope). A completion reopen's original challenger is the explicit exception
 carried in the seal. A completion carries both the canonical SHA-256 digest
 of its seven-field completion-proof bundle as `proof` and that bundle's
 canonical JSON bytes as
@@ -1112,6 +1118,43 @@ def chain_body(record: dict, item: str, rev: int, kind: str, schema: dict,
         body["reason"] = reason
     elif record.get("reason") is not None:
         body["reason"] = record["reason"]
+    if kind == "transition" and "delivery_schema" in record:
+        schema_version = record["delivery_schema"]
+        if schema_version != 1 or type(schema_version) is not int:
+            raise ConversionError("stored delivery schema is invalid")
+        if "delivery" not in record:
+            raise ConversionError("stored delivery schema has no binding field")
+        stored_delivery = record["delivery"]
+        if stored_delivery is not None:
+            if (not isinstance(stored_delivery, dict)
+                    or set(stored_delivery) != {"snapshot_id", "code_digest", "scope_digest", "binding_rev"}):
+                raise ConversionError("stored delivery binding has an unexpected shape")
+            if (not isinstance(stored_delivery["snapshot_id"], str)
+                    or not DIGEST.fullmatch(stored_delivery["snapshot_id"])
+                    or not isinstance(stored_delivery["code_digest"], str)
+                    or not DIGEST.fullmatch(stored_delivery["code_digest"])):
+                raise ConversionError("stored delivery snapshot binding is invalid")
+            scope_digest = stored_delivery["scope_digest"]
+            if scope_digest is not None and (not isinstance(scope_digest, str)
+                                             or not DIGEST.fullmatch(scope_digest)):
+                raise ConversionError("stored delivery scope binding is invalid")
+            expected_scope_digest = (
+                hashlib.sha256(canonical(record["scope"])).hexdigest()
+                if record.get("scope") is not None else None
+            )
+            if scope_digest != expected_scope_digest:
+                raise ConversionError("stored delivery scope binding mismatch")
+            if (type(stored_delivery["binding_rev"]) is not int
+                    or not 1 <= stored_delivery["binding_rev"] <= rev):
+                raise ConversionError("stored delivery binding revision is invalid")
+        try:
+            encoded_delivery = canonical(stored_delivery)
+        except (ValueError, TypeError, RecursionError, UnicodeError) as exc:
+            raise ConversionError("work delivery cannot be encoded: " + bounded(exc)) from exc
+        if len(encoded_delivery) > 1024:
+            raise ConversionError("work delivery exceeds its declared bound")
+        body["delivery_schema"] = 1
+        body["delivery"] = encoded_delivery.decode("utf-8")
     holder = record.get("holder")
     if not terminal and isinstance(holder, str) and ROLE.fullmatch(holder):
         body["holder"] = "role:" + holder

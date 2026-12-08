@@ -13,8 +13,10 @@ work-item store: it first requires a read-only ``mizu work-items PROJECT --audit
 with a complete index and no divergent entries (or a proven empty source),
 then reads the complete open and closed inventories through ``mizu work-items``
 with up to 100 rows per page and matches their count to the audit. It replays
-each stored item's full chain through the declared conversion and queue replay.
-Every deterministic converted event and final seal must have matching body
+each stored item's full chain through the declared conversion and queue replay,
+checking represented delivery bindings against exact retained snapshots through
+a read-only snapshot lookup; missing binding facts refuse the gate. Every
+deterministic converted event and final seal must have matching body
 and predecessor refs in queue history. It then compares both current views as
 exact canonical JSON
 restricted to inventoried ids, refusing queue items absent from the store.
@@ -190,21 +192,22 @@ def main(argv: list[str] | None = None) -> int:
         schema = declaration()
         items = [row["id"] for row in read_inventory(name)]
         source_rows = chain_rows(root, items, schema)
-        expected = project(source_rows, schema)
-        config = selected_config() if args.catalog_coverage else None
-        store = QueueStore(root, config.queues) if config is not None else None
+        config = selected_config()
+        snapshots = open_store(root, config, create_dirs=False)
+        snapshot_lookup = snapshots.binding
+        expected = project(source_rows, schema, snapshot_lookup=snapshot_lookup)
+        store = QueueStore(root, config.queues) if args.catalog_coverage else None
         if store is None:
             queue_rows = read_messages(name, pages)
         else:
             queue_rows = read_messages(name, pages, read_page=lambda cursor: store.read(
                 QUEUE, "operator", cursor=cursor, limit=PAGE_LIMIT))
-        actual = project(queue_rows, schema)
+        actual = project(queue_rows, schema, snapshot_lookup=snapshot_lookup)
         require_chain_rows(source_rows, queue_rows)
         compare_views(expected, actual, items)
         result = {"project": name, "checked": len(items), "matched": True}
         if store is not None:
-            snapshots = open_store(root, config, create_dirs=False)
-            require_catalog_coverage(store, schema, expected, pages, snapshots.binding)
+            require_catalog_coverage(store, schema, expected, pages, snapshot_lookup)
             result["catalog_coverage"] = True
         print(json.dumps(result, ensure_ascii=False, sort_keys=True, allow_nan=False))
         return 0

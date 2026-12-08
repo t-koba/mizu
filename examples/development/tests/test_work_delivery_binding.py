@@ -1,0 +1,437 @@
+"""Focused conversion/replay cover for the explicit delivery-binding projection."""
+import hashlib
+import json
+import sys
+import tomllib
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+DEVELOPMENT = Path(__file__).resolve().parents[1]
+with patch.object(sys, "path", [str(DEVELOPMENT), *sys.path]):
+    import work_view
+    from convert_work import ConversionError, canonical, chain_body
+
+SCHEMA = tomllib.loads((DEVELOPMENT / "queues.toml").read_text(encoding="utf-8"))["queues"]["work"]["schema"]
+
+ITEM = "wi_" + "a" * 32
+SNAP_A = "a" * 64
+CODE_A = "b" * 64
+SCOPE = "team-a"
+
+
+def scope_digest(scope):
+    return hashlib.sha256(canonical(scope)).hexdigest()
+
+
+def delivery_object(rev, snapshot=SNAP_A, code=CODE_A, scope=SCOPE):
+    return {"snapshot_id": snapshot, "code_digest": code,
+            "scope_digest": scope_digest(scope), "binding_rev": rev}
+
+
+def delivery_string(value):
+    return canonical(value).decode("utf-8")
+
+
+def row(seq, body, author="host", ident=None):
+    if ident is None:
+        ident = "%032x" % seq
+    return {"seq": seq, "id": ident, "author": author, "queue": "work",
+            "removed": False, "body": body, "refs": []}
+
+
+def events_for(bodies, author="host"):
+    events = []
+    for seq, body in enumerate(bodies, start=1):
+        events.append((row(seq, body, author=author), body))
+    return events
+
+
+def lookup(mapping):
+    def _lookup(key):
+        value = mapping.get(key)
+        if value is None:
+            return None
+        if isinstance(value, Exception):
+            raise value
+        return value
+    return _lookup
+
+
+def item_body(rev=1, status="open", scope=None):
+    body = {"kind": "item", "item": ITEM, "rev": rev, "title": "Example", "status": status}
+    if scope is not None:
+        body["scope"] = scope
+    return body
+
+
+def transition_body(rev, status, scope=None, delivery=None, has_schema=False):
+    body = {"kind": "transition", "item": ITEM, "rev": rev, "title": "Example", "status": status}
+    if scope is not None:
+        body["scope"] = scope
+    if has_schema:
+        body["delivery_schema"] = 1
+        body["delivery"] = delivery_string(delivery)
+    return body
+
+
+class ConversionTests(unittest.TestCase):
+    def test_emits_exact_object(self):
+        record = {"title": "Example", "status": "doing", "scope": SCOPE,
+                  "holder": "worker", "reason": None, "snapshot_id": None,
+                  "delivery_schema": 1, "delivery": delivery_object(3)}
+        body = chain_body(record, ITEM, 3, "transition", SCHEMA)
+        self.assertEqual(body["delivery_schema"], 1)
+        decoded = json.loads(body["delivery"])
+        self.assertEqual(decoded, delivery_object(3))
+        self.assertEqual(body["delivery"], delivery_string(delivery_object(3)))
+        # Canonical: re-encoding must match byte for byte.
+        self.assertEqual(canonical(decoded).decode("utf-8"), body["delivery"])
+
+    def test_emits_canonical_null_when_no_binding(self):
+        record = {"title": "Example", "status": "doing", "scope": SCOPE,
+                  "holder": "worker", "reason": None, "snapshot_id": None,
+                  "delivery_schema": 1, "delivery": None}
+        body = chain_body(record, ITEM, 2, "transition", SCHEMA)
+        self.assertEqual(body["delivery_schema"], 1)
+        self.assertEqual(body["delivery"], "null\n")
+        self.assertIsNone(json.loads(body["delivery"]))
+
+    def test_omits_fields_when_source_has_no_schema(self):
+        record = {"title": "Example", "status": "doing", "scope": SCOPE,
+                  "holder": "worker", "reason": None, "snapshot_id": None}
+        body = chain_body(record, ITEM, 2, "transition", SCHEMA)
+        self.assertNotIn("delivery_schema", body)
+        self.assertNotIn("delivery", body)
+
+    def test_rejects_malformed_source_shape(self):
+        record = {"title": "Example", "status": "doing", "scope": SCOPE,
+                  "holder": "worker", "reason": None,
+                  "delivery_schema": 1, "delivery": {"snapshot_id": SNAP_A}}
+        with self.assertRaises(ConversionError):
+            chain_body(record, ITEM, 2, "transition", SCHEMA)
+        missing = {"title": "Example", "status": "doing", "scope": SCOPE,
+                   "holder": "worker", "reason": None, "delivery_schema": 1}
+        with self.assertRaisesRegex(ConversionError, "no binding field"):
+            chain_body(missing, ITEM, 2, "transition", SCHEMA)
+        wrong_scope = {"title": "Example", "status": "doing", "scope": SCOPE,
+                       "holder": "worker", "reason": None, "delivery_schema": 1,
+                       "delivery": {**delivery_object(3), "scope_digest": "e" * 64}}
+        with self.assertRaisesRegex(ConversionError, "scope binding mismatch"):
+            chain_body(wrong_scope, ITEM, 3, "transition", SCHEMA)
+
+    def test_emits_unscoped_binding_with_null_scope_digest(self):
+        delivery = {"snapshot_id": SNAP_A, "code_digest": CODE_A,
+                    "scope_digest": None, "binding_rev": 3}
+        record = {"title": "Example", "status": "doing", "scope": None,
+                  "holder": "worker", "reason": None,
+                  "delivery_schema": 1, "delivery": delivery}
+        body = chain_body(record, ITEM, 3, "transition", SCHEMA)
+        self.assertEqual(json.loads(body["delivery"]), delivery)
+        self.assertNotIn("scope", body)
+
+
+class ReplayBindingTests(unittest.TestCase):
+    def test_accepts_real_binding(self):
+        bodies = [
+            item_body(1, "open", scope=SCOPE),
+            transition_body(2, "doing", scope=SCOPE),
+            transition_body(3, "doing", scope=SCOPE,
+                            delivery=delivery_object(3), has_schema=True),
+        ]
+        snap = lookup({SNAP_A: {"id": SNAP_A, "code_digest": CODE_A}})
+        view = work_view.replay_item(events_for(bodies), SCHEMA, set(), snapshot_lookup=snap)
+        self.assertEqual(view["rev"], 3)
+        self.assertEqual(json.loads(view["delivery"]), delivery_object(3))
+
+    def test_accepts_unscoped_binding_with_null_scope_digest(self):
+        delivery = {"snapshot_id": SNAP_A, "code_digest": CODE_A,
+                    "scope_digest": None, "binding_rev": 3}
+        bodies = [
+            item_body(1, "open"),
+            transition_body(2, "doing"),
+            transition_body(3, "doing", delivery=delivery, has_schema=True),
+        ]
+        snap = lookup({SNAP_A: {"id": SNAP_A, "code_digest": CODE_A}})
+        view = work_view.replay_item(events_for(bodies), SCHEMA, set(), snapshot_lookup=snap)
+        self.assertEqual(json.loads(view["delivery"]), delivery)
+
+    def test_rejects_schema_only_noop_doing_transition(self):
+        bodies = [
+            item_body(1, "open", scope=SCOPE),
+            transition_body(2, "doing", scope=SCOPE),
+            transition_body(3, "doing", scope=SCOPE, delivery=None, has_schema=True),
+        ]
+        with self.assertRaisesRegex(ConversionError,
+                                    "same-status work transition has no effective state change"):
+            work_view.replay_item(events_for(bodies), SCHEMA, set(), snapshot_lookup=None)
+
+    def test_worker_tail_omission_carries_existing_representation(self):
+        seed = item_body(1, "open", scope=SCOPE)
+        doing = transition_body(2, "doing", scope=SCOPE, delivery=None, has_schema=True)
+        doing["holder"] = "role:worker"
+        opened = transition_body(3, "open", scope=SCOPE)
+        events = [
+            (row(1, seed, author="role:worker"), seed),
+            (row(2, doing, author="role:worker"), doing),
+            (row(3, opened, author="role:worker"), opened),
+        ]
+        view = work_view.replay_item(events, SCHEMA, set(), snapshot_lookup=None)
+        self.assertEqual(view["status"], "open")
+        self.assertEqual(view["delivery_schema"], 1)
+        self.assertEqual(view["delivery"], "null\n")
+
+    def test_accepts_carried_binding_across_status_change(self):
+        carried = delivery_object(3)
+        bodies = [
+            item_body(1, "open", scope=SCOPE),
+            transition_body(2, "doing", scope=SCOPE),
+            transition_body(3, "doing", scope=SCOPE, delivery=carried, has_schema=True),
+            # Same delivery carried into an open state is a status change,
+            # so it remains effective without a new binding.
+            transition_body(4, "open", scope=SCOPE, delivery=carried, has_schema=True),
+        ]
+        snap = lookup({SNAP_A: {"id": SNAP_A, "code_digest": CODE_A}})
+        view = work_view.replay_item(events_for(bodies), SCHEMA, set(), snapshot_lookup=snap)
+        self.assertEqual(view["rev"], 4)
+
+    def test_rejects_identical_represented_binding_with_no_other_change(self):
+        carried = delivery_object(3)
+        bodies = [
+            item_body(1, "open", scope=SCOPE),
+            transition_body(2, "doing", scope=SCOPE),
+            transition_body(3, "doing", scope=SCOPE, delivery=carried, has_schema=True),
+            transition_body(4, "doing", scope=SCOPE, delivery=carried, has_schema=True),
+        ]
+        # Identical represented delivery with no other effective field change
+        # is a no-op and must be refused.
+        snap = lookup({SNAP_A: {"id": SNAP_A, "code_digest": CODE_A}})
+        with self.assertRaises(ConversionError):
+            work_view.replay_item(events_for(bodies), SCHEMA, set(), snapshot_lookup=snap)
+
+    def test_binding_change_counts_as_effective(self):
+        first = delivery_object(3)
+        second = {"snapshot_id": "c" * 64, "code_digest": "d" * 64,
+                  "scope_digest": scope_digest(SCOPE), "binding_rev": 4}
+        bodies = [
+            item_body(1, "open", scope=SCOPE),
+            transition_body(2, "doing", scope=SCOPE),
+            transition_body(3, "doing", scope=SCOPE, delivery=first, has_schema=True),
+            transition_body(4, "doing", scope=SCOPE, delivery=second, has_schema=True),
+        ]
+        snap = lookup({SNAP_A: {"id": SNAP_A, "code_digest": CODE_A},
+                       "c" * 64: {"id": "c" * 64, "code_digest": "d" * 64}})
+        view = work_view.replay_item(events_for(bodies), SCHEMA, set(), snapshot_lookup=snap)
+        self.assertEqual(view["rev"], 4)
+
+    def test_legacy_doing_to_doing_remains_replayable(self):
+        bodies = [
+            item_body(1, "open", scope=SCOPE),
+            transition_body(2, "doing", scope=SCOPE),
+            transition_body(3, "doing", scope=SCOPE),
+        ]
+        view = work_view.replay_item(events_for(bodies), SCHEMA, set(), snapshot_lookup=None)
+        self.assertEqual(view["rev"], 3)
+
+    def test_rejects_future_binding_rev(self):
+        bad = dict(delivery_object(5))
+        bodies = [
+            item_body(1, "open", scope=SCOPE),
+            transition_body(2, "doing", scope=SCOPE),
+            # Binding at rev 3 claims rev 5 (future).
+            transition_body(3, "doing", scope=SCOPE, delivery=bad, has_schema=True),
+        ]
+        snap = lookup({SNAP_A: {"id": SNAP_A, "code_digest": CODE_A}})
+        with self.assertRaises(ConversionError):
+            work_view.replay_item(events_for(bodies), SCHEMA, set(), snapshot_lookup=snap)
+
+    def test_rejects_stale_binding_rev(self):
+        stale = dict(delivery_object(2))
+        bodies = [
+            item_body(1, "open", scope=SCOPE),
+            transition_body(2, "doing", scope=SCOPE),
+            # A newly introduced binding at rev 3 must bind to rev 3, not 2.
+            transition_body(3, "doing", scope=SCOPE, delivery=stale, has_schema=True),
+        ]
+        snap = lookup({SNAP_A: {"id": SNAP_A, "code_digest": CODE_A}})
+        with self.assertRaisesRegex(ConversionError, "binding revision mismatch"):
+            work_view.replay_item(events_for(bodies), SCHEMA, set(), snapshot_lookup=snap)
+
+    def test_rejects_scope_digest_mismatch(self):
+        bad = dict(delivery_object(3))
+        bad["scope_digest"] = "e" * 64
+        bodies = [
+            item_body(1, "open", scope=SCOPE),
+            transition_body(2, "doing", scope=SCOPE),
+            transition_body(3, "doing", scope=SCOPE, delivery=bad, has_schema=True),
+        ]
+        snap = lookup({SNAP_A: {"id": SNAP_A, "code_digest": CODE_A}})
+        with self.assertRaises(ConversionError):
+            work_view.replay_item(events_for(bodies), SCHEMA, set(), snapshot_lookup=snap)
+
+    def test_rejects_binding_outside_doing_to_doing(self):
+        bodies = [
+            item_body(1, "open", scope=SCOPE),
+            transition_body(2, "open", scope=SCOPE),
+            transition_body(3, "doing", scope=SCOPE, delivery=delivery_object(3), has_schema=True),
+        ]
+        snap = lookup({SNAP_A: {"id": SNAP_A, "code_digest": CODE_A}})
+        with self.assertRaises(ConversionError):
+            work_view.replay_item(events_for(bodies), SCHEMA, set(), snapshot_lookup=snap)
+
+    def test_rejects_malformed_noncanonical_object(self):
+        good = delivery_string(delivery_object(3))
+        # Noncanonical: same object with extra whitespace.
+        bad_payload = good.replace(",", ", ")
+        bodies = [
+            item_body(1, "open", scope=SCOPE),
+            transition_body(2, "doing", scope=SCOPE),
+        ]
+        tampered = transition_body(3, "doing", scope=SCOPE, delivery=delivery_object(3), has_schema=True)
+        tampered["delivery"] = bad_payload
+        bodies.append(tampered)
+        snap = lookup({SNAP_A: {"id": SNAP_A, "code_digest": CODE_A}})
+        with self.assertRaises(ConversionError):
+            work_view.replay_item(events_for(bodies), SCHEMA, set(), snapshot_lookup=snap)
+
+    def test_rejects_missing_or_mismatched_snapshot_lookup(self):
+        bodies = [
+            item_body(1, "open", scope=SCOPE),
+            transition_body(2, "doing", scope=SCOPE),
+            transition_body(3, "doing", scope=SCOPE, delivery=delivery_object(3), has_schema=True),
+        ]
+        with self.assertRaises(ConversionError):
+            work_view.replay_item(events_for(bodies), SCHEMA, set(), snapshot_lookup=None)
+        mismatched = lookup({SNAP_A: {"id": SNAP_A, "code_digest": "f" * 64}})
+        with self.assertRaises(ConversionError):
+            work_view.replay_item(events_for(bodies), SCHEMA, set(), snapshot_lookup=mismatched)
+        missing = lookup({})
+        with self.assertRaises(ConversionError):
+            work_view.replay_item(events_for(bodies), SCHEMA, set(), snapshot_lookup=missing)
+
+    def test_wait_overlay_can_be_cleared_by_an_effective_transition(self):
+        carried = delivery_object(3)
+        wait_payload = canonical({"kind": "deadline", "at": "2035-01-01T00:00:00+00:00"}).decode("utf-8")
+        bodies = [
+            item_body(1, "open", scope=SCOPE),
+            transition_body(2, "doing", scope=SCOPE),
+            transition_body(3, "doing", scope=SCOPE, delivery=carried, has_schema=True),
+            {"kind": "wait", "item": ITEM, "rev": 3, "title": "Example",
+             "status": "doing", "scope": SCOPE, "body": wait_payload},
+            transition_body(4, "doing", scope=SCOPE, delivery=carried, has_schema=True),
+        ]
+        snap = lookup({SNAP_A: {"id": SNAP_A, "code_digest": CODE_A}})
+        view = work_view.replay_item(events_for(bodies), SCHEMA, set(), snapshot_lookup=snap)
+        self.assertEqual(view["rev"], 4)
+        self.assertNotIn("wait", view)
+
+    def test_preserves_doing_wait_overlay_with_binding(self):
+        wait_payload = "{}"
+        bodies = [
+            item_body(1, "open", scope=SCOPE),
+            transition_body(2, "doing", scope=SCOPE),
+            {"kind": "wait", "item": ITEM, "rev": 2, "title": "Example",
+             "status": "doing", "scope": SCOPE, "body": wait_payload},
+            transition_body(3, "doing", scope=SCOPE, delivery=delivery_object(3), has_schema=True),
+            {"kind": "wait", "item": ITEM, "rev": 3, "title": "Example",
+             "status": "doing", "scope": SCOPE, "body": wait_payload},
+        ]
+        snap = lookup({SNAP_A: {"id": SNAP_A, "code_digest": CODE_A}})
+        view = work_view.replay_item(events_for(bodies), SCHEMA, set(), snapshot_lookup=snap)
+        self.assertEqual(view["rev"], 3)
+        self.assertIn("wait", view)
+
+    def test_rejects_removal_and_non_transition_carriage(self):
+        carried = delivery_object(3)
+        bodies = [
+            item_body(1, "open", scope=SCOPE),
+            transition_body(2, "doing", scope=SCOPE),
+            transition_body(3, "doing", scope=SCOPE, delivery=carried, has_schema=True),
+        ]
+        # Removal: rev 4 drops the new fields.
+        removed = transition_body(4, "doing", scope=SCOPE)
+        snap = lookup({SNAP_A: {"id": SNAP_A, "code_digest": CODE_A}})
+        with self.assertRaises(ConversionError):
+            work_view.replay_item(events_for(bodies + [removed]), SCHEMA, set(), snapshot_lookup=snap)
+        # Delivery on a wait is refused by checked_body.
+        wait_body = {"kind": "wait", "item": ITEM, "rev": 3, "title": "Example",
+                     "status": "doing", "body": "{}",
+                     "delivery_schema": 1, "delivery": delivery_string(carried)}
+        with self.assertRaises(ConversionError):
+            work_view.checked_body(row(9, wait_body), SCHEMA)
+
+
+class CompletionAgreementTests(unittest.TestCase):
+    def _done_pair(self, transition_delivery, bundle_delivery):
+        carried = transition_delivery
+        trans = transition_body(4, "done", scope=SCOPE, delivery=carried, has_schema=True)
+        bundle = {"delivery_schema": 1, "delivery": bundle_delivery}
+        payload = canonical(bundle).decode("utf-8")
+        comp = {"kind": "completion", "item": ITEM, "rev": 4, "title": "Example",
+                "status": "done", "scope": SCOPE,
+                "proof": hashlib.sha256(canonical(bundle)).hexdigest(),
+                "proof_bundle": payload}
+        return trans, comp
+
+    def test_bundle_agreement_accepted(self):
+        bodies = [
+            item_body(1, "open", scope=SCOPE),
+            transition_body(2, "doing", scope=SCOPE),
+            transition_body(3, "doing", scope=SCOPE, delivery=delivery_object(3), has_schema=True),
+        ]
+        trans, comp = self._done_pair(delivery_object(3), delivery_object(3))
+        bodies.append(trans)
+        bodies.append(comp)
+        snap = lookup({SNAP_A: {"id": SNAP_A, "code_digest": CODE_A}})
+        view = work_view.replay_item(events_for(bodies), SCHEMA, set(), snapshot_lookup=snap)
+        self.assertEqual(view["status"], "done")
+
+    def test_new_representation_requires_delivery_schema_in_completion_bundle(self):
+        bodies = [
+            item_body(1, "open", scope=SCOPE),
+            transition_body(2, "doing", scope=SCOPE),
+            transition_body(3, "doing", scope=SCOPE, delivery=delivery_object(3), has_schema=True),
+        ]
+        trans, comp = self._done_pair(delivery_object(3), delivery_object(3))
+        bodies.append(trans)
+        bundle = {"delivery": delivery_object(3)}
+        comp["proof_bundle"] = canonical(bundle).decode("utf-8")
+        comp["proof"] = hashlib.sha256(canonical(bundle)).hexdigest()
+        bodies.append(comp)
+        snap = lookup({SNAP_A: {"id": SNAP_A, "code_digest": CODE_A}})
+        with self.assertRaisesRegex(ConversionError, "completion delivery schema"):
+            work_view.replay_item(events_for(bodies), SCHEMA, set(), snapshot_lookup=snap)
+
+    def test_bundle_mismatch_refused(self):
+        bodies = [
+            item_body(1, "open", scope=SCOPE),
+            transition_body(2, "doing", scope=SCOPE),
+            transition_body(3, "doing", scope=SCOPE, delivery=delivery_object(3), has_schema=True),
+        ]
+        other = {"snapshot_id": "c" * 64, "code_digest": "d" * 64,
+                 "scope_digest": scope_digest(SCOPE), "binding_rev": 3}
+        trans, comp = self._done_pair(delivery_object(3), other)
+        bodies.append(trans)
+        bodies.append(comp)
+        snap = lookup({SNAP_A: {"id": SNAP_A, "code_digest": CODE_A},
+                       "c" * 64: {"id": "c" * 64, "code_digest": "d" * 64}})
+        with self.assertRaises(ConversionError):
+            work_view.replay_item(events_for(bodies), SCHEMA, set(), snapshot_lookup=snap)
+
+    def test_legacy_bundle_without_transition_fields_stays_replayable(self):
+        # Old chain: transition has no new fields, completion bundle carries delivery.
+        trans = transition_body(2, "done", scope=SCOPE)
+        bundle = {"delivery_schema": 1, "delivery": delivery_object(2)}
+        payload = canonical(bundle).decode("utf-8")
+        comp = {"kind": "completion", "item": ITEM, "rev": 2, "title": "Example",
+                "status": "done", "scope": SCOPE,
+                "proof": hashlib.sha256(canonical(bundle)).hexdigest(),
+                "proof_bundle": payload}
+        bodies = [item_body(1, "open", scope=SCOPE), trans, comp]
+        # No snapshot lookup needed because the transition is unrepresented.
+        view = work_view.replay_item(events_for(bodies), SCHEMA, set(), snapshot_lookup=None)
+        self.assertEqual(view["status"], "done")
+
+
+if __name__ == "__main__":
+    unittest.main()

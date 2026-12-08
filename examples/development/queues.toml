@@ -61,6 +61,14 @@ proof = {type = "digest"}
 # carries the policy and up to six other fields. Schema max counts characters;
 # the emitter and replay both enforce the stricter byte bound.
 proof_bundle = {type = "string", max = 131593}
+# Explicit delivery-binding projection: version plus a bounded canonical JSON
+# string. The string holds the exact delivery object
+# ({snapshot_id, code_digest, scope_digest, binding_rev}, with null
+# scope_digest when there is no accepted scope) or canonical null when the
+# source record carries the schema but no binding. Transitions carry
+# it; completions keep delivery inside their proof bundle for agreement checks.
+delivery_schema = {type = "integer", min = 1, max = 1}
+delivery = {type = "string", max = 1024}
 
 [queues.work_open_requests] # operator input for Stage-3 blocked-to-open
 write = ["operator"]

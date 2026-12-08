@@ -54,9 +54,21 @@ unlinked events and forks are refused rather than creating a view a fact reader
 cannot traverse. Replay permits a done-to-open edge only with an audited
 challenge and allows a dropped item to be corrected only to done. A same-status
 `open` or `blocked` transition must change effective work state; changing only
-its reason is insufficient. Same-status `doing` transitions remain replayable because
-the queue transition body omits delivery-binding facts; wait updates use separate
-overlay events.
+its reason is insufficient. Transitions use an explicit delivery-binding
+projection: `delivery_schema` (integer version 1) and `delivery` (bounded
+canonical JSON string holding the exact
+`{snapshot_id, code_digest, scope_digest, binding_rev}` object, or canonical
+`null` when the source carries the schema but no binding; `scope_digest` is
+null when the item has no accepted scope). Only `transition`
+messages may carry these fields. A represented binding change doing-to-doing
+with unchanged scope is effective, while a represented identical binding with
+no other state change is refused. Legacy doing-to-doing histories remain
+replayable because their bindings are unrepresented, and doing wait updates stay
+separate overlay events. Replay never infers a binding from status alone: old
+chains without the new fields stay replayable, and every represented object must
+name the scope in force and its binding revision, match a trusted retained
+snapshot for that exact snapshot id and code digest, and agree with any delivery
+data in its completion proof bundle.
 Origin and creation time are immutable. Explicit `created_at` is allowed only on host
 inventory item messages or converted chain seeds; it must be a timezone-aware
 ISO timestamp. A native `role:worker` seed takes its creation time from trusted

@@ -278,7 +278,26 @@ and done/reopen transitions cannot change an accepted value. A live worker
 may revise scope only when both states are nonterminal; a ``dropped`` closure
 must retain the scope already in force. A first scope at ``done`` is archival-only:
 both the transition and completion must have authenticated host authorship,
-and the completion bundle must lack ``delivery_schema``. The seed's ``origin``
+and the completion bundle must lack ``delivery_schema``. Transitions use an
+explicit delivery-binding projection: ``delivery_schema`` (integer version 1)
+and ``delivery`` (bounded canonical JSON string holding the exact
+``{snapshot_id, code_digest, scope_digest, binding_rev}`` object, or canonical
+``null`` when the source carries the schema but no binding; ``scope_digest``
+is null when the item has no accepted scope). Only ``transition``
+messages may carry these fields; old chains without them stay replayable and
+replay never infers a binding from status alone. A represented object must name
+the scope in force and its binding revision, and a binding change is allowed
+only doing-to-doing with unchanged scope. Every represented object is checked
+against a trusted retained snapshot lookup for that exact snapshot id and
+matching code digest; malformed or noncanonical objects, wrong digests or
+revisions, missing or mismatched lookups, and out-of-rule bindings fail closed.
+A completion bundle that carries delivery data must agree with the binding
+represented by its transition; legacy completions whose transitions have no new
+fields stay replayable. A same-status ``doing`` transition with a represented
+binding change is effective, while a represented identical binding with no other
+state change is refused; legacy doing-to-doing histories remain replayable
+because their bindings are unrepresented, and doing wait updates stay separate
+overlay events. The seed's ``origin``
 is carried forward, and declared
 ``holder`` principals are kept verbatim. A completion's
 ``proof`` must come with a canonical ``proof_bundle`` string; replay parses and rehashes
@@ -498,12 +517,146 @@ def check_transition_scope(current: dict, body: dict, author: str | None = None)
         raise ConversionError("work scope change requires a nonempty reason")
 
 
+DELIVERY_SCHEMA_VERSION = 1
+DELIVERY_OBJECT_KEYS = frozenset({"snapshot_id", "code_digest", "scope_digest", "binding_rev"})
+
+
+def _delivery_scope_digest(scope) -> str | None:
+    """Mirror the kernel scope digest: SHA-256 over the canonical scope."""
+    if scope is None:
+        return None
+    return hashlib.sha256(canonical(scope)).hexdigest()
+
+
+def _parse_delivery(body: dict) -> tuple[bool, dict | None]:
+    """Parse the explicit delivery representation on one transition body."""
+    has_schema = "delivery_schema" in body
+    has_delivery = "delivery" in body
+    if not has_schema and not has_delivery:
+        return (False, None)
+    if not (has_schema and has_delivery):
+        raise ConversionError("work delivery representation requires both delivery_schema and delivery")
+    if type(body["delivery_schema"]) is not int or body["delivery_schema"] != DELIVERY_SCHEMA_VERSION:
+        raise ConversionError("work delivery schema is invalid")
+    payload = body["delivery"]
+    if not isinstance(payload, str):
+        raise ConversionError("work delivery is not a string")
+    try:
+        value = json.loads(payload, parse_constant=reject_constant)
+        encoded = canonical(value).decode("utf-8")
+    except (ValueError, TypeError, RecursionError, UnicodeError) as exc:
+        raise ConversionError("malformed work delivery: " + bounded(exc)) from exc
+    if encoded != payload:
+        raise ConversionError("work delivery is not canonical JSON")
+    if value is None:
+        return (True, None)
+    if not isinstance(value, dict) or set(value) != set(DELIVERY_OBJECT_KEYS):
+        raise ConversionError("work delivery object has an unexpected shape")
+    if (not is_digest(value["snapshot_id"]) or not is_digest(value["code_digest"])
+            or (value["scope_digest"] is not None and not is_digest(value["scope_digest"]))):
+        raise ConversionError("work delivery snapshot binding is invalid")
+    if type(value["binding_rev"]) is not int or not 1 <= value["binding_rev"] <= MAX_REVISIONS:
+        raise ConversionError("work delivery binding revision is invalid")
+    return (True, value)
+
+
+def checked_delivery_binding(current: dict, body: dict, *, snapshot_lookup,
+                             is_reopening: bool = False,
+                             author: str | None = None) -> dict | None:
+    """Validate a represented delivery against scope, revision and snapshot facts."""
+    body_repr, decoded = _parse_delivery(body)
+    current_repr = "delivery_schema" in current or "delivery" in current
+    if not body_repr:
+        if current_repr:
+            # Live worker tails predate runtime wiring and omit the explicit
+            # projection. Replay may carry the prior binding forward, but it
+            # must not infer a clear during a completion reopen.
+            if author == "role:worker":
+                _, current_decoded = _parse_delivery(current)
+                if is_reopening and current_decoded is not None:
+                    raise ConversionError("completion reopen omits its delivery projection")
+                return current_decoded
+            raise ConversionError("work transition removes its delivery schema")
+        return None
+    current_decoded = None
+    if current_repr:
+        _, current_decoded = _parse_delivery(current)
+    if decoded is None:
+        # Explicit null carries no binding. Only a reopen may discard one.
+        if current_decoded is not None and not is_reopening:
+            raise ConversionError("work delivery cannot be cleared without a completion reopen")
+        return None
+    # A represented object must name the scope in force.
+    expected_digest = _delivery_scope_digest(body.get("scope"))
+    if decoded["scope_digest"] != expected_digest:
+        raise ConversionError("work delivery scope digest mismatch")
+    if decoded["binding_rev"] > body["rev"]:
+        raise ConversionError("work delivery binding revision mismatch")
+    current_value = current_decoded
+    binding = decoded != current_value
+    if binding:
+        if not (current.get("status") == "doing" and body["status"] == "doing"
+                and current.get("scope") == body.get("scope")):
+            raise ConversionError("delivery binding requires doing-to-doing with unchanged scope")
+        if decoded["binding_rev"] != body["rev"]:
+            raise ConversionError("work delivery binding revision mismatch")
+    if snapshot_lookup is None:
+        raise ConversionError("delivery snapshot fact source is unavailable")
+    binding_record = lookup_fact(snapshot_lookup, decoded["snapshot_id"], "delivery")
+    if (binding_record.get("id") != decoded["snapshot_id"]
+            or binding_record.get("code_digest") != decoded["code_digest"]):
+        raise ConversionError("delivery snapshot binding mismatch")
+    return decoded
+
+
+def checked_completion_delivery(current: dict, bundle: dict | None) -> None:
+    """Require completion bundles that carry delivery to agree with transitions."""
+    bundle_has = isinstance(bundle, dict) and ("delivery" in bundle or "delivery_schema" in bundle)
+    if not bundle_has:
+        return
+    current_repr = "delivery_schema" in current or "delivery" in current
+    if not current_repr:
+        # Legacy chains carry delivery only inside old completion bundles;
+        # their transitions have no new fields and stay replayable.
+        return
+    if (type(bundle.get("delivery_schema")) is not int
+            or bundle["delivery_schema"] != DELIVERY_SCHEMA_VERSION):
+        raise ConversionError("completion delivery schema is missing or invalid")
+    _, current_decoded = _parse_delivery(current)
+    if current_decoded is None:
+        if "delivery" in bundle and bundle["delivery"] is not None:
+            raise ConversionError("completion delivery does not match its transition")
+    elif (not isinstance(bundle.get("delivery"), dict)
+          or set(bundle["delivery"]) != set(DELIVERY_OBJECT_KEYS)
+          or bundle["delivery"] != current_decoded):
+        raise ConversionError("completion delivery does not match its transition")
+
+
 def check_transition_effect(current: dict, body: dict) -> None:
     """Reject audit-only transitions only where the projected state is complete."""
-    if body["status"] != current["status"] or body["status"] == "doing":
-        # Doing-to-doing can bind delivery, but the queue transition body
-        # omits that fact; wait updates are separate overlay events.
+    if body["status"] != current["status"]:
         return
+    if body["status"] == "doing":
+        current_repr = "delivery_schema" in current or "delivery" in current
+        body_repr = "delivery_schema" in body or "delivery" in body
+        if not current_repr and not body_repr:
+            # Legacy doing-to-doing histories are replayable because their
+            # bindings are unrepresented; wait updates stay separate overlays.
+            return
+        try:
+            _, current_decoded = _parse_delivery(current) if current_repr else (False, None)
+            _, body_decoded = _parse_delivery(body) if body_repr else (False, None)
+        except ConversionError:
+            # Malformed delivery fails in its own check; do not mask it here.
+            return
+        if body_decoded != current_decoded:
+            # A represented doing-to-doing binding change is effective.
+            return
+        # A separate doing wait is cleared by this transition, matching the
+        # source lifecycle's wait-change effect.
+        if current.get("wait"):
+            return
+        # A represented identical binding needs another state change below.
     fields = ("title", "body", "scope", "holder", "smoke_refs", "snapshot",
               "checks", "proof", "proof_bundle")
     defaults = {"smoke_refs": [], "checks": []}
@@ -597,6 +750,9 @@ def checked_body(row: dict, schema: dict) -> dict:
         if body["kind"] not in {"item", "transition"}:
             raise ConversionError("work smoke_refs are only valid on item or transition messages")
         smoke_refs_field(body["smoke_refs"], "work message smoke_refs")
+    if "delivery_schema" in body or "delivery" in body:
+        if body["kind"] != "transition":
+            raise ConversionError("work delivery is only valid on transition messages")
     item = body.get("item")
     if not isinstance(item, str) or not ITEM_ID.fullmatch(item):
         raise ConversionError("malformed work item id")
@@ -903,6 +1059,7 @@ def replay_item(events: list[tuple[dict, dict]], schema: dict,
                 inventory_ids: set[str],
                 reopen_markers: dict[str, dict] | None = None, *,
                 verify_resolution=None, message_lookup: FactLookup | None = None,
+                snapshot_lookup: FactLookup | None = None,
                 terminal_proofs: list | None = None, state_timeline: list | None = None) -> dict:
     """Replay one candidate and verify every completion challenge marker.
 
@@ -1026,9 +1183,17 @@ def replay_item(events: list[tuple[dict, dict]], schema: dict,
                     used_reopens.add(row["id"])
             elif marker is not None:
                 raise ConversionError("chain-seal reopen marker does not name a challenge")
+            checked_delivery_binding(current, body, snapshot_lookup=snapshot_lookup,
+                                       is_reopening=reopening, author=row.get("author"))
             check_live_transition(current, row, body, resolution)
-            check_transition_effect(current, body)
             replacement = dict(body)
+            if (row.get("author") == "role:worker"
+                    and ("delivery_schema" in current or "delivery" in current)
+                    and "delivery_schema" not in body and "delivery" not in body):
+                # Before runtime wiring, live tails omit these fields. Preserve
+                # the exact prior state rather than silently erasing the binding.
+                replacement["delivery_schema"] = current["delivery_schema"]
+                replacement["delivery"] = current["delivery"]
             for name in ("origin", "created_at"):
                 if name in current:
                     replacement[name] = current[name]
@@ -1038,6 +1203,7 @@ def replay_item(events: list[tuple[dict, dict]], schema: dict,
                 for name in ("reason", "proof", "proof_bundle"):
                     replacement.pop(name, None)
                 replacement["wait_resolution"] = resolution
+            check_transition_effect(current, replacement)
             legacy_done_scope_pending = (
                 body["status"] == "done"
                 and current.get("scope") is None
@@ -1110,6 +1276,7 @@ def replay_item(events: list[tuple[dict, dict]], schema: dict,
                 if not retirement:
                     raise ConversionError("work completion has no terminal state transition")
             proof_bundle = checked_completion_bundle(body)
+            checked_completion_delivery(current, proof_bundle)
             if legacy_done_scope_pending:
                 if row.get("author") != "host":
                     raise ConversionError("first scope at done requires an authenticated host completion")
@@ -1156,7 +1323,8 @@ def prior_complete_view(legacy: list[tuple[dict, dict]],
                         sealed: list[tuple[dict, dict]] | None = None,
                         reopen_markers: dict[str, dict] | None = None, *,
                         sealed_at: int = 0, verify_resolution=None,
-                        message_lookup: FactLookup | None = None, state_events: StateEvents) -> tuple[dict, dict, list, list] | None:
+                        message_lookup: FactLookup | None = None,
+                        snapshot_lookup: FactLookup | None = None, state_events: StateEvents) -> tuple[dict, dict, list, list] | None:
     """Rank fully replayed candidates and retain their bounded evidence indexes.
 
     The terminal summary maps exact ``(rev, state, digest)`` to the sequence
@@ -1190,7 +1358,7 @@ def prior_complete_view(legacy: list[tuple[dict, dict]],
         timeline: list = []
         try:
             view = replay_item(chain, schema, inventory_ids, terminal_proofs=proofs,
-                               state_timeline=timeline)
+                               state_timeline=timeline, snapshot_lookup=snapshot_lookup)
         except ConversionError as exc:
             archival_error = exc
         else:
@@ -1211,13 +1379,14 @@ def prior_complete_view(legacy: list[tuple[dict, dict]],
                    key=lambda value: (value[1]["rev"], value[0]["seq"]),
                    default=None)
     if snapshot is not None:
-        view = replay_item([snapshot], schema, inventory_ids)
+        view = replay_item([snapshot], schema, inventory_ids, snapshot_lookup=snapshot_lookup)
         candidates.append((view["rev"], 0, snapshot[0]["seq"], view, [snapshot]))
     if sealed:
         proofs = []
         sealed_timeline: list = []
         view = replay_item(sealed, schema, inventory_ids, reopen_markers,
                            verify_resolution=verify_resolution, message_lookup=message_lookup,
+                           snapshot_lookup=snapshot_lookup,
                            terminal_proofs=proofs, state_timeline=sealed_timeline)
         index_state_events(state_events, sealed)
         merge(proofs, "sealed")
@@ -1470,7 +1639,8 @@ def _replay(messages, schema: dict, *, snapshot_lookup: FactLookup | None,
             selected = prior_complete_view(legacy, inventory, schema, inventory_ids,
                                            candidate, markers, sealed_at=seal_row["seq"],
                                            verify_resolution=verify_resolution,
-                                           message_lookup=message_lookup, state_events=state_events)
+                                           message_lookup=message_lookup,
+                                           snapshot_lookup=snapshot_lookup, state_events=state_events)
             # prior_complete_view raises when no complete candidate exists.
             assert selected is not None
             if (not live_rows and selected[3]
@@ -1480,6 +1650,7 @@ def _replay(messages, schema: dict, *, snapshot_lookup: FactLookup | None,
             if live_rows:
                 raise ConversionError("live work events require a complete sealed converted chain")
             selected = prior_complete_view(legacy, inventory, schema, inventory_ids,
+                                           snapshot_lookup=snapshot_lookup,
                                            state_events=state_events)
             if selected is None:
                 raise ConversionError("converted work chain has no complete seal or legacy view")
@@ -1487,6 +1658,7 @@ def _replay(messages, schema: dict, *, snapshot_lookup: FactLookup | None,
             if live_rows:
                 raise ConversionError("live work events require a sealed converted chain")
             selected = prior_complete_view(legacy, inventory, schema, inventory_ids,
+                                           snapshot_lookup=snapshot_lookup,
                                            state_events=state_events)
             if selected is None:
                 raise ConversionError("work history has no complete v1 or inventory view")
@@ -1498,6 +1670,7 @@ def _replay(messages, schema: dict, *, snapshot_lookup: FactLookup | None,
             timeline: list = []
             replayed = replay_item(live_rows, schema, inventory_ids,
                                    verify_resolution=verify_resolution, message_lookup=message_lookup,
+                                   snapshot_lookup=snapshot_lookup,
                                    terminal_proofs=proofs,
                                    state_timeline=timeline)
             index_state_events(state_events, live_rows)

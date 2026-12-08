@@ -520,7 +520,7 @@ class WorkConversion(Fixture):
                     convert_work.CHAIN_SEAL_REASON)
         manifest = json.loads(seal["body"]["body"])
         self.assertEqual(manifest["reopens"][0][0], transition["id"])
-        view, = work_view.project(rows, SCHEMA)
+        view, = work_view.project(rows, SCHEMA, snapshot_lookup=self.project.snapshots.binding)
         self.assertEqual((view["status"], view["smoke_refs"]), ("open", [smoke_id]))
 
     def test_source_smoke_refs_are_validated_as_unique_exact_ids(self):

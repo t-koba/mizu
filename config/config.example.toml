@@ -142,6 +142,10 @@ proof = {type = "digest"}
 # event bound (131593), not the 65536-byte completion_evidence object ceiling;
 # the emitter and replay enforce the stricter byte bound.
 proof_bundle = {type = "string", max = 131593}
+# The userland work projection carries this exact source binding; the kernel
+# stores it as declared data and does not interpret or authorize it.
+delivery_schema = {type = "integer", min = 1, max = 1}
+delivery = {type = "string", max = 1024}
 
 [queues.notices]         # operator and host facts for the roles
 write = ["operator", "host"]
