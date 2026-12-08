@@ -2995,3 +2995,281 @@ class CiRequestTests(Fixture):
         self.assertEqual(store.matching([publication_id],
                                         not_before=dt.date(2026, 10, 20)),
                          {"items": [identity], "incomplete": False})
+
+class ExactRequestStateTests(Fixture):
+    """Bounded read-only exact-receipt CI request state."""
+
+    def setUp(self):
+        super().setUp()
+        self.publication = Publication(self.project.root, "e" * 40, "c" * 64, "published", "push",
+                                       projection=public_source_identity({}))
+        intent, _ = self.publication.prepare("approval", "run")
+        self.publication.mark_dispatch()
+        self.receipt = self.publication.complete(intent, SHA)
+        self.store = CiRequests(self.project.root, self.config.ci_requests)
+
+    def _marker(self, identity, publication_id, sha, attempt=1):
+        return {"request_id": identity, "publication_id": publication_id,
+                "sha": sha, "workflows": ["ci"],
+                "dispatched_at": f"2026-10-20T00:00:{attempt:02d}+00:00",
+                **({"attempt": attempt} if attempt != 1 else {})}
+
+    def _seek_files(self):
+        seek = self.project.root / "evidence" / "ci-requests" / "seek"
+        try:
+            return sorted(path.name for path in seek.iterdir())
+        except FileNotFoundError:
+            return []
+
+    def test_no_request_reports_not_requested(self):
+        state = self.store.exact_request_state(self.receipt["publication_id"], SHA)
+        self.assertEqual(state, {"state": "not_requested", "request_ids": [], "truncated": False})
+
+    def test_missing_index_reports_unknown_without_writing(self):
+        before = self._seek_files()
+        target = self.project.root / "evidence" / "ci-requests" / "seek" / f'{self.receipt["publication_id"]}.json'
+        target.unlink()
+        self.assertEqual(self._seek_files(), [name for name in before if name != target.name])
+        with patch("mizu.ci_requests.CiRequests.daily", side_effect=AssertionError("no daily scan")):
+            state = self.store.exact_request_state(self.receipt["publication_id"], SHA)
+        self.assertEqual(state["state"], "unknown")
+        self.assertEqual(state["request_ids"], [])
+        # Read-only: the missing proof is never established here.
+        self.assertFalse(target.exists())
+
+    def test_unresolved_reports_identity(self):
+        identity = request_id(self.receipt["publication_id"], SHA, ["ci"])
+        self.store.mark_dispatch(identity, self._marker(identity, self.receipt["publication_id"], SHA))
+        state = self.store.exact_request_state(self.receipt["publication_id"], SHA)
+        self.assertEqual(state, {"state": "unresolved", "request_ids": [identity], "truncated": False})
+
+    def test_not_dispatched_reports_identity(self):
+        identity = request_id(self.receipt["publication_id"], SHA, ["ci"])
+        self.store.mark_dispatch(identity, self._marker(identity, self.receipt["publication_id"], SHA))
+        self.store.record_outcome(identity, {
+            "request_id": identity, "publication_id": self.receipt["publication_id"], "sha": SHA,
+            "workflows": ["ci"], "requested_at": "2026-10-20T00:01:00+00:00",
+            "attempt": 1, "covered": [], "outcome": "not_dispatched",
+            "reason_code": "pre_dispatch_refusal", "runs": [], "possibly_duplicate_spend": False})
+        state = self.store.exact_request_state(self.receipt["publication_id"], SHA)
+        self.assertEqual(state, {"state": "not_dispatched", "request_ids": [identity], "truncated": False})
+
+    def test_resolved_reports_identity(self):
+        identity = request_id(self.receipt["publication_id"], SHA, ["ci"])
+        self.store.mark_dispatch(identity, self._marker(identity, self.receipt["publication_id"], SHA))
+        self.store.record_outcome(identity, {
+            "request_id": identity, "publication_id": self.receipt["publication_id"], "sha": SHA,
+            "workflows": ["ci"], "requested_at": "2026-10-20T00:01:00+00:00",
+            "attempt": 1, "covered": [], "outcome": "dispatched",
+            "runs": [{"workflow": "ci", "run_id": "r1", "head_sha": SHA, "url": "https://ci.invalid/1"}],
+            "possibly_duplicate_spend": False})
+        state = self.store.exact_request_state(self.receipt["publication_id"], SHA)
+        self.assertEqual(state, {"state": "resolved", "request_ids": [identity], "truncated": False})
+
+    def test_wrong_sha_reports_not_requested(self):
+        identity = request_id(self.receipt["publication_id"], SHA, ["ci"])
+        self.store.mark_dispatch(identity, self._marker(identity, self.receipt["publication_id"], SHA))
+        state = self.store.exact_request_state(self.receipt["publication_id"], OTHER_SHA)
+        self.assertEqual(state, {"state": "not_requested", "request_ids": [], "truncated": False})
+
+    def test_invalid_marker_reports_unknown_never_not_requested(self):
+        identity = request_id(self.receipt["publication_id"], SHA, ["ci"])
+        self.store.mark_dispatch(identity, self._marker(identity, self.receipt["publication_id"], SHA))
+        path = self.project.root / "evidence" / "ci-requests" / f"{identity}.dispatch.json"
+        bad = dict(self._marker(identity, self.receipt["publication_id"], SHA))
+        bad["sha"] = OTHER_SHA
+        path.write_text(json.dumps(bad))
+        with patch("mizu.ci_requests.CiRequests.daily", side_effect=AssertionError("no daily scan")):
+            state = self.store.exact_request_state(self.receipt["publication_id"], SHA)
+        self.assertEqual(state["state"], "unknown")
+
+    def test_invalid_outcome_reports_unknown(self):
+        identity = request_id(self.receipt["publication_id"], SHA, ["ci"])
+        self.store.mark_dispatch(identity, self._marker(identity, self.receipt["publication_id"], SHA))
+        self.store.record_outcome(identity, {
+            "request_id": identity, "publication_id": self.receipt["publication_id"], "sha": SHA,
+            "workflows": ["ci"], "requested_at": "2026-10-20T00:01:00+00:00",
+            "attempt": 1, "covered": [], "outcome": "not_dispatched",
+            "reason_code": "pre_dispatch_refusal", "runs": [], "possibly_duplicate_spend": False})
+        # Corrupt the outcome so validation fails but the marker still proves an attempt.
+        path = self.project.root / "evidence" / "ci-requests" / f"{identity}.request.json"
+        bad = json.loads(path.read_text())
+        bad["reason_code"] = "bogus"
+        path.write_text(json.dumps(bad))
+        state = self.store.exact_request_state(self.receipt["publication_id"], SHA)
+        self.assertEqual(state["state"], "unknown")
+
+    def test_pending_or_invalid_retirement_journal_reports_unknown(self):
+        from mizu.ci_requests import SEEK_RETIRE, SEEK_VERSION
+        path = self.project.root / "evidence" / "ci-requests" / "seek" / SEEK_RETIRE
+        write_json(path, {"version": SEEK_VERSION,
+                          "pending": [self.receipt["publication_id"]]})
+        state = self.store.exact_request_state(self.receipt["publication_id"], SHA)
+        self.assertEqual(state["state"], "unknown")
+        path.write_bytes(b"corrupt")
+        state = self.store.exact_request_state(self.receipt["publication_id"], SHA)
+        self.assertEqual(state["state"], "unknown")
+
+    def test_read_only_never_dispatches_or_calls_adapter(self):
+        before = self._seek_files()
+        with patch("mizu.ci_requests.CiRequests.daily", side_effect=AssertionError("no daily scan")), \
+             patch("mizu.vcs.read_via", side_effect=AssertionError("no adapter")), \
+             patch("mizu.ci_requests.CiRequests.mark_dispatch", side_effect=AssertionError("no write")), \
+             patch("mizu.ci_requests.CiRequests.record_outcome", side_effect=AssertionError("no write")):
+            state = self.store.exact_request_state(self.receipt["publication_id"], SHA)
+        self.assertEqual(state["state"], "not_requested")
+        self.assertEqual(self._seek_files(), before)
+
+    def test_display_is_bounded_to_eight_newest(self):
+        identities = []
+        for attempt in range(1, 10):
+            identity = request_id(self.receipt["publication_id"], SHA, ["ci"], attempt)
+            marker = self._marker(identity, self.receipt["publication_id"], SHA, attempt=attempt)
+            self.store.mark_dispatch(identity, marker)
+            identities.append(identity)
+        state = self.store.exact_request_state(self.receipt["publication_id"], SHA)
+        self.assertEqual(state["state"], "unresolved")
+        self.assertEqual(len(state["request_ids"]), 8)
+        self.assertTrue(state["truncated"])
+        self.assertEqual(state["request_ids"], identities[-1:-9:-1])
+
+    def test_pending_reservation_never_reports_not_requested(self):
+        # No markers, but a valid pending reservation exists: absence cannot be proven.
+        from mizu.ci_requests import RESERVE_VERSION, request_id
+        pub = self.receipt["publication_id"]
+        identity = request_id(pub, SHA, ["ci"])
+        marker = self._marker(identity, pub, SHA)
+        batch = request_id(pub, SHA, ["ci"])
+        intent = {"version": RESERVE_VERSION, "batch": batch, "publication_id": pub,
+                  "sha": SHA, "attempt": 1, "markers": [marker]}
+        reserve_path = self.store._reserve_path(pub)
+        reserve_path.parent.mkdir(parents=True, exist_ok=True)
+        write_json(reserve_path, intent)
+        before = self._seek_files()
+        with patch("mizu.ci_requests.CiRequests.daily", side_effect=AssertionError("no daily scan")), \
+             patch("mizu.vcs.read_via", side_effect=AssertionError("no adapter")), \
+             patch("mizu.ci_requests.CiRequests.mark_dispatch", side_effect=AssertionError("no write")), \
+             patch("mizu.ci_requests.CiRequests.record_outcome", side_effect=AssertionError("no write")):
+            state = self.store.exact_request_state(pub, SHA)
+        self.assertEqual(state["state"], "unknown")
+        self.assertEqual(state["request_ids"], [])
+        self.assertTrue(reserve_path.exists())
+        self.assertEqual(self._seek_files(), before)
+
+    def test_invalid_reservation_never_reports_not_requested(self):
+        pub = self.receipt["publication_id"]
+        reserve_path = self.store._reserve_path(pub)
+        reserve_path.parent.mkdir(parents=True, exist_ok=True)
+        reserve_path.write_text("not-json")
+        with patch("mizu.ci_requests.CiRequests.daily", side_effect=AssertionError("no daily scan")):
+            state = self.store.exact_request_state(pub, SHA)
+        self.assertEqual(state["state"], "unknown")
+        self.assertNotEqual(state["state"], "not_requested")
+
+    def test_reservation_with_matching_entry_reports_unknown_with_id(self):
+        # A validated match plus a pending journal is still unknown (cannot prove completeness).
+        from mizu.ci_requests import RESERVE_VERSION, request_id
+        pub = self.receipt["publication_id"]
+        identity = request_id(pub, SHA, ["ci"])
+        self.store.mark_dispatch(identity, self._marker(identity, pub, SHA))
+        marker = self._marker(identity, pub, SHA)
+        batch = request_id(pub, SHA, ["ci"])
+        intent = {"version": RESERVE_VERSION, "batch": batch, "publication_id": pub,
+                  "sha": SHA, "attempt": 1, "markers": [marker]}
+        reserve_path = self.store._reserve_path(pub)
+        reserve_path.parent.mkdir(parents=True, exist_ok=True)
+        write_json(reserve_path, intent)
+        with patch("mizu.ci_requests.CiRequests.daily", side_effect=AssertionError("no daily scan")):
+            state = self.store.exact_request_state(pub, SHA)
+        self.assertEqual(state["state"], "unknown")
+        self.assertIn(identity, state["request_ids"])
+
+    def test_other_sha_reservation_still_blocks_not_requested(self):
+        from mizu.ci_requests import RESERVE_VERSION, request_id
+        pub = self.receipt["publication_id"]
+        other_identity = request_id(pub, OTHER_SHA, ["ci"])
+        other_marker = self._marker(other_identity, pub, OTHER_SHA)
+        other_batch = request_id(pub, OTHER_SHA, ["ci"])
+        intent = {"version": RESERVE_VERSION, "batch": other_batch, "publication_id": pub,
+                  "sha": OTHER_SHA, "attempt": 1, "markers": [other_marker]}
+        reserve_path = self.store._reserve_path(pub)
+        reserve_path.parent.mkdir(parents=True, exist_ok=True)
+        write_json(reserve_path, intent)
+        with patch("mizu.ci_requests.CiRequests.daily", side_effect=AssertionError("no daily scan")):
+            state = self.store.exact_request_state(pub, SHA)
+        self.assertEqual(state["state"], "unknown")
+
+    def test_mixed_resolved_unresolved_reports_unresolved_not_hidden(self):
+        pub = self.receipt["publication_id"]
+        first = request_id(pub, SHA, ["ci"], 1)
+        second = request_id(pub, SHA, ["ci"], 2)
+        self.store.mark_dispatch(first, self._marker(first, pub, SHA, attempt=1))
+        self.store.mark_dispatch(second, self._marker(second, pub, SHA, attempt=2))
+        self.store.record_outcome(second, {
+            "request_id": second, "publication_id": pub, "sha": SHA,
+            "workflows": ["ci"], "requested_at": "2026-10-20T00:01:00+00:00",
+            "attempt": 2, "covered": [], "outcome": "dispatched",
+            "runs": [{"workflow": "ci", "run_id": "r1", "head_sha": SHA, "url": "https://ci.invalid/1"}],
+            "possibly_duplicate_spend": False})
+        state = self.store.exact_request_state(pub, SHA)
+        # Unresolved pending work is never hidden by a sibling resolved entry.
+        self.assertEqual(state["state"], "unresolved")
+        self.assertIn(first, state["request_ids"])
+        self.assertIn(second, state["request_ids"])
+
+    def test_corrupt_sibling_forces_unknown_even_with_resolved(self):
+        pub = self.receipt["publication_id"]
+        first = request_id(pub, SHA, ["ci"], 1)
+        second = request_id(pub, SHA, ["ci"], 2)
+        self.store.mark_dispatch(first, self._marker(first, pub, SHA, attempt=1))
+        self.store.mark_dispatch(second, self._marker(second, pub, SHA, attempt=2))
+        self.store.record_outcome(first, {
+            "request_id": first, "publication_id": pub, "sha": SHA,
+            "workflows": ["ci"], "requested_at": "2026-10-20T00:01:00+00:00",
+            "attempt": 1, "covered": [], "outcome": "dispatched",
+            "runs": [{"workflow": "ci", "run_id": "r1", "head_sha": SHA, "url": "https://ci.invalid/1"}],
+            "possibly_duplicate_spend": False})
+        # Corrupt the sibling marker so its SHA cannot be established; it could hide a match.
+        path = self.project.root / "evidence" / "ci-requests" / f"{second}.dispatch.json"
+        bad = dict(self._marker(second, pub, SHA, attempt=2))
+        bad["sha"] = OTHER_SHA
+        path.write_text(json.dumps(bad))
+        with patch("mizu.ci_requests.CiRequests.daily", side_effect=AssertionError("no daily scan")):
+            state = self.store.exact_request_state(pub, SHA)
+        self.assertEqual(state["state"], "unknown")
+        self.assertIn(first, state["request_ids"])
+
+    def test_stale_index_date_forces_unknown_even_with_resolved(self):
+        pub = self.receipt["publication_id"]
+        identity = request_id(pub, SHA, ["ci"])
+        self.store.mark_dispatch(identity, self._marker(identity, pub, SHA))
+        self.store.record_outcome(identity, {
+            "request_id": identity, "publication_id": pub, "sha": SHA,
+            "workflows": ["ci"], "requested_at": "2026-10-20T00:01:00+00:00",
+            "attempt": 1, "covered": [], "outcome": "dispatched",
+            "runs": [{"workflow": "ci", "run_id": "r1", "head_sha": SHA, "url": "https://ci.invalid/1"}],
+            "possibly_duplicate_spend": False})
+        # Stale the index date: the indexed entry no longer matches its marker.
+        import json as _json
+        seek_path = self.project.root / "evidence" / "ci-requests" / "seek" / f"{pub}.json"
+        record = _json.loads(seek_path.read_text())
+        record["entries"][0]["date"] = "2026-10-21"
+        seek_path.write_text(_json.dumps(record))
+        with patch("mizu.ci_requests.CiRequests.daily", side_effect=AssertionError("no daily scan")):
+            state = self.store.exact_request_state(pub, SHA)
+        self.assertEqual(state["state"], "unknown")
+
+    def test_configured_record_limit_is_respected(self):
+        pub = self.receipt["publication_id"]
+        first = request_id(pub, SHA, ["ci"], 1)
+        second = request_id(pub, SHA, ["ci"], 2)
+        self.store.mark_dispatch(first, self._marker(first, pub, SHA, attempt=1))
+        self.store.mark_dispatch(second, self._marker(second, pub, SHA, attempt=2))
+        # Default policy sees both validated entries.
+        default_state = self.store.exact_request_state(pub, SHA)
+        self.assertEqual(default_state["state"], "unresolved")
+        # A tight configured limit cannot describe the index, so it reports unknown.
+        tight = CiRequests(self.project.root, CiRequestEvidence(record_limit=1, name_processing_limit=10000))
+        with patch("mizu.ci_requests.CiRequests.daily", side_effect=AssertionError("no daily scan")):
+            limited = tight.exact_request_state(pub, SHA)
+        self.assertEqual(limited["state"], "unknown")

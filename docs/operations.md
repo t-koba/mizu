@@ -894,6 +894,30 @@ their bytes or changing them. Unsafe paths, oversized or unreadable records,
 invalid result evidence and ledger failures refuse the status projection instead
 of being classified as acknowledgement corruption. The item bound and
 truncation flag apply to this diagnostic too.
+
+The same receipt-bound diagnostic also carries `ci_request_state` for that exact
+`publication_id` and `published_sha`: `{"state", "request_ids", "truncated"}`
+where `state` is `not_requested` (a validated seek index establishes no exact
+publication/SHA request), `not_dispatched` (validated no-spend), `unresolved`
+(a dispatched request that may still produce evidence, including a validated
+timeout-unknown), `resolved` (validated runs), or `unknown` (invalid,
+incomplete, pending reservation, or not safely establishable; never
+`not_requested`). `request_ids` holds at most eight validated matching request
+identities, newest first. `truncated` marks identities omitted by the display
+count or row-size bound; `unknown` signals incomplete evidence. The fact is
+derived on each response from validated local `CiRequests` records only using
+the configured `CiRequestEvidence` policy: bounded reservation and
+seek-retirement journal reads, one seek-index read, and bounded
+dispatch/outcome/binding record reads per indexed entry (at most
+`record_limit` entries); missing policy also reports `unknown`. It performs
+no `daily()` scan, adapter or network call,
+dispatch, lock, index creation or retirement, or inference of remote
+inactivity. A pending or invalid reservation journal, invalid retirement
+journal, or retirement naming this receipt never reports `not_requested`; any
+corrupt or incomplete entry reports `unknown` even alongside `resolved`, and
+`unresolved` takes precedence over `resolved`. Trust is locally recorded
+evidence (`recorded-local-untrusted`); the projection is holder-only (only the
+caller's matching waits produce it), read-only and fail-closed.
 Names are exact: a raw job name never aliases a workflow-qualified name.
 Absence describes only this response, not failure: the exact name may appear
 on a later poll. Normal `checks` stay filtered to the receipt SHA. Provider observations

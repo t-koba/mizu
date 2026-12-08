@@ -768,6 +768,22 @@ atomic-write recovery cleanup described below, not work-item transitions.
 Failure and cancellation retain the existing store lock/read behavior; the tool
 adds no retry or cancellation handling.
 
+The full and delta prompt projections decorate the same `open_work_items` page
+with `ci_request_state` only on the current role's receipt-pinned `kind=ci` rows:
+`not_requested`, `not_dispatched`, `unresolved`, `resolved`, or fail-closed
+`unknown`, with at most eight newest-first `request_ids`. Ordering, pagination,
+and the ready-work signature are preserved; the visible fact is captured before
+the work-order generation is computed, so request-state changes are semantic
+input changes. Row-size enforcement preserves the `state` field: existing
+textual previews are shortened first, then request identities are omitted with
+`truncated=true` if needed. The shared helper derives the fact read-only from
+validated local `CiRequests` records using the configured `CiRequestEvidence`
+policy, with no `daily()` scan, adapter call, dispatch, lock, write, index work,
+or remote inference. A pending or invalid reservation journal, invalid
+seek-retirement journal, or retirement naming this receipt never reports
+`not_requested`; corrupt or incomplete evidence reports `unknown` even
+alongside `resolved`, and `unresolved` takes precedence over `resolved`.
+
 The same explicitly granted `work_items_read` operation also accepts an exact
 seeded `id` to read an item in any current status, including terminal `done` and
 `dropped`. This mode cannot be combined with open-page `cursor`; `after_rev`
@@ -813,7 +829,13 @@ exact prior binding on `done` under the default contract), and optional inline
 example role alone holds this grant; `work_items_read` does not imply it, and
 consultation/delegation roles are explicitly forbidden from holding it. The
 runtime binds `actor` to the role name and accepts no model-supplied actor. It
-returns the store's bounded record and preserves store errors. A stale CAS
+returns the store's bounded record plus `ci_request_state` on receipt-pinned
+`kind=ci` waits. The fact is derived read-only in tool orchestration with the
+configured `CiRequestEvidence` policy for each response, never persisted; the
+direct store record is unchanged. A pending or invalid reservation journal,
+invalid seek-retirement journal, or retirement naming this receipt never
+reports `not_requested`; any uncertainty reports `unknown` even alongside
+`resolved`, and `unresolved` takes precedence over `resolved`. A stale CAS
 refuses without writing: re-read the fresh work-item projection and use its
 revision before retrying. First record delivery with `snapshot_id`
 on a doing-to-doing transition with unchanged scope (the binding event stores

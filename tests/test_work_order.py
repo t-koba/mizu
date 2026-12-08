@@ -749,3 +749,119 @@ class WorkOrderTests(Fixture):
                 plan.write_plan(self.project, actor="worker", run=ctx.run_dir.name,
                                 opening_generation=args["expected_generation"], **args)
         self.assertEqual(plan._read_stored(self.project.root)["status"], "absent")
+
+class CiRequestStateDisplayTests(Fixture):
+    """Opening decoration preserves generation, ordering and pagination."""
+
+    def test_stable_open_hash_includes_display_state(self):
+        from mizu.work_order import _stable_open_for_hash
+        from mizu.publication import Publication
+        from mizu.distribution import public_source_identity
+        import dataclasses
+        self.config = dataclasses.replace(self.config, vcs={**self.config.vcs, "poll_enabled": True,
+                                                             "command": ["configured-adapter"]})
+        self.project.config = self.config
+        self.project.work_items.vcs = {**self.project.work_items.vcs, "poll_enabled": True,
+                                       "command": ["configured-adapter"]}
+        publication = Publication(self.project.root, "a" * 40, "c" * 64, "published", "push",
+                                  projection=public_source_identity({}))
+        intent, _ = publication.prepare("approval", "run")
+        publication.mark_dispatch()
+        receipt = publication.complete(intent, "b" * 40)
+        seed = self.project.work_items.create(actor="worker", idempotency_key="stable1", title="W")["record"]["work_item"]
+        self.project.work_items.transition(seed["id"], expected_rev=1, status="blocked", actor="worker",
+                                           wait={"kind": "ci", "publication_id": receipt["publication_id"], "checks": ["c"]})
+        page = self.project.work_items.page_open(limit=25)
+        self.assertTrue(any("ci_request_state" not in row for row in page["items"]))
+        # The visible fact is part of the hashed inputs: different states hash differently.
+        plain = {**page, "items": [{**row, "ci_request_state": {"state": "not_requested", "request_ids": [], "truncated": False}}
+                                   if row["id"] == seed["id"] else row for row in page["items"]]}
+        changed = {**page, "items": [{**row, "ci_request_state": {"state": "unresolved", "request_ids": ["f" * 64], "truncated": False}}
+                                     if row["id"] == seed["id"] else row for row in page["items"]]}
+        self.assertNotEqual(_stable_open_for_hash(plain), _stable_open_for_hash(changed))
+        # Ordering and pagination inputs are otherwise preserved.
+        self.assertEqual([r["id"] for r in plain["items"]], [r["id"] for r in changed["items"]])
+        # Ready rows carry no request state; the helper keeps its volatile-age contract.
+        from mizu.work_order import _stable_ready_for_hash
+        ready = self.project.work_items.page_ready(limit=25, role_name="worker")
+        from mizu.unit_prompts import _ready_work_projection
+        projection = _ready_work_projection(ready)
+        for row in projection["items"]:
+            self.assertNotIn("ci_request_state", row)
+        # Hashing the plain ready projection succeeds and is stable.
+        self.assertEqual(_stable_ready_for_hash(projection), _stable_ready_for_hash(dict(projection)))
+
+    def test_opening_generation_captures_request_state_change(self):
+        import dataclasses
+        from mizu import work_order as _plan
+        self.config = dataclasses.replace(self.config, vcs={**self.config.vcs, "poll_enabled": True,
+                                                             "command": ["configured-adapter"]})
+        self.project.config = self.config
+        self.project.work_items.vcs = {**self.project.work_items.vcs, "poll_enabled": True,
+                                       "command": ["configured-adapter"]}
+        from mizu.publication import Publication
+        from mizu.distribution import public_source_identity
+        from mizu.ci_requests import CiRequests, request_id
+        publication = Publication(self.project.root, "e" * 40, "c" * 64, "published", "push",
+                                  projection=public_source_identity({}))
+        intent, _ = publication.prepare("approval", "run")
+        publication.mark_dispatch()
+        sha = "b" * 40
+        receipt = publication.complete(intent, sha)
+        seed = self.project.work_items.create(actor="worker", idempotency_key="gen1", title="W")["record"]["work_item"]
+        self.project.work_items.transition(seed["id"], expected_rev=1, status="blocked", actor="worker",
+                                           wait={"kind": "ci", "publication_id": receipt["publication_id"], "checks": ["c"]})
+        ctx_before = self.context("worker")
+        opening_before = _plan._capture_opening(ctx_before)
+        gen_before = opening_before.get("_generation")
+        self.assertIsNotNone(gen_before)
+        before_row = [r for r in opening_before["open_work_items"]["items"] if r["id"] == seed["id"]][0]
+        self.assertEqual(before_row["ci_request_state"]["state"], "not_requested")
+        # A new validated request changes the visible fact and therefore the generation.
+        identity = request_id(receipt["publication_id"], sha, ["ci"])
+        CiRequests(self.project.root, self.config.ci_requests).mark_dispatch(
+            identity, {"request_id": identity, "publication_id": receipt["publication_id"],
+                       "sha": sha, "workflows": ["ci"], "dispatched_at": "2026-10-20T00:00:00+00:00"})
+        ctx_after = self.context("worker")
+        opening_after = _plan._capture_opening(ctx_after)
+        gen_after = opening_after.get("_generation")
+        self.assertIsNotNone(gen_after)
+        after_row = [r for r in opening_after["open_work_items"]["items"] if r["id"] == seed["id"]][0]
+        self.assertEqual(after_row["ci_request_state"]["state"], "unresolved")
+        self.assertEqual(after_row["ci_request_state"]["request_ids"], [identity])
+        self.assertNotEqual(gen_before, gen_after)
+        # The same decorated page feeds the prompt: ordering and totals are preserved.
+        self.assertEqual([r["id"] for r in opening_after["open_work_items"]["items"]],
+                         [r["id"] for r in opening_before["open_work_items"]["items"]])
+        self.assertEqual(opening_after["open_work_items"]["total"], opening_before["open_work_items"]["total"])
+
+    def test_prompt_opening_preserves_pagination_and_signature(self):
+        import dataclasses, json
+        from mizu.unit_prompts import prompt_for
+        self.config = dataclasses.replace(self.config, vcs={**self.config.vcs, "poll_enabled": True,
+                                                             "command": ["configured-adapter"]})
+        self.project.config = self.config
+        self.project.work_items.vcs = {**self.project.work_items.vcs, "poll_enabled": True,
+                                       "command": ["configured-adapter"]}
+        from mizu.publication import Publication
+        from mizu.distribution import public_source_identity
+        publication = Publication(self.project.root, "a" * 40, "c" * 64, "published", "push",
+                                  projection=public_source_identity({}))
+        intent, _ = publication.prepare("approval", "run")
+        publication.mark_dispatch()
+        receipt = publication.complete(intent, "b" * 40)
+        seed = self.project.work_items.create(actor="worker", idempotency_key="w1", title="W")["record"]["work_item"]
+        self.project.work_items.transition(seed["id"], expected_rev=1, status="blocked", actor="worker",
+                                           wait={"kind": "ci", "publication_id": receipt["publication_id"], "checks": ["c"]})
+        ctx = self.context("worker")
+        full = json.loads(prompt_for(ctx))
+        page = full["open_work_items"]
+        mine = [row for row in page["items"] if row["id"] == seed["id"]][0]
+        self.assertEqual(mine["ci_request_state"],
+                         {"state": "not_requested", "request_ids": [], "truncated": False})
+        # Ordering, pagination and ready signature are untouched by decoration.
+        raw = self.project.work_items.page_open(limit=self.config.limits.work_items_prompt)
+        self.assertEqual([row["id"] for row in page["items"]], [row["id"] for row in raw["items"]][:len(page["items"])])
+        self.assertEqual((page["total"], page["truncated"], page["overflow_count"]),
+                         (raw["total"], raw["truncated"], raw["overflow_count"]))
+        self.assertEqual(full["ready_work"]["signature"] if "signature" in full["ready_work"] else None, None)

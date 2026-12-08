@@ -268,6 +268,15 @@ def _capture_opening(context) -> dict:
                 or not isinstance(open_work_items.get("items"), list)
                 or not isinstance(open_work_items.get("total"), int)):
             raise Denied("Invalid open-work page")
+        # Decorate the visible exact request fact before the generation is
+        # computed, so a request-state change is a semantic input change.
+        # The same decorated page feeds the prompt and the hash.
+        from .unit_prompts import _decorate_open_ci_request_state
+        open_work_items = _decorate_open_ci_request_state(context, open_work_items)
+        if (not isinstance(open_work_items, dict)
+                or not isinstance(open_work_items.get("items"), list)
+                or not isinstance(open_work_items.get("total"), int)):
+            raise Denied("Invalid open-work page")
         records_resolution_delivery = (
             context.role.workspace == "write"
             and {"work_order", "work_items_transition"} <= caps)
@@ -412,6 +421,12 @@ def _fresh_generation_for_role(project, role) -> str:
     goal_digest = _digest(goal.encode("utf-8"))
     limit_open = project.config.limits.work_items_prompt
     open_work_items, order_inventory = project.work_items.page_open_for_order(limit=limit_open)
+    # Match the unit-opening capture: the visible exact request fact is part
+    # of the semantic inputs, using the configured policy.
+    from types import SimpleNamespace as _SimpleNamespace
+    from .unit_prompts import _decorate_open_ci_request_state as _decorate
+    _ctx = _SimpleNamespace(role=role, project=project, config=project.config)
+    open_work_items = _decorate(_ctx, open_work_items)
     raw_ready = project.work_items.page_ready(limit=limit_open, role_name=role.name)
     ready_signature = raw_ready["signature"]
     from .unit_prompts import _ready_work_projection

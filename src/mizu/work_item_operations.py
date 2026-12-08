@@ -41,10 +41,34 @@ def create(context, args: dict) -> dict:
 
 
 def transition(context, args: dict) -> dict:
-    return context.project.work_items.transition(
+    completed = context.project.work_items.transition(
         args["id"], expected_rev=args["expected_rev"], status=args["status"],
         actor=context.role.name, reason=args.get("reason"), wait=args.get("wait"),
         evidence=args.get("evidence"), snapshot_id=args.get("snapshot_id"), scope=args.get("scope"), smoke_refs=args.get("smoke_refs"))
+    # Derive the exact local CI-request state for the tool response only;
+    # the persisted store record keeps no cached request state. Read-only,
+    # bounded and fail-closed with the configured CiRequestEvidence policy:
+    # any unreadable evidence reports unknown and never blocks the
+    # transition. No adapter, dispatch, lock or index work occurs here.
+    try:
+        wait = completed.get("wait")
+        request_state = None
+        if isinstance(wait, dict) and wait.get("kind") == "ci":
+            from .ci_waits import wait_ci_request_state
+            try:
+                policy = context.config.ci_requests
+            except Exception:
+                policy = None
+            request_state = wait_ci_request_state(
+                context.project.work_items, wait, policy=policy)
+        if request_state is None:
+            return completed
+        if (not isinstance(request_state, dict) or request_state.get("state") not in
+                {"not_requested", "not_dispatched", "unresolved", "resolved", "unknown"}):
+            request_state = {"state": "unknown", "request_ids": [], "truncated": False}
+        return {**completed, "ci_request_state": request_state}
+    except Exception:
+        return {**completed, "ci_request_state": {"state": "unknown", "request_ids": [], "truncated": False}}
 
 
 def reopen(context, args: dict) -> dict:

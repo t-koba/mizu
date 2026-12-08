@@ -177,6 +177,109 @@ def _ready_work_age(updated_at, current_time):
         return None
 
 
+def _shrink_open_row_for_state(row, state):
+    """Fit one decorated row within the byte bound without dropping its state."""
+    from .ci_requests import MAX_EXACT_REQUEST_IDS
+    from .errors import LimitExceeded
+    from .fs import canonical as _canonical
+    from .work_items import MAX_OPEN_ROW_BYTES as _ROW_CAP
+
+    known = {"not_requested", "not_dispatched", "unresolved", "resolved", "unknown"}
+    if not isinstance(state, dict):
+        state = {}
+    name = state.get("state")
+    if name not in known:
+        name = "unknown"
+    ids = state.get("request_ids")
+    invalid_ids = not isinstance(ids, list) or any(not isinstance(value, str) for value in ids)
+    ids = [] if invalid_ids else ids
+    truncated = (bool(state.get("truncated", False)) or invalid_ids
+                 or len(ids) > MAX_EXACT_REQUEST_IDS)
+    if invalid_ids:
+        name = "unknown"
+    ids = ids[:MAX_EXACT_REQUEST_IDS]
+    state = {"state": name, "request_ids": ids, "truncated": truncated}
+    candidate = {**row, "ci_request_state": state}
+    previews = (("description_preview", "description_truncated"),
+                ("scope_preview", "scope_truncated"),
+                ("reason_preview", "reason_truncated"))
+
+    def size():
+        return len(_canonical(candidate))
+
+    def shrink_previews():
+        for preview, clipped in previews:
+            excess = size() - _ROW_CAP
+            if excess <= 0:
+                return
+            value = candidate.get(preview)
+            if not isinstance(value, str) or not value:
+                continue
+            encoded = value.encode("utf-8")
+            cut = min(len(encoded), excess + 32)
+            candidate[preview] = encoded[:len(encoded) - cut].decode("utf-8", "ignore")
+            candidate[clipped] = True
+
+    if size() <= _ROW_CAP:
+        return candidate
+    shrink_previews()
+    if size() <= _ROW_CAP:
+        return candidate
+
+    if ids:
+        state = {"state": name, "request_ids": [], "truncated": True}
+        candidate["ci_request_state"] = state
+        shrink_previews()
+    if size() > _ROW_CAP:
+        raise LimitExceeded("Decorated work-item row exceeds byte bound")
+    return candidate
+
+
+def _decorate_open_ci_request_state(context, open_work_items):
+    """Add exact request state to this role's receipt-pinned CI wait rows.
+
+    The bounded read-only fact is part of the captured work-order inputs.
+    Row order, page metadata and ready-work signatures remain unchanged;
+    byte bounds are preserved by shortening previews before omitting IDs.
+    Missing policy or unreadable local evidence is shown as ``unknown``.
+    """
+    if (not isinstance(open_work_items, dict)
+            or not isinstance(open_work_items.get("items"), list)):
+        return open_work_items
+    try:
+        role_name = context.role.name
+    except Exception:
+        return open_work_items
+    try:
+        store = context.project.work_items
+    except Exception:
+        store = None
+    try:
+        policy = context.config.ci_requests
+    except Exception:
+        policy = None
+
+    from . import ci_waits as _ciw
+    unknown = {"state": "unknown", "request_ids": [], "truncated": False}
+    decorated = []
+    for row in open_work_items["items"]:
+        wait = row.get("wait") if isinstance(row, dict) else None
+        if (not isinstance(row, dict) or row.get("holder") != role_name
+                or not isinstance(wait, dict) or wait.get("kind") != "ci"):
+            decorated.append(row)
+            continue
+        try:
+            state = (_ciw.wait_ci_request_state(store, wait, policy=policy)
+                     if store is not None and policy is not None else unknown)
+        except Exception:
+            state = unknown
+        if (not isinstance(state, dict) or state.get("state") not in
+                {"not_requested", "not_dispatched", "unresolved", "resolved", "unknown"}):
+            state = unknown
+        decorated.append(_shrink_open_row_for_state(row, state))
+    return {**open_work_items, "items": decorated}
+
+
 def _ready_work_projection(page, *, context=None):
     """Display one captured ready page and retain its signature for the unit.
 

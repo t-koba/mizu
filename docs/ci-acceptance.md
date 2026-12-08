@@ -23,6 +23,34 @@ schema](configuration.md#vcs-ci-requests-exact-publication). An informational
 `diagnostic` is labelled `external-untrusted`; a no-dispatch diagnostic is
 retained for replay, while an unknown diagnostic is returned for the current
 observation. Read-only listings and status polling do not reconcile outcomes.
+
+### Exact receipt request state (read-only observation)
+
+`CiRequests.exact_request_state(publication_id, sha)` reports the matching
+local request state for one exact receipt without polling, dispatching, or
+writing: `{"state", "request_ids", "truncated"}` with `not_requested`
+(a validated seek index establishes no exact publication/SHA request),
+`not_dispatched` (validated no-spend), `unresolved` (a dispatched request
+that may still produce evidence, including a validated timeout-unknown),
+`resolved` (validated runs), or `unknown` (invalid, incomplete, pending
+reservation, or not safely establishable; never `not_requested`).
+`request_ids` holds at most eight validated matching identities, newest
+first. `truncated` marks identities omitted by the display count or a row-size
+bound; `unknown` signals incomplete evidence. The lookup reads bounded
+reservation and seek-retirement journals, one validated seek index, and bounded
+dispatch/outcome/binding records per indexed entry (at most the configured
+`CiRequestEvidence.record_limit` entries) using the configured policy. A
+missing index, invalid entry, unreadable binding, stale index date, pending
+or invalid reservation journal, invalid retirement journal, or retirement
+naming this receipt reports `unknown` instead of inferring absence or remote
+inactivity. A pending or invalid reservation journal, invalid retirement
+journal, or retirement naming this receipt never reports `not_requested`. Any
+corrupt or incomplete entry reports `unknown` even alongside a validated
+`resolved` entry; mixed validated states report pending work first
+(`unresolved` over `resolved` over `not_dispatched`). Trust is
+`recorded-local-untrusted`; the helper is reusable for the future Stage-5
+driver without wiring or cut-over. The lookup is read-only: no `daily()` scan,
+adapter call, dispatch, lock, index creation/retirement, or remote inference.
 Neither status absence, a green status nor elapsed time proves no-spend.
 
 An explicit attempt N+1 requires every earlier exact attempt's durable

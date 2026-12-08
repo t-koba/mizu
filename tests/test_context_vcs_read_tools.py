@@ -326,7 +326,8 @@ class ContextVcsReadToolsTests(unittest.TestCase):
         read.assert_called_once()
         self.assertTrue(read.call_args.kwargs["preserve_status_rows"])
         diag.assert_called_once_with(
-            context.project.work_items, "worker", receipt, data)
+            context.project.work_items, "worker", receipt, data,
+            policy=context.config.ci_requests)
         self.assertEqual(diag.call_args.args[3]["checks"], rows)  # unfiltered observation
         self.assertEqual(result["result"]["checks"],
                          [{"check": "keep-1", "sha": sha}, {"check": "keep-2", "sha": sha}])
@@ -335,6 +336,50 @@ class ContextVcsReadToolsTests(unittest.TestCase):
         self.assertEqual(write.call_args.args[1]["result"]["checks"],
                          [{"check": "keep-1", "sha": sha}, {"check": "keep-2", "sha": sha}])
 
+
+    def test_diagnostics_carries_bounded_request_state_without_extra_adapter_call(self):
+        context = _context()
+        context.role.capabilities = ("vcs_read", "work_items_read")
+        context.role.name = "worker"
+        receipt = _receipt()
+        sha = receipt["published_sha"]
+        rows = [{"check": "keep", "sha": sha}]
+        data = {"checks": rows, "lineage_observation": {"head": sha}, "lineage_reason": "fresh"}
+        diagnostics = {"items": [{"work_item": "wi_1"}], "observed_checks": [],
+                       "ci_request_state": {"state": "not_requested", "request_ids": [], "truncated": False}}
+        args = {"op": "status", "publication_id": receipt["publication_id"]}
+        with patch(f"{OWNER}.Publication") as publication, \
+                patch(f"{OWNER}._vcs.read_via", return_value=data) as read, \
+                patch(f"{OWNER}.ci_waits.status_diagnostics", return_value=diagnostics) as diag, \
+                patch(f"{OWNER}.lineage.status", return_value={"state": "current"}), \
+                patch(f"{OWNER}.lineage.validate", return_value={"valid": True}), \
+                patch(f"{OWNER}.write_json"):
+            publication.read_receipt.return_value = receipt
+            result = Context._op_vcs_read(context, args)
+        # One adapter call; the request state rides the same diagnostics, no extra network.
+        read.assert_called_once()
+        self.assertEqual(result["result"]["ci_waits"], diagnostics)
+        self.assertEqual(result["result"]["ci_waits"]["ci_request_state"],
+                         {"state": "not_requested", "request_ids": [], "truncated": False})
+
+    def test_request_state_without_matching_waits_stays_absent(self):
+        context = _context()
+        context.role.capabilities = ("vcs_read", "work_items_read")
+        context.role.name = "worker"
+        receipt = _receipt()
+        sha = receipt["published_sha"]
+        data = {"checks": [], "lineage_observation": {"head": sha}, "lineage_reason": "fresh"}
+        args = {"op": "status", "publication_id": receipt["publication_id"]}
+        with patch(f"{OWNER}.Publication") as publication, \
+                patch(f"{OWNER}._vcs.read_via", return_value=data), \
+                patch(f"{OWNER}.ci_waits.status_diagnostics", return_value=None), \
+                patch(f"{OWNER}.lineage.status", return_value={"state": "current"}), \
+                patch(f"{OWNER}.lineage.validate", return_value={"valid": True}), \
+                patch(f"{OWNER}.write_json"):
+            publication.read_receipt.return_value = receipt
+            result = Context._op_vcs_read(context, args)
+        self.assertNotIn("ci_waits", result["result"])
+        self.assertNotIn("ci_request_state", result["result"])
 
 if __name__ == "__main__":
     raise SystemExit(unittest.main())

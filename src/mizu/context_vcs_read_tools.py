@@ -107,7 +107,8 @@ class ContextVcsReadToolsMixin:
             raise Denied(f"VCS read is unavailable: {exc}") from exc
         if diagnose_waits:
             diagnostics = ci_waits.status_diagnostics(
-                self.project.work_items, self.role.name, publication, data)
+                self.project.work_items, self.role.name, publication, data,
+                policy=self.config.ci_requests)
             data = {**data, "checks": [row for row in data["checks"]
                                        if row["sha"] == publication["published_sha"]]}
             if diagnostics is not None:

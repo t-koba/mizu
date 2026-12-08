@@ -3221,3 +3221,399 @@ class HolderOnlyCiWaitTests(CiWaitFixture):
             self.assert_readiness(items, True)
             data = vcs.read_via(self.config.vcs, "status", {"branch": "published", "sha": SHA})
         self.assertNotIn("ci_inventory", data)
+
+class CiRequestStateSurfaceTests(CiWaitFixture):
+    """Receipt-pinned kind=ci request state on all three surfaces."""
+
+    def _dispatch_marker(self, publication_id, sha, workflows=("unit",), attempt=1):
+        from mizu.ci_requests import CiRequests, request_id
+        identity = request_id(publication_id, sha, list(workflows), attempt)
+        marker = {"request_id": identity, "publication_id": publication_id, "sha": sha,
+                  "workflows": list(workflows), "dispatched_at": "2026-10-20T00:00:00+00:00"}
+        if attempt != 1:
+            marker["attempt"] = attempt
+        CiRequests(self.project.root, self.config.ci_requests).mark_dispatch(identity, marker)
+        return identity
+
+    def _without_state(self, record):
+        return {k: v for k, v in record.items() if k != "ci_request_state"}
+
+    def _transition_via_ops(self, seed_id, expected_rev, **kwargs):
+        from unittest.mock import Mock
+        from mizu import work_item_operations as _ops
+        ctx = Mock()
+        ctx.project = self.project
+        ctx.config = self.config
+        ctx.role.name = kwargs.pop("actor", "worker")
+        args = {"id": seed_id, "expected_rev": expected_rev, "status": kwargs.get("status", "blocked"),
+                **{k: v for k, v in kwargs.items() if k in {"status", "reason", "wait", "evidence", "snapshot_id", "scope", "smoke_refs"}}}
+        # Default to the fixture CI wait when blocking without an explicit wait.
+        if args["status"] == "blocked" and "wait" not in args:
+            args["wait"] = self.wait
+        return _ops.transition(ctx, args)
+
+    def test_missing_policy_fails_closed(self):
+        self.assertEqual(ci_waits.wait_ci_request_state(self.store, self.wait),
+                         {"state": "unknown", "request_ids": [], "truncated": False})
+
+    def test_transition_no_request_reports_not_requested_without_persisting(self):
+        seed = self.store.create(actor="worker", idempotency_key="t-noreq", title="T")["record"]["work_item"]
+        item = self._transition_via_ops(seed["id"], 1, status="blocked", wait=self.wait)
+        self.assertEqual(item["ci_request_state"],
+                         {"state": "not_requested", "request_ids": [], "truncated": False})
+        stored = self.store.get(item["id"])
+        self.assertEqual(stored, self._without_state(item))
+        self.assertNotIn("ci_request_state", stored)
+        self.assertNotIn("ci_request_state", canonical(stored).decode())
+        # Direct store records never carry the derived fact.
+        direct = self.store.current(item["id"])
+        self.assertNotIn("ci_request_state", direct)
+
+    def test_transition_matching_unresolved_reports_bounded_identity(self):
+        identity = self._dispatch_marker(self.publication.id, SHA, ("unit",))
+        seed = self.store.create(actor="worker", idempotency_key="t-unres", title="T")["record"]["work_item"]
+        item = self._transition_via_ops(seed["id"], 1, status="blocked", wait=self.wait)
+        self.assertEqual(item["ci_request_state"],
+                         {"state": "unresolved", "request_ids": [identity], "truncated": False})
+        stored = self.store.get(item["id"])
+        self.assertEqual(stored, self._without_state(item))
+        self.assertNotIn("ci_request_state", stored)
+
+    def test_transition_invalid_reports_unknown_never_not_requested(self):
+        identity = self._dispatch_marker(self.publication.id, SHA, ("unit",))
+        path = self.project.root / "evidence" / "ci-requests" / f"{identity}.dispatch.json"
+        bad = json.loads(path.read_text())
+        bad["sha"] = "c" * 40
+        path.write_text(json.dumps(bad))
+        with patch("mizu.ci_requests.CiRequests.daily", side_effect=AssertionError("no daily scan")):
+            seed = self.store.create(actor="worker", idempotency_key="t-bad", title="T")["record"]["work_item"]
+            item = self._transition_via_ops(seed["id"], 1, status="blocked", wait=self.wait)
+        self.assertEqual(item["ci_request_state"]["state"], "unknown")
+        stored = self.store.get(item["id"])
+        self.assertEqual(stored, self._without_state(item))
+
+    def test_transition_read_only_does_not_establish_missing_index(self):
+        seek = self.project.root / "evidence" / "ci-requests" / "seek" / f"{self.publication.id}.json"
+        seek.unlink()
+        self.assertFalse(seek.exists())
+        with patch("mizu.ci_requests.CiRequests.daily", side_effect=AssertionError("no daily scan")), \
+             patch("mizu.vcs.read_via", side_effect=AssertionError("no adapter")):
+            seed = self.store.create(actor="worker", idempotency_key="t-miss", title="T")["record"]["work_item"]
+            item = self._transition_via_ops(seed["id"], 1, status="blocked", wait=self.wait)
+        self.assertEqual(item["ci_request_state"]["state"], "unknown")
+        self.assertFalse(seek.exists())
+        stored = self.store.get(item["id"])
+        self.assertEqual(stored, self._without_state(item))
+
+    def test_transition_non_ci_has_no_request_state(self):
+        seed = self.store.create(actor="worker", idempotency_key="plain", title="Plain")["record"]["work_item"]
+        record = self._transition_via_ops(seed["id"], 1, status="blocked",
+                                          wait={"kind": "deadline", "at": "2030-01-01T00:00:00+00:00"})
+        self.assertNotIn("ci_request_state", record)
+        self.assertEqual(self.store.get(seed["id"]), record)
+        # Direct store transitions also carry no derived fact.
+        seed2 = self.store.create(actor="worker", idempotency_key="plain2", title="Plain2")["record"]["work_item"]
+        direct = self.store.transition(seed2["id"], expected_rev=1, status="blocked", actor="worker",
+                                       wait={"kind": "deadline", "at": "2030-01-01T00:00:00+00:00"})
+        self.assertNotIn("ci_request_state", direct)
+        self.assertEqual(self.store.get(seed2["id"]), direct)
+
+    def test_opening_decorates_only_holder_matching_preserving_pagination(self):
+        from mizu.unit_prompts import _decorate_open_ci_request_state
+        from unittest.mock import Mock
+        identity = self._dispatch_marker(self.publication.id, SHA, ("unit",))
+        mine = self.block(key="mine")
+        foreign = self.block(key="foreign", actor="editor", wait={**self.wait, "checks": ["private"]})
+        ctx = Mock()
+        ctx.role.name = "worker"
+        ctx.project = self.project
+        ctx.config = self.config
+        page = self.store.page_open(limit=25)
+        total, truncated, overflow, cursor = (page["total"], page["truncated"], page["overflow_count"], page["cursor"])
+        order = [row["id"] for row in page["items"]]
+        before = canonical(page).decode()
+        decorated = _decorate_open_ci_request_state(ctx, page)
+        self.assertEqual([row["id"] for row in decorated["items"]], order)
+        self.assertEqual((decorated["total"], decorated["truncated"], decorated["overflow_count"], decorated["cursor"]),
+                         (total, truncated, overflow, cursor))
+        # Original page is untouched; the visible fact is part of the generation inputs.
+        self.assertEqual(canonical(page).decode(), before)
+        self.assertNotIn("ci_request_state", before)
+        by_id = {row["id"]: row for row in decorated["items"]}
+        self.assertEqual(by_id[mine["id"]]["ci_request_state"],
+                         {"state": "unresolved", "request_ids": [identity], "truncated": False})
+        self.assertNotIn("ci_request_state", by_id[foreign["id"]])
+        # Other holder sees their own wait, not mine.
+        ctx2 = Mock()
+        ctx2.role.name = "editor"
+        ctx2.project = self.project
+        ctx2.config = self.config
+        decorated2 = _decorate_open_ci_request_state(ctx2, page)
+        by_id2 = {row["id"]: row for row in decorated2["items"]}
+        self.assertIn("ci_request_state", by_id2[foreign["id"]])
+        self.assertNotIn("ci_request_state", by_id2[mine["id"]])
+
+    def test_opening_no_request_and_unknown(self):
+        from mizu.unit_prompts import _decorate_open_ci_request_state
+        from unittest.mock import Mock
+        mine = self.block(key="mine2")
+        ctx = Mock()
+        ctx.role.name = "worker"
+        ctx.project = self.project
+        ctx.config = self.config
+        page = self.store.page_open(limit=25)
+        decorated = _decorate_open_ci_request_state(ctx, page)
+        by_id = {row["id"]: row for row in decorated["items"]}
+        self.assertEqual(by_id[mine["id"]]["ci_request_state"],
+                         {"state": "not_requested", "request_ids": [], "truncated": False})
+        # Corrupt the marker: the same opening now reports unknown, never not_requested.
+        from mizu.ci_requests import request_id
+        identity = request_id(self.publication.id, SHA, ["unit"])
+        # No marker yet for ["unit"]? block used ["unit","lint"]; create one for exact test.
+        self._dispatch_marker(self.publication.id, SHA, ("unit",))
+        path = self.project.root / "evidence" / "ci-requests" / f"{identity}.dispatch.json"
+        bad = json.loads(path.read_text())
+        bad["sha"] = "c" * 40
+        path.write_text(json.dumps(bad))
+        decorated2 = _decorate_open_ci_request_state(ctx, self.store.page_open(limit=25))
+        by_id2 = {row["id"]: row for row in decorated2["items"]}
+        self.assertEqual(by_id2[mine["id"]]["ci_request_state"]["state"], "unknown")
+
+    def test_status_no_request_and_matching_are_holder_only_bounded(self):
+        item = self.block()
+        foreign = self.block("foreign", actor="editor", wait={**self.wait, "checks": ["private"]})
+        data = {"checks": self.rows()}
+        diagnostics = ci_waits.status_diagnostics(self.store, "worker", self.receipt, data,
+                                                   policy=self.config.ci_requests)
+        self.assertEqual(diagnostics["ci_request_state"],
+                         {"state": "not_requested", "request_ids": [], "truncated": False})
+        self.assertEqual([row["work_item"] for row in diagnostics["items"]], [item["id"]])
+        identity = self._dispatch_marker(self.publication.id, SHA, ("unit",))
+        diagnostics2 = ci_waits.status_diagnostics(self.store, "worker", self.receipt, data,
+                                                   policy=self.config.ci_requests)
+        self.assertEqual(diagnostics2["ci_request_state"],
+                         {"state": "unresolved", "request_ids": [identity], "truncated": False})
+        # Other holder gets their own page; our item never leaks there.
+        diagnostics_foreign = ci_waits.status_diagnostics(self.store, "editor", self.receipt, data,
+                                                        policy=self.config.ci_requests)
+        self.assertEqual([row["work_item"] for row in diagnostics_foreign["items"]], [foreign["id"]])
+        self.assertEqual(diagnostics_foreign["ci_request_state"]["state"], "unresolved")
+        self.assertNotIn(item["id"], canonical(diagnostics_foreign).decode())
+
+    def test_status_invalid_reports_unknown_read_only(self):
+        item = self.block()
+        identity = self._dispatch_marker(self.publication.id, SHA, ("unit",))
+        path = self.project.root / "evidence" / "ci-requests" / f"{identity}.dispatch.json"
+        bad = json.loads(path.read_text())
+        bad["sha"] = "c" * 40
+        path.write_text(json.dumps(bad))
+        seek_before = sorted((self.project.root / "evidence" / "ci-requests" / "seek").iterdir())
+        with patch("mizu.ci_requests.CiRequests.daily", side_effect=AssertionError("no daily scan")), \
+             patch("mizu.vcs.read_via", side_effect=AssertionError("no adapter")):
+            diagnostics = ci_waits.status_diagnostics(
+                self.store, "worker", self.receipt, {"checks": self.rows()},
+                policy=self.config.ci_requests)
+        self.assertEqual(diagnostics["ci_request_state"]["state"], "unknown")
+        self.assertEqual(sorted((self.project.root / "evidence" / "ci-requests" / "seek").iterdir()), seek_before)
+        # Status never writes, transitions, or acknowledges.
+        self.assertEqual(self.store.get(item["id"]), self._without_state(item))
+        self.assertFalse(ci_waits._path(self.store, item).exists())
+
+    def _write_reserve(self, publication_id, sha, markers, attempt=1):
+        from mizu.ci_requests import RESERVE_VERSION, request_id
+        from mizu.fs import write_json as _write
+        workflows = sorted(m["workflows"][0] for m in markers)
+        batch = request_id(publication_id, sha, workflows, attempt)
+        intent = {"version": RESERVE_VERSION, "batch": batch, "publication_id": publication_id,
+                  "sha": sha, "attempt": attempt, "markers": markers}
+        path = self.project.root / "evidence" / "ci-requests" / "seek" / f"{publication_id}.reserve.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        _write(path, intent)
+        return batch
+
+    def _marker_for(self, publication_id, sha, workflows=("unit",), attempt=1):
+        from mizu.ci_requests import request_id
+        identity = request_id(publication_id, sha, list(workflows), attempt)
+        marker = {"request_id": identity, "publication_id": publication_id, "sha": sha,
+                  "workflows": list(workflows), "dispatched_at": "2026-10-20T00:00:00+00:00"}
+        if attempt != 1:
+            marker["attempt"] = attempt
+        return identity, marker
+
+    def test_reservation_pending_never_not_requested_on_all_surfaces(self):
+        from unittest.mock import Mock
+        from mizu.unit_prompts import _decorate_open_ci_request_state
+        # No markers, only a pending reservation: all surfaces report unknown, never not_requested.
+        _, marker = self._marker_for(self.publication.id, SHA, ("unit",))
+        self._write_reserve(self.publication.id, SHA, [marker])
+        before_seek = sorted((self.project.root / "evidence" / "ci-requests" / "seek").iterdir())
+        with patch("mizu.ci_requests.CiRequests.daily", side_effect=AssertionError("no daily scan")), \
+             patch("mizu.vcs.read_via", side_effect=AssertionError("no adapter")):
+            seed = self.store.create(actor="worker", idempotency_key="r-pend", title="R")["record"]["work_item"]
+            item = self._transition_via_ops(seed["id"], 1, status="blocked", wait=self.wait)
+            self.assertEqual(item["ci_request_state"]["state"], "unknown")
+            reserve_path = (self.project.root / "evidence" / "ci-requests" / "seek"
+                            / f"{self.publication.id}.reserve.json")
+            self.assertTrue(reserve_path.exists())
+            # Opening decorates with unknown, preserving pagination.
+            ctx = Mock()
+            ctx.role.name = "worker"
+            ctx.project = self.project
+            ctx.config = self.config
+            page = self.store.page_open(limit=25)
+            decorated = _decorate_open_ci_request_state(ctx, page)
+            by_id = {row["id"]: row for row in decorated["items"]}
+            # The blocked item is decorated; others without CI waits are untouched.
+            self.assertEqual(by_id[seed["id"]]["ci_request_state"]["state"], "unknown")
+            self.assertEqual(decorated["total"], page["total"])
+            # Exact status is holder-only and read-only.
+            data = {"checks": self.rows()}
+            diagnostics = ci_waits.status_diagnostics(self.store, "worker", self.receipt, data,
+                                                       policy=self.config.ci_requests)
+            self.assertIsNotNone(diagnostics)
+            self.assertEqual(diagnostics["ci_request_state"]["state"], "unknown")
+            self.assertEqual(sorted((self.project.root / "evidence" / "ci-requests" / "seek").iterdir()), before_seek)
+            self.assertNotIn("ci_request_state", self.store.get(seed["id"]))
+
+    def test_invalid_reservation_never_not_requested(self):
+        reserve_path = self.project.root / "evidence" / "ci-requests" / "seek" / f"{self.publication.id}.reserve.json"
+        reserve_path.parent.mkdir(parents=True, exist_ok=True)
+        reserve_path.write_text("corrupt")
+        with patch("mizu.ci_requests.CiRequests.daily", side_effect=AssertionError("no daily scan")):
+            seed = self.store.create(actor="worker", idempotency_key="r-inv", title="R")["record"]["work_item"]
+            item = self._transition_via_ops(seed["id"], 1, status="blocked", wait=self.wait)
+        self.assertEqual(item["ci_request_state"]["state"], "unknown")
+
+    def test_mixed_resolved_unresolved_transition_reports_unresolved(self):
+        from mizu.ci_requests import CiRequests
+        pub, sha = self.publication.id, SHA
+        first, m1 = self._marker_for(pub, sha, ("unit",), attempt=1)
+        second, m2 = self._marker_for(pub, sha, ("unit",), attempt=2)
+        store = CiRequests(self.project.root, self.config.ci_requests)
+        store.mark_dispatch(first, m1)
+        store.mark_dispatch(second, m2)
+        store.record_outcome(second, {
+            "request_id": second, "publication_id": pub, "sha": sha,
+            "workflows": ["unit"], "requested_at": "2026-10-20T00:01:00+00:00",
+            "attempt": 2, "covered": [], "outcome": "dispatched",
+            "runs": [{"workflow": "unit", "run_id": "r1", "head_sha": sha, "url": "https://ci.invalid/1"}],
+            "possibly_duplicate_spend": False})
+        seed = self.store.create(actor="worker", idempotency_key="r-mix", title="R")["record"]["work_item"]
+        item = self._transition_via_ops(seed["id"], 1, status="blocked", wait=self.wait)
+        # Unresolved is never hidden by a sibling resolved entry.
+        self.assertEqual(item["ci_request_state"]["state"], "unresolved")
+        self.assertIn(first, item["ci_request_state"]["request_ids"])
+        self.assertIn(second, item["ci_request_state"]["request_ids"])
+
+    def test_corrupt_sibling_transition_reports_unknown_even_with_resolved(self):
+        from mizu.ci_requests import CiRequests
+        pub, sha = self.publication.id, SHA
+        first, m1 = self._marker_for(pub, sha, ("unit",), attempt=1)
+        second, m2 = self._marker_for(pub, sha, ("unit",), attempt=2)
+        store = CiRequests(self.project.root, self.config.ci_requests)
+        store.mark_dispatch(first, m1)
+        store.mark_dispatch(second, m2)
+        store.record_outcome(first, {
+            "request_id": first, "publication_id": pub, "sha": sha,
+            "workflows": ["unit"], "requested_at": "2026-10-20T00:01:00+00:00",
+            "attempt": 1, "covered": [], "outcome": "dispatched",
+            "runs": [{"workflow": "unit", "run_id": "r1", "head_sha": sha, "url": "https://ci.invalid/1"}],
+            "possibly_duplicate_spend": False})
+        path = self.project.root / "evidence" / "ci-requests" / f"{second}.dispatch.json"
+        bad = dict(m2)
+        bad["sha"] = "c" * 40
+        path.write_text(json.dumps(bad))
+        with patch("mizu.ci_requests.CiRequests.daily", side_effect=AssertionError("no daily scan")):
+            seed = self.store.create(actor="worker", idempotency_key="r-corr", title="R")["record"]["work_item"]
+            item = self._transition_via_ops(seed["id"], 1, status="blocked", wait=self.wait)
+        self.assertEqual(item["ci_request_state"]["state"], "unknown")
+        self.assertIn(first, item["ci_request_state"]["request_ids"])
+
+    def test_configured_limit_is_used_on_all_surfaces(self):
+        import dataclasses
+        from unittest.mock import Mock
+        from mizu.ci_requests import CiRequests
+        from mizu.config import CiRequestEvidence
+        from mizu.unit_prompts import _decorate_open_ci_request_state
+        pub, sha = self.publication.id, SHA
+        first, m1 = self._marker_for(pub, sha, ("unit",), attempt=1)
+        second, m2 = self._marker_for(pub, sha, ("unit",), attempt=2)
+        request_store = CiRequests(self.project.root, self.config.ci_requests)
+        request_store.mark_dispatch(first, m1)
+        request_store.mark_dispatch(second, m2)
+        # Default policy sees both entries as unresolved.
+        from mizu import ci_waits as _ciw
+        exact_wait = {"kind": "ci", "publication_id": pub, "sha": sha}
+        default_state = _ciw.wait_ci_request_state(self.store, exact_wait, policy=self.config.ci_requests)
+        self.assertEqual(default_state["state"], "unresolved")
+        # Tight configured limit cannot describe the two-entry index, so every surface reports unknown.
+        tight_policy = CiRequestEvidence(record_limit=1, name_processing_limit=10000)
+        tight_state = _ciw.wait_ci_request_state(self.store, exact_wait, policy=tight_policy)
+        self.assertEqual(tight_state["state"], "unknown")
+        tight_config = dataclasses.replace(self.config, ci_requests=tight_policy)
+        # Transition with tight config.
+        ctx = Mock()
+        ctx.project = self.project
+        ctx.config = tight_config
+        ctx.role.name = "worker"
+        from mizu import work_item_operations as _ops
+        seed = self.store.create(actor="worker", idempotency_key="r-lim", title="R")["record"]["work_item"]
+        with patch("mizu.ci_requests.CiRequests.daily", side_effect=AssertionError("no daily scan")):
+            item = _ops.transition(ctx, {"id": seed["id"], "expected_rev": 1, "status": "blocked", "wait": self.wait})
+        self.assertEqual(item["ci_request_state"]["state"], "unknown")
+        # Opening with tight config.
+        ctx2 = Mock()
+        ctx2.role.name = "worker"
+        ctx2.project = self.project
+        ctx2.config = tight_config
+        page = self.store.page_open(limit=25)
+        decorated = _decorate_open_ci_request_state(ctx2, page)
+        by_id = {row["id"]: row for row in decorated["items"]}
+        self.assertEqual(by_id[seed["id"]]["ci_request_state"]["state"], "unknown")
+        # Exact status with tight config.
+        diagnostics = ci_waits.status_diagnostics(self.store, "worker", self.receipt, {"checks": self.rows()},
+                                                   policy=tight_policy)
+        self.assertEqual(diagnostics["ci_request_state"]["state"], "unknown")
+
+    def test_row_size_preserves_state_with_reduced_previews_then_omitted_ids(self):
+        from unittest.mock import Mock
+        from mizu.unit_prompts import _decorate_open_ci_request_state, _shrink_open_row_for_state
+        from mizu.work_items import MAX_OPEN_ROW_BYTES
+        from mizu.fs import canonical
+        # Build a holder row with large previews near the byte cap.
+        big = "x" * 3000
+        seed = self.store.create(actor="worker", idempotency_key="r-big", title="Big",
+                                 description=big, scope="y" * 1000)["record"]["work_item"]
+        blocked = self.store.transition(seed["id"], expected_rev=1, status="blocked", actor="worker", wait=self.wait)
+        # Create many matching requests so the full state is large (eight ids).
+        for attempt in range(1, 10):
+            self._dispatch_marker(self.publication.id, SHA, ("unit",), attempt=attempt)
+        ctx = Mock()
+        ctx.role.name = "worker"
+        ctx.project = self.project
+        ctx.config = self.config
+        page = self.store.page_open(limit=25)
+        decorated = _decorate_open_ci_request_state(ctx, page)
+        by_id = {row["id"]: row for row in decorated["items"]}
+        row = by_id[blocked["id"]]
+        self.assertIn("ci_request_state", row)
+        self.assertIn(row["ci_request_state"]["state"], {"unresolved", "unknown"})
+        # Page order, cursor, totals and byte bounds are preserved.
+        self.assertEqual([r["id"] for r in decorated["items"]], [r["id"] for r in page["items"]])
+        self.assertEqual((decorated["total"], decorated["truncated"], decorated["overflow_count"], decorated["cursor"]),
+                         (page["total"], page["truncated"], page["overflow_count"], page["cursor"]))
+        for r in decorated["items"]:
+            self.assertLessEqual(len(canonical(r)), MAX_OPEN_ROW_BYTES)
+        # Force the state to overflow a near-cap row with only a tiny preview:
+        # shorten the preview first, then omit IDs while preserving the state.
+        holder_row = {"description_preview": "x", "description_truncated": False,
+                      "padding": ""}
+        target = MAX_OPEN_ROW_BYTES - 80
+        holder_row["padding"] = "x" * (target - len(canonical(holder_row)))
+        self.assertEqual(len(canonical(holder_row)), target)
+        full_state = {"state": "unresolved", "request_ids": ["f" * 64] * 8, "truncated": False}
+        fitted = _shrink_open_row_for_state(holder_row, full_state)
+        self.assertEqual(fitted["ci_request_state"],
+                         {"state": "unresolved", "request_ids": [], "truncated": True})
+        self.assertTrue(fitted["description_truncated"])
+        self.assertLessEqual(len(canonical(fitted)), MAX_OPEN_ROW_BYTES)
