@@ -13,11 +13,12 @@ import json
 import re
 
 from convert_work import ITEM_ID, MAX_REVISIONS, MESSAGE_ID
+from mizu.kernel.queue_query import MAX_CURSOR_CHARS, MAX_ROWS
 
 QUEUE = "work_lineage"
 MAX_REV = MAX_REVISIONS  # Backward-compatible alias; the ceiling lives in convert_work.
-MAX_PAGE = 64  # queue_query row bound.
-MAX_CURSOR = 512  # queue_query cursor character bound.
+MAX_PAGE = MAX_ROWS
+MAX_CURSOR = MAX_CURSOR_CHARS
 FIELDS = {"kind", "source_item", "source_event", "source_rev",
           "target_item", "target_event", "target_rev"}
 

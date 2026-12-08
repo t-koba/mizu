@@ -12,7 +12,7 @@ from unittest.mock import Mock, patch
 import support  # noqa: F401  (puts src on the path)
 from mizu.errors import Denied
 from mizu.kernel import parse_queues
-from mizu.kernel.queue_query import query_queue
+from mizu.kernel.queue_query import MAX_CURSOR_CHARS, MAX_ROWS, query_queue
 from mizu.kernel.queues import QueueStore
 
 EXAMPLE = Path(__file__).resolve().parents[1] / "examples" / "development"
@@ -50,6 +50,26 @@ class RevisionCeilingTests(unittest.TestCase):
                 self.assertEqual(LINEAGE.validate_edge(accepted)[field], convert_work.MAX_REVISIONS)
                 with self.assertRaises(ValueError):
                     LINEAGE.validate_edge(row(**{field: convert_work.MAX_REVISIONS + 1}))
+
+
+class QueueQueryBoundsTests(unittest.TestCase):
+    def test_lineage_uses_shared_page_and_cursor_bounds(self):
+        self.assertEqual(LINEAGE.MAX_PAGE, MAX_ROWS)
+        self.assertEqual(LINEAGE.MAX_CURSOR, MAX_CURSOR_CHARS)
+        self.assertTrue(LINEAGE._valid_cursor("x" * MAX_CURSOR_CHARS))
+        self.assertFalse(LINEAGE._valid_cursor("x" * (MAX_CURSOR_CHARS + 1)))
+        calls = []
+
+        def query(args):
+            calls.append(args)
+            return page()
+
+        self.assertEqual(LINEAGE.project_page(query, A, "outgoing", limit=MAX_ROWS),
+                         {"edges": [], "next": None, "view_at": "2030-01-01T00:00:00+00:00"})
+        self.assertEqual(calls[0]["query"]["limit"], MAX_ROWS)
+        with self.assertRaisesRegex(ValueError, "invalid lineage page limit"):
+            LINEAGE.project_page(query, A, "outgoing", limit=MAX_ROWS + 1)
+        self.assertEqual(len(calls), 1)
 
 
 class EdgeValidation(unittest.TestCase):
