@@ -575,6 +575,11 @@ def checked_delivery_binding(current: dict, body: dict, *, snapshot_lookup,
             # must not infer a clear during a completion reopen.
             if author == "role:worker":
                 _, current_decoded = _parse_delivery(current)
+                # A carried binding still belongs to its original scope; never
+                # relabel it when a live transition changes the accepted scope.
+                if (current_decoded is not None
+                        and current_decoded["scope_digest"] != _delivery_scope_digest(body.get("scope"))):
+                    raise ConversionError("work delivery scope digest mismatch")
                 if is_reopening and current_decoded is not None:
                     raise ConversionError("completion reopen omits its delivery projection")
                 return current_decoded

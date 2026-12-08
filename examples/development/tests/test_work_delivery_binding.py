@@ -181,6 +181,30 @@ class ReplayBindingTests(unittest.TestCase):
         self.assertEqual(view["delivery_schema"], 1)
         self.assertEqual(view["delivery"], "null\n")
 
+    def test_worker_tail_omission_cannot_relabel_binding_scope(self):
+        carried = delivery_object(3)
+        prefix = [
+            item_body(1, "open", scope=SCOPE),
+            transition_body(2, "doing", scope=SCOPE),
+            transition_body(3, "doing", scope=SCOPE, delivery=carried, has_schema=True),
+        ]
+        snap = lookup({SNAP_A: {"id": SNAP_A, "code_digest": CODE_A}})
+
+        changed_scope = transition_body(4, "doing", scope="team-b")
+        changed_scope.update(holder="role:worker", reason="Change accepted scope")
+        changed_events = events_for(prefix + [changed_scope])
+        changed_events[-1] = (row(4, changed_scope, author="role:worker"), changed_scope)
+        with self.assertRaisesRegex(ConversionError, "delivery scope digest mismatch"):
+            work_view.replay_item(changed_events, SCHEMA, set(), snapshot_lookup=snap)
+
+        same_scope = transition_body(4, "doing", scope=SCOPE)
+        same_scope.update(holder="role:worker", body="Updated description")
+        same_scope_events = events_for(prefix + [same_scope])
+        same_scope_events[-1] = (row(4, same_scope, author="role:worker"), same_scope)
+        view = work_view.replay_item(same_scope_events, SCHEMA, set(), snapshot_lookup=snap)
+        self.assertEqual(view["scope"], SCOPE)
+        self.assertEqual(json.loads(view["delivery"]), carried)
+
     def test_accepts_carried_binding_across_status_change(self):
         carried = delivery_object(3)
         bodies = [
