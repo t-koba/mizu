@@ -14,8 +14,10 @@ The CLI is an operator-only userland proof, not a product command or runtime pat
     python3 examples/development/work_view.py PROJECT --global-delivery-audit [--pages N] [--summary-only]
     python3 examples/development/work_view.py PROJECT [--pages N] --inventory-summary
 
-``--pages`` is 1-64 (default 64) and bounds the full-history mode or catalog
-index reads. ``--status`` filters fully replayed full-history views to one of
+``--pages`` defaults to 64 and bounds full-history reads. The default and
+``--inventory-summary`` views accept larger positive budgets when explicitly
+requested; catalog and global-delivery-audit remain limited to 1-64. ``--status``
+filters fully replayed full-history views to one of
 ``open``, ``doing``, ``blocked``, ``done``, ``dropped`` or ``continued``;
 ``--item`` uses the work queue's exact item index to replay one thread, or with
 ``--catalog`` filters candidate diagnostics to that exact item.
@@ -78,8 +80,8 @@ selected thread events, never source-wide delivery or acknowledgement evidence.
 Without either audit option only the requester's own facts are reported and no
 cross-principal visibility occurs.
 ``--global-delivery-audit`` is an operator-only global mode over the complete
-bounded full-history replay (``--pages`` bounds the same ``read_global_messages``
-history as the default global view). It replays that full history in ``seq``
+bounded full-history replay with a 1-64 ``--pages`` budget (it bounds the same
+``read_global_messages`` history as the default global view). It replays that full history in ``seq``
 order with the same validation as the global view, then reports exact
 per-event delivery facts for the requester plus every configured authorized
 ``delivery_audit`` target for that same replayed history. Output keeps the
@@ -513,7 +515,7 @@ def parser() -> argparse.ArgumentParser:
     cli_parser = Parser(description="Operator-only proof reader for declared work messages.")
     cli_parser.add_argument("project", help="Managed project name")
     cli_parser.add_argument("--pages", type=int, default=None,
-                            help="Read page bound for history/catalog queries (1-64; default: 64)")
+                            help="History page budget (default: 64; >64 only for default/inventory views)")
     cli_parser.add_argument("--catalog", action="store_true",
                             help="Inspect indexed advisory catalog evidence, optionally for one item")
     cli_parser.add_argument("--item", action=ItemAction,
@@ -582,15 +584,19 @@ MAX_QUERY_PAGES_PER_BUDGET = PAGE_LIMIT
 def read_global_messages(queue_query: QueueQuery, pages: int = MAX_PAGES) -> list[dict]:
     """Replay the bounded global work history without recording delivery.
 
-    ``pages`` keeps its ``--pages`` meaning: 1-64 budget pages of at most 512
-    work rows each. Each budget page allows at most 512 ``query_queue`` pages
+    ``pages`` is a positive row budget; its ``pages * 512`` query-page bound
+    must fit ``sys.maxsize``. The CLI defaults to 64, and explicit full-history
+    requests may be larger; catalog and global-delivery-audit stay at 1-64.
+    Each budget page covers at most 512 work rows and allows at most 512
+    ``query_queue`` pages
     of up to 64 rows, so byte-limited responses may be short without shrinking
     the row budget; the request ceiling is derived from its 512-row maximum.
     Rows arrive newest-first from the non-consuming query and are replayed
     oldest-first. Removed, null, malformed or incomplete evidence refuses the
     entire output.
     """
-    if type(pages) is not int or not 1 <= pages <= MAX_PAGES:
+    max_budget = sys.maxsize // MAX_QUERY_PAGES_PER_BUDGET
+    if type(pages) is not int or not 1 <= pages <= max_budget:
         raise ConversionError(f"work queue exceeds {pages} pages")
     args = {"queue": QUEUE, "query": {
         "select": ["seq", "queue", "id", "author", "at", "removed", "message"],
@@ -1865,8 +1871,7 @@ def project_query_pages(pages: Iterable[tuple[str | None, dict]], item: str,
 
 def _query_pages(queue_query: QueueQuery, args: dict, page_limit: int = MAX_PAGES, *,
                  limit_message: str | None = None) -> Iterable[tuple[str | None, dict]]:
-    if (type(page_limit) is not int
-            or not 1 <= page_limit <= MAX_PAGES * MAX_QUERY_PAGES_PER_BUDGET):
+    if type(page_limit) is not int or not 1 <= page_limit <= sys.maxsize:
         raise ConversionError("invalid work query page limit")
     cursor = None
     for _ in range(page_limit):
@@ -1882,8 +1887,7 @@ def _query_result_rows(pages: Iterable[tuple[str | None, dict]],
                        page_limit: int = MAX_PAGES, *,
                        limit_message: str | None = None) -> Iterable[object]:
     """Yield rows only through a bounded, coherent cursor chain."""
-    if (type(page_limit) is not int
-            or not 1 <= page_limit <= MAX_PAGES * MAX_QUERY_PAGES_PER_BUDGET):
+    if type(page_limit) is not int or not 1 <= page_limit <= sys.maxsize:
         raise ConversionError("invalid work query page limit")
     expected = view_at = None
     used_cursors = set()
@@ -2825,8 +2829,12 @@ def main(argv: list[str] | None = None) -> int:
                 "or --delivery-audit")
         if args.item is not None and args.pages is not None and not args.catalog:
             raise ConversionError("--item cannot be combined with --pages outside catalog mode")
+        max_history_pages = sys.maxsize // MAX_QUERY_PAGES_PER_BUDGET
         pages = integer(args.pages if args.pages is not None else MAX_PAGES,
-                        1, MAX_PAGES, "--pages")
+                        1, max_history_pages, "--pages")
+        if (pages > MAX_PAGES and (args.catalog or args.global_delivery_audit)):
+            raise ConversionError(
+                f"--pages must be at most {MAX_PAGES} with --catalog or --global-delivery-audit")
         schema = declaration()
 
         @cache

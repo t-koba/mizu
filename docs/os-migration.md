@@ -227,16 +227,18 @@ the operator plus all configured authorized `delivery_audit` targets for that
 same replayed history, with `coverage: replayed_history_events_only`,
 `replay_page_budget`/`replay_event_count` and `source_coverage_proved: false`,
 never claiming acknowledgements. The opt-in `--summary-only` flag is valid
-only with `--global-delivery-audit`: it reuses the same bounded replay and
+only with `--global-delivery-audit`, whose `--pages` budget remains 1-64: it
+reuses the same bounded replay and
 delivery validation, omits `items` and all per-event arrays, and returns only
 `global_delivery_summary` with the same coverage labels plus actor
 `delivered_count`/`not_delivered_count` and a configured-order `targets` list
 containing each target name and matching counts, still claiming no
 acknowledgement. `replay_page_budget` is the requested
 `--pages` bound, not pages consumed. The separate opt-in `--inventory-summary` flag is valid
-only without any other view flag (`--pages` alone may accompany it): it
-reuses the same complete bounded full-history replay and validation as the
-default full-history view,
+only without any other view flag (`--pages` alone may accompany it): its
+explicit positive `--pages` budget may exceed 64 while `--pages` × 512 remains within the
+cursor-loop integer range. It reuses the same complete full-history replay and
+validation as the default full-history view,
 then omits `items` and all per-event arrays and returns only `inventory_summary`
 with `coverage: replayed_work_items_only`, `source_coverage_proved: false`, the
 requested `replay_page_budget`, `item_count`, and `status_counts` holding

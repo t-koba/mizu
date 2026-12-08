@@ -515,10 +515,13 @@ nothing here specially.
   absence is not proof the item is absent from the source or queue. For the
   separate source-bound check on a quiesced project, run
   `python3 examples/development/verify_work_conversion.py --project-root DIR --catalog-coverage`.
-  `--pages` (1-64, default 64) bounds full-history budget pages (512 work rows
-  each, read as at most 512 non-consuming `query_queue` pages of up to 64 rows
-  and subject to its 256 KiB response-byte limit)
-  or each catalog index query; `--status` selects one current lifecycle state
+  `--pages` defaults to 64 for full-history views; the default, `--status` and
+  `--inventory-summary` views accept larger explicit positive budgets while `--pages` × 512 fits the
+  cursor-loop integer range. Catalog and `--global-delivery-audit` remain
+  limited to 1-64. Each full-history budget page covers up to 512 work rows,
+  read through at most 512 non-consuming `query_queue` pages of up to 64 rows
+  and subject to its 256 KiB response-byte limit; catalog uses the budget for
+  each index query. `--status` selects one current lifecycle state
   (`open`, `doing`, `blocked`, `done`, `dropped`, or `continued`) from the
   fully replayed output and cannot be combined with `--item` or `--catalog`.
   It reduces output only: the reader still validates the complete bounded
@@ -591,8 +594,8 @@ nothing here specially.
   list with each target's name and matching counts). Counts agree exactly with
   the detailed report; the summary claims no acknowledgement.
   `--inventory-summary` is a separate operator-only mode over the same complete
-  bounded full-history replay and validation as the default full-history view (`--pages`
-  bounds the same `read_global_messages` history). It reuses that replay exactly,
+  bounded full-history replay and validation as the default full-history view;
+  its explicit `--pages` budget may exceed 64. It reuses that replay exactly,
   then omits `items` and all per-event arrays and returns only `inventory_summary`
   (`coverage: replayed_work_items_only`, `source_coverage_proved: false`,
   `replay_page_budget` as the requested `--pages` bound, `item_count`, and

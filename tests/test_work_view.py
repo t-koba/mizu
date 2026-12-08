@@ -1263,6 +1263,37 @@ class WorkView(DevelopmentWorkFixture):
             self.assertEqual(output.getvalue(), "")
             self.assertIn("work queue exceeds 1 pages", errors.getvalue())
 
+    def test_history_views_accept_explicit_page_budgets_above_64(self):
+        queue = self.project.kernel_queues
+        events = (row("item", ITEM_A, 1, 1), row("item", ITEM_B, 1, 2))
+        for event in events:
+            queue.append("work", event["body"], "role:worker", id=event["id"], refs=event["refs"])
+
+        detailed = self.view("--pages", "65")
+        self.assertEqual(detailed.returncode, 0, detailed.stderr)
+        full = json.loads(detailed.stdout)
+        filtered = self.view("--pages", "65", "--status", "open")
+        self.assertEqual(filtered.returncode, 0, filtered.stderr)
+        self.assertEqual(json.loads(filtered.stdout)["items"], full["items"])
+        summary = self.view("--inventory-summary", "--pages", "65")
+        self.assertEqual(summary.returncode, 0, summary.stderr)
+        report = json.loads(summary.stdout)["inventory_summary"]
+        self.assertEqual(report["replay_page_budget"], 65)
+        self.assertEqual(report["item_count"], len(full["items"]))
+
+        for args in (("--catalog", "--pages", "65"),
+                     ("--global-delivery-audit", "--pages", "65")):
+            with self.subTest(args=args):
+                refused = self.view(*args)
+                self.assertNotEqual(refused.returncode, 0)
+                self.assertEqual(refused.stdout, "")
+                self.assertIn("at most 64", refused.stderr)
+        for value in ("0", str(sys.maxsize // VIEW.MAX_QUERY_PAGES_PER_BUDGET + 1)):
+            with self.subTest(value=value):
+                refused = self.view("--pages", value)
+                self.assertNotEqual(refused.returncode, 0)
+                self.assertEqual(refused.stdout, "")
+
     def test_inventory_summary_matches_detailed_status_counts_without_consuming(self):
         queue = self.project.kernel_queues
         events = (
@@ -4866,6 +4897,11 @@ class PageRules(unittest.TestCase):
             VIEW.read_global_messages(endless, 1)
         self.assertEqual(len(calls), VIEW.MAX_QUERY_PAGES_PER_BUDGET)
         self.assertEqual(calls[0], None)
+        calls.clear()
+        larger_budget = 65
+        with self.assertRaisesRegex(VIEW.ConversionError, "work queue exceeds 65 pages"):
+            VIEW.read_global_messages(endless, larger_budget)
+        self.assertEqual(len(calls), larger_budget * VIEW.MAX_QUERY_PAGES_PER_BUDGET)
 
         # Stable view, cursor chain and exhausted-page checks fail closed.
         good = query_row(1)
