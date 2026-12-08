@@ -54,20 +54,25 @@ def write_fixture_json(path: Path, value: object) -> None:
 
 
 def capture_main(main, argv, *, stdin=None):
-    """Run a CLI entry point with UTF-8 pipes, optionally supplying stdin text."""
+    """Run a CLI entry point with UTF-8 pipes and its restrictive umask."""
     original_stdin = sys.stdin
     incoming = (io.TextIOWrapper(io.BytesIO(stdin.encode("utf-8")), encoding="utf-8")
                 if stdin is not None else None)
     if incoming is not None:
         sys.stdin = incoming
     try:
-        with (io.TextIOWrapper(io.BytesIO(), encoding="utf-8", write_through=True) as stdout,
-              io.TextIOWrapper(io.BytesIO(), encoding="utf-8", write_through=True) as stderr,
-              contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr)):
-            code = main(argv)
-            return subprocess.CompletedProcess(
-                argv, code, stdout.buffer.getvalue().decode("utf-8"),
-                stderr.buffer.getvalue().decode("utf-8"))
+        with contextlib.ExitStack() as cleanup:
+            # Match the process CLI's restrictive umask without leaking it to
+            # the rest of the test runner.
+            with contextlib.suppress(OSError, AttributeError, NotImplementedError):
+                cleanup.callback(os.umask, os.umask(0o077))
+            with (io.TextIOWrapper(io.BytesIO(), encoding="utf-8", write_through=True) as stdout,
+                  io.TextIOWrapper(io.BytesIO(), encoding="utf-8", write_through=True) as stderr,
+                  contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr)):
+                code = main(argv)
+                return subprocess.CompletedProcess(
+                    argv, code, stdout.buffer.getvalue().decode("utf-8"),
+                    stderr.buffer.getvalue().decode("utf-8"))
     finally:
         sys.stdin = original_stdin
         if incoming is not None:

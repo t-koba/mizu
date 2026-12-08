@@ -329,13 +329,14 @@ class WorkConversion(Fixture):
     def verify_conversion_in_process(self, *args):
         with (patch.dict(os.environ, MIZU_CONFIG=str(self.file)),
               patch.object(convert_work, "cli", self.verification_cli),
-              patch.object(work_view, "cli", self.verification_cli),
-              contextlib.ExitStack() as cleanup):
-            # The real CLI sets the process umask; don't leave it changed for other tests.
-            with contextlib.suppress(OSError, AttributeError, NotImplementedError):
-                cleanup.callback(os.umask, os.umask(0o077))
+              patch.object(work_view, "cli", self.verification_cli)):
             return capture_main(verify_work_conversion.main,
                                 ["--project-root", str(self.project.root), *args])
+
+    def view_in_process(self, *args):
+        with (patch.dict(os.environ, MIZU_CONFIG=str(self.file)),
+              patch.object(work_view, "cli", self.verification_cli)):
+            return capture_main(work_view.main, [self.project.name, *args])
 
     def catalog_store(self):
         # Add just the opt-in queues; the standard fixture already declares work.
@@ -591,19 +592,17 @@ class WorkConversion(Fixture):
             item, old_manifest["count"], old_manifest["digest"])
         queue.append("work", old_seal_body, "host", id=old_seal_id, refs=[last["id"]])
 
-        result = self.convert_chain(item)
+        result = self.convert_chain_in_process(item)
         self.assertEqual(result.returncode, 0, result.stderr)
-        messages = self.messages()
+        messages = self.messages_in_process()
         self.assertEqual(sum(row["body"].get("reason") == converter.CHAIN_SEAL_REASON
                              for row in messages), 2)
-        viewed = subprocess.run([sys.executable, str(VIEW_SCRIPT), "sample"],
-                                capture_output=True, text=True, encoding="utf-8",
-                                env=self.env(), check=False)
+        viewed = self.view_in_process()
         self.assertEqual(viewed.returncode, 0, viewed.stderr)
         view = json.loads(viewed.stdout)["items"][0]
         self.assertEqual(view["reopen"], reopened["reopen"])
         self.assertEqual(view["reason"], reopened["reason"])
-        gate = self.verify_conversion()
+        gate = self.verify_conversion_in_process()
         self.assertEqual(gate.returncode, 0, gate.stderr)
         self.assertTrue(json.loads(gate.stdout)["matched"])
 
@@ -611,11 +610,11 @@ class WorkConversion(Fixture):
         corrupted = json.loads(revision_path.read_text(encoding="utf-8"))
         corrupted["reopen"]["reason_digest"] = "0" * 64
         revision_path.write_bytes(canonical(corrupted))
-        before = self.messages()
-        refused = self.convert_chain(item)
+        before = self.messages_in_process()
+        refused = self.convert_chain_in_process(item)
         self.assertNotEqual(refused.returncode, 0)
         self.assertIn("reason digest", refused.stderr)
-        self.assertEqual(self.messages(), before)
+        self.assertEqual(self.messages_in_process(), before)
 
     def test_code_change_resolution_roundtrips_through_userland_gate(self):
         from mizu import work_item_resolution
