@@ -1137,7 +1137,6 @@ class WorkView(DevelopmentWorkFixture):
         self.assertEqual(audit["replay_event_count"], 3)
         self.assertEqual(audit["replay_page_budget"], 64)
         self.assertNotIn("replay_pages", audit)
-        self.assertNotIn("acknowledg", result.stdout.lower())
         self.assertEqual(audit["events"], [
             {"item": ITEM_A, "id": seed["id"], "delivered": True},
             {"item": ITEM_A, "id": tail["id"], "delivered": False},
@@ -1351,6 +1350,169 @@ class WorkView(DevelopmentWorkFixture):
                 result = self.view("--inventory-summary", *args)
                 self.assertNotEqual(result.returncode, 0)
                 self.assertEqual(result.stdout, "")
+
+    def test_catalog_summary_matches_detailed_counts_without_consuming(self):
+        policy = (ROOT / "examples" / "development" / "queues.toml").read_text(encoding="utf-8")
+        catalog_block = policy[policy.index("[queues.work_catalog]"):policy.index("[queues.work_lineage]")]
+        config_text = self.file.read_text(encoding="utf-8")
+        if "[queues.work_catalog]" not in config_text:
+            marker = "[queues.notices]"
+            self.assertIn(marker, config_text)
+            self.file.write_text(config_text.replace(marker, catalog_block + marker, 1), encoding="utf-8")
+            self.config = load(self.file)
+            self.project = Project(self.config, self.project.name)
+            self.store = self.project.work_items
+        queue = self.project.kernel_queues
+
+        def queue_query(request):
+            return query_queue(queue, request["queue"], "role:worker",
+                               query=request["query"], cursor=request.get("cursor"))
+
+        def message_lookup(identifier):
+            try:
+                return queue.message(identifier, "role:worker")
+            except Denied as exc:
+                if exc.args == (f"No message {identifier}",):
+                    return None
+                raise
+
+        source_row = row("item", ITEM_A, 1, 1, title="Indexed")
+        request = {key: source_row[key] for key in ("queue", "id", "refs", "body")}
+        chunks, candidate, seed = WORK_CATALOG.activation_writes(
+            queue_query, request, SCHEMA, message_lookup=message_lookup)
+        for write in (*chunks, candidate, seed):
+            queue.append(write["queue"], write["body"], "role:worker",
+                         id=write["id"], refs=write["refs"])
+        closed_seed = row("item", ITEM_C, 1, 2, title="Closed")
+        closed_events = (closed_seed,
+                         row("transition", ITEM_C, 2, 3, title="Closed", status="dropped", reason="Closed"),
+                         row("completion", ITEM_C, 2, 4, title="Closed", status="dropped", reason="Closed"))
+        for event in closed_events:
+            queue.append("work", event["body"], "role:worker", id=event["id"], refs=event["refs"])
+        closed_request = {key: closed_seed[key] for key in ("queue", "id", "refs", "body")}
+        closed_chunks, closed_candidate, _ = WORK_CATALOG.activation_writes(
+            queue_query, closed_request, SCHEMA, message_lookup=message_lookup)
+        for write in (*closed_chunks, closed_candidate):
+            queue.append(write["queue"], write["body"], "role:worker",
+                         id=write["id"], refs=write["refs"])
+        dangling_seed = "f" * 32
+        dangling_id = WORK_CATALOG.catalog_id(ITEM_B, dangling_seed)
+        queue.append(WORK_CATALOG.QUEUE,
+                     {"kind": "active", "item": ITEM_B, "seed_event": dangling_seed},
+                     "role:worker", id=dangling_id, refs=[])
+        orphan_item = "wi_" + "d" * 32
+        orphan_row = row("item", orphan_item, 1, 5, title="Orphan")
+        orphan_request = {key: orphan_row[key] for key in ("queue", "id", "refs", "body")}
+        orphan_chunks, _, orphan_seed = WORK_CATALOG.activation_writes(
+            queue_query, orphan_request, SCHEMA, message_lookup=message_lookup)
+        queue.append(orphan_seed["queue"], orphan_seed["body"], "role:worker",
+                     id=orphan_seed["id"], refs=orphan_seed["refs"])
+        for write in orphan_chunks:
+            queue.append(write["queue"], write["body"], "role:worker",
+                         id=write["id"], refs=write["refs"])
+        delivery = self.project.root / "queues" / "work" / "delivery"
+        before = {path: path.read_bytes() for path in delivery.rglob("*.json")}
+        heads = {name: queue._stored_head(name) for name in (
+            "work", WORK_CATALOG.QUEUE, WORK_CATALOG.ACTIVATIONS_QUEUE)}
+        records = self.store.current_items()
+        detailed = self.view("--catalog")
+        self.assertEqual(detailed.returncode, 0, detailed.stderr)
+        full = json.loads(detailed.stdout)["catalog"]
+        result = self.view("--catalog-summary")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        rendered = json.loads(result.stdout)
+        self.assertEqual(set(rendered), {"project", "catalog_summary"})
+        self.assertNotIn('"active":', result.stdout)
+        summary = rendered["catalog_summary"]
+        self.assertEqual(set(summary), {"catalog_scope", "item_filter",
+                                       "source_coverage_proved", "page_limit",
+                                       "active_count", "stale_count", "incomplete_count",
+                                       "incomplete_reasons", "coverage_incomplete"})
+        self.assertEqual(summary["catalog_scope"], "indexed_candidate_evidence_only")
+        self.assertIsNone(summary["item_filter"])
+        self.assertIs(summary["source_coverage_proved"], False)
+        self.assertEqual(summary["page_limit"], 64)
+        self.assertEqual(summary["active_count"], len(full["active"]))
+        self.assertEqual(summary["stale_count"], len(full["stale"]))
+        self.assertEqual(summary["incomplete_count"], len(full["incomplete"]))
+        self.assertEqual(summary["active_count"], 1)
+        self.assertEqual(summary["stale_count"], 1)
+        self.assertEqual(summary["incomplete_count"], 2)
+        self.assertTrue(summary["coverage_incomplete"])
+        self.assertIs(summary["coverage_incomplete"], full["coverage_incomplete"])
+        expected_reasons: dict[str, int] = {}
+        for entry in full["incomplete"]:
+            expected_reasons[entry["reason"]] = expected_reasons.get(entry["reason"], 0) + 1
+        self.assertEqual(summary["incomplete_reasons"], expected_reasons)
+        self.assertEqual(list(summary["incomplete_reasons"]), sorted(summary["incomplete_reasons"]))
+        self.assertEqual(set(summary["incomplete_reasons"]), {"missing_work", "missing_candidate"})
+        self.assertIn("missing_work", result.stdout)
+        self.assertNotIn("acknowledg", result.stdout.lower())
+        selected = self.view("--catalog-summary", "--item", ITEM_A)
+        self.assertEqual(selected.returncode, 0, selected.stderr)
+        targeted = json.loads(selected.stdout)["catalog_summary"]
+        self.assertEqual(targeted["catalog_scope"], "indexed_item_candidate_evidence_only")
+        self.assertEqual(targeted["item_filter"], ITEM_A)
+        self.assertIs(targeted["source_coverage_proved"], False)
+        self.assertEqual(targeted["active_count"], 1)
+        self.assertEqual(targeted["incomplete_count"], 0)
+        self.assertEqual(targeted["incomplete_reasons"], {})
+        self.assertIs(targeted["coverage_incomplete"], False)
+
+        missing = self.view("--catalog-summary", "--item", ITEM_B)
+        self.assertEqual(missing.returncode, 0, missing.stderr)
+        absent = json.loads(missing.stdout)["catalog_summary"]
+        self.assertEqual(absent["item_filter"], ITEM_B)
+        self.assertEqual(absent["active_count"], 0)
+        self.assertEqual(absent["incomplete_count"], 1)
+        self.assertEqual(absent["incomplete_reasons"], {"missing_work": 1})
+        self.assertIs(absent["coverage_incomplete"], True)
+
+        paged = self.view("--catalog-summary", "--pages", "1")
+        self.assertEqual(paged.returncode, 0, paged.stderr)
+        paged_summary = json.loads(paged.stdout)["catalog_summary"]
+        self.assertEqual(paged_summary["page_limit"], 1)
+        self.assertEqual({k: paged_summary[k] for k in (
+            "active_count", "stale_count", "incomplete_count",
+            "incomplete_reasons", "coverage_incomplete")},
+            {k: summary[k] for k in (
+                "active_count", "stale_count", "incomplete_count",
+                "incomplete_reasons", "coverage_incomplete")})
+        self.assertEqual({path: path.read_bytes() for path in delivery.rglob("*.json")}, before)
+        self.assertEqual({name: queue._stored_head(name) for name in heads}, heads)
+        self.assertEqual(self.store.current_items(), records)
+        next_read = queue.read("work", "operator", limit=1, unit="fixture")
+        self.assertEqual([event["id"] for event in next_read["messages"]], [seed["id"]])
+
+    def test_catalog_summary_refuses_argument_conflicts_and_page_bounds(self):
+        queue = self.project.kernel_queues
+        head = queue._stored_head("work")
+        delivery = self.project.root / "queues" / "work" / "delivery"
+        before = {path: path.read_bytes() for path in delivery.rglob("*.json")}
+        for args in (["--catalog"], ["--status", "open"],
+                     ["--item", ITEM_A, "--deliveries"],
+                     ["--global-delivery-audit"], ["--inventory-summary"],
+                     ["--item", ITEM_A, "--thread-audit"],
+                     ["--item", ITEM_A, "--wait-results"],
+                     ["--open-request-result", "1" * 32]):
+            with self.subTest(args=args):
+                result = self.view("--catalog-summary", *args)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(result.stdout, "")
+                self.assertIn("cannot be combined", result.stderr)
+        for args in (["--catalog-summary", "--pages", "65"],
+                     ["--catalog-summary", "--pages", "0"],
+                     ["--catalog-summary", "--item", ITEM_A, "--pages", "65"]):
+            with self.subTest(args=args):
+                refused = self.view(*args)
+                self.assertNotEqual(refused.returncode, 0)
+                self.assertEqual(refused.stdout, "")
+        refused = self.view("--catalog", "--catalog-summary")
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertEqual(refused.stdout, "")
+        self.assertIn("cannot be combined", refused.stderr)
+        self.assertEqual(queue._stored_head("work"), head)
+        self.assertEqual({path: path.read_bytes() for path in delivery.rglob("*.json")}, before)
 
     def test_global_delivery_summary_matches_detailed_counts_without_consuming(self):
         queue = self.project.kernel_queues

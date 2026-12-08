@@ -4,6 +4,7 @@ The CLI is an operator-only userland proof, not a product command or runtime pat
 
     python3 examples/development/work_view.py PROJECT [--pages N] [--status STATE]
     python3 examples/development/work_view.py PROJECT --catalog [--pages N] [--item WI_ID]
+    python3 examples/development/work_view.py PROJECT --catalog-summary [--pages N] [--item WI_ID]
     python3 examples/development/work_view.py PROJECT --item WI_ID [--deliveries [--deliveries-for PRINCIPAL | --delivery-audit]]
     python3 examples/development/work_view.py PROJECT --item WI_ID --object-wait-liveness
     python3 examples/development/work_view.py PROJECT --item WI_ID --object-wait-resolution-plan
@@ -18,11 +19,11 @@ The CLI is an operator-only userland proof, not a product command or runtime pat
 
 ``--pages`` defaults to 64 and bounds full-history reads. The default and
 ``--inventory-summary`` views accept larger positive budgets when explicitly
-requested; catalog and global-delivery-audit remain limited to 1-64. ``--status``
+requested; catalog, catalog-summary and global-delivery-audit remain limited to 1-64. ``--status``
 filters fully replayed full-history views to one of
 ``open``, ``doing``, ``blocked``, ``done``, ``dropped`` or ``continued``;
 ``--item`` uses the work queue's exact item index to replay one thread, or with
-``--catalog`` filters candidate diagnostics to that exact item.
+``--catalog`` or ``--catalog-summary`` filters candidate diagnostics to that exact item.
 ``--catalog`` uses indexed candidate and activation queries to report validated
 active, stale, and incomplete catalog evidence without scanning the global
 ``work`` queue. Its output always sets ``source_coverage_proved`` to false:
@@ -30,10 +31,19 @@ active, stale, and incomplete catalog evidence without scanning the global
 source items. Item-scoped catalog output reports only indexed evidence for the
 requested ID; absence does not prove that the source or queue lacks that item.
 Use ``verify_work_conversion.py --catalog-coverage`` for the separate
-source-bound check. ``--status`` cannot be combined with ``--item`` or
-``--catalog``; ``--catalog`` cannot be combined with ``--deliveries``; and
-``--item`` cannot be combined with ``--pages`` unless ``--catalog`` or
-``--open-requests`` is selected. ``--open-requests`` requires one ``--item`` and
+source-bound check. ``--catalog-summary`` reuses the same bounded indexed
+evidence and validation as ``--catalog`` but returns only a compact
+``catalog_summary`` with the same ``catalog_scope``/``item_filter`` markers,
+``active_count``/``stale_count``/``incomplete_count``, sorted
+``incomplete_reasons`` counts, ``page_limit`` (the per-query ``--pages``
+bound, not pages consumed), ``coverage_incomplete`` and
+``source_coverage_proved`` set to false. Counts are catalog candidates, not
+unique work items; the summary carries no per-candidate facts and
+claims no source-queue completeness. ``--status`` cannot be combined with
+``--item``, ``--catalog`` or ``--catalog-summary``; ``--catalog`` and
+``--catalog-summary`` cannot be combined with each other or with
+``--deliveries``; and ``--item`` cannot be combined with ``--pages`` unless
+``--catalog``, ``--catalog-summary`` or ``--open-requests`` is selected. ``--open-requests`` requires one ``--item`` and
 uses the exact ``work_open_requests.body.item`` index, with an exhaustive
 stable-view query bounded by ``--pages`` (default 64, maximum 64). It lists
 request ids and validated deterministic result summaries, plus the current
@@ -530,11 +540,13 @@ def parser() -> argparse.ArgumentParser:
     cli_parser = Parser(description="Operator-only proof reader for declared work messages.")
     cli_parser.add_argument("project", help="Managed project name")
     cli_parser.add_argument("--pages", type=int, default=None,
-                            help="History page budget (default: 64; >64 only for default/inventory views)")
+                            help="History page budget (default: 64; >64 only for default/inventory views; catalog modes stay at 1-64)")
     cli_parser.add_argument("--catalog", action="store_true",
                             help="Inspect indexed advisory catalog evidence, optionally for one item")
+    cli_parser.add_argument("--catalog-summary", action="store_true",
+                            help="Show only compact counts for indexed advisory catalog evidence, optionally for one item")
     cli_parser.add_argument("--item", action=ItemAction,
-                            help="Replay one indexed work item; with --catalog, filter to that item")
+                            help="Replay one indexed work item; with --catalog/--catalog-summary, filter to that item")
     cli_parser.add_argument("--thread-audit", action="store_true",
                             help="With --item, print metadata-only audit of that exact thread")
     cli_parser.add_argument("--deliveries", action="store_true",
@@ -603,7 +615,7 @@ def read_global_messages(queue_query: QueueQuery, pages: int = MAX_PAGES) -> lis
 
     ``pages`` is a positive row budget; its ``pages * 512`` query-page bound
     must fit ``sys.maxsize``. The CLI defaults to 64, and explicit full-history
-    requests may be larger; catalog and global-delivery-audit stay at 1-64.
+    requests may be larger; catalog, catalog-summary and global-delivery-audit stay at 1-64.
     Each budget page covers at most 512 work rows and allows at most 512
     ``query_queue`` pages
     of up to 64 rows, so byte-limited responses may be short without shrinking
@@ -2787,6 +2799,43 @@ def project_by_id(queue_query: QueueQuery, item: str, schema: dict, *,
     return {"item": view, "lineage": page}
 
 
+def catalog_summary_report(catalog: dict, scope: str, page_limit: int) -> dict:
+    """Summarize validated catalog evidence without per-candidate facts.
+
+    ``catalog`` is the exact ``work_catalog.project_catalog`` result for the
+    same bounded indexed reads; ``scope`` mirrors the ``--catalog`` scope
+    label and ``page_limit`` is the requested per-query ``--pages`` bound,
+    not pages consumed. Counts are catalog candidate records and agree exactly
+    with the detailed report. The summary
+    covers only indexed candidate evidence and never proves source-queue
+    completeness.
+    """
+    if not isinstance(catalog, dict):
+        raise ConversionError("catalog evidence is malformed")
+    active = catalog.get("active")
+    stale = catalog.get("stale")
+    incomplete = catalog.get("incomplete")
+    if not isinstance(active, list) or not isinstance(stale, list) or not isinstance(incomplete, list):
+        raise ConversionError("catalog evidence is malformed")
+    reasons: dict[str, int] = {}
+    for entry in incomplete:
+        if not isinstance(entry, dict) or not isinstance(entry.get("reason"), str):
+            raise ConversionError("catalog incomplete evidence is malformed")
+        reason = entry["reason"]
+        reasons[reason] = reasons.get(reason, 0) + 1
+    return {
+        "catalog_scope": scope,
+        "item_filter": catalog.get("item_filter"),
+        "source_coverage_proved": False,
+        "page_limit": page_limit,
+        "active_count": len(active),
+        "stale_count": len(stale),
+        "incomplete_count": len(incomplete),
+        "incomplete_reasons": {reason: reasons[reason] for reason in sorted(reasons)},
+        "coverage_incomplete": bool(incomplete),
+    }
+
+
 def main(argv: list[str] | None = None) -> int:
     try:
         args = parser().parse_args(argv)
@@ -2799,7 +2848,7 @@ def main(argv: list[str] | None = None) -> int:
                 raise ConversionError("--open-requests requires --item")
             if getattr(args, "_item_occurrences", 0) > 1:
                 raise ConversionError("--open-requests accepts only one --item")
-            if (args.catalog or args.status is not None or args.deliveries
+            if (args.catalog or args.catalog_summary or args.status is not None or args.deliveries
                     or args.deliveries_for is not None or args.delivery_audit
                     or args.global_delivery_audit or args.summary_only or args.inventory_summary
                     or args.thread_audit or args.object_wait_liveness
@@ -2811,7 +2860,7 @@ def main(argv: list[str] | None = None) -> int:
         if getattr(args, "summary_only", False) and not args.global_delivery_audit:
             raise ConversionError("--summary-only requires --global-delivery-audit")
         if getattr(args, "inventory_summary", False):
-            if (args.item is not None or args.catalog or args.status is not None
+            if (args.item is not None or args.catalog or args.catalog_summary or args.status is not None
                     or args.deliveries or args.deliveries_for is not None
                     or args.delivery_audit or args.global_delivery_audit
                     or getattr(args, "summary_only", False) or args.thread_audit
@@ -2820,7 +2869,7 @@ def main(argv: list[str] | None = None) -> int:
                     or args.code_change_resolution_plan or args.current_snapshot is not None
                     or args.wait_results or args.open_request_result is not None):
                 raise ConversionError(
-                    "--inventory-summary cannot be combined with --item, --catalog, "
+                    "--inventory-summary cannot be combined with --item, --catalog, --catalog-summary, "
                     "--status, --deliveries, --deliveries-for, --delivery-audit, "
                     "--global-delivery-audit, --summary-only, --thread-audit, "
                     "--object-wait-liveness, --object-wait-resolution-plan, "
@@ -2828,7 +2877,7 @@ def main(argv: list[str] | None = None) -> int:
                     "--code-change-resolution-plan, --current-snapshot, "
                     "--wait-results or --open-request-result")
         if args.global_delivery_audit:
-            if (args.item is not None or args.catalog or args.status is not None
+            if (args.item is not None or args.catalog or args.catalog_summary or args.status is not None
                     or args.deliveries or args.deliveries_for is not None
                     or args.delivery_audit or args.thread_audit
                     or args.object_wait_liveness or args.object_wait_resolution_plan
@@ -2836,7 +2885,7 @@ def main(argv: list[str] | None = None) -> int:
                     or args.code_change_resolution_plan or args.current_snapshot is not None
                     or args.wait_results or args.open_request_result is not None):
                 raise ConversionError(
-                    "--global-delivery-audit cannot be combined with --item, --catalog, "
+                    "--global-delivery-audit cannot be combined with --item, --catalog, --catalog-summary, "
                     "--status, --deliveries, --deliveries-for, --delivery-audit, "
                     "--thread-audit, --object-wait-liveness, "
                     "--object-wait-resolution-plan, --outside-fact-liveness, "
@@ -2847,7 +2896,7 @@ def main(argv: list[str] | None = None) -> int:
                 raise ConversionError("--thread-audit requires --item")
             if getattr(args, "_item_occurrences", 0) > 1:
                 raise ConversionError("--thread-audit accepts only one --item")
-            if (args.catalog or args.status is not None or args.deliveries
+            if (args.catalog or args.catalog_summary or args.status is not None or args.deliveries
                     or args.deliveries_for is not None or args.pages is not None
                     or args.object_wait_liveness or args.object_wait_resolution_plan
                     or args.outside_fact_liveness or args.outside_fact_resolution_plan
@@ -2859,7 +2908,7 @@ def main(argv: list[str] | None = None) -> int:
             if (not isinstance(args.open_request_result, str)
                     or not MESSAGE_ID.fullmatch(args.open_request_result)):
                 raise ConversionError("invalid open request message id")
-            if (args.item is not None or args.catalog or args.status is not None
+            if (args.item is not None or args.catalog or args.catalog_summary or args.status is not None
                     or args.deliveries or args.deliveries_for is not None or args.pages is not None
                     or args.object_wait_liveness or args.object_wait_resolution_plan
                     or args.outside_fact_liveness or args.outside_fact_resolution_plan
@@ -2870,55 +2919,55 @@ def main(argv: list[str] | None = None) -> int:
         if args.object_wait_resolution_plan:
             if args.item is None:
                 raise ConversionError("--object-wait-resolution-plan requires --item")
-            if (args.catalog or args.status is not None or args.deliveries
+            if (args.catalog or args.catalog_summary or args.status is not None or args.deliveries
                     or args.deliveries_for is not None
                     or args.pages is not None or args.object_wait_liveness
                     or args.outside_fact_liveness or args.outside_fact_resolution_plan
                     or args.code_change_resolution_plan or args.current_snapshot is not None
                     or args.wait_results):
                 raise ConversionError(
-                    "--object-wait-resolution-plan cannot be combined with --catalog, --status, "
+                    "--object-wait-resolution-plan cannot be combined with --catalog, --catalog-summary, --status, "
                     "--deliveries, --deliveries-for, --delivery-audit, --pages, --object-wait-liveness, "
                     "--outside-fact-liveness, --outside-fact-resolution-plan, "
                     "--code-change-resolution-plan, --current-snapshot or --wait-results")
         if args.object_wait_liveness:
             if args.item is None:
                 raise ConversionError("--object-wait-liveness requires --item")
-            if (args.catalog or args.status is not None or args.deliveries
+            if (args.catalog or args.catalog_summary or args.status is not None or args.deliveries
                     or args.deliveries_for is not None
                     or args.object_wait_resolution_plan or args.outside_fact_liveness
                     or args.outside_fact_resolution_plan or args.code_change_resolution_plan
                     or args.current_snapshot is not None or args.wait_results):
                 raise ConversionError(
-                    "--object-wait-liveness cannot be combined with --catalog, --status, "
+                    "--object-wait-liveness cannot be combined with --catalog, --catalog-summary, --status, "
                     "--deliveries, --deliveries-for, --delivery-audit, --object-wait-resolution-plan, "
                     "--outside-fact-liveness, --outside-fact-resolution-plan, "
                     "--code-change-resolution-plan, --current-snapshot or --wait-results")
         if args.outside_fact_liveness:
             if args.item is None:
                 raise ConversionError("--outside-fact-liveness requires --item")
-            if (args.catalog or args.status is not None or args.deliveries
+            if (args.catalog or args.catalog_summary or args.status is not None or args.deliveries
                     or args.deliveries_for is not None
                     or args.pages is not None or args.object_wait_liveness
                     or args.object_wait_resolution_plan or args.outside_fact_resolution_plan
                     or args.code_change_resolution_plan or args.current_snapshot is not None
                     or args.wait_results):
                 raise ConversionError(
-                    "--outside-fact-liveness cannot be combined with --catalog, --status, "
+                    "--outside-fact-liveness cannot be combined with --catalog, --catalog-summary, --status, "
                     "--deliveries, --deliveries-for, --delivery-audit, --pages, --object-wait-liveness, "
                     "--object-wait-resolution-plan, --outside-fact-resolution-plan, "
                     "--code-change-resolution-plan, --current-snapshot or --wait-results")
         if args.outside_fact_resolution_plan:
             if args.item is None:
                 raise ConversionError("--outside-fact-resolution-plan requires --item")
-            if (args.catalog or args.status is not None or args.deliveries
+            if (args.catalog or args.catalog_summary or args.status is not None or args.deliveries
                     or args.deliveries_for is not None
                     or args.pages is not None or args.object_wait_liveness
                     or args.object_wait_resolution_plan or args.outside_fact_liveness
                     or args.code_change_resolution_plan or args.current_snapshot is not None
                     or args.wait_results):
                 raise ConversionError(
-                    "--outside-fact-resolution-plan cannot be combined with --catalog, --status, "
+                    "--outside-fact-resolution-plan cannot be combined with --catalog, --catalog-summary, --status, "
                     "--deliveries, --deliveries-for, --delivery-audit, --pages, --object-wait-liveness, "
                     "--object-wait-resolution-plan, --outside-fact-liveness, "
                     "--code-change-resolution-plan, --current-snapshot or --wait-results")
@@ -2927,13 +2976,13 @@ def main(argv: list[str] | None = None) -> int:
                 raise ConversionError("--code-change-resolution-plan requires --item")
             if args.current_snapshot is None:
                 raise ConversionError("--code-change-resolution-plan requires --current-snapshot")
-            if (args.catalog or args.status is not None or args.deliveries
+            if (args.catalog or args.catalog_summary or args.status is not None or args.deliveries
                     or args.deliveries_for is not None
                     or args.pages is not None or args.object_wait_liveness
                     or args.object_wait_resolution_plan or args.outside_fact_liveness
                     or args.outside_fact_resolution_plan or args.wait_results):
                 raise ConversionError(
-                    "--code-change-resolution-plan cannot be combined with --catalog, --status, "
+                    "--code-change-resolution-plan cannot be combined with --catalog, --catalog-summary, --status, "
                     "--deliveries, --deliveries-for, --delivery-audit, --pages, --object-wait-liveness, "
                     "--object-wait-resolution-plan, --outside-fact-liveness, "
                     "--outside-fact-resolution-plan or --wait-results")
@@ -2942,14 +2991,14 @@ def main(argv: list[str] | None = None) -> int:
         if args.wait_results:
             if args.item is None:
                 raise ConversionError("--wait-results requires --item")
-            if (args.catalog or args.status is not None or args.deliveries
+            if (args.catalog or args.catalog_summary or args.status is not None or args.deliveries
                     or args.deliveries_for is not None
                     or args.pages is not None or args.object_wait_liveness
                     or args.object_wait_resolution_plan or args.outside_fact_liveness
                     or args.outside_fact_resolution_plan or args.code_change_resolution_plan
                     or args.current_snapshot is not None):
                 raise ConversionError(
-                    "--wait-results cannot be combined with --catalog, --status, "
+                    "--wait-results cannot be combined with --catalog, --catalog-summary, --status, "
                     "--deliveries, --deliveries-for, --delivery-audit, --pages, --object-wait-liveness, "
                     "--object-wait-resolution-plan, --outside-fact-liveness, "
                     "--outside-fact-resolution-plan, --code-change-resolution-plan "
@@ -2977,21 +3026,40 @@ def main(argv: list[str] | None = None) -> int:
             raise ConversionError("invalid work item id")
         if args.item is not None and args.status is not None:
             raise ConversionError("--status cannot be combined with --item")
+        if args.catalog_summary:
+            if (args.catalog or args.status is not None or args.deliveries
+                    or args.deliveries_for is not None or args.delivery_audit
+                    or args.global_delivery_audit or getattr(args, "summary_only", False)
+                    or args.inventory_summary or args.thread_audit
+                    or args.object_wait_liveness or args.object_wait_resolution_plan
+                    or args.outside_fact_liveness or args.outside_fact_resolution_plan
+                    or args.code_change_resolution_plan or args.current_snapshot is not None
+                    or args.wait_results or args.open_requests
+                    or args.open_request_result is not None):
+                raise ConversionError(
+                    "--catalog-summary cannot be combined with --catalog, --status, "
+                    "--deliveries, --deliveries-for, --delivery-audit, "
+                    "--global-delivery-audit, --summary-only, --inventory-summary, "
+                    "--thread-audit, --object-wait-liveness, --object-wait-resolution-plan, "
+                    "--outside-fact-liveness, --outside-fact-resolution-plan, "
+                    "--code-change-resolution-plan, --current-snapshot, --wait-results, "
+                    "--open-requests or --open-request-result")
         if args.catalog and (args.status is not None or args.deliveries
-                             or args.deliveries_for is not None or args.delivery_audit):
+                             or args.deliveries_for is not None or args.delivery_audit
+                             or args.catalog_summary):
             raise ConversionError(
-                "--catalog cannot be combined with --status, --deliveries, --deliveries-for "
-                "or --delivery-audit")
+                "--catalog cannot be combined with --status, --deliveries, --deliveries-for, "
+                "--delivery-audit or --catalog-summary")
         if (args.item is not None and args.pages is not None
-                and not args.catalog and not args.open_requests):
+                and not args.catalog and not args.catalog_summary and not args.open_requests):
             raise ConversionError(
-                "--item cannot be combined with --pages outside catalog or open-requests mode")
+                "--item cannot be combined with --pages outside catalog, catalog-summary or open-requests mode")
         max_history_pages = sys.maxsize // MAX_QUERY_PAGES_PER_BUDGET
         pages = integer(args.pages if args.pages is not None else MAX_PAGES,
                         1, max_history_pages, "--pages")
-        if (pages > MAX_PAGES and (args.catalog or args.global_delivery_audit or args.open_requests)):
+        if (pages > MAX_PAGES and (args.catalog or args.catalog_summary or args.global_delivery_audit or args.open_requests)):
             raise ConversionError(
-                f"--pages must be at most {MAX_PAGES} with --catalog, --global-delivery-audit "
+                f"--pages must be at most {MAX_PAGES} with --catalog, --catalog-summary, --global-delivery-audit "
                 "or --open-requests")
         schema = declaration()
 
@@ -3033,7 +3101,7 @@ def main(argv: list[str] | None = None) -> int:
                       "open_requests": open_requests_report(
                           args.item, queue_query, schema, message_lookup,
                           page_limit=pages, snapshot_lookup=snapshot_lookup)}
-        elif args.catalog:
+        elif args.catalog or args.catalog_summary:
             from work_catalog import project_catalog
 
             def catalog_message_lookup(key):
@@ -3049,8 +3117,12 @@ def main(argv: list[str] | None = None) -> int:
                 snapshot_lookup=snapshot_lookup, message_lookup=catalog_message_lookup)
             catalog_scope = ("indexed_item_candidate_evidence_only" if args.item is not None
                              else "indexed_candidate_evidence_only")
-            output = {"project": args.project, "catalog": catalog,
-                      "catalog_scope": catalog_scope, "source_coverage_proved": False}
+            if args.catalog_summary:
+                output = {"project": args.project,
+                          "catalog_summary": catalog_summary_report(catalog, catalog_scope, pages)}
+            else:
+                output = {"project": args.project, "catalog": catalog,
+                          "catalog_scope": catalog_scope, "source_coverage_proved": False}
         elif args.object_wait_liveness:
             from work_object_liveness import observe_object_wait
 

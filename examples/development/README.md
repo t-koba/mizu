@@ -495,6 +495,7 @@ nothing here specially.
 - `work_view.py` is the operator-run proof reader for those messages:
   `python3 examples/development/work_view.py PROJECT [--pages N] [--status STATE]`,
   `python3 examples/development/work_view.py PROJECT --catalog [--pages N] [--item wi_<32hex>]`,
+  `python3 examples/development/work_view.py PROJECT --catalog-summary [--pages N] [--item wi_<32hex>]`,
   `python3 examples/development/work_view.py PROJECT --item wi_<32hex> [--deliveries [--deliveries-for PRINCIPAL | --delivery-audit]]`,
   `python3 examples/development/work_view.py PROJECT --global-delivery-audit [--pages N] [--summary-only]`,
   `python3 examples/development/work_view.py PROJECT [--pages N] --inventory-summary`,
@@ -516,21 +517,31 @@ nothing here specially.
   absence is not proof the item is absent from the source or queue. For the
   separate source-bound check on a quiesced project, run
   `python3 examples/development/verify_work_conversion.py --project-root DIR --catalog-coverage`.
+  `--catalog-summary` reuses the same bounded indexed evidence and validation as
+  `--catalog` but returns only a compact `catalog_summary` with the same
+  `catalog_scope`/`item_filter` markers,
+  `active_count`/`stale_count`/`incomplete_count`, sorted
+  `incomplete_reasons` counts, `page_limit` (the per-query `--pages` bound),
+  `coverage_incomplete`, and `source_coverage_proved: false`. Counts are
+  catalog candidate records, not unique work items; the summary carries no
+  per-candidate facts and never proves source-queue completeness. With
+  `--catalog-summary --item`, the same item-index filtering applies; absence still
+  proves nothing about the source or queue.
   `--pages` defaults to 64 for full-history views; the default, `--status` and
   `--inventory-summary` views accept larger explicit positive budgets while `--pages` × 512 fits the
-  cursor-loop integer range. Catalog and `--global-delivery-audit` remain
+  cursor-loop integer range. Catalog, `--catalog-summary` and `--global-delivery-audit` remain
   limited to 1-64. Each full-history budget page covers up to 512 work rows,
   read through at most 512 non-consuming `query_queue` pages of up to 64 rows
   and subject to its 256 KiB response-byte limit; catalog uses the budget for
   each index query. `--status` selects one current lifecycle state
   (`open`, `doing`, `blocked`, `done`, `dropped`, or `continued`) from the
-  fully replayed output and cannot be combined with `--item` or `--catalog`.
+  fully replayed output and cannot be combined with `--item`, `--catalog` or `--catalog-summary`.
   It reduces output only: the reader still validates the complete bounded
   history before filtering and still refuses history beyond the page limit.
   Full-history and `--status` views never record queue deliveries or change
   work state.
   `--item` alone is a read-only, exact indexed query for one work thread and cannot be
-  combined with `--pages`; with `--catalog`, it filters catalog evidence and
+  combined with `--pages`; with `--catalog` or `--catalog-summary`, it filters catalog evidence and
   `--pages` bounds those indexed queries. Item mode returns `{"project": ..., "thread": ...}`; `thread` is
   `null` when a complete indexed query finds no queue thread. It reads at most
   64 pages per thread plus the shared 64-page dependency budget. It does not scan all
