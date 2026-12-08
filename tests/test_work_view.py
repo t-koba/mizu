@@ -5019,6 +5019,19 @@ class QueryPageRules(unittest.TestCase):
                 "removed": False,
                 "message": {"body": seed["body"], "refs": seed["refs"]}}
 
+    def test_status_choices_follow_declared_work_schema(self):
+        self.assertEqual(VIEW.status_choices(), tuple(sorted(SCHEMA["status"]["values"])))
+        changed = {"status": {"type": "string", "values": ["ready", "done"]}}
+        with patch.object(VIEW, "declaration", return_value=changed):
+            args = VIEW.parser().parse_args(["sample", "--status", "ready"])
+            self.assertEqual(args.status, "ready")
+            with self.assertRaisesRegex(VIEW.ConversionError, "argument error"):
+                VIEW.parser().parse_args(["sample", "--status", "open"])
+        malformed = {"status": {"type": "string", "values": ["open", "open"]}}
+        with patch.object(VIEW, "declaration", return_value=malformed):
+            with self.assertRaisesRegex(VIEW.ConversionError, "status declaration is malformed"):
+                VIEW.parser()
+
     def test_delivery_flag_requires_item(self):
         output, errors = io.StringIO(), io.StringIO()
         with contextlib.redirect_stdout(output), contextlib.redirect_stderr(errors):

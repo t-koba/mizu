@@ -442,7 +442,21 @@ KINDS = EVENT_KINDS
 TERMINAL = frozenset({"done", "dropped"})  # States that can prove object_resolved.
 CONTINUED = "continued"
 CLOSED = TERMINAL | {CONTINUED}
-STATUS_STATES = frozenset({"open", "doing", "blocked"}) | CLOSED
+
+
+def status_choices() -> tuple[str, ...]:
+    """Return the work queue's declared status values for the CLI filter."""
+    spec = declared(declaration(), "status")
+    values = spec.get("values")
+    if (
+        spec.get("type") != "string" or not isinstance(values, list) or not values
+        or any(not isinstance(value, str) or not value.strip() for value in values)
+        or len(set(values)) != len(values)
+    ):
+        raise ConversionError("work status declaration is malformed")
+    return tuple(sorted(values))
+
+
 FactLookup = Callable[[str], dict | None]
 QueueQuery = Callable[[dict], dict]
 StateEvents = dict[str, tuple[dict, dict]]
@@ -500,7 +514,7 @@ def parser() -> argparse.ArgumentParser:
                             help="Requires --item; report only current live wait result candidates")
     cli_parser.add_argument("--open-request-result", metavar="REQUEST_ID", default=None,
                             help="Inspect one exact operator open-request result without delivery")
-    cli_parser.add_argument("--status", choices=sorted(STATUS_STATES),
+    cli_parser.add_argument("--status", choices=status_choices(),
                             help="Filter fully replayed full-history views by current status")
     return cli_parser
 
