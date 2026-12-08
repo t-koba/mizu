@@ -9,6 +9,7 @@ import re
 
 from convert_work import (
     MAX_ORIGIN_CHARS,
+    MAX_REVISIONS,
     ConversionError,
     ITEM_ID,
     MESSAGE_ID,
@@ -557,7 +558,7 @@ def _row(entry):
     view = entry["view"]
     if (view.get("item") != entry["item"]
             or not isinstance(view.get("status"), str) or view["status"] not in STATUS_ORDER
-            or type(view.get("rev")) is not int or not 1 <= view["rev"] <= 256
+            or type(view.get("rev")) is not int or not 1 <= view["rev"] <= MAX_REVISIONS
             or not isinstance(view.get("title"), str) or not 1 <= len(view["title"]) <= 200
             or not view["title"].strip() or "\x00" in view["title"]
             or not _principal(view.get("holder")) or not _origin(view.get("origin"))):

@@ -12,10 +12,12 @@ import hashlib
 import json
 import re
 
+from convert_work import MAX_REVISIONS
+
 QUEUE = "work_lineage"
 ITEM_ID = re.compile(r"wi_[0-9a-f]{32}")
 MESSAGE_ID = re.compile(r"[0-9a-f]{32}")
-MAX_REV = 256  # Work revision format.
+MAX_REV = MAX_REVISIONS  # Backward-compatible alias; the ceiling lives in convert_work.
 MAX_PAGE = 64  # queue_query row bound.
 MAX_CURSOR = 512  # queue_query cursor character bound.
 FIELDS = {"kind", "source_item", "source_event", "source_rev",
@@ -58,7 +60,7 @@ def validate_edge(row: object) -> dict:
     if message["refs"] != [body["source_event"], body["target_event"]]:
         raise ValueError("lineage refs must name the exact source and target events")
     for field in ("source_rev", "target_rev"):
-        if type(body[field]) is not int or not 1 <= body[field] <= MAX_REV:
+        if type(body[field]) is not int or not 1 <= body[field] <= MAX_REVISIONS:
             raise ValueError(f"invalid lineage {field}")
     identifier = edge_id(body["source_item"], body["source_event"], body["target_item"])
     if row.get("id") != identifier:

@@ -6,8 +6,10 @@ from unittest.mock import patch
 
 DEVELOPMENT = Path(__file__).resolve().parents[1]
 with patch.object(sys, "path", [str(DEVELOPMENT), *sys.path]):
+    import convert_work
+    import work_ready
     from convert_work import ConversionError
-    from work_ready import project_ready
+    from work_ready import _row, project_ready
 
 WORKER = "role:worker"
 ITEM = "wi_" + "f" * 32
@@ -26,6 +28,18 @@ def candidate():
 def catalog():
     return {"item_filter": None, "coverage_incomplete": False,
             "incomplete": [], "active": [candidate()], "stale": []}
+
+
+class RevisionCeilingTests(unittest.TestCase):
+    def test_revision_ceiling_matches_convert_work(self):
+        self.assertEqual(convert_work.MAX_REVISIONS, 256)
+        self.assertEqual(work_ready.MAX_REVISIONS, convert_work.MAX_REVISIONS)
+        entry = candidate()
+        entry["view"]["rev"] = convert_work.MAX_REVISIONS
+        _row(entry)
+        entry["view"]["rev"] = convert_work.MAX_REVISIONS + 1
+        with self.assertRaises(ConversionError):
+            _row(entry)
 
 
 class ValidationOrderingTests(unittest.TestCase):

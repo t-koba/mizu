@@ -14,9 +14,11 @@ from mizu.kernel import QueueStore, parse_queues
 from mizu.kernel.queue_query import query_queue
 from mizu.message_acks import Source, UnitHandoffs
 
-from examples.development.work_wait_results import (
-    ACK_QUEUE, MAX_DETAIL, QUEUE, build_result, process_ack, read_current_results, validate_result,
-)
+DEVELOPMENT = Path(__file__).resolve().parents[1]
+with patch.object(sys, "path", [str(DEVELOPMENT), *sys.path]):
+    from examples.development.work_wait_results import (
+        ACK_QUEUE, MAX_DETAIL, QUEUE, build_result, process_ack, read_current_results, validate_result,
+    )
 
 WORKER = "role:worker"
 STAMP = "2026-01-01T00:00:00+00:00"
@@ -106,6 +108,20 @@ class WaitResultShape(unittest.TestCase):
                        "id": sha256(f'["work-wait-result-v1","ci","{WAIT}","{source_digest}"]\n')[:32]}
             with self.subTest(text=text), self.assertRaises(ValueError):
                 validate_result(altered, wait_event(), holder=WORKER)
+
+    def test_revision_ceiling_matches_convert_work(self):
+        with patch.object(sys, "path", [str(DEVELOPMENT), *sys.path]):
+            import convert_work
+            from work_wait_results import MAX_REVISIONS as RESULT_MAX
+        self.assertEqual(convert_work.MAX_REVISIONS, 256)
+        self.assertEqual(RESULT_MAX, convert_work.MAX_REVISIONS)
+        event = wait_event(rev=convert_work.MAX_REVISIONS)
+        result = build(event=event)
+        self.assertEqual(result["body"]["wait_rev"], convert_work.MAX_REVISIONS)
+        self.assertEqual(validate_result(envelope(result), event, holder=WORKER),
+                         {"publication_id": PUBLICATION})
+        with self.assertRaises(ValueError):
+            build(event=wait_event(rev=convert_work.MAX_REVISIONS + 1))
 
     def test_bounds_and_types(self):
         for rev in (0, 257, True, "1"):

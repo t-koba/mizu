@@ -1,6 +1,7 @@
 """Continuation edge identity and single-page projection over the example queue."""
 import datetime as dt
 import importlib.util
+import sys
 import tempfile
 import tomllib
 from dataclasses import replace
@@ -17,7 +18,8 @@ from mizu.kernel.queues import QueueStore
 EXAMPLE = Path(__file__).resolve().parents[1] / "examples" / "development"
 SPEC = importlib.util.spec_from_file_location("work_lineage", EXAMPLE / "work_lineage.py")
 LINEAGE = importlib.util.module_from_spec(SPEC)
-SPEC.loader.exec_module(LINEAGE)
+with patch.object(sys, "path", [str(EXAMPLE), *sys.path]):
+    SPEC.loader.exec_module(LINEAGE)
 A, B, C = ("wi_" + digit * 32 for digit in "abc")
 SOURCE, TARGET = "1" * 32, "2" * 32
 EDGE = {"kind": "continuation", "source_item": A, "source_event": SOURCE, "source_rev": 256,
@@ -34,6 +36,20 @@ def row(**changes):
 def page(rows=(), **changes):
     return {"rows": list(rows), "view_at": "2030-01-01T00:00:00+00:00", "next": None,
             "pending": False, "more": False, **changes}
+
+
+class RevisionCeilingTests(unittest.TestCase):
+    def test_revision_ceiling_matches_convert_work(self):
+        import convert_work
+        self.assertEqual(convert_work.MAX_REVISIONS, 256)
+        self.assertEqual(LINEAGE.MAX_REVISIONS, convert_work.MAX_REVISIONS)
+        self.assertEqual(LINEAGE.MAX_REV, convert_work.MAX_REVISIONS)
+        for field in ("source_rev", "target_rev"):
+            with self.subTest(field=field):
+                accepted = row(**{field: convert_work.MAX_REVISIONS})
+                self.assertEqual(LINEAGE.validate_edge(accepted)[field], convert_work.MAX_REVISIONS)
+                with self.assertRaises(ValueError):
+                    LINEAGE.validate_edge(row(**{field: convert_work.MAX_REVISIONS + 1}))
 
 
 class EdgeValidation(unittest.TestCase):
