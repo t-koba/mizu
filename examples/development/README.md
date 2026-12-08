@@ -562,19 +562,24 @@ nothing here specially.
   `replay_page_budget`, `replay_event_count`, per-event `events` in global `seq`
   order as `{item, id, delivered}`, and per-target `targets` in the same
   order; `replay_page_budget` is the requested `--pages` bound, not pages
-  consumed, and delivery facts batch the exact global `seq` set in chunks of at
-  most 64 sequences with the complete `exists`/`not_exists` partition per chunk
-  and principal). Coverage is only those replayed history events and configured
-  targets, never source-wide delivery or acknowledgement evidence; no output
-  claims acknowledgement, and an empty target list means no cross-principal
-  targets are configured. Every target is preflighted for queue `read` before
-  any fact is reported; unauthorized, unreadable, malformed or otherwise
-  unavailable targets, and any incomplete, ambiguous, mismatched or unavailable
-  delivery evidence, refuse the whole report with no JSON. Reads are
-  non-consuming and not one atomic snapshot; rerun before acting. It cannot be
-  combined with `--item`, `--catalog`, `--status`, `--deliveries` (including
-  `--deliveries-for` or `--delivery-audit`), `--thread-audit` or any
-  wait/result/request mode.
+  consumed). It runs one complete non-consuming `deliveries`-relation scan for
+  each `exists`/`not_exists` partition and principal, without per-chunk `seq`
+  filters. Each scan has a page bound of `ceil(2*history_rows/64)`, derived from
+  the exact raw history size: each history row costs at most one outer row plus
+  one delivery lookup against the 64-row examined limit, and metadata-only
+  results stay below the response byte cap. Both partitions must match the
+  complete raw history, including validated seal rows; output projects only
+  selected replay events. Coverage is only those replayed history events and
+  configured targets; it does not prove source-wide delivery or acknowledgement
+  coverage, and no output claims acknowledgement. An empty target list means no
+  cross-principal targets are configured. Every target is preflighted for queue
+  `read` before any fact is reported. The whole report is refused, with no JSON,
+  for any unauthorized, unreadable, malformed or otherwise unavailable target,
+  or for incomplete, ambiguous, mismatched or unavailable delivery evidence.
+  Reads are non-consuming and not one atomic snapshot; rerun before acting.
+  This mode cannot be combined with `--item`, `--catalog`, `--status`,
+  `--deliveries` (including `--deliveries-for` or `--delivery-audit`),
+  `--thread-audit` or any wait/result/request mode.
   `--thread-audit` requires one `--item` and excludes other view modes. It
   returns a body-free `thread_audit` summary containing current revision/status,
   event count and exact event ids/sequences/refs/kind/revision/status, plus the
@@ -747,8 +752,9 @@ nothing here specially.
   It accepts host-authored deterministic conversion rows and worker-authored
   live rows; scoped role queries must select `author`. Only a v2 inventory id
   matching its body and refs can provide an inventory view. This proof reader
-  still does not replace the store-backed paged inventory, event-delivery
-  summaries, or audit/repair interface. In lifecycle chains,
+  still does not replace the store-backed paged inventory, complete source-wide
+  event-delivery/acknowledgement summaries, or the audit/repair interface.
+  In lifecycle chains,
   waits are allowed only on blocked or doing revisions and at most once per
   revision; each blocked seed or transition requires its same-revision wait
   before another event in that thread or end of history; a doing wait is
