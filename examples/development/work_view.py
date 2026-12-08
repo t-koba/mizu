@@ -11,6 +11,8 @@ The CLI is an operator-only userland proof, not a product command or runtime pat
     python3 examples/development/work_view.py PROJECT --item WI_ID --outside-fact-resolution-plan
     python3 examples/development/work_view.py PROJECT --item WI_ID --code-change-resolution-plan --current-snapshot SNAPSHOT_ID
     python3 examples/development/work_view.py PROJECT --item WI_ID --wait-results
+    python3 examples/development/work_view.py PROJECT --item WI_ID --open-requests [--pages N]
+    python3 examples/development/work_view.py PROJECT --open-request-result REQUEST_ID
     python3 examples/development/work_view.py PROJECT --global-delivery-audit [--pages N] [--summary-only]
     python3 examples/development/work_view.py PROJECT [--pages N] --inventory-summary
 
@@ -30,8 +32,17 @@ requested ID; absence does not prove that the source or queue lacks that item.
 Use ``verify_work_conversion.py --catalog-coverage`` for the separate
 source-bound check. ``--status`` cannot be combined with ``--item`` or
 ``--catalog``; ``--catalog`` cannot be combined with ``--deliveries``; and
-``--item`` cannot be combined with ``--pages`` unless ``--catalog`` is selected.
-Each full-history budget page covers at most 512 work rows through the
+``--item`` cannot be combined with ``--pages`` unless ``--catalog`` or
+``--open-requests`` is selected. ``--open-requests`` requires one ``--item`` and
+uses the exact ``work_open_requests.body.item`` index, with an exhaustive
+stable-view query bounded by ``--pages`` (default 64, maximum 64). It lists
+request ids and validated deterministic result summaries; an absent result is
+reported only as ``not_present_at_read``, never as pending or source absence.
+The request index query is non-consuming, but its result point reads and work
+thread validation are not one atomic snapshot. Coverage is only that exact item
+index and never proves source-wide request coverage. ``--open-request-result``
+continues to inspect one exact request id. Each full-history budget page covers
+at most 512 work rows through the
 non-consuming public ``query_queue`` interface: at most 512 query pages per
 budget page, each with up to 64 rows and subject to the 256 KiB response-byte
 limit. This permits short byte-limited pages while bounding requests by the
@@ -549,6 +560,8 @@ def parser() -> argparse.ArgumentParser:
                             help="Explicitly selected current snapshot for --code-change-resolution-plan")
     cli_parser.add_argument("--wait-results", action="store_true",
                             help="Requires --item; report only current live wait result candidates")
+    cli_parser.add_argument("--open-requests", action="store_true",
+                            help="With --item, list exact operator requests and validated results")
     cli_parser.add_argument("--open-request-result", metavar="REQUEST_ID", default=None,
                             help="Inspect one exact operator open-request result without delivery")
     cli_parser.add_argument("--status", choices=status_choices(),
@@ -2143,40 +2156,57 @@ def thread_audit_report(thread: dict | None, item: str) -> dict:
     return result
 
 
+_OPEN_REQUEST_QUERY_FIELDS = frozenset({
+    "seq", "queue", "id", "author", "at", "deliver_at", "removed", "message",
+})
+
+
+def _optional_open_request_message(message_lookup: FactLookup, message_id: str) -> dict | None:
+    try:
+        return message_lookup(message_id)
+    except Denied as exc:
+        if exc.args == (f"No message {message_id}",):
+            return None
+        raise
+
+
+def _summarize_open_request_result(request: dict, thread: dict | None,
+                                   result: dict | None) -> tuple[str, dict | None]:
+    """Validate one live result against exact request and replay, or keep absence inconclusive."""
+    if result is None:
+        return "not_present_at_read", None
+    transition, candidate = work_open_requests.plan_open_request(request, thread, result=result)
+    if transition is not None or candidate is not None:
+        raise ConversionError("open request result did not validate as a handled outcome")
+    body = result["body"]
+    return "live", {"id": result["id"], "outcome": body["outcome"],
+                     "observed_rev": body.get("observed_rev"),
+                     "transition": body.get("transition")}
+
+
+def _open_request_result(request: dict, thread: dict | None,
+                         message_lookup: FactLookup) -> tuple[str, str, dict | None]:
+    """Read and validate the deterministic result for one exact request."""
+    result_id = work_open_requests.result_id(request["id"])
+    result = _optional_open_request_message(message_lookup, result_id)
+    result_state, summary = _summarize_open_request_result(request, thread, result)
+    return result_id, result_state, summary
+
+
 def open_request_result_report(request_id: str, queue_query: QueueQuery, schema: dict,
                                message_lookup: FactLookup | None,
                                snapshot_lookup: FactLookup | None = None) -> dict:
     """Inspect one exact live request and its deterministic result without consumption."""
     if message_lookup is None:
         raise ConversionError("open request message lookup is unavailable")
-
-    def optional_message_lookup(key):
-        try:
-            return message_lookup(key)
-        except Denied as exc:
-            if exc.args == (f"No message {key}",):
-                return None
-            raise
-
-    request = optional_message_lookup(request_id)
+    request = _optional_open_request_message(message_lookup, request_id)
     if not isinstance(request, dict) or request.get("id") != request_id:
         raise ConversionError("open request is missing or unavailable")
     body = work_open_requests.check_request(request)
     thread = project_thread(queue_query, body["item"], schema,
                            snapshot_lookup=snapshot_lookup, message_lookup=message_lookup)
-    result_id = work_open_requests.result_id(request_id)
-    result = optional_message_lookup(result_id)
-    result_summary = None
-    result_state = "not_present_at_read"
-    if result is not None:
-        transition, candidate = work_open_requests.plan_open_request(request, thread, result=result)
-        if transition is not None or candidate is not None:
-            raise ConversionError("open request result did not validate as a handled outcome")
-        result_body = result["body"]
-        result_summary = {"id": result["id"], "outcome": result_body["outcome"],
-                          "observed_rev": result_body.get("observed_rev"),
-                          "transition": result_body.get("transition")}
-        result_state = "live"
+    result_id, result_state, result_summary = _open_request_result(
+        request, thread, message_lookup)
     current = thread["item"] if thread is not None else None
     return {"request_id": request_id,
             "request": {"item": body["item"], "expected_rev": body["expected_rev"]},
@@ -2187,6 +2217,110 @@ def open_request_result_report(request_id: str, queue_query: QueueQuery, schema:
                         if current is not None else None),
             "coverage": "exact_request_and_result_ids_selected_thread_only",
             "source_coverage_proved": False}
+
+
+def _open_request_index_rows(item: str, queue_query: QueueQuery,
+                             page_limit: int) -> tuple[list[dict], str]:
+    """Exhaust one exact request-item index with a stable view and bounded pages."""
+    query = {"scope": {"field": "body.item", "value": item},
+             "select": sorted(_OPEN_REQUEST_QUERY_FIELDS), "limit": MAX_ROWS, "count": True}
+    args = {"queue": work_open_requests.REQUESTS, "query": query}
+    cursor = view_at = None
+    cursors: set[str] = set()
+    identifiers: set[str] = set()
+    rows: list[dict] = []
+    previous_seq = None
+    for _ in range(page_limit):
+        try:
+            page = queue_query(args if cursor is None else {**args, "cursor": cursor})
+        except ConversionError:
+            raise
+        except Exception:
+            raise ConversionError("open request index query unavailable") from None
+        if (not isinstance(page, dict)
+                or not {"view_at", "next", "pending", "more", "count", "rows"} <= page.keys()
+                or not isinstance(page.get("rows"), list) or len(page["rows"]) > MAX_ROWS):
+            raise ConversionError("malformed open request index query page")
+        stamp = page["view_at"]
+        timestamp(stamp, "open request query view_at")
+        if view_at is not None and stamp != view_at:
+            raise ConversionError("inconsistent open request query view_at")
+        view_at = stamp
+        next_cursor = page["next"]
+        if next_cursor is None:
+            if page["pending"] is not False or page["more"] is not False:
+                raise ConversionError("open request query is not exhausted")
+        elif (not isinstance(next_cursor, str) or not next_cursor.strip()
+              or len(next_cursor) > MAX_CURSOR_CHARS or next_cursor in cursors
+              or page["pending"] is not True or page["more"] is not None
+              or page["count"] is not None):
+            raise ConversionError("invalid open request query continuation")
+        for raw in page["rows"]:
+            if (not isinstance(raw, dict) or raw.keys() != _OPEN_REQUEST_QUERY_FIELDS
+                    or raw.get("queue") != work_open_requests.REQUESTS):
+                raise ConversionError("malformed open request index row")
+            seq, identifier = raw.get("seq"), raw.get("id")
+            if (type(seq) is not int or seq < 1
+                    or (previous_seq is not None and seq >= previous_seq)
+                    or not isinstance(identifier, str) or not MESSAGE_ID.fullmatch(identifier)
+                    or identifier in identifiers):
+                raise ConversionError("invalid open request query order or identity")
+            previous_seq = seq
+            identifiers.add(identifier)
+            rows.append(raw)
+        if next_cursor is None:
+            if type(page["count"]) is not int or page["count"] != len(identifiers):
+                raise ConversionError("open request query count does not match its history")
+            return rows, view_at
+        cursors.add(next_cursor)
+        cursor = next_cursor
+    raise ConversionError(f"open request query exceeds {page_limit} pages")
+
+
+def open_requests_report(item: str, queue_query: QueueQuery, schema: dict,
+                         message_lookup: FactLookup | None, *, page_limit: int = MAX_PAGES,
+                         snapshot_lookup: FactLookup | None = None) -> dict:
+    """List one item's exact operator requests and any validated live results."""
+    if not isinstance(item, str) or not ITEM_ID.fullmatch(item):
+        raise ConversionError("malformed work item id")
+    if type(page_limit) is not int or not 1 <= page_limit <= MAX_PAGES:
+        raise ConversionError("open request page limit must be 1-64")
+    if message_lookup is None:
+        raise ConversionError("open request message lookup is unavailable")
+    rows, view_at = _open_request_index_rows(item, queue_query, page_limit)
+    requests = []
+    for row in rows:
+        if row["removed"] is not False:
+            raise ConversionError("removed open request query row")
+        if row["deliver_at"] is not None:
+            raise ConversionError("delayed open request query row")
+        timestamp(row["at"], "open request timestamp")
+        if (row["author"] != "operator" or not isinstance(row["message"], dict)
+                or set(row["message"]) != {"body", "refs"}
+                or not isinstance(row["message"]["refs"], list)):
+            raise ConversionError("malformed live operator open request query row")
+        request = {"queue": row["queue"], "seq": row["seq"], "id": row["id"],
+                   "author": row["author"], "removed": row["removed"],
+                   "body": row["message"]["body"], "refs": row["message"]["refs"]}
+        body = work_open_requests.check_request(request)
+        if body["item"] != item:
+            raise ConversionError("open request query row is outside the exact item scope")
+        result_id = work_open_requests.result_id(request["id"])
+        result = _optional_open_request_message(message_lookup, result_id)
+        requests.append((request, body, row, result_id, result))
+
+    thread = (project_thread(queue_query, item, schema,
+                             snapshot_lookup=snapshot_lookup, message_lookup=message_lookup)
+              if any(result is not None for _, _, _, _, result in requests) else None)
+    entries = []
+    for request, body, row, result_id, result in requests:
+        result_state, summary = _summarize_open_request_result(request, thread, result)
+        entries.append({"id": request["id"], "seq": row["seq"], "created_at": row["at"],
+                        "expected_rev": body["expected_rev"], "reason": body["reason"],
+                        "result_id": result_id, "result_state": result_state, "result": summary})
+    return {"item": item, "coverage": "exact_item_request_index_only",
+            "source_coverage_proved": False, "request_view_at": view_at,
+            "request_count": len(entries), "requests": entries}
 
 
 def appendable_tail(thread: object) -> dict:
@@ -2653,6 +2787,20 @@ def main(argv: list[str] | None = None) -> int:
             raise ConversionError("--wait-results accepts only one --item")
         if not IDENTIFIER.fullmatch(args.project):
             raise ConversionError("invalid project name")
+        if args.open_requests:
+            if args.item is None:
+                raise ConversionError("--open-requests requires --item")
+            if getattr(args, "_item_occurrences", 0) > 1:
+                raise ConversionError("--open-requests accepts only one --item")
+            if (args.catalog or args.status is not None or args.deliveries
+                    or args.deliveries_for is not None or args.delivery_audit
+                    or args.global_delivery_audit or args.summary_only or args.inventory_summary
+                    or args.thread_audit or args.object_wait_liveness
+                    or args.object_wait_resolution_plan or args.outside_fact_liveness
+                    or args.outside_fact_resolution_plan or args.code_change_resolution_plan
+                    or args.current_snapshot is not None or args.wait_results
+                    or args.open_request_result is not None):
+                raise ConversionError("--open-requests cannot be combined with another view mode")
         if getattr(args, "summary_only", False) and not args.global_delivery_audit:
             raise ConversionError("--summary-only requires --global-delivery-audit")
         if getattr(args, "inventory_summary", False):
@@ -2827,14 +2975,17 @@ def main(argv: list[str] | None = None) -> int:
             raise ConversionError(
                 "--catalog cannot be combined with --status, --deliveries, --deliveries-for "
                 "or --delivery-audit")
-        if args.item is not None and args.pages is not None and not args.catalog:
-            raise ConversionError("--item cannot be combined with --pages outside catalog mode")
+        if (args.item is not None and args.pages is not None
+                and not args.catalog and not args.open_requests):
+            raise ConversionError(
+                "--item cannot be combined with --pages outside catalog or open-requests mode")
         max_history_pages = sys.maxsize // MAX_QUERY_PAGES_PER_BUDGET
         pages = integer(args.pages if args.pages is not None else MAX_PAGES,
                         1, max_history_pages, "--pages")
-        if (pages > MAX_PAGES and (args.catalog or args.global_delivery_audit)):
+        if (pages > MAX_PAGES and (args.catalog or args.global_delivery_audit or args.open_requests)):
             raise ConversionError(
-                f"--pages must be at most {MAX_PAGES} with --catalog or --global-delivery-audit")
+                f"--pages must be at most {MAX_PAGES} with --catalog, --global-delivery-audit "
+                "or --open-requests")
         schema = declaration()
 
         @cache
@@ -2854,17 +3005,27 @@ def main(argv: list[str] | None = None) -> int:
         queue_query = lambda query: query_queue(
             fact_project().kernel_queues, query["queue"], actor,
             query=query["query"], cursor=query.get("cursor"))
-        if args.open_request_result is not None:
+        def require_open_request_reads():
             from mizu.kernel.queues import allows
+
             queue_store = fact_project().kernel_queues
             for queue_name in (work_open_requests.REQUESTS, work_open_requests.RESULTS):
                 queue_declaration = queue_store.queues.get(queue_name)
                 if queue_declaration is None or not allows(queue_declaration.read, actor):
                     raise ConversionError("open request/result queue read access is unavailable")
+
+        if args.open_request_result is not None:
+            require_open_request_reads()
             output = {"project": args.project,
                       "open_request_result": open_request_result_report(
                           args.open_request_result, queue_query, schema,
                           message_lookup=message_lookup, snapshot_lookup=snapshot_lookup)}
+        elif args.open_requests:
+            require_open_request_reads()
+            output = {"project": args.project,
+                      "open_requests": open_requests_report(
+                          args.item, queue_query, schema, message_lookup,
+                          page_limit=pages, snapshot_lookup=snapshot_lookup)}
         elif args.catalog:
             from work_catalog import project_catalog
 

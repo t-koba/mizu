@@ -1563,10 +1563,27 @@ class WorkView(DevelopmentWorkFixture):
         self.assertIn("cannot be combined", conflict.stderr)
 
     def test_open_request_result_refuses_undeclared_or_unreadable_queues(self):
-        result = self.view("--open-request-result", "a" * 32)
-        self.assertEqual(result.returncode, 1)
-        self.assertEqual(result.stdout, "")
-        self.assertIn("queue read access is unavailable", result.stderr)
+        for args in (("--open-request-result", "a" * 32),
+                     ("--item", ITEM_A, "--open-requests")):
+            with self.subTest(args=args):
+                result = self.view(*args)
+                self.assertEqual(result.returncode, 1)
+                self.assertEqual(result.stdout, "")
+                self.assertIn("queue read access is unavailable", result.stderr)
+
+    def test_open_requests_requires_one_item_and_excludes_other_views(self):
+        absent = self.view("--open-requests")
+        self.assertEqual(absent.returncode, 1)
+        self.assertEqual(absent.stdout, "")
+        self.assertIn("requires --item", absent.stderr)
+        repeated = self.view("--item", ITEM_A, "--item", ITEM_B, "--open-requests")
+        self.assertEqual(repeated.returncode, 1)
+        self.assertEqual(repeated.stdout, "")
+        self.assertIn("only one --item", repeated.stderr)
+        conflict = self.view("--item", ITEM_A, "--open-requests", "--status", "open")
+        self.assertEqual(conflict.returncode, 1)
+        self.assertEqual(conflict.stdout, "")
+        self.assertIn("cannot be combined", conflict.stderr)
 
     def test_open_request_result_view_is_exact_and_non_consuming(self):
         policy = (ROOT / "examples" / "development" / "queues.toml").read_text(encoding="utf-8")
@@ -1699,6 +1716,141 @@ class WorkView(DevelopmentWorkFixture):
         self.assertEqual(conflict.returncode, 1)
         self.assertEqual(conflict.stdout, "")
         self.assertIn("cannot be combined", conflict.stderr)
+
+    def test_open_requests_inventory_is_exact_bounded_and_non_consuming(self):
+        policy = (ROOT / "examples" / "development" / "queues.toml").read_text(encoding="utf-8")
+        start = policy.index("[queues.work_open_requests]")
+        end = policy.index("[queues.work_wait_results]", start)
+        config = self.file.read_text(encoding="utf-8")
+        self.file.write_text(config.rstrip() + "\n\n" + policy[start:end], encoding="utf-8")
+        self.config = load(self.file)
+        self.project = Project(self.config, self.project.name)
+        self.store = self.project.work_items
+        requests = VIEW.work_open_requests
+        queue = self.project.kernel_queues
+
+        def blocked_item(key):
+            item = self.make_item(key, "Blocked item", "Description")
+            self.store.transition(item, expected_rev=1, status="doing", actor="worker",
+                                  reason="Claimed")
+            self.store.transition(
+                item, expected_rev=2, status="blocked", actor="worker", reason="Waiting",
+                wait={"kind": "deadline", "at": "2035-01-01T00:00:00+00:00"})
+            converted = self.convert_chain_in_process(item)
+            self.assertEqual(converted.returncode, 0, converted.stderr)
+            return item
+
+        item = blocked_item("open-requests-main")
+        other_item = blocked_item("open-requests-other")
+        pending_id, stale_id, other_id = "a" * 32, "b" * 32, "c" * 32
+        pending = queue.append(
+            requests.REQUESTS,
+            {"item": item, "expected_rev": 3, "reason": "Still awaiting worker"},
+            "operator", id=pending_id)
+        stale = queue.append(
+            requests.REQUESTS,
+            {"item": item, "expected_rev": 2, "reason": "Older revision"},
+            "operator", id=stale_id)
+        queue.append(
+            requests.REQUESTS,
+            {"item": other_item, "expected_rev": 3, "reason": "Different item"},
+            "operator", id=other_id)
+
+        def query(args):
+            return query_queue(queue, args["queue"], "operator", query=args["query"],
+                               cursor=args.get("cursor"))
+
+        lookup = lambda key: queue.message(key, "operator")
+        thread = VIEW.project_thread(query, item, SCHEMA, message_lookup=lookup)
+        transition, stale_result = requests.plan_open_request(stale, thread, result=None)
+        self.assertIsNone(transition)
+        self.assertEqual(stale_result["body"]["outcome"], "stale")
+        stale_receipt = queue.append(requests.RESULTS, actor="role:worker", **stale_result)
+        heads = {name: queue._stored_head(name) for name in
+                 ("work", requests.REQUESTS, requests.RESULTS)}
+        deliveries = {(name, seq): queue.delivered(name, seq, "operator")
+                      for name, head in heads.items() for seq in range(1, head + 1)}
+        store_record = self.store.current(item)
+
+        output = self.view("--item", item, "--open-requests", "--pages", "1")
+        self.assertEqual(output.returncode, 0, output.stderr)
+        report = json.loads(output.stdout)["open_requests"]
+        self.assertEqual(report["item"], item)
+        self.assertEqual(report["coverage"], "exact_item_request_index_only")
+        self.assertIs(report["source_coverage_proved"], False)
+        self.assertEqual(report["request_count"], 2)
+        by_id = {entry["id"]: entry for entry in report["requests"]}
+        self.assertEqual(set(by_id), {pending_id, stale_id})
+        self.assertEqual([entry["id"] for entry in report["requests"]], [stale_id, pending_id])
+        self.assertEqual(by_id[pending_id]["expected_rev"], 3)
+        self.assertEqual(by_id[pending_id]["reason"], "Still awaiting worker")
+        self.assertEqual(by_id[pending_id]["result_id"], requests.result_id(pending_id))
+        self.assertEqual(by_id[pending_id]["result_state"], "not_present_at_read")
+        self.assertIsNone(by_id[pending_id]["result"])
+        self.assertEqual(by_id[stale_id]["result_id"], stale_receipt["id"])
+        self.assertEqual(by_id[stale_id]["result_state"], "live")
+        self.assertEqual(by_id[stale_id]["result"]["outcome"], "stale")
+        self.assertEqual(by_id[stale_id]["result"]["observed_rev"], 3)
+        self.assertEqual({name: queue._stored_head(name) for name in heads}, heads)
+        self.assertEqual({(name, seq): queue.delivered(name, seq, "operator")
+                          for name, head in heads.items() for seq in range(1, head + 1)},
+                         deliveries)
+        self.assertEqual(self.store.current(item), store_record)
+
+        # The exact item query sees removals; it refuses rather than hiding them.
+        queue.remove(pending["id"], "operator")
+        removed = self.view("--item", item, "--open-requests")
+        self.assertEqual(removed.returncode, 1)
+        self.assertEqual(removed.stdout, "")
+        self.assertIn("removed open request", removed.stderr)
+
+    def test_open_requests_refuses_delayed_index_rows(self):
+        policy = (ROOT / "examples" / "development" / "queues.toml").read_text(encoding="utf-8")
+        start = policy.index("[queues.work_open_requests]")
+        end = policy.index("[queues.work_wait_results]", start)
+        config = self.file.read_text(encoding="utf-8")
+        self.file.write_text(config.rstrip() + "\n\n" + policy[start:end], encoding="utf-8")
+        self.config = load(self.file)
+        self.project = Project(self.config, self.project.name)
+        self.project.kernel_queues.append(
+            VIEW.work_open_requests.REQUESTS,
+            {"item": ITEM_A, "expected_rev": 1, "reason": "Delayed request"},
+            "operator", id="d" * 32, deliver_at="2035-01-01T00:00:00+00:00")
+        result = self.view("--item", ITEM_A, "--open-requests")
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(result.stdout, "")
+        self.assertIn("delayed open request", result.stderr)
+
+    def test_open_requests_refuses_index_rows_for_another_item(self):
+        raw = {"seq": 1, "queue": VIEW.work_open_requests.REQUESTS,
+               "id": "e" * 32, "author": "operator", "at": event_time(1),
+               "deliver_at": None, "removed": False,
+               "message": {"body": {"item": ITEM_B, "expected_rev": 1,
+                                     "reason": "Mismatched index row"}, "refs": []}}
+        page = {"view_at": event_time(2), "next": None, "pending": False,
+                "more": False, "count": 1, "rows": [raw]}
+        with self.assertRaisesRegex(VIEW.ConversionError, "outside the exact item scope"):
+            VIEW.open_requests_report(ITEM_A, lambda _query: page, SCHEMA,
+                                      lambda _message_id: None, page_limit=1)
+
+    def test_open_requests_refuses_unexhausted_index_without_partial_output(self):
+        policy = (ROOT / "examples" / "development" / "queues.toml").read_text(encoding="utf-8")
+        start = policy.index("[queues.work_open_requests]")
+        end = policy.index("[queues.work_wait_results]", start)
+        config = self.file.read_text(encoding="utf-8")
+        self.file.write_text(config.rstrip() + "\n\n" + policy[start:end], encoding="utf-8")
+        self.config = load(self.file)
+        self.project = Project(self.config, self.project.name)
+        queue = self.project.kernel_queues
+        requests = VIEW.work_open_requests
+        for index in range(65):
+            queue.append(requests.REQUESTS,
+                         {"item": ITEM_A, "expected_rev": 1, "reason": "Bounded request"},
+                         "operator", id=f"{index + 1:032x}")
+        result = self.view("--item", ITEM_A, "--open-requests", "--pages", "1")
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(result.stdout, "")
+        self.assertIn("exceeds 1 pages", result.stderr)
 
     def test_worker_query_replays_a_sealed_chain_without_delivery(self):
         ctx = self.context("worker")  # Uses shipped queues capability and work read ACL.

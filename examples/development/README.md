@@ -504,7 +504,8 @@ nothing here specially.
   `python3 examples/development/work_view.py PROJECT --item wi_<32hex> --outside-fact-liveness`,
   `python3 examples/development/work_view.py PROJECT --item wi_<32hex> --outside-fact-resolution-plan`,
   `python3 examples/development/work_view.py PROJECT --item wi_<32hex> --code-change-resolution-plan --current-snapshot SNAPSHOT_ID`,
-  `python3 examples/development/work_view.py PROJECT --item wi_<32hex> --wait-results`, or
+  `python3 examples/development/work_view.py PROJECT --item wi_<32hex> --wait-results`,
+  `python3 examples/development/work_view.py PROJECT --item wi_<32hex> --open-requests [--pages N]`, or
   `python3 examples/development/work_view.py PROJECT --open-request-result REQUEST_ID`.
   `--catalog` uses bounded indexed candidate and activation queries to report
   validated `active`, `stale` and `incomplete` catalog evidence without a global
@@ -613,6 +614,21 @@ nothing here specially.
   across work and lineage queues; rerun before acting on the report. The mode is
   read-only and non-consuming; it does not report deliveries or
   acknowledgements, repair history, or change lifecycle state.
+  `--open-requests` requires one `--item` and queries only the declared exact
+  `work_open_requests.body.item` index. It exhausts a stable, non-consuming
+  query (64 rows per page); `--pages` bounds the scan, defaults to 64, and is
+  capped at 64 for this mode. Each indexed row must be a live, immediate,
+  authenticated operator request for that exact item. The view reports exact
+  request ids, creation sequence/time, expected revision and reason, plus each
+  deterministic result id and any validated live outcome. Result receipts are
+  checked against the request and the exact current work thread with the shared
+  planner. A missing live result is only `result_state: not_present_at_read`,
+  never a pending or absence conclusion. Coverage is
+  `exact_item_request_index_only` with `source_coverage_proved: false`; removed,
+  delayed, malformed, mismatched or unexhausted evidence refuses all JSON.
+  Request-index, result and work-thread observations are non-consuming but not
+  atomic; rerun before acting. The mode does not post, acknowledge, remove, or
+  resolve requests or change work state.
   `--open-request-result REQUEST_ID` reads one exact live operator request and
   its deterministic result id, replaying only the request's exact work thread.
   It validates a live result before returning its outcome; otherwise
