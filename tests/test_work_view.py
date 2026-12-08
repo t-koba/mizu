@@ -1038,6 +1038,54 @@ class WorkView(DevelopmentWorkFixture):
         self.assertEqual(missing_thread.stdout, "")
         self.assertIn("thread evidence unavailable", missing_thread.stderr)
 
+    def test_thread_audit_is_metadata_only_and_does_not_record_delivery(self):
+        item = self.make_item("thread-audit", "Audited item", "Private event description")
+        self.store.transition(item, expected_rev=1, status="doing", actor="worker",
+                              reason="Claimed")
+        converted = self.convert_chain_in_process(item)
+        self.assertEqual(converted.returncode, 0, converted.stderr)
+        queue = self.project.kernel_queues
+        queue_head = queue._stored_head("work")
+
+        observed = self.view("--item", item, "--thread-audit")
+        self.assertEqual(queue._stored_head("work"), queue_head)
+        self.assertEqual(observed.returncode, 0, observed.stderr)
+        report = json.loads(observed.stdout)["thread_audit"]
+        self.assertEqual(report["item"], item)
+        self.assertEqual(report["coverage"], "selected_thread_only")
+        self.assertIs(report["source_coverage_proved"], False)
+        self.assertTrue(report["thread_found"])
+        self.assertEqual(report["current"], {"rev": 2, "status": "doing"})
+        self.assertEqual(report["event_count"], len(report["events"]))
+        self.assertGreater(report["event_count"], 0)
+        self.assertIsNotNone(report["seal_event"])
+        self.assertTrue(all(set(event) == {"id", "seq", "refs", "kind", "rev", "status"}
+                            for event in report["events"]))
+        self.assertNotIn("Private event description", observed.stdout)
+        for event in report["events"]:
+            self.assertFalse(queue.delivered("work", event["seq"], "operator"))
+        seal = queue.message(report["seal_event"], "operator")
+        self.assertFalse(queue.delivered("work", seal["seq"], "operator"))
+
+        missing = self.make_item("thread-audit-missing", "Not indexed", "Description")
+        absent = self.view("--item", missing, "--thread-audit")
+        self.assertEqual(absent.returncode, 0, absent.stderr)
+        absent_report = json.loads(absent.stdout)["thread_audit"]
+        self.assertEqual(absent_report["coverage"], "selected_thread_only")
+        self.assertIs(absent_report["source_coverage_proved"], False)
+        self.assertFalse(absent_report["thread_found"])
+        self.assertEqual(absent_report["current"], None)
+        self.assertEqual(absent_report["event_count"], 0)
+        self.assertEqual(absent_report["events"], [])
+        self.assertIsNone(absent_report["seal_event"])
+
+        without_item = self.view("--thread-audit")
+        self.assertEqual(without_item.returncode, 1)
+        self.assertIn("requires --item", without_item.stderr)
+        conflict = self.view("--item", item, "--thread-audit", "--deliveries")
+        self.assertEqual(conflict.returncode, 1)
+        self.assertIn("cannot be combined", conflict.stderr)
+
     def test_worker_query_replays_a_sealed_chain_without_delivery(self):
         ctx = self.context("worker")  # Uses shipped queues capability and work read ACL.
         queue = self.project.kernel_queues

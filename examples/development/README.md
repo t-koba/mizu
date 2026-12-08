@@ -496,6 +496,7 @@ nothing here specially.
   `python3 examples/development/work_view.py PROJECT [--pages N] [--status STATE]`,
   `python3 examples/development/work_view.py PROJECT --catalog [--pages N] [--item wi_<32hex>]`,
   `python3 examples/development/work_view.py PROJECT --item wi_<32hex> [--deliveries [--deliveries-for PRINCIPAL]]`,
+  `python3 examples/development/work_view.py PROJECT --item wi_<32hex> --thread-audit`,
   `python3 examples/development/work_view.py PROJECT --item wi_<32hex> --object-wait-liveness`,
   `python3 examples/development/work_view.py PROJECT --item wi_<32hex> --object-wait-resolution-plan`,
   `python3 examples/development/work_view.py PROJECT --item wi_<32hex> --outside-fact-liveness`,
@@ -536,6 +537,15 @@ nothing here specially.
   unauthorized, unreadable, or otherwise unavailable (never inferred as
   undelivered). The audited output adds explicit `target` and `authorization`
   labels; without it no cross-principal visibility occurs.
+  `--thread-audit` requires one `--item` and excludes other view modes. It
+  returns a body-free `thread_audit` summary containing current revision/status,
+  event count and exact event ids/sequences/refs/kind/revision/status, plus the
+  direct seal id when present. Its `coverage` is `selected_thread_only` and
+  `source_coverage_proved` is always `false`; a missing exact indexed thread is
+  not proof of source-wide absence. Its bounded reads are not an atomic snapshot
+  across work and lineage queues; rerun before acting on the report. The mode is
+  read-only and non-consuming; it does not report deliveries or
+  acknowledgements, repair history, or change lifecycle state.
   `--object-wait-liveness` requires the blocked waiter's `--item` and excludes
   `--catalog`, `--status`, `--deliveries`, `--pages`, `--object-wait-resolution-plan`,
   `--outside-fact-liveness`, and `--outside-fact-resolution-plan`. It returns only

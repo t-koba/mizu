@@ -423,6 +423,8 @@ def parser() -> argparse.ArgumentParser:
                             help="Inspect indexed advisory catalog evidence, optionally for one item")
     cli_parser.add_argument("--item", action=ItemAction,
                             help="Replay one indexed work item; with --catalog, filter to that item")
+    cli_parser.add_argument("--thread-audit", action="store_true",
+                            help="With --item, print metadata-only audit of that exact thread")
     cli_parser.add_argument("--deliveries", action="store_true",
                             help="With --item, show only your own delivery facts for selected events")
     cli_parser.add_argument("--deliveries-for", metavar="PRINCIPAL", default=None,
@@ -1976,6 +1978,33 @@ def project_thread(queue_query: QueueQuery, item: str, schema: dict, *,
     return None
 
 
+def thread_audit_report(thread: dict | None, item: str) -> dict:
+    """Summarize one validated indexed thread without exposing event bodies."""
+    result = {"item": item, "coverage": "selected_thread_only",
+              "source_coverage_proved": False, "thread_found": thread is not None,
+              "current": None, "event_count": 0, "events": [], "seal_event": None}
+    if thread is None:
+        return result
+    if (not isinstance(thread, dict) or not isinstance(thread.get("item"), dict)
+            or not isinstance(thread.get("events"), list)):
+        raise ConversionError("malformed validated work thread")
+    current, entries = thread["item"], thread["events"]
+    audited = []
+    for entry in entries:
+        if not isinstance(entry, (tuple, list)) or len(entry) != 2:
+            raise ConversionError("malformed validated work thread event")
+        row, body = entry
+        if not isinstance(row, dict) or not isinstance(body, dict):
+            raise ConversionError("malformed validated work thread event")
+        audited.append({"id": row["id"], "seq": row["seq"], "refs": row["refs"],
+                        "kind": body["kind"], "rev": body["rev"],
+                        "status": body["status"]})
+    result.update(current={"rev": current["rev"], "status": current["status"]},
+                  event_count=len(audited), events=audited,
+                  seal_event=thread["seal_event"])
+    return result
+
+
 def appendable_tail(thread: object) -> dict:
     """Return the replayed tail only when a worker append remains replayable.
 
@@ -2154,6 +2183,19 @@ def main(argv: list[str] | None = None) -> int:
             raise ConversionError("--wait-results accepts only one --item")
         if not IDENTIFIER.fullmatch(args.project):
             raise ConversionError("invalid project name")
+        if args.thread_audit:
+            if args.item is None:
+                raise ConversionError("--thread-audit requires --item")
+            if getattr(args, "_item_occurrences", 0) > 1:
+                raise ConversionError("--thread-audit accepts only one --item")
+            if (args.catalog or args.status is not None or args.deliveries
+                    or args.deliveries_for is not None or args.pages is not None
+                    or args.object_wait_liveness or args.object_wait_resolution_plan
+                    or args.outside_fact_liveness or args.outside_fact_resolution_plan
+                    or args.code_change_resolution_plan or args.current_snapshot is not None
+                    or args.wait_results):
+                raise ConversionError(
+                    "--thread-audit cannot be combined with another view mode")
         if args.object_wait_resolution_plan:
             if args.item is None:
                 raise ConversionError("--object-wait-resolution-plan requires --item")
@@ -2370,9 +2412,12 @@ def main(argv: list[str] | None = None) -> int:
             thread = project_thread(
                 queue_query, args.item, schema, snapshot_lookup=snapshot_lookup,
                 message_lookup=message_lookup)
-            if args.deliveries_for is not None and thread is None:
+            if args.thread_audit:
+                output = {"project": args.project,
+                          "thread_audit": thread_audit_report(thread, args.item)}
+            elif args.deliveries_for is not None and thread is None:
                 raise ConversionError("work thread evidence unavailable for delivery audit")
-            if args.deliveries:
+            elif args.deliveries:
                 def own_delivery(seq):
                     return fact_project().kernel_queues.delivered(QUEUE, seq, actor)
 

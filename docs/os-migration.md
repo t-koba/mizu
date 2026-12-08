@@ -215,12 +215,17 @@ in `--item WI_ID` mode reports only the operator's per-event delivery booleans
 for that thread. `--deliveries-for PRINCIPAL` requires both `--deliveries` and
 `--item WI_ID`; it reports the same exact thread's target-principal delivery
 booleans only when the configured `work` queue `delivery_audit` policy
-authorizes the operator-target pair and both principals have queue `read`. Both modes use bounded, non-consuming
-metadata-only lookups and report selected-thread coverage only; they do not
-expose acknowledgement or terminal-event state or prove source-wide coverage.
-Consequently, `work_view.py` still does not provide the full store-backed CLI
-inventory, complete event-delivery and acknowledgement summaries, or
-audit/repair interface.
+authorizes the operator-target pair and both principals have queue `read`. The
+opt-in `--thread-audit` mode reports a body-free summary for one exact indexed
+thread: current revision/status, event ids/sequences/refs/kind/revision/status,
+and the direct seal id when present. Its `coverage` is `selected_thread_only`,
+`source_coverage_proved` is false, and an empty exact index result does not
+prove source-wide absence. It does not record delivery, report acknowledgement,
+repair history, or change state. All three modes use bounded, non-consuming
+metadata-only lookups and do not prove source-wide coverage. Consequently,
+`work_view.py` still does not provide the full store-backed CLI inventory,
+complete event-delivery and acknowledgement summaries, or audit/repair
+interface.
 Before removing these store-backed CLI projections, provide queue-backed or
 other userland equivalents for operator capabilities and define integrity
 auditing over replay (the queue path
