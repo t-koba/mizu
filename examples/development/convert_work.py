@@ -79,10 +79,10 @@ cutover, new facts use the selected converted chain identity; existing facts
 are not rewritten. Store-only bookkeeping without a declared counterpart
 (update timestamps and ordinary transition actors) is not renamed or
 invented; declared completion proof fields are
-carried by the event mapping. Delivery-binding details use their own
-explicit declared projection: a transition whose source record carries
-``delivery_schema`` also carries ``delivery_schema`` (integer version 1)
-and ``delivery`` (bounded canonical JSON string holding the exact
+carried by the event mapping. Delivery binding uses a separate declared
+projection: when a transition source record carries ``delivery_schema``, its
+body carries version 1 there and a bounded canonical ``delivery`` string with
+the exact
 ``{snapshot_id, code_digest, scope_digest, binding_rev}`` object, or
 canonical ``null`` when the source carries the schema but no binding;
 ``scope_digest`` is null when the item has no accepted scope). A completion reopen's original challenger is the explicit exception

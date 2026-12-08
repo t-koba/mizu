@@ -71,7 +71,11 @@ separate overlay events. Replay never infers a binding from status alone: old
 chains without the new fields stay replayable, and every represented object must
 name the scope in force and its binding revision, match a trusted retained
 snapshot for that exact snapshot id and code digest, and agree with any delivery
-data in its completion proof bundle.
+data in its completion proof bundle. Both fields must be declared in the work
+queue schema, as in the development and example configurations; a deployment
+without them rejects such writes rather than inferring or migrating bindings.
+This schema declaration does not alter active runtime configuration or enable
+cutover.
 Origin and creation time are immutable. Explicit `created_at` is allowed only on host
 inventory item messages or converted chain seeds; it must be a timezone-aware
 ISO timestamp. A native `role:worker` seed takes its creation time from trusted
