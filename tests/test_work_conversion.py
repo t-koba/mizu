@@ -328,14 +328,12 @@ class WorkConversion(Fixture):
 
     def verify_conversion_in_process(self, *args):
         with (patch.dict(os.environ, MIZU_CONFIG=str(self.file)),
-              patch.object(convert_work, "cli", self.verification_cli),
-              patch.object(work_view, "cli", self.verification_cli)):
+              patch.object(convert_work, "cli", self.verification_cli)):
             return capture_main(verify_work_conversion.main,
                                 ["--project-root", str(self.project.root), *args])
 
     def view_in_process(self, *args):
-        with (patch.dict(os.environ, MIZU_CONFIG=str(self.file)),
-              patch.object(work_view, "cli", self.verification_cli)):
+        with patch.dict(os.environ, MIZU_CONFIG=str(self.file)):
             return capture_main(work_view.main, [self.project.name, *args])
 
     def catalog_store(self):
