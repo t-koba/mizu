@@ -227,9 +227,15 @@ the operator plus all configured authorized `delivery_audit` targets for that
 same replayed history, with `coverage: replayed_history_events_only`,
 `replay_page_budget`/`replay_event_count` and `source_coverage_proved: false`,
 never claiming acknowledgements. `replay_page_budget` is the requested
-`--pages` bound, not pages consumed. The exact global `seq` set is batched in
-chunks of at most 64 sequences with the complete non-consuming indexed
-existence/non-existence partition per chunk and principal plus read-only
+`--pages` bound, not pages consumed. Delivery facts run one complete bounded
+non-consuming `deliveries`-relation scan per `exists`/`not_exists` partition
+and principal with no per-chunk `seq` filter; each scan's page bound is
+`ceil(2*history_rows/64)` from the exact history row count and the 64-row
+metadata page bound (one outer plus at most one delivery lookup row per history
+row against the 64-examined-row bound; metadata-only responses stay below the
+byte cap). Every scan row is checked against the same complete raw
+`read_global_messages` history (including validated seal rows) and facts are
+projected only for the replayed selected events, with the same read-only
 point-lookup cross-check shared with the selected thread; every target is
 preflighted and any incomplete,
 ambiguous, mismatched or unavailable evidence refuses the whole report. Reads

@@ -1263,6 +1263,88 @@ class WorkView(DevelopmentWorkFixture):
             self.assertEqual(output.getvalue(), "")
             self.assertIn("work queue exceeds 1 pages", errors.getvalue())
 
+    def test_global_deliveries_scale_linearly_beyond_4096_rows_without_consuming(self):
+        # Real QueueStore + real query_queue regression beyond 4096 rows: one
+        # short one-event item per seq keeps metadata responses below the byte
+        # cap; the page bound is set by examined rows.
+        queue = self.project.kernel_queues
+        total = 4097
+        for seq in range(1, total + 1):
+            item = f"wi_{seq - 1:032x}"
+            # Message ids must be distinct 32-hex; seq-based ids are short.
+            body = {"kind": "item", "item": item, "rev": 1, "title": "T",
+                    "status": "open"}
+            queue.append("work", body, "role:worker", id=f"{seq:032x}", refs=[])
+        delivery_root = self.project.root / "queues" / "work" / "delivery"
+        before_heads = {name: queue._stored_head(name) for name in ("work",)}
+        # Credit one endpoint so both relation partitions contain real evidence.
+        credited = queue.read("work", "operator", cursor=total - 1,
+                              limit=1, unit="fixture")
+        self.assertEqual([row["seq"] for row in credited["messages"]], [total])
+        before_files = ({path: path.read_bytes() for path in delivery_root.rglob("*.json")}
+                        if delivery_root.exists() else {})
+        before_operator = [queue.delivered("work", seq, "operator") for seq in (1, total)]
+        self.assertEqual(before_operator, [False, True])
+
+        def plain_query(args):
+            return query_queue(queue, args["queue"], "operator",
+                               query=args["query"], cursor=args.get("cursor"))
+
+        messages = VIEW.read_global_messages(plain_query, 64)
+        self.assertEqual(len(messages), total)
+        views, _state_events, selected_events, _selected_seals = VIEW._replay(
+            messages, SCHEMA, snapshot_lookup=lambda key: (_ for _ in ()).throw(
+                AssertionError("no snapshot expected")), message_lookup=lambda key: (_ for _ in ()).throw(
+                AssertionError("no message expected")), include_selected_events=True)
+        self.assertEqual(len(views), total)
+        history = VIEW._checked_history_map(messages)
+        replay = VIEW._checked_global_event_map(selected_events)
+        self.assertEqual(len(history), total)
+        self.assertEqual(len(replay), total)
+        page_bound = (2 * total + VIEW.MAX_ROWS - 1) // VIEW.MAX_ROWS
+        # Old chunked code batched 64 seqs with a seq-IN filter and no scope,
+        # forcing one full history scan per 64-seq chunk (65 chunks here) under
+        # the default 64-page bound, which fails beyond 4096 rows. The fixed
+        # code runs one complete scan per partition and principal.
+        self.assertGreater(total, VIEW.MAX_PAGES * VIEW.MAX_ROWS)
+
+        calls: list[tuple[str, str]] = []
+
+        def counting_query(args):
+            query = args["query"]
+            self.assertNotIn("scope", query)
+            # No per-chunk seq predicate: the global scan has no IN filter.
+            self.assertNotIn("values", str(query.get("where", {})))
+            where = query["where"]
+            self.assertIn(where.get("op"), ("exists", "not_exists"))
+            self.assertEqual(where.get("relation"), "deliveries")
+            calls.append((where["op"], where["where"]["value"]))
+            return plain_query(args)
+
+        report = VIEW._global_deliveries(
+            counting_query, messages, selected_events, actor="operator",
+            own_delivery=lambda seq: queue.delivered("work", seq, "operator"))
+        self.assertEqual(report["replay_event_count"], total)
+        self.assertEqual([event["delivered"] for event in report["events"]],
+                         [seq == total for seq in range(1, total + 1)])
+        self.assertEqual(report["targets"], [])
+        # Linear: one scan per partition for this principal, each bounded by
+        # ceil(2*N/64). No full scan per 64-seq chunk.
+        self.assertEqual(len(set(calls)), 2)
+        for op in ("exists", "not_exists"):
+            self.assertIn((op, "operator"), calls)
+            # Both query partitions advance over more than the old 64-page cap.
+            self.assertGreater(calls.count((op, "operator")), VIEW.MAX_PAGES)
+        self.assertLessEqual(len(calls), 2 * page_bound)
+        # No delivery facts or queue state changed: reads are non-consuming.
+        after_files = ({path: path.read_bytes() for path in delivery_root.rglob("*.json")}
+                       if delivery_root.exists() else {})
+        self.assertEqual(after_files, before_files)
+        self.assertEqual({name: queue._stored_head(name) for name in ("work",)},
+                         before_heads)
+        self.assertEqual([queue.delivered("work", seq, "operator") for seq in (1, total)],
+                         before_operator)
+
     def test_thread_audit_is_metadata_only_and_does_not_record_delivery(self):
         item = self.make_item("thread-audit", "Audited item", "Private event description")
         self.store.transition(item, expected_rev=1, status="doing", actor="worker",
@@ -5025,7 +5107,7 @@ class QueryPageRules(unittest.TestCase):
             for event in events
         ])
 
-    def test_global_deliveries_batches_sequences_across_items(self):
+    def test_global_deliveries_scans_once_per_partition_across_items(self):
         total = VIEW.MAX_IN_VALUES + 2
         items = [ITEM_A, ITEM_B, ITEM_C]
         by_seq: dict[int, tuple[str, dict]] = {}
@@ -5038,26 +5120,28 @@ class QueryPageRules(unittest.TestCase):
         for seq in sorted(by_seq):
             item, event = by_seq[seq]
             selected[item].append((event, event["body"]))
+        messages = [by_seq[seq][1] for seq in sorted(by_seq)]
         seq_to_item = {seq: item for seq, (item, _) in by_seq.items()}
         seq_to_id = {seq: event["id"] for seq, (_, event) in by_seq.items()}
         own_delivered = {1, VIEW.MAX_IN_VALUES + 1}
         audit_delivered = {2, VIEW.MAX_IN_VALUES + 2}
-        calls: list[tuple[tuple[int, ...], str, str]] = []
+        calls: list[tuple[str, str]] = []
 
         def query(args):
             self.assertNotIn("scope", args["query"])
             where = args["query"]["where"]
-            sequence_filter, relation = where["args"]
-            values = sequence_filter["values"]
-            self.assertLessEqual(len(values), VIEW.MAX_IN_VALUES)
-            principal = relation["where"]["value"]
-            op = relation["op"]
+            # Global scans carry no per-chunk seq predicate.
+            self.assertNotIn("values", str(where))
+            self.assertNotEqual(where.get("op"), "and")
+            self.assertEqual(where.get("relation"), "deliveries")
+            principal = where["where"]["value"]
+            op = where["op"]
             self.assertIn(principal, ("operator", "role:worker"))
             self.assertIn(op, ("exists", "not_exists"))
-            calls.append((tuple(values), op, principal))
+            calls.append((op, principal))
             wanted = own_delivered if principal == "operator" else audit_delivered
             rows = []
-            for seq in sorted(values, reverse=True):
+            for seq in sorted(seq_to_id, reverse=True):
                 if (seq in wanted) == (op == "exists"):
                     rows.append({"seq": seq, "id": seq_to_id[seq], "queue": "work",
                                  "author": "role:worker", "removed": False,
@@ -5065,7 +5149,7 @@ class QueryPageRules(unittest.TestCase):
             return self.final_page(*rows)
 
         report = VIEW._global_deliveries(
-            query, selected, actor="operator",
+            query, messages, selected, actor="operator",
             own_delivery=lambda seq: seq in own_delivered,
             authorized_targets=("role:worker",),
             audit_deliveries={"role:worker": lambda seq: seq in audit_delivered})
@@ -5084,19 +5168,13 @@ class QueryPageRules(unittest.TestCase):
             {"item": seq_to_item[seq], "id": seq_to_id[seq],
              "delivered": seq in audit_delivered}
             for seq in range(1, total + 1)])
-        # Bounded by chunks x principals, not items: 2 chunks x 2 ops x 2 principals.
-        chunks = (total + VIEW.MAX_IN_VALUES - 1) // VIEW.MAX_IN_VALUES
-        self.assertEqual(len(calls), chunks * 2 * 2)
-        self.assertLess(len(calls), len(items) * 2 * 2)
-        for values, _op, _principal in calls:
-            self.assertLessEqual(len(values), VIEW.MAX_IN_VALUES)
-        # Each chunk appears once per op and principal with the exact seq set.
+        # Linear: one complete scan per partition and principal, not one full
+        # scan per 64-seq chunk. 66 rows need ceil(2*66/64)=3 pages bound but a
+        # single exhausted page per scan suffices for the synthetic mock.
+        self.assertEqual(len(calls), 2 * 2)
         for principal in ("operator", "role:worker"):
             for op in ("exists", "not_exists"):
-                covered = [set(values) for values, found_op, found in calls
-                           if found_op == op and found == principal]
-                self.assertEqual(len(covered), chunks)
-                self.assertEqual(set().union(*covered), set(range(1, total + 1)))
+                self.assertEqual(calls.count((op, principal)), 1)
         # Selected-thread reuse keeps its exact item scope.
         scoped: list[dict] = []
 
@@ -5132,13 +5210,14 @@ class QueryPageRules(unittest.TestCase):
         # Fail-closed: incomplete partition refuses the whole report.
         def missing_query(args):
             where = args["query"]["where"]
-            sequence_filter, relation = where["args"]
-            values = [seq for seq in sequence_filter["values"] if seq != 1]
-            principal = relation["where"]["value"]
+            op = where["op"]
+            principal = where["where"]["value"]
             wanted = own_delivered if principal == "operator" else audit_delivered
             rows = []
-            for seq in sorted(values, reverse=True):
-                if (seq in wanted) == (relation["op"] == "exists"):
+            for seq in sorted(seq_to_id, reverse=True):
+                if seq == 1:
+                    continue
+                if (seq in wanted) == (op == "exists"):
                     rows.append({"seq": seq, "id": seq_to_id[seq], "queue": "work",
                                  "author": "role:worker", "removed": False,
                                  "body.item": seq_to_item[seq]})
@@ -5146,7 +5225,7 @@ class QueryPageRules(unittest.TestCase):
 
         with self.assertRaisesRegex(VIEW.ConversionError, "incomplete"):
             VIEW._global_deliveries(
-                missing_query, selected, actor="operator",
+                missing_query, messages, selected, actor="operator",
                 own_delivery=lambda seq: seq in own_delivered,
                 authorized_targets=("role:worker",),
                 audit_deliveries={"role:worker": lambda seq: seq in audit_delivered})
@@ -5159,14 +5238,14 @@ class QueryPageRules(unittest.TestCase):
 
         with self.assertRaisesRegex(VIEW.ConversionError, "exact live thread event"):
             VIEW._global_deliveries(
-                mismatched_query, selected, actor="operator",
+                mismatched_query, messages, selected, actor="operator",
                 own_delivery=lambda seq: seq in own_delivered,
                 authorized_targets=("role:worker",),
                 audit_deliveries={"role:worker": lambda seq: seq in audit_delivered})
         # Fail-closed: point cross-check conflict refuses the whole report.
         with self.assertRaisesRegex(VIEW.ConversionError, "conflicting"):
             VIEW._global_deliveries(
-                query, selected, actor="operator",
+                query, messages, selected, actor="operator",
                 own_delivery=lambda seq: False,
                 authorized_targets=("role:worker",),
                 audit_deliveries={"role:worker": lambda seq: seq in audit_delivered})
@@ -5182,20 +5261,20 @@ class QueryPageRules(unittest.TestCase):
             (other_event, other_event["body"])]
         with self.assertRaisesRegex(VIEW.ConversionError, "duplicate"):
             VIEW._global_deliveries(
-                query, dup_selected, actor="operator",
+                query, messages, dup_selected, actor="operator",
                 own_delivery=lambda seq: seq in own_delivered,
                 authorized_targets=("role:worker",),
                 audit_deliveries={"role:worker": lambda seq: seq in audit_delivered})
         # Fail-closed: unavailable or mismatched audit configuration refuses.
         with self.assertRaisesRegex(VIEW.ConversionError, "unavailable"):
             VIEW._global_deliveries(
-                query, selected, actor="operator",
+                query, messages, selected, actor="operator",
                 own_delivery=lambda seq: seq in own_delivered,
                 authorized_targets=("role:worker",),
                 audit_deliveries={"role:worker": None})
         with self.assertRaisesRegex(VIEW.ConversionError, "malformed"):
             VIEW._global_deliveries(
-                query, selected, actor="operator",
+                query, messages, selected, actor="operator",
                 own_delivery=lambda seq: seq in own_delivered,
                 authorized_targets=("role:worker",),
                 audit_deliveries={})
