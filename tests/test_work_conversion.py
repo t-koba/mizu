@@ -922,7 +922,7 @@ class WorkConversion(Fixture):
 
     def test_v5_chain_is_selected_over_immutable_inventory_and_v1_projections(self):
         item = self.make_item("migration", "Migration", "Full description")
-        inventory = self.convert()
+        inventory = self.convert_in_process()
         self.assertEqual(inventory.returncode, 0, inventory.stderr)
         planned = load_script().chain_plan(self.project.root, item, SCHEMA)[1]
         seed_body = {key: value for key, value in planned[0]["body"].items()
@@ -933,16 +933,15 @@ class WorkConversion(Fixture):
                                "--host")
         self.assertEqual(legacy["id"], legacy_id)
 
-        converted = self.convert_chain(item)
+        converted = self.convert_chain_in_process(item)
         self.assertEqual(converted.returncode, 0, converted.stderr)
-        rows = self.messages()
+        rows = self.messages_in_process()
         self.assertEqual(len(rows), 4)  # inventory, prior v1 chain seed, v5 seed and seal
         retained = next(row for row in rows if row["id"] == legacy_id)
         self.assertEqual(retained["body"], seed_body)
         self.assertEqual(retained.get("refs", []), [])
 
-        viewed = subprocess.run([sys.executable, str(VIEW_SCRIPT), "sample"],
-                                capture_output=True, text=True, encoding="utf-8", env=self.env(), check=False)
+        viewed = self.view_in_process()
         self.assertEqual(viewed.returncode, 0, viewed.stderr)
         state = json.loads(viewed.stdout)["items"]
         self.assertEqual(len(state), 1)
