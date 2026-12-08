@@ -28,9 +28,10 @@ source-bound check. ``--status`` cannot be combined with ``--item`` or
 ``--catalog``; ``--catalog`` cannot be combined with ``--deliveries``; and
 ``--item`` cannot be combined with ``--pages`` unless ``--catalog`` is selected.
 Each full-history budget page covers at most 512 work rows through the
-non-consuming public ``query_queue`` interface: at most 8 query pages of up
-to 64 rows per budget page, so ``--pages`` bounds both the row count and the
-query-page count. The pages share one stable ``view_at`` and a coherent
+non-consuming public ``query_queue`` interface: at most 512 query pages per
+budget page, each with up to 64 rows and subject to the 256 KiB response-byte
+limit. This permits short byte-limited pages while bounding requests by the
+row budget. The pages share one stable ``view_at`` and a coherent
 cursor chain; an unfinished final page is a refusal, never a partial view.
 The global query selects the kernel ``seq``, ``queue``, ``id``, ``author``,
 ``at``, ``removed`` and ``message`` fields, validates every row like the
@@ -487,17 +488,20 @@ def check_row(row: object, index: int, *, require_author: bool = False) -> dict:
     return row
 
 
-QUERIES_PER_BUDGET_PAGE = PAGE_LIMIT // MAX_ROWS
+# The byte cap can reduce progress to one row; bound requests by the row budget.
+MAX_QUERY_PAGES_PER_BUDGET = PAGE_LIMIT
 
 
 def read_global_messages(queue_query: QueueQuery, pages: int = MAX_PAGES) -> list[dict]:
     """Replay the bounded global work history without recording delivery.
 
     ``pages`` keeps its ``--pages`` meaning: 1-64 budget pages of at most 512
-    work rows each, read as at most 8 ``query_queue`` pages of up to 64 rows
-    per budget page. Rows arrive newest-first from the non-consuming query and
-    are replayed oldest-first. Removed, null, malformed or incomplete evidence
-    refuses the entire output.
+    work rows each. Each budget page allows at most 512 ``query_queue`` pages
+    of up to 64 rows, so byte-limited responses may be short without shrinking
+    the row budget; the request ceiling is derived from its 512-row maximum.
+    Rows arrive newest-first from the non-consuming query and are replayed
+    oldest-first. Removed, null, malformed or incomplete evidence refuses the
+    entire output.
     """
     if type(pages) is not int or not 1 <= pages <= MAX_PAGES:
         raise ConversionError(f"work queue exceeds {pages} pages")
@@ -506,7 +510,7 @@ def read_global_messages(queue_query: QueueQuery, pages: int = MAX_PAGES) -> lis
         "limit": MAX_ROWS,
     }}
     collected: dict[int, dict] = {}
-    query_pages = pages * QUERIES_PER_BUDGET_PAGE
+    query_pages = pages * MAX_QUERY_PAGES_PER_BUDGET
     limit_message = f"work queue exceeds {pages} pages"
     rows = _query_result_rows(
         _query_pages(queue_query, args, query_pages, limit_message=limit_message),
@@ -1775,7 +1779,7 @@ def project_query_pages(pages: Iterable[tuple[str | None, dict]], item: str,
 def _query_pages(queue_query: QueueQuery, args: dict, page_limit: int = MAX_PAGES, *,
                  limit_message: str | None = None) -> Iterable[tuple[str | None, dict]]:
     if (type(page_limit) is not int
-            or not 1 <= page_limit <= MAX_PAGES * QUERIES_PER_BUDGET_PAGE):
+            or not 1 <= page_limit <= MAX_PAGES * MAX_QUERY_PAGES_PER_BUDGET):
         raise ConversionError("invalid work query page limit")
     cursor = None
     for _ in range(page_limit):
@@ -1792,7 +1796,7 @@ def _query_result_rows(pages: Iterable[tuple[str | None, dict]],
                        limit_message: str | None = None) -> Iterable[object]:
     """Yield rows only through a bounded, coherent cursor chain."""
     if (type(page_limit) is not int
-            or not 1 <= page_limit <= MAX_PAGES * QUERIES_PER_BUDGET_PAGE):
+            or not 1 <= page_limit <= MAX_PAGES * MAX_QUERY_PAGES_PER_BUDGET):
         raise ConversionError("invalid work query page limit")
     expected = view_at = None
     used_cursors = set()

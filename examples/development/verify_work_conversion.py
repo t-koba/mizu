@@ -6,8 +6,9 @@ Operator-run userland example, not a product command and not a runtime path::
 
 DIR is the managed project root; its directory name is the project name used
 for the public work-items CLI. ``--pages`` is 1-64 (default 64). Work history uses
-at most 512 rows per budget page, fetched as up to eight non-consuming query
-pages of at most 64 rows each. The gate first
+at most 512 rows per budget page, fetched as up to 512 non-consuming query
+pages per budget page (each up to 64 rows and subject to the 256 KiB response
+limit). The gate first
 verifies that DIR resolves to the same managed project root selected by the
 CLI's private config (``MIZU_CONFIG`` or the platform default).
 It refuses a cutover unless the declared work queue reproduces the dedicated

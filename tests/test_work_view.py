@@ -4456,7 +4456,7 @@ class PageRules(unittest.TestCase):
             self.assertFalse(store.delivered("work", 2, "operator"))
             self.assertFalse(store.delivered("work", 3, "operator"))
             self.assertEqual(store._stored_head("work"), work_head)
-            self.assertEqual(VIEW.QUERIES_PER_BUDGET_PAGE, 8)
+            self.assertEqual(VIEW.MAX_QUERY_PAGES_PER_BUDGET, VIEW.PAGE_LIMIT)
             self.assertEqual(VIEW.PAGE_LIMIT, 512)
             self.assertEqual(VIEW.PAGE_LIMIT // VIEW.MAX_ROWS, 8)
 
@@ -4480,14 +4480,14 @@ class PageRules(unittest.TestCase):
             return {"rows": list(rows), "view_at": stamp, "next": cursor,
                     "pending": True, "more": None}
 
-        # One budget page allows at most 8 query pages of 64 rows.
+        # Empty progress is still bounded by one request per budgeted row.
         calls = []
         def endless(args):
             calls.append(args.get("cursor"))
             return continued(f"cursor-{len(calls)}")
         with self.assertRaisesRegex(VIEW.ConversionError, "work queue exceeds 1 pages"):
             VIEW.read_global_messages(endless, 1)
-        self.assertEqual(len(calls), 8)
+        self.assertEqual(len(calls), VIEW.MAX_QUERY_PAGES_PER_BUDGET)
         self.assertEqual(calls[0], None)
 
         # Stable view, cursor chain and exhausted-page checks fail closed.
@@ -4551,11 +4551,57 @@ class PageRules(unittest.TestCase):
 
         query, calls = paged(VIEW.PAGE_LIMIT)
         self.assertEqual(len(VIEW.read_global_messages(query, 1)), VIEW.PAGE_LIMIT)
-        self.assertEqual(len(calls), VIEW.QUERIES_PER_BUDGET_PAGE)
+        self.assertEqual(len(calls), VIEW.PAGE_LIMIT // VIEW.MAX_ROWS)
         query, calls = paged(VIEW.PAGE_LIMIT + 1)
         with self.assertRaisesRegex(VIEW.ConversionError, "work queue exceeds 1 pages"):
             VIEW.read_global_messages(query, 1)
-        self.assertEqual(len(calls), VIEW.QUERIES_PER_BUDGET_PAGE)
+        self.assertEqual(len(calls), VIEW.PAGE_LIMIT // VIEW.MAX_ROWS + 1)
+
+    def test_global_query_row_budget_survives_byte_limited_pages(self):
+        with tempfile.TemporaryDirectory() as root:
+            store = QueueStore(Path(root), parse_queues(QUEUES))
+            payload = "d" * 8000
+
+            def append_items(first, last):
+                for number in range(first, last + 1):
+                    item = f"wi_{number:032x}"
+                    store.append("work", {
+                        "kind": "item", "item": item, "rev": 1,
+                        "title": "t" * 200, "status": "open", "body": payload,
+                    }, "role:worker", id=f"{number:032x}", refs=[])
+
+            sample = {"kind": "item", "item": f"wi_{1:032x}", "rev": 1,
+                      "title": "t" * 200, "status": "open", "body": payload}
+            self.assertGreaterEqual(len(canonical(sample)), 8000)
+            append_items(1, 300)
+            initial_head = store._stored_head("work")
+            query_sizes = []
+
+            def query(args):
+                page = query_queue(store, args["queue"], "operator",
+                                   query=args["query"], cursor=args.get("cursor"))
+                query_sizes.append(len(page["rows"]))
+                return page
+
+            rows = VIEW.read_global_messages(query, 1)
+            self.assertEqual(len(rows), 300)
+            self.assertEqual((rows[0]["seq"], rows[-1]["seq"]), (1, 300))
+            self.assertEqual(len(VIEW.project(rows, SCHEMA)), 300)
+            self.assertGreater(len(query_sizes), VIEW.PAGE_LIMIT // VIEW.MAX_ROWS)
+            self.assertLess(max(query_sizes), VIEW.MAX_ROWS)
+            self.assertEqual(store._stored_head("work"), initial_head)
+            self.assertFalse(store.delivered("work", 1, "operator"))
+            self.assertFalse(store.delivered("work", 300, "operator"))
+
+            append_items(301, VIEW.PAGE_LIMIT + 1)
+            overflow_head = store._stored_head("work")
+            query_sizes.clear()
+            with self.assertRaisesRegex(VIEW.ConversionError, "work queue exceeds 1 pages"):
+                VIEW.read_global_messages(query, 1)
+            self.assertGreater(len(query_sizes), VIEW.PAGE_LIMIT // VIEW.MAX_ROWS)
+            self.assertEqual(store._stored_head("work"), overflow_head)
+            self.assertFalse(store.delivered("work", 1, "operator"))
+            self.assertFalse(store.delivered("work", VIEW.PAGE_LIMIT + 1, "operator"))
 
     def test_catalog_mode_uses_indexed_evidence_without_global_scan_or_delivery(self):
         with tempfile.TemporaryDirectory() as root:

@@ -537,8 +537,9 @@ python3 examples/development/work_view.py PROJECT --item wi_<32hex> [--deliverie
 ```
 
 `--pages` accepts 1-64 (default 64). Each full-history budget page covers
-at most 512 work rows using at most 8 non-consuming `query_queue` pages of up
-to 64 rows; all pages share a stable `view_at` and a validated cursor chain.
+at most 512 work rows using at most 512 non-consuming `query_queue` pages of
+up to 64 rows, subject to the 256 KiB response-byte limit; all pages share a
+stable `view_at` and a validated cursor chain.
 The global full-history and `--status` views do not call `queue read`, create
 delivery facts, write the work-item store, or change which store is authoritative.
 Each kernel row and every declared body, including undeclared keys, is checked
@@ -574,8 +575,9 @@ python3 examples/development/verify_work_conversion.py --project-root DIR [--pag
 
 `DIR` is the managed project root (its name is the project name) and `--pages`
 is 1-64 for the queue (default 64); each budget page covers up to 512 work
-rows through at most eight non-consuming `query_queue` pages of up to 64 rows.
-The gate records no delivery facts. It exhausts both work-item inventories in
+rows through at most 512 non-consuming `query_queue` pages of up to 64 rows,
+subject to the 256 KiB response-byte limit. The gate records no delivery facts.
+It exhausts both work-item inventories in
 pages of at most 100 rows each. It requires echoed cursors, advancing
 continuation, stable totals, unique IDs and exact coverage before
 converting each inventoried item's whole stored chain with the same chain

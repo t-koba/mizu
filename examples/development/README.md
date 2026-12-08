@@ -514,7 +514,8 @@ nothing here specially.
   separate source-bound check on a quiesced project, run
   `python3 examples/development/verify_work_conversion.py --project-root DIR --catalog-coverage`.
   `--pages` (1-64, default 64) bounds full-history budget pages (512 work rows
-  each, read as at most 8 non-consuming `query_queue` pages of up to 64 rows)
+  each, read as at most 512 non-consuming `query_queue` pages of up to 64 rows
+  and subject to its 256 KiB response-byte limit)
   or each catalog index query; `--status` selects one current lifecycle state
   (`open`, `doing`, `blocked`, `done`, `dropped`, or `continued`) from the
   fully replayed output and cannot be combined with `--item` or `--catalog`.
@@ -712,8 +713,9 @@ nothing here specially.
   status, wakes, readiness, or runtime authority.
   The full-history mode pages the
   `work` queue through the non-consuming public `query_queue` interface with
-  one stable `view_at` and a coherent cursor chain (at most 8 query pages of
-  up to 64 rows per 512-row budget page), validates each kernel row,
+  one stable `view_at` and a coherent cursor chain (at most 512 query pages of
+  up to 64 rows per 512-row budget page, subject to the 256 KiB response limit),
+  validates each kernel row,
   authenticated author and declared body, then replays them in `seq` order
   into deterministic JSON sorted by item id. It never calls `queue read`,
   so it records no delivery facts and changes no work state.

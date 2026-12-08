@@ -227,8 +227,9 @@ and the direct seal id when present. Its `coverage` is `selected_thread_only`,
 prove source-wide absence. It does not record delivery, report acknowledgement,
 repair history, or change state. The global full-history and `--status`
 views use the same bounded, non-consuming `query_queue` pagination (512 work
-rows per `--pages` budget page as at most 8 query pages of up to 64 rows, with
-stable-view and cursor-chain checks) and likewise record no delivery. The
+rows per `--pages` budget page, with at most 512 query pages of up to 64 rows
+and subject to the 256 KiB response limit, plus stable-view and cursor-chain
+checks) and likewise record no delivery. The
 selected-thread audits use metadata-only lookups; the global view selects
 message bodies for replay. Neither kind of view proves source-wide delivery or
 acknowledgement coverage. Consequently,
@@ -570,8 +571,9 @@ A separate operator-run proof reader,
 `examples/development/work_view.py`, pages the declared `work` messages through
 the non-consuming public `query_queue` interface and replays them into a
 current item view. Each `--pages` budget page covers at most 512 work rows as
-at most 8 query pages of up to 64 rows with one stable `view_at` and a coherent
-cursor chain; the global full-history and `--status` views never call
+at most 512 query pages of up to 64 rows, subject to the 256 KiB response limit,
+with one stable `view_at` and a coherent cursor chain; the global full-history
+and `--status` views never call
 `queue read`, record no delivery facts, write no dedicated store and change
 neither work state nor which store is authoritative. Bounded pages,
 schema-checked bodies, authenticated author checks (host for deterministic
