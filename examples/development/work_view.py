@@ -395,9 +395,13 @@ and ``delivery`` (bounded canonical JSON string holding the exact
 ``null`` when the source carries the schema but no binding; ``scope_digest``
 is null when the item has no accepted scope). Only ``transition``
 messages may carry these fields; old chains without them stay replayable and
-replay never infers a binding from status alone. A represented object must name
-the scope in force and its binding revision, and a binding change is allowed
-only doing-to-doing with unchanged scope. Every represented object is checked
+replay never infers a binding from status alone. A historical object is
+preserved exactly across a later accepted scope revision and stays valid
+history even when its ``scope_digest`` differs from the current scope. A new
+or rebound delivery must name the scope in force with a matching
+``scope_digest`` at its binding revision, and a binding change is allowed
+only doing-to-doing with unchanged scope; omission never infers, clears, or
+rebinds. Every represented object is checked
 against a trusted retained snapshot lookup for that exact snapshot id and
 matching code digest; malformed or noncanonical objects, wrong digests or
 revisions, missing or mismatched lookups, and out-of-rule bindings fail closed.
@@ -737,11 +741,8 @@ def checked_delivery_binding(current: dict, body: dict, *, snapshot_lookup,
             # must not infer a clear during a completion reopen.
             if author == "role:worker":
                 _, current_decoded = _parse_delivery(current)
-                # A carried binding still belongs to its original scope; never
-                # relabel it when a live transition changes the accepted scope.
-                if (current_decoded is not None
-                        and current_decoded["scope_digest"] != _delivery_scope_digest(body.get("scope"))):
-                    raise ConversionError("work delivery scope digest mismatch")
+                # A carried binding is preserved exactly as scope history;
+                # never relabel it when a live transition changes the scope.
                 if is_reopening and current_decoded is not None:
                     raise ConversionError("completion reopen omits its delivery projection")
                 return current_decoded
@@ -755,15 +756,17 @@ def checked_delivery_binding(current: dict, body: dict, *, snapshot_lookup,
         if current_decoded is not None and not is_reopening:
             raise ConversionError("work delivery cannot be cleared without a completion reopen")
         return None
-    # A represented object must name the scope in force.
-    expected_digest = _delivery_scope_digest(body.get("scope"))
-    if decoded["scope_digest"] != expected_digest:
-        raise ConversionError("work delivery scope digest mismatch")
     if decoded["binding_rev"] > body["rev"]:
         raise ConversionError("work delivery binding revision mismatch")
     current_value = current_decoded
     binding = decoded != current_value
     if binding:
+        # A new or rebound delivery must name the scope in force at its
+        # binding revision and be established doing-to-doing with unchanged
+        # scope. A carried object is preserved exactly as scope history.
+        expected_digest = _delivery_scope_digest(body.get("scope"))
+        if decoded["scope_digest"] != expected_digest:
+            raise ConversionError("work delivery scope digest mismatch")
         if not (current.get("status") == "doing" and body["status"] == "doing"
                 and current.get("scope") == body.get("scope")):
             raise ConversionError("delivery binding requires doing-to-doing with unchanged scope")
@@ -779,14 +782,16 @@ def checked_delivery_binding(current: dict, body: dict, *, snapshot_lookup,
 
 
 def checked_completion_delivery(current: dict, bundle: dict | None) -> None:
-    """Require completion bundles that carry delivery to agree with transitions."""
-    bundle_has = isinstance(bundle, dict) and ("delivery" in bundle or "delivery_schema" in bundle)
-    if not bundle_has:
-        return
+    """Match completion delivery to its transition and current verified scope."""
     current_repr = "delivery_schema" in current or "delivery" in current
     if not current_repr:
         # Legacy chains carry delivery only inside old completion bundles;
         # their transitions have no new fields and stay replayable.
+        return
+    bundle_has = isinstance(bundle, dict) and ("delivery" in bundle or "delivery_schema" in bundle)
+    if current.get("status") == "done" and not bundle_has:
+        raise ConversionError("completion delivery schema is missing or invalid")
+    if not bundle_has:
         return
     if (type(bundle.get("delivery_schema")) is not int
             or bundle["delivery_schema"] != DELIVERY_SCHEMA_VERSION):
@@ -799,6 +804,18 @@ def checked_completion_delivery(current: dict, bundle: dict | None) -> None:
           or set(bundle["delivery"]) != set(DELIVERY_OBJECT_KEYS)
           or bundle["delivery"] != current_decoded):
         raise ConversionError("completion delivery does not match its transition")
+    if current.get("status") == "done":
+        try:
+            policy = recorded_policy(bundle)
+        except CompletionEvidenceError as exc:
+            raise ConversionError(str(exc)) from exc
+        if policy == VERIFIED_SNAPSHOT:
+            # Verified-snapshot done still requires the carried binding to
+            # name the current accepted scope; attested completion follows
+            # its own contract.
+            if (current_decoded is None
+                    or current_decoded["scope_digest"] != _delivery_scope_digest(current.get("scope"))):
+                raise ConversionError("work delivery scope digest mismatch")
 
 
 def check_transition_effect(current: dict, body: dict, *, replacement_wait: bool = False) -> None:

@@ -759,6 +759,50 @@ class WorkConversion(Fixture):
         self.assertEqual(json.loads(gate.stdout), {
             "project": self.project.name, "checked": 1, "matched": True})
 
+    def test_scope_history_binding_rebinds_after_scope_change(self):
+        from mizu.errors import Denied
+        item = self.make_item("scope-history", "Scope history item",
+                              "Scope history description", scope="team-a")
+        self.store.transition(item, expected_rev=1, status="doing", actor="worker")
+        snapshot = self.make_snapshot("scope-history-run")
+        self.store.transition(item, expected_rev=2, status="doing", actor="worker",
+                              snapshot_id=snapshot["id"])
+        bound = dict(self.store.get(item)["delivery"])
+        self.assertEqual(bound["binding_rev"], 3)
+        changed = self.store.transition(item, expected_rev=3, status="doing",
+                                        actor="worker", scope="team-b",
+                                        reason="Change accepted scope")
+        self.assertEqual(changed["scope"], "team-b")
+        self.assertEqual(changed["delivery"], bound)
+        with self.assertRaisesRegex(Denied, "scope delivery binding"):
+            self.store.transition(item, expected_rev=4, status="done", actor="worker",
+                                  reason="Finished", snapshot_id=snapshot["id"])
+        rebound = self.store.transition(item, expected_rev=4, status="doing",
+                                        actor="worker", snapshot_id=snapshot["id"])
+        self.assertEqual(rebound["scope"], "team-b")
+        self.assertNotEqual(rebound["delivery"], bound)
+        self.assertEqual(rebound["delivery"]["binding_rev"], 5)
+        done = self.store.transition(item, expected_rev=5, status="done", actor="worker",
+                                     reason="Finished", snapshot_id=snapshot["id"])
+        self.assertEqual(done["scope"], "team-b")
+
+        result = self.convert_chain_in_process(item)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        rows = [row for row in self.messages_in_process()
+                if row["body"].get("item") == item]
+        scoped = next(row for row in rows if row["body"].get("kind") == "transition"
+                      and row["body"].get("rev") == changed["rev"])
+        self.assertEqual(scoped["body"]["scope"], "team-b")
+        self.assertEqual(json.loads(scoped["body"]["delivery"]), bound)
+        viewed = self.view_in_process()
+        self.assertEqual(viewed.returncode, 0, viewed.stderr)
+        view = json.loads(viewed.stdout)["items"][0]
+        self.assertEqual((view["status"], view["scope"]), ("done", "team-b"))
+        gate = self.verify_conversion_in_process()
+        self.assertEqual(gate.returncode, 0, gate.stderr)
+        self.assertEqual(json.loads(gate.stdout), {
+            "project": self.project.name, "checked": 1, "matched": True})
+
     def test_converted_completion_proof_binds_the_stored_evidence(self):
         # Value-pin the digest independently of chain_body: a constant or
         # wrong-field digest must fail this test (reviewer seq 360).
