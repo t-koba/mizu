@@ -5,18 +5,9 @@ import hashlib
 
 from convert_work import WAIT_RESOLUTION_REASON, ConversionError, canonical
 from work_object_waits import exact_work_reader
+from work_wait_shapes import validate_code_change_wait as _validated_code_change_wait
 import work_transitions
 import work_view
-
-
-def _validated_code_change_wait(wait: object) -> dict:
-    """Validate the stored code_change shape without importing kernel policy."""
-    if (not isinstance(wait, dict) or wait.get("kind") != "code_change"
-            or set(wait) - {"kind", "digest", "smoke_refs"}
-            or not work_view.is_digest(wait.get("digest"))):
-        raise ConversionError("code-change waiter requires an exact code_change wait")
-    # work_view.parsed_wait has already validated optional smoke_refs.
-    return wait
 
 
 def build_code_change_resolution(queue_query: work_view.QueueQuery, waiter_id: str,
