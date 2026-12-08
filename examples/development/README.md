@@ -183,7 +183,22 @@ nothing here specially.
   for active work, charges each occurrence against a shared caller budget, and
   requires caller-supplied complete pair manifests. Filtered or incomplete
   catalogs, bad refs, missing pairs, or budget overflow refuse; this helper is
-  not wired into runtime retention or an authority switch. `work_ready.py`
+  not wired into runtime retention or an authority switch.
+- `work_ready.py` is an advisory, preparation-only projection; it does not
+  change lifecycle authority or work-item status.
+  ### Work-ready projection contract
+
+  The projection requires a global unfiltered
+  catalog (`item_filter` must be `None`); active work-item IDs and catalog
+  candidate IDs must each be unique, with duplicates rejected via
+  `ConversionError` before readiness observations. Missing or invalid required
+  budget/configuration raises `ConversionError` and never implies pending.
+  Exact injected lookups are `queue_query`, `snapshot_lookup`, `message_lookup`,
+  `ci_status_lookup`, `publication_ci_status_lookup` (branch from
+  `publication_ci_branch`), and `proposal_merged_status_lookup`; outside-fact
+  queue indexes come from the caller-supplied `queue_declarations` mapping and
+  doing capacity from the caller-supplied `capacity_limit`.
+  `work_ready.py`
   projects the globally catalogued no-wait cohort (role-visible open work
   and held doing work) plus a bounded, preparation-only `object_resolved`
   slice, a preparation-only exact `code_change` slice, a bounded,
