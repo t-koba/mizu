@@ -620,11 +620,14 @@ nothing here specially.
   capped at 64 for this mode. Each indexed row must be a live, immediate,
   authenticated operator request for that exact item. The view reports exact
   request ids, creation sequence/time, expected revision and reason, plus each
-  deterministic result id and any validated live outcome. Result receipts are
-  checked against the request and the exact current work thread with the shared
-  planner. A missing live result is only `result_state: not_present_at_read`,
-  never a pending or absence conclusion. Coverage is
-  `exact_item_request_index_only` with `source_coverage_proved: false`; removed,
+  deterministic result id and any validated live outcome. It also reports
+  `thread_found` and the current `{rev, status}` from that exact replayed thread
+  when present; false/null means no thread was observed in that read, not source
+  absence. Result receipts are checked against the request and thread with the
+  shared planner. A missing live result remains only
+  `result_state: not_present_at_read`; current state does not establish whether
+  a separate result was written. Coverage is `exact_item_request_index_only`
+  with `source_coverage_proved: false`; removed,
   delayed, malformed, mismatched or unexhausted evidence refuses all JSON.
   Request-index, result and work-thread observations are non-consuming but not
   atomic; rerun before acting. The mode does not post, acknowledge, remove, or

@@ -280,11 +280,15 @@ stable-view non-consuming query bounded by `--pages` (default 64, maximum 64).
 It validates every live immediate operator request against that exact item and
 reports request ids, sequence/time, expected revision and reason, plus the
 request's deterministic result id and a validated live outcome when present.
-Each live result is checked with the existing planner against the request and
-exact replayed work thread. A missing result is reported only as
-`result_state: not_present_at_read`, never inferred to be pending or absent at
-the source. The report uses `coverage: exact_item_request_index_only` and
-`source_coverage_proved: false`; removed, delayed, malformed, mismatched or
+It also returns `thread_found` and the current revision/status from that exact
+replayed thread when present; false/null means no thread was observed in that
+read, not source absence. Current state does not establish that a separate
+result was written. Each live result is checked with the existing planner
+against the request and exact replayed work thread. A missing result is reported
+only as `result_state: not_present_at_read`, never inferred to be pending
+or absent from the source. The report uses
+`coverage: exact_item_request_index_only` and `source_coverage_proved: false`;
+removed, delayed, malformed, mismatched or
 unexhausted evidence refuses the whole output. Request-index, result and work
 thread observations are non-consuming but not atomic; rerun before acting. The
 mode does not submit, acknowledge or remove messages, or change work state or

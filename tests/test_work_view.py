@@ -1762,7 +1762,13 @@ class WorkView(DevelopmentWorkFixture):
 
         lookup = lambda key: queue.message(key, "operator")
         thread = VIEW.project_thread(query, item, SCHEMA, message_lookup=lookup)
-        transition, stale_result = requests.plan_open_request(stale, thread, result=None)
+        transition, _ = requests.plan_open_request(pending, thread, result=None)
+        self.assertIsNotNone(transition)
+        queue.append("work", actor="role:worker", **transition)
+        applied_thread = VIEW.project_thread(query, item, SCHEMA, message_lookup=lookup)
+        self.assertEqual(applied_thread["item"]["status"], "open")
+        self.assertEqual(applied_thread["item"]["rev"], 4)
+        transition, stale_result = requests.plan_open_request(stale, applied_thread, result=None)
         self.assertIsNone(transition)
         self.assertEqual(stale_result["body"]["outcome"], "stale")
         stale_receipt = queue.append(requests.RESULTS, actor="role:worker", **stale_result)
@@ -1778,6 +1784,8 @@ class WorkView(DevelopmentWorkFixture):
         self.assertEqual(report["item"], item)
         self.assertEqual(report["coverage"], "exact_item_request_index_only")
         self.assertIs(report["source_coverage_proved"], False)
+        self.assertTrue(report["thread_found"])
+        self.assertEqual(report["current"], {"rev": 4, "status": "open"})
         self.assertEqual(report["request_count"], 2)
         by_id = {entry["id"]: entry for entry in report["requests"]}
         self.assertEqual(set(by_id), {pending_id, stale_id})
@@ -1790,12 +1798,27 @@ class WorkView(DevelopmentWorkFixture):
         self.assertEqual(by_id[stale_id]["result_id"], stale_receipt["id"])
         self.assertEqual(by_id[stale_id]["result_state"], "live")
         self.assertEqual(by_id[stale_id]["result"]["outcome"], "stale")
-        self.assertEqual(by_id[stale_id]["result"]["observed_rev"], 3)
+        self.assertEqual(by_id[stale_id]["result"]["observed_rev"], 4)
         self.assertEqual({name: queue._stored_head(name) for name in heads}, heads)
         self.assertEqual({(name, seq): queue.delivered(name, seq, "operator")
                           for name, head in heads.items() for seq in range(1, head + 1)},
                          deliveries)
         self.assertEqual(self.store.current(item), store_record)
+
+        # A request can be indexed before any exact work thread is observed.
+        # Keep that separate from the request's absent result and do not infer
+        # either item absence or request handling.
+        orphan_item, orphan_id = "wi_" + "d" * 32, "e" * 32
+        queue.append(requests.REQUESTS,
+                     {"item": orphan_item, "expected_rev": 1, "reason": "Inspect thread"},
+                     "operator", id=orphan_id)
+        orphan = self.view("--item", orphan_item, "--open-requests")
+        self.assertEqual(orphan.returncode, 0, orphan.stderr)
+        orphan_report = json.loads(orphan.stdout)["open_requests"]
+        self.assertFalse(orphan_report["thread_found"])
+        self.assertIsNone(orphan_report["current"])
+        self.assertEqual(orphan_report["request_count"], 1)
+        self.assertEqual(orphan_report["requests"][0]["result_state"], "not_present_at_read")
 
         # The exact item query sees removals; it refuses rather than hiding them.
         queue.remove(pending["id"], "operator")

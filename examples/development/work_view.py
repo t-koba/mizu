@@ -36,11 +36,15 @@ source-bound check. ``--status`` cannot be combined with ``--item`` or
 ``--open-requests`` is selected. ``--open-requests`` requires one ``--item`` and
 uses the exact ``work_open_requests.body.item`` index, with an exhaustive
 stable-view query bounded by ``--pages`` (default 64, maximum 64). It lists
-request ids and validated deterministic result summaries; an absent result is
-reported only as ``not_present_at_read``, never as pending or source absence.
-The request index query is non-consuming, but its result point reads and work
-thread validation are not one atomic snapshot. Coverage is only that exact item
-index and never proves source-wide request coverage. ``--open-request-result``
+request ids and validated deterministic result summaries, plus the current
+revision/status from the exact replayed item thread when present. A missing
+thread is only ``thread_found: false``/``current: null`` at this read, not proof
+of source absence. A missing result is only ``not_present_at_read``, never
+pending or source absence; current work state does not establish whether the
+separate result was written. The request index query is non-consuming, but its
+result point reads and work thread replay are not one atomic snapshot. Coverage is limited to that exact item index and selected thread; it
+never proves source-wide request coverage.
+``--open-request-result``
 continues to inspect one exact request id. Each full-history budget page covers
 at most 512 work rows through the
 non-consuming public ``query_queue`` interface: at most 512 query pages per
@@ -561,7 +565,7 @@ def parser() -> argparse.ArgumentParser:
     cli_parser.add_argument("--wait-results", action="store_true",
                             help="Requires --item; report only current live wait result candidates")
     cli_parser.add_argument("--open-requests", action="store_true",
-                            help="With --item, list exact operator requests and validated results")
+                            help="With --item, list exact requests, current item summary, and validated results")
     cli_parser.add_argument("--open-request-result", metavar="REQUEST_ID", default=None,
                             help="Inspect one exact operator open-request result without delivery")
     cli_parser.add_argument("--status", choices=status_choices(),
@@ -2280,7 +2284,7 @@ def _open_request_index_rows(item: str, queue_query: QueueQuery,
 def open_requests_report(item: str, queue_query: QueueQuery, schema: dict,
                          message_lookup: FactLookup | None, *, page_limit: int = MAX_PAGES,
                          snapshot_lookup: FactLookup | None = None) -> dict:
-    """List one item's exact operator requests and any validated live results."""
+    """List exact requests/results beside the current validated thread summary."""
     if not isinstance(item, str) or not ITEM_ID.fullmatch(item):
         raise ConversionError("malformed work item id")
     if type(page_limit) is not int or not 1 <= page_limit <= MAX_PAGES:
@@ -2309,9 +2313,9 @@ def open_requests_report(item: str, queue_query: QueueQuery, schema: dict,
         result = _optional_open_request_message(message_lookup, result_id)
         requests.append((request, body, row, result_id, result))
 
-    thread = (project_thread(queue_query, item, schema,
-                             snapshot_lookup=snapshot_lookup, message_lookup=message_lookup)
-              if any(result is not None for _, _, _, _, result in requests) else None)
+    thread = project_thread(queue_query, item, schema,
+                            snapshot_lookup=snapshot_lookup, message_lookup=message_lookup)
+    current = thread["item"] if thread is not None else None
     entries = []
     for request, body, row, result_id, result in requests:
         result_state, summary = _summarize_open_request_result(request, thread, result)
@@ -2320,6 +2324,9 @@ def open_requests_report(item: str, queue_query: QueueQuery, schema: dict,
                         "result_id": result_id, "result_state": result_state, "result": summary})
     return {"item": item, "coverage": "exact_item_request_index_only",
             "source_coverage_proved": False, "request_view_at": view_at,
+            "thread_found": thread is not None,
+            "current": ({"rev": current["rev"], "status": current["status"]}
+                        if current is not None else None),
             "request_count": len(entries), "requests": entries}
 
 
