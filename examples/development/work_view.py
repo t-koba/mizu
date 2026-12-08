@@ -340,9 +340,16 @@ from convert_work import (
     origin_field, reject_constant, scope_field, smoke_refs_field, timestamp, validate,
 )
 
-from mizu.completion_evidence import (
-    HOLDER_ATTESTATION, VERIFIED_SNAPSHOT, recorded_policy, validate_attestation,
-)
+if __package__:
+    from .work_completion_evidence import (
+        HOLDER_ATTESTATION, VERIFIED_SNAPSHOT, CompletionEvidenceError,
+        recorded_policy, validate_attestation,
+    )
+else:
+    from work_completion_evidence import (
+        HOLDER_ATTESTATION, VERIFIED_SNAPSHOT, CompletionEvidenceError,
+        recorded_policy, validate_attestation,
+    )
 from mizu.errors import Denied, MizuError
 from mizu.fs import DIGEST
 from mizu.kernel.query import MAX_IN_VALUES
@@ -769,7 +776,7 @@ def checked_completion_bundle(body: dict) -> dict | None:
         policy = recorded_policy(bundle)
         if policy == HOLDER_ATTESTATION:
             validate_attestation(evidence)
-    except Denied as exc:
+    except CompletionEvidenceError as exc:
         raise ConversionError(str(exc)) from exc
     if policy == VERIFIED_SNAPSHOT and evidence is not None:
         raise ConversionError(f"{policy}: inline evidence is not accepted")

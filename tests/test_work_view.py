@@ -23,9 +23,6 @@ from unittest.mock import call, patch
 
 import support  # noqa: F401  (puts src on the path)
 from support import DevelopmentWorkFixture, bind_delivery
-from mizu.completion_evidence import (
-    HOLDER_ATTESTATION, MAX_EVIDENCE_BYTES, MAX_EVIDENCE_DEPTH, VERIFIED_SNAPSHOT,
-)
 from mizu.config import load
 from mizu.errors import Denied
 from mizu.fs import canonical
@@ -69,6 +66,9 @@ def load_view():
 
 VIEW = load_view()
 with patch("sys.path", [str(VIEW_SCRIPT.parent), *sys.path]):
+    from work_completion_evidence import (  # noqa: E402 (loaded with work_view)
+        HOLDER_ATTESTATION, MAX_EVIDENCE_BYTES, MAX_EVIDENCE_DEPTH, VERIFIED_SNAPSHOT,
+    )
     import work_catalog as WORK_CATALOG  # noqa: E402 (loaded with work_view)
 import convert_work as CONVERTER  # noqa: E402 (loaded with work_view)
 from work_wait_results import MAX_DETAIL, QUEUE as RESULTS, build_result  # noqa: E402 (loaded with work_view)

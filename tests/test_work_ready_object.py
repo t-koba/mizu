@@ -8,7 +8,6 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from mizu.completion_evidence import VERIFIED_SNAPSHOT
 from mizu.fs import canonical
 from mizu.kernel import parse_queues
 from mizu.kernel.queue_query import query_queue
@@ -30,6 +29,7 @@ def _load(name):
 work_ready = _load("work_ready")
 work_lineage = _load("work_lineage")
 work_view = _load("work_view")
+VERIFIED_SNAPSHOT = _load("work_completion_evidence").VERIFIED_SNAPSHOT
 
 WAITER = "wi_" + "0" * 32
 TARGET_A = "wi_" + "a" * 32
