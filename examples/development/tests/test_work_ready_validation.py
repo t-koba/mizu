@@ -42,6 +42,18 @@ class RevisionCeilingTests(unittest.TestCase):
             _row(entry)
 
 
+class TitleCeilingTests(unittest.TestCase):
+    def test_title_ceiling_matches_convert_work(self):
+        self.assertEqual(convert_work.MAX_TITLE, 200)
+        self.assertEqual(work_ready.MAX_TITLE, convert_work.MAX_TITLE)
+        entry = candidate()
+        entry["view"]["title"] = "x" * convert_work.MAX_TITLE
+        _row(entry)
+        entry["view"]["title"] = "x" * (convert_work.MAX_TITLE + 1)
+        with self.assertRaises(ConversionError):
+            _row(entry)
+
+
 class ValidationOrderingTests(unittest.TestCase):
     def test_invalid_cursor_and_catalog_fail_before_snapshot_lookup(self):
         calls = []
