@@ -150,6 +150,7 @@ REVISION_FILE = re.compile(r"(?:[2-9]|[1-9][0-9]{1,2})\.json\Z")
 TEMP_FILE = re.compile(r"\.new-[A-Za-z0-9_]{8}\Z")
 STATUSES = frozenset({"open", "doing", "blocked", "done", "dropped"})
 CHAIN_EVENT_KINDS = frozenset({"item", "transition", "wait", "completion"})
+MAX_ORIGIN_CHARS = 512
 MAX_ORIGIN_MESSAGE_CHARS = 4096
 MAX_SCOPE_CHARS = 4000
 PREVIEW_KEYS = frozenset({"description_preview", "scope_preview", "reason_preview"})
@@ -803,12 +804,12 @@ def origin_field(value: object) -> None:
     if value is None:
         return
     if isinstance(value, str):
-        if not 1 <= len(value) <= 512 or not value.strip() or "\x00" in value:
+        if not 1 <= len(value) <= MAX_ORIGIN_CHARS or not value.strip() or "\x00" in value:
             raise ConversionError("work-item origin is malformed")
         return
     if isinstance(value, dict):
         try:
-            if len(canonical(value)) <= 512:
+            if len(canonical(value)) <= MAX_ORIGIN_CHARS:
                 return
         except (ValueError, TypeError, RecursionError):
             pass

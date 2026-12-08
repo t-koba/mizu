@@ -7,8 +7,14 @@ import hashlib
 import heapq
 import re
 
-from convert_work import ConversionError, ITEM_ID, MESSAGE_ID, canonical, timestamp
-from mizu.work_item_seed import MAX_ORIGIN_CHARS
+from convert_work import (
+    MAX_ORIGIN_CHARS,
+    ConversionError,
+    ITEM_ID,
+    MESSAGE_ID,
+    canonical,
+    timestamp,
+)
 from work_wait_shapes import (
     validate_code_change_wait,
     validate_deadline_wait,
