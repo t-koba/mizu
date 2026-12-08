@@ -495,7 +495,7 @@ nothing here specially.
 - `work_view.py` is the operator-run proof reader for those messages:
   `python3 examples/development/work_view.py PROJECT [--pages N] [--status STATE]`,
   `python3 examples/development/work_view.py PROJECT --catalog [--pages N] [--item wi_<32hex>]`,
-  `python3 examples/development/work_view.py PROJECT --item wi_<32hex> [--deliveries [--deliveries-for PRINCIPAL]]`,
+  `python3 examples/development/work_view.py PROJECT --item wi_<32hex> [--deliveries [--deliveries-for PRINCIPAL | --delivery-audit]]`,
   `python3 examples/development/work_view.py PROJECT --item wi_<32hex> --thread-audit`,
   `python3 examples/development/work_view.py PROJECT --item wi_<32hex> --object-wait-liveness`,
   `python3 examples/development/work_view.py PROJECT --item wi_<32hex> --object-wait-resolution-plan`,
@@ -537,7 +537,15 @@ nothing here specially.
   selected item, and refuses the whole output with no JSON when the target is
   unauthorized, unreadable, or otherwise unavailable (never inferred as
   undelivered). The audited output adds explicit `target` and `authorization`
-  labels; without it no cross-principal visibility occurs.
+  labels; without it no cross-principal visibility occurs. Instead,
+  `--delivery-audit` together with `--deliveries` reports the operator's own
+  events and every target configured for `operator` in the exact queue's
+  `delivery_audit` policy. It preflights all targets' read grants and refuses
+  the whole report if any target is unavailable; output coverage is only the
+  selected thread and those configured targets, not source-wide delivery or
+  acknowledgement evidence. The list may be empty, meaning no cross-principal
+  targets are configured, not that no deliveries occurred. The two audit
+  options cannot be combined.
   `--thread-audit` requires one `--item` and excludes other view modes. It
   returns a body-free `thread_audit` summary containing current revision/status,
   event count and exact event ids/sequences/refs/kind/revision/status, plus the

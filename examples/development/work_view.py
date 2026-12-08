@@ -4,7 +4,7 @@ The CLI is an operator-only userland proof, not a product command or runtime pat
 
     python3 examples/development/work_view.py PROJECT [--pages N] [--status STATE]
     python3 examples/development/work_view.py PROJECT --catalog [--pages N] [--item WI_ID]
-    python3 examples/development/work_view.py PROJECT --item WI_ID [--deliveries [--deliveries-for PRINCIPAL]]
+    python3 examples/development/work_view.py PROJECT --item WI_ID [--deliveries [--deliveries-for PRINCIPAL | --delivery-audit]]
     python3 examples/development/work_view.py PROJECT --item WI_ID --object-wait-liveness
     python3 examples/development/work_view.py PROJECT --item WI_ID --object-wait-resolution-plan
     python3 examples/development/work_view.py PROJECT --item WI_ID --outside-fact-liveness
@@ -63,13 +63,19 @@ Unauthorized, unreadable, or otherwise unavailable targets are never reported
 as undelivered: the entire output is refused with no JSON. The audited output
 adds explicit ``target`` and ``authorization`` labels:
 ``{"actor": "operator", "target": ..., "authorization": "delivery_audit",
-"coverage": ..., "events": ...}``. Without ``--deliveries-for`` only the
-requester's own facts are reported and no cross-principal visibility occurs.
+"coverage": ..., "events": ...}``. ``--delivery-audit`` instead reports the
+requester's own facts plus each configured authorized target for the same
+selected thread; every target is preflighted and any unavailable target refuses
+the whole report. Its coverage is limited to those configured targets and
+selected thread events, never source-wide delivery or acknowledgement evidence.
+Without either audit option only the requester's own facts are reported and no
+cross-principal visibility occurs.
 ``MIZU_CONFIG`` and
 ``PYTHONPATH`` are handled by the CLI helper in ``convert_work.py``.
 
 ``--object-wait-liveness`` requires ``--item`` and excludes ``--catalog``,
-``--status``, ``--deliveries`` (including ``--deliveries-for``), ``--pages``,
+``--status``, ``--deliveries`` (including ``--deliveries-for`` or
+``--delivery-audit``), ``--pages``,
 ``--object-wait-resolution-plan``, ``--outside-fact-liveness``,
 ``--outside-fact-resolution-plan`` and ``--code-change-resolution-plan`` (with
 ``--current-snapshot``). It uses
@@ -81,7 +87,8 @@ absence. Invalid or unavailable evidence refuses the output. The reads are
 non-consuming and not atomic across threads; the result is not a resolution proof.
 
 ``--object-wait-resolution-plan`` requires the blocked waiter's ``--item`` and
-excludes ``--catalog``, ``--status``, ``--deliveries`` (including ``--deliveries-for``),
+excludes ``--catalog``, ``--status``, ``--deliveries`` (including
+``--deliveries-for`` or ``--delivery-audit``),
 ``--pages``,
 ``--object-wait-liveness``, ``--outside-fact-liveness``,
 ``--outside-fact-resolution-plan`` and ``--code-change-resolution-plan``. It uses the same bounded, non-consuming exact
@@ -94,7 +101,8 @@ explicit holder action. On refusal, retry from the beginning. The plan does not
 append a transition, resolve the wait or prove a status change.
 
 ``--outside-fact-liveness`` requires the blocked waiter's ``--item`` and
-excludes ``--catalog``, ``--status``, ``--deliveries`` (including ``--deliveries-for``),
+excludes ``--catalog``, ``--status``, ``--deliveries`` (including
+``--deliveries-for`` or ``--delivery-audit``),
 ``--pages``, ``--object-wait-liveness``, ``--object-wait-resolution-plan``,
 ``--outside-fact-resolution-plan`` and ``--code-change-resolution-plan``.
 It replays the blocked waiter through the exact work-item index, then queries
@@ -118,7 +126,8 @@ non-consuming and not atomic across queues; the candidate is diagnostic only,
 not truth or a resolution proof.
 
 ``--outside-fact-resolution-plan`` requires the blocked waiter's ``--item`` and
-excludes ``--catalog``, ``--status``, ``--deliveries`` (including ``--deliveries-for``),
+excludes ``--catalog``, ``--status``, ``--deliveries`` (including
+``--deliveries-for`` or ``--delivery-audit``),
 ``--pages``, ``--object-wait-liveness``, ``--object-wait-resolution-plan``,
 ``--outside-fact-liveness`` and ``--code-change-resolution-plan``. It replays that one waiter through the exact work-item
 index, then requires the same currently matching single due live ``host``/``operator``
@@ -141,7 +150,7 @@ status change.
 
 ``--code-change-resolution-plan`` requires the blocked waiter's ``--item`` with
 an explicitly selected ``--current-snapshot`` snapshot id and excludes
-``--catalog``, ``--status``, ``--deliveries`` (including ``--deliveries-for``),
+``--catalog``, ``--status``, ``--deliveries`` (including ``--deliveries-for`` or ``--delivery-audit``),
 ``--pages``, ``--object-wait-liveness``, ``--object-wait-resolution-plan``,
 ``--outside-fact-liveness``, ``--outside-fact-resolution-plan`` and
 ``--wait-results``. The selected snapshot id must match the current published
@@ -164,7 +173,7 @@ neither external truth nor proof until appended by an authorized writer and
 queue-replayed; it does not append, resolve the wait or prove a status change.
 
 ``--wait-results`` requires exactly one held waiter ``--item`` and excludes
-``--catalog``, ``--status``, ``--deliveries`` (including ``--deliveries-for``),
+``--catalog``, ``--status``, ``--deliveries`` (including ``--deliveries-for`` or ``--delivery-audit``),
 ``--pages``, ``--object-wait-liveness``, ``--object-wait-resolution-plan``,
 ``--outside-fact-liveness``, ``--outside-fact-resolution-plan`` and ``--code-change-resolution-plan``. It replays that one
 waiter through the exact work-item index, requires a current held ``blocked`` or
@@ -430,6 +439,8 @@ def parser() -> argparse.ArgumentParser:
     cli_parser.add_argument("--deliveries-for", metavar="PRINCIPAL", default=None,
                             help="With --deliveries and --item, show named audit target's delivery facts "
                             "where the work queue's delivery_audit authorizes operator (operator-only)")
+    cli_parser.add_argument("--delivery-audit", action="store_true",
+                            help="With --deliveries and --item, show own and all configured audit-target facts")
     cli_parser.add_argument("--object-wait-liveness", action="store_true",
                             help="Requires --item; report only object-wait liveness")
     cli_parser.add_argument("--object-wait-resolution-plan", action="store_true",
@@ -2086,6 +2097,30 @@ def appendable_tail(thread: object) -> dict:
     return row
 
 
+def _delivery_audit_targets(store, actor: str):
+    """Return the exact configured delivery-audit targets after read preflight."""
+    from mizu.kernel.queues import PRINCIPAL, allows
+
+    try:
+        work_declaration = store.queues[QUEUE]
+        targets = work_declaration.delivery_audit.get(actor, ())
+    except Exception as exc:
+        raise ConversionError("delivery audit is unavailable: " + bounded(exc)) from exc
+    if not allows(work_declaration.read, actor):
+        raise ConversionError("delivery audit read grant is unavailable")
+    if not isinstance(targets, tuple):
+        raise ConversionError("delivery audit target configuration is malformed")
+    seen = set()
+    for target in targets:
+        if (not isinstance(target, str) or PRINCIPAL.fullmatch(target) is None
+                or target == "role:*" or target == actor or target in seen):
+            raise ConversionError("delivery audit target configuration is malformed")
+        if not allows(work_declaration.read, target):
+            raise ConversionError("delivery audit read grant is unavailable")
+        seen.add(target)
+    return targets
+
+
 def _thread_deliveries(queue_query: QueueQuery, item: str, thread: dict | None, *,
                        actor: str, own_delivery: Callable[[int], bool],
                        target: str | None = None,
@@ -2267,7 +2302,7 @@ def main(argv: list[str] | None = None) -> int:
                     or args.wait_results):
                 raise ConversionError(
                     "--object-wait-resolution-plan cannot be combined with --catalog, --status, "
-                    "--deliveries, --deliveries-for, --pages, --object-wait-liveness, "
+                    "--deliveries, --deliveries-for, --delivery-audit, --pages, --object-wait-liveness, "
                     "--outside-fact-liveness, --outside-fact-resolution-plan, "
                     "--code-change-resolution-plan, --current-snapshot or --wait-results")
         if args.object_wait_liveness:
@@ -2280,7 +2315,7 @@ def main(argv: list[str] | None = None) -> int:
                     or args.current_snapshot is not None or args.wait_results):
                 raise ConversionError(
                     "--object-wait-liveness cannot be combined with --catalog, --status, "
-                    "--deliveries, --deliveries-for, --object-wait-resolution-plan, "
+                    "--deliveries, --deliveries-for, --delivery-audit, --object-wait-resolution-plan, "
                     "--outside-fact-liveness, --outside-fact-resolution-plan, "
                     "--code-change-resolution-plan, --current-snapshot or --wait-results")
         if args.outside_fact_liveness:
@@ -2294,7 +2329,7 @@ def main(argv: list[str] | None = None) -> int:
                     or args.wait_results):
                 raise ConversionError(
                     "--outside-fact-liveness cannot be combined with --catalog, --status, "
-                    "--deliveries, --deliveries-for, --pages, --object-wait-liveness, "
+                    "--deliveries, --deliveries-for, --delivery-audit, --pages, --object-wait-liveness, "
                     "--object-wait-resolution-plan, --outside-fact-resolution-plan, "
                     "--code-change-resolution-plan, --current-snapshot or --wait-results")
         if args.outside_fact_resolution_plan:
@@ -2308,7 +2343,7 @@ def main(argv: list[str] | None = None) -> int:
                     or args.wait_results):
                 raise ConversionError(
                     "--outside-fact-resolution-plan cannot be combined with --catalog, --status, "
-                    "--deliveries, --deliveries-for, --pages, --object-wait-liveness, "
+                    "--deliveries, --deliveries-for, --delivery-audit, --pages, --object-wait-liveness, "
                     "--object-wait-resolution-plan, --outside-fact-liveness, "
                     "--code-change-resolution-plan, --current-snapshot or --wait-results")
         if args.code_change_resolution_plan:
@@ -2323,7 +2358,7 @@ def main(argv: list[str] | None = None) -> int:
                     or args.outside_fact_resolution_plan or args.wait_results):
                 raise ConversionError(
                     "--code-change-resolution-plan cannot be combined with --catalog, --status, "
-                    "--deliveries, --deliveries-for, --pages, --object-wait-liveness, "
+                    "--deliveries, --deliveries-for, --delivery-audit, --pages, --object-wait-liveness, "
                     "--object-wait-resolution-plan, --outside-fact-liveness, "
                     "--outside-fact-resolution-plan or --wait-results")
         if args.current_snapshot is not None and not args.code_change_resolution_plan:
@@ -2339,7 +2374,7 @@ def main(argv: list[str] | None = None) -> int:
                     or args.current_snapshot is not None):
                 raise ConversionError(
                     "--wait-results cannot be combined with --catalog, --status, "
-                    "--deliveries, --deliveries-for, --pages, --object-wait-liveness, "
+                    "--deliveries, --deliveries-for, --delivery-audit, --pages, --object-wait-liveness, "
                     "--object-wait-resolution-plan, --outside-fact-liveness, "
                     "--outside-fact-resolution-plan, --code-change-resolution-plan "
                     "or --current-snapshot")
@@ -2349,6 +2384,10 @@ def main(argv: list[str] | None = None) -> int:
             raise ConversionError("--deliveries-for requires --deliveries")
         if args.deliveries_for is not None and args.item is None:
             raise ConversionError("--deliveries-for requires --item")
+        if args.delivery_audit and not args.deliveries:
+            raise ConversionError("--delivery-audit requires --deliveries")
+        if args.delivery_audit and args.deliveries_for is not None:
+            raise ConversionError("--delivery-audit cannot be combined with --deliveries-for")
         if args.deliveries_for is not None:
             from mizu.kernel.queues import PRINCIPAL as _CLI_PRINCIPAL
             if (not isinstance(args.deliveries_for, str)
@@ -2363,9 +2402,10 @@ def main(argv: list[str] | None = None) -> int:
         if args.item is not None and args.status is not None:
             raise ConversionError("--status cannot be combined with --item")
         if args.catalog and (args.status is not None or args.deliveries
-                             or args.deliveries_for is not None):
+                             or args.deliveries_for is not None or args.delivery_audit):
             raise ConversionError(
-                "--catalog cannot be combined with --status, --deliveries or --deliveries-for")
+                "--catalog cannot be combined with --status, --deliveries, --deliveries-for "
+                "or --delivery-audit")
         if args.item is not None and args.pages is not None and not args.catalog:
             raise ConversionError("--item cannot be combined with --pages outside catalog mode")
         pages = integer(args.pages if args.pages is not None else MAX_PAGES,
@@ -2486,25 +2526,38 @@ def main(argv: list[str] | None = None) -> int:
             if args.thread_audit:
                 output = {"project": args.project,
                           "thread_audit": thread_audit_report(thread, args.item)}
-            elif args.deliveries_for is not None and thread is None:
+            elif (args.deliveries_for is not None or args.delivery_audit) and thread is None:
                 raise ConversionError("work thread evidence unavailable for delivery audit")
             elif args.deliveries:
                 def own_delivery(seq):
                     return fact_project().kernel_queues.delivered(QUEUE, seq, actor)
 
-                if args.deliveries_for is None:
+                if args.delivery_audit:
+                    store = fact_project().kernel_queues
+                    authorized = _delivery_audit_targets(store, actor)
+                    own = _thread_deliveries(queue_query, args.item, thread, actor=actor,
+                                             own_delivery=own_delivery)
+                    targets = []
+                    for audit_target in authorized:
+                        def audit_delivery(seq, principal=audit_target):
+                            return store.delivered(QUEUE, seq, principal)
+
+                        report = _thread_deliveries(
+                            queue_query, args.item, thread, actor=actor, target=audit_target,
+                            own_delivery=own_delivery, audit_delivery=audit_delivery,
+                            authorized_targets=authorized)
+                        targets.append({"target": audit_target, "events": report["events"]})
+                    output = {"project": args.project, "thread": thread, "deliveries": {
+                        "actor": actor, "authorization": "delivery_audit",
+                        "coverage": "selected_thread_events_and_configured_targets_only",
+                        "source_coverage_proved": False, "events": own["events"],
+                        "targets": targets}}
+                elif args.deliveries_for is None:
                     output = {"project": args.project, "thread": thread, "deliveries":
                               _thread_deliveries(queue_query, args.item, thread, actor=actor,
                                                  own_delivery=own_delivery)}
                 else:
                     from mizu.kernel.queues import PRINCIPAL as _AUDIT_PRINCIPAL
-                    from mizu.kernel.queues import allows as _allows
-                    store = fact_project().kernel_queues
-                    try:
-                        work_declaration = store.queues[QUEUE]
-                    except Exception as exc:
-                        raise ConversionError(
-                            "delivery audit is unavailable: " + bounded(exc)) from exc
                     audit_target = args.deliveries_for
                     if (not isinstance(audit_target, str)
                             or _AUDIT_PRINCIPAL.fullmatch(audit_target) is None
@@ -2513,18 +2566,12 @@ def main(argv: list[str] | None = None) -> int:
                     if audit_target == actor:
                         raise ConversionError(
                             "work delivery audit target must differ from the requester")
-                    try:
-                        authorized = tuple(work_declaration.delivery_audit.get(actor, ()))
-                    except Exception as exc:
-                        raise ConversionError(
-                            "delivery audit is unavailable: " + bounded(exc)) from exc
+                    store = fact_project().kernel_queues
+                    authorized = _delivery_audit_targets(store, actor)
                     if audit_target not in authorized:
                         raise ConversionError(
                             "delivery audit for principal " + bounded(audit_target)
                             + " is not authorized")
-                    if (not _allows(work_declaration.read, actor)
-                            or not _allows(work_declaration.read, audit_target)):
-                        raise ConversionError("delivery audit read grant is unavailable")
 
                     def audit_delivery(seq):
                         return store.delivered(QUEUE, seq, audit_target)

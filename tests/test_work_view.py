@@ -978,6 +978,73 @@ class WorkView(DevelopmentWorkFixture):
         next_read = queue.read("work", "operator", limit=1, unit="fixture")
         self.assertEqual([event["id"] for event in next_read["messages"]], [tail["id"]])
 
+    def test_audit_all_configured_delivery_targets_without_consuming(self):
+        config = self.file.read_text(encoding="utf-8")
+        grant = 'operator = ["role:worker"]\n'
+        self.assertEqual(config.count(grant), 1)
+        configured = config.replace(
+            grant, 'operator = ["role:worker", "role:auditor"]\n', 1)
+        self.file.write_text(configured, encoding="utf-8")
+        self.config = load(self.file)
+        self.project = Project(self.config, self.project.name)
+        self.store = self.project.work_items
+        queue = self.project.kernel_queues
+        seed = row("item", ITEM_A, 1, 1)
+        tail = row("transition", ITEM_A, 2, 2, status="doing", holder="role:worker")
+        for event in (seed, tail):
+            queue.append("work", event["body"], "role:worker", id=event["id"], refs=event["refs"])
+        queue.read("work", "operator", limit=1, unit="fixture")
+        queue.read("work", "role:auditor", limit=1, unit="fixture")
+        delivery = self.project.root / "queues" / "work" / "delivery"
+        before = {path: path.read_bytes() for path in delivery.rglob("*.json")}
+        heads = {name: queue._stored_head(name) for name in ("work",)}
+        records = self.store.current_items()
+
+        result = self.view("--item", ITEM_A, "--deliveries", "--delivery-audit")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        rendered = json.loads(result.stdout)
+        deliveries = rendered["deliveries"]
+        def expected_events(*values):
+            return [{"id": event["id"], "delivered": delivered}
+                    for event, delivered in zip((seed, tail), values)]
+        self.assertEqual(deliveries, {
+            "actor": "operator", "authorization": "delivery_audit",
+            "coverage": "selected_thread_events_and_configured_targets_only",
+            "source_coverage_proved": False,
+            "events": expected_events(True, False),
+            "targets": [
+                {"target": "role:auditor", "events": expected_events(True, False)},
+                {"target": "role:worker", "events": expected_events(True, True)},
+            ],
+        })
+        self.assertEqual({path: path.read_bytes() for path in delivery.rglob("*.json")}, before)
+        self.assertEqual({name: queue._stored_head(name) for name in heads}, heads)
+        self.assertEqual(self.store.current_items(), records)
+
+        missing_deliveries = self.view("--item", ITEM_A, "--delivery-audit")
+        self.assertEqual(missing_deliveries.returncode, 1)
+        self.assertEqual(missing_deliveries.stdout, "")
+        self.assertIn("requires --deliveries", missing_deliveries.stderr)
+        mixed_audits = self.view("--item", ITEM_A, "--deliveries", "--delivery-audit",
+                                 "--deliveries-for", "role:worker")
+        self.assertEqual(mixed_audits.returncode, 1)
+        self.assertEqual(mixed_audits.stdout, "")
+        self.assertIn("cannot be combined", mixed_audits.stderr)
+
+        read_grant = 'read = ["role:*", "operator", "host"]\n'
+        self.assertEqual(configured.count(read_grant), 1)
+        unreadable = configured.replace(
+            read_grant, 'read = ["operator", "host", "role:worker"]\n', 1)
+        self.file.write_text(unreadable, encoding="utf-8")
+        try:
+            denied = self.view("--item", ITEM_A, "--deliveries", "--delivery-audit")
+            self.assertEqual(denied.returncode, 1)
+            self.assertEqual(denied.stdout, "")
+            self.assertIn("requires queue read access", denied.stderr)
+        finally:
+            self.file.write_text(config, encoding="utf-8")
+        self.assertEqual({path: path.read_bytes() for path in delivery.rglob("*.json")}, before)
+
     def test_audit_deliveries_denies_unauthorized_target_without_leakage(self):
         queue = self.project.kernel_queues
         seed = row("item", ITEM_A, 1, 1)
