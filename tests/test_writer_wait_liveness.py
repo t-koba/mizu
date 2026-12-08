@@ -380,6 +380,62 @@ class WriterCiWaitTests(CiWaitFixture):
         self.assertIs(_writer_wait_sources(
             self.project, self.config.roles["worker"]), None)
 
+    def test_exact_request_index_uses_configured_policy_and_caches_same_pair(self):
+        self.block(key="exact-index-one")
+        self.block(key="exact-index-two")
+        observations = []
+        exact_request_state = CiRequests.exact_request_state
+
+        def observe(store, publication_id, sha):
+            observations.append((store.policy, publication_id, sha))
+            return exact_request_state(store, publication_id, sha)
+
+        with patch.object(CiRequests, "daily",
+                          side_effect=AssertionError("global request scan")), \
+                patch.object(CiRequests, "exact_request_state", autospec=True,
+                             side_effect=observe) as exact:
+            self.assertIs(_writer_wait_sources(
+                self.project, self.config.roles["worker"]), None)
+
+        self.assertEqual(observations, [(self.config.ci_requests,
+                                        self.receipt["publication_id"], SHA)])
+        exact.assert_called_once()
+
+    def test_exact_request_state_mapping_is_fail_closed(self):
+        self.block()
+        identity = "a" * 64
+        cases = (
+            ("unresolved", [identity], True),
+            ("resolved", [identity], True),
+            ("not_dispatched", [identity], None),
+            ("not_requested", [], None),
+            ("unknown", [identity], None),
+            ("unresolved", [], None),
+            ("resolved", ["invalid"], None),
+            ("unresolved", [identity, identity], None),
+        )
+        for state, request_ids, expected in cases:
+            result = {"state": state, "request_ids": request_ids, "truncated": False}
+            with self.subTest(state=state, request_ids=request_ids), \
+                    patch.object(CiRequests, "daily",
+                                 side_effect=AssertionError("global request scan")), \
+                    patch.object(CiRequests, "exact_request_state", return_value=result):
+                self.assertIs(_writer_wait_sources(
+                    self.project, self.config.roles["worker"]), expected)
+
+        malformed = {"state": "resolved", "request_ids": [identity]}
+        with patch.object(CiRequests, "daily",
+                          side_effect=AssertionError("global request scan")), \
+                patch.object(CiRequests, "exact_request_state", return_value=malformed):
+            self.assertIsNone(_writer_wait_sources(
+                self.project, self.config.roles["worker"]))
+        with patch.object(CiRequests, "daily",
+                          side_effect=AssertionError("global request scan")), \
+                patch.object(CiRequests, "exact_request_state",
+                             side_effect=OSError("unreadable request index")):
+            self.assertIsNone(_writer_wait_sources(
+                self.project, self.config.roles["worker"]))
+
     def test_unknown_ci_inventory_records_unknown_only_for_its_holder(self):
         self.block(key="other-unknown", actor="reviewer")
         args = {"outcome": "wait", "summary": "Waiting on external results",

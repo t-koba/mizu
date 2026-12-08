@@ -7,7 +7,7 @@ Runtime re-exports these helpers to preserve its established call seam.
 from __future__ import annotations
 
 from . import ci_waits, prompt_sections
-from .ci_requests import CiRequests
+from .ci_requests import CiRequests, MAX_EXACT_REQUEST_IDS
 from .config import wait_writer_roles
 from .errors import Busy, Denied, LimitExceeded
 from .fs import DIGEST
@@ -104,8 +104,10 @@ def _writer_wait_sources(project, role, *, releases=()) -> bool | None:
     Holder-only waits are ordinary ready work through the ready set, never an
     external source here: the blocked-item status projection already reclassifies
     them as open, so only genuinely external pending waits can report liveness.
-    No adapter calls or inferred remote completion. Incomplete inventories can
-    prove positive liveness, never absence.
+    CI request evidence is read by exact publication/SHA through its bounded
+    index, using configured limits; this probe never scans the global request
+    listing, calls an adapter, or infers remote completion. Incomplete inventories
+    can prove positive liveness, never absence.
     """
     try:
         unknown = False
@@ -129,7 +131,8 @@ def _writer_wait_sources(project, role, *, releases=()) -> bool | None:
                          and blocked.get("truncated") is False
                          and blocked.get("diagnostic") is None)
         unknown |= not page_complete
-        requests = None
+        request_store = None
+        request_states = {}
         for row in blocked["items"]:
             if row.get("holder") != role.name:
                 continue
@@ -151,18 +154,32 @@ def _writer_wait_sources(project, role, *, releases=()) -> bool | None:
                 if wait is None:
                     unknown = True
                     continue
-                if requests is None:
-                    requests = CiRequests(project.root, project.config.ci_requests).daily()
-                if any(request["publication_id"] == wait["publication_id"]
-                       and request["sha"] == wait["sha"]
-                       and request["state"] != "not_dispatched"
-                       for day in requests["days"] for request in day["items"]):
-                    external = True
-                else:
-                    # Missing dispatch evidence is not evidence of remote inactivity.
-                    unknown = True
-                if external:
+                request_key = (wait["publication_id"], wait["sha"])
+                if request_key not in request_states:
+                    if request_store is None:
+                        request_store = CiRequests(project.root, project.config.ci_requests)
+                    request_states[request_key] = request_store.exact_request_state(*request_key)
+                request_state = request_states[request_key]
+                request_ids = (request_state.get("request_ids")
+                               if isinstance(request_state, dict) else None)
+                valid_request_state = (
+                    isinstance(request_state, dict)
+                    and set(request_state) == {"state", "request_ids", "truncated"}
+                    and request_state.get("state") in {
+                        "not_requested", "not_dispatched", "unresolved", "resolved", "unknown"}
+                    and isinstance(request_ids, list)
+                    and len(request_ids) <= MAX_EXACT_REQUEST_IDS
+                    and len(set(request_ids)) == len(request_ids)
+                    and type(request_state.get("truncated")) is bool
+                    and all(isinstance(identity, str) and len(identity) == 64
+                            and all(character in "0123456789abcdef" for character in identity)
+                            for identity in request_ids))
+                if (valid_request_state and request_state["state"] in ("unresolved", "resolved")
+                        and request_ids):
                     return True
+                # No local request or a non-spend/uncertain request is not proof
+                # of remote inactivity; keep liveness unknown, never false.
+                unknown = True
                 continue
             if row.get("state") in ("pending", "receipt_bound"):
                 external = True
