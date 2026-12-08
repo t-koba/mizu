@@ -202,11 +202,14 @@ are separate evidence and do not substitute for that approval.
 
 Stage 3 must also preserve the documented operator CLI capabilities.
 `mizu work-items PROJECT` provides paged open/closed inventories, change scans,
-event-delivery summaries and full-history audit; the operator-authorized
-`mizu work-items open` command reopens a blocked item using its expected
-revision and a reason. `mizu status PROJECT` also displays store-backed
-`blocked_work` and `work_order` freshness from `Project.status()`; preserve
-those status diagnostics too. The queue-backed
+event-delivery summaries and full-history audit; each closed row also carries
+exact per-role terminal-event receipt states in `event_acknowledgements` (see
+the [work-item view operator guide](operations.md#work-item-view-read-only)).
+The operator-authorized `mizu work-items open` command reopens a blocked item
+using its expected revision and a reason. `mizu status PROJECT` also displays
+store-backed `blocked_work` and `work_order` freshness from `Project.status()`;
+preserve those status diagnostics too. Queue-backed `work_view.py` delivery
+facts record queue reads, not terminal-event acknowledgements. The queue-backed
 `examples/development/work_view.py` is a read-only proof reader, not a
 replacement for the complete interface. Its `--item` mode replays one exact
 indexed thread without scanning the queue, and `--catalog` exposes advisory
