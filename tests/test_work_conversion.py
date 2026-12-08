@@ -21,7 +21,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import support  # noqa: F401  (puts src on the path)
-from support import Fixture, bind_delivery, write_fixture_json
+from support import Fixture, bind_delivery, capture_main, write_fixture_json
 from mizu import acceptance
 from mizu.cli import main as cli_main
 from mizu.config import load
@@ -51,16 +51,6 @@ def load_script():
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
-
-
-def capture_main(main, argv):
-    # Keep the binary stream available for the CLI's UTF-8 JSON writer.
-    with (io.TextIOWrapper(io.BytesIO(), encoding="utf-8", write_through=True) as stdout,
-          io.TextIOWrapper(io.BytesIO(), encoding="utf-8", write_through=True) as stderr,
-          contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr)):
-        code = main(argv)
-        return subprocess.CompletedProcess(argv, code, stdout.buffer.getvalue().decode("utf-8"),
-                                           stderr.buffer.getvalue().decode("utf-8"))
 
 
 def chain_id(item, rev, kind):

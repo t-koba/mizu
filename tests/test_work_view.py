@@ -22,7 +22,8 @@ from types import SimpleNamespace
 from unittest.mock import call, patch
 
 import support  # noqa: F401  (puts src on the path)
-from support import DevelopmentWorkFixture, bind_delivery
+from support import DevelopmentWorkFixture, bind_delivery, capture_main
+from mizu.cli import main as cli_main
 from mizu.config import load
 from mizu.errors import Denied
 from mizu.fs import canonical
@@ -211,6 +212,20 @@ class WorkView(DevelopmentWorkFixture):
         return self.run_script(CONVERT_SCRIPT, "--project-root", str(self.project.root),
                                "--item", item)
 
+    def convert_chain_in_process(self, item):
+        """Use the same CLI entry points without restarting Python per event."""
+        with (patch.dict(os.environ, MIZU_CONFIG=str(self.file)),
+              patch.object(CONVERTER, "cli", self.converter_cli_in_process)):
+            return capture_main(CONVERTER.main, ["--project-root", str(self.project.root),
+                                                 "--item", item])
+
+    def converter_cli_in_process(self, argv, *, stdin=None):
+        result = capture_main(cli_main, ["--config", str(self.file), *argv], stdin=stdin)
+        if result.returncode != 0:
+            detail = result.stderr.strip() or result.stdout.strip() or "no diagnostic"
+            raise CONVERTER.ConversionError("CLI failed: " + CONVERTER.bounded(detail))
+        return result.stdout
+
     def view(self, *args):
         return self.run_script(VIEW_SCRIPT, "sample", *args)
 
@@ -287,8 +302,12 @@ class WorkView(DevelopmentWorkFixture):
         before_files = self.seed_fingerprint()
         before_records = self.store.current_items()
 
+        # This is a multi-item replay proof, not a process-startup test. The
+        # conversion suite covers the real script/pipe boundary; run the
+        # converter and queue CLI entry points in-process here to avoid one
+        # Python child per event while keeping the same validation path.
         for item in items:
-            result = self.convert_chain(item)
+            result = self.convert_chain_in_process(item)
             self.assertEqual(result.returncode, 0, result.stderr)
         result = self.view()
         self.assertEqual(result.returncode, 0, result.stderr)

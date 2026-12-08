@@ -1,9 +1,11 @@
 from __future__ import annotations
 import contextlib
 import dataclasses
+import io
 import json
 import os
 import shutil
+import subprocess
 import sys
 import tempfile
 import time
@@ -49,6 +51,27 @@ def write_fixture_json(path: Path, value: object) -> None:
     """Write an exclusive JSON fixture without exercising production durability."""
     with path.open("xb") as stream:
         stream.write(canonical(value))
+
+
+def capture_main(main, argv, *, stdin=None):
+    """Run a CLI entry point with UTF-8 pipes, optionally supplying stdin text."""
+    original_stdin = sys.stdin
+    incoming = (io.TextIOWrapper(io.BytesIO(stdin.encode("utf-8")), encoding="utf-8")
+                if stdin is not None else None)
+    if incoming is not None:
+        sys.stdin = incoming
+    try:
+        with (io.TextIOWrapper(io.BytesIO(), encoding="utf-8", write_through=True) as stdout,
+              io.TextIOWrapper(io.BytesIO(), encoding="utf-8", write_through=True) as stderr,
+              contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr)):
+            code = main(argv)
+            return subprocess.CompletedProcess(
+                argv, code, stdout.buffer.getvalue().decode("utf-8"),
+                stderr.buffer.getvalue().decode("utf-8"))
+    finally:
+        sys.stdin = original_stdin
+        if incoming is not None:
+            incoming.close()
 
 
 def forget_ledger(root: Path) -> None:
