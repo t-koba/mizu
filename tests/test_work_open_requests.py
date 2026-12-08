@@ -137,7 +137,7 @@ class OpenRequestsTest(unittest.TestCase):
                     {**request, "refs": [self.rows[0]["id"]]},
                     *({**request, "body": {**request["body"], **fields}} for fields in (
                         {"item": "wi_" + "e" * 32}, {"expected_rev": 1}, {"reason": "Changed"},
-                        {"reason": " \n\t"}, {"reason": "a" * 4001}))):
+                        {"reason": " \n\t"}, {"reason": "a" * (requests.MAX_TEXT + 1)}))):
             with self.subTest(evidence=bad), self.assertRaises(requests.ConversionError):
                 work_view.project([*self.rows, row], SCHEMA, message_lookup=lambda _: bad)
         for bad in ({**row, "refs": list(reversed(row["refs"]))},

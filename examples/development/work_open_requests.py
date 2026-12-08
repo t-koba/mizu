@@ -3,7 +3,8 @@ from __future__ import annotations
 
 from hashlib import sha256
 
-from convert_work import ConversionError, ITEM_ID, MAX_REVISIONS, MESSAGE_ID, canonical
+from convert_work import (ConversionError, ITEM_ID, MAX_REVISIONS, MAX_TEXT,
+                          MESSAGE_ID, canonical)
 from work_transitions import WORKER, transition_body
 
 REQUESTS = "work_open_requests"
@@ -25,7 +26,7 @@ def check_request(row: object) -> dict:
     item, rev, reason = body["item"], body["expected_rev"], body["reason"]
     if (not isinstance(item, str) or not ITEM_ID.fullmatch(item)
             or type(rev) is not int or not 1 <= rev < MAX_REVISIONS
-            or not isinstance(reason, str) or not 1 <= len(reason) <= 4000 or not reason.strip()):
+            or not isinstance(reason, str) or not 1 <= len(reason) <= MAX_TEXT or not reason.strip()):
         raise ConversionError("invalid open request item, expected revision or reason")
     try:
         reason.encode("utf-8")

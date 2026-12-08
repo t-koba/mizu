@@ -128,6 +128,18 @@ class ScopeRevisionTest(unittest.TestCase):
         self.assertEqual(after["item"]["scope"], "Refined scope")
         self.assertEqual(after["item"]["status"], "open")
 
+    def test_reason_uses_shared_text_bound(self):
+        thread = self.thread()
+        reason = "r" * convert_work.MAX_TEXT
+        plan = work_revisions.plan_scope_revision(
+            thread, expected_rev=1, event_id=EVENT_ID, scope="Refined scope",
+            reason=reason, schema=SCHEMA)
+        self.assertEqual(plan["body"]["reason"], reason)
+        with self.assertRaisesRegex(work_revisions.ConversionError, "nonblank scope and reason"):
+            work_revisions.plan_scope_revision(
+                thread, expected_rev=1, event_id=EVENT_ID, scope="Refined scope",
+                reason=reason + "r", schema=SCHEMA)
+
     def test_first_scope_can_be_set_on_an_unscoped_item(self):
         self.store = QueueStore(Path(self.enterContext(TemporaryDirectory())), parse_queues(QUEUES))
         self.lookup = partial(self.store.message, actor=WORKER)

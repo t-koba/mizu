@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from convert_work import (CHAIN_SEAL_REASON, WAIT_RESOLUTION_REASON, ConversionError,
-                          ITEM_ID, MAX_REVISIONS, MESSAGE_ID)
+                          ITEM_ID, MAX_REVISIONS, MAX_TEXT, MESSAGE_ID)
 from work_transitions import WORKER, transition_body
 
 
@@ -35,7 +35,7 @@ def plan_scope_revision(thread: object, *, expected_rev: int, event_id: str,
     if not isinstance(event_id, str) or not MESSAGE_ID.fullmatch(event_id):
         raise ConversionError("work revision event id must be 32 lowercase hex characters")
     if (not isinstance(scope, str) or not scope.strip()
-            or not isinstance(reason, str) or not reason.strip() or len(reason) > 4000):
+            or not isinstance(reason, str) or not reason.strip() or len(reason) > MAX_TEXT):
         raise ConversionError("scope revision requires nonblank scope and reason")
     try:
         scope.encode("utf-8")
