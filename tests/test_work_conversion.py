@@ -283,6 +283,19 @@ class WorkConversion(Fixture):
              "--item", item, *args],
             capture_output=True, text=True, encoding="utf-8", env=self.env(), check=False)
 
+    def convert_chain_in_process(self, item, *args):
+        with (patch.dict(os.environ, MIZU_CONFIG=str(self.file)),
+              patch.object(convert_work, "cli", self.converter_cli_in_process)):
+            return capture_main(convert_work.main, ["--project-root", str(self.project.root),
+                                                    "--item", item, *args])
+
+    def converter_cli_in_process(self, argv, *, stdin=None):
+        result = capture_main(cli_main, ["--config", str(self.file), *argv], stdin=stdin)
+        if result.returncode != 0:
+            detail = result.stderr.strip() or result.stdout.strip() or "no diagnostic"
+            raise convert_work.ConversionError("CLI failed: " + convert_work.bounded(detail))
+        return result.stdout
+
     def verify_conversion(self, *args):
         return subprocess.run([sys.executable, str(GATE_SCRIPT), "--project-root",
                                str(self.project.root), *args], capture_output=True, text=True,
@@ -629,13 +642,13 @@ class WorkConversion(Fixture):
                 corrupted = json.loads(original_revision)
                 corrupt(corrupted["wait_resolution"])
                 revision_path.write_bytes(canonical(corrupted))
-                refused = self.convert_chain(item, "--dry-run")
+                refused = self.convert_chain_in_process(item, "--dry-run")
                 self.assertNotEqual(refused.returncode, 0)
                 self.assertIn(expected, refused.stderr)
         revision_path.write_bytes(original_revision)
 
         before_files = self.seed_fingerprint()
-        result = self.convert_chain(item, "--dry-run")
+        result = self.convert_chain_in_process(item, "--dry-run")
         self.assertEqual(result.returncode, 0, result.stderr)
         rows = [json.loads(line) for line in result.stdout.splitlines()]
         transition = next(row for row in rows if row["body"].get("kind") == "transition"
@@ -673,7 +686,7 @@ class WorkConversion(Fixture):
 
         # Re-conversion must use fresh ids for the changed proof-bearing bodies;
         # old append-only v2 rows remain valid archival evidence.
-        converted = self.convert_chain(item)
+        converted = self.convert_chain_in_process(item)
         self.assertEqual(converted.returncode, 0, converted.stderr)
         viewed = subprocess.run([sys.executable, str(VIEW_SCRIPT), "sample"],
                                 capture_output=True, text=True, encoding="utf-8", env=self.env(), check=False)
