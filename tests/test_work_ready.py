@@ -355,6 +355,39 @@ class WorkReadyProjectionTests(Fixture):
         self.assertEqual(page["items"][0]["status"], "blocked")
         self.assertEqual(page["items"][0]["wait"], wait)
 
+    def test_mismatched_proposal_merge_record_digest_is_not_due(self):
+        head = {"repo": "acme/widget", "ref": "main", "sha": "a" * 40}
+        base = {"repo": "acme/widget", "ref": "main", "sha": "b" * 40}
+        wait = {"kind": "proposal_merged", "publication_id": "c" * 64,
+                "proposal_id": "pr-17", "head": head, "base": base,
+                "smoke_refs": ["d" * 32]}
+        item = self.item("proposal-merge-bad-record-digest")
+        catalog = self.catalog(item)
+        view = dict(catalog["active"][0]["view"])
+        view.update({"status": "blocked", "rev": 2, "holder": "role:worker",
+                     "wait": wait})
+        catalog["active"][0]["view"] = view
+        row = {"id": item["id"], "rev": view["rev"], "holder": view["holder"]}
+        evidence = proposal_merge_evidence(wait, row)
+        valid_digest = evidence["merge_record"]["record_digest"]
+        evidence["merge_record"]["record_digest"] = (
+            ("0" if valid_digest[0] != "0" else "1") + valid_digest[1:])
+        self.assertNotEqual(evidence["merge_record"]["record_digest"], valid_digest)
+        calls = []
+
+        def lookup(request):
+            calls.append(request)
+            return evidence
+
+        page = work_ready.project_ready(
+            catalog, role="role:worker", capacity_limit=1,
+            proposal_merged_status_lookup=lookup, proposal_merged_budget=1)
+
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(page["items"], [])
+        self.assertFalse(page["coverage_complete"])
+        self.assertEqual(page["unsupported_count"], 1)
+
     def test_active_catalog_size_ceiling_matches_query_bound(self):
         active_limit = 2 * work_catalog.MAX_PAGES * work_catalog.MAX_ROWS
         self.assertEqual(work_ready.MAX_ACTIVE, active_limit)
