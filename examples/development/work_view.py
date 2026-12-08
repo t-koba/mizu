@@ -249,8 +249,10 @@ archival only; re-run inventory conversion once to make those items replayable
 as inventory. A ``wait`` is valid only for ``blocked`` or
 ``doing`` state and appears at most once per revision; each blocked seed or
 transition must be followed by its same-revision wait before any later event or
-end of thread, while a doing wait is optional. A valid wait adds its parsed
-object under ``wait``. A closed transition requires an immediate
+end of thread, while a doing wait is optional. A same-status blocked transition
+is effective only when that companion wait differs from the current parsed wait;
+the following wait event is validated before the replay is accepted. A valid
+wait adds its parsed object under ``wait``. A closed transition requires an immediate
 same-revision ``completion`` receipt. Done receipts require a digest-bound proof
 bundle with a supported completion format; dropped receipts may be reason-only
 and cannot carry completion policy or evidence fields. Continued requires
@@ -632,9 +634,13 @@ def checked_completion_delivery(current: dict, bundle: dict | None) -> None:
         raise ConversionError("completion delivery does not match its transition")
 
 
-def check_transition_effect(current: dict, body: dict) -> None:
-    """Reject audit-only transitions only where the projected state is complete."""
+def check_transition_effect(current: dict, body: dict, *, replacement_wait: bool = False) -> None:
+    """Reject no-op transitions while accounting for separately validated effects."""
     if body["status"] != current["status"]:
+        return
+    if body["status"] == "blocked" and replacement_wait:
+        # A blocked transition must be followed by a different same-revision
+        # wait; replay validates that companion event before accepting the thread.
         return
     if body["status"] == "doing":
         current_repr = "delivery_schema" in current or "delivery" in current
@@ -1203,7 +1209,16 @@ def replay_item(events: list[tuple[dict, dict]], schema: dict,
                 for name in ("reason", "proof", "proof_bundle"):
                     replacement.pop(name, None)
                 replacement["wait_resolution"] = resolution
-            check_transition_effect(current, replacement)
+            next_body = events[index + 1][1] if index + 1 < len(events) else None
+            replacement_wait = False
+            if (body["status"] == "blocked" and isinstance(next_body, dict)
+                    and next_body.get("kind") == "wait"
+                    and next_body.get("item") == body["item"]
+                    and next_body.get("rev") == body["rev"]
+                    and next_body.get("status") == "blocked"):
+                next_wait = parsed_wait(next_body.get("body"), schema)
+                replacement_wait = next_wait != current.get("wait")
+            check_transition_effect(current, replacement, replacement_wait=replacement_wait)
             legacy_done_scope_pending = (
                 body["status"] == "done"
                 and current.get("scope") is None

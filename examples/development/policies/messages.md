@@ -53,8 +53,11 @@ changes. Only evidence-bearing wait resolutions and
 unlinked events and forks are refused rather than creating a view a fact reader
 cannot traverse. Replay permits a done-to-open edge only with an audited
 challenge and allows a dropped item to be corrected only to done. A same-status
-`open` or `blocked` transition must change effective work state; changing only
-its reason is insufficient. Transitions use an explicit delivery-binding
+`open` transition must change effective work state; changing only its reason
+is insufficient. A same-status `blocked` transition is effective only when its
+required same-revision wait overlay follows and validates; the overlay is the
+replacement wait state, not an audit-only transition. Transitions use an
+explicit delivery-binding
 projection: `delivery_schema` (integer version 1) and `delivery` (bounded
 canonical JSON string holding the exact
 `{snapshot_id, code_digest, scope_digest, binding_rev}` object, or canonical

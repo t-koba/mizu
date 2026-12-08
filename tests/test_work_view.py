@@ -1793,6 +1793,30 @@ class WorkView(DevelopmentWorkFixture):
                                     "same-status work transition has no effective state change"):
             VIEW.project([blocked_seed, blocked, blocked_wait, blocked_no_op], SCHEMA)
 
+        blocked_replacement_seed = row("item", ITEM_B, 1, 1,
+                                       author="role:worker", status="open")
+        blocked_first = row("transition", ITEM_B, 2, 2, author="role:worker",
+                            status="blocked", holder="role:worker")
+        first_wait = row("wait", ITEM_B, 2, 3, author="role:worker", status="blocked",
+                         body='{"kind":"deadline","at":"2035-01-01T00:00:00+00:00"}')
+        blocked_second = row("transition", ITEM_B, 3, 4, author="role:worker",
+                             status="blocked", holder="role:worker")
+        second_wait = row("wait", ITEM_B, 3, 5, author="role:worker", status="blocked",
+                          body='{"kind":"deadline","at":"2036-01-01T00:00:00+00:00"}')
+        replaced, = VIEW.project([blocked_replacement_seed, blocked_first, first_wait,
+                                  blocked_second, second_wait], SCHEMA)
+        self.assertEqual(replaced["wait"]["at"], "2036-01-01T00:00:00+00:00")
+        with self.assertRaisesRegex(VIEW.ConversionError,
+                                    "same-status work transition has no effective state change"):
+            VIEW.project([blocked_replacement_seed, blocked_first, first_wait,
+                          blocked_second], SCHEMA)
+        same_wait = row("wait", ITEM_B, 3, 5, author="role:worker", status="blocked",
+                        body='{"kind":"deadline","at":"2035-01-01T00:00:00+00:00"}')
+        with self.assertRaisesRegex(VIEW.ConversionError,
+                                    "same-status work transition has no effective state change"):
+            VIEW.project([blocked_replacement_seed, blocked_first, first_wait,
+                          blocked_second, same_wait], SCHEMA)
+
         revised_scope = row("transition", ITEM_A, 2, 2, author="role:worker", status="open",
                             scope="Revised scope", reason="Update the accepted scope")
         self.assertEqual(VIEW.project([seed, revised_scope], SCHEMA)[0]["scope"],
