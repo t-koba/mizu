@@ -20,7 +20,9 @@ from mizu.kernel.queues import QueueStore
 
 with patch("sys.path", [str(VIEW_SCRIPT.parent), *sys.path]):
     import work_catalog as catalog
-    from convert_work import canonical, inventory_id
+    import work_ready
+    import work_wait_results
+    from convert_work import DIGEST, canonical, inventory_id
     from work_lineage import edge_id
 
 
@@ -45,6 +47,17 @@ def _flatten(writes):
 def _write_all(test, writes):
     for request in _flatten(writes):
         test.write(request)
+
+
+class SharedDigestValidator(unittest.TestCase):
+    def test_work_helpers_reuse_conversion_digest_format(self):
+        self.assertIs(catalog._DIGEST_RE, DIGEST)
+        self.assertIs(work_ready._DIGEST, DIGEST)
+        self.assertIs(work_wait_results._DIGEST, DIGEST)
+        for value in ("0" * 64, "f" * 64):
+            self.assertIsNotNone(DIGEST.fullmatch(value))
+        for value in ("0" * 63, "0" * 65, "0" * 64 + "!", "0" * 64 + "\n"):
+            self.assertIsNone(DIGEST.fullmatch(value))
 
 
 class WorkCatalog(unittest.TestCase):

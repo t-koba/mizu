@@ -4,10 +4,9 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
-import re
 
 from convert_work import (
-    CHAIN_SEAL_REASON, WAIT_RESOLUTION_REASON, ConversionError, ITEM_ID, MAX_REOPEN_REV,
+    CHAIN_SEAL_REASON, WAIT_RESOLUTION_REASON, ConversionError, DIGEST, ITEM_ID, MAX_REOPEN_REV,
     MAX_REVISIONS, MAX_TEXT, MESSAGE_ID, canonical, chain_message_id, chain_message_id_v3,
     inventory_version, legacy_chain_message_id,
 )
@@ -33,7 +32,7 @@ ACTIVATION_CHUNK_FIELDS = ABORT_FIELDS | {"part", "chunk"}
 WORK_REQUEST_FIELDS = {"queue", "id", "refs", "body"}
 RETIREMENT_FIELDS = {"kind", "item", "seed_event", "candidate", "completion"}
 _LIVE = {"op": "eq", "field": "removed", "value": False}
-_DIGEST_RE = re.compile(r"[0-9a-f]{64}\Z")
+_DIGEST_RE = DIGEST
 ACTIVATION_METADATA_SELECT = [
     "seq", "queue", "id", "author", "removed", "removed_by", "removed_at",
     "deliver_at", "replaces", "replaced_by",

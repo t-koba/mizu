@@ -2,12 +2,11 @@
 from __future__ import annotations
 
 import datetime as dt
-import re
 from collections.abc import Callable, Mapping
 from dataclasses import asdict
 from functools import partial
 
-from convert_work import ITEM_ID as _ITEM, MAX_REVISIONS, MESSAGE_ID as _ID
+from convert_work import DIGEST as _DIGEST, ITEM_ID as _ITEM, MAX_REVISIONS, MESSAGE_ID as _ID
 from mizu import ci_waits, vcs
 from mizu.errors import Denied, MizuError
 
@@ -24,7 +23,6 @@ ACK_QUEUE = "work_wait_result_acks"
 _ROLE = "worker"
 _HOLDER = f"role:{_ROLE}"
 MAX_DETAIL = 131072
-_DIGEST = re.compile(r"[0-9a-f]{64}")
 _RESULT_KINDS = {"ci": ("ci",), "publication_ci": ("publication_recorded", "ci"),
                  "proposal_merged": ("proposal_merged",)}
 _PAGE_SIZE = 16

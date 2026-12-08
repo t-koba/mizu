@@ -8,6 +8,7 @@ import heapq
 import re
 
 from convert_work import (
+    DIGEST,
     MAX_ORIGIN_CHARS,
     MAX_REVISIONS,
     MAX_TITLE,
@@ -36,8 +37,8 @@ MAX_ACTIVE = 2 * work_view.MAX_PAGES * work_view.MAX_ROWS  # candidates and acti
 STATUS_ORDER = {"doing": 0, "blocked": 1, "open": 2}
 _CURSOR_TIME = re.compile(r"-?(?:0|[1-9][0-9]{0,17})\Z")
 _ROLE = re.compile(r"role:[a-z][a-z0-9_-]{0,62}\Z")
-_DIGEST = re.compile(r"[0-9a-f]{64}\Z")
-_HOST_RECORD = re.compile(r"host/[a-z][a-z0-9_-]{0,62}/[0-9a-f]{64}\Z")
+_DIGEST = DIGEST
+_HOST_RECORD = re.compile("host/[a-z][a-z0-9_-]{0,62}/" + DIGEST.pattern)
 
 
 def _is_digest(value):
