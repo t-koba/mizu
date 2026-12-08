@@ -5,8 +5,8 @@ mirrors the stored semantics of ``mizu.work_item_waits.stored_wait`` for
 exactly the three kinds the ready projection evaluates without the kernel:
 ``deadline`` must equal its normalized timezone-aware form, ``code_change``
 requires an exact digest with optional valid smoke refs, and
-``outside_fact`` stays inert and unchanged but bounded by 4096 canonical
-bytes. Field validation for ``outside_fact`` remains with
+``outside_fact`` stays inert and unchanged but bounded by the shared canonical
+wait-byte limit. Field validation for ``outside_fact`` remains with
 ``work_outside_fact_liveness._wait_observation``; this module only enforces
 the inert bound. Smoke refs use the same userland shape as the declared
 queue (at most 64 unique exact 32-hex IDs), matching the kernel rule.
@@ -15,9 +15,8 @@ from __future__ import annotations
 
 import datetime as dt
 
-from convert_work import ConversionError, DIGEST, canonical, smoke_refs_field
-
-MAX_INERT_WAIT_BYTES = 4096
+from convert_work import (ConversionError, DIGEST, MAX_WAIT_BYTES, canonical,
+                          smoke_refs_field)
 
 
 def validate_deadline_wait(wait: object) -> dict:
@@ -71,6 +70,6 @@ def validate_outside_fact_wait(wait: object) -> dict:
         size = len(canonical(wait))
     except (TypeError, ValueError, RecursionError) as exc:
         raise ConversionError("outside-fact wait is malformed") from exc
-    if size > MAX_INERT_WAIT_BYTES:
+    if size > MAX_WAIT_BYTES:
         raise ConversionError("Stored work-item wait exceeds its bound")
     return wait
