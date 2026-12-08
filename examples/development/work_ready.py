@@ -12,6 +12,7 @@ from convert_work import (
     MAX_ORIGIN_CHARS,
     MAX_REVISIONS,
     MAX_TITLE,
+    ROLE,
     ConversionError,
     ITEM_ID,
     MESSAGE_ID,
@@ -36,7 +37,6 @@ MAX_CURSOR_CHARS = 67
 MAX_ACTIVE = 2 * work_view.MAX_PAGES * work_view.MAX_ROWS  # candidates and activations
 STATUS_ORDER = {"doing": 0, "blocked": 1, "open": 2}
 _CURSOR_TIME = re.compile(r"-?(?:0|[1-9][0-9]{0,17})\Z")
-_ROLE = re.compile(r"role:[a-z][a-z0-9_-]{0,62}\Z")
 _DIGEST = DIGEST
 _HOST_RECORD = re.compile("host/[a-z][a-z0-9_-]{0,62}/" + DIGEST.pattern)
 
@@ -532,8 +532,14 @@ def _cursor_key(cursor):
     return STATUS_ORDER[parts[1]], instant_rank, instant, int(parts[3][3:], 16)
 
 
+def _role_principal(value):
+    prefix = "role:"
+    return (isinstance(value, str) and value.startswith(prefix)
+            and ROLE.fullmatch(value[len(prefix):]) is not None)
+
+
 def _principal(value):
-    return value is None or (isinstance(value, str) and _ROLE.fullmatch(value) is not None)
+    return value is None or _role_principal(value)
 
 
 def _origin(value):
@@ -642,7 +648,7 @@ def project_ready(catalog: dict, *, role: str, capacity_limit: int,
             or not isinstance(catalog.get("stale"), list)
             or len(catalog["active"]) > MAX_ACTIVE):
         raise ConversionError("ready-work projection requires complete catalog coverage")
-    if not isinstance(role, str) or _ROLE.fullmatch(role) is None:
+    if not _role_principal(role):
         raise ConversionError("invalid ready-work role principal")
     if type(capacity_limit) is not int or not 1 <= capacity_limit <= MAX_PAGE_ROWS:
         raise ConversionError("invalid ready-work capacity limit")

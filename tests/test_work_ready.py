@@ -54,6 +54,24 @@ class WorkReadyProjectionTests(Fixture):
         super().setUp()
         self.store = self.project.work_items
 
+    def test_role_principal_matches_canonical_role_name_bounds(self):
+        for role_name in ("a", "worker", "a" + "x" * 62):
+            with self.subTest(role_name=role_name):
+                work_ready.project_ready(
+                    self.catalog(), role="role:" + role_name, capacity_limit=1)
+
+        for role in ("role:", "role:" + "a" * 64, "role:Worker", "role:bad.name",
+                     "ROLE:worker", "role:worker\n"):
+            with self.subTest(role=role), self.assertRaisesRegex(
+                    work_ready.ConversionError, "role principal"):
+                work_ready.project_ready(self.catalog(), role=role, capacity_limit=1)
+
+        item = self.item("invalid-holder-role", status="doing")
+        catalog = self.catalog(item)
+        catalog["active"][0]["view"]["holder"] = "role:" + "a" * 64
+        with self.assertRaisesRegex(work_ready.ConversionError, "item view"):
+            work_ready.project_ready(catalog, role="role:worker", capacity_limit=1)
+
     def item(self, key, *, actor="worker", status="open", wait=None):
         created = self.store.create(idempotency_key=key, title=key, actor=actor)["record"]["work_item"]
         if status != "open" or wait is not None:
