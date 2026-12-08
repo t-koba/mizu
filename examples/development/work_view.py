@@ -27,12 +27,16 @@ Use ``verify_work_conversion.py --catalog-coverage`` for the separate
 source-bound check. ``--status`` cannot be combined with ``--item`` or
 ``--catalog``; ``--catalog`` cannot be combined with ``--deliveries``; and
 ``--item`` cannot be combined with ``--pages`` unless ``--catalog`` is selected.
-Each full-history page is
-read through the public CLI as
-``mizu queue PROJECT read work --host --cursor <seq> --limit 512``. The explicit
-cursor pages history, including rows already delivered to the host: reading
-records delivery facts, but it does not change work-item authority. A final
-page that still reports ``more`` is a refusal, never a partial view. The
+Each full-history budget page covers at most 512 work rows through the
+non-consuming public ``query_queue`` interface: at most 8 query pages of up
+to 64 rows per budget page, so ``--pages`` bounds both the row count and the
+query-page count. The pages share one stable ``view_at`` and a coherent
+cursor chain; an unfinished final page is a refusal, never a partial view.
+The global query selects the kernel ``seq``, ``queue``, ``id``, ``author``,
+``at``, ``removed`` and ``message`` fields, validates every row like the
+indexed thread path (authenticated author, exact ``id``/``refs`` shape, no
+removed, null or malformed rows), replays history in ``seq`` order and never
+records delivery facts or changes work-item authority. The
 ``--item`` query uses the read-only ``Project`` and non-consuming indexed queue
 queries; its JSON ``thread`` value contains the replayed item, exact selected
 events and direct seal, or is null when a complete index query finds no thread.
@@ -494,7 +498,12 @@ def _cli_page(project: str, cursor: int) -> object:
 
 def read_messages(project: str, pages: int = MAX_PAGES, *,
                   read_page: Callable[[int], dict] | None = None) -> list[dict]:
-    """Read bounded pages of history; refuse an unfinished final page."""
+    """Read bounded explicit-cursor pages for the conversion-verification gate.
+
+    The default public ``queue read`` path and the gate's injected store reader
+    record queue deliveries. The operator's global view uses
+    ``read_global_messages`` instead and never calls this helper.
+    """
     cursor, collected = 0, []
     for _ in range(pages):
         page = _cli_page(project, cursor) if read_page is None else read_page(cursor)
@@ -513,6 +522,55 @@ def read_messages(project: str, pages: int = MAX_PAGES, *,
             raise ConversionError("queue page continuation did not advance")
         cursor = following
     raise ConversionError(f"work queue exceeds {pages} pages")
+
+
+QUERIES_PER_BUDGET_PAGE = PAGE_LIMIT // MAX_ROWS
+
+
+def read_global_messages(queue_query: QueueQuery, pages: int = MAX_PAGES) -> list[dict]:
+    """Replay the bounded global work history without recording delivery.
+
+    ``pages`` keeps its ``--pages`` meaning: 1-64 budget pages of at most 512
+    work rows each, read as at most 8 ``query_queue`` pages of up to 64 rows
+    per budget page. Rows arrive newest-first from the non-consuming query and
+    are replayed oldest-first. Removed, null, malformed or incomplete evidence
+    refuses the entire output.
+    """
+    if type(pages) is not int or not 1 <= pages <= MAX_PAGES:
+        raise ConversionError(f"work queue exceeds {pages} pages")
+    args = {"queue": QUEUE, "query": {
+        "select": ["seq", "queue", "id", "author", "at", "removed", "message"],
+        "limit": MAX_ROWS,
+    }}
+    collected: dict[int, dict] = {}
+    query_pages = pages * QUERIES_PER_BUDGET_PAGE
+    limit_message = f"work queue exceeds {pages} pages"
+    rows = _query_result_rows(
+        _query_pages(queue_query, args, query_pages, limit_message=limit_message),
+        query_pages, limit_message=limit_message)
+    for raw in rows:
+        if not isinstance(raw, dict):
+            raise ConversionError("work query row is not an object")
+        removed = raw.get("removed")
+        message = raw.get("message")
+        if removed is not False or message is None:
+            raise ConversionError("work query row is removed, null or missing its removal flag")
+        if not isinstance(message, dict) or set(message) != {"body", "refs"}:
+            raise ConversionError("malformed work query message")
+        refs = message["refs"]
+        if (not isinstance(refs, list) or any(
+                not isinstance(ref, str) or not MESSAGE_ID.fullmatch(ref) for ref in refs)):
+            raise ConversionError("malformed work query message refs")
+        row = check_row({"seq": raw.get("seq"), "id": raw.get("id"),
+                         "author": raw.get("author"), "at": raw.get("at"),
+                         "queue": raw.get("queue"), "removed": removed,
+                         **message}, len(collected), require_author=True)
+        if row["seq"] in collected:
+            raise ConversionError("duplicate work query sequence")
+        collected[row["seq"]] = row
+        if len(collected) > pages * PAGE_LIMIT:
+            raise ConversionError(f"work queue exceeds {pages} pages")
+    return [collected[seq] for seq in sorted(collected)]
 
 
 def check_transition_scope(current: dict, body: dict, author: str | None = None) -> None:
@@ -1751,24 +1809,33 @@ def project_query_pages(pages: Iterable[tuple[str | None, dict]], item: str,
                    snapshot_lookup=snapshot_lookup, message_lookup=message_lookup)
 
 
-def _query_pages(queue_query: QueueQuery, args: dict) -> Iterable[tuple[str | None, dict]]:
+def _query_pages(queue_query: QueueQuery, args: dict, page_limit: int = MAX_PAGES, *,
+                 limit_message: str | None = None) -> Iterable[tuple[str | None, dict]]:
+    if (type(page_limit) is not int
+            or not 1 <= page_limit <= MAX_PAGES * QUERIES_PER_BUDGET_PAGE):
+        raise ConversionError("invalid work query page limit")
     cursor = None
-    for _ in range(MAX_PAGES):
+    for _ in range(page_limit):
         page = queue_query(args if cursor is None else {**args, "cursor": cursor})
         yield cursor, page
         cursor = page["next"]  # The consumer validates the page before advancing.
         if cursor is None:
             return
-    raise ConversionError(f"work query exceeds {MAX_PAGES} pages")
+    raise ConversionError(limit_message or f"work query exceeds {page_limit} pages")
 
 
-def _query_result_rows(pages: Iterable[tuple[str | None, dict]]) -> Iterable[object]:
+def _query_result_rows(pages: Iterable[tuple[str | None, dict]],
+                       page_limit: int = MAX_PAGES, *,
+                       limit_message: str | None = None) -> Iterable[object]:
     """Yield rows only through a bounded, coherent cursor chain."""
+    if (type(page_limit) is not int
+            or not 1 <= page_limit <= MAX_PAGES * QUERIES_PER_BUDGET_PAGE):
+        raise ConversionError("invalid work query page limit")
     expected = view_at = None
     used_cursors = set()
     for page_number, (cursor, page) in enumerate(pages, 1):
-        if page_number > MAX_PAGES:
-            raise ConversionError(f"work query exceeds {MAX_PAGES} pages")
+        if page_number > page_limit:
+            raise ConversionError(limit_message or f"work query exceeds {page_limit} pages")
         if cursor != expected or cursor in used_cursors:
             raise ConversionError("broken work query cursor chain")
         used_cursors.add(cursor)
@@ -2585,7 +2652,7 @@ def main(argv: list[str] | None = None) -> int:
             else:
                 output = {"project": args.project, "thread": thread}
         else:
-            items = project(read_messages(args.project, pages), schema,
+            items = project(read_global_messages(queue_query, pages), schema,
                             snapshot_lookup=snapshot_lookup,
                             message_lookup=message_lookup, queue_query=queue_query)
             if args.status is not None:

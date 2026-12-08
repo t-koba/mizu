@@ -225,8 +225,13 @@ exact indexed thread: current revision/status, event ids/sequences/refs/kind/rev
 and the direct seal id when present. Its `coverage` is `selected_thread_only`,
 `source_coverage_proved` is false, and an empty exact index result does not
 prove source-wide absence. It does not record delivery, report acknowledgement,
-repair history, or change state. These modes use bounded, non-consuming
-metadata-only lookups and do not prove source-wide coverage. Consequently,
+repair history, or change state. The global full-history and `--status`
+views use the same bounded, non-consuming `query_queue` pagination (512 work
+rows per `--pages` budget page as at most 8 query pages of up to 64 rows, with
+stable-view and cursor-chain checks) and likewise record no delivery. The
+selected-thread audits use metadata-only lookups; the global view selects
+message bodies for replay. Neither kind of view proves source-wide delivery or
+acknowledgement coverage. Consequently,
 `work_view.py` still does not provide the full store-backed CLI inventory,
 source-wide event-delivery and complete acknowledgement summaries, or audit/repair
 interface. The operator-only `--open-request-result REQUEST_ID` mode reads
@@ -563,18 +568,23 @@ references are not rewritten. Neither mode changes runtime authority before
 cutover.
 A separate operator-run proof reader,
 `examples/development/work_view.py`, pages the declared `work` messages through
-the public CLI and replays them into a current item view. Explicit cursors page
-history including rows already delivered to the host, so the reads record
-delivery facts; they do not write the dedicated store or change which store is
-authoritative. Bounded pages, schema-checked bodies, authenticated author
-checks (host for deterministic conversion rows, worker for live rows) and
-fail-closed replay keep a partial or unauthorized view from being presented as
-current. Role-scoped queries select the author separately from the message
-projection.
+the non-consuming public `query_queue` interface and replays them into a
+current item view. Each `--pages` budget page covers at most 512 work rows as
+at most 8 query pages of up to 64 rows with one stable `view_at` and a coherent
+cursor chain; the global full-history and `--status` views never call
+`queue read`, record no delivery facts, write no dedicated store and change
+neither work state nor which store is authoritative. Bounded pages,
+schema-checked bodies, authenticated author checks (host for deterministic
+conversion rows, worker for live rows) and fail-closed replay keep a partial
+or unauthorized view from being presented as current. Role-scoped queries
+select the author separately from the message projection.
 A separate read-only pre-cutover gate,
 `examples/development/verify_work_conversion.py`, checks that the declared
-queue reproduces that store view before the stage-3 authority cutover. Before
-audit or replay, it verifies that DIR resolves to the same managed root selected
+queue reproduces that store view before the stage-3 authority cutover. Its
+bounded explicit-cursor queue reads record host delivery facts; it does not
+append work messages or mutate the source store. Use `work_view.py PROJECT`
+for non-consuming operator history inspection. Before audit or replay, it
+verifies that DIR resolves to the same managed root selected
 by the CLI configuration. Chain conversion enforces the same binding before
 reading a source chain or writing queue messages. It exhausts the open and
 closed inventories of a quiesced source in pages of

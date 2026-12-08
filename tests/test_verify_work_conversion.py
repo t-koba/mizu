@@ -423,6 +423,7 @@ class CutoverGate(DevelopmentWorkFixture):
                 self.store.transition(item, expected_rev=1, status="dropped", actor="worker",
                                       reason="Closed")
                 state.update(kind="completion", status="dropped", rev=2, reason="Closed",
+                             delivery_schema=1, delivery=canonical(None).decode("utf-8"),
                              **proof_fields({"delivery_schema": 1}))
             expected[item] = state
         before = self.fingerprint()

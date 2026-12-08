@@ -536,16 +536,18 @@ python3 examples/development/work_view.py PROJECT [--pages N] [--status STATE]
 python3 examples/development/work_view.py PROJECT --item wi_<32hex> [--deliveries]
 ```
 
-`--pages` accepts 1-64 (default 64). Every page is
-`mizu queue PROJECT read work --host --cursor <seq> --limit 512`. An explicit
-cursor pages history including rows already delivered to the host, so these
-reads record delivery facts; they do not write the work-item store or change
-which store is authoritative. Each kernel row and every declared body,
-including undeclared keys, is checked before replay. A seed starts at rev 1, a
-transition advances exactly one revision, a wait parses its declared body into
-a `wait` field, and a completion applies at the current revision. Duplicate
-message ids, unknown kinds, gaps, conflicts and a final page still reporting
-`more` fail closed with a bounded diagnostic. The output is deterministic JSON
+`--pages` accepts 1-64 (default 64). Each full-history budget page covers
+at most 512 work rows using at most 8 non-consuming `query_queue` pages of up
+to 64 rows; all pages share a stable `view_at` and a validated cursor chain.
+The global full-history and `--status` views do not call `queue read`, create
+delivery facts, write the work-item store, or change which store is authoritative.
+Each kernel row and every declared body, including undeclared keys, is checked
+before replay. A seed starts at rev 1, a transition advances exactly one
+revision, a wait parses its declared body into a `wait` field, and a completion
+applies at the current revision. Duplicate message ids, unknown kinds, gaps,
+conflicts, removed/null rows, malformed query pages, incomplete cursor chains
+and a history beyond the page budget fail closed with a bounded diagnostic.
+The output is deterministic JSON
 `{"project": ..., "items": [...]}`, sorted by item id, carrying each item's
 current declared fields plus `wait` when present.
 

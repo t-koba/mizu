@@ -513,12 +513,15 @@ nothing here specially.
   absence is not proof the item is absent from the source or queue. For the
   separate source-bound check on a quiesced project, run
   `python3 examples/development/verify_work_conversion.py --project-root DIR --catalog-coverage`.
-  `--pages` (1-64, default 64) bounds full-history pages or each catalog index
-  query; `--status` selects one current lifecycle state (`open`, `doing`,
-  `blocked`, `done`, `dropped`, or `continued`) from the fully replayed output
-  and cannot be combined with `--item` or `--catalog`.
+  `--pages` (1-64, default 64) bounds full-history budget pages (512 work rows
+  each, read as at most 8 non-consuming `query_queue` pages of up to 64 rows)
+  or each catalog index query; `--status` selects one current lifecycle state
+  (`open`, `doing`, `blocked`, `done`, `dropped`, or `continued`) from the
+  fully replayed output and cannot be combined with `--item` or `--catalog`.
   It reduces output only: the reader still validates the complete bounded
   history before filtering and still refuses history beyond the page limit.
+  Full-history and `--status` views never record queue deliveries or change
+  work state.
   `--item` alone is a read-only, exact indexed query for one work thread and cannot be
   combined with `--pages`; with `--catalog`, it filters catalog evidence and
   `--pages` bounds those indexed queries. Item mode returns `{"project": ..., "thread": ...}`; `thread` is
@@ -708,9 +711,12 @@ nothing here specially.
   Neither mode writes queues, consumes deliveries, or changes
   status, wakes, readiness, or runtime authority.
   The full-history mode pages the
-  `work` queue through the public CLI with explicit
-  cursors of 512 rows, validates each kernel row, authenticated author and
-  declared body, then replays them into deterministic JSON sorted by item id.
+  `work` queue through the non-consuming public `query_queue` interface with
+  one stable `view_at` and a coherent cursor chain (at most 8 query pages of
+  up to 64 rows per 512-row budget page), validates each kernel row,
+  authenticated author and declared body, then replays them in `seq` order
+  into deterministic JSON sorted by item id. It never calls `queue read`,
+  so it records no delivery facts and changes no work state.
   It accepts host-authored deterministic conversion rows and worker-authored
   live rows; scoped role queries must select `author`. Only a v2 inventory id
   matching its body and refs can provide an inventory view. This proof reader
@@ -757,8 +763,11 @@ nothing here specially.
   It requires DIR to resolve to the same managed project selected by the CLI
   configuration. It requires a complete, consistent source index audit (or
   proven empty source) and exhausts both open and closed cursors, at most 100
-  rows per page, on the quiesced source. It replays each
-  stored chain into the same declared current view as the queue, requires
+  rows per page, on the quiesced source. Its bounded explicit-cursor queue reads
+  record host delivery facts; the gate does not append work messages or mutate
+  the source store. For non-consuming operator history inspection, use
+  `work_view.py PROJECT`. It replays each stored chain into the same declared
+  current view as the queue, requires
   every current-generation (v5) event and final seal with matching ids, bodies and
   predecessor refs, and compares both views as exact canonical JSON restricted
   to the inventoried ids. Inconsistent or lost pages, duplicate or malformed

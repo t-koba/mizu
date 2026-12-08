@@ -477,7 +477,8 @@ class WorkView(DevelopmentWorkFixture):
         args = ["--item", ITEM_A, "--object-wait-liveness"]
         with (patch.dict(os.environ, {"MIZU_CONFIG": str(self.file)}),
               patch.object(sys, "path", [str(VIEW_SCRIPT.parent), *sys.path]),
-              patch.object(VIEW, "read_messages", side_effect=AssertionError("global scan"))):
+              patch.object(VIEW, "read_global_messages", side_effect=AssertionError("global scan")),
+              patch.object(QueueStore, "read", side_effect=AssertionError("consuming read"))):
             for status, reason, events in cases:
                 with self.subTest(status=status):
                     append(*events)
@@ -640,7 +641,7 @@ class WorkView(DevelopmentWorkFixture):
             with (patch.dict(os.environ, {"MIZU_CONFIG": str(self.file)}),
                   patch.object(sys, "path", [str(VIEW_SCRIPT.parent), *sys.path]),
                   patch("mizu.project.Project", return_value=fact_project),
-                  patch.object(VIEW, "read_messages", side_effect=AssertionError("global scan")),
+                  patch.object(VIEW, "read_global_messages", side_effect=AssertionError("global scan")),
                   patch.object(QueueStore, "read", side_effect=AssertionError("consuming read")),
                   patch.object(QueueStore, "append", side_effect=AssertionError("queue write"))):
                 for flag, key in (("--object-wait-liveness", "object_wait_liveness"),
@@ -683,7 +684,7 @@ class WorkView(DevelopmentWorkFixture):
                   patch.object(sys, "path", [str(VIEW_SCRIPT.parent), *sys.path]),
                   patch("mizu.config.load", return_value=object()),
                   patch("mizu.project.Project", return_value=project),
-                  patch.object(VIEW, "read_messages", side_effect=AssertionError("global scan")),
+                  patch.object(VIEW, "read_global_messages", side_effect=AssertionError("global scan")),
                   patch.object(QueueStore, "read", side_effect=AssertionError("consuming read")),
                   patch.object(QueueStore, "append", side_effect=AssertionError("queue write"))):
                 output, errors = io.StringIO(), io.StringIO()
@@ -749,7 +750,7 @@ class WorkView(DevelopmentWorkFixture):
         args = ["--item", ITEM_A, "--object-wait-resolution-plan"]
         with (patch.dict(os.environ, {"MIZU_CONFIG": str(self.file)}),
               patch.object(sys, "path", [str(VIEW_SCRIPT.parent), *sys.path]),
-              patch.object(VIEW, "read_messages", side_effect=AssertionError("global scan")),
+              patch.object(VIEW, "read_global_messages", side_effect=AssertionError("global scan")),
               patch.object(QueueStore, "read", side_effect=AssertionError("consuming scan"))):
             from work_wait_resolutions import build_object_wait_resolution
 
@@ -2423,16 +2424,31 @@ class WorkView(DevelopmentWorkFixture):
         with self.assertRaisesRegex(VIEW.ConversionError, "no complete seal"):
             VIEW.project([seed], SCHEMA)
 
-    def test_projection_is_deterministic_and_reads_delivery_history(self):
+    def test_projection_is_deterministic_without_delivery_or_work_state_changes(self):
         item = self.make_item("view-again", "Again", "Again description")
         self.store.transition(item, expected_rev=1, status="doing", actor="worker")
         result = self.convert_chain(item)
         self.assertEqual(result.returncode, 0, result.stderr)
+        queue = self.project.kernel_queues
+        head = queue._stored_head("work")
+        deliveries_before = [queue.delivered("work", seq, "operator")
+                             for seq in range(1, head + 1)]
+        work_state_before = self.seed_fingerprint()
+
         first = self.view()
         self.assertEqual(first.returncode, 0, first.stderr)
-        again = self.view()  # explicit cursors return rows already delivered
+        deliveries_after_first = [queue.delivered("work", seq, "operator")
+                                  for seq in range(1, head + 1)]
+        again = self.view()
         self.assertEqual(again.returncode, 0, again.stderr)
+        deliveries_after_again = [queue.delivered("work", seq, "operator")
+                                  for seq in range(1, head + 1)]
+
         self.assertEqual(again.stdout, first.stdout)
+        self.assertEqual(deliveries_after_first, deliveries_before)
+        self.assertEqual(deliveries_after_again, deliveries_before)
+        self.assertEqual(queue._stored_head("work"), head)
+        self.assertEqual(self.seed_fingerprint(), work_state_before)
         values = json.loads(first.stdout)["items"]
         self.assertEqual(len(values), 1)
         self.assertEqual(values[0]["rev"], 2)
@@ -4338,14 +4354,16 @@ class PageRules(unittest.TestCase):
                       "--deliveries-for", "role:worker"],
                      ["sample", "--catalog", "--deliveries-for", "role:worker"],
                      [], ["sAMPLE"]):
-            with self.subTest(args=args), patch.object(VIEW, "cli") as call_cli:
+            with self.subTest(args=args), patch.object(
+                    VIEW, "read_global_messages",
+                    side_effect=AssertionError("history query")) as read_history:
                 stderr = io.StringIO()
                 with contextlib.redirect_stderr(stderr):
                     code = VIEW.main(args)
                 self.assertEqual(code, 1)
                 self.assertIn("work_view:", stderr.getvalue())
                 self.assertLessEqual(len(stderr.getvalue()), 1024)
-                call_cli.assert_not_called()
+                read_history.assert_not_called()
 
     def test_wait_results_rejects_repeated_item_before_queue_access(self):
         output, errors = io.StringIO(), io.StringIO()
@@ -4394,7 +4412,7 @@ class PageRules(unittest.TestCase):
         ]
         projected = VIEW.project(rows, SCHEMA)
         output, errors = io.StringIO(), io.StringIO()
-        with (patch.object(VIEW, "read_messages", return_value=rows),
+        with (patch.object(VIEW, "read_global_messages", return_value=rows),
               contextlib.redirect_stdout(output), contextlib.redirect_stderr(errors)):
             self.assertEqual(VIEW.main(["sample", "--status", "blocked"]), 0)
         self.assertEqual(json.loads(output.getvalue()), {
@@ -4402,7 +4420,7 @@ class PageRules(unittest.TestCase):
         self.assertEqual(errors.getvalue(), "")
 
         output = io.StringIO()
-        with (patch.object(VIEW, "read_messages", return_value=rows),
+        with (patch.object(VIEW, "read_global_messages", return_value=rows),
               contextlib.redirect_stdout(output), contextlib.redirect_stderr(io.StringIO())):
             self.assertEqual(VIEW.main(["sample"]), 0)
         self.assertEqual(output.getvalue(), json.dumps(
@@ -4414,11 +4432,180 @@ class PageRules(unittest.TestCase):
         malformed = row("unknown", "wi_" + "c" * 32, 1, 5,
                         status="blocked", author="role:worker")
         output, errors = io.StringIO(), io.StringIO()
-        with (patch.object(VIEW, "read_messages", return_value=[*rows, malformed]),
+        with (patch.object(VIEW, "read_global_messages", return_value=[*rows, malformed]),
               contextlib.redirect_stdout(output), contextlib.redirect_stderr(errors)):
             self.assertEqual(VIEW.main(["sample", "--status", "open"]), 1)
         self.assertEqual(output.getvalue(), "")
         self.assertIn("work_view:", errors.getvalue())
+
+    def test_global_history_uses_non_consuming_query_without_delivery(self):
+        with tempfile.TemporaryDirectory() as root:
+            store = QueueStore(Path(root), parse_queues(QUEUES))
+            store.append("work", {"kind": "item", "item": ITEM_A, "rev": 1,
+                                   "title": "Indexed", "status": "open"},
+                         "role:worker", id="1" * 32)
+            store.append("work", {"kind": "item", "item": ITEM_B, "rev": 1,
+                                   "title": "Unselected", "status": "open"},
+                         "role:worker", id="2" * 32)
+            store.append("work", {"kind": "transition", "item": ITEM_B, "rev": 2,
+                                   "title": "Unselected", "status": "doing",
+                                   "holder": "role:worker"},
+                         "role:worker", id="3" * 32, refs=["2" * 32])
+            work_head = store._stored_head("work")
+            project = SimpleNamespace(
+                kernel_queues=store, snapshots=SimpleNamespace(binding=lambda _: None))
+            expected_rows = []
+            for seq, identifier, body, refs in (
+                (1, "1" * 32,
+                 {"kind": "item", "item": ITEM_A, "rev": 1,
+                  "title": "Indexed", "status": "open"}, []),
+                (2, "2" * 32,
+                 {"kind": "item", "item": ITEM_B, "rev": 1,
+                  "title": "Unselected", "status": "open"}, []),
+                (3, "3" * 32,
+                 {"kind": "transition", "item": ITEM_B, "rev": 2,
+                  "title": "Unselected", "status": "doing",
+                  "holder": "role:worker"}, ["2" * 32]),
+            ):
+                message = store.message(identifier, "operator")
+                expected_rows.append({
+                    "seq": seq, "id": identifier, "queue": "work",
+                    "author": "role:worker", "at": message["at"],
+                    "removed": False, "body": body, "refs": refs,
+                })
+            expected = VIEW.project(expected_rows, SCHEMA)
+            self.assertEqual([(item["item"], item["status"]) for item in expected],
+                             [(ITEM_A, "open"), (ITEM_B, "doing")])
+
+            for argv, wanted in ((["sample"], expected),
+                                 (["sample", "--status", "doing"],
+                                  [item for item in expected if item["status"] == "doing"]),
+                                 (["sample", "--status", "open"],
+                                  [item for item in expected if item["status"] == "open"])):
+                output, errors = io.StringIO(), io.StringIO()
+                with (patch.dict(os.environ, {"MIZU_CONFIG": str(Path(root) / "config.toml")}),
+                      patch("mizu.config.load", return_value=object()),
+                      patch("mizu.project.Project", return_value=project),
+                      patch.object(VIEW, "cli", side_effect=AssertionError("CLI page scan")),
+                      patch.object(VIEW, "read_messages",
+                                   side_effect=AssertionError("consuming scan")),
+                      patch.object(QueueStore, "read",
+                                   side_effect=AssertionError("consuming read")),
+                      patch.object(QueueStore, "append",
+                                   side_effect=AssertionError("queue write")),
+                      contextlib.redirect_stdout(output),
+                      contextlib.redirect_stderr(errors)):
+                    self.assertEqual(VIEW.main(argv), 0, errors.getvalue())
+                rendered = json.loads(output.getvalue())
+                self.assertEqual(rendered, {"project": "sample", "items": wanted})
+                self.assertEqual(output.getvalue(), json.dumps(
+                    {"project": "sample", "items": wanted},
+                    ensure_ascii=True, sort_keys=True, allow_nan=False) + "\n")
+                self.assertEqual(errors.getvalue(), "")
+            self.assertFalse(store.delivered("work", 1, "operator"))
+            self.assertFalse(store.delivered("work", 2, "operator"))
+            self.assertFalse(store.delivered("work", 3, "operator"))
+            self.assertEqual(store._stored_head("work"), work_head)
+            self.assertEqual(VIEW.QUERIES_PER_BUDGET_PAGE, 8)
+            self.assertEqual(VIEW.PAGE_LIMIT, 512)
+            self.assertEqual(VIEW.PAGE_LIMIT // VIEW.MAX_ROWS, 8)
+
+    def test_global_query_pages_bound_rows_and_fail_closed(self):
+        stamp = "2026-01-01T00:00:00+00:00"
+        body = {"kind": "item", "item": ITEM_A, "rev": 1,
+                "title": "Title", "status": "open"}
+
+        def query_row(seq, ident="1" * 32, **overrides):
+            row = {"seq": seq, "queue": "work", "id": ident,
+                   "author": "role:worker", "at": event_time(seq),
+                   "removed": False, "message": {"body": dict(body), "refs": []}}
+            row.update(overrides)
+            return row
+
+        def final(*rows):
+            return {"rows": list(rows), "view_at": stamp, "next": None,
+                    "pending": False, "more": False}
+
+        def continued(cursor, *rows):
+            return {"rows": list(rows), "view_at": stamp, "next": cursor,
+                    "pending": True, "more": None}
+
+        # One budget page allows at most 8 query pages of 64 rows.
+        calls = []
+        def endless(args):
+            calls.append(args.get("cursor"))
+            return continued(f"cursor-{len(calls)}")
+        with self.assertRaisesRegex(VIEW.ConversionError, "work queue exceeds 1 pages"):
+            VIEW.read_global_messages(endless, 1)
+        self.assertEqual(len(calls), 8)
+        self.assertEqual(calls[0], None)
+
+        # Stable view, cursor chain and exhausted-page checks fail closed.
+        good = query_row(1)
+        pending = continued("next-page", good)
+        cases = (
+            ("malformed page", [{"rows": {}, "view_at": stamp, "next": None,
+                                 "pending": False, "more": False}], "malformed work query page"),
+            ("too many rows", [final(*([good] * (VIEW.MAX_ROWS + 1)))], "malformed work query page"),
+            ("changed stamp", [pending, {**final(good), "view_at": event_time(0)}], "view_at"),
+            ("bad continuation", [pending, pending], "continuation"),
+            ("final pending", [{**final(good), "pending": True}], "not exhausted"),
+            ("removed", [final({**good, "removed": True, "message": None})], "removed, null"),
+            ("null", [final({**good, "message": None})], "removed, null"),
+            ("bad refs", [final({**good, "message": {"body": dict(body), "refs": ["nope"]}})],
+             "malformed work query message refs"),
+            ("bad sequence", [final({**good, "seq": True})],
+             "queue row 0 has an invalid sequence"),
+            ("missing author", [final({**good, "author": None})],
+             "queue row 0 has no authenticated author"),
+            ("duplicate", [final(good, good)], "duplicate work query sequence"),
+        )
+        for label, pages, message in cases:
+            with self.subTest(label=label):
+                remaining = iter(pages)
+                with self.assertRaisesRegex(VIEW.ConversionError, message):
+                    VIEW.read_global_messages(lambda _: next(remaining), 1)
+        # Cursor-chain and truncation checks fail closed at the row layer.
+        with self.assertRaisesRegex(VIEW.ConversionError, "broken work query cursor chain"):
+            list(VIEW._query_result_rows([(None, final(good)), (None, final(good))], 8,
+                                                  limit_message="work queue exceeds 1 pages"))
+        with self.assertRaisesRegex(VIEW.ConversionError, "incomplete"):
+            list(VIEW._query_result_rows([(None, pending)], 8,
+                                                  limit_message="work queue exceeds 1 pages"))
+
+        # Rows arrive newest-first and replay oldest-first; output stays ordered.
+        first, second = query_row(1), query_row(2, ident="2" * 32)
+        newest_first = {"rows": [second, first], "view_at": stamp, "next": None,
+                        "pending": False, "more": False}
+        rows = VIEW.read_global_messages(lambda _: newest_first, 1)
+        self.assertEqual([row["seq"] for row in rows], [1, 2])
+        self.assertEqual([row["id"] for row in rows], ["1" * 32, "2" * 32])
+
+        # One budget page preserves the existing 512-row coverage; the next
+        # row refuses rather than returning a partial history.
+        def paged(total):
+            ordered = [query_row(seq, ident=f"{seq:032x}")
+                       for seq in range(total, 0, -1)]
+            calls = []
+
+            def query(args):
+                offset = len(calls) * VIEW.MAX_ROWS
+                batch = ordered[offset:offset + VIEW.MAX_ROWS]
+                more = offset + VIEW.MAX_ROWS < total
+                cursor = f"cursor-{len(calls) + 1}" if more else None
+                calls.append(args.get("cursor"))
+                return {"rows": batch, "view_at": stamp, "next": cursor,
+                        "pending": more, "more": None if more else False}
+
+            return query, calls
+
+        query, calls = paged(VIEW.PAGE_LIMIT)
+        self.assertEqual(len(VIEW.read_global_messages(query, 1)), VIEW.PAGE_LIMIT)
+        self.assertEqual(len(calls), VIEW.QUERIES_PER_BUDGET_PAGE)
+        query, calls = paged(VIEW.PAGE_LIMIT + 1)
+        with self.assertRaisesRegex(VIEW.ConversionError, "work queue exceeds 1 pages"):
+            VIEW.read_global_messages(query, 1)
+        self.assertEqual(len(calls), VIEW.QUERIES_PER_BUDGET_PAGE)
 
     def test_catalog_mode_uses_indexed_evidence_without_global_scan_or_delivery(self):
         with tempfile.TemporaryDirectory() as root:
@@ -4469,8 +4656,7 @@ class PageRules(unittest.TestCase):
                   patch("mizu.config.load", return_value=object()),
                   patch("mizu.project.Project", return_value=project),
                   patch.object(VIEW, "query_queue", side_effect=observe_query),
-                  patch.object(VIEW, "read_messages", side_effect=AssertionError("global scan")),
-                  patch.object(VIEW, "cli", side_effect=AssertionError("CLI page scan")),
+                  patch.object(VIEW, "read_global_messages", side_effect=AssertionError("global scan")),
                   contextlib.redirect_stdout(output),
                   contextlib.redirect_stderr(errors)):
                 self.assertEqual(VIEW.main(["sample", "--catalog"]), 0, errors.getvalue())
@@ -4507,8 +4693,7 @@ class PageRules(unittest.TestCase):
                   patch("mizu.config.load", return_value=object()),
                   patch("mizu.project.Project", return_value=project),
                   patch.object(VIEW, "query_queue", side_effect=observe_query),
-                  patch.object(VIEW, "read_messages", side_effect=AssertionError("global scan")),
-                  patch.object(VIEW, "cli", side_effect=AssertionError("CLI page scan")),
+                  patch.object(VIEW, "read_global_messages", side_effect=AssertionError("global scan")),
                   contextlib.redirect_stdout(target_output),
                   contextlib.redirect_stderr(target_errors)):
                 self.assertEqual(
@@ -4535,8 +4720,7 @@ class PageRules(unittest.TestCase):
                   patch("mizu.config.load", return_value=object()),
                   patch("mizu.project.Project", return_value=project),
                   patch.object(VIEW, "query_queue", side_effect=observe_query),
-                  patch.object(VIEW, "read_messages", side_effect=AssertionError("global scan")),
-                  patch.object(VIEW, "cli", side_effect=AssertionError("CLI page scan")),
+                  patch.object(VIEW, "read_global_messages", side_effect=AssertionError("global scan")),
                   contextlib.redirect_stdout(incomplete_output),
                   contextlib.redirect_stderr(io.StringIO())):
                 self.assertEqual(VIEW.main(["sample", "--catalog", "--item", ITEM_B]), 0)
@@ -4572,8 +4756,7 @@ class PageRules(unittest.TestCase):
                   patch("mizu.config.load", return_value=object()),
                   patch("mizu.project.Project", return_value=project),
                   patch.object(VIEW, "query_queue", side_effect=observe_query),
-                  patch.object(VIEW, "read_messages", side_effect=AssertionError("global scan")),
-                  patch.object(VIEW, "cli", side_effect=AssertionError("CLI page scan")),
+                  patch.object(VIEW, "read_global_messages", side_effect=AssertionError("global scan")),
                   contextlib.redirect_stdout(output), contextlib.redirect_stderr(errors)):
                 self.assertEqual(VIEW.main(["sample", "--item", ITEM_A]), 0)
 
