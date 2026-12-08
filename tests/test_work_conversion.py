@@ -1136,7 +1136,7 @@ class WorkConversion(Fixture):
         self.assertTrue(self.store.audit()["consistent"])
         before_files = self.seed_fingerprint()
 
-        result = self.convert_chain(item, "--dry-run")
+        result = self.convert_chain_in_process(item, "--dry-run")
         self.assertEqual(result.returncode, 0, result.stderr)
         rows = [json.loads(line) for line in result.stdout.splitlines()]
         self.assertEqual(len(rows), MAX_REVISIONS + 2)
@@ -1156,16 +1156,13 @@ class WorkConversion(Fixture):
         for row in rows:
             self.project.kernel_queues.append("work", row["body"], "host",
                                               id=row["id"], refs=row.get("refs", []))
-        viewed = subprocess.run([sys.executable, str(VIEW_SCRIPT), "sample"],
-                                capture_output=True, text=True, encoding="utf-8", env=self.env(), check=False)
+        viewed = self.view_in_process()
         self.assertEqual(viewed.returncode, 0, viewed.stderr)
         view = json.loads(viewed.stdout)["items"][0]
         self.assertEqual((view["status"], view["rev"], view["reason"]),
                          ("dropped", MAX_REVISIONS, reason))
         self.assertNotIn("snapshot", view)
-        gate = subprocess.run([sys.executable, str(GATE_SCRIPT), "--project-root",
-                               str(self.project.root)], capture_output=True, text=True, encoding="utf-8",
-                              env=self.env(), check=False)
+        gate = self.verify_conversion_in_process()
         self.assertEqual(gate.returncode, 0, gate.stderr)
         self.assertEqual(json.loads(gate.stdout), {
             "project": self.project.name, "checked": 1, "matched": True})
