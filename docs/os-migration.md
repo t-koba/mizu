@@ -290,10 +290,17 @@ inventory, diagnostics or authorized reopen capability. The queue work grant
 includes `operator`, but live replay still refuses native rows not authored by
 `role:worker`. The example implements a separate authenticated blocked-to-open
 [request and result](../examples/development/policies/messages.md#work_open_requests)
-that the worker applies at the exact expected revision. It does not change
-the current operator command, which still writes to the dedicated store, or
-activate queue authority. Queue wakes cannot target the operator principal;
-the example result can be read explicitly.
+that the worker applies at the exact expected revision. The separate userland
+`examples/development/submit_work_open_request.py` submits one request to the
+configured `work_open_requests` queue as `operator`, with an explicit 32-hex
+request id for byte-identical retries. It reuses the shared
+`work_open_requests.request_body`/`check_request_id` validation, appends to
+only that queue through the configured project store, and reports submission
+without claiming the item reopened; it does not write `work`,
+`work_open_results` or the dedicated store. The existing operator command
+still writes to the dedicated store, and queue authority is unchanged. Queue
+wakes cannot target the operator principal; the example result can be read
+explicitly.
 
 Stage 3 must also preserve the project-level `work_item_wait_resolution`
 choice (`reopen`, default, or `manual`), currently consumed by the generic

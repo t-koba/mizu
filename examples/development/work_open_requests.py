@@ -11,6 +11,27 @@ REQUESTS = "work_open_requests"
 RESULTS = "work_open_results"
 
 
+def check_request_id(value: object) -> str:
+    """Validate an explicit caller-chosen request/message id for byte-identical retries."""
+    if not isinstance(value, str) or not _id(value):
+        raise ConversionError("invalid open request id")
+    return value
+
+
+def request_body(item: object, expected_rev: object, reason: object) -> dict:
+    """Build one validated request body without reading or writing queues."""
+    if (not isinstance(item, str) or not ITEM_ID.fullmatch(item)
+            or type(expected_rev) is not int or not 1 <= expected_rev < MAX_REVISIONS
+            or not isinstance(reason, str) or not 1 <= len(reason) <= MAX_TEXT
+            or not reason.strip()):
+        raise ConversionError("invalid open request item, expected revision or reason")
+    try:
+        reason.encode("utf-8")
+    except UnicodeError:
+        raise ConversionError("open request reason is not UTF-8 text") from None
+    return {"item": item, "expected_rev": expected_rev, "reason": reason}
+
+
 def check_request(row: object) -> dict:
     """Validate the live envelope from an authenticated, due point read."""
     refs = row.get("refs") if isinstance(row, dict) else None
@@ -23,16 +44,7 @@ def check_request(row: object) -> dict:
     body = row.get("body")
     if not isinstance(body, dict) or set(body) != {"item", "expected_rev", "reason"}:
         raise ConversionError("malformed open request body")
-    item, rev, reason = body["item"], body["expected_rev"], body["reason"]
-    if (not isinstance(item, str) or not ITEM_ID.fullmatch(item)
-            or type(rev) is not int or not 1 <= rev < MAX_REVISIONS
-            or not isinstance(reason, str) or not 1 <= len(reason) <= MAX_TEXT or not reason.strip()):
-        raise ConversionError("invalid open request item, expected revision or reason")
-    try:
-        reason.encode("utf-8")
-    except UnicodeError:
-        raise ConversionError("open request reason is not UTF-8 text") from None
-    return body
+    return request_body(body["item"], body["expected_rev"], body["reason"])
 
 
 def _id(value: object) -> bool:

@@ -815,6 +815,26 @@ nothing here specially.
   receipts or CI for completion. Explicit cursors include rows already
   delivered to the host: reads record delivery facts but do not change
   work-item authority. A final page still reporting `more` is refused.
+- `submit_work_open_request.py` is a separate operator-run, userland-only way to
+  submit one blocked-to-open request without touching the dedicated work-item
+  store:
+  `python3 examples/development/submit_work_open_request.py PROJECT --item WI_ID
+  --expected-rev N --reason TEXT --request-id REQUEST_ID` (`--id` aliases
+  `--request-id`). It follows `convert_work.py`'s project-loading convention
+  (`MIZU_CONFIG` or the platform default, with the project root bound to the
+  configured root) and reuses `work_open_requests.request_body`/
+  `check_request_id` for schema validation (`--expected-rev` is 1-255,
+  `--reason` is 1-4000 nonblank characters, and the explicit id is 32 lowercase
+  hex). It appends exactly one message to the configured `work_open_requests`
+  queue as `operator`, with no refs, never reads or writes `work` or
+  `work_open_results`, and prints a JSON object containing only `project`,
+  `queue`, `request_id`, and `submitted: true`; this confirms submission, not
+  reopening. The explicit 32-hex id makes retries byte-identical; the same
+  id with different content is refused without writing. This does not replace
+  the store-backed `mizu work-items open` command or change queue/runtime
+  authority. The worker still applies the request at the exact expected
+  revision; read its deterministic outcome with
+  `python3 examples/development/work_view.py PROJECT --open-request-result REQUEST_ID`.
 - `verify_work_conversion.py` is the operator-run pre-cutover gate:
   `python3 examples/development/verify_work_conversion.py --project-root DIR [--pages N] [--catalog-coverage]`.
   It requires DIR to resolve to the same managed project selected by the CLI
