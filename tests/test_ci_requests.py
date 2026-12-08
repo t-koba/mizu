@@ -1654,6 +1654,78 @@ class CiRequestTests(Fixture):
         self.request_covered(ctx, [covered])
         self.assertEqual(ctx.ci_request_summary()["total"], 1)
 
+    def test_non_strict_rows_retains_only_a_stable_bounded_name_prefix(self):
+        maximum = 2
+        policy = dataclasses.replace(self.config.ci_requests,
+                                     name_processing_limit=maximum, record_limit=10)
+        store = CiRequests(self.project.root, policy)
+        source_names = (ci_requests.SEEK_DIR,
+                        *(f"z-{number:04d}" for number in range(100)))
+        observed = []
+
+        class TrackedName(str):
+            live = 0
+            peak = 0
+
+            def __new__(cls, value):
+                item = super().__new__(cls, value)
+                cls.live += 1
+                cls.peak = max(cls.peak, cls.live)
+                return item
+
+            def __del__(self):
+                type(self).live -= 1
+
+        class Entry:
+            live = 0
+            peak = 0
+            created = 0
+
+            def __init__(self, name):
+                self._name = name
+                type(self).live += 1
+                type(self).created += 1
+                type(self).peak = max(type(self).peak, type(self).live)
+
+            @property
+            def name(self):
+                return TrackedName(self._name)
+
+            def is_symlink(self):
+                return False
+
+            def is_dir(self, *, follow_symlinks=True):
+                return self._name == ci_requests.SEEK_DIR
+
+            def __del__(self):
+                type(self).live -= 1
+
+        class Scandir:
+            def __enter__(self):
+                return (Entry(name) for name in reversed(source_names))
+
+            def __exit__(self, *args):
+                return False
+
+        class Pattern:
+            @staticmethod
+            def fullmatch(name):
+                observed.append(name)
+                return None
+
+        with patch.object(ci_requests.os, "scandir", return_value=Scandir()), \
+                patch.object(ci_requests.os, "listdir",
+                             side_effect=AssertionError("eager directory listing")), \
+                patch.object(ci_requests, "ATTEMPT_FILE", Pattern):
+            rows, scan_stopped = store._rows()
+
+        self.assertEqual(rows, [])
+        self.assertTrue(scan_stopped)
+        self.assertEqual([str(name) for name in observed], ["z-0000", "z-0001"])
+        self.assertEqual(Entry.created, len(source_names))
+        self.assertLessEqual(Entry.peak, maximum + 3)
+        self.assertLessEqual(TrackedName.peak, maximum + 3)
+
     def test_daily_and_cost_pages_accept_one_and_reject_zero(self):
         store = CiRequests(self.project.root)
         publication_id = self.receipt["publication_id"]
@@ -1766,7 +1838,28 @@ class CiRequestTests(Fixture):
         # stopped and capped here without fabricating 1000 real markers.
         names = [f"{request_id('f' * 64, f'{number:040x}', ['ci'])}.dispatch.json"
                  for number in range(1001)]
-        with patch("mizu.ci_requests.os.listdir", return_value=names):
+
+        class Entry:
+            def __init__(self, name):
+                self.name = name
+
+            @staticmethod
+            def is_symlink():
+                return False
+
+            @staticmethod
+            def is_dir(*, follow_symlinks=True):
+                return False
+
+        class Scandir:
+            def __enter__(self):
+                return (Entry(name) for name in names)
+
+            @staticmethod
+            def __exit__(*args):
+                return False
+
+        with patch("mizu.ci_requests.os.scandir", return_value=Scandir()):
             self.assertTrue(store._rows()[1])
         instant = dt.datetime.fromisoformat(receipt["recorded_at"])
         with patch.object(store, "_rows", side_effect=AssertionError("shared scan used")) as scan, \

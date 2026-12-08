@@ -21,6 +21,7 @@ import os
 import re
 import stat
 import uuid
+from heapq import nsmallest
 from itertools import islice
 from pathlib import Path
 
@@ -1342,9 +1343,11 @@ class CiRequests:
         never rewrites that historical flag. An unreadable result
         remains unresolved, not a reason to hide the request. The rows
         are chronological and the page holds at most ``limit`` requests.
-        Bounds: at most 100 attempts per page; policy bounds post-listing
-        name processing and candidate-record validation (defaults 10000/1000).
-        os.listdir still materializes and sorts all names before these bounds.
+        Bounds: at most 100 attempts per page; policy bounds retained name
+        candidates and candidate-record validation (defaults 10000/1000).
+        Directory names are still enumerated to select the stable lexical prefix
+        and determine ``scan_stopped``; only the bounded prefix plus sentinel is
+        retained.
         Trust: locally recorded evidence; an unreadable, oversized or
         invalid outcome record is never returned unvalidated and it never
         denies the valid records beside it, and a dispatch whose marker
@@ -1692,8 +1695,10 @@ class CiRequests:
                 "truncated": offset > 0 or end < len(rows), "scan_stopped": stopped}
 
     def _rows(self, *, strict=False, dropped=None) -> tuple[list, bool]:
-        """Bounded validation; strict consumers cannot skip ambiguous records.
+        """Bound name retention and validation; strict consumers cannot skip ambiguity.
 
+        Non-strict reads enumerate the directory to choose a stable lexical
+        prefix, but retain at most the configured name limit plus one sentinel.
         A caller that must fail closed can pass ``dropped``; identities of
         records whose dispatch marker cannot be read are appended to it.
         """
@@ -1716,14 +1721,20 @@ class CiRequests:
                 if len(names) > maximum:
                     return [], True
             else:
-                names = sorted(os.listdir(self.root))
-                if SEEK_DIR in names:
-                    try:
-                        seek_path = self.root / SEEK_DIR
-                        if not seek_path.is_symlink() and seek_path.is_dir():
-                            names.remove(SEEK_DIR)
-                    except OSError:
-                        pass
+                with os.scandir(self.root) as entries:
+                    def candidates():
+                        for entry in entries:
+                            name = entry.name
+                            if name == SEEK_DIR:
+                                try:
+                                    if (not entry.is_symlink()
+                                            and entry.is_dir(follow_symlinks=False)):
+                                        continue
+                                except OSError:
+                                    pass
+                            yield name
+
+                    names = nsmallest(maximum + 1, candidates())
         except FileNotFoundError:
             return [], False
         except NotADirectoryError:
