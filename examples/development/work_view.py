@@ -12,6 +12,7 @@ The CLI is an operator-only userland proof, not a product command or runtime pat
     python3 examples/development/work_view.py PROJECT --item WI_ID --code-change-resolution-plan --current-snapshot SNAPSHOT_ID
     python3 examples/development/work_view.py PROJECT --item WI_ID --wait-results
     python3 examples/development/work_view.py PROJECT --global-delivery-audit [--pages N] [--summary-only]
+    python3 examples/development/work_view.py PROJECT [--pages N] --inventory-summary
 
 ``--pages`` is 1-64 (default 64) and bounds the full-history mode or catalog
 index reads. ``--status`` filters fully replayed full-history views to one of
@@ -123,6 +124,24 @@ per-principal delivery validation, then omits ``items`` and all per-event
 ``_global_deliveries`` per-event facts in global ``seq`` order, so the summary
 agrees exactly with the detailed report and preserves configured target
 order. The summary carries no per-event facts and claims no acknowledgement.
+``--inventory-summary`` is a separate operator-only mode over the same
+complete bounded full-history replay and validation as the default full-history view
+(``--pages`` bounds the same ``read_global_messages`` history). It reuses that
+replay exactly, then omits ``items`` and all per-event arrays and returns only
+``{"project": ..., "inventory_summary": {"coverage":
+"replayed_work_items_only", "source_coverage_proved": false,
+"replay_page_budget": N, "item_count": C, "status_counts": {...}}}``.
+``replay_page_budget`` is the requested ``--pages`` bound, not pages consumed;
+``item_count`` is the number of replayed work items; ``status_counts`` holds
+one entry for every declared status from ``status_choices()``, including zero
+counts, derived from the same validated replay so the counts agree exactly
+with the detailed view. The summary carries no per-event facts and claims no
+acknowledgement or delivery. It cannot be combined with ``--item``,
+``--catalog``, ``--status``, ``--deliveries`` (including ``--deliveries-for``
+or ``--delivery-audit``), ``--global-delivery-audit`` (including
+``--summary-only``), ``--thread-audit`` or any wait/result/request mode; only
+``--pages`` is allowed alongside it. Reads are non-consuming and not one
+atomic snapshot; rerun before acting.
 ``MIZU_CONFIG`` and
 ``PYTHONPATH`` are handled by the CLI helper in ``convert_work.py``.
 
@@ -512,6 +531,8 @@ def parser() -> argparse.ArgumentParser:
                             help="Over bounded full history, show own and all configured audit-target facts")
     cli_parser.add_argument("--summary-only", action="store_true",
                             help="With --global-delivery-audit, show only delivery summary counts")
+    cli_parser.add_argument("--inventory-summary", action="store_true",
+                            help="With the default full history, show only inventory status counts")
     cli_parser.add_argument("--object-wait-liveness", action="store_true",
                             help="Requires --item; report only object-wait liveness")
     cli_parser.add_argument("--object-wait-resolution-plan", action="store_true",
@@ -2630,6 +2651,23 @@ def main(argv: list[str] | None = None) -> int:
             raise ConversionError("invalid project name")
         if getattr(args, "summary_only", False) and not args.global_delivery_audit:
             raise ConversionError("--summary-only requires --global-delivery-audit")
+        if getattr(args, "inventory_summary", False):
+            if (args.item is not None or args.catalog or args.status is not None
+                    or args.deliveries or args.deliveries_for is not None
+                    or args.delivery_audit or args.global_delivery_audit
+                    or getattr(args, "summary_only", False) or args.thread_audit
+                    or args.object_wait_liveness or args.object_wait_resolution_plan
+                    or args.outside_fact_liveness or args.outside_fact_resolution_plan
+                    or args.code_change_resolution_plan or args.current_snapshot is not None
+                    or args.wait_results or args.open_request_result is not None):
+                raise ConversionError(
+                    "--inventory-summary cannot be combined with --item, --catalog, "
+                    "--status, --deliveries, --deliveries-for, --delivery-audit, "
+                    "--global-delivery-audit, --summary-only, --thread-audit, "
+                    "--object-wait-liveness, --object-wait-resolution-plan, "
+                    "--outside-fact-liveness, --outside-fact-resolution-plan, "
+                    "--code-change-resolution-plan, --current-snapshot, "
+                    "--wait-results or --open-request-result")
         if args.global_delivery_audit:
             if (args.item is not None or args.catalog or args.status is not None
                     or args.deliveries or args.deliveries_for is not None
@@ -2998,9 +3036,23 @@ def main(argv: list[str] | None = None) -> int:
             items = project(read_global_messages(queue_query, pages), schema,
                             snapshot_lookup=snapshot_lookup,
                             message_lookup=message_lookup, queue_query=queue_query)
-            if args.status is not None:
-                items = [item for item in items if item["status"] == args.status]
-            output = {"project": args.project, "items": items}
+            if getattr(args, "inventory_summary", False):
+                counts = {status: 0 for status in status_choices()}
+                for item in items:
+                    status = item.get("status")
+                    if not isinstance(status, str) or status not in counts:
+                        raise ConversionError("replayed work status is not a declared status")
+                    counts[status] += 1
+                output = {"project": args.project,
+                          "inventory_summary": {"coverage": "replayed_work_items_only",
+                                                "source_coverage_proved": False,
+                                                "replay_page_budget": pages,
+                                                "item_count": len(items),
+                                                "status_counts": counts}}
+            else:
+                if args.status is not None:
+                    items = [item for item in items if item["status"] == args.status]
+                output = {"project": args.project, "items": items}
         print(json.dumps(output, ensure_ascii=True, sort_keys=True, allow_nan=False))
         return 0
     except (ConversionError, MizuError) as exc:

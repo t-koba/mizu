@@ -233,8 +233,17 @@ delivery validation, omits `items` and all per-event arrays, and returns only
 `delivered_count`/`not_delivered_count` and a configured-order `targets` list
 containing each target name and matching counts, still claiming no
 acknowledgement. `replay_page_budget` is the requested
-`--pages` bound, not pages consumed. Delivery facts run one complete bounded
-non-consuming `deliveries`-relation scan per `exists`/`not_exists` partition
+`--pages` bound, not pages consumed. The separate opt-in `--inventory-summary` flag is valid
+only without any other view flag (`--pages` alone may accompany it): it
+reuses the same complete bounded full-history replay and validation as the
+default full-history view,
+then omits `items` and all per-event arrays and returns only `inventory_summary`
+with `coverage: replayed_work_items_only`, `source_coverage_proved: false`, the
+requested `replay_page_budget`, `item_count`, and `status_counts` holding
+one entry for every declared status (including zero counts), still claiming no
+acknowledgement or delivery. Counts agree exactly with the detailed view. In
+particular `--status` cannot be combined with it: filtering stays a detailed-view
+concern. Delivery facts run one complete bounded non-consuming `deliveries`-relation scan per `exists`/`not_exists` partition
 and principal with no per-chunk `seq` filter; each scan's page bound is
 `ceil(2*history_rows/64)` from the exact history row count and the 64-row
 metadata page bound (one outer plus at most one delivery lookup row per history

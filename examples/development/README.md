@@ -497,6 +497,7 @@ nothing here specially.
   `python3 examples/development/work_view.py PROJECT --catalog [--pages N] [--item wi_<32hex>]`,
   `python3 examples/development/work_view.py PROJECT --item wi_<32hex> [--deliveries [--deliveries-for PRINCIPAL | --delivery-audit]]`,
   `python3 examples/development/work_view.py PROJECT --global-delivery-audit [--pages N] [--summary-only]`,
+  `python3 examples/development/work_view.py PROJECT [--pages N] --inventory-summary`,
   `python3 examples/development/work_view.py PROJECT --item wi_<32hex> --thread-audit`,
   `python3 examples/development/work_view.py PROJECT --item wi_<32hex> --object-wait-liveness`,
   `python3 examples/development/work_view.py PROJECT --item wi_<32hex> --object-wait-resolution-plan`,
@@ -589,6 +590,17 @@ nothing here specially.
   `delivered_count`/`not_delivered_count`, and a configured-order `targets`
   list with each target's name and matching counts). Counts agree exactly with
   the detailed report; the summary claims no acknowledgement.
+  `--inventory-summary` is a separate operator-only mode over the same complete
+  bounded full-history replay and validation as the default full-history view (`--pages`
+  bounds the same `read_global_messages` history). It reuses that replay exactly,
+  then omits `items` and all per-event arrays and returns only `inventory_summary`
+  (`coverage: replayed_work_items_only`, `source_coverage_proved: false`,
+  `replay_page_budget` as the requested `--pages` bound, `item_count`, and
+  `status_counts` with one entry for every declared status, including zero counts).
+  Counts agree exactly with the detailed view. The summary carries no per-event
+  facts and claims no acknowledgement or delivery. Only `--pages` may be combined
+  with it; `--status` and every other view flag are refused. Reads are
+  non-consuming and not one atomic snapshot; rerun before acting.
   `--thread-audit` requires one `--item` and excludes other view modes. It
   returns a body-free `thread_audit` summary containing current revision/status,
   event count and exact event ids/sequences/refs/kind/revision/status, plus the

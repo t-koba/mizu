@@ -1263,6 +1263,64 @@ class WorkView(DevelopmentWorkFixture):
             self.assertEqual(output.getvalue(), "")
             self.assertIn("work queue exceeds 1 pages", errors.getvalue())
 
+    def test_inventory_summary_matches_detailed_status_counts_without_consuming(self):
+        queue = self.project.kernel_queues
+        events = (
+            row("item", ITEM_A, 1, 1),
+            row("item", ITEM_B, 1, 2),
+            row("transition", ITEM_B, 2, 3, status="doing", holder="role:worker"),
+        )
+        for event in events:
+            queue.append("work", event["body"], "role:worker", id=event["id"], refs=event["refs"])
+        delivery = self.project.root / "queues" / "work" / "delivery"
+        before = {path: path.read_bytes() for path in delivery.rglob("*.json")}
+        head = queue._stored_head("work")
+        records = self.store.current_items()
+
+        detailed = self.view()
+        self.assertEqual(detailed.returncode, 0, detailed.stderr)
+        full = json.loads(detailed.stdout)
+        result = self.view("--inventory-summary")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        rendered = json.loads(result.stdout)
+        self.assertEqual(set(rendered), {"project", "inventory_summary"})
+        self.assertNotIn("items", rendered)
+        self.assertNotIn("events", rendered)
+        self.assertNotIn("acknowledg", result.stdout.lower())
+        self.assertNotIn("deliver", result.stdout.lower())
+        summary = rendered["inventory_summary"]
+        self.assertEqual(set(summary), {"coverage", "source_coverage_proved",
+                                       "replay_page_budget", "item_count", "status_counts"})
+        self.assertEqual(summary["coverage"], "replayed_work_items_only")
+        self.assertIs(summary["source_coverage_proved"], False)
+        self.assertEqual(summary["replay_page_budget"], 64)
+        expected = {status: sum(item["status"] == status for item in full["items"])
+                    for status in VIEW.status_choices()}
+        self.assertEqual(summary["item_count"], len(full["items"]))
+        self.assertEqual(summary["status_counts"], expected)
+        self.assertEqual(summary["status_counts"]["open"], 1)
+        self.assertEqual(summary["status_counts"]["doing"], 1)
+        self.assertEqual(summary["status_counts"]["continued"], 0)
+
+        paged = self.view("--inventory-summary", "--pages", "1")
+        self.assertEqual(paged.returncode, 0, paged.stderr)
+        paged_summary = json.loads(paged.stdout)["inventory_summary"]
+        self.assertEqual(paged_summary["replay_page_budget"], 1)
+        self.assertEqual(paged_summary["item_count"], summary["item_count"])
+        self.assertEqual(paged_summary["status_counts"], expected)
+        self.assertEqual({path: path.read_bytes() for path in delivery.rglob("*.json")}, before)
+        self.assertEqual(queue._stored_head("work"), head)
+        self.assertEqual(self.store.current_items(), records)
+
+    def test_inventory_summary_rejects_other_view_modes(self):
+        item = ITEM_A
+        for args in (["--item", item], ["--catalog"], ["--status", "open"],
+                     ["--deliveries"], ["--global-delivery-audit"], ["--wait-results"]):
+            with self.subTest(args=args):
+                result = self.view("--inventory-summary", *args)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(result.stdout, "")
+
     def test_global_delivery_summary_matches_detailed_counts_without_consuming(self):
         queue = self.project.kernel_queues
         seed = row("item", ITEM_A, 1, 1)
