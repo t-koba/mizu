@@ -11,7 +11,7 @@ The CLI is an operator-only userland proof, not a product command or runtime pat
     python3 examples/development/work_view.py PROJECT --item WI_ID --outside-fact-resolution-plan
     python3 examples/development/work_view.py PROJECT --item WI_ID --code-change-resolution-plan --current-snapshot SNAPSHOT_ID
     python3 examples/development/work_view.py PROJECT --item WI_ID --wait-results
-    python3 examples/development/work_view.py PROJECT --global-delivery-audit [--pages N]
+    python3 examples/development/work_view.py PROJECT --global-delivery-audit [--pages N] [--summary-only]
 
 ``--pages`` is 1-64 (default 64) and bounds the full-history mode or catalog
 index reads. ``--status`` filters fully replayed full-history views to one of
@@ -110,7 +110,19 @@ delivery evidence, refuse the whole report with no JSON. Reads are
 non-consuming and not one atomic snapshot; rerun before acting. It cannot be
 combined with ``--item``, ``--catalog``, ``--status``, ``--deliveries``
 (including ``--deliveries-for`` or ``--delivery-audit``), ``--thread-audit``
-or any wait/result/request mode.
+or any wait/result/request mode. ``--summary-only`` is valid only alongside
+``--global-delivery-audit`` and reuses the same bounded full-history replay and
+per-principal delivery validation, then omits ``items`` and all per-event
+``events`` arrays and returns only
+``{"project": ..., "global_delivery_summary": {"actor": "operator",
+"authorization": "delivery_audit", "coverage":
+"replayed_history_events_only", "source_coverage_proved": false,
+"replay_page_budget": N, "replay_event_count": M,
+"delivered_count": D, "not_delivered_count": U, "targets": [{"target": ...,
+"delivered_count": D, "not_delivered_count": U}]}}``. Counts are derived from the same validated
+``_global_deliveries`` per-event facts in global ``seq`` order, so the summary
+agrees exactly with the detailed report and preserves configured target
+order. The summary carries no per-event facts and claims no acknowledgement.
 ``MIZU_CONFIG`` and
 ``PYTHONPATH`` are handled by the CLI helper in ``convert_work.py``.
 
@@ -498,6 +510,8 @@ def parser() -> argparse.ArgumentParser:
                             help="With --deliveries and --item, show own and all configured audit-target facts")
     cli_parser.add_argument("--global-delivery-audit", action="store_true",
                             help="Over bounded full history, show own and all configured audit-target facts")
+    cli_parser.add_argument("--summary-only", action="store_true",
+                            help="With --global-delivery-audit, show only delivery summary counts")
     cli_parser.add_argument("--object-wait-liveness", action="store_true",
                             help="Requires --item; report only object-wait liveness")
     cli_parser.add_argument("--object-wait-resolution-plan", action="store_true",
@@ -2499,7 +2513,8 @@ def _global_deliveries(queue_query: QueueQuery,
                        selected_events: dict[str, list[tuple[dict, dict]]], *,
                        actor: str, own_delivery: Callable[[int], bool],
                        authorized_targets: tuple[str, ...] = (),
-                       audit_deliveries: dict[str, Callable[[int], bool]] | None = None) -> dict:
+                       audit_deliveries: dict[str, Callable[[int], bool]] | None = None,
+                       summary_only: bool = False) -> dict:
     """Classify every replayed history event for the requester and audit targets.
 
     ``messages`` is the complete raw ``read_global_messages`` history that
@@ -2522,9 +2537,10 @@ def _global_deliveries(queue_query: QueueQuery,
     tuple for ``actor`` and ``audit_deliveries`` must hold a read-only checker
     per target. The returned ``events`` hold the requester's facts and each
     ``targets`` entry holds the same replayed events for one target, all in
-    global ``seq`` order as ``{item, id, delivered}``. Coverage is only those
-    replayed history events; ``source_coverage_proved`` stays false and no
-    acknowledgement is claimed.
+    global ``seq`` order as ``{item, id, delivered}``. With ``summary_only``,
+    return only per-principal delivered/not-delivered counts and target names.
+    Coverage is only those replayed history events; ``source_coverage_proved``
+    stays false and no acknowledgement is claimed.
     """
     if not isinstance(actor, str) or not actor.strip():
         raise ConversionError("malformed work delivery actor")
@@ -2552,6 +2568,18 @@ def _global_deliveries(queue_query: QueueQuery,
         per_target[target] = _classified_deliveries(
             queue_query, replay, principal=target, checker=checker,
             scope_item=None, history=history)
+    if summary_only:
+        def counts(facts):
+            delivered = sum(facts.values())
+            return {"delivered_count": delivered,
+                    "not_delivered_count": len(facts) - delivered}
+
+        return {"actor": actor, "authorization": "delivery_audit",
+                "coverage": "replayed_history_events_only",
+                "source_coverage_proved": False,
+                "replay_event_count": len(replay), **counts(own),
+                "targets": [{"target": target, **counts(per_target[target])}
+                            for target in authorized_targets]}
     ordered_seqs = sorted(replay)
     events = [{"item": replay[seq][0], "id": replay[seq][1], "delivered": own[seq]}
               for seq in ordered_seqs]
@@ -2600,6 +2628,8 @@ def main(argv: list[str] | None = None) -> int:
             raise ConversionError("--wait-results accepts only one --item")
         if not IDENTIFIER.fullmatch(args.project):
             raise ConversionError("invalid project name")
+        if getattr(args, "summary_only", False) and not args.global_delivery_audit:
+            raise ConversionError("--summary-only requires --global-delivery-audit")
         if args.global_delivery_audit:
             if (args.item is not None or args.catalog or args.status is not None
                     or args.deliveries or args.deliveries_for is not None
@@ -2886,14 +2916,19 @@ def main(argv: list[str] | None = None) -> int:
                 def make_checker(principal):
                     return lambda seq: store.delivered(QUEUE, seq, principal)
                 audit_deliveries[audit_target] = make_checker(audit_target)
+            summary_only = getattr(args, "summary_only", False)
             global_deliveries = _global_deliveries(
                 queue_query, messages, selected_events, actor=actor,
                 own_delivery=own_delivery, authorized_targets=authorized,
-                audit_deliveries=audit_deliveries)
+                audit_deliveries=audit_deliveries, summary_only=summary_only)
             global_deliveries = dict(global_deliveries)
             global_deliveries["replay_page_budget"] = pages
-            output = {"project": args.project, "items": views,
-                      "global_deliveries": global_deliveries}
+            if summary_only:
+                output = {"project": args.project,
+                          "global_delivery_summary": global_deliveries}
+            else:
+                output = {"project": args.project, "items": views,
+                          "global_deliveries": global_deliveries}
         elif args.item is not None:
             thread = project_thread(
                 queue_query, args.item, schema, snapshot_lookup=snapshot_lookup,

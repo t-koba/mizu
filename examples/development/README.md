@@ -496,7 +496,7 @@ nothing here specially.
   `python3 examples/development/work_view.py PROJECT [--pages N] [--status STATE]`,
   `python3 examples/development/work_view.py PROJECT --catalog [--pages N] [--item wi_<32hex>]`,
   `python3 examples/development/work_view.py PROJECT --item wi_<32hex> [--deliveries [--deliveries-for PRINCIPAL | --delivery-audit]]`,
-  `python3 examples/development/work_view.py PROJECT --global-delivery-audit [--pages N]`,
+  `python3 examples/development/work_view.py PROJECT --global-delivery-audit [--pages N] [--summary-only]`,
   `python3 examples/development/work_view.py PROJECT --item wi_<32hex> --thread-audit`,
   `python3 examples/development/work_view.py PROJECT --item wi_<32hex> --object-wait-liveness`,
   `python3 examples/development/work_view.py PROJECT --item wi_<32hex> --object-wait-resolution-plan`,
@@ -579,7 +579,16 @@ nothing here specially.
   Reads are non-consuming and not one atomic snapshot; rerun before acting.
   This mode cannot be combined with `--item`, `--catalog`, `--status`,
   `--deliveries` (including `--deliveries-for` or `--delivery-audit`),
-  `--thread-audit` or any wait/result/request mode.
+  `--thread-audit` or any wait/result/request mode. `--summary-only` is valid
+  only alongside `--global-delivery-audit`: it reuses the same bounded
+  full-history replay and per-principal delivery validation, then omits
+  `items` and all per-event `events` arrays and returns only
+  `global_delivery_summary` (`actor`, `authorization`,
+  `coverage: replayed_history_events_only`, `source_coverage_proved: false`,
+  `replay_page_budget`, `replay_event_count`, actor
+  `delivered_count`/`not_delivered_count`, and a configured-order `targets`
+  list with each target's name and matching counts). Counts agree exactly with
+  the detailed report; the summary claims no acknowledgement.
   `--thread-audit` requires one `--item` and excludes other view modes. It
   returns a body-free `thread_audit` summary containing current revision/status,
   event count and exact event ids/sequences/refs/kind/revision/status, plus the

@@ -226,7 +226,13 @@ it keeps the replayed `items` and reports exact per-event delivery facts for
 the operator plus all configured authorized `delivery_audit` targets for that
 same replayed history, with `coverage: replayed_history_events_only`,
 `replay_page_budget`/`replay_event_count` and `source_coverage_proved: false`,
-never claiming acknowledgements. `replay_page_budget` is the requested
+never claiming acknowledgements. The opt-in `--summary-only` flag is valid
+only with `--global-delivery-audit`: it reuses the same bounded replay and
+delivery validation, omits `items` and all per-event arrays, and returns only
+`global_delivery_summary` with the same coverage labels plus actor
+`delivered_count`/`not_delivered_count` and a configured-order `targets` list
+containing each target name and matching counts, still claiming no
+acknowledgement. `replay_page_budget` is the requested
 `--pages` bound, not pages consumed. Delivery facts run one complete bounded
 non-consuming `deliveries`-relation scan per `exists`/`not_exists` partition
 and principal with no per-chunk `seq` filter; each scan's page bound is

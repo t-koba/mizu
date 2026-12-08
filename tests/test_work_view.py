@@ -1263,6 +1263,86 @@ class WorkView(DevelopmentWorkFixture):
             self.assertEqual(output.getvalue(), "")
             self.assertIn("work queue exceeds 1 pages", errors.getvalue())
 
+    def test_global_delivery_summary_matches_detailed_counts_without_consuming(self):
+        queue = self.project.kernel_queues
+        seed = row("item", ITEM_A, 1, 1)
+        tail = row("transition", ITEM_A, 2, 2, status="doing", holder="role:worker")
+        other = row("item", ITEM_B, 1, 3)
+        for event in (seed, tail, other):
+            queue.append("work", event["body"], "role:worker", id=event["id"], refs=event["refs"])
+        queue.read("work", "operator", limit=1, unit="fixture")
+        queue.read("work", "role:worker", cursor=seed["seq"], limit=1, unit="fixture")
+        delivery = self.project.root / "queues" / "work" / "delivery"
+        before = {path: path.read_bytes() for path in delivery.rglob("*.json")}
+        heads = {"work": queue._stored_head("work")}
+        records = self.store.current_items()
+
+        detailed = self.view("--global-delivery-audit")
+        self.assertEqual(detailed.returncode, 0, detailed.stderr)
+        full = json.loads(detailed.stdout)
+        self.assertEqual(set(full), {"project", "items", "global_deliveries"})
+        result = self.view("--global-delivery-audit", "--summary-only")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        rendered = json.loads(result.stdout)
+        self.assertEqual(set(rendered), {"project", "global_delivery_summary"})
+        summary = rendered["global_delivery_summary"]
+        self.assertEqual(summary["actor"], "operator")
+        self.assertEqual(summary["authorization"], "delivery_audit")
+        self.assertEqual(summary["coverage"], "replayed_history_events_only")
+        self.assertIs(summary["source_coverage_proved"], False)
+        self.assertEqual(summary["replay_page_budget"], 64)
+        self.assertEqual(summary["replay_event_count"], 3)
+        self.assertEqual(summary["replay_event_count"],
+                         full["global_deliveries"]["replay_event_count"])
+        self.assertNotIn("items", rendered)
+        self.assertNotIn("events", summary)
+        self.assertNotIn("acknowledg", result.stdout.lower())
+
+        def counts(events):
+            delivered = sum(entry["delivered"] for entry in events)
+            return {"delivered_count": delivered,
+                    "not_delivered_count": len(events) - delivered}
+
+        self.assertEqual({key: summary[key] for key in counts(full["global_deliveries"]["events"])},
+                         counts(full["global_deliveries"]["events"]))
+        self.assertEqual(summary["targets"], [
+            {"target": target["target"], **counts(target["events"])}
+            for target in full["global_deliveries"]["targets"]])
+        self.assertEqual([event["delivered"] for event in full["global_deliveries"]["events"]],
+                         [True, False, False])
+        self.assertEqual([event["delivered"] for event in
+                          full["global_deliveries"]["targets"][0]["events"]],
+                         [True, True, True])
+
+        paged = self.view("--global-delivery-audit", "--summary-only", "--pages", "1")
+        self.assertEqual(paged.returncode, 0, paged.stderr)
+        paged_summary = json.loads(paged.stdout)["global_delivery_summary"]
+        self.assertEqual(paged_summary["replay_page_budget"], 1)
+        self.assertEqual({key: value for key, value in paged_summary.items()
+                          if key != "replay_page_budget"},
+                         {key: value for key, value in summary.items()
+                          if key != "replay_page_budget"})
+        self.assertEqual({path: path.read_bytes() for path in delivery.rglob("*.json")}, before)
+        self.assertEqual(queue._stored_head("work"), heads["work"])
+        self.assertEqual(self.store.current_items(), records)
+        next_read = queue.read("work", "operator", limit=1, unit="fixture")
+        self.assertEqual([event["id"] for event in next_read["messages"]], [tail["id"]])
+
+    def test_global_delivery_summary_rejects_without_global_audit(self):
+        for args in (["--summary-only"],
+                     ["--summary-only", "--item", ITEM_A],
+                     ["--summary-only", "--pages", "1"]):
+            with self.subTest(args=args):
+                result = self.view(*args)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(result.stdout, "")
+                self.assertIn("--summary-only", result.stderr)
+                self.assertIn("--global-delivery-audit", result.stderr)
+        conflict = self.view("--global-delivery-audit", "--summary-only", "--item", ITEM_A)
+        self.assertNotEqual(conflict.returncode, 0)
+        self.assertEqual(conflict.stdout, "")
+        self.assertIn("cannot be combined", conflict.stderr)
+
     def test_global_deliveries_scale_linearly_beyond_4096_rows_without_consuming(self):
         # Real QueueStore + real query_queue regression beyond 4096 rows: one
         # short one-event item per seq keeps metadata responses below the byte
