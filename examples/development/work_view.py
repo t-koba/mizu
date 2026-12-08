@@ -498,6 +498,21 @@ def check_transition_scope(current: dict, body: dict, author: str | None = None)
         raise ConversionError("work scope change requires a nonempty reason")
 
 
+def check_transition_effect(current: dict, body: dict) -> None:
+    """Reject audit-only transitions only where the projected state is complete."""
+    if body["status"] != current["status"] or body["status"] == "doing":
+        # Doing-to-doing can bind delivery, but the queue transition body
+        # omits that fact; wait updates are separate overlay events.
+        return
+    fields = ("title", "body", "scope", "holder", "smoke_refs", "snapshot",
+              "checks", "proof", "proof_bundle")
+    defaults = {"smoke_refs": [], "checks": []}
+    if any(body.get(name, defaults.get(name)) != current.get(name, defaults.get(name))
+           for name in fields):
+        return
+    raise ConversionError("same-status work transition has no effective state change")
+
+
 def check_event_scope(current: dict, body: dict, kind: str) -> None:
     """A wait overlay or completion cannot rewrite the accepted scope."""
     if "scope" in body and body["scope"] != current.get("scope"):
@@ -1012,6 +1027,7 @@ def replay_item(events: list[tuple[dict, dict]], schema: dict,
             elif marker is not None:
                 raise ConversionError("chain-seal reopen marker does not name a challenge")
             check_live_transition(current, row, body, resolution)
+            check_transition_effect(current, body)
             replacement = dict(body)
             for name in ("origin", "created_at"):
                 if name in current:

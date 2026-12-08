@@ -52,8 +52,12 @@ changes. Only evidence-bearing wait resolutions and
 [operator open requests](#work_open_requests) add a second ref. Replay verifies these links so
 unlinked events and forks are refused rather than creating a view a fact reader
 cannot traverse. Replay permits a done-to-open edge only with an audited
-challenge and allows a dropped item to be corrected only to done. Origin and
-creation time are immutable. Explicit `created_at` is allowed only on host
+challenge and allows a dropped item to be corrected only to done. A same-status
+`open` or `blocked` transition must change effective work state; changing only
+its reason is insufficient. Same-status `doing` transitions remain replayable because
+the queue transition body omits delivery-binding facts; wait updates use separate
+overlay events.
+Origin and creation time are immutable. Explicit `created_at` is allowed only on host
 inventory item messages or converted chain seeds; it must be a timezone-aware
 ISO timestamp. A native `role:worker` seed takes its creation time from trusted
 kernel `at` metadata when present, never its own body. Omit the field in

@@ -80,6 +80,7 @@ class ScopeRevisionTest(unittest.TestCase):
         self.store.append("work", {
             "kind": "transition", "item": ITEM, "rev": 2, "status": "open",
             "title": "Example", "body": "Description", "scope": "Accepted scope",
+            "smoke_refs": ["a" * 32],
         }, "host", refs=[seed_id], id=transition_id)
         before = self.thread()
         self.assertIsNone(before["seal_event"])

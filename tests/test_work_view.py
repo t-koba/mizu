@@ -1622,6 +1622,8 @@ class WorkView(DevelopmentWorkFixture):
         for rev in range(2, VIEW.MAX_REOPEN_REV + 2):
             status = "done" if rev == VIEW.MAX_REOPEN_REV + 1 else "doing"
             fields = {"holder": "role:worker"} if status == "doing" else {}
+            if 2 < rev <= VIEW.MAX_REOPEN_REV:
+                fields["smoke_refs"] = [("a" if rev % 2 else "b") * 32]
             high_chain.append(row("transition", ITEM_A, rev, rev,
                                   author="role:worker", status=status, **fields))
         high_chain.append(row("completion", ITEM_A, VIEW.MAX_REOPEN_REV + 1,
@@ -1771,6 +1773,56 @@ class WorkView(DevelopmentWorkFixture):
         for name, origin, expected in invalid:
             with self.subTest(name=name), self.assertRaisesRegex(VIEW.ConversionError, expected):
                 VIEW.project([row("item", ITEM_A, 1, 1, origin=origin)], SCHEMA)
+
+    def test_open_noop_transition_refused_and_meaningful_changes_preserved(self):
+        seed = row("item", ITEM_A, 1, 1, author="role:worker", status="open")
+        no_op = row("transition", ITEM_A, 2, 2, author="role:worker", status="open",
+                    reason="Audit-only revision")
+        with self.assertRaisesRegex(VIEW.ConversionError,
+                                    "same-status work transition has no effective state change"):
+            VIEW.project([seed, no_op], SCHEMA)
+
+        blocked_seed = row("item", ITEM_C, 1, 1, author="role:worker", status="open")
+        blocked = row("transition", ITEM_C, 2, 2, author="role:worker", status="blocked",
+                      holder="role:worker")
+        blocked_wait = row("wait", ITEM_C, 2, 3, author="role:worker", status="blocked",
+                           body='{"kind":"deadline","at":"2035-01-01T00:00:00+00:00"}')
+        blocked_no_op = row("transition", ITEM_C, 3, 4, author="role:worker",
+                            status="blocked", holder="role:worker")
+        with self.assertRaisesRegex(VIEW.ConversionError,
+                                    "same-status work transition has no effective state change"):
+            VIEW.project([blocked_seed, blocked, blocked_wait, blocked_no_op], SCHEMA)
+
+        revised_scope = row("transition", ITEM_A, 2, 2, author="role:worker", status="open",
+                            scope="Revised scope", reason="Update the accepted scope")
+        self.assertEqual(VIEW.project([seed, revised_scope], SCHEMA)[0]["scope"],
+                         "Revised scope")
+
+        revised_content = row("transition", ITEM_A, 2, 2, author="role:worker", status="open",
+                              title="Updated title", body="Updated description")
+        content = VIEW.project([seed, revised_content], SCHEMA)[0]
+        self.assertEqual((content["title"], content["body"]),
+                         ("Updated title", "Updated description"))
+
+        revised_refs = row("transition", ITEM_A, 2, 2, author="role:worker", status="open",
+                           smoke_refs=["a" * 32])
+        self.assertEqual(VIEW.project([seed, revised_refs], SCHEMA)[0]["smoke_refs"],
+                         ["a" * 32])
+
+        held_seed = row("item", ITEM_B, 1, 1, holder="role:worker", status="open")
+        released = row("transition", ITEM_B, 2, 2, status="open")
+        self.assertNotIn("holder", VIEW.project([held_seed, released], SCHEMA)[0])
+
+        doing_seed = row("item", ITEM_C, 1, 1, author="role:worker", status="open")
+        doing = row("transition", ITEM_C, 2, 2, author="role:worker", status="doing",
+                    holder="role:worker")
+        wait = row("wait", ITEM_C, 2, 3, author="role:worker", status="doing",
+                   body='{"kind":"deadline","at":"2035-01-01T00:00:00+00:00"}')
+        renewed = row("transition", ITEM_C, 3, 4, author="role:worker", status="doing",
+                      holder="role:worker")
+        updated = VIEW.project([doing_seed, doing, wait, renewed], SCHEMA)[0]
+        self.assertEqual(updated["rev"], 3)
+        self.assertNotIn("wait", updated)
 
     def test_scope_replay_matches_source_transition_rules(self):
         old_scope, new_scope = "Accepted scope", "Revised scope"
@@ -3210,7 +3262,7 @@ class ReplayRules(unittest.TestCase):
         previous = seed
         for rev in range(2, MAX_REVISIONS + 1):
             transition = row("transition", ITEM_A, rev, rev, refs=[previous["id"]],
-                             status="open")
+                             status="open", smoke_refs=[("a" if rev % 2 else "b") * 32])
             exhausted.append(transition)
             previous = transition
         retirement = row("completion", ITEM_A, MAX_REVISIONS, MAX_REVISIONS + 1,
