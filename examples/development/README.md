@@ -499,7 +499,8 @@ nothing here specially.
   `python3 examples/development/work_view.py PROJECT --item wi_<32hex> --object-wait-liveness`,
   `python3 examples/development/work_view.py PROJECT --item wi_<32hex> --object-wait-resolution-plan`,
   `python3 examples/development/work_view.py PROJECT --item wi_<32hex> --outside-fact-liveness`,
-  `python3 examples/development/work_view.py PROJECT --item wi_<32hex> --outside-fact-resolution-plan`, or
+  `python3 examples/development/work_view.py PROJECT --item wi_<32hex> --outside-fact-resolution-plan`,
+  `python3 examples/development/work_view.py PROJECT --item wi_<32hex> --code-change-resolution-plan --current-snapshot SNAPSHOT_ID`, or
   `python3 examples/development/work_view.py PROJECT --item wi_<32hex> --wait-results`.
   `--catalog` uses bounded indexed candidate and activation queries to report
   validated `active`, `stale` and `incomplete` catalog evidence without a global
@@ -546,7 +547,7 @@ nothing here specially.
   command. The reads are not atomic and the result is not a resolution proof.
   `--object-wait-resolution-plan` requires the blocked waiter's `--item` and
   excludes `--catalog`, `--status`, `--deliveries`, `--pages`,
-  `--object-wait-liveness`, `--outside-fact-liveness`, and `--outside-fact-resolution-plan`. It uses the same bounded, non-consuming exact index
+  `--object-wait-liveness`, `--outside-fact-liveness`, `--outside-fact-resolution-plan`, and `--code-change-resolution-plan`. It uses the same bounded, non-consuming exact index
   reads and returns `project`, `work_item_wait_resolution` (`reopen` or `manual`),
   and `object_wait_resolution_plan` only when replay validates the blocked
   object wait and terminal target and the selected tail is appendable. Native
@@ -561,7 +562,7 @@ nothing here specially.
   appended or changed status. On refusal it exits 1 with no JSON; rerun from the waiter.
   `--outside-fact-liveness` requires the blocked waiter's `--item` and excludes
   `--catalog`, `--status`, `--deliveries`, `--pages`, `--object-wait-liveness`,
-  `--object-wait-resolution-plan`, and `--outside-fact-resolution-plan`. It replays that one waiter through the
+  `--object-wait-resolution-plan`, `--outside-fact-resolution-plan`, and `--code-change-resolution-plan`. It replays that one waiter through the
   exact `work` item index, then queries only the wait's named queue through its
   exact `body.outside_fact_digest` index for the SHA-256 digest of the exact
   UTF-8 `observation`. A queue is supported only when the project declares a
@@ -590,8 +591,8 @@ nothing here specially.
   waiter.
   `--outside-fact-resolution-plan` requires the blocked waiter's `--item` and
   excludes `--catalog`, `--status`, `--deliveries`, `--pages`,
-  `--object-wait-liveness`, `--object-wait-resolution-plan`, and
-  `--outside-fact-liveness`. It replays that one waiter through the exact `work`
+  `--object-wait-liveness`, `--object-wait-resolution-plan`,
+  `--outside-fact-liveness`, and `--code-change-resolution-plan` (--current-snapshot only with the code-change mode). It replays that one waiter through the exact `work`
   item index, then requires the same currently matching single due live
   `host`/`operator` candidate from the wait's named declaration-backed
   `body.outside_fact_digest` index used by `--outside-fact-liveness`. It returns
@@ -606,11 +607,32 @@ nothing here specially.
   blocked holder wait; on refusal it exits 1 with no JSON and reruns from the waiter.
   The plan is neither external truth nor proof until appended by an authorized writer
   and queue-replayed; it does not append, resolve the wait, or prove a status change.
+  `--code-change-resolution-plan` requires the blocked waiter's `--item` with an explicitly
+  selected `--current-snapshot` snapshot id and excludes `--catalog`, `--status`,
+  `--deliveries`, `--pages`, `--object-wait-liveness`, `--object-wait-resolution-plan`,
+  `--outside-fact-liveness`, `--outside-fact-resolution-plan`, and `--wait-results`. The
+  selected snapshot id must match the current published snapshot. It replays that one waiter
+  through the exact `work` item index, then binds the snapshot through the trusted,
+  authorized, non-consuming snapshot lookup and requires its
+  `code_digest` to differ from the wait baseline. It returns `project`,
+  `work_item_wait_resolution` (`reopen` or `manual`), and `code_change_resolution_plan`:
+  the no-write `mizu:wait-resolution-v1` append arguments with status `open`, the current
+  holder and scope, the wait revision and canonical wait digest, evidence
+  `{snapshot_id, code_digest}`, the proof digest and bundle, and refs `[current wait-event
+  id]`. Under `manual` it still prints the no-write candidate; policy prevents automatic
+  reconciliation, not explicit holder action. It refuses when the waiter is absent,
+  non-blocked, unheld or without an exact `code_change` wait, the tail is unappendable,
+  the selected snapshot is malformed, missing, mismatched or unavailable, or its digest
+  equals the baseline (pending, not due); on refusal it exits 1 with no JSON and reruns
+  from the waiter. The plan is neither external truth nor proof until appended by an
+  authorized writer and queue-replayed; it does not append, resolve the wait, or prove a
+  status change.
   `--wait-results` requires exactly one held waiter `--item` and excludes
   `--catalog`,
   `--status`, `--deliveries`, `--pages`, `--object-wait-liveness`,
-  `--object-wait-resolution-plan`, `--outside-fact-liveness`, and
-  `--outside-fact-resolution-plan`. It replays that one waiter through the exact `work`
+  `--object-wait-resolution-plan`, `--outside-fact-liveness`,
+  `--outside-fact-resolution-plan`, and `--code-change-resolution-plan` (--current-snapshot
+  only with the code-change mode). It replays that one waiter through the exact `work`
   item index, requires a current held `blocked` or `doing` wait whose parsed kind is
   `ci`, `publication_ci`, or `proposal_merged` with holder `role:worker`, then queries
   only `work_wait_results` through its exact `body.wait_event` index for the current

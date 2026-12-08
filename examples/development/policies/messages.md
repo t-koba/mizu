@@ -477,8 +477,9 @@ The operator-only `work_view.py PROJECT --item WI_ID --object-wait-resolution-pl
 command displays those arguments under `object_wait_resolution_plan` alongside
 `project` and the validated `work_item_wait_resolution` project setting (default
 `reopen`). `WI_ID` selects the waiter; `--catalog`, `--status`, `--deliveries`,
-`--pages`, `--object-wait-liveness`, `--outside-fact-liveness`, and
-`--outside-fact-resolution-plan` cannot be combined with this mode. Under
+`--pages`, `--object-wait-liveness`, `--outside-fact-liveness`,
+`--outside-fact-resolution-plan`, and `--code-change-resolution-plan` (with
+`--current-snapshot`) cannot be combined with this mode. Under
 `manual`, automatic reconciliation leaves the item blocked for explicit holder
 action; the CLI still displays the same no-write candidate and does not apply it.
 On refusal it exits 1 with no JSON; retry the whole command because the thread
@@ -510,8 +511,9 @@ The operator-only `work_view.py PROJECT --item WI_ID --outside-fact-resolution-p
 command displays those arguments under `outside_fact_resolution_plan` alongside
 `project` and the validated `work_item_wait_resolution` project setting (default
 `reopen`). `WI_ID` selects the waiter; `--catalog`, `--status`, `--deliveries`,
-`--pages`, `--object-wait-liveness`, `--object-wait-resolution-plan`, and
-`--outside-fact-liveness` cannot be combined with this mode. Under `manual`,
+`--pages`, `--object-wait-liveness`, `--object-wait-resolution-plan`,
+`--outside-fact-liveness`, and `--code-change-resolution-plan` (with
+`--current-snapshot`) cannot be combined with this mode. Under `manual`,
 automatic reconciliation leaves the item blocked for explicit holder action; the CLI
 still displays the same no-write candidate and does not apply it. It refuses rather
 than changing queue grants when the holder cannot read the candidate queue. On refusal
@@ -520,6 +522,39 @@ queues.
 This is not a resolution itself or proof of an append, status change, wake, reopen or
 readiness change. Replay validates the planned transition only if it is later appended
 by an authorized writer.
+
+`work_code_change_resolutions.build_code_change_resolution(queue_query, waiter_id,
+schema, current_snapshot_id, snapshot_lookup=..., message_lookup=...)` replays one
+validated blocked `code_change` waiter through the exact `work` item index with the same
+trusted, authorized, non-consuming snapshot and message lookups for prior resolutions,
+then binds the explicitly selected current snapshot through the injected trusted,
+authorized, non-consuming snapshot lookup and requires its `code_digest` to differ from
+the wait baseline. It builds the exact append arguments for a worker resolution: status
+`open`, holder and scope preserved, `reason="mizu:wait-resolution-v1"`, the wait
+revision and canonical digest, evidence `{snapshot_id, code_digest}`, and the canonical
+`proof_bundle` with its `proof` digest. It uses only bounded exact `work` reads plus the
+single snapshot binding and returns `{"body": ..., "refs": [wait_event_id]}` without
+appending anything. It refuses an absent, malformed or unreplayable waiter, a waiter
+without a current blocked `code_change` wait and holder, an unappendable tail, a
+malformed, missing, mismatched or unavailable snapshot binding, or an equal digest
+(pending, not due). The plan is neither external truth nor proof until appended and
+queue-replayed.
+
+The operator-only `work_view.py PROJECT --item WI_ID --code-change-resolution-plan
+--current-snapshot SNAPSHOT_ID` command displays those arguments under
+`code_change_resolution_plan` alongside `project` and the validated
+`work_item_wait_resolution` project setting (default `reopen`). `WI_ID` selects the
+waiter and `--current-snapshot` explicitly selects the current snapshot; `--catalog`,
+`--status`, `--deliveries`, `--pages`, `--object-wait-liveness`,
+`--object-wait-resolution-plan`, `--outside-fact-liveness`,
+`--outside-fact-resolution-plan`, and `--wait-results` cannot be combined with this
+mode. The selected id must match the current published snapshot. Under `manual`,
+automatic reconciliation leaves the item blocked for explicit holder action; the CLI
+still displays the same no-write candidate and does not apply it. On refusal it exits 1
+with no JSON; retry the whole command because the reads are not atomic. This is not a
+resolution itself or proof of an append, status change, wake, reopen or readiness
+change. Replay validates the planned transition only if it is later appended by an
+authorized writer.
 
 ### Wait-resolution policy
 
