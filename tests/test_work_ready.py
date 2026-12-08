@@ -10,7 +10,7 @@ from mizu.fs import canonical
 from mizu.kernel import parse_queues
 from mizu.kernel.queue_query import query_queue
 from mizu.kernel.queues import QueueStore
-from mizu.work_item_seed import MAX_ORIGIN_CHARS
+from mizu.work_item_seed import MAX_ORIGIN_CHARS, validate_origin as validate_stored_origin
 from test_work_view import ITEM_A, QUEUES, SCHEMA, row
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -221,8 +221,20 @@ class WorkReadyProjectionTests(Fixture):
 
     def test_origin_bounds_match_store_string_and_legacy_dict_rules(self):
         item = self.item("origin-contract-boundaries")
+
+        def store_accepts(value):
+            try:
+                validate_stored_origin(value, stored=True)
+            except Denied:
+                return False
+            return True
+
+        self.assertTrue(work_ready._origin(None))
+        self.assertTrue(store_accepts(None))
         for value in ("x" * MAX_ORIGIN_CHARS, "é" * 257, "é" * MAX_ORIGIN_CHARS):
             with self.subTest(characters=len(value), bytes=len(value.encode("utf-8"))):
+                self.assertTrue(store_accepts(value))
+                self.assertEqual(work_ready._origin(value), store_accepts(value))
                 catalog = self.catalog(item)
                 catalog["active"][0]["view"]["origin"] = value
                 page = work_ready.project_ready(
@@ -231,6 +243,8 @@ class WorkReadyProjectionTests(Fixture):
 
         for value in ("x" * (MAX_ORIGIN_CHARS + 1), "", "   ", "bad\x00origin"):
             with self.subTest(value=value[:16]):
+                self.assertFalse(store_accepts(value))
+                self.assertEqual(work_ready._origin(value), store_accepts(value))
                 catalog = self.catalog(item)
                 catalog["active"][0]["view"]["origin"] = value
                 with self.assertRaisesRegex(
@@ -242,11 +256,13 @@ class WorkReadyProjectionTests(Fixture):
         over = {"x": "y" * (MAX_ORIGIN_CHARS - 8)}
         self.assertEqual(len(canonical(exact)), MAX_ORIGIN_CHARS)
         self.assertEqual(len(canonical(over)), MAX_ORIGIN_CHARS + 1)
-        for value, accepted in ((exact, True), (over, False)):
+        for value, expected in ((exact, True), (over, False)):
             with self.subTest(structured_bytes=len(canonical(value))):
+                self.assertEqual(store_accepts(value), expected)
+                self.assertEqual(work_ready._origin(value), store_accepts(value))
                 catalog = self.catalog(item)
                 catalog["active"][0]["view"]["origin"] = value
-                if accepted:
+                if expected:
                     page = work_ready.project_ready(
                         catalog, role="role:worker", capacity_limit=1)
                     self.assertEqual(page["items"][0]["origin"], value)

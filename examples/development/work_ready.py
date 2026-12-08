@@ -9,7 +9,6 @@ import re
 
 from convert_work import (
     DIGEST,
-    MAX_ORIGIN_CHARS,
     MAX_REVISIONS,
     MAX_TITLE,
     ROLE,
@@ -17,6 +16,7 @@ from convert_work import (
     ITEM_ID,
     MESSAGE_ID,
     canonical,
+    origin_field,
     timestamp,
 )
 from work_wait_shapes import (
@@ -544,15 +544,10 @@ def _principal(value):
 
 def _origin(value):
     try:
-        if value is None:
-            return True
-        if isinstance(value, str):
-            return (1 <= len(value) <= MAX_ORIGIN_CHARS and value.strip()
-                    and "\x00" not in value)
-        # Stored legacy dict origins use the same bound on canonical bytes as the store.
-        return isinstance(value, dict) and len(canonical(value)) <= MAX_ORIGIN_CHARS
-    except (TypeError, ValueError, RecursionError):
+        origin_field(value)
+    except ConversionError:
         return False
+    return True
 
 
 def _row(entry):
