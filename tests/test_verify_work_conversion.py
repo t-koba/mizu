@@ -478,6 +478,33 @@ class CutoverGate(DevelopmentWorkFixture):
                          {"project": "sample", "items": [expected[item] for item in sorted(expected)]})
         self.assertEqual(self.fingerprint(), before)
 
+    def test_gate_covers_510_rows_with_long_seed_bodies(self):
+        payload = "d" * 4000
+        scope = "s" * 4000
+        for number in range(255):
+            item = self.make_item(f"byte-page-{number}", f"Large item {number}",
+                                  payload, scope=scope)
+            _, messages = CONVERTER.chain_plan(self.project.root, item, SCHEMA)
+            self.assertEqual(len(messages), 2)
+            self.assertGreaterEqual(len(canonical(messages[0]["body"])), 8000)
+            for message in messages:
+                self.project.kernel_queues.append(
+                    "work", message["body"], "host", id=message["id"],
+                    refs=message.get("refs"))
+
+        self.assertEqual(len(self.queue_message_fingerprint("work")), 510)
+        source_before = self.store.current_items()
+        messages_before = self.queue_message_fingerprint("work")
+        deliveries_before = self.queue_delivery_fingerprint("work")
+        gate = self.run_script(GATE_SCRIPT, "--project-root", str(self.project.root),
+                               "--pages", "1")
+        self.assertEqual(gate.returncode, 0, gate.stderr)
+        self.assertEqual(json.loads(gate.stdout), {
+            "project": "sample", "checked": 255, "matched": True})
+        self.assertEqual(self.store.current_items(), source_before)
+        self.assertEqual(self.queue_message_fingerprint("work"), messages_before)
+        self.assertEqual(self.queue_delivery_fingerprint("work"), deliveries_before)
+
 
 class GateRules(unittest.TestCase):
     def test_changed_queue_body_from_a_hand_built_row_is_refused(self):
