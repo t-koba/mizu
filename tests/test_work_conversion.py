@@ -842,9 +842,9 @@ class WorkConversion(Fixture):
                               reason=completion_reason, snapshot_id=snapshot["id"])
         before_files = self.seed_fingerprint()
 
-        result = self.convert_chain(item)
+        result = self.convert_chain_in_process(item)
         self.assertEqual(result.returncode, 0, result.stderr)
-        rows = self.messages()
+        rows = self.messages_in_process()
         self.assertEqual(len(rows), 9)
         event_rows, seal = rows[:-1], rows[-1]
         kinds = [row["body"]["kind"] for row in event_rows]
@@ -877,8 +877,7 @@ class WorkConversion(Fixture):
         self.assertEqual(by_event[(6, "transition")]["snapshot"], snapshot["id"])
         self.assertEqual(by_event[(6, "completion")]["snapshot"],
                          by_event[(6, "transition")]["snapshot"])
-        viewed = subprocess.run([sys.executable, str(VIEW_SCRIPT), "sample"],
-                                capture_output=True, text=True, encoding="utf-8", env=self.env(), check=False)
+        viewed = self.view_in_process()
         self.assertEqual(viewed.returncode, 0, viewed.stderr)
         view = json.loads(viewed.stdout)["items"][0]
         self.assertEqual(view["snapshot"], by_event[(6, "transition")]["snapshot"])
@@ -912,9 +911,9 @@ class WorkConversion(Fixture):
             self.assertEqual(row.get("refs", []), expected_refs)
         self.assertEqual(self.seed_fingerprint(), before_files)
 
-        retry = self.convert_chain(item)
+        retry = self.convert_chain_in_process(item)
         self.assertEqual(retry.returncode, 0, retry.stderr)
-        self.assertEqual(self.messages(), rows)
+        self.assertEqual(self.messages_in_process(), rows)
         self.assertEqual(self.seed_fingerprint(), before_files)
 
     def test_v5_chain_is_selected_over_immutable_inventory_and_v1_projections(self):
