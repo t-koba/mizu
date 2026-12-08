@@ -28,8 +28,9 @@ queue-observation sample.
 also trims that sample; runtime re-exports it only as an alias.
 The `acceptance.py` retained-evidence ceiling, half-envelope scope cap,
 cache-diagnostic entry cap and public invalid-producer diagnostic sample cap,
-CI observation total-row/prompt caps and wake-branch ceiling, and `ci_waits.py`
-diagnostic page caps are fixed safety bounds. The scope cap reserves half the receipt
+CI observation total-row/prompt caps and wake-branch ceiling, the `ci_requests.py`
+exact request-ID display cap, and `ci_waits.py` diagnostic page caps are fixed
+safety bounds. The scope cap reserves half the receipt
 envelope for proof metadata; the complete receipt still uses the full ceiling. The acceptance
 sample is capped at 32 rows while total/omitted report coverage and the complete
 internal exclusion set remain intact. `check_jobs.py` names its
@@ -557,6 +558,9 @@ DECLARATIONS = {
         'RESERVE_BYTES': (
             '131072', 'safety',
             'CI requests / complete reservation journal for at most eight 8 KiB workflow markers'),
+        'MAX_EXACT_REQUEST_IDS': (
+            '8', 'safety',
+            'CI requests / cap exact receipt-query request IDs in one response'),
     },
     'reviews.py': {
         'RECORD_BYTES': ('4096', 'safety', 'typed review / bounded cursor and immutable run receipt reads'),
