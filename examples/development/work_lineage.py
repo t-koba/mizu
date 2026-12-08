@@ -12,11 +12,9 @@ import hashlib
 import json
 import re
 
-from convert_work import MAX_REVISIONS
+from convert_work import ITEM_ID, MAX_REVISIONS, MESSAGE_ID
 
 QUEUE = "work_lineage"
-ITEM_ID = re.compile(r"wi_[0-9a-f]{32}")
-MESSAGE_ID = re.compile(r"[0-9a-f]{32}")
 MAX_REV = MAX_REVISIONS  # Backward-compatible alias; the ceiling lives in convert_work.
 MAX_PAGE = 64  # queue_query row bound.
 MAX_CURSOR = 512  # queue_query cursor character bound.

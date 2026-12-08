@@ -7,7 +7,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import asdict
 from functools import partial
 
-from convert_work import MAX_REVISIONS
+from convert_work import ITEM_ID as _ITEM, MAX_REVISIONS, MESSAGE_ID as _ID
 from mizu import ci_waits, vcs
 from mizu.errors import Denied, MizuError
 
@@ -24,8 +24,6 @@ ACK_QUEUE = "work_wait_result_acks"
 _ROLE = "worker"
 _HOLDER = f"role:{_ROLE}"
 MAX_DETAIL = 131072
-_ITEM = re.compile(r"wi_[0-9a-f]{32}")
-_ID = re.compile(r"[0-9a-f]{32}")
 _DIGEST = re.compile(r"[0-9a-f]{64}")
 _RESULT_KINDS = {"ci": ("ci",), "publication_ci": ("publication_recorded", "ci"),
                  "proposal_merged": ("proposal_merged",)}
