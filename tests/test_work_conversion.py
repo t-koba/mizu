@@ -93,6 +93,12 @@ class WorkConversion(Fixture):
                               capture_output=True, text=True, encoding="utf-8", env=self.env(),
                               check=False)
 
+    def convert_in_process(self, *args):
+        """Run the converter and its CLI calls without repeated Python children."""
+        with (patch.dict(os.environ, MIZU_CONFIG=str(self.file)),
+              patch.object(convert_work, "cli", self.converter_cli_in_process)):
+            return capture_main(convert_work.main, ["sample", *args])
+
     def cli_json(self, *args):
         result = subprocess.run(
             [sys.executable, "-m", "mizu", "--config", str(self.file), *args],
@@ -102,6 +108,11 @@ class WorkConversion(Fixture):
     def messages(self):
         page = self.cli_json("queue", "sample", "read", "work", "--host",
                              "--cursor", "0", "--limit", "100")
+        return page["messages"]
+
+    def messages_in_process(self):
+        page = json.loads(self.converter_cli_in_process(
+            ["queue", "sample", "read", "work", "--host", "--cursor", "0", "--limit", "100"]))
         return page["messages"]
 
     def make_item(self, key, title, description, *, scope=None, origin=None):
@@ -180,13 +191,13 @@ class WorkConversion(Fixture):
                 "title": "Open item", "status": "open", "body": "Open description"}
         legacy = legacy_inventory_id(item, 1, "open")
         queue.append("work", body, "host", id=legacy)
-        first = self.convert()
+        first = self.convert_in_process()
         self.assertEqual(first.returncode, 0, first.stderr)
-        before = self.messages()
+        before = self.messages_in_process()
 
-        second = self.convert()
+        second = self.convert_in_process()
         self.assertEqual(second.returncode, 0, second.stderr)
-        self.assertEqual(self.messages(), before)
+        self.assertEqual(self.messages_in_process(), before)
         self.assertEqual([(r["id"], r["refs"]) for r in before],
                          [(legacy, []), (expected_id(
                              {**body, "created_at": self.store.get(item)["created_at"]}, [legacy]),
@@ -197,7 +208,7 @@ class WorkConversion(Fixture):
         self.store.transition(item, expected_rev=1, status="doing", actor="worker")
         delivery = self.project.root / "queues" / "work" / "delivery"
         delivered = set(delivery.rglob("*.json"))
-        result = self.convert("--dry-run")
+        result = self.convert_in_process("--dry-run")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(set(delivery.rglob("*.json")), delivered)
         planned = json.loads(result.stdout)
@@ -205,9 +216,9 @@ class WorkConversion(Fixture):
         self.assertEqual(planned["refs"], refs)
         self.assertEqual(planned["body"]["status"], "doing")
         self.assertEqual(planned["body"]["rev"], 2)
-        result = self.convert()
+        result = self.convert_in_process()
         self.assertEqual(result.returncode, 0, result.stderr)
-        newest = self.messages()[-1]
+        newest = self.messages_in_process()[-1]
         self.assertEqual((newest["id"], newest["refs"]),
                          (expected_id(planned["body"], refs), refs))
 
