@@ -225,7 +225,17 @@ repair history, or change state. All three modes use bounded, non-consuming
 metadata-only lookups and do not prove source-wide coverage. Consequently,
 `work_view.py` still does not provide the full store-backed CLI inventory,
 complete event-delivery and acknowledgement summaries, or audit/repair
-interface.
+interface. The operator-only `--open-request-result REQUEST_ID` mode reads
+one exact live open request and its deterministic result id, replaying the
+request's exact work thread and validating a live result with the existing
+planner. It reports the request item/revision, current thread revision/status
+when present, and either a validated result summary or
+`result_state: not_present_at_read`; the latter is not an inference of pending
+work or source absence. Coverage is limited to those exact ids and the selected
+thread, with `source_coverage_proved: false`. The bounded work/request/result
+reads are non-consuming but not atomic; missing or removed requests and
+removed/malformed results fail closed without JSON. It does not submit requests,
+acknowledge/remove results, or change work state or runtime authority.
 Before removing these store-backed CLI projections, provide queue-backed or
 other userland equivalents for operator capabilities and define integrity
 auditing over replay (the queue path

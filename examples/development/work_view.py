@@ -444,6 +444,8 @@ def parser() -> argparse.ArgumentParser:
                             help="Explicitly selected current snapshot for --code-change-resolution-plan")
     cli_parser.add_argument("--wait-results", action="store_true",
                             help="Requires --item; report only current live wait result candidates")
+    cli_parser.add_argument("--open-request-result", metavar="REQUEST_ID", default=None,
+                            help="Inspect one exact operator open-request result without delivery")
     cli_parser.add_argument("--status", choices=sorted(STATUS_STATES),
                             help="Filter fully replayed full-history views by current status")
     return cli_parser
@@ -2005,6 +2007,52 @@ def thread_audit_report(thread: dict | None, item: str) -> dict:
     return result
 
 
+def open_request_result_report(request_id: str, queue_query: QueueQuery, schema: dict,
+                               message_lookup: FactLookup | None,
+                               snapshot_lookup: FactLookup | None = None) -> dict:
+    """Inspect one exact live request and its deterministic result without consumption."""
+    if message_lookup is None:
+        raise ConversionError("open request message lookup is unavailable")
+
+    def optional_message_lookup(key):
+        try:
+            return message_lookup(key)
+        except Denied as exc:
+            if exc.args == (f"No message {key}",):
+                return None
+            raise
+
+    request = optional_message_lookup(request_id)
+    if not isinstance(request, dict) or request.get("id") != request_id:
+        raise ConversionError("open request is missing or unavailable")
+    body = work_open_requests.check_request(request)
+    thread = project_thread(queue_query, body["item"], schema,
+                           snapshot_lookup=snapshot_lookup, message_lookup=message_lookup)
+    result_id = work_open_requests.result_id(request_id)
+    result = optional_message_lookup(result_id)
+    result_summary = None
+    result_state = "not_present_at_read"
+    if result is not None:
+        transition, candidate = work_open_requests.plan_open_request(request, thread, result=result)
+        if transition is not None or candidate is not None:
+            raise ConversionError("open request result did not validate as a handled outcome")
+        result_body = result["body"]
+        result_summary = {"id": result["id"], "outcome": result_body["outcome"],
+                          "observed_rev": result_body.get("observed_rev"),
+                          "transition": result_body.get("transition")}
+        result_state = "live"
+    current = thread["item"] if thread is not None else None
+    return {"request_id": request_id,
+            "request": {"item": body["item"], "expected_rev": body["expected_rev"]},
+            "result_id": result_id, "result_state": result_state,
+            "result": result_summary,
+            "thread_found": thread is not None,
+            "current": ({"rev": current["rev"], "status": current["status"]}
+                        if current is not None else None),
+            "coverage": "exact_request_and_result_ids_selected_thread_only",
+            "source_coverage_proved": False}
+
+
 def appendable_tail(thread: object) -> dict:
     """Return the replayed tail only when a worker append remains replayable.
 
@@ -2196,6 +2244,18 @@ def main(argv: list[str] | None = None) -> int:
                     or args.wait_results):
                 raise ConversionError(
                     "--thread-audit cannot be combined with another view mode")
+        if args.open_request_result is not None:
+            if (not isinstance(args.open_request_result, str)
+                    or not MESSAGE_ID.fullmatch(args.open_request_result)):
+                raise ConversionError("invalid open request message id")
+            if (args.item is not None or args.catalog or args.status is not None
+                    or args.deliveries or args.deliveries_for is not None or args.pages is not None
+                    or args.object_wait_liveness or args.object_wait_resolution_plan
+                    or args.outside_fact_liveness or args.outside_fact_resolution_plan
+                    or args.code_change_resolution_plan or args.current_snapshot is not None
+                    or args.wait_results or args.thread_audit):
+                raise ConversionError(
+                    "--open-request-result cannot be combined with another view mode")
         if args.object_wait_resolution_plan:
             if args.item is None:
                 raise ConversionError("--object-wait-resolution-plan requires --item")
@@ -2329,7 +2389,18 @@ def main(argv: list[str] | None = None) -> int:
         queue_query = lambda query: query_queue(
             fact_project().kernel_queues, query["queue"], actor,
             query=query["query"], cursor=query.get("cursor"))
-        if args.catalog:
+        if args.open_request_result is not None:
+            from mizu.kernel.queues import allows
+            queue_store = fact_project().kernel_queues
+            for queue_name in (work_open_requests.REQUESTS, work_open_requests.RESULTS):
+                queue_declaration = queue_store.queues.get(queue_name)
+                if queue_declaration is None or not allows(queue_declaration.read, actor):
+                    raise ConversionError("open request/result queue read access is unavailable")
+            output = {"project": args.project,
+                      "open_request_result": open_request_result_report(
+                          args.open_request_result, queue_query, schema,
+                          message_lookup=message_lookup, snapshot_lookup=snapshot_lookup)}
+        elif args.catalog:
             from work_catalog import project_catalog
 
             def catalog_message_lookup(key):

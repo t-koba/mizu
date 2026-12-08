@@ -695,7 +695,12 @@ Delivery, handling, acknowledgement and removal never change work state.
 The operator and host read results; the worker may read the exact receipt for
 retry. Kernel queue wakes target concrete roles only, so the result cannot
 wake the `operator` principal: the operator or host reads the result queue
-explicitly. Results never age out and cannot be replaced. Only the operator
+explicitly. The operator may use the read-only mode
+`--open-request-result REQUEST_ID` for a bounded, non-consuming view of one
+exact request and its deterministic result; `not_present_at_read` does not mean the request is
+pending. This view does not submit requests or replace the dedicated-store
+`mizu work-items open` command. Results never age out and cannot be replaced.
+Only the operator
 may explicitly remove a refusal result, after handling it and following the
 request retirement order above. Successful requests and results stay live for
 replay. This is consumer policy, not a kernel acknowledgement guard. For

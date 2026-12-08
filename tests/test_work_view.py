@@ -1086,6 +1086,144 @@ class WorkView(DevelopmentWorkFixture):
         self.assertEqual(conflict.returncode, 1)
         self.assertIn("cannot be combined", conflict.stderr)
 
+    def test_open_request_result_refuses_undeclared_or_unreadable_queues(self):
+        result = self.view("--open-request-result", "a" * 32)
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(result.stdout, "")
+        self.assertIn("queue read access is unavailable", result.stderr)
+
+    def test_open_request_result_view_is_exact_and_non_consuming(self):
+        policy = (ROOT / "examples" / "development" / "queues.toml").read_text(encoding="utf-8")
+        start = policy.index("[queues.work_open_requests]")
+        end = policy.index("[queues.work_wait_results]", start)
+        config = self.file.read_text(encoding="utf-8")
+        self.file.write_text(config.rstrip() + "\n\n" + policy[start:end], encoding="utf-8")
+        self.config = load(self.file)
+        self.project = Project(self.config, self.project.name)
+        self.store = self.project.work_items
+        requests = VIEW.work_open_requests
+        queue = self.project.kernel_queues
+
+        def blocked_item(key):
+            item = self.make_item(key, "Blocked item", "Description")
+            self.store.transition(item, expected_rev=1, status="doing", actor="worker",
+                                  reason="Claimed")
+            self.store.transition(
+                item, expected_rev=2, status="blocked", actor="worker", reason="Waiting",
+                wait={"kind": "deadline", "at": "2035-01-01T00:00:00+00:00"})
+            converted = self.convert_chain_in_process(item)
+            self.assertEqual(converted.returncode, 0, converted.stderr)
+            return item
+
+        pending_item = blocked_item("open-result-pending")
+        pending_id = "a" * 32
+        pending_request = queue.append(
+            requests.REQUESTS,
+            {"item": pending_item, "expected_rev": 3, "reason": "Please reopen"},
+            "operator", id=pending_id)
+        pending_heads = {name: queue._stored_head(name) for name in (
+            "work", requests.REQUESTS, requests.RESULTS)}
+        pending_deliveries = {seq: queue.delivered("work", seq, "operator")
+                              for seq in range(1, pending_heads["work"] + 1)}
+        pending_request_delivery = queue.delivered(
+            requests.REQUESTS, pending_request["seq"], "operator")
+        pending_store_record = self.store.current(pending_item)
+        pending = self.view("--open-request-result", pending_id)
+        self.assertEqual(pending.returncode, 0, pending.stderr)
+        pending_report = json.loads(pending.stdout)["open_request_result"]
+        self.assertEqual(pending_report["request"], {"item": pending_item, "expected_rev": 3})
+        self.assertEqual(pending_report["result_id"], requests.result_id(pending_id))
+        self.assertEqual(pending_report["coverage"],
+                         "exact_request_and_result_ids_selected_thread_only")
+        self.assertFalse(pending_report["source_coverage_proved"])
+        self.assertEqual(pending_report["result_state"], "not_present_at_read")
+        self.assertIsNone(pending_report["result"])
+        self.assertEqual(pending_report["current"], {"rev": 3, "status": "blocked"})
+        self.assertTrue(pending_report["thread_found"])
+        self.assertEqual(
+            {name: queue._stored_head(name) for name in pending_heads}, pending_heads)
+        self.assertEqual(
+            {seq: queue.delivered("work", seq, "operator") for seq in pending_deliveries},
+            pending_deliveries)
+        self.assertEqual(queue.delivered(requests.REQUESTS, pending_request["seq"], "operator"),
+                         pending_request_delivery)
+        self.assertEqual(self.store.current(pending_item), pending_store_record)
+
+        invalid_result = queue.append(
+            requests.RESULTS,
+            {"request": "e" * 32, "item": pending_item, "expected_rev": 3,
+             "outcome": "missing"},
+            "role:worker", id=requests.result_id(pending_id), refs=[pending_id])
+        malformed = self.view("--open-request-result", pending_id)
+        self.assertEqual(malformed.returncode, 1)
+        self.assertEqual(malformed.stdout, "")
+        queue.remove(invalid_result["id"], "operator")
+        removed_result = self.view("--open-request-result", pending_id)
+        self.assertEqual(removed_result.returncode, 1)
+        self.assertEqual(removed_result.stdout, "")
+        queue.remove(pending_request["id"], "operator")
+        removed_request = self.view("--open-request-result", pending_id)
+        self.assertEqual(removed_request.returncode, 1)
+        self.assertEqual(removed_request.stdout, "")
+
+        opened_item = blocked_item("open-result-opened")
+        opened_id = "b" * 32
+        request_row = queue.append(
+            requests.REQUESTS,
+            {"item": opened_item, "expected_rev": 3, "reason": "Open after check"},
+            "operator", id=opened_id)
+        lookup = lambda key: queue.message(key, "operator")
+
+        def query(args):
+            return query_queue(queue, args["queue"], "operator", query=args["query"],
+                               cursor=args.get("cursor"))
+
+        before = VIEW.project_thread(query, opened_item, SCHEMA, message_lookup=lookup)
+        transition, _ = requests.plan_open_request(request_row, before, result=None)
+        queue.append("work", actor="role:worker", **transition)
+        after = VIEW.project_thread(query, opened_item, SCHEMA, message_lookup=lookup)
+        recovered_transition, result = requests.plan_open_request(
+            request_row, after, result=None)
+        self.assertIsNone(recovered_transition)
+        result_row = queue.append(requests.RESULTS, actor="role:worker", **result)
+        handled_heads = {name: queue._stored_head(name) for name in (
+            "work", requests.REQUESTS, requests.RESULTS)}
+        handled_deliveries = {seq: queue.delivered("work", seq, "operator")
+                              for seq in range(1, handled_heads["work"] + 1)}
+        request_delivery = queue.delivered(requests.REQUESTS, request_row["seq"], "operator")
+        result_delivery = queue.delivered(requests.RESULTS, result_row["seq"], "operator")
+        handled_store_record = self.store.current(opened_item)
+        handled = self.view("--open-request-result", opened_id)
+        self.assertEqual(handled.returncode, 0, handled.stderr)
+        handled_report = json.loads(handled.stdout)["open_request_result"]
+        self.assertEqual(handled_report["coverage"],
+                         "exact_request_and_result_ids_selected_thread_only")
+        self.assertFalse(handled_report["source_coverage_proved"])
+        self.assertEqual(handled_report["result_state"], "live")
+        self.assertEqual(handled_report["result"]["outcome"], "opened")
+        self.assertEqual(handled_report["result"]["id"], result["id"])
+        self.assertEqual(handled_report["result"]["transition"], transition["id"])
+        self.assertEqual(handled_report["current"], {"rev": 4, "status": "open"})
+        self.assertEqual(
+            {name: queue._stored_head(name) for name in handled_heads}, handled_heads)
+        self.assertEqual(
+            {seq: queue.delivered("work", seq, "operator") for seq in handled_deliveries},
+            handled_deliveries)
+        self.assertEqual(queue.delivered(requests.REQUESTS, request_row["seq"], "operator"),
+                         request_delivery)
+        self.assertEqual(queue.delivered(requests.RESULTS, result_row["seq"], "operator"),
+                         result_delivery)
+        self.assertEqual(self.store.current(opened_item), handled_store_record)
+
+        missing = self.view("--open-request-result", "c" * 32)
+        self.assertEqual(missing.returncode, 1)
+        self.assertEqual(missing.stdout, "")
+        self.assertIn("missing or unavailable", missing.stderr)
+        conflict = self.view("--open-request-result", opened_id, "--status", "open")
+        self.assertEqual(conflict.returncode, 1)
+        self.assertEqual(conflict.stdout, "")
+        self.assertIn("cannot be combined", conflict.stderr)
+
     def test_worker_query_replays_a_sealed_chain_without_delivery(self):
         ctx = self.context("worker")  # Uses shipped queues capability and work read ACL.
         queue = self.project.kernel_queues

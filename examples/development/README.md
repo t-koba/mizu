@@ -501,8 +501,9 @@ nothing here specially.
   `python3 examples/development/work_view.py PROJECT --item wi_<32hex> --object-wait-resolution-plan`,
   `python3 examples/development/work_view.py PROJECT --item wi_<32hex> --outside-fact-liveness`,
   `python3 examples/development/work_view.py PROJECT --item wi_<32hex> --outside-fact-resolution-plan`,
-  `python3 examples/development/work_view.py PROJECT --item wi_<32hex> --code-change-resolution-plan --current-snapshot SNAPSHOT_ID`, or
-  `python3 examples/development/work_view.py PROJECT --item wi_<32hex> --wait-results`.
+  `python3 examples/development/work_view.py PROJECT --item wi_<32hex> --code-change-resolution-plan --current-snapshot SNAPSHOT_ID`,
+  `python3 examples/development/work_view.py PROJECT --item wi_<32hex> --wait-results`, or
+  `python3 examples/development/work_view.py PROJECT --open-request-result REQUEST_ID`.
   `--catalog` uses bounded indexed candidate and activation queries to report
   validated `active`, `stale` and `incomplete` catalog evidence without a global
   `work` scan. Its `coverage_incomplete` field reports discovered catalog gaps,
@@ -546,6 +547,17 @@ nothing here specially.
   across work and lineage queues; rerun before acting on the report. The mode is
   read-only and non-consuming; it does not report deliveries or
   acknowledgements, repair history, or change lifecycle state.
+  `--open-request-result REQUEST_ID` reads one exact live operator request and
+  its deterministic result id, replaying only the request's exact work thread.
+  It validates a live result before returning its outcome; otherwise
+  `result_state` is `not_present_at_read`, which is not a pending or absence
+  conclusion. The compact summary reports request item/revision, current
+  thread revision/status when present, and exact coverage labels with
+  `source_coverage_proved: false`. Reads across work, request and result queues
+  are non-consuming but not atomic; rerun before acting. Missing/removed
+  requests or removed/malformed results fail closed with no JSON. This mode
+  cannot be combined with other view modes and does not post, acknowledge,
+  remove, or resolve requests.
   `--object-wait-liveness` requires the blocked waiter's `--item` and excludes
   `--catalog`, `--status`, `--deliveries`, `--pages`, `--object-wait-resolution-plan`,
   `--outside-fact-liveness`, and `--outside-fact-resolution-plan`. It returns only
