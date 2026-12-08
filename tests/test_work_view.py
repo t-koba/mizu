@@ -1106,6 +1106,163 @@ class WorkView(DevelopmentWorkFixture):
         self.assertEqual(missing_thread.stdout, "")
         self.assertIn("thread evidence unavailable", missing_thread.stderr)
 
+    def test_global_delivery_audit_reports_replayed_history_without_consuming(self):
+        queue = self.project.kernel_queues
+        seed = row("item", ITEM_A, 1, 1)
+        tail = row("transition", ITEM_A, 2, 2, status="doing", holder="role:worker")
+        other = row("item", ITEM_B, 1, 3)
+        for event in (seed, tail, other):
+            queue.append("work", event["body"], "role:worker", id=event["id"], refs=event["refs"])
+        queue.read("work", "operator", limit=1, unit="fixture")
+        queue.read("work", "role:worker", cursor=seed["seq"], limit=1, unit="fixture")
+        delivery = self.project.root / "queues" / "work" / "delivery"
+        before = {path: path.read_bytes() for path in delivery.rglob("*.json")}
+        heads = {name: queue._stored_head(name) for name in ("work",)}
+        records = self.store.current_items()
+
+        result = self.view("--global-delivery-audit")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        rendered = json.loads(result.stdout)
+        self.assertEqual(rendered["project"], "sample")
+        self.assertNotIn("source_coverage_proved", rendered)
+        self.assertEqual(set(rendered), {"project", "items", "global_deliveries"})
+        self.assertEqual(len(rendered["items"]), 2)
+        self.assertEqual([item["item"] for item in rendered["items"]],
+                         sorted(item["item"] for item in rendered["items"]))
+        audit = rendered["global_deliveries"]
+        self.assertEqual(audit["actor"], "operator")
+        self.assertEqual(audit["authorization"], "delivery_audit")
+        self.assertEqual(audit["coverage"], "replayed_history_events_only")
+        self.assertIs(audit["source_coverage_proved"], False)
+        self.assertEqual(audit["replay_event_count"], 3)
+        self.assertEqual(audit["replay_page_budget"], 64)
+        self.assertNotIn("replay_pages", audit)
+        self.assertNotIn("acknowledg", result.stdout.lower())
+        self.assertEqual(audit["events"], [
+            {"item": ITEM_A, "id": seed["id"], "delivered": True},
+            {"item": ITEM_A, "id": tail["id"], "delivered": False},
+            {"item": ITEM_B, "id": other["id"], "delivered": False},
+        ])
+        self.assertEqual(len(audit["targets"]), 1)
+        self.assertEqual(audit["targets"][0]["target"], "role:worker")
+        self.assertEqual(audit["targets"][0]["events"], [
+            {"item": ITEM_A, "id": seed["id"], "delivered": True},
+            {"item": ITEM_A, "id": tail["id"], "delivered": True},
+            {"item": ITEM_B, "id": other["id"], "delivered": True},
+        ])
+        # Bounded pages match: an explicit small bound replays the same history.
+        paged = self.view("--global-delivery-audit", "--pages", "1")
+        self.assertEqual(paged.returncode, 0, paged.stderr)
+        self.assertEqual(json.loads(paged.stdout), rendered | {"global_deliveries": {
+            **audit, "replay_page_budget": 1}})
+        # Reads are non-consuming and not an atomic snapshot: rerun before acting.
+        self.assertEqual({path: path.read_bytes() for path in delivery.rglob("*.json")}, before)
+        self.assertEqual({name: queue._stored_head(name) for name in heads}, heads)
+        self.assertEqual(self.store.current_items(), records)
+        next_read = queue.read("work", "operator", limit=1, unit="fixture")
+        self.assertEqual([event["id"] for event in next_read["messages"]], [tail["id"]])
+
+    def test_global_delivery_audit_refuses_argument_conflicts(self):
+        queue = self.project.kernel_queues
+        seed = row("item", ITEM_A, 1, 1)
+        queue.append("work", seed["body"], "role:worker", id=seed["id"])
+        queue.read("work", "operator", limit=1, unit="fixture")
+        for args in (["--item", ITEM_A], ["--catalog"],
+                     ["--status", "open"], ["--deliveries"],
+                     ["--deliveries", "--deliveries-for", "role:worker"],
+                     ["--deliveries", "--delivery-audit"],
+                     ["--item", ITEM_A, "--thread-audit"],
+                     ["--item", ITEM_A, "--wait-results"],
+                     ["--item", ITEM_A, "--object-wait-liveness"],
+                     ["--open-request-result", seed["id"]]):
+            with self.subTest(args=args):
+                delivery = self.project.root / "queues" / "work" / "delivery"
+                before = {path: path.read_bytes() for path in delivery.rglob("*.json")}
+                result = self.view("--global-delivery-audit", *args)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(result.stdout, "")
+                self.assertIn("cannot be combined", result.stderr)
+                self.assertEqual(
+                    {path: path.read_bytes() for path in delivery.rglob("*.json")}, before)
+
+    def test_global_delivery_audit_denies_unreadable_target_without_leakage(self):
+        queue = self.project.kernel_queues
+        seed = row("item", ITEM_A, 1, 1)
+        tail = row("transition", ITEM_A, 2, 2, status="doing", holder="role:worker")
+        for event in (seed, tail):
+            queue.append("work", event["body"], "role:worker", id=event["id"], refs=event["refs"])
+        queue.read("work", "operator", limit=1, unit="fixture")
+        delivery = self.project.root / "queues" / "work" / "delivery"
+        before = {path: path.read_bytes() for path in delivery.rglob("*.json")}
+        config = self.file.read_text(encoding="utf-8")
+        grant = 'operator = ["role:worker"]\n'
+        self.assertEqual(config.count(grant), 1)
+        configured = config.replace(grant, 'operator = ["role:worker", "role:auditor"]\n', 1)
+        self.file.write_text(configured, encoding="utf-8")
+        try:
+            read_grant = 'read = ["role:*", "operator", "host"]\n'
+            self.assertIn(read_grant, configured)
+            unreadable = configured.replace(
+                read_grant, 'read = ["operator", "host", "role:worker"]\n', 1)
+            self.file.write_text(unreadable, encoding="utf-8")
+            try:
+                denied = self.view("--global-delivery-audit")
+                self.assertEqual(denied.returncode, 1)
+                self.assertEqual(denied.stdout, "")
+                self.assertIn("requires queue read access", denied.stderr)
+                self.assertEqual(
+                    {path: path.read_bytes() for path in delivery.rglob("*.json")}, before)
+            finally:
+                self.file.write_text(configured, encoding="utf-8")
+            # Configured auditor is readable again: both targets are reported.
+            queue.read("work", "role:auditor", limit=1, unit="fixture")
+            before = {path: path.read_bytes() for path in delivery.rglob("*.json")}
+            ok = self.view("--global-delivery-audit")
+            self.assertEqual(ok.returncode, 0, ok.stderr)
+            targets = {entry["target"] for entry in json.loads(ok.stdout)["global_deliveries"]["targets"]}
+            self.assertEqual(targets, {"role:worker", "role:auditor"})
+            self.assertEqual(
+                {path: path.read_bytes() for path in delivery.rglob("*.json")}, before)
+        finally:
+            self.file.write_text(config, encoding="utf-8")
+
+    def test_global_delivery_audit_refuses_corrupt_or_incomplete_evidence(self):
+        queue = self.project.kernel_queues
+        seed = row("item", ITEM_A, 1, 1)
+        other = row("item", ITEM_B, 1, 2)
+        for event in (seed, other):
+            queue.append("work", event["body"], "role:worker", id=event["id"], refs=event["refs"])
+        queue.read("work", "operator", limit=1, unit="fixture")
+        delivery = self.project.root / "queues" / "work" / "delivery"
+        fact, = delivery.rglob("operator.json")
+        pointer = self.project.root / "queues" / "ids" / (seed["id"] + ".json")
+        for path, content, error in (
+            (fact, "{}", "Corrupt delivery record"),
+            (pointer, None, "conflicting work delivery evidence"),
+        ):
+            with self.subTest(error=error):
+                original = path.read_bytes()
+                if content is None:
+                    path.unlink()
+                else:
+                    path.write_text(content, encoding="utf-8")
+                try:
+                    result = self.view("--global-delivery-audit")
+                    self.assertEqual(result.returncode, 1)
+                    self.assertEqual(result.stdout, "")
+                    self.assertIn(error, result.stderr)
+                finally:
+                    path.write_bytes(original)
+        # Overflow of the bounded history refuses the whole report.
+        with (patch.dict(os.environ, MIZU_CONFIG=str(self.file)),
+              patch.object(VIEW, "read_global_messages",
+                           side_effect=VIEW.ConversionError("work queue exceeds 1 pages"))):
+            output, errors = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stdout(output), contextlib.redirect_stderr(errors):
+                self.assertEqual(VIEW.main(["sample", "--global-delivery-audit", "--pages", "1"]), 1)
+            self.assertEqual(output.getvalue(), "")
+            self.assertIn("work queue exceeds 1 pages", errors.getvalue())
+
     def test_thread_audit_is_metadata_only_and_does_not_record_delivery(self):
         item = self.make_item("thread-audit", "Audited item", "Private event description")
         self.store.transition(item, expected_rev=1, status="doing", actor="worker",
@@ -4867,6 +5024,181 @@ class QueryPageRules(unittest.TestCase):
             {"id": event["id"], "delivered": event["seq"] in delivered}
             for event in events
         ])
+
+    def test_global_deliveries_batches_sequences_across_items(self):
+        total = VIEW.MAX_IN_VALUES + 2
+        items = [ITEM_A, ITEM_B, ITEM_C]
+        by_seq: dict[int, tuple[str, dict]] = {}
+        for seq in range(1, total + 1):
+            item = items[(seq - 1) % len(items)]
+            event = {**row("transition", item, seq, seq, author="role:worker"),
+                     "removed": False}
+            by_seq[seq] = (item, event)
+        selected = {item: [] for item in items}
+        for seq in sorted(by_seq):
+            item, event = by_seq[seq]
+            selected[item].append((event, event["body"]))
+        seq_to_item = {seq: item for seq, (item, _) in by_seq.items()}
+        seq_to_id = {seq: event["id"] for seq, (_, event) in by_seq.items()}
+        own_delivered = {1, VIEW.MAX_IN_VALUES + 1}
+        audit_delivered = {2, VIEW.MAX_IN_VALUES + 2}
+        calls: list[tuple[tuple[int, ...], str, str]] = []
+
+        def query(args):
+            self.assertNotIn("scope", args["query"])
+            where = args["query"]["where"]
+            sequence_filter, relation = where["args"]
+            values = sequence_filter["values"]
+            self.assertLessEqual(len(values), VIEW.MAX_IN_VALUES)
+            principal = relation["where"]["value"]
+            op = relation["op"]
+            self.assertIn(principal, ("operator", "role:worker"))
+            self.assertIn(op, ("exists", "not_exists"))
+            calls.append((tuple(values), op, principal))
+            wanted = own_delivered if principal == "operator" else audit_delivered
+            rows = []
+            for seq in sorted(values, reverse=True):
+                if (seq in wanted) == (op == "exists"):
+                    rows.append({"seq": seq, "id": seq_to_id[seq], "queue": "work",
+                                 "author": "role:worker", "removed": False,
+                                 "body.item": seq_to_item[seq]})
+            return self.final_page(*rows)
+
+        report = VIEW._global_deliveries(
+            query, selected, actor="operator",
+            own_delivery=lambda seq: seq in own_delivered,
+            authorized_targets=("role:worker",),
+            audit_deliveries={"role:worker": lambda seq: seq in audit_delivered})
+        self.assertEqual(report["actor"], "operator")
+        self.assertEqual(report["authorization"], "delivery_audit")
+        self.assertEqual(report["coverage"], "replayed_history_events_only")
+        self.assertIs(report["source_coverage_proved"], False)
+        self.assertEqual(report["replay_event_count"], total)
+        self.assertEqual(report["events"], [
+            {"item": seq_to_item[seq], "id": seq_to_id[seq],
+             "delivered": seq in own_delivered}
+            for seq in range(1, total + 1)])
+        self.assertEqual(len(report["targets"]), 1)
+        self.assertEqual(report["targets"][0]["target"], "role:worker")
+        self.assertEqual(report["targets"][0]["events"], [
+            {"item": seq_to_item[seq], "id": seq_to_id[seq],
+             "delivered": seq in audit_delivered}
+            for seq in range(1, total + 1)])
+        # Bounded by chunks x principals, not items: 2 chunks x 2 ops x 2 principals.
+        chunks = (total + VIEW.MAX_IN_VALUES - 1) // VIEW.MAX_IN_VALUES
+        self.assertEqual(len(calls), chunks * 2 * 2)
+        self.assertLess(len(calls), len(items) * 2 * 2)
+        for values, _op, _principal in calls:
+            self.assertLessEqual(len(values), VIEW.MAX_IN_VALUES)
+        # Each chunk appears once per op and principal with the exact seq set.
+        for principal in ("operator", "role:worker"):
+            for op in ("exists", "not_exists"):
+                covered = [set(values) for values, found_op, found in calls
+                           if found_op == op and found == principal]
+                self.assertEqual(len(covered), chunks)
+                self.assertEqual(set().union(*covered), set(range(1, total + 1)))
+        # Selected-thread reuse keeps its exact item scope.
+        scoped: list[dict] = []
+
+        def scoped_query(args):
+            scoped.append(args["query"])
+            where = args["query"]["where"]
+            sequence_filter, relation = where["args"]
+            values = sequence_filter["values"]
+            rows = []
+            for seq in sorted(values, reverse=True):
+                if (seq in own_delivered) == (relation["op"] == "exists"):
+                    item, event = by_seq[seq]
+                    if item != ITEM_A:
+                        continue
+                    rows.append({"seq": seq, "id": event["id"], "queue": "work",
+                                 "author": "role:worker", "removed": False,
+                                 "body.item": ITEM_A})
+            # Thread scope filters to ITEM_A; other items never match.
+            rows = [row for row in rows if row["body.item"] == ITEM_A]
+            return self.final_page(*rows)
+
+        thread_selected = {ITEM_A: selected[ITEM_A]}
+        # Thread path with one item still validates and scopes exactly.
+        thread_report = VIEW._thread_deliveries(
+            scoped_query, ITEM_A, {"events": thread_selected[ITEM_A]},
+            actor="operator", own_delivery=lambda seq: seq in own_delivered)
+        self.assertTrue(scoped)
+        self.assertTrue(all(entry.get("scope") == {"field": "body.item", "value": ITEM_A}
+                            for entry in scoped))
+        self.assertEqual(thread_report["events"], [
+            {"id": event["id"], "delivered": event["seq"] in own_delivered}
+            for event, _ in thread_selected[ITEM_A]])
+        # Fail-closed: incomplete partition refuses the whole report.
+        def missing_query(args):
+            where = args["query"]["where"]
+            sequence_filter, relation = where["args"]
+            values = [seq for seq in sequence_filter["values"] if seq != 1]
+            principal = relation["where"]["value"]
+            wanted = own_delivered if principal == "operator" else audit_delivered
+            rows = []
+            for seq in sorted(values, reverse=True):
+                if (seq in wanted) == (relation["op"] == "exists"):
+                    rows.append({"seq": seq, "id": seq_to_id[seq], "queue": "work",
+                                 "author": "role:worker", "removed": False,
+                                 "body.item": seq_to_item[seq]})
+            return self.final_page(*rows)
+
+        with self.assertRaisesRegex(VIEW.ConversionError, "incomplete"):
+            VIEW._global_deliveries(
+                missing_query, selected, actor="operator",
+                own_delivery=lambda seq: seq in own_delivered,
+                authorized_targets=("role:worker",),
+                audit_deliveries={"role:worker": lambda seq: seq in audit_delivered})
+        # Fail-closed: mismatched row refuses the whole report.
+        def mismatched_query(args):
+            page = query(args)
+            if page["rows"]:
+                page = dict(page, rows=[dict(page["rows"][0], id="f" * 32), *page["rows"][1:]])
+            return page
+
+        with self.assertRaisesRegex(VIEW.ConversionError, "exact live thread event"):
+            VIEW._global_deliveries(
+                mismatched_query, selected, actor="operator",
+                own_delivery=lambda seq: seq in own_delivered,
+                authorized_targets=("role:worker",),
+                audit_deliveries={"role:worker": lambda seq: seq in audit_delivered})
+        # Fail-closed: point cross-check conflict refuses the whole report.
+        with self.assertRaisesRegex(VIEW.ConversionError, "conflicting"):
+            VIEW._global_deliveries(
+                query, selected, actor="operator",
+                own_delivery=lambda seq: False,
+                authorized_targets=("role:worker",),
+                audit_deliveries={"role:worker": lambda seq: seq in audit_delivered})
+        # Fail-closed: duplicate seq across items refuses the whole report.
+        first_item, first_event = by_seq[1]
+        dup_event = dict(first_event)
+        dup_selected = {item: list(entries) for item, entries in selected.items()}
+        # Same seq in two items with distinct ids still collides on seq.
+        other_item = ITEM_B if first_item != ITEM_B else ITEM_C
+        other_event = {**row("transition", other_item, 1, 1, author="role:worker"),
+                       "removed": False, "id": "e" * 32}
+        dup_selected[other_item] = dup_selected[other_item] + [
+            (other_event, other_event["body"])]
+        with self.assertRaisesRegex(VIEW.ConversionError, "duplicate"):
+            VIEW._global_deliveries(
+                query, dup_selected, actor="operator",
+                own_delivery=lambda seq: seq in own_delivered,
+                authorized_targets=("role:worker",),
+                audit_deliveries={"role:worker": lambda seq: seq in audit_delivered})
+        # Fail-closed: unavailable or mismatched audit configuration refuses.
+        with self.assertRaisesRegex(VIEW.ConversionError, "unavailable"):
+            VIEW._global_deliveries(
+                query, selected, actor="operator",
+                own_delivery=lambda seq: seq in own_delivered,
+                authorized_targets=("role:worker",),
+                audit_deliveries={"role:worker": None})
+        with self.assertRaisesRegex(VIEW.ConversionError, "malformed"):
+            VIEW._global_deliveries(
+                query, selected, actor="operator",
+                own_delivery=lambda seq: seq in own_delivered,
+                authorized_targets=("role:worker",),
+                audit_deliveries={})
 
     def test_empty_pending_page_continues_and_replay_needs_no_config(self):
         seed = self.seed_row()

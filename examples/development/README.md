@@ -496,6 +496,7 @@ nothing here specially.
   `python3 examples/development/work_view.py PROJECT [--pages N] [--status STATE]`,
   `python3 examples/development/work_view.py PROJECT --catalog [--pages N] [--item wi_<32hex>]`,
   `python3 examples/development/work_view.py PROJECT --item wi_<32hex> [--deliveries [--deliveries-for PRINCIPAL | --delivery-audit]]`,
+  `python3 examples/development/work_view.py PROJECT --global-delivery-audit [--pages N]`,
   `python3 examples/development/work_view.py PROJECT --item wi_<32hex> --thread-audit`,
   `python3 examples/development/work_view.py PROJECT --item wi_<32hex> --object-wait-liveness`,
   `python3 examples/development/work_view.py PROJECT --item wi_<32hex> --object-wait-resolution-plan`,
@@ -550,6 +551,30 @@ nothing here specially.
   acknowledgement evidence. The list may be empty, meaning no cross-principal
   targets are configured, not that no deliveries occurred. The two audit
   options cannot be combined.
+  `--global-delivery-audit` is an operator-only global mode over the complete
+  bounded full-history replay (`--pages` bounds the same `read_global_messages`
+  history as the default global view). It replays that history in `seq` order
+  with the same validation as the global view, then reports exact per-event
+  delivery facts for the operator plus every configured authorized
+  `delivery_audit` target for that same replayed history. Output keeps the
+  replayed `items` alongside `global_deliveries` (`actor`, `authorization`,
+  `coverage: replayed_history_events_only`, `source_coverage_proved: false`,
+  `replay_page_budget`, `replay_event_count`, per-event `events` in global `seq`
+  order as `{item, id, delivered}`, and per-target `targets` in the same
+  order; `replay_page_budget` is the requested `--pages` bound, not pages
+  consumed, and delivery facts batch the exact global `seq` set in chunks of at
+  most 64 sequences with the complete `exists`/`not_exists` partition per chunk
+  and principal). Coverage is only those replayed history events and configured
+  targets, never source-wide delivery or acknowledgement evidence; no output
+  claims acknowledgement, and an empty target list means no cross-principal
+  targets are configured. Every target is preflighted for queue `read` before
+  any fact is reported; unauthorized, unreadable, malformed or otherwise
+  unavailable targets, and any incomplete, ambiguous, mismatched or unavailable
+  delivery evidence, refuse the whole report with no JSON. Reads are
+  non-consuming and not one atomic snapshot; rerun before acting. It cannot be
+  combined with `--item`, `--catalog`, `--status`, `--deliveries` (including
+  `--deliveries-for` or `--delivery-audit`), `--thread-audit` or any
+  wait/result/request mode.
   `--thread-audit` requires one `--item` and excludes other view modes. It
   returns a body-free `thread_audit` summary containing current revision/status,
   event count and exact event ids/sequences/refs/kind/revision/status, plus the

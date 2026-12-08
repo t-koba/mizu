@@ -220,7 +220,20 @@ authorizes the operator-target pair and both principals have queue `read`.
 authorized target for that one exact thread, refusing the full report if any
 target is unavailable. Its coverage is limited to the selected thread and
 configured targets; it does not claim source-wide delivery or acknowledgement
-coverage. The opt-in `--thread-audit` mode reports a body-free summary for one
+coverage. `--global-delivery-audit` is the bounded global counterpart over the
+complete `read_global_messages`/validated replay already bounded by `--pages`:
+it keeps the replayed `items` and reports exact per-event delivery facts for
+the operator plus all configured authorized `delivery_audit` targets for that
+same replayed history, with `coverage: replayed_history_events_only`,
+`replay_page_budget`/`replay_event_count` and `source_coverage_proved: false`,
+never claiming acknowledgements. `replay_page_budget` is the requested
+`--pages` bound, not pages consumed. The exact global `seq` set is batched in
+chunks of at most 64 sequences with the complete non-consuming indexed
+existence/non-existence partition per chunk and principal plus read-only
+point-lookup cross-check shared with the selected thread; every target is
+preflighted and any incomplete,
+ambiguous, mismatched or unavailable evidence refuses the whole report. Reads
+stay non-consuming. The opt-in `--thread-audit` mode reports a body-free summary for one
 exact indexed thread: current revision/status, event ids/sequences/refs/kind/revision/status,
 and the direct seal id when present. Its `coverage` is `selected_thread_only`,
 `source_coverage_proved` is false, and an empty exact index result does not

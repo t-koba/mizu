@@ -11,6 +11,7 @@ The CLI is an operator-only userland proof, not a product command or runtime pat
     python3 examples/development/work_view.py PROJECT --item WI_ID --outside-fact-resolution-plan
     python3 examples/development/work_view.py PROJECT --item WI_ID --code-change-resolution-plan --current-snapshot SNAPSHOT_ID
     python3 examples/development/work_view.py PROJECT --item WI_ID --wait-results
+    python3 examples/development/work_view.py PROJECT --global-delivery-audit [--pages N]
 
 ``--pages`` is 1-64 (default 64) and bounds the full-history mode or catalog
 index reads. ``--status`` filters fully replayed full-history views to one of
@@ -75,6 +76,35 @@ the whole report. Its coverage is limited to those configured targets and
 selected thread events, never source-wide delivery or acknowledgement evidence.
 Without either audit option only the requester's own facts are reported and no
 cross-principal visibility occurs.
+``--global-delivery-audit`` is an operator-only global mode over the complete
+bounded full-history replay (``--pages`` bounds the same ``read_global_messages``
+history as the default global view). It replays that full history in ``seq``
+order with the same validation as the global view, then reports exact
+per-event delivery facts for the requester plus every configured authorized
+``delivery_audit`` target for that same replayed history. Output keeps the
+replayed ``items`` alongside ``global_deliveries``:
+``{"project": ..., "items": [...], "global_deliveries": {"actor":
+"operator", "authorization": "delivery_audit", "coverage":
+"replayed_history_events_only", "source_coverage_proved": false,
+"replay_page_budget": N, "replay_event_count": M, "events": [{"item": ...,
+"id": ..., "delivered": true|false}], "targets": [{"target": ..., "events":
+[...]}]}}``. ``replay_page_budget`` is the requested ``--pages`` bound, not
+pages consumed; delivery facts batch the exact global ``seq`` set in chunks of
+at most 64 sequences with the complete ``exists``/``not_exists`` partition per
+chunk and principal. ``events`` holds the requester's own facts in global ``seq``
+order; each ``targets`` entry holds the same replayed events for one
+preflighted target in the same order. ``coverage`` is limited to those
+replayed history events and configured targets, never source-wide delivery or
+acknowledgement evidence; no output claims acknowledgement, and an empty
+target list means no cross-principal targets are configured, not that no
+deliveries occurred. Every target is preflighted for queue ``read`` before
+any fact is reported; unauthorized, unreadable, malformed or otherwise
+unavailable targets, and any incomplete, ambiguous, mismatched or unavailable
+delivery evidence, refuse the whole report with no JSON. Reads are
+non-consuming and not one atomic snapshot; rerun before acting. It cannot be
+combined with ``--item``, ``--catalog``, ``--status``, ``--deliveries``
+(including ``--deliveries-for`` or ``--delivery-audit``), ``--thread-audit``
+or any wait/result/request mode.
 ``MIZU_CONFIG`` and
 ``PYTHONPATH`` are handled by the CLI helper in ``convert_work.py``.
 
@@ -446,6 +476,8 @@ def parser() -> argparse.ArgumentParser:
                             "where the work queue's delivery_audit authorizes operator (operator-only)")
     cli_parser.add_argument("--delivery-audit", action="store_true",
                             help="With --deliveries and --item, show own and all configured audit-target facts")
+    cli_parser.add_argument("--global-delivery-audit", action="store_true",
+                            help="Over bounded full history, show own and all configured audit-target facts")
     cli_parser.add_argument("--object-wait-liveness", action="store_true",
                             help="Requires --item; report only object-wait liveness")
     cli_parser.add_argument("--object-wait-resolution-plan", action="store_true",
@@ -2155,6 +2187,142 @@ def _delivery_audit_targets(store, actor: str):
     return targets
 
 
+def _checked_thread_event_map(item: str, thread: dict | None) -> dict[int, tuple[str, str]]:
+    """Validate one replayed thread and map each exact event seq to (id, author)."""
+    if not isinstance(item, str) or not ITEM_ID.fullmatch(item):
+        raise ConversionError("malformed work item id")
+    events: dict[int, tuple[str, str]] = {}
+    identifiers: set[str] = set()
+    if thread is None:
+        return events
+    if not isinstance(thread, dict) or not isinstance(thread.get("events"), list):
+        raise ConversionError("malformed validated work thread")
+    for entry in thread["events"]:
+        if not isinstance(entry, (list, tuple)) or len(entry) != 2:
+            raise ConversionError("malformed validated work thread event")
+        row, body = entry
+        if not isinstance(row, dict) or not isinstance(body, dict):
+            raise ConversionError("malformed validated work thread event")
+        seq, identifier = row.get("seq"), row.get("id")
+        author = row.get("author")
+        if (type(seq) is not int or seq < 1 or not isinstance(identifier, str)
+                or not MESSAGE_ID.fullmatch(identifier) or row.get("queue") != QUEUE
+                or row.get("removed") is not False or not isinstance(author, str)
+                or body.get("item") != item or not isinstance(body.get("kind"), str)):
+            raise ConversionError("malformed validated work thread event")
+        if seq in events or identifier in identifiers:
+            raise ConversionError("duplicate validated work thread event")
+        events[seq] = (identifier, author)
+        identifiers.add(identifier)
+    return events
+
+
+def _checked_global_event_map(
+        selected_events: dict[str, list[tuple[dict, dict]]]) -> dict[int, tuple[str, str, str]]:
+    """Validate replayed history across items and map each seq to (item, id, author)."""
+    if not isinstance(selected_events, dict):
+        raise ConversionError("malformed validated work history events")
+    replay: dict[int, tuple[str, str, str]] = {}
+    identifiers: set[str] = set()
+    for item in sorted(selected_events):
+        event_list = selected_events[item]
+        # Reuse the selected-thread validator for shape, duplicates and item binding.
+        event_map = _checked_thread_event_map(item, {"events": event_list})
+        for seq, (identifier, author) in event_map.items():
+            if seq in replay or identifier in identifiers:
+                raise ConversionError("duplicate validated work history event")
+            replay[seq] = (item, identifier, author)
+            identifiers.add(identifier)
+    return replay
+
+
+def _classified_deliveries(queue_query: QueueQuery,
+                           replay: dict[int, tuple[str, str, str]], *,
+                           principal: str, checker: Callable[[int], bool],
+                           scope_item: str | None = None) -> dict[int, bool]:
+    """Classify exact replay events for one principal with bounded batched queries.
+
+    ``replay`` maps each exact event ``seq`` to ``(item, id, author)`` as built by
+    ``_checked_thread_event_map`` (single item) or ``_checked_global_event_map``
+    (whole history). Queries chunk the exact global ``seq`` set to at most
+    ``MAX_IN_VALUES`` values, issuing the complete ``exists``/``not_exists``
+    ``deliveries``-relation partition per chunk and principal with the same
+    bounded, non-consuming indexed plus read-only point-lookup cross-check as the
+    selected thread. ``scope_item`` keeps the exact item index for the
+    selected-thread path; the global path passes ``None`` and validates every
+    row's ``seq``/``id``/``author``/``item``/``queue``/``removal`` against the
+    exact replay map. Incomplete, ambiguous, mismatched or unavailable evidence
+    refuses the whole report and unavailable facts are never inferred.
+    """
+    if not isinstance(replay, dict):
+        raise ConversionError("malformed validated work history events")
+    for seq, value in replay.items():
+        if type(seq) is not int or seq < 1:
+            raise ConversionError("malformed validated work history event")
+        if (not isinstance(value, tuple) or len(value) != 3
+                or not isinstance(value[0], str) or ITEM_ID.fullmatch(value[0]) is None
+                or not isinstance(value[1], str) or not MESSAGE_ID.fullmatch(value[1])
+                or not isinstance(value[2], str)):
+            raise ConversionError("malformed validated work history event")
+        if scope_item is not None and value[0] != scope_item:
+            raise ConversionError("malformed validated work history event")
+    if scope_item is not None and (
+            not isinstance(scope_item, str) or ITEM_ID.fullmatch(scope_item) is None):
+        raise ConversionError("malformed work item id")
+    if not isinstance(principal, str) or not principal.strip():
+        raise ConversionError("malformed work delivery actor")
+    if not callable(checker):
+        raise ConversionError("work delivery evidence is unavailable")
+    delivered: dict[int, bool] = {}
+    if replay:
+        # Chunk exact sequences to stay within the query's bounded IN-list
+        # size even for the longest history accepted by replay.
+        seqs = sorted(replay)
+        select = ["seq", "id", "queue", "author", "removed", "body.item"]
+        for start in range(0, len(seqs), MAX_IN_VALUES):
+            sequence_filter = {"op": "in", "field": "seq",
+                               "values": seqs[start:start + MAX_IN_VALUES]}
+            for op in ("exists", "not_exists"):
+                query = {
+                    "select": select,
+                    "limit": MAX_ROWS,
+                    "where": {"op": "and", "args": [
+                        sequence_filter,
+                        {"op": op, "relation": "deliveries", "on": {"id": "msg_id"},
+                         "where": {"op": "eq", "field": "principal", "value": principal}},
+                    ]},
+                }
+                if scope_item is not None:
+                    query = {"scope": {"field": "body.item", "value": scope_item}, **query}
+                args = {"queue": QUEUE, "query": query}
+                previous = None
+                for raw in _query_result_rows(_query_pages(queue_query, args)):
+                    if not isinstance(raw, dict) or raw.keys() != set(select):
+                        raise ConversionError("malformed work delivery query row")
+                    seq = raw["seq"]
+                    if (type(seq) is not int or seq not in replay
+                            or raw["id"] != replay[seq][1]
+                            or raw["author"] != replay[seq][2]
+                            or raw["queue"] != QUEUE or raw["body.item"] != replay[seq][0]
+                            or raw["removed"] is not False):
+                        raise ConversionError(
+                            "work delivery row does not match an exact live thread event")
+                    if scope_item is not None and raw["body.item"] != scope_item:
+                        raise ConversionError(
+                            "work delivery row does not match an exact live thread event")
+                    if seq in delivered or (previous is not None and seq >= previous):
+                        raise ConversionError("conflicting or unordered work delivery evidence")
+                    previous = seq
+                    delivered[seq] = op == "exists"
+        if delivered.keys() != replay.keys():
+            raise ConversionError("incomplete work delivery evidence")
+        # The direct read is read-only and principal-scoped. It detects a stored
+        # fact hidden by a broken ID pointer and cross-checks both partitions.
+        if any(checker(seq) is not present for seq, present in delivered.items()):
+            raise ConversionError("conflicting work delivery evidence")
+    return delivered
+
+
 def _thread_deliveries(queue_query: QueueQuery, item: str, thread: dict | None, *,
                        actor: str, own_delivery: Callable[[int], bool],
                        target: str | None = None,
@@ -2190,71 +2358,10 @@ def _thread_deliveries(queue_query: QueueQuery, item: str, thread: dict | None, 
         raise ConversionError("malformed work delivery audit request")
     principal = target if target is not None else actor
     checker = audit_delivery if target is not None else own_delivery
-    events = {}
-    identifiers = set()
-    if thread is not None:
-        if not isinstance(thread, dict) or not isinstance(thread.get("events"), list):
-            raise ConversionError("malformed validated work thread")
-        for entry in thread["events"]:
-            if not isinstance(entry, (list, tuple)) or len(entry) != 2:
-                raise ConversionError("malformed validated work thread event")
-            row, body = entry
-            if not isinstance(row, dict) or not isinstance(body, dict):
-                raise ConversionError("malformed validated work thread event")
-            seq, identifier = row.get("seq"), row.get("id")
-            author = row.get("author")
-            if (type(seq) is not int or seq < 1 or not isinstance(identifier, str)
-                    or not MESSAGE_ID.fullmatch(identifier) or row.get("queue") != QUEUE
-                    or row.get("removed") is not False or not isinstance(author, str)
-                    or body.get("item") != item or not isinstance(body.get("kind"), str)):
-                raise ConversionError("malformed validated work thread event")
-            if seq in events or identifier in identifiers:
-                raise ConversionError("duplicate validated work thread event")
-            events[seq] = (identifier, author)
-            identifiers.add(identifier)
-
-    delivered = {}
-    if events:
-        # Chunk exact sequences to stay within the query's bounded IN-list
-        # size even for the longest thread accepted by replay.
-        seqs = sorted(events)
-        select = ["seq", "id", "queue", "author", "removed", "body.item"]
-        for start in range(0, len(seqs), MAX_IN_VALUES):
-            sequence_filter = {"op": "in", "field": "seq",
-                               "values": seqs[start:start + MAX_IN_VALUES]}
-            for op in ("exists", "not_exists"):
-                args = {"queue": QUEUE, "query": {
-                    "scope": {"field": "body.item", "value": item},
-                    "select": select,
-                    "limit": MAX_ROWS,
-                    "where": {"op": "and", "args": [
-                        sequence_filter,
-                        {"op": op, "relation": "deliveries", "on": {"id": "msg_id"},
-                         "where": {"op": "eq", "field": "principal", "value": principal}},
-                    ]},
-                }}
-                previous = None
-                for raw in _query_result_rows(_query_pages(queue_query, args)):
-                    if not isinstance(raw, dict) or raw.keys() != set(select):
-                        raise ConversionError("malformed work delivery query row")
-                    seq = raw["seq"]
-                    if (type(seq) is not int or seq not in events
-                            or raw["id"] != events[seq][0]
-                            or raw["author"] != events[seq][1]
-                            or raw["queue"] != QUEUE or raw["body.item"] != item
-                            or raw["removed"] is not False):
-                        raise ConversionError(
-                            "work delivery row does not match an exact live thread event")
-                    if seq in delivered or (previous is not None and seq >= previous):
-                        raise ConversionError("conflicting or unordered work delivery evidence")
-                    previous = seq
-                    delivered[seq] = op == "exists"
-        if delivered.keys() != events.keys():
-            raise ConversionError("incomplete work delivery evidence")
-        # The direct read is read-only and principal-scoped. It detects a stored
-        # fact hidden by a broken ID pointer and cross-checks both partitions.
-        if any(checker(seq) is not present for seq, present in delivered.items()):
-            raise ConversionError("conflicting work delivery evidence")
+    events = _checked_thread_event_map(item, thread)
+    replay = {seq: (item, identifier, author) for seq, (identifier, author) in events.items()}
+    delivered = _classified_deliveries(
+        queue_query, replay, principal=principal, checker=checker, scope_item=item)
     if target is None:
         return {"actor": actor, "coverage": "selected_thread_events_only", "events": [
             {"id": identifier, "delivered": delivered[seq]}
@@ -2265,6 +2372,70 @@ def _thread_deliveries(queue_query: QueueQuery, item: str, thread: dict | None, 
         {"id": identifier, "delivered": delivered[seq]}
         for seq, (identifier, _) in sorted(events.items())
     ]}
+
+
+def _global_deliveries(queue_query: QueueQuery,
+                       selected_events: dict[str, list[tuple[dict, dict]]], *,
+                       actor: str, own_delivery: Callable[[int], bool],
+                       authorized_targets: tuple[str, ...] = (),
+                       audit_deliveries: dict[str, Callable[[int], bool]] | None = None) -> dict:
+    """Classify every replayed history event for the requester and audit targets.
+
+    ``selected_events`` maps each replayed item to its exact validated event
+    list as produced by ``_replay(..., include_selected_events=True)``. The exact
+    global ``seq`` set is validated once via ``_checked_global_event_map`` (which
+    reuses the selected-thread validator for shape, duplicates and item binding)
+    and classified in chunks of at most ``MAX_IN_VALUES`` sequences, issuing the
+    existing complete ``exists``/``not_exists`` ``deliveries``-relation partition
+    per chunk and principal with the shared ``_classified_deliveries`` validator:
+    the same bounded, non-consuming indexed plus read-only point-lookup
+    cross-check as the selected thread, so global facts share its guarantees.
+    Incomplete, ambiguous, mismatched or unavailable evidence refuses the whole
+    report and unauthorized targets are never inferred as undelivered.
+    ``authorized_targets`` must be the exact configured ``delivery_audit``
+    tuple for ``actor`` and ``audit_deliveries`` must hold a read-only checker
+    per target. The returned ``events`` hold the requester's facts and each
+    ``targets`` entry holds the same replayed events for one target, all in
+    global ``seq`` order as ``{item, id, delivered}``. Coverage is only those
+    replayed history events; ``source_coverage_proved`` stays false and no
+    acknowledgement is claimed.
+    """
+    if not isinstance(actor, str) or not actor.strip():
+        raise ConversionError("malformed work delivery actor")
+    if not isinstance(selected_events, dict):
+        raise ConversionError("malformed validated work history events")
+    if not isinstance(authorized_targets, tuple):
+        raise ConversionError("malformed work delivery audit configuration")
+    if audit_deliveries is None:
+        audit_deliveries = {}
+    if not isinstance(audit_deliveries, dict):
+        raise ConversionError("malformed work delivery audit configuration")
+    if set(audit_deliveries) != set(authorized_targets):
+        raise ConversionError("malformed work delivery audit configuration")
+    replay = _checked_global_event_map(selected_events)
+    own = _classified_deliveries(
+        queue_query, replay, principal=actor, checker=own_delivery, scope_item=None)
+    per_target: dict[str, dict[int, bool]] = {}
+    for target in authorized_targets:
+        checker = audit_deliveries[target]
+        if checker is None:
+            raise ConversionError(
+                "delivery audit for principal " + bounded(target) + " is unavailable")
+        per_target[target] = _classified_deliveries(
+            queue_query, replay, principal=target, checker=checker, scope_item=None)
+    ordered_seqs = sorted(replay)
+    events = [{"item": replay[seq][0], "id": replay[seq][1], "delivered": own[seq]}
+              for seq in ordered_seqs]
+    targets = [{"target": target,
+                "events": [{"item": replay[seq][0], "id": replay[seq][1],
+                            "delivered": per_target[target][seq]}
+                           for seq in ordered_seqs]}
+               for target in authorized_targets]
+    return {"actor": actor, "authorization": "delivery_audit",
+            "coverage": "replayed_history_events_only",
+            "source_coverage_proved": False,
+            "replay_event_count": len(replay),
+            "events": events, "targets": targets}
 
 
 def project_by_id(queue_query: QueueQuery, item: str, schema: dict, *,
@@ -2300,6 +2471,21 @@ def main(argv: list[str] | None = None) -> int:
             raise ConversionError("--wait-results accepts only one --item")
         if not IDENTIFIER.fullmatch(args.project):
             raise ConversionError("invalid project name")
+        if args.global_delivery_audit:
+            if (args.item is not None or args.catalog or args.status is not None
+                    or args.deliveries or args.deliveries_for is not None
+                    or args.delivery_audit or args.thread_audit
+                    or args.object_wait_liveness or args.object_wait_resolution_plan
+                    or args.outside_fact_liveness or args.outside_fact_resolution_plan
+                    or args.code_change_resolution_plan or args.current_snapshot is not None
+                    or args.wait_results or args.open_request_result is not None):
+                raise ConversionError(
+                    "--global-delivery-audit cannot be combined with --item, --catalog, "
+                    "--status, --deliveries, --deliveries-for, --delivery-audit, "
+                    "--thread-audit, --object-wait-liveness, "
+                    "--object-wait-resolution-plan, --outside-fact-liveness, "
+                    "--outside-fact-resolution-plan, --code-change-resolution-plan, "
+                    "--current-snapshot, --wait-results or --open-request-result")
         if args.thread_audit:
             if args.item is None:
                 raise ConversionError("--thread-audit requires --item")
@@ -2553,6 +2739,32 @@ def main(argv: list[str] | None = None) -> int:
                           queue_query, args.item, schema,
                           snapshot_lookup=snapshot_lookup,
                           message_lookup=message_lookup)}
+        elif args.global_delivery_audit:
+            store = fact_project().kernel_queues
+            authorized = _delivery_audit_targets(store, actor)
+            messages = read_global_messages(queue_query, pages)
+            views, state_events, selected_events, _selected_seals = _replay(
+                messages, schema, snapshot_lookup=snapshot_lookup,
+                message_lookup=message_lookup, include_selected_events=True)
+            _require_continuations(
+                state_events, queue_query, lambda _, event: state_events.get(event))
+
+            def own_delivery(seq):
+                return store.delivered(QUEUE, seq, actor)
+
+            audit_deliveries: dict = {}
+            for audit_target in authorized:
+                def make_checker(principal):
+                    return lambda seq: store.delivered(QUEUE, seq, principal)
+                audit_deliveries[audit_target] = make_checker(audit_target)
+            global_deliveries = _global_deliveries(
+                queue_query, selected_events, actor=actor,
+                own_delivery=own_delivery, authorized_targets=authorized,
+                audit_deliveries=audit_deliveries)
+            global_deliveries = dict(global_deliveries)
+            global_deliveries["replay_page_budget"] = pages
+            output = {"project": args.project, "items": views,
+                      "global_deliveries": global_deliveries}
         elif args.item is not None:
             thread = project_thread(
                 queue_query, args.item, schema, snapshot_lookup=snapshot_lookup,
