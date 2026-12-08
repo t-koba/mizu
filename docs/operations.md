@@ -573,9 +573,11 @@ python3 examples/development/verify_work_conversion.py --project-root DIR [--pag
 ```
 
 `DIR` is the managed project root (its name is the project name) and `--pages`
-is 1-64 for the queue (default 64). The gate exhausts both work-item
-inventories in pages of at most 100 rows each. It requires echoed cursors,
-advancing continuation, stable totals, unique IDs and exact coverage before
+is 1-64 for the queue (default 64); each budget page covers up to 512 work
+rows through at most eight non-consuming `query_queue` pages of up to 64 rows.
+The gate records no delivery facts. It exhausts both work-item inventories in
+pages of at most 100 rows each. It requires echoed cursors, advancing
+continuation, stable totals, unique IDs and exact coverage before
 converting each inventoried item's whole stored chain with the same chain
 procedure, replays both store and queue messages through the declared
 projection and compares the current views as exact canonical JSON restricted

@@ -580,10 +580,11 @@ or unauthorized view from being presented as current. Role-scoped queries
 select the author separately from the message projection.
 A separate read-only pre-cutover gate,
 `examples/development/verify_work_conversion.py`, checks that the declared
-queue reproduces that store view before the stage-3 authority cutover. Its
-bounded explicit-cursor queue reads record host delivery facts; it does not
-append work messages or mutate the source store. Use `work_view.py PROJECT`
-for non-consuming operator history inspection. Before audit or replay, it
+queue reproduces that store view before the stage-3 authority cutover. It
+reads work history and optional catalog coverage through bounded,
+non-consuming queries that record no delivery facts; it does not append work
+messages or mutate the source store. The source and queue reads are not one
+transactional snapshot, so keep them quiesced. Before audit or replay, it
 verifies that DIR resolves to the same managed root selected
 by the CLI configuration. Chain conversion enforces the same binding before
 reading a source chain or writing queue messages. It exhausts the open and

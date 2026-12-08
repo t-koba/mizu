@@ -370,7 +370,7 @@ from convert_work import (
     CHAIN_SEAL_REASON, WAIT_RESOLUTION_REASON, ConversionError, IDENTIFIER, ITEM_ID,
     MAX_EVENT_BYTES, MAX_REOPEN_EVENTS, MAX_REOPEN_REV, MAX_REVISIONS, MAX_TEXT,
     MESSAGE_ID, bounded, canonical, chain_event_version, chain_manifest,
-    chain_seal_id, cli, declaration, declared, integer, inventory_version,
+    chain_seal_id, declaration, declared, integer, inventory_version,
     origin_field, reject_constant, scope_field, smoke_refs_field, timestamp, validate,
 )
 
@@ -485,43 +485,6 @@ def check_row(row: object, index: int, *, require_author: bool = False) -> dict:
     if require_author and author is None:
         raise ConversionError(f"queue row {index} has no authenticated author")
     return row
-
-
-def _cli_page(project: str, cursor: int) -> object:
-    raw = cli(["queue", project, "read", QUEUE, "--host", "--cursor", str(cursor),
-               "--limit", str(PAGE_LIMIT)])
-    try:
-        return json.loads(raw, parse_constant=reject_constant)
-    except (ValueError, TypeError, RecursionError) as exc:
-        raise ConversionError("invalid queue page JSON: " + bounded(exc)) from exc
-
-
-def read_messages(project: str, pages: int = MAX_PAGES, *,
-                  read_page: Callable[[int], dict] | None = None) -> list[dict]:
-    """Read bounded explicit-cursor pages for the conversion-verification gate.
-
-    The default public ``queue read`` path and the gate's injected store reader
-    record queue deliveries. The operator's global view uses
-    ``read_global_messages`` instead and never calls this helper.
-    """
-    cursor, collected = 0, []
-    for _ in range(pages):
-        page = _cli_page(project, cursor) if read_page is None else read_page(cursor)
-        if not isinstance(page, dict):
-            raise ConversionError("queue page is not an object")
-        rows, more, following = page.get("messages"), page.get("more"), page.get("next")
-        if not isinstance(rows, list) or not isinstance(more, bool):
-            raise ConversionError("queue page has no message list or continuation flag")
-        if type(following) is not int or following < cursor:
-            raise ConversionError("queue page has an invalid continuation cursor")
-        for row in rows:
-            collected.append(check_row(row, len(collected), require_author=True))
-        if not more:
-            return collected
-        if following <= cursor:
-            raise ConversionError("queue page continuation did not advance")
-        cursor = following
-    raise ConversionError(f"work queue exceeds {pages} pages")
 
 
 QUERIES_PER_BUDGET_PAGE = PAGE_LIMIT // MAX_ROWS

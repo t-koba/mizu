@@ -212,8 +212,8 @@ class CutoverGate(DevelopmentWorkFixture):
         before_queue = self.queue_rows()
         before_messages = {queue: self.queue_message_fingerprint(queue)
                            for queue in ("work", *CATALOG_QUEUES)}
-        before_catalog_deliveries = {queue: self.queue_delivery_fingerprint(queue)
-                                     for queue in CATALOG_QUEUES}
+        before_deliveries = {queue: self.queue_delivery_fingerprint(queue)
+                             for queue in ("work", *CATALOG_QUEUES)}
         covered = self.run_script(GATE_SCRIPT, "--project-root", str(self.project.root),
                                   "--catalog-coverage")
         self.assertEqual(covered.returncode, 0, covered.stderr)
@@ -226,8 +226,8 @@ class CutoverGate(DevelopmentWorkFixture):
         self.assertEqual({queue: self.queue_message_fingerprint(queue)
                           for queue in ("work", *CATALOG_QUEUES)}, before_messages)
         self.assertEqual({queue: self.queue_delivery_fingerprint(queue)
-                          for queue in CATALOG_QUEUES}, before_catalog_deliveries)
-        # Indexed catalog coverage is non-consuming.
+                          for queue in ("work", *CATALOG_QUEUES)}, before_deliveries)
+        # Work-history and indexed catalog queries are non-consuming.
 
     def test_catalog_coverage_refuses_a_missing_active_candidate(self):
         item = self.make_item("gate-catalog-missing", "Uncovered", "Active source item")
@@ -237,6 +237,8 @@ class CutoverGate(DevelopmentWorkFixture):
         before_records = self.store.current_items()
         before_messages = {queue: self.queue_message_fingerprint(queue)
                            for queue in ("work", *CATALOG_QUEUES)}
+        before_deliveries = {queue: self.queue_delivery_fingerprint(queue)
+                             for queue in ("work", *CATALOG_QUEUES)}
 
         gate = self.run_script(GATE_SCRIPT, "--project-root", str(self.project.root),
                                "--catalog-coverage")
@@ -247,6 +249,8 @@ class CutoverGate(DevelopmentWorkFixture):
         self.assertEqual(self.store.current_items(), before_records)
         self.assertEqual({queue: self.queue_message_fingerprint(queue)
                           for queue in ("work", *CATALOG_QUEUES)}, before_messages)
+        self.assertEqual({queue: self.queue_delivery_fingerprint(queue)
+                          for queue in ("work", *CATALOG_QUEUES)}, before_deliveries)
 
     def test_catalog_coverage_refuses_a_stale_candidate_after_source_completion(self):
         item = self.make_item("gate-catalog-stale", "Closed", "Previously active source item")
@@ -264,6 +268,8 @@ class CutoverGate(DevelopmentWorkFixture):
         before_records = self.store.current_items()
         before_messages = {queue: self.queue_message_fingerprint(queue)
                            for queue in ("work", *CATALOG_QUEUES)}
+        before_deliveries = {queue: self.queue_delivery_fingerprint(queue)
+                             for queue in ("work", *CATALOG_QUEUES)}
 
         gate = self.run_script(GATE_SCRIPT, "--project-root", str(self.project.root),
                                "--catalog-coverage")
@@ -274,6 +280,8 @@ class CutoverGate(DevelopmentWorkFixture):
         self.assertEqual(self.store.current_items(), before_records)
         self.assertEqual({queue: self.queue_message_fingerprint(queue)
                           for queue in ("work", *CATALOG_QUEUES)}, before_messages)
+        self.assertEqual({queue: self.queue_delivery_fingerprint(queue)
+                          for queue in ("work", *CATALOG_QUEUES)}, before_deliveries)
 
 
     def test_retired_item_sidecar_projects_dropped_and_passes_the_gate(self):
@@ -451,15 +459,19 @@ class CutoverGate(DevelopmentWorkFixture):
         for item in expected:
             if item != missing:
                 convert(item)
+        before_work_deliveries = self.queue_delivery_fingerprint("work")
         gate = self.run_script(GATE_SCRIPT, "--project-root", str(root))
         self.assertEqual(gate.returncode, 1, gate.stdout)
         self.assertIn("missing a converted chain message", gate.stderr)
+        self.assertEqual(self.queue_delivery_fingerprint("work"), before_work_deliveries)
 
         convert(missing)
+        before_work_deliveries = self.queue_delivery_fingerprint("work")
         gate = self.run_script(GATE_SCRIPT, "--project-root", str(root))
         self.assertEqual(gate.returncode, 0, gate.stderr)
         self.assertEqual(json.loads(gate.stdout), {"project": "sample", "checked": 103,
                                                    "matched": True})
+        self.assertEqual(self.queue_delivery_fingerprint("work"), before_work_deliveries)
         view = self.run_script(VIEW_SCRIPT, "sample")
         self.assertEqual(view.returncode, 0, view.stderr)
         self.assertEqual(json.loads(view.stdout),
@@ -646,7 +658,7 @@ class GateRules(unittest.TestCase):
         )
         for args, expected in cases:
             with self.subTest(args=args), patch.object(CONVERTER, "cli") as cli_call, \
-                    patch.object(GATE, "read_messages") as read:
+                    patch.object(GATE, "read_global_messages") as read:
                 stderr = io.StringIO()
                 with contextlib.redirect_stderr(stderr):
                     code = GATE.main(args)

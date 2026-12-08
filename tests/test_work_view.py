@@ -4277,53 +4277,6 @@ class LifecycleCompanionRecovery(unittest.TestCase):
 
 
 class PageRules(unittest.TestCase):
-    def test_reads_explicit_cursors_and_bounded_pages(self):
-        first = row("item", ITEM_A, 1, 1, author="role:worker")
-        second = row("transition", ITEM_A, 2, 2, author="role:worker")
-        pages = [json.dumps({"messages": [first], "more": True, "next": 1, "head": 2}),
-                 json.dumps({"messages": [second], "more": False, "next": 2, "head": 2})]
-        with patch.object(VIEW, "cli", side_effect=pages) as call_cli:
-            rows = VIEW.read_messages("sample", 2)
-        self.assertEqual(rows, [first, second])
-        self.assertEqual(call_cli.call_args_list, [
-            call(["queue", "sample", "read", "work", "--host", "--cursor", "0",
-                  "--limit", "512"]),
-            call(["queue", "sample", "read", "work", "--host", "--cursor", "1",
-                  "--limit", "512"]),
-        ])
-
-    def test_bad_row_reports_its_absolute_zero_based_position(self):
-        first = row("item", ITEM_A, 1, 1, author="role:worker")
-        second = row("transition", ITEM_A, 2, 2, author="role:worker")
-        bad = {"seq": True, "id": "b" * 32, "author": "role:worker", "body": {}}
-        pages = [
-            json.dumps({"messages": [first], "more": True, "next": 1, "head": 3}),
-            json.dumps({"messages": [second, bad], "more": False, "next": 3, "head": 3}),
-        ]
-        with patch.object(VIEW, "cli", side_effect=pages):
-            with self.assertRaisesRegex(
-                    VIEW.ConversionError, "queue row 2 has an invalid sequence"):
-                VIEW.read_messages("sample", 2)
-
-    def test_unfinished_final_page_and_bad_pages_fail_closed(self):
-        unfinished = [json.dumps({"messages": [], "more": True, "next": 1, "head": 3}),
-                      json.dumps({"messages": [], "more": True, "next": 2, "head": 3})]
-        with patch.object(VIEW, "cli", side_effect=unfinished) as call_cli:
-            with self.assertRaisesRegex(VIEW.ConversionError, "exceeds 2 pages"):
-                VIEW.read_messages("sample", 2)
-        self.assertEqual(call_cli.call_count, 2)
-        cases = (
-            ("{", "invalid queue page JSON"),
-            ("[]", "queue page is not an object"),
-            (json.dumps({"messages": [], "more": True, "next": 0}), "continuation did not advance"),
-            (json.dumps({"messages": [], "more": "yes", "next": 0}), "continuation flag"),
-        )
-        for raw, expected in cases:
-            with self.subTest(expected=expected), patch.object(VIEW, "cli", return_value=raw):
-                with self.assertRaises(VIEW.ConversionError) as caught:
-                    VIEW.read_messages("sample", 1)
-                self.assertIn(expected, str(caught.exception))
-
     def test_cli_arguments_and_errors_are_bounded(self):
         for args in (["sample", "--pages", "0"], ["sample", "--pages", "65"],
                      ["sample", "--pages", "nope"], ["sample", "--item", "invalid"],
@@ -4486,9 +4439,6 @@ class PageRules(unittest.TestCase):
                 with (patch.dict(os.environ, {"MIZU_CONFIG": str(Path(root) / "config.toml")}),
                       patch("mizu.config.load", return_value=object()),
                       patch("mizu.project.Project", return_value=project),
-                      patch.object(VIEW, "cli", side_effect=AssertionError("CLI page scan")),
-                      patch.object(VIEW, "read_messages",
-                                   side_effect=AssertionError("consuming scan")),
                       patch.object(QueueStore, "read",
                                    side_effect=AssertionError("consuming read")),
                       patch.object(QueueStore, "append",
@@ -4872,11 +4822,10 @@ class QueryPageRules(unittest.TestCase):
             for event in events
         ])
 
-    def test_empty_pending_page_continues_and_replay_needs_no_cli_or_config(self):
+    def test_empty_pending_page_continues_and_replay_needs_no_config(self):
         seed = self.seed_row()
         first = {**self.final_page(), "next": "continue", "pending": True, "more": None}
-        with (patch.object(VIEW, "cli", side_effect=AssertionError),
-              patch.object(VIEW, "declaration", side_effect=AssertionError)):
+        with patch.object(VIEW, "declaration", side_effect=AssertionError):
             self.assertEqual(VIEW.project_query_pages(
                 [(None, first), ("continue", self.final_page(seed))], ITEM_A, SCHEMA),
                 [seed["message"]["body"]])

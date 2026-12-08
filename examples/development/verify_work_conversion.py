@@ -5,7 +5,9 @@ Operator-run userland example, not a product command and not a runtime path::
     python3 examples/development/verify_work_conversion.py --project-root DIR [--pages N] [--catalog-coverage]
 
 DIR is the managed project root; its directory name is the project name used
-for the public queue CLI. ``--pages`` is 1-64 (default 64). The gate first
+for the public work-items CLI. ``--pages`` is 1-64 (default 64). Work history uses
+at most 512 rows per budget page, fetched as up to eight non-consuming query
+pages of at most 64 rows each. The gate first
 verifies that DIR resolves to the same managed project root selected by the
 CLI's private config (``MIZU_CONFIG`` or the platform default).
 It refuses a cutover unless the declared work queue reproduces the dedicated
@@ -24,11 +26,11 @@ restricted to inventoried ids, refusing queue items absent from the store.
 With ``--catalog-coverage``, also prove that the declared catalog has exactly
 one valid live candidate for each active source item and nothing stale, extra
 or incomplete. The same page count bounds each catalog index read (64 rows
-per page); exact work-thread reads keep their own bounds. Keep the source,
-work queue and catalog evidence quiesced: these reads are not transactional.
-The coverage mode does not record deliveries. The gate does not write work
+per page); exact work-thread reads keep their own bounds. Global work history
+and optional catalog checks use non-consuming queue queries and record no
+delivery facts. Keep the source, work queue and catalog evidence quiesced
+because the separate reads are not transactional. The gate does not write work
 items or queue messages, switch authority or add a runtime migration command.
-Normal kernel read housekeeping still applies.
 Lost, incomplete or conflicting evidence is a bounded refusal with exit 1.
 Success prints ``{"project": name, "checked": N, "matched": true}`` with
 ``"catalog_coverage": true`` added only when requested. ``MIZU_CONFIG`` selects
@@ -55,7 +57,7 @@ from mizu.kernel.queues import QueueStore  # noqa: E402
 from mizu.snapshot import open_store  # noqa: E402
 from work_catalog import project_catalog  # noqa: E402
 from work_view import (  # noqa: E402
-    CLOSED, MAX_PAGES, PAGE_LIMIT, QUEUE, FactLookup, Parser, project, read_messages,
+    CLOSED, MAX_PAGES, FactLookup, Parser, project, read_global_messages,
 )
 
 
@@ -145,13 +147,15 @@ def compare_views(store_view: list[dict], queue_view: list[dict], items: list[st
         raise ConversionError("work queue view does not reproduce the stored chain view")
 
 
+def query_page(store: QueueStore, args: dict) -> dict:
+    """Run one authorized, non-consuming queue query for this gate."""
+    return query_queue(store, args["queue"], "operator", query=args["query"],
+                       cursor=args.get("cursor"))
+
+
 def require_catalog_coverage(store: QueueStore, schema: dict, source_view: list[dict],
                              pages: int, snapshot_lookup: FactLookup) -> None:
     """Match exhausted, verified catalog discovery to the authoritative replay."""
-    def query(args):
-        return query_queue(store, args["queue"], "operator", query=args["query"],
-                           cursor=args.get("cursor"))
-
     def message(identifier):
         try:
             return store.message(identifier, "operator")
@@ -160,7 +164,8 @@ def require_catalog_coverage(store: QueueStore, schema: dict, source_view: list[
                 raise
             return None
 
-    catalog = project_catalog(query, schema, page_limit=pages, message_lookup=message,
+    catalog = project_catalog(lambda args: query_page(store, args), schema,
+                              page_limit=pages, message_lookup=message,
                               snapshot_lookup=snapshot_lookup)
     if catalog["stale"]:
         raise ConversionError("stale catalog candidate for " + catalog["stale"][0]["item"])
@@ -196,17 +201,13 @@ def main(argv: list[str] | None = None) -> int:
         snapshots = open_store(root, config, create_dirs=False)
         snapshot_lookup = snapshots.binding
         expected = project(source_rows, schema, snapshot_lookup=snapshot_lookup)
-        store = QueueStore(root, config.queues) if args.catalog_coverage else None
-        if store is None:
-            queue_rows = read_messages(name, pages)
-        else:
-            queue_rows = read_messages(name, pages, read_page=lambda cursor: store.read(
-                QUEUE, "operator", cursor=cursor, limit=PAGE_LIMIT))
+        store = QueueStore(root, config.queues)
+        queue_rows = read_global_messages(lambda request: query_page(store, request), pages)
         actual = project(queue_rows, schema, snapshot_lookup=snapshot_lookup)
         require_chain_rows(source_rows, queue_rows)
         compare_views(expected, actual, items)
         result = {"project": name, "checked": len(items), "matched": True}
-        if store is not None:
+        if args.catalog_coverage:
             require_catalog_coverage(store, schema, expected, pages, snapshot_lookup)
             result["catalog_coverage"] = True
         print(json.dumps(result, ensure_ascii=False, sort_keys=True, allow_nan=False))

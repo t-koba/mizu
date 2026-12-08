@@ -763,11 +763,12 @@ nothing here specially.
   It requires DIR to resolve to the same managed project selected by the CLI
   configuration. It requires a complete, consistent source index audit (or
   proven empty source) and exhausts both open and closed cursors, at most 100
-  rows per page, on the quiesced source. Its bounded explicit-cursor queue reads
-  record host delivery facts; the gate does not append work messages or mutate
-  the source store. For non-consuming operator history inspection, use
-  `work_view.py PROJECT`. It replays each stored chain into the same declared
-  current view as the queue, requires
+  rows per page, on the quiesced source. Work history is read through the
+  non-consuming queue-query interface (up to 512 rows per `--pages` budget
+  page); optional catalog checks use the same non-consuming interface. Neither
+  path records delivery facts. The gate does not append work messages or mutate
+  the source store. It replays each stored chain into the same declared current
+  view as the queue, requires
   every current-generation (v5) event and final seal with matching ids, bodies and
   predecessor refs, and compares both views as exact canonical JSON restricted
   to the inventoried ids. Inconsistent or lost pages, duplicate or malformed
