@@ -733,9 +733,9 @@ class WorkConversion(Fixture):
                                      actor="worker", reason=correction_reason,
                                      snapshot_id=snapshot["id"])
 
-        result = self.convert_chain(item)
+        result = self.convert_chain_in_process(item)
         self.assertEqual(result.returncode, 0, result.stderr)
-        rows = [row for row in self.messages() if row["body"].get("item") == item]
+        rows = [row for row in self.messages_in_process() if row["body"].get("item") == item]
         correction = next(row for row in rows if row["body"].get("kind") == "transition"
                           and row["body"].get("rev") == done["rev"])
         self.assertEqual(correction["body"]["status"], "done")
@@ -751,15 +751,12 @@ class WorkConversion(Fixture):
         self.assertEqual(receipt["body"]["proof"],
                          hashlib.sha256(canonical(proof_bundle)).hexdigest())
 
-        viewed = subprocess.run([sys.executable, str(VIEW_SCRIPT), "sample"],
-                                capture_output=True, text=True, encoding="utf-8", env=self.env(), check=False)
+        viewed = self.view_in_process()
         self.assertEqual(viewed.returncode, 0, viewed.stderr)
         view = json.loads(viewed.stdout)["items"][0]
         self.assertEqual((view["status"], view["reason"], view["snapshot"]),
                          (done["status"], done["reason"], done["snapshot_id"]))
-        gate = subprocess.run([sys.executable, str(GATE_SCRIPT), "--project-root",
-                               str(self.project.root)], capture_output=True, text=True, encoding="utf-8",
-                              env=self.env(), check=False)
+        gate = self.verify_conversion_in_process()
         self.assertEqual(gate.returncode, 0, gate.stderr)
         self.assertEqual(json.loads(gate.stdout), {
             "project": self.project.name, "checked": 1, "matched": True})
