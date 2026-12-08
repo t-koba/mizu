@@ -1047,26 +1047,26 @@ class WorkConversion(Fixture):
         temporary = directory / ".new-Ab_12345"
         temporary.write_text("{}", encoding="utf-8")
 
-        result = self.convert_chain(item, "--dry-run")
+        result = self.convert_chain_in_process(item, "--dry-run")
         self.assertEqual(result.returncode, 0, result.stderr)
         rows = [json.loads(line) for line in result.stdout.splitlines()]
         self.assertEqual([row["body"]["kind"] for row in rows[:-1]], ["item", "transition"])
         self.assertEqual(rows[-1]["body"]["reason"], "chain-seal-v1")
-        self.assertEqual(self.messages(), [])
+        self.assertEqual(self.messages_in_process(), [])
 
         temporary.unlink()
         (directory / ".new-short").write_text("{}", encoding="utf-8")
-        result = self.convert_chain(item, "--dry-run")
+        result = self.convert_chain_in_process(item, "--dry-run")
         self.assertEqual(result.returncode, 1, result.stderr)
         self.assertIn("unexpected work-item directory entry", result.stderr)
         (directory / ".new-short").unlink()
 
         (directory / ".new-abcdefgh").mkdir()
-        result = self.convert_chain(item, "--dry-run")
+        result = self.convert_chain_in_process(item, "--dry-run")
         self.assertEqual(result.returncode, 1, result.stderr)
         self.assertIn("unrecognized work-item temporary", result.stderr)
         (directory / ".new-abcdefgh").rmdir()
-        self.assertEqual(self.messages(), [])
+        self.assertEqual(self.messages_in_process(), [])
 
     def test_chain_conversion_refuses_symlinked_work_items_directory(self):
         item = self.make_item("chain-link", "Linked item", "Stored description")
