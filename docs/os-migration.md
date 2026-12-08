@@ -411,27 +411,42 @@ that candidate with the validated `work_item_wait_resolution` setting (`reopen` 
 The plan is neither external truth nor proof until appended and queue-replayed; the
 planner has no runtime caller and changes no status, wake, readiness, or authority.
 The operator-only `work_view.py PROJECT --item WI_ID --wait-results` mode calls
-`examples/development/work_wait_result_views.py` to report only current live result
+`examples/development/work_wait_result_views.py` to report current live result
 candidates for one held `blocked`/`doing` receipt wait (`ci`, `publication_ci`, or
 `proposal_merged` with holder `role:worker`). It replays that waiter through the exact
 `work` item index, then queries only `work_wait_results` through its exact
 `body.wait_event` index for the current wait-event id (16 rows, 16 pages, exhaustive,
-stable-view, non-consuming). Each candidate is checked with the existing
+stable-view, non-consuming). Each candidate is checked with
 `work_wait_results.validate_result` against the exact replayed wait event and holder;
-duplicate result kinds are refused. It never calls `message_read` (which would record a
-delivery) and never writes, removes, acknowledges, wakes, or changes status, readiness,
-runtime, store, or authority. It returns only the current `wait_event`, `wait_kind`,
-`holder`, and live `candidates` (each `{id, kind, observed_at, source_digest, detail}`,
-possibly empty) with `coverage` `exact_current_wait_event_only` and explicit false
-`*_proved` labels for source truth, delivery, acknowledgement, resolution, and historical
-coverage. The candidates are diagnostic only: not source truth, delivery,
-acknowledgement, resolution, or historical/source coverage. The work and result queue
-reads are not one atomic snapshot; concurrent waiter changes can stale candidates, so
-rerun before any separate action. The `operator` read grant on
-`work_wait_results` supports this inspection; the diagnostic uses non-consuming
-`queue_query`, while other queue/message reads still record delivery. `host` remains the
-sole appender; the existing separate `operator` removal grant is unchanged and unused by
-this diagnostic. No Stage 4/5/7 cutover or `src/mizu` change follows from it.
+duplicate result kinds are refused. For each candidate it also queries only
+`work_wait_result_acks` through its exact `body.source_id` index (at most 16 rows in
+16 pages, exhaustive, stable-view, non-consuming, including removed rows). A live
+receipt must be host-authored with the exact acknowledgement schema, `source_queue`
+`work_wait_results`, `source_id` equal to the candidate id, refs `[candidate id]`,
+source and refs digests matching that candidate, the exact worker ack token and its
+`token[:32]` row id, a valid timestamp, no delayed delivery, and principal
+`role:worker`. Removed, malformed, duplicate, unexhausted or inconsistent acknowledgement
+evidence refuses the whole output.
+
+The view returns the current `wait_event`, `wait_kind`, `holder`, and live `candidates`
+(each `{id, kind, observed_at, source_digest, detail, acknowledgement}`, possibly empty)
+with `coverage: exact_current_wait_event_only`. Each candidate's `acknowledgement` is
+`{status: live_receipt, receipt, principal}` when its exact live receipt is verified,
+or `{status: no_live_receipt_observed}` otherwise. Aggregate
+`acknowledgement_proved` is true only when at least one candidate exists and every
+current candidate has a verified live receipt; false and `no_live_receipt_observed`
+never prove historical non-acknowledgement. `source_truth_proved`, `delivery_proved`,
+`resolution_proved`, and `historical_coverage_proved` remain false; the view covers
+only current live candidates for this exact wait, not removed or prior results. It never
+calls `message_read` (which would record delivery) and never writes, removes,
+acknowledges, wakes, or changes status, readiness, runtime, store, or authority. The
+work, result and acknowledgement observations are not one atomic snapshot; concurrent
+waiter changes can stale candidates, so rerun before any separate action. The
+`operator` read grants on `work_wait_results` and `work_wait_result_acks` support this
+inspection; it uses non-consuming `queue_query`, while other queue/message reads still
+record delivery. `host` remains the sole appender; the existing separate `operator`
+removal grants are unchanged and unused. No Stage 4/5/7 cutover or `src/mizu` change
+follows from it.
 
 Previously stored waits the current policy no longer evaluates remain bounded
 inert history (4096 bytes) and diagnose as `unknown`; new registrations are
