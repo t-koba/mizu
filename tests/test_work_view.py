@@ -1515,6 +1515,23 @@ class WorkView(DevelopmentWorkFixture):
         self.assertNotEqual(full_replay.returncode, 0)
         self.assertIn("native work event refs do not follow", full_replay.stderr)
 
+    def test_chain_seal_digests_use_shared_validator(self):
+        malformed_manifest = {
+            "version": 1, "count": 1, "last": "a" * 32, "digest": "A" * 64,
+        }
+        with self.assertRaisesRegex(VIEW.ConversionError,
+                                   "malformed chain-seal manifest values"):
+            VIEW.checked_seal({}, {"body": canonical(malformed_manifest).decode("utf-8")})
+
+        malformed_reopen = {
+            "version": 2, "count": 1, "last": "b" * 32,
+            "digest": hashlib.sha256(b"manifest").hexdigest(),
+            "reopens": [["c" * 32, 3, 2, "reviewer", "A" * 64]],
+        }
+        with self.assertRaisesRegex(VIEW.ConversionError,
+                                   "malformed chain-seal reopen values"):
+            VIEW.checked_seal({}, {"body": canonical(malformed_reopen).decode("utf-8")})
+
     def test_sealed_reopen_requires_and_preserves_challenge_manifest(self):
         reason = "Challenge 日本語"
         seed = row("item", ITEM_A, 1, 1, author="host", title="Title", status="open")

@@ -617,8 +617,7 @@ def checked_seal(row: dict, body: dict) -> dict:
             or type(manifest["count"]) is not int
             or manifest["count"] < 1 or not isinstance(manifest["last"], str)
             or not MESSAGE_ID.fullmatch(manifest["last"])
-            or not isinstance(manifest["digest"], str)
-            or not re.fullmatch(r"[0-9a-f]{64}", manifest["digest"])):
+            or not is_digest(manifest["digest"])):
         raise ConversionError("malformed chain-seal manifest values")
     if version == 2:
         reopens = manifest["reopens"]
@@ -634,8 +633,7 @@ def checked_seal(row: dict, body: dict) -> dict:
                     or type(event_rev) is not int or not 2 <= event_rev <= MAX_REVISIONS
                     or event_rev <= previous_rev or challenged_rev != event_rev - 1
                     or type(challenged_rev) is not int or not isinstance(challenger, str)
-                    or not IDENTIFIER.fullmatch(challenger) or not isinstance(reason_digest, str)
-                    or not re.fullmatch(r"[0-9a-f]{64}", reason_digest)
+                    or not IDENTIFIER.fullmatch(challenger) or not is_digest(reason_digest)
                     or chain_event_version(body["item"], event_rev, "transition", identifier) < 2
                     or identifier in seen):
                 raise ConversionError("malformed chain-seal reopen values")
