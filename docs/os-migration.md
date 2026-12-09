@@ -279,7 +279,11 @@ message bodies for replay. Neither kind of view proves source-wide delivery or
 acknowledgement coverage. Consequently,
 `work_view.py` still does not provide the full store-backed CLI inventory,
 source-wide event-delivery and complete acknowledgement summaries, or audit/repair
-interface. In particular, the store-backed `mizu work-items PROJECT --changes`
+interface. `work_view.py --item` replays one exact known thread but does not
+enumerate current closed items: the `work` queue exposes only its `item`
+query index, while `work_catalog` is an advisory active-candidate index.
+Neither exact-ID replay nor catalog counts replace the store-backed paged
+closed inventory. In particular, the store-backed `mizu work-items PROJECT --changes`
 scan has no queue-backed incremental equivalent yet. The store selects current
 items by indexed `change_seq` beneath a fixed high-water fence; `query_queue`
 starts from the queue head in descending `seq` order, and its opaque continuation
