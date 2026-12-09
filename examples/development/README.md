@@ -538,6 +538,8 @@ nothing here specially.
   `python3 examples/development/work_view.py PROJECT --item wi_<32hex> --wait-results`,
   `python3 examples/development/work_view.py PROJECT --item wi_<32hex> --open-requests [--pages N]`, or
   `python3 examples/development/work_view.py PROJECT --open-request-result REQUEST_ID`.
+  `--current-snapshot`, `--open-request-result`, and `--deliveries-for` each accept one
+  exact selector value; repeated occurrences are rejected before project or queue access.
   The default global and `--status` views return rows from the bounded full-history
   replay with `coverage: replayed_work_items_only`,
   `source_coverage_proved: false`, and `replay_page_budget` (the requested

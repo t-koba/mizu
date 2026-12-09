@@ -549,15 +549,46 @@ _SINGLE_ITEM_VIEW_OPTIONS = (
 )
 
 
-def _long_option_prefix(token: str, options: tuple[str, ...]) -> str | None:
-    """Resolve an exact or unambiguous long-option spelling before parser setup."""
+def _long_option_prefix(token: str, options: tuple[str, ...], *,
+                        exact_shadow_options: tuple[str, ...] = ()) -> str | None:
+    """Resolve long-option prefixes, honoring exact shadow options first."""
     if not token.startswith("--"):
         return None
     option = token.partition("=")[0]
     if option in options:
         return option
+    if option in exact_shadow_options:
+        return None
     matches = [candidate for candidate in options if candidate.startswith(option)]
     return matches[0] if len(matches) == 1 else None
+
+
+_SINGLE_VALUE_SELECTOR_OPTIONS = (
+    "--current-snapshot", "--open-request-result", "--deliveries-for",
+)
+
+
+def _help_option(token: str) -> bool:
+    return token == "-h" or ("=" not in token
+                             and _long_option_prefix(token, ("--help",)) == "--help")
+
+
+def _repeated_value_selector(argv: list[str] | None) -> str | None:
+    """Reject repeated exact ids/targets before parser construction."""
+    arguments = sys.argv[1:] if argv is None else argv
+    counts: dict[str, int] = {}
+    for token in arguments:
+        if token == "--":
+            break
+        if _help_option(token):
+            return None
+        selector = _long_option_prefix(
+            token, _SINGLE_VALUE_SELECTOR_OPTIONS,
+            exact_shadow_options=_SINGLE_ITEM_VIEW_OPTIONS)
+        if selector is not None:
+            counts[selector] = counts.get(selector, 0) + 1
+    return next((selector for selector in _SINGLE_VALUE_SELECTOR_OPTIONS
+                 if counts.get(selector, 0) > 1), None)
 
 
 def _repeated_item_view(argv: list[str] | None) -> str | None:
@@ -568,8 +599,7 @@ def _repeated_item_view(argv: list[str] | None) -> str | None:
     for token in arguments:
         if token == "--":
             break
-        if token == "-h" or ("=" not in token and
-                              _long_option_prefix(token, ("--help",)) == "--help"):
+        if _help_option(token):
             return None
         if _long_option_prefix(token, ("--item",)) == "--item":
             item_count += 1
@@ -2908,6 +2938,9 @@ def catalog_summary_report(catalog: dict, scope: str, page_limit: int) -> dict:
 
 def main(argv: list[str] | None = None) -> int:
     try:
+        repeated_value_selector = _repeated_value_selector(argv)
+        if repeated_value_selector is not None:
+            raise ConversionError(f"{repeated_value_selector} may only be specified once")
         repeated_item_view = _repeated_item_view(argv)
         if repeated_item_view is not None:
             raise ConversionError(f"{repeated_item_view} accepts only one --item")

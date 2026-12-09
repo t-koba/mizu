@@ -1546,6 +1546,19 @@ class WorkView(DevelopmentWorkFixture):
         self.assertEqual(queue._stored_head("work"), head)
         self.assertEqual({path: path.read_bytes() for path in delivery.rglob("*.json")}, before)
 
+    def test_repeated_exact_value_selectors_refuse_before_process_access(self):
+        queue = self.project.kernel_queues
+        head = queue._stored_head("work")
+        delivery = self.project.root / "queues" / "work" / "delivery"
+        before = {path: path.read_bytes() for path in delivery.rglob("*.json")}
+        result = self.view("--item", ITEM_A, "--deliveries",
+                           "--deliveries-for=role:worker", "--deliveries-f=role:operator")
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(result.stdout, "")
+        self.assertIn("--deliveries-for may only be specified once", result.stderr)
+        self.assertEqual(queue._stored_head("work"), head)
+        self.assertEqual({path: path.read_bytes() for path in delivery.rglob("*.json")}, before)
+
     def test_abbreviated_exact_item_view_rejects_repeats_before_process_access(self):
         queue = self.project.kernel_queues
         head = queue._stored_head("work")
@@ -5394,6 +5407,47 @@ class PageRules(unittest.TestCase):
                 self.assertIn("accepts only one --item", errors.getvalue())
                 declaration.assert_not_called()
                 query.assert_not_called()
+
+    def test_exact_value_selector_repeats_reject_before_parser_setup(self):
+        cases = (
+            ("--current-snapshot", ["--item", ITEM_A, "--code-change-resolution-plan",
+                                    "--current-snapshot", "a" * 64,
+                                    "--current-snapshot=" + "b" * 64]),
+            ("--open-request-result", ["--open-request-result", "1" * 32,
+                                       "--open-request-res", "2" * 32]),
+            ("--deliveries-for", ["--item", ITEM_A, "--deliveries",
+                                   "--deliveries-for=role:worker",
+                                   "--deliveries-f", "role:operator"]),
+        )
+        for selector, options in cases:
+            with self.subTest(selector=selector):
+                output, errors = io.StringIO(), io.StringIO()
+                with (
+                    patch.object(VIEW, "declaration",
+                                 side_effect=AssertionError("queue setup")) as declaration,
+                    patch.object(VIEW, "query_queue",
+                                 side_effect=AssertionError("queue read")) as query,
+                    contextlib.redirect_stdout(output),
+                    contextlib.redirect_stderr(errors),
+                ):
+                    code = VIEW.main(["sample", *options])
+                self.assertEqual(code, 1)
+                self.assertEqual(output.getvalue(), "")
+                self.assertIn(f"{selector} may only be specified once", errors.getvalue())
+                declaration.assert_not_called()
+                query.assert_not_called()
+
+    def test_exact_value_selectors_accept_one_occurrence(self):
+        with patch.object(VIEW, "status_choices", return_value=("open", "doing")):
+            parser = VIEW.parser()
+        snapshot = parser.parse_args([
+            "sample", "--code-change-resolution-plan", "--current-s", "a" * 64])
+        request = parser.parse_args(["sample", "--open-request-res", "1" * 32])
+        target = parser.parse_args([
+            "sample", "--item", ITEM_A, "--deliveries", "--deliveries-f", "role:worker"])
+        self.assertEqual(snapshot.current_snapshot, "a" * 64)
+        self.assertEqual(request.open_request_result, "1" * 32)
+        self.assertEqual(target.deliveries_for, "role:worker")
 
     def test_repeated_item_preflight_recognizes_argparse_long_option_prefixes(self):
         cases = (
