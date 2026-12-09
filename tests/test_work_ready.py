@@ -356,21 +356,25 @@ class WorkReadyProjectionTests(Fixture):
         self.assertEqual(page["items"][0]["wait"], wait)
 
     def test_wait_outcomes_count_due_pending_and_unsupported_catalog_waiters(self):
+        self.store.doing_limit = 3
         open_item = self.item("wait-outcome-open")
         pending = self.item(
             "wait-outcome-pending", status="blocked",
             wait={"kind": "deadline", "at": "2999-01-01T00:00:00+00:00"})
+        doing_pending = self.item(
+            "wait-outcome-doing-pending", status="doing",
+            wait={"kind": "deadline", "at": "2999-01-01T00:00:00+00:00"})
         due = self.item(
-            "wait-outcome-due", status="blocked",
+            "wait-outcome-due", status="doing",
             wait={"kind": "deadline", "at": "2000-01-01T00:00:00+00:00"})
         unknown = self.item("wait-outcome-unknown", status="doing")
         invisible = self.item(
             "wait-outcome-invisible", actor="searcher", status="doing",
             wait={"kind": "deadline", "at": "2000-01-01T00:00:00+00:00"})
-        items = (open_item, pending, due, unknown, invisible)
+        items = (open_item, pending, doing_pending, due, unknown, invisible)
         catalog = {"active": [self.entry(item, candidate, seed)
                                for item, candidate, seed in zip(
-                                   items, "abcd9", "ef012")],
+                                   items, "abcdef", "012345")],
                    "stale": [], "incomplete": [],
                    "coverage_incomplete": False, "item_filter": None}
         unknown_entry = next(entry for entry in catalog["active"]
@@ -383,8 +387,13 @@ class WorkReadyProjectionTests(Fixture):
 
         self.assertEqual(page["wait_outcomes"], {
             "scope": "role_visible_supplied_catalog_waiters",
-            "due": 1, "pending": 1, "unsupported": 1,
+            "due": 1, "pending": 2, "unsupported": 1,
         })
+        self.assertEqual(page["capacity_wait_outcomes"], {
+            "scope": "role_held_doing_waiters_in_supplied_active_catalog",
+            "pending": 1, "unsupported": 1,
+        })
+        self.assertEqual(page["capacity_in_use"], 3)
         self.assertEqual(page["unsupported_count"], page["wait_outcomes"]["unsupported"])
         self.assertFalse(page["coverage_complete"])
         self.assertFalse(page["source_coverage_proved"])

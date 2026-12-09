@@ -200,6 +200,10 @@ nothing here specially.
   doing capacity from the caller-supplied `capacity_limit`. `capacity_in_use`
   counts role-held doing items in the supplied `active` catalog;
   `capacity_scope` labels that subset, not a source-wide capacity proof.
+  `capacity_wait_outcomes` separately counts `pending` and `unsupported` waits
+  among role-held doing waiters in that catalog. It distinguishes slots held
+  by unready waits from other in-use slots, but is not the store-backed
+  `held_pending_waits` result or a source-wide/runtime parity claim.
   `work_ready.py`
   projects the globally catalogued no-wait cohort (role-visible open work
   and held doing work) plus a bounded, preparation-only `object_resolved`
@@ -456,8 +460,11 @@ nothing here specially.
   wait-bearing candidates across the supplied catalog (not just the returned
   page); a due count means the condition is proven, not that capacity or
   pagination selected the row. `unsupported_count` equals the summary's
-  `unsupported` count. Unsupported or unreadable waits set `coverage_complete`
-  false; pending evidence does not. The summary is not a `Project.status()`
+  `unsupported` count. `capacity_wait_outcomes` restricts pending and
+  unsupported counts to role-held doing waiters in the supplied catalog;
+  due doing waits remain represented in ready items. Unsupported or unreadable
+  waits set `coverage_complete` false; pending evidence does not. The summary
+  is not a `Project.status()`
   `blocked_work` replacement: it covers only the supplied candidate catalog
   after role visibility, and `source_coverage_proved` remains false because the
   advisory catalog does not prove source-wide inventory coverage. The projection

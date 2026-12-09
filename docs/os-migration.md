@@ -210,8 +210,11 @@ using its expected revision and a reason. `mizu status PROJECT` also displays
 store-backed `blocked_work` and `work_order` freshness from `Project.status()`;
 preserve those status diagnostics too. The preparation-only `work_ready`
 `wait_outcomes` summary covers only role-visible wait-bearing candidates in the
-supplied catalog and keeps `source_coverage_proved=false`; it is not a
-replacement for the store-backed `blocked_work` view (see the [projection
+supplied catalog and keeps `source_coverage_proved=false`;
+`capacity_wait_outcomes` separately counts pending and unsupported waits among
+role-held doing waiters in that catalog, not the store-backed
+`held_pending_waits` result. Neither replaces the store-backed `blocked_work`
+view (see the [projection
 contract](../examples/development/README.md#work-ready-projection-contract)).
 Queue-backed `work_view.py` delivery facts record queue reads, not terminal-event
 acknowledgements. The queue-backed
