@@ -967,10 +967,13 @@ frame measured against the actual serialized `wait_events` prompt contribution).
 Legacy per-item auto-ack files are not imported or rewritten; still-current
 results without a shared receipt replay. Current WorkItems history, the completed
 Publication receipt, exact wait digest, holder and declared check set are
-revalidated for each new delivery. Acknowledgement instead validates the unit's
-frozen role/token/record-digest manifest and exact retained envelope, so a
-same-unit waiter transition does not invalidate receipt of the event already
-delivered. The per-source 128 KiB evidence limit and existing generic record
+revalidated for each new delivery. SharedRecords receipt validation uses the
+unit's frozen role/token/record-digest manifest and exact retained envelope.
+The host finish boundary additionally rejects a CI token after its waiter's
+blocked revision or holder changes. Acknowledge the handled token in a
+successful finish before changing that waiter; if a transition is needed, hand
+it off and perform it in a resumed unit. The acknowledgement itself never
+changes work status. The per-source 128 KiB evidence limit and existing generic record
 bound are unchanged; no smaller aggregate cap is added. A page stops before the
 next oldest row that would exceed the remaining frame; after the delivered
 prefix is explicitly receipted, replay
@@ -983,11 +986,10 @@ The unit freezes a holder-only host manifest. Rows add `record_id`,
 `finish.ack_events` may produce generic per-role SharedRecords receipts after
 successful completion. Omitted/empty/partial selections leave other events
 pending. The frozen manifest token and exact retained record digest are checked
-both before finish intent and under the lifecycle lock before receipt writes;
-current revision, status, holder, wait digest, publication and terminal evidence
-remain eligibility checks for new delivery and work-item transitions, not for
-receipting an event already delivered. A missing or mismatched retained envelope
-fails closed. Bounded/bound-hit units and finishes registering another check
+before receipt writes; the host also requires the waiter's blocked revision and
+holder to remain current at finish. Thus a waiter transition must follow, not
+precede, acknowledgement. A missing or mismatched retained envelope fails
+closed. Bounded/bound-hit units and finishes registering another check
 wait write none. Finishing alone is never handling.
 
 Status diagnostics remain holder-only, bounded and read-only; they report a

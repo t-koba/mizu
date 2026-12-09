@@ -879,11 +879,12 @@ wall time of the wait is readable from the durable record; the times stay
 external-untrusted and the product recomputes the job time itself. Neither changes work-item status. Missing/pending/ambiguous
 checks remain unresolved even if the branch has moved. Select the delivered
 exact `ack_token` in `finish.ack_events` to acknowledge handling at successful
-finish; omitted tokens replay. The token is checked against the unit's frozen
-role/record-digest manifest and retained exact event, so a same-unit waiter
-transition does not invalidate receipt. Acknowledgement never transitions the
-item or authorizes another delivery; current waiter and CI evidence are checked
-for new delivery and work-item transitions. For a new CI attempt or changed
+finish; omitted tokens replay. The token is tied to the waiter's blocked revision
+and holder: changing either before finish makes the token stale and the host
+rejects it. Acknowledge a handled token before changing that item; if a
+transition is needed, finish with the acknowledgement first and perform the
+transition in a resumed unit. Acknowledgement itself never transitions the
+item or authorizes another delivery. For a new CI attempt or changed
 predicate, use the normal CAS transitions to leave `blocked` and block again.
 
 For a read-only explanation, call `vcs_read` with `op:"status"` and the exact
