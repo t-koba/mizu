@@ -2,8 +2,11 @@
 import copy
 import dataclasses
 import json
+import os
+import subprocess
+import sys
 
-from support import Fixture, without_blocked_age
+from support import Fixture, ROOT, without_blocked_age
 from mizu import work_order as plan
 from mizu.errors import Denied
 from mizu.fs import digest, now, write_json
@@ -71,6 +74,44 @@ class WorkOrderTests(Fixture):
         self.assertEqual(json.loads(prompt_for(ctx4))["work_order"]["status"], "unavailable")
         self.assertEqual(json.loads(prompt_delta_for(ctx4))["work_order"]["status"], "unavailable")
         self.assertEqual(self.project.work_order_status()["status"], "unavailable")
+
+    def test_status_cli_process_preserves_blocked_work_and_order_diagnostics(self):
+        store = self.project.work_items
+        blocked = store.create(idempotency_key="status-blocked", title="Blocked status item",
+                               actor="worker")["record"]["work_item"]
+        store.transition(blocked["id"], expected_rev=1, status="doing", actor="worker")
+        store.transition(blocked["id"], expected_rev=2, status="blocked", actor="worker",
+                         wait={"kind": "deadline", "at": "2099-12-31T00:00:00Z"})
+        ordered = store.create(idempotency_key="status-ordered", title="Ordered status item",
+                               actor="worker")["record"]["work_item"]
+        ctx = self.context("worker")
+        generation = plan._frozen_generation(ctx)
+        ctx.handle("work_order", {"items": [ordered["id"]], "rationale": "Preserve status output",
+                                   "expected_rev": 0, "expected_generation": generation})
+
+        def contents():
+            return {path.relative_to(self.project.root).as_posix():
+                    (path.stat().st_mtime_ns, path.read_bytes())
+                    for path in self.project.root.rglob("*") if path.is_file()}
+
+        before = contents()
+        env = dict(os.environ)
+        env["PYTHONPATH"] = (str(ROOT / "src") + os.pathsep + str(ROOT / "tests")
+                             + os.pathsep + env.get("PYTHONPATH", ""))
+        result = subprocess.run(
+            [sys.executable, "-m", "mizu", "--config", str(self.file), "status",
+             self.project.name],
+            cwd=ROOT, capture_output=True, text=True, encoding="utf-8", env=env, check=False)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        output = json.loads(result.stdout)
+        blocked_work = output["blocked_work"]
+        self.assertEqual((blocked_work["total"], blocked_work["coverage_complete"],
+                          blocked_work["counts"]["pending"]), (1, True, 1))
+        row = next(row for row in blocked_work["items"] if row["id"] == blocked["id"])
+        self.assertEqual((row["state"], row["wait_kind"]), ("pending", "deadline"))
+        self.assertEqual(output["work_order"]["status"], "current")
+        self.assertEqual(output["work_order"]["items"], [ordered["id"]])
+        self.assertEqual(contents(), before)
 
     def test_off_page_scope_change_requires_review_without_changing_ready_or_page(self):
         from mizu.unit_prompts import prompt_for, prompt_delta_for
