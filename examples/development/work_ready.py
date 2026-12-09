@@ -613,6 +613,10 @@ def project_ready(catalog: dict, *, role: str, capacity_limit: int,
                   proposal_merged_budget: int | None = None) -> dict:
     """Project ready candidates with bounded, preparation-only wait evidence slices.
 
+    Self-referential ``object_resolved`` waits are unsupported without replay;
+    registration forbids the self-dependency and an exact lookup of the waiter
+    itself cannot establish a pending condition.
+
     Advisory pre-cutover projection over a global unfiltered catalog: open
     work and held doing work without a wait are decided exactly; blocked or
     wait-bearing doing work is revalidated per wait kind (``object_resolved``,
@@ -814,7 +818,7 @@ def project_ready(catalog: dict, *, role: str, capacity_limit: int,
             target = object_wait_target(view.get("wait"))
         except ConversionError:
             continue
-        if target is not None:
+        if target is not None and target != row["id"]:
             has_relevant = True
     object_statuses = frozenset()
     if has_relevant:
@@ -1137,7 +1141,7 @@ def project_ready(catalog: dict, *, role: str, capacity_limit: int,
         except ConversionError:
             unsupported += 1
             continue
-        if target is None:
+        if target is None or target == row["id"]:
             unsupported += 1
             continue
         if remaining < 1:

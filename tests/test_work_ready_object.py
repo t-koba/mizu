@@ -173,6 +173,22 @@ class DuePendingAbsentTests(ReadyQueueCase):
         self.assertFalse(page["source_coverage_proved"])
         self.assertEqual(page["items"], [])
 
+    def test_self_target_is_unsupported_without_budget_or_queue_query(self):
+        self.waiting(WAITER, object_wait(WAITER))
+        catalog = self.catalog([self.view_for_catalog(WAITER)])
+        self.reads.clear()
+
+        page = work_ready.project_ready(catalog, role=WORKER, capacity_limit=10)
+
+        self.assertEqual(page["items"], [])
+        self.assertEqual(page["wait_outcomes"], {
+            "scope": "role_visible_supplied_catalog_waiters",
+            "due": 0, "pending": 0, "unsupported": 1,
+        })
+        self.assertFalse(page["coverage_complete"])
+        self.assertEqual(page["unsupported_count"], 1)
+        self.assertEqual(self.reads, [])
+
     def test_due_dropped_target_preserves_blocked_status(self):
         self.waiting(WAITER, object_wait(TARGET_A))
         self.close(TARGET_A, "dropped")

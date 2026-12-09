@@ -223,7 +223,10 @@ nothing here specially.
   validated terminal `done`/`dropped` target is due and included preserving
   the recorded `blocked`/`doing` status, a validated active target is known
   pending and excluded, and an absent, malformed, unavailable or ambiguous
-  replay is excluded with `coverage_complete=false`. Exact
+  replay is excluded with `coverage_complete=false`. A self-referential target
+  is unsupported before replay, consistent with the registration rule against
+  self-dependencies; looking up the waiter as its own target cannot prove
+  pending. Exact
   `work_lineage.body.source_event` reads are allowed only to validate continued
   target history; `continued` remains active and never makes a wait due. A
   visible blocked or held-doing waiter with an exact `code_change` wait is
