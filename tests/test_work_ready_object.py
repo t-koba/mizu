@@ -848,6 +848,49 @@ class KernelStoreParityTests(ReadyQueueCase):
     def test_dropped_final_target_resolves_only_middle_waiter(self):
         self.compare_chain(terminal=True)
 
+    def test_due_object_doing_survives_capacity_pressure(self):
+        store = self.kernel_store
+        target = store.create(idempotency_key="capacity-target", title="Target",
+                              actor="worker")["record"]["work_item"]
+        store.transition(target["id"], expected_rev=1, status="dropped",
+                         actor="worker", reason="Closed")
+        waiter = store.create(idempotency_key="capacity-object-waiter", title="Waiter",
+                              actor="worker")["record"]["work_item"]
+        store.transition(waiter["id"], expected_rev=1, status="doing", actor="worker")
+        object_wait_record = object_wait(target["id"])
+        store.transition(waiter["id"], expected_rev=2, status="doing", actor="worker",
+                         wait=object_wait_record)
+        future = store.create(idempotency_key="capacity-future-waiter", title="Future",
+                              actor="worker")["record"]["work_item"]
+        store.transition(future["id"], expected_rev=1, status="doing", actor="worker")
+        deadline = {"kind": "deadline", "at": "2999-01-01T00:00:00+00:00"}
+        store.transition(future["id"], expected_rev=2, status="doing", actor="worker",
+                         wait=deadline)
+        opening = store.create(idempotency_key="capacity-open", title="Open",
+                               actor="worker")["record"]["work_item"]
+        # Model a policy limit reduction while already-held work remains active.
+        store.doing_limit = 1
+        store.doing_limits["worker"] = 1
+
+        self.close(target["id"], "dropped")
+        self.waiting(waiter["id"], object_wait_record, status="doing")
+        self.waiting(future["id"], deadline, status="doing")
+        self.append(opening["id"], "item", 1, "open")
+        catalog = self.catalog([self.view_for_catalog(waiter["id"]),
+                                self.view_for_catalog(future["id"]),
+                                self.view_for_catalog(opening["id"])])
+
+        stored = store.page_ready(limit=10, role_name="worker")
+        projected = self.ready(catalog, capacity_limit=1,
+                               current_time="2025-01-01T00:00:00+00:00")
+        self.assert_pages(stored, projected, [(waiter["id"], "doing")],
+                          due=1, pending=1, wait=object_wait_record)
+        self.assertEqual(projected["capacity_wait_outcomes"], {
+            "scope": "role_held_doing_waiters_in_supplied_active_catalog",
+            "pending": 1, "unsupported": 0,
+        })
+        self.assertEqual(projected["capacity_in_use"], 2)
+
 
 if __name__ == "__main__":
     unittest.main()
