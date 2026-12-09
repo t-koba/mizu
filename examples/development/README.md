@@ -56,8 +56,11 @@ nothing here specially.
   `{result_id, observed_at, detail}` evidence and refs to the exact wait and
   result, then includes the result's ack token in finish. The host helper
   removes the result body and live index before the ack, even when work refers
-  to it; `removal_binding` leaves only a bounded host/body/refs binding on the
-  tombstone for replay. If ack processing wins first, the result is consumed
+  to it; `removal_binding` leaves a bounded binding to the original host author,
+  canonical body/refs digests, and exact `deliver_at` (null for an immediate
+  result) on the tombstone. Replay requires a delayed result's `deliver_at` to
+  precede the resolution event time, so removal before delivery cannot make it
+  valid later. If ack processing wins first, the result is consumed
   and a later work reference is refused; ack alone still never changes status.
   The example reader exhausts a non-consuming query for the exact replayed wait
   event, never an older result for a newer wait; only a matching `message_read`
