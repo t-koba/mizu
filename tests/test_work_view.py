@@ -338,7 +338,13 @@ class WorkView(DevelopmentWorkFixture):
         result = self.view()
         self.assertEqual(result.returncode, 0, result.stderr)
         output = json.loads(result.stdout)
-        self.assertEqual(set(output), {"project", "items"})
+        self.assertEqual(set(output), {
+            "project", "items", "coverage", "source_coverage_proved",
+            "replay_page_budget",
+        })
+        self.assertEqual(output["coverage"], "replayed_work_items_only")
+        self.assertIs(output["source_coverage_proved"], False)
+        self.assertEqual(output["replay_page_budget"], VIEW.MAX_PAGES)
         self.assertEqual(output["project"], "sample")
         by_item = {entry["item"]: entry for entry in output["items"]}
         self.assertEqual(list(by_item), sorted(items))
