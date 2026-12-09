@@ -894,7 +894,7 @@ class WorkView(DevelopmentWorkFixture):
                          delivery_files_before)
         self.assertEqual(self.seed_fingerprint(), store_before)
 
-    def test_cli_outside_fact_resolution_plan_binds_notice_without_writing(self):
+    def test_cli_outside_fact_liveness_and_resolution_plan_bind_notice_without_writing(self):
         # Enable the documented optional digest index on this temporary project's
         # notices queue so the process exercises the configured lookup path.
         config_text = self.file.read_text(encoding="utf-8")
@@ -965,6 +965,14 @@ outside_fact_digest = {type = "digest"}
         self.assertEqual(bundle["wait_digest"], hashlib.sha256(canonical(wait)).hexdigest())
         self.assertEqual(bundle["evidence"], {"queue": "notices", "message_id": notice["id"]})
         self.assertEqual(hashlib.sha256(canonical(bundle)).hexdigest(), body["proof"])
+        liveness = self.view("--item", ITEM_A, "--outside-fact-liveness")
+        self.assertEqual(liveness.returncode, 0, liveness.stderr)
+        self.assertEqual(liveness.stderr, "")
+        self.assertEqual(json.loads(liveness.stdout), {
+            "project": "sample",
+            "outside_fact_liveness": {
+                "status": "due", "reason": "single_due_match", "candidate": notice["id"]},
+        })
         self.assertEqual({name: queue._stored_head(name) for name in heads_before}, heads_before)
         self.assertEqual(deliveries(), deliveries_before)
         self.assertEqual(self.seed_fingerprint(), store_before)
