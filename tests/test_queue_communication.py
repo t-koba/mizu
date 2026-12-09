@@ -400,6 +400,42 @@ class QueueFactsTests(QueueFixture):
         self.assertEqual(store.message(target["id"], "role:worker", unit="exact-read")["body"],
                          {"title": "TARGET"})
 
+    def test_truncation_keeps_stub_for_ref_already_in_opening(self):
+        limits = dataclasses.replace(self.config.limits, queue_opening_messages=2,
+                                     queue_opening_ref_bytes=0)
+        roles = dict(self.config.roles)
+        roles["worker"] = dataclasses.replace(
+            roles["worker"], capabilities=(*roles["worker"].capabilities, "queues"))
+        config = dataclasses.replace(self.config, roles=roles, limits=limits)
+        self.project = Project(config, self.project.name)
+        store = self.project.kernel_queues
+        store.append("answers", {"title": "filler-1"}, "operator")
+        store.append("answers", {"title": "filler-2"}, "operator")
+        unseen = store.append("answers", {"title": "UNSEEN"}, "operator")
+        original = store.append("notes", {"title": "original"}, "operator")
+        reply = store.append("notes", {"title": "reply"}, "operator",
+                             refs=[original["id"], unseen["id"]])
+        prompts = []
+
+        def reader(ctx, prompt, profile=None):
+            prompts.append(json.loads(prompt))
+            ctx.handle("finish", {"outcome": "wait", "summary": "Read", "state": "Next."})
+
+        Engine(config, driver=ScriptDriver(reader)).run(self.project, "worker")
+        notes = next(row for row in prompts[0]["queues"] if row["queue"] == "notes")["messages"]
+        self.assertEqual([message["body"]["title"] for message in notes], ["original", "reply"])
+        self.assertEqual(notes[1]["refs"], [original["id"], unseen["id"]])
+        self.assertTrue(notes[1]["refers_truncated"])
+        # The selected row is already serialized, so its exact id keeps the
+        # stub; the unexamined sibling only remains named in refs.
+        self.assertEqual(notes[1]["refers"],
+                         [{"id": original["id"], "body_omitted": "already_in_opening"}])
+        self.assertFalse(store.delivered("answers", unseen["seq"], "role:worker"))
+        self.assertTrue(store.delivered("notes", original["seq"], "role:worker"))
+        self.assertTrue(store.delivered("notes", reply["seq"], "role:worker"))
+        self.assertEqual(store.message(unseen["id"], "role:worker", unit="exact-read")["body"],
+                         {"title": "UNSEEN"})
+
     def test_future_dated_referred_body_is_withheld_until_due(self):
         """A future referred body stays out of openings and is credited once due."""
         limits = dataclasses.replace(self.config.limits, queue_opening_messages=1)

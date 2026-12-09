@@ -171,7 +171,12 @@ def _with_thread(store, message: dict, actor: str, state: dict) -> dict:
                 refers.append({"id": ref, "body_omitted": reason})
             continue
         if state["remaining"] <= 0:
-            return {**message, "refers_truncated": True}
+            # Keep the reasons already established for earlier refs; the
+            # remaining ids are still named by the parent's exact ``refs``.
+            truncated = {**message, "refers_truncated": True}
+            if refers:
+                truncated["refers"] = refers
+            return truncated
         try:
             referred = store.message(ref, actor)
         except (Denied, OSError, ValueError):
