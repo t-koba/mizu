@@ -184,8 +184,13 @@ class PlanShapeTests(_OutsideFactResolutionCase):
         self.assertIn("wait", view)
         self.assertEqual([self.store.delivered("work", seq, OPERATOR) for seq in (1, 2, 3)], before_work)
         self.assertEqual(self.store.delivered("notices", candidate["seq"], OPERATOR), before_notice)
-        # Applying the plan validates: open holder wait with bound wait_resolution.
-        self.store.append("work", planned["body"], WORKER, refs=planned["refs"])
+        # Applying the plan opens the held waiter; its writer is not self-woken.
+        wake = self.store.root / "wake" / "worker"
+        wake.unlink(missing_ok=True)
+        self.assertFalse(wake.exists())
+        resolution = self.store.append("work", planned["body"], WORKER, refs=planned["refs"])
+        self.assertIsNone(resolution["deliver_at"])
+        self.assertFalse(wake.exists())
         after = work_view.project_thread(self.query, WAITER, SCHEMA, message_lookup=self.message_lookup)["item"]
         self.assertEqual((after["status"], after["holder"]), ("open", WORKER))
         self.assertNotIn("wait", after)
