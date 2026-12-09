@@ -1064,6 +1064,15 @@ class WorkView(DevelopmentWorkFixture):
                 {"target": "role:worker", "events": expected_events(True, True)},
             ],
         })
+        single = self.view("--item", ITEM_A, "--deliveries",
+                           "--deliveries-for", "role:auditor")
+        self.assertEqual(single.returncode, 0, single.stderr)
+        self.assertEqual(json.loads(single.stdout)["deliveries"], {
+            "actor": "operator", "target": "role:auditor",
+            "authorization": "delivery_audit",
+            "coverage": "selected_thread_events_only",
+            "events": expected_events(True, False),
+        })
         self.assertEqual({path: path.read_bytes() for path in delivery.rglob("*.json")}, before)
         self.assertEqual({name: queue._stored_head(name) for name in heads}, heads)
         self.assertEqual(self.store.current_items(), records)
