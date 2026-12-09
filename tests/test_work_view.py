@@ -1478,6 +1478,30 @@ class WorkView(DevelopmentWorkFixture):
             self.project = Project(self.config, self.project.name)
             self.store = self.project.work_items
         queue = self.project.kernel_queues
+        empty_names = ("work", WORK_CATALOG.QUEUE, WORK_CATALOG.ACTIVATIONS_QUEUE)
+        empty_heads = {name: queue._stored_head(name) for name in empty_names}
+        empty_delivery = self.project.root / "queues" / "work" / "delivery"
+        empty_before = {path: path.read_bytes() for path in empty_delivery.rglob("*.json")}
+        empty_records = self.store.current_items()
+        empty_detailed = self.view("--catalog")
+        self.assertEqual(empty_detailed.returncode, 0, empty_detailed.stderr)
+        empty_full = json.loads(empty_detailed.stdout)["catalog"]
+        self.assertEqual((empty_full["active"], empty_full["stale"], empty_full["incomplete"]),
+                         ([], [], []))
+        empty_result = self.view("--catalog-summary")
+        self.assertEqual(empty_result.returncode, 0, empty_result.stderr)
+        empty = json.loads(empty_result.stdout)["catalog_summary"]
+        self.assertEqual(empty["catalog_scope"], "indexed_candidate_evidence_only")
+        self.assertIsNone(empty["item_filter"])
+        self.assertEqual((empty["active_count"], empty["stale_count"],
+                          empty["incomplete_count"]), (0, 0, 0))
+        self.assertEqual(empty["incomplete_reasons"], {})
+        self.assertIs(empty["coverage_incomplete"], False)
+        self.assertIs(empty["source_coverage_proved"], False)
+        self.assertEqual({name: queue._stored_head(name) for name in empty_names}, empty_heads)
+        self.assertEqual({path: path.read_bytes() for path in empty_delivery.rglob("*.json")},
+                         empty_before)
+        self.assertEqual(self.store.current_items(), empty_records)
 
         def queue_query(request):
             return query_queue(queue, request["queue"], "role:worker",
