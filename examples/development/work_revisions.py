@@ -70,6 +70,8 @@ def plan_scope_revision(thread: object, *, expected_rev: int, event_id: str,
             raise ConversionError("work revision tail does not match current content")
 
     body = transition_body(current, status="open", reason=reason, scope=scope)
+    if "smoke_refs" in current:
+        body["smoke_refs"] = list(current["smoke_refs"])
     row = {"id": event_id, "seq": tail_row["seq"] + 1, "queue": "work",
            "author": WORKER, "refs": [tail_id], "body": body}
     checked = work_view.checked_body(row, schema)

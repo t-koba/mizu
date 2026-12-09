@@ -873,7 +873,8 @@ nothing here specially.
   both revisions are nonterminal; scope changes require a reason, and a closing
   transition binds the accepted scope. The preparation-only `work_revisions.py`
   planner builds one worker scope-change append for a fully replayed, unheld
-  open item. It refuses an unsealed host-authored archival tail before append,
+  open item and carries any existing `smoke_refs` pins through that revision.
+  It refuses an unsealed host-authored archival tail before append,
   because extending it would make the thread unreplayable; native worker-authored
   live histories and converted histories whose seal directly covers the current
   tail remain eligible.

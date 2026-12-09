@@ -67,6 +67,23 @@ class ScopeRevisionTest(unittest.TestCase):
         self.assertEqual(after["item"]["status"], "open")
         self.assertEqual(after["events"][-1][0]["refs"], [SEED_ID])
 
+    def test_scope_change_preserves_existing_smoke_refs(self):
+        self.store = QueueStore(Path(self.enterContext(TemporaryDirectory())), parse_queues(QUEUES))
+        self.lookup = partial(self.store.message, actor=WORKER)
+        pin = "a" * 32
+        self.store.append("work", {
+            "kind": "item", "item": ITEM, "rev": 1, "status": "open",
+            "title": "Example", "body": "Description", "scope": "Accepted scope",
+            "origin": ORIGIN, "smoke_refs": [pin],
+        }, WORKER, refs=[], id=SEED_ID)
+
+        plan = work_revisions.plan_scope_revision(
+            self.thread(), expected_rev=1, event_id=EVENT_ID,
+            scope="Refined scope", reason="Clarified ownership", schema=SCHEMA)
+        self.assertEqual(plan["body"]["smoke_refs"], [pin])
+        self.store.append("work", actor=WORKER, **plan)
+        self.assertEqual(self.thread()["item"]["smoke_refs"], [pin])
+
     def test_unsealed_host_archive_refuses_scope_append_before_replay_breaks(self):
         self.store = QueueStore(Path(self.enterContext(TemporaryDirectory())), parse_queues(QUEUES))
         self.lookup = partial(self.store.message, actor="host")
