@@ -938,7 +938,8 @@ class QueueOnlyReceiptWaitTests(DeclaredWorkQueues, Fixture):
                 self.schedule(observe)
             tail = thread["events"][-1][0]["id"]
             self.queues.append("work", {"kind": "transition", "item": item["id"], "title": item["title"],
-                                       "rev": 3, "status": "blocked", "holder": WORKER}, WORKER, refs=[tail])
+                                       "rev": 3, "status": "blocked", "holder": WORKER,
+                                       "smoke_refs": ["f" * 32]}, WORKER, refs=[tail])
             self.wake.unlink(missing_ok=True)
             with self.assertRaisesRegex(ConversionError, "missing its same-revision wait"):
                 self.schedule(observe)
@@ -951,11 +952,13 @@ class QueueOnlyReceiptWaitTests(DeclaredWorkQueues, Fixture):
         item, thread = self.declare(wait, catalog=True)
         event, _ = thread["events"][-1]
 
+        replacement_wait = {**wait, "checks": ["lint"]}
+
         def advance(item_id, current_wait):
             self.assertEqual((item_id, current_wait), (item["id"], wait))
             body = {"item": item_id, "title": item["title"], "rev": 3, "status": "blocked", "holder": WORKER}
             transition = self.queues.append("work", {**body, "kind": "transition"}, WORKER, refs=[event["id"]])
-            self.queues.append("work", {**body, "kind": "wait", "body": canonical(wait).decode()}, WORKER,
+            self.queues.append("work", {**body, "kind": "wait", "body": canonical(replacement_wait).decode()}, WORKER,
                                refs=[transition["id"]])
             self.wake.unlink(missing_ok=True)
             return self.receipt["publication_id"], facts
@@ -963,9 +966,15 @@ class QueueOnlyReceiptWaitTests(DeclaredWorkQueues, Fixture):
         with patch.object(self.shared, "put", side_effect=AssertionError("unexpected source")):
             self.assertEqual(self.schedule(advance), [])
         self.assertEqual(self.thread(item["id"])["item"]["rev"], 3)
+        self.assertEqual(self.thread(item["id"])["item"]["wait"], replacement_wait)
         self.assertFalse(self.wake.exists())
         self.assertEqual(self.queues.read(QUEUE, "host", cursor=0)["head"], 0)
-        row, = self.schedule(lambda *_: (self.receipt["publication_id"], facts))
+
+        def observe_replacement(item_id, current_wait):
+            self.assertEqual((item_id, current_wait), (item["id"], replacement_wait))
+            return self.receipt["publication_id"], facts
+
+        row, = self.schedule(observe_replacement)
         self.assertEqual(row["body"]["wait_rev"], 3)
 
     def test_fixture_pins_and_completeness_precede_source_write(self):
