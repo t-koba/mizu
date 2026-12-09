@@ -504,7 +504,7 @@ class BudgetTests(unittest.TestCase):
         with self.assertRaises(ConversionError):
             project_ready(catalog_for(entries), role=WORKER, capacity_limit=10,
                           ci_status_lookup=lookup_for({PUB: status_for(wait, ["success"])}),
-                          replay_budget=1, schema={"x": 1},
+                          replay_budget=1, object_wait_chain_limit=8, schema={"x": 1},
                           queue_query=lambda request, **kwargs: (_ for _ in ()).throw(
                               AssertionError("unreachable")))
 

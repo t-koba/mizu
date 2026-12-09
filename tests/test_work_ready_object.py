@@ -141,6 +141,8 @@ class ReadyQueueCase(unittest.TestCase):
         kwargs.setdefault("message_lookup", self.message_lookup)
         if "replay_budget" not in kwargs:
             kwargs["replay_budget"] = 8
+        if "object_wait_chain_limit" not in kwargs:
+            kwargs["object_wait_chain_limit"] = 8
         return work_ready.project_ready(catalog, **kwargs)
 
     def delivery_snapshot(self):
@@ -348,7 +350,8 @@ class DuePendingAbsentTests(ReadyQueueCase):
         page = work_ready.project_ready(
             catalog, role=WORKER, capacity_limit=10, queue_query=failing,
             schema=SCHEMA, snapshot_lookup=self.snapshot_lookup,
-            message_lookup=self.message_lookup, replay_budget=8)
+            message_lookup=self.message_lookup, replay_budget=8,
+            object_wait_chain_limit=8)
         self.assertEqual(page["items"], [])
         self.assertFalse(page["coverage_complete"])
         self.assertEqual(page["unsupported_count"], 1)
@@ -403,19 +406,29 @@ class BudgetVisibilityPropagationTests(ReadyQueueCase):
         catalog = self.catalog([self.view_for_catalog(WAITER)])
         for bad in (None, 0, -1, True, "8", 1.0):
             kwargs = {"role": WORKER, "capacity_limit": 10, "queue_query": self.query,
-                      "schema": SCHEMA}
+                      "schema": SCHEMA, "object_wait_chain_limit": 8}
             if bad is not None:
                 kwargs["replay_budget"] = bad
             with self.subTest(budget=bad):
                 with self.assertRaises(work_ready.ConversionError):
                     work_ready.project_ready(catalog, **kwargs)
+        for bad in (None, 0, -1, True, "8", 1.0):
+            kwargs = {"role": WORKER, "capacity_limit": 10, "queue_query": self.query,
+                      "schema": SCHEMA, "replay_budget": 8}
+            if bad is not None:
+                kwargs["object_wait_chain_limit"] = bad
+            with self.subTest(chain_limit=bad):
+                with self.assertRaises(work_ready.ConversionError):
+                    work_ready.project_ready(catalog, **kwargs)
         # Missing queue query or schema also fails closed when relevant waits exist.
         with self.assertRaises(work_ready.ConversionError):
             work_ready.project_ready(catalog, role=WORKER, capacity_limit=10,
-                                     schema=SCHEMA, replay_budget=8)
+                                     schema=SCHEMA, replay_budget=8,
+                                     object_wait_chain_limit=8)
         with self.assertRaises(work_ready.ConversionError):
             work_ready.project_ready(catalog, role=WORKER, capacity_limit=10,
-                                     queue_query=self.query, replay_budget=8)
+                                     queue_query=self.query, replay_budget=8,
+                                     object_wait_chain_limit=8)
 
     def test_budget_exhaustion_keeps_known_results(self):
         self.waiting(WAITER, object_wait(TARGET_A))
@@ -495,7 +508,7 @@ class BudgetVisibilityPropagationTests(ReadyQueueCase):
             page = work_ready.project_ready(
                 catalog, role=WORKER, capacity_limit=10, queue_query=strict_query,
                 schema=SCHEMA, snapshot_lookup=snapshot, message_lookup=message,
-                replay_budget=8)
+                replay_budget=8, object_wait_chain_limit=8)
         self.assertEqual([row["id"] for row in page["items"]], [WAITER])
         self.assertEqual(sorted(seen_scopes), sorted([WAITER, TARGET_A]))
         # Both waiter and target replays received the injected lookups verbatim.
@@ -524,7 +537,7 @@ class BudgetVisibilityPropagationTests(ReadyQueueCase):
         gated_page = work_ready.project_ready(
             gated, role=WORKER, capacity_limit=1, queue_query=self.query, schema=SCHEMA,
             snapshot_lookup=self.snapshot_lookup, message_lookup=self.message_lookup,
-            replay_budget=8)
+            replay_budget=8, object_wait_chain_limit=8)
         self.assertEqual([row["id"] for row in gated_page["items"]], [WAITER])
         self.assertEqual(gated_page["capacity_in_use"], 2)
 
@@ -542,9 +555,187 @@ class BudgetVisibilityPropagationTests(ReadyQueueCase):
         second = work_ready.project_ready(
             catalog, role=WORKER, capacity_limit=10, queue_query=self.query, schema=SCHEMA,
             snapshot_lookup=self.snapshot_lookup, message_lookup=self.message_lookup,
-            replay_budget=8, limit=1, cursor=first["next_cursor"])
+            replay_budget=8, object_wait_chain_limit=8, limit=1, cursor=first["next_cursor"])
         self.assertEqual([row["id"] for row in second["items"]], [TARGET_B])
         self.assertFalse(second["runtime_parity"])
+
+
+class BlockedChainTests(ReadyQueueCase):
+
+    def test_two_item_cycle_is_unsupported(self):
+        self.waiting(WAITER, object_wait(TARGET_A))
+        self.waiting(TARGET_A, object_wait(TARGET_B))
+        self.waiting(TARGET_B, object_wait(TARGET_A))
+        catalog = self.catalog([self.view_for_catalog(WAITER)])
+        self.reads.clear()
+        page = self.ready(catalog, object_wait_chain_limit=8)
+        self.assertEqual(page["items"], [])
+        self.assertEqual(page["wait_outcomes"]["pending"], 0)
+        self.assertEqual(page["wait_outcomes"]["unsupported"], 1)
+        self.assertFalse(page["coverage_complete"])
+        self.assertEqual(self.reads, [
+            ("work", {"field": "body.item", "value": WAITER}),
+            ("work", {"field": "body.item", "value": TARGET_A}),
+            ("work", {"field": "body.item", "value": TARGET_B}),
+        ])
+
+    def test_longer_cycle_back_to_waiter_is_unsupported(self):
+        self.waiting(WAITER, object_wait(TARGET_A))
+        self.waiting(TARGET_A, object_wait(TARGET_B))
+        self.waiting(TARGET_B, object_wait(TARGET_C))
+        self.waiting(TARGET_C, object_wait(WAITER))
+        catalog = self.catalog([self.view_for_catalog(WAITER)])
+        self.reads.clear()
+        page = self.ready(catalog, object_wait_chain_limit=8)
+        self.assertEqual(page["items"], [])
+        self.assertEqual(page["wait_outcomes"]["unsupported"], 1)
+        self.assertFalse(page["coverage_complete"])
+        self.assertEqual(self.reads, [
+            ("work", {"field": "body.item", "value": WAITER}),
+            ("work", {"field": "body.item", "value": TARGET_A}),
+            ("work", {"field": "body.item", "value": TARGET_B}),
+            ("work", {"field": "body.item", "value": TARGET_C}),
+        ])
+
+    def test_active_chain_ending_open_is_pending(self):
+        self.waiting(WAITER, object_wait(TARGET_A))
+        self.waiting(TARGET_A, object_wait(TARGET_B))
+        self.append(TARGET_B, "item", 1, "open")
+        catalog = self.catalog([self.view_for_catalog(WAITER)])
+        self.reads.clear()
+        page = self.ready(catalog, object_wait_chain_limit=8)
+        self.assertEqual(page["items"], [])
+        self.assertEqual(page["wait_outcomes"]["pending"], 1)
+        self.assertTrue(page["coverage_complete"])
+        self.assertEqual(self.reads, [
+            ("work", {"field": "body.item", "value": WAITER}),
+            ("work", {"field": "body.item", "value": TARGET_A}),
+            ("work", {"field": "body.item", "value": TARGET_B}),
+        ])
+
+    def test_direct_terminal_target_is_due(self):
+        self.waiting(WAITER, object_wait(TARGET_A))
+        self.close(TARGET_A, "dropped")
+        catalog = self.catalog([self.view_for_catalog(WAITER)])
+        self.reads.clear()
+        page = self.ready(catalog, object_wait_chain_limit=8)
+        self.assertEqual([row["id"] for row in page["items"]], [WAITER])
+        self.assertEqual(page["wait_outcomes"]["due"], 1)
+        self.assertEqual(page["wait_outcomes"]["pending"], 0)
+        self.assertTrue(page["coverage_complete"])
+        self.assertEqual(self.reads, [
+            ("work", {"field": "body.item", "value": WAITER}),
+            ("work", {"field": "body.item", "value": TARGET_A}),
+        ])
+
+    def test_indirect_terminal_chain_is_pending(self):
+        self.waiting(WAITER, object_wait(TARGET_A))
+        self.waiting(TARGET_A, object_wait(TARGET_B))
+        self.close(TARGET_B, "dropped")
+        catalog = self.catalog([self.view_for_catalog(WAITER)])
+        self.reads.clear()
+        page = self.ready(catalog, object_wait_chain_limit=8)
+        self.assertEqual(page["items"], [])
+        self.assertEqual(page["wait_outcomes"]["due"], 0)
+        self.assertEqual(page["wait_outcomes"]["pending"], 1)
+        self.assertTrue(page["coverage_complete"])
+        self.assertEqual(self.reads, [
+            ("work", {"field": "body.item", "value": WAITER}),
+            ("work", {"field": "body.item", "value": TARGET_A}),
+            ("work", {"field": "body.item", "value": TARGET_B}),
+        ])
+
+    def test_exact_chain_limit_bounds_targets_including_first(self):
+        self.waiting(WAITER, object_wait(TARGET_A))
+        self.waiting(TARGET_A, object_wait(TARGET_B))
+        self.append(TARGET_B, "item", 1, "open")
+        catalog = self.catalog([self.view_for_catalog(WAITER)])
+        self.reads.clear()
+        exact = self.ready(catalog, object_wait_chain_limit=2)
+        self.assertEqual(exact["wait_outcomes"]["pending"], 1)
+        self.assertTrue(exact["coverage_complete"])
+        self.assertEqual(len(self.reads), 3)
+        self.reads.clear()
+        short = self.ready(catalog, object_wait_chain_limit=1)
+        self.assertEqual(short["items"], [])
+        self.assertEqual(short["wait_outcomes"]["unsupported"], 1)
+        self.assertFalse(short["coverage_complete"])
+        self.assertEqual(self.reads, [
+            ("work", {"field": "body.item", "value": WAITER}),
+            ("work", {"field": "body.item", "value": TARGET_A}),
+        ])
+
+    def test_chain_needing_beyond_limit_reports_unsupported(self):
+        other = "wi_" + "d" * 32
+        self.waiting(WAITER, object_wait(TARGET_A))
+        self.waiting(TARGET_A, object_wait(TARGET_B))
+        self.waiting(TARGET_B, object_wait(other))
+        self.append(other, "item", 1, "open")
+        catalog = self.catalog([self.view_for_catalog(WAITER)])
+        self.reads.clear()
+        short = self.ready(catalog, object_wait_chain_limit=2)
+        self.assertEqual(short["wait_outcomes"]["unsupported"], 1)
+        self.assertFalse(short["coverage_complete"])
+        self.assertEqual(len(self.reads), 3)
+        self.reads.clear()
+        exact = self.ready(catalog, object_wait_chain_limit=3)
+        self.assertEqual(exact["wait_outcomes"]["pending"], 1)
+        self.assertTrue(exact["coverage_complete"])
+        self.assertEqual(len(self.reads), 4)
+
+    def test_chain_ending_at_non_work_item_wait_is_pending(self):
+        self.waiting(WAITER, object_wait(TARGET_A))
+        inert_wait = {"kind": "object_resolved",
+                      "subject": {"type": "queue", "id": WAITER}}
+        self.waiting(TARGET_A, inert_wait)
+        catalog = self.catalog([self.view_for_catalog(WAITER)])
+        self.reads.clear()
+        page = self.ready(catalog, object_wait_chain_limit=8)
+        self.assertEqual(page["items"], [])
+        self.assertEqual(page["wait_outcomes"]["pending"], 1)
+        self.assertTrue(page["coverage_complete"])
+
+    def test_missing_mid_chain_is_unsupported(self):
+        self.waiting(WAITER, object_wait(TARGET_A))
+        self.waiting(TARGET_A, object_wait(TARGET_B))
+        catalog = self.catalog([self.view_for_catalog(WAITER)])
+        self.reads.clear()
+        page = self.ready(catalog, object_wait_chain_limit=8)
+        self.assertEqual(page["items"], [])
+        self.assertEqual(page["wait_outcomes"]["unsupported"], 1)
+        self.assertFalse(page["coverage_complete"])
+        self.assertEqual(self.reads, [
+            ("work", {"field": "body.item", "value": WAITER}),
+            ("work", {"field": "body.item", "value": TARGET_A}),
+            ("work", {"field": "body.item", "value": TARGET_B}),
+        ])
+
+    def test_malformed_mid_chain_is_unsupported(self):
+        self.waiting(WAITER, object_wait(TARGET_A))
+        self.waiting(TARGET_A, {**object_wait(TARGET_B), "legacy": True})
+        catalog = self.catalog([self.view_for_catalog(WAITER)])
+        self.reads.clear()
+        page = self.ready(catalog, object_wait_chain_limit=8)
+        self.assertEqual(page["items"], [])
+        self.assertEqual(page["wait_outcomes"]["unsupported"], 1)
+        self.assertFalse(page["coverage_complete"])
+
+    def test_each_chain_costs_one_replay_unit(self):
+        other = "wi_" + "1" * 32
+        self.waiting(WAITER, object_wait(TARGET_A))
+        self.waiting(TARGET_A, object_wait(TARGET_B))
+        self.close(TARGET_B, "dropped")
+        self.waiting(other, object_wait(TARGET_C))
+        self.close(TARGET_C, "dropped")
+        catalog = self.catalog([self.view_for_catalog(WAITER), self.view_for_catalog(other)])
+        full = self.ready(catalog, replay_budget=2, object_wait_chain_limit=8)
+        self.assertEqual([row["id"] for row in full["items"]], [other])
+        self.assertEqual(full["wait_outcomes"]["due"], 1)
+        self.assertEqual(full["wait_outcomes"]["pending"], 1)
+        self.assertTrue(full["coverage_complete"])
+        limited = self.ready(catalog, replay_budget=1, object_wait_chain_limit=8)
+        self.assertEqual(limited["unsupported_count"], 1)
+        self.assertFalse(limited["coverage_complete"])
 
 
 if __name__ == "__main__":

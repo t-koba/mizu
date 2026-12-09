@@ -217,16 +217,25 @@ nothing here specially.
   visible blocked or held-doing waiter with an exact `object_resolved`
   work-item subject is revalidated through a readiness-specific exact replay;
   optional schema-supported `smoke_refs` are validated and preserved but do not
-  alter target evaluation. Waiter and target replays use
+  alter target evaluation. Waiter and each chained target replay use
   `work_view.project_thread` with injected trusted, authorized,
-  non-consuming `queue_query`, `snapshot_lookup` and `message_lookup`: a
-  validated terminal `done`/`dropped` target is due and included preserving
-  the recorded `blocked`/`doing` status, a validated active target is known
-  pending and excluded, and an absent, malformed, unavailable or ambiguous
-  replay is excluded with `coverage_complete=false`. A self-referential target
-  is unsupported before replay, consistent with the registration rule against
-  self-dependencies; looking up the waiter as its own target cannot prove
-  pending. Exact
+  non-consuming `queue_query`, `snapshot_lookup` and `message_lookup`: only
+  current `blocked` waits of that exact form contribute edges, each target is
+  read once, and the caller-supplied `object_wait_chain_limit` bounds target
+  hops including the first (development policy value 64; no default is
+  invented). Only a validated terminal `done`/`dropped` direct target is due
+  and included preserving the recorded `blocked`/`doing` status; a chain ending
+  at a validated active target that is non-`blocked` or carries no further
+  work-item edge, or at a later terminal target after confirming no cycle, is
+  known pending and excluded; a cycle (including
+  back to the waiter), an absent, malformed, unavailable or ambiguous replay,
+  or needing another hop beyond the bound is unsupported and excluded with
+  `coverage_complete=false`. A self-referential target is unsupported before
+  replay, consistent with the registration rule against self-dependencies;
+  looking up the waiter as its own target cannot prove pending. This mirrors
+  `check_object_wait_registration(max_hops=...)` without re-reading threads,
+  and each waiter still charges exactly one `replay_budget` unit regardless of
+  chain length. Exact
   `work_lineage.body.source_event` reads are allowed only to validate continued
   target history; `continued` remains active and never makes a wait due. A
   visible blocked or held-doing waiter with an exact `code_change` wait is
@@ -403,9 +412,14 @@ nothing here specially.
   proof-bundle format, not retained snapshot acceptance or CI; the dedicated
   store remains authoritative.
   The caller supplies an explicit positive `replay_budget` (one unit per
-  relevant object waiter) when object waits are present; after exhaustion the
-  remaining relevant object waits are
-  unsupported while known no-wait results are kept. `code_change` candidates
+  relevant object waiter, regardless of chain length) and an explicit positive
+  `object_wait_chain_limit` (at most that many target hops including the first)
+  when object waits are present; missing or invalid budgets reject the call.
+  After `replay_budget` exhaustion the remaining relevant object waits are
+  unsupported while known no-wait results are kept. A chain that needs another
+  hop beyond `object_wait_chain_limit`, that cycles, or that hits
+  missing/malformed/unavailable evidence is unsupported even when budget
+  remains. `code_change` candidates
   never consume `replay_budget` or queue queries, and no snapshot lookup runs
   when no role-visible blocked or held-doing `code_change` waiter exists.
   `deadline` candidates likewise never consume budget or queue queries and are

@@ -324,7 +324,8 @@ class BudgetTests(_ReadyOutsideCase):
             # in the pre-scan validation (no queries run before validation).
             pr(catalog_for(entries), role=WORKER, capacity_limit=10,
                queue_query=self.query, schema=QUEUES["work"]["schema"],
-               queue_declarations=DECLARATIONS, replay_budget=1)
+               queue_declarations=DECLARATIONS, replay_budget=1,
+               object_wait_chain_limit=8)
 
 
 if __name__ == "__main__":

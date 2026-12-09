@@ -456,8 +456,16 @@ registration cycles nor the historical revision, state and digest needed to
 prove a resolution at a particular transition. Even `due` is not a resolution
 proof: there are no queue writes, wake or reopen actions, or readiness
 changes. Separately, `work_ready.py` includes a blocked or held-doing
-object-resolved waiter only when an exact, non-consuming replay within an
-explicit budget validates its target as `done` or `dropped`; for `done`, this
+object-resolved waiter only when an exact, non-consuming blocked-chain replay
+within an explicit `replay_budget` (one unit per waiter) and an explicit
+caller-supplied `object_wait_chain_limit` (at most that many target hops
+including the first; development policy value 64, no default invented)
+validates only a direct terminal `done`/`dropped` target as due; a chain
+ending at a validated active non-`blocked` target, at a `blocked` target with no
+further work-item edge, or at a later terminal target after confirming no cycle
+is pending when that status is known; cycles (including
+back to the waiter), missing/malformed/unavailable evidence, or needing another
+hop beyond the bound stays excluded with incomplete coverage. For `done`, this
 validates terminal structure and proof-bundle format, not retained snapshot or
 CI acceptance. This projection preserves the recorded status and does not
 consume this diagnostic or perform a resolution, wake, or reopen. Unknown or

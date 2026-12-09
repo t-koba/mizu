@@ -598,6 +598,7 @@ def project_ready(catalog: dict, *, role: str, capacity_limit: int,
                   queue_query=None, schema: dict | None = None,
                   snapshot_lookup=None, message_lookup=None,
                   replay_budget: int | None = None,
+                  object_wait_chain_limit: int | None = None,
                   current_snapshot_id: str | None = None,
                   queue_declarations: Mapping | None = None,
                   outside_fact_budget: int | None = None,
@@ -615,7 +616,24 @@ def project_ready(catalog: dict, *, role: str, capacity_limit: int,
 
     Self-referential ``object_resolved`` waits are unsupported without replay;
     registration forbids the self-dependency and an exact lookup of the waiter
-    itself cannot establish a pending condition.
+    itself cannot establish a pending condition. Longer blocked
+    ``object_resolved`` work-item chains are followed exactly: only current
+    ``blocked`` waits of that exact form contribute edges, each target is
+    replayed once through the same exact non-consuming reader, and readiness
+    waits for the immediate subject itself to become terminal. Only the direct
+    terminal ``done``/``dropped`` target is due; further hops only validate the
+    chain has no cycle. Traversal stops at the direct terminal
+    ``done``/``dropped`` target (due), the first active target that is
+    non-``blocked`` or carries no further work-item edge (pending when its
+    status is known), a later terminal ``done``/``dropped`` target (pending
+    when its status is known after confirming no cycle), or an unsupported
+    condition (cycle including back to the waiter,
+    missing/malformed/unavailable evidence, or needing another hop beyond
+    ``object_wait_chain_limit``). The bound counts
+    target threads including the first and mirrors
+    ``check_object_wait_registration(max_hops=...)`` without re-reading
+    threads; each waiter still charges exactly one ``replay_budget`` unit
+    regardless of chain length.
 
     Advisory pre-cutover projection over a global unfiltered catalog: open
     work and held doing work without a wait are decided exactly; blocked or
@@ -633,9 +651,12 @@ def project_ready(catalog: dict, *, role: str, capacity_limit: int,
     it is a subset diagnostic, not the store's ``held_pending_waits`` result.
     Unsupported evidence leaves ``coverage_complete`` false;
     ``source_coverage_proved`` stays false. Extra
-    proof work is bounded by explicit caller budgets (``replay_budget``,
-    ``outside_fact_budget``, ``ci_budget``, ``publication_ci_budget`` with
-    ``publication_ci_descendant_budget``, ``proposal_merged_budget``); missing
+    proof work is bounded by explicit caller budgets (``replay_budget`` with
+    ``object_wait_chain_limit``, ``outside_fact_budget``, ``ci_budget``,
+    ``publication_ci_budget`` with ``publication_ci_descendant_budget``,
+    ``proposal_merged_budget``); the caller supplies ``object_wait_chain_limit``
+    explicitly (the development policy value is 64; no default is invented).
+    Missing
     or invalid budget/configuration raises ``ConversionError`` and never
     implies pending. Ordering is status, normalized UTC-microsecond creation
     time, then item id. The projection is pure: no writes, reconciliation,
@@ -671,6 +692,10 @@ def project_ready(catalog: dict, *, role: str, capacity_limit: int,
         raise ConversionError("invalid ready-work replay budget")
     if replay_budget is not None and replay_budget < 0:
         raise ConversionError("invalid ready-work replay budget")
+    if object_wait_chain_limit is not None and type(object_wait_chain_limit) is not int:
+        raise ConversionError("invalid ready-work object wait chain limit")
+    if object_wait_chain_limit is not None and object_wait_chain_limit < 0:
+        raise ConversionError("invalid ready-work object wait chain limit")
     if queue_declarations is not None and not isinstance(queue_declarations, Mapping):
         raise ConversionError("invalid ready-work queue declarations")
     if outside_fact_budget is not None and type(outside_fact_budget) is not int:
@@ -824,6 +849,9 @@ def project_ready(catalog: dict, *, role: str, capacity_limit: int,
     if has_relevant:
         if replay_budget is None or type(replay_budget) is not int or replay_budget < 1:
             raise ConversionError("ready-work object waits require a positive replay budget")
+        if (object_wait_chain_limit is None or type(object_wait_chain_limit) is not int
+                or object_wait_chain_limit < 1):
+            raise ConversionError("ready-work object waits require a positive object wait chain limit")
         if queue_query is None or not callable(queue_query):
             raise ConversionError("ready-work object waits require a queue query")
         if not isinstance(schema, dict):
@@ -1175,27 +1203,63 @@ def project_ready(catalog: dict, *, role: str, capacity_limit: int,
             if replay_target != target:
                 unsupported += 1
                 continue
-            target_thread = work_view.project_thread(
-                read_item, target, schema,
-                snapshot_lookup=snapshot_lookup, message_lookup=message_lookup)
-            if target_thread is None:
-                unsupported += 1
+            # Bounded blocked chain mirroring check_object_wait_registration:
+            # one exact replay per target, no re-reads, one replay_budget unit
+            # per waiter regardless of chain length.
+            seen = {row["id"]}
+            target_hops = 0
+            current = target
+            while True:
+                if current in seen:
+                    unsupported += 1
+                    break
+                if target_hops >= object_wait_chain_limit:
+                    unsupported += 1
+                    break
+                target_thread = work_view.project_thread(
+                    read_item, current, schema,
+                    snapshot_lookup=snapshot_lookup, message_lookup=message_lookup)
+                if target_thread is None:
+                    unsupported += 1
+                    break
+                target_view = target_thread.get("item")
+                if not isinstance(target_view, dict) or target_view.get("item") != current:
+                    unsupported += 1
+                    break
+                target_hops += 1
+                target_status = target_view.get("status")
+                if target_status in work_view.TERMINAL:
+                    if target_hops == 1:
+                        record_wait_outcome("due", status)
+                        due_row = dict(row)
+                        due_row["wait"] = wait
+                        select(due_row, key)
+                    elif (isinstance(target_status, str)
+                          and target_status in object_statuses):
+                        record_wait_outcome("pending", status)
+                    else:
+                        unsupported += 1
+                    break
+                if target_status != "blocked":
+                    if isinstance(target_status, str) and target_status in object_statuses:
+                        record_wait_outcome("pending", status)
+                    else:
+                        unsupported += 1
+                    break
+                try:
+                    follow = object_wait_target(target_view.get("wait"))
+                except ConversionError:
+                    unsupported += 1
+                    break
+                if follow is None:
+                    if isinstance(target_status, str) and target_status in object_statuses:
+                        record_wait_outcome("pending", status)
+                    else:
+                        unsupported += 1
+                    break
+                seen.add(current)
+                current = follow
                 continue
-            target_view = target_thread.get("item")
-            if not isinstance(target_view, dict) or target_view.get("item") != target:
-                unsupported += 1
-                continue
-            target_status = target_view.get("status")
-            if target_status in work_view.TERMINAL:
-                record_wait_outcome("due", status)
-                due_row = dict(row)
-                due_row["wait"] = wait
-                select(due_row, key)
-                continue
-            if isinstance(target_status, str) and target_status in object_statuses:
-                record_wait_outcome("pending", status)
-                continue
-            unsupported += 1
             continue
         except ConversionError:
             unsupported += 1
