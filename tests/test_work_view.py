@@ -2891,6 +2891,24 @@ outside_fact_digest = {type = "digest"}
         self.assertEqual(removed.stdout, "")
         self.assertIn("removed open request", removed.stderr)
 
+    def test_open_requests_accepts_due_delayed_index_rows(self):
+        policy = (ROOT / "examples" / "development" / "queues.toml").read_text(encoding="utf-8")
+        start = policy.index("[queues.work_open_requests]")
+        end = policy.index("[queues.work_wait_results]", start)
+        config = self.file.read_text(encoding="utf-8")
+        self.file.write_text(config.rstrip() + "\n\n" + policy[start:end], encoding="utf-8")
+        self.config = load(self.file)
+        self.project = Project(self.config, self.project.name)
+        self.project.kernel_queues.append(
+            VIEW.work_open_requests.REQUESTS,
+            {"item": ITEM_A, "expected_rev": 1, "reason": "Delayed request"},
+            "operator", id="c" * 32, deliver_at="2000-01-01T00:00:00+00:00")
+        result = self.view("--item", ITEM_A, "--open-requests")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        request = json.loads(result.stdout)["open_requests"]["requests"][0]
+        self.assertEqual(request["id"], "c" * 32)
+        self.assertEqual(request["reason"], "Delayed request")
+
     def test_open_requests_refuses_delayed_index_rows(self):
         policy = (ROOT / "examples" / "development" / "queues.toml").read_text(encoding="utf-8")
         start = policy.index("[queues.work_open_requests]")

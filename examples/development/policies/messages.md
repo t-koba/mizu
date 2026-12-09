@@ -667,7 +667,11 @@ The worker serializes the read, plan and append sequence with **all** writes
 for that item. Pass `plan_open_request` the authenticated due request, the
 complete `work_view.project_thread` for that item and the exact result-slot
 observation. Use authorized exact-id message reads for replay. An incomplete,
-unavailable or malformed read is an error, not an absent item or result.
+unavailable or malformed read is an error, not an absent item or result. The
+operator's indexed report accepts a delayed request only when its `deliver_at`
+is at or before the query's stable `view_at` and the query exposes the exact
+body; a future delayed row remains a refusal until a later read. The same due
+condition is checked against the transition timestamp during replay.
 The queue's single-reference tail guard cannot guard this two-reference
 append; without per-item serialization do not apply a request.
 

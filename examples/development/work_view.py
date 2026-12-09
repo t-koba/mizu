@@ -2405,12 +2405,14 @@ def open_requests_report(item: str, queue_query: QueueQuery, schema: dict,
     if message_lookup is None:
         raise ConversionError("open request message lookup is unavailable")
     rows, view_at = _open_request_index_rows(item, queue_query, page_limit)
+    view_time = timestamp(view_at, "open request query view_at")
     requests = []
     for row in rows:
         if row["removed"] is not False:
             raise ConversionError("removed open request query row")
-        if row["deliver_at"] is not None:
-            raise ConversionError("delayed open request query row")
+        if row["deliver_at"] is not None and timestamp(
+                row["deliver_at"], "open request delivery") > view_time:
+            raise ConversionError("delayed open request query row is not due")
         timestamp(row["at"], "open request timestamp")
         if (row["author"] != "operator" or not isinstance(row["message"], dict)
                 or set(row["message"]) != {"body", "refs"}
