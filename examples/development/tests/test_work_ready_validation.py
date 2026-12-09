@@ -83,6 +83,22 @@ class ValidationOrderingTests(unittest.TestCase):
                 self.assertEqual(calls, [])
 
 
+class WriterRoleValidationTests(unittest.TestCase):
+    def test_invalid_writer_roles_fail_before_snapshot_lookup(self):
+        calls = []
+
+        def lookup(snapshot_id):
+            calls.append(snapshot_id)
+            return {"id": CURRENT, "code_digest": "e" * 64}
+
+        for writer_roles in ([], {"role:worker"}, {"bad role"}, {None}):
+            with self.subTest(writer_roles=writer_roles):
+                with self.assertRaises(ConversionError):
+                    project_ready(catalog(), role=WORKER, capacity_limit=10,
+                                  writer_roles=writer_roles,
+                                  current_snapshot_id=CURRENT, snapshot_lookup=lookup)
+                self.assertEqual(calls, [])
+
+
 if __name__ == "__main__":
-    import unittest
     unittest.main()

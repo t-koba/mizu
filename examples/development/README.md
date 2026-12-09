@@ -199,8 +199,11 @@ nothing here specially.
   Exact injected lookups are `queue_query`, `snapshot_lookup`, `message_lookup`,
   `ci_status_lookup`, `publication_ci_status_lookup` (branch from
   `publication_ci_branch`), and `proposal_merged_status_lookup`; outside-fact
-  queue indexes come from the caller-supplied `queue_declarations` mapping and
-  doing capacity from the caller-supplied `capacity_limit`. `capacity_in_use`
+  queue indexes come from the caller-supplied `queue_declarations` mapping,
+  doing capacity from the caller-supplied `capacity_limit`, and sole-writer
+  code-change behavior from the optional validated `writer_roles` set of
+  project role names (for example, the configured wait-writer roles). Without
+  `writer_roles`, no sole-writer inference is made. `capacity_in_use`
   counts role-held doing items in the supplied `active` catalog;
   `capacity_scope` labels that subset, not a source-wide capacity proof.
   `capacity_wait_outcomes` separately counts `pending` and `unsupported` waits
@@ -252,10 +255,16 @@ nothing here specially.
   validated `code_change` shape (optional `smoke_refs` must also validate), so
   extra or malformed fields exclude the candidate with incomplete coverage.
   The binding is accepted only when the returned record's `id` equals the
-  requested id and its `code_digest` is a valid 64-hex digest; an equal digest
-  proves pending and excludes without coverage loss, while a different digest
-  proves changed code and includes as due, preserving the recorded
-  `blocked`/`doing` status and wait. Missing, malformed, unavailable,
+  requested id and its `code_digest` is a valid 64-hex digest. A different
+  digest proves changed code and includes as due, preserving the recorded
+  `blocked`/`doing` status and wait. An equal digest proves pending and
+  normally excludes the waiter without coverage loss. For a **blocked** waiter
+  only, when `writer_roles` contains exactly its holder's project role name,
+  there is no independent writer to release that wait: the projection instead
+  presents it as held-open work (`open` status, wait omitted), still subject to
+  doing capacity. This does not apply to held-doing waiters; omitting
+  `writer_roles` never infers sole-writer status. `wait_outcomes.pending`
+  continues to count the recorded waiter. Missing, malformed, unavailable,
   mismatched or untrusted binding evidence excludes with
   `coverage_complete=false`. A visible blocked or held-doing waiter with an
   validated `outside_fact` wait is decided only by

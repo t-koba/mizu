@@ -162,7 +162,8 @@ class CodeChangeReadyProjectionParityTests(Fixture):
                                            writer_roles={ROLE, "reviewer"})
         projected = project_ready(
             catalog, role=f"role:{ROLE}", capacity_limit=1, limit=10,
-            current_snapshot_id=self.SNAPSHOT_ID, snapshot_lookup=snapshot_lookup)
+            current_snapshot_id=self.SNAPSHOT_ID, snapshot_lookup=snapshot_lookup,
+            writer_roles=frozenset({ROLE, "reviewer"}))
 
         self.assertEqual([(row["id"], row["status"]) for row in stored["items"]],
                          [(due["id"], "blocked")])
@@ -177,3 +178,61 @@ class CodeChangeReadyProjectionParityTests(Fixture):
             "pending": 1, "unsupported": 0})
         self.assertFalse(projected["runtime_parity"])
         self.assertFalse(projected["source_coverage_proved"])
+
+    def test_pending_single_writer_wait_is_held_open_like_store(self):
+        waiter = self.add_waiter("single-writer", self.CURRENT_DIGEST)
+        catalog = {"item_filter": None, "coverage_incomplete": False,
+                   "incomplete": [], "active": [_catalog_entry(waiter)], "stale": []}
+        with patch.object(self.store.snapshots, "get",
+                          return_value={"code_digest": self.CURRENT_DIGEST}):
+            stored = self.store.page_ready(limit=10, role_name=ROLE,
+                                           writer_roles={ROLE})
+        projected = project_ready(
+            catalog, role=f"role:{ROLE}", capacity_limit=1, limit=10,
+            current_snapshot_id=self.SNAPSHOT_ID,
+            snapshot_lookup=lambda snapshot_id: {
+                "id": snapshot_id, "code_digest": self.CURRENT_DIGEST},
+            writer_roles=frozenset({ROLE}))
+
+        self.assertEqual([(row["id"], row["status"]) for row in stored["items"]],
+                         [(waiter["id"], "open")])
+        self.assertEqual([(row["id"], row["status"]) for row in projected["items"]],
+                         [(waiter["id"], "open")])
+        self.assertNotIn("wait", stored["items"][0])
+        self.assertNotIn("wait", projected["items"][0])
+        self.assertEqual((stored["total"], stored["capacity_in_use"],
+                          stored["capacity_limit"]),
+                         (projected["total"], projected["capacity_in_use"],
+                          projected["capacity_limit"]))
+        self.assertFalse(projected["runtime_parity"])
+        self.assertFalse(projected["source_coverage_proved"])
+
+    def test_held_open_single_writer_wait_remains_capacity_limited(self):
+        doing_seed = self.store.create(idempotency_key="doing-slot", title="doing-slot",
+                                       actor=ROLE)["record"]["work_item"]
+        self.store.transition(doing_seed["id"], expected_rev=1, status="doing", actor=ROLE)
+        doing = self.store.get(doing_seed["id"])
+        waiter = self.add_waiter("capacity-blocked-single-writer", self.CURRENT_DIGEST)
+        catalog = {"item_filter": None, "coverage_incomplete": False,
+                   "incomplete": [],
+                   "active": [_catalog_entry(doing), _catalog_entry(waiter)],
+                   "stale": []}
+        with patch.object(self.store.snapshots, "get",
+                          return_value={"code_digest": self.CURRENT_DIGEST}):
+            stored = self.store.page_ready(limit=10, role_name=ROLE,
+                                           writer_roles={ROLE})
+        projected = project_ready(
+            catalog, role=f"role:{ROLE}", capacity_limit=1, limit=10,
+            current_snapshot_id=self.SNAPSHOT_ID,
+            snapshot_lookup=lambda snapshot_id: {
+                "id": snapshot_id, "code_digest": self.CURRENT_DIGEST},
+            writer_roles=frozenset({ROLE}))
+
+        self.assertEqual([(row["id"], row["status"]) for row in stored["items"]],
+                         [(doing["id"], "doing")])
+        self.assertEqual([(row["id"], row["status"]) for row in projected["items"]],
+                         [(doing["id"], "doing")])
+        self.assertEqual((stored["total"], stored["capacity_in_use"],
+                          stored["capacity_limit"]),
+                         (projected["total"], projected["capacity_in_use"],
+                          projected["capacity_limit"]))

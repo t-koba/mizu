@@ -603,6 +603,7 @@ def project_ready(catalog: dict, *, role: str, capacity_limit: int,
                   replay_budget: int | None = None,
                   object_wait_chain_limit: int | None = None,
                   current_snapshot_id: str | None = None,
+                  writer_roles: set[str] | frozenset[str] | None = None,
                   queue_declarations: Mapping | None = None,
                   outside_fact_budget: int | None = None,
                   current_time: str | None = None,
@@ -645,16 +646,23 @@ def project_ready(catalog: dict, *, role: str, capacity_limit: int,
     ``publication_ci`` with optional strict descendants, ``proposal_merged``)
     through injected trusted, authorized, non-consuming lookups that never
     touch local files, wall-clock, VCS, or dispatch. Due candidates keep their
-    recorded ``blocked``/``doing`` status; pending, unsupported, or unreadable
-    waits are excluded from ready items. ``wait_outcomes`` counts those states
-    for role-visible wait-bearing candidates in the supplied catalog only; it
+    recorded ``blocked``/``doing`` status; pending waits are excluded except
+    for a blocked ``code_change`` waiter whose holder is the sole writer in
+    the explicit ``writer_roles`` set, which appears as held-open ``open`` work
+    without its wait. Unsupported or unreadable waits are excluded.
+    ``wait_outcomes`` counts those states for role-visible wait-bearing
+    candidates in the supplied catalog only; it
     does not prove source-wide coverage or store/runtime parity.
     ``capacity_wait_outcomes`` further counts pending and unsupported waits
     among role-held ``doing`` candidates in that same supplied active catalog;
     it is a subset diagnostic, not the store's ``held_pending_waits`` result.
     Unsupported evidence leaves ``coverage_complete`` false;
-    ``source_coverage_proved`` stays false. Extra
-    proof work is bounded by explicit caller budgets (``replay_budget`` with
+    ``source_coverage_proved`` stays false. The optional ``writer_roles`` set
+    contains project role names. An unchanged blocked ``code_change`` wait is
+    exposed as held-open work only when the visible holder is the sole writer;
+    the result still observes doing capacity. Without this explicit set, no
+    sole-writer inference is made. Extra proof work is bounded by explicit
+    caller budgets (``replay_budget`` with
     ``object_wait_chain_limit``, ``outside_fact_budget``, ``ci_budget``,
     ``publication_ci_budget`` with ``publication_ci_descendant_budget``,
     ``proposal_merged_budget``); the caller supplies ``object_wait_chain_limit``
@@ -681,6 +689,11 @@ def project_ready(catalog: dict, *, role: str, capacity_limit: int,
         raise ConversionError("ready-work projection requires complete catalog coverage")
     if not _role_principal(role):
         raise ConversionError("invalid ready-work role principal")
+    if (writer_roles is not None
+            and (not isinstance(writer_roles, (set, frozenset))
+                 or any(not isinstance(name, str) or ROLE.fullmatch(name) is None
+                        for name in writer_roles))):
+        raise ConversionError("invalid ready-work writer roles")
     if type(capacity_limit) is not int or not 1 <= capacity_limit <= MAX_PAGE_ROWS:
         raise ConversionError("invalid ready-work capacity limit")
     if type(limit) is not int or not 1 <= limit <= MAX_PAGE_ROWS:
@@ -1018,6 +1031,13 @@ def project_ready(catalog: dict, *, role: str, capacity_limit: int,
                 continue
             if snapshot_code_digest == baseline:
                 record_wait_outcome("pending", status)
+                if (status == "blocked" and holder == role
+                        and writer_roles == {role[len("role:"):]}):
+                    open_row = dict(row)
+                    open_row["status"] = "open"
+                    open_row.pop("wait", None)
+                    open_row.pop("blocked_since", None)
+                    select(open_row, (STATUS_ORDER["open"], *key[1:]))
                 continue
             record_wait_outcome("due", status)
             due_row = dict(row)
