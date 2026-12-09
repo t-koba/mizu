@@ -1390,6 +1390,26 @@ class WorkView(DevelopmentWorkFixture):
 
     def test_inventory_summary_matches_detailed_status_counts_without_consuming(self):
         queue = self.project.kernel_queues
+        empty_delivery = self.project.root / "queues" / "work" / "delivery"
+        empty_before = {path: path.read_bytes() for path in empty_delivery.rglob("*.json")}
+        empty_head = queue._stored_head("work")
+        empty_records = self.store.current_items()
+        empty_detailed = self.view()
+        self.assertEqual(empty_detailed.returncode, 0, empty_detailed.stderr)
+        self.assertEqual(json.loads(empty_detailed.stdout)["items"], [])
+        empty_result = self.view("--inventory-summary")
+        self.assertEqual(empty_result.returncode, 0, empty_result.stderr)
+        empty = json.loads(empty_result.stdout)["inventory_summary"]
+        self.assertEqual(empty["coverage"], "replayed_work_items_only")
+        self.assertIs(empty["source_coverage_proved"], False)
+        self.assertEqual(empty["item_count"], 0)
+        self.assertEqual(empty["status_counts"],
+                         {status: 0 for status in VIEW.status_choices()})
+        self.assertEqual({path: path.read_bytes() for path in empty_delivery.rglob("*.json")},
+                         empty_before)
+        self.assertEqual(queue._stored_head("work"), empty_head)
+        self.assertEqual(self.store.current_items(), empty_records)
+
         events = (
             row("item", ITEM_A, 1, 1),
             row("item", ITEM_B, 1, 2),
