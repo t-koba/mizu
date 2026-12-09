@@ -334,8 +334,12 @@ verified; no kernel extension or cutover is implied.
 The operator-only `--open-requests` mode requires one exact `--item`
 and uses only the declared `work_open_requests.body.item` index, with an exhaustive
 stable-view non-consuming query bounded by `--pages` (default 64, maximum 64).
-It validates every live immediate operator request against that exact item and
-reports request ids, sequence/time, expected revision and reason, plus the
+It validates every live operator request against that exact item and the
+query's stable `view_at`: `deliver_at` may be absent or at/before that time. A
+scheduled request whose deadline has passed is valid and listed; if a request
+is not yet due, the view refuses the entire report. Wait until its `deliver_at`
+time and rerun; do not remove or resubmit it. The view reports request ids,
+sequence/time, expected revision and reason, plus the
 request's deterministic result id and any live result bound to that request.
 It also returns `thread_found` and the current revision/status from that exact
 replayed thread when present; false/null means no thread was observed in that

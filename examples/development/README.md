@@ -672,8 +672,12 @@ nothing here specially.
   `--open-requests` requires one `--item` and queries only the declared exact
   `work_open_requests.body.item` index. It exhausts a stable, non-consuming
   query (64 rows per page); `--pages` bounds the scan, defaults to 64, and is
-  capped at 64 for this mode. Each indexed row must be a live, immediate,
-  authenticated operator request for that exact item. The view reports exact
+  capped at 64 for this mode. Each indexed row must be a live,
+  authenticated operator request for that exact item and due at the query's
+  stable `view_at`: `deliver_at` may be absent or at/before `view_at`. A scheduled
+  request whose deadline has passed is listed; a request not yet due refuses
+  the entire report. Wait until its `deliver_at` time and rerun; do not remove
+  or resubmit it. The view reports exact
   request ids, creation sequence/time, expected revision and reason, plus each
   deterministic result id and any live result bound to that request. It also
   reports `thread_found` and the current `{rev, status}` from that exact replayed
