@@ -274,7 +274,18 @@ message bodies for replay. Neither kind of view proves source-wide delivery or
 acknowledgement coverage. Consequently,
 `work_view.py` still does not provide the full store-backed CLI inventory,
 source-wide event-delivery and complete acknowledgement summaries, or audit/repair
-interface. The operator-only `--open-requests` mode requires one exact `--item`
+interface. In particular, the store-backed `mizu work-items PROJECT --changes`
+scan has no queue-backed incremental equivalent yet. The store selects current
+items by indexed `change_seq` beneath a fixed high-water fence; `query_queue`
+starts from the queue head in descending `seq` order, and its opaque continuation
+is bound to the captured view and keyset position. Its optional `scope` can seek
+a known exact body-index value, but cannot start a fresh view at an earlier
+sequence or enumerate distinct changed item ids. Replaying all retained work
+messages on every poll would make cost track history rather than the changes
+requested, so `work_view.py` intentionally does not claim `--changes` parity.
+A scalable equivalent needs an efficient fresh-view sequence-range or
+change-position source, which is outside the current userland-only slice.
+The operator-only `--open-requests` mode requires one exact `--item`
 and uses only the declared `work_open_requests.body.item` index, with an exhaustive
 stable-view non-consuming query bounded by `--pages` (default 64, maximum 64).
 It validates every live immediate operator request against that exact item and
