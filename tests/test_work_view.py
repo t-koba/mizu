@@ -1668,6 +1668,33 @@ class WorkView(DevelopmentWorkFixture):
         self.project = Project(self.config, self.project.name)
         self.store = self.project.work_items
         queue = self.project.kernel_queues
+        empty_delivery = self.project.root / "queues" / "work" / "delivery"
+        empty_before = {path: path.read_bytes() for path in empty_delivery.rglob("*.json")}
+        empty_head = queue._stored_head("work")
+        empty_records = self.store.current_items()
+        empty_detailed = self.view("--global-delivery-audit")
+        self.assertEqual(empty_detailed.returncode, 0, empty_detailed.stderr)
+        empty_full = json.loads(empty_detailed.stdout)["global_deliveries"]
+        self.assertEqual(empty_full["events"], [])
+        self.assertEqual(empty_full["targets"], [
+            {"target": "role:auditor", "events": []},
+            {"target": "role:worker", "events": []},
+        ])
+        empty_result = self.view("--global-delivery-audit", "--summary-only")
+        self.assertEqual(empty_result.returncode, 0, empty_result.stderr)
+        empty = json.loads(empty_result.stdout)["global_delivery_summary"]
+        self.assertEqual(empty["replay_event_count"], 0)
+        self.assertEqual((empty["delivered_count"], empty["not_delivered_count"]), (0, 0))
+        self.assertEqual(empty["targets"], [
+            {"target": "role:auditor", "delivered_count": 0, "not_delivered_count": 0},
+            {"target": "role:worker", "delivered_count": 0, "not_delivered_count": 0},
+        ])
+        self.assertIs(empty["source_coverage_proved"], False)
+        self.assertNotIn("acknowledg", empty_result.stdout.lower())
+        self.assertEqual({path: path.read_bytes() for path in empty_delivery.rglob("*.json")},
+                         empty_before)
+        self.assertEqual(queue._stored_head("work"), empty_head)
+        self.assertEqual(self.store.current_items(), empty_records)
         seed = row("item", ITEM_A, 1, 1)
         tail = row("transition", ITEM_A, 2, 2, status="doing", holder="role:worker")
         other = row("item", ITEM_B, 1, 3)
