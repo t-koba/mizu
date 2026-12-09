@@ -36,7 +36,7 @@ from .fs import DIGEST, canonical, digest, read_json
 from .protocol import DEFINITIONS, _writer_continuation_contract, tool_definitions
 from .report import previous as _previous_report
 from .run_health import MISSING_FINISH_COUNT_FACT, outcome_facts
-from .snapshot import no_progress_recovery_due
+from .snapshot import no_progress_recovery_due, validate_next_step
 from .work_readiness import _has_ready_work
 
 if TYPE_CHECKING:  # pragma: no cover - annotations only, never a runtime cycle.
@@ -611,10 +611,27 @@ def _published_snapshot(context: Context) -> dict:
         "effective_verification": proof, "effective_verification_diagnostic": diagnostic}
 
 
-def _previous_state(context: Context) -> dict | None:
-    """The prior finish prose only while this dispatch resumes its conversation.
+def _continuation_step(context: Context) -> str | None:
+    """Expose the exact typed handoff only to its admitted writer continuation.
 
-    Schema: a bounded object of available summary, next_step and state strings,
+    Schema: one validated finish ``next_step`` string or None. Trust: admission
+    ``next_task`` is the host's result of validating this snapshot's writer
+    handoff; other admission causes never inherit it. Bounds: the protocol's
+    intrinsic next-step limit. Failure: malformed or absent step fails closed
+    to None.
+    """
+    if context.admission != "next_task" or not isinstance(context.snapshot, dict):
+        return None
+    try:
+        return validate_next_step(context.snapshot.get("next_step"))
+    except (Denied, OSError, ValueError, TypeError):
+        return None
+
+
+def _previous_state(context: Context) -> dict | None:
+    """The prior finish summary and note only while this dispatch resumes its conversation.
+
+    Schema: a bounded object of available summary and state strings,
     or None. Trust: the cursor's explicit note binding and generation, checked
     against the opening's pinned snapshot id; observing a snapshot does not make
     its prose yours. The object is untrusted data and is never interpreted as an
@@ -642,7 +659,7 @@ def _previous_state(context: Context) -> dict | None:
         return None
     properties = DEFINITIONS["finish"][1]["properties"]
     prose = {}
-    for field in ("summary", "next_step", "state"):
+    for field in ("summary", "state"):
         if field not in snapshot:
             continue
         value = snapshot[field]
@@ -717,6 +734,7 @@ def prompt_for(context: Context) -> str:
                        "unit_tool_surface": _prompt_tool_surface(context),
                        "goal_digest": context.goal_digest,
                        "admission": context.admission,
+                       "continuation_step": _continuation_step(context),
                        "external_check_wake": _external_check_wake(context),
                        "published_snapshot": _published_snapshot(context),
                        "previous_state": _previous_state(context),
@@ -761,8 +779,9 @@ def prompt_delta_for(context: Context, *, grant_transition: dict | None = None,
     ``unit_tool_surface``, fixed ``external_check_wake`` aggregates and details
     route, the ``goal_digest`` pin, the
     pinned ``published_snapshot`` and a small ``snapshot_delta``
-    (previous/current ids), plus the normalized dispatch ``admission`` label
-    and an optional ``grant_transition`` when bounded same-session evidence
+    (previous/current ids), plus the normalized dispatch ``admission`` label,
+    the typed ``continuation_step`` when admitted as ``next_task``, and an
+    optional ``grant_transition`` when bounded same-session evidence
     proves the broker tool surface changed, then the ``queues`` facts (due
     unacknowledged counts and newest messages per readable queue, restated
     every unit), the always-present bounded ``open_work_items`` page,
@@ -818,6 +837,7 @@ def prompt_delta_for(context: Context, *, grant_transition: dict | None = None,
                        "goal_digest": context.goal_digest,
                        **(grant_transition or {}),
                        "admission": context.admission,
+                       "continuation_step": _continuation_step(context),
                        "external_check_wake": _external_check_wake(context),
                        "published_snapshot": _published_snapshot(context),
                        "previous_state": _previous_state(context),

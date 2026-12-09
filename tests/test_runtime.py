@@ -930,6 +930,7 @@ class PromptProjectionTests(Fixture):
         self.assertEqual(prompt["published_snapshot"]["code_digest"], snap["code_digest"])
         self.assertEqual(prompt["published_snapshot"]["created_at"], snap["created_at"])
         self.assertEqual(prompt["published_snapshot"]["verification"], snap["verification"])
+        self.assertIsNone(prompt["continuation_step"])
         self.assertNotIn("summary", prompt["published_snapshot"])
         self.assertNotIn("next_step", prompt["published_snapshot"])
         self.assertNotIn("state", prompt["published_snapshot"])

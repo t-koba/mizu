@@ -632,7 +632,9 @@ unit stopped, while prose `summary` and `state` describe the unit and typed
 `next_step` proposes an immediate handoff, not a second backlog.
 
 The fixed `published_snapshot` prompt pin carries snapshot identity and
-verification facts, never finish prose. The prior summary, optional handoff and
+verification facts, never finish prose. The fixed `continuation_step` carries
+the typed `next_step` only when a writer is admitted as `next_task`; other
+openings receive null. The prior summary and
 note are delivered together as the optional `previous_state` section only while
 a persistent session resumes the conversation that published them: the session
 cursor records the producing snapshot and its generation separately from the

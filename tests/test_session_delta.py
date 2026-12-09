@@ -125,12 +125,15 @@ class SessionDeltaTests(Fixture):
                     self.assertNotIn('next_step', decoded['published_snapshot'])
                     self.assertNotIn('summary', decoded['published_snapshot'])
                     self.assertNotIn('state', decoded['published_snapshot'])
+                    self.assertEqual(decoded['continuation_step'], step)
                     self.assertEqual(decoded['previous_state'], {
-                        'summary': 'Parser implemented', 'next_step': step, 'state': state
+                        'summary': 'Parser implemented', 'state': state
                     } if resumed else None)
                     if not resumed:
-                        self.assertNotIn(step, json.dumps(decoded))
-                        self.assertNotIn('Parser implemented', json.dumps(decoded))
+                        without_handoff = {key: value for key, value in decoded.items()
+                                           if key != 'continuation_step'}
+                        self.assertNotIn(step, json.dumps(without_handoff))
+                        self.assertNotIn('Parser implemented', json.dumps(without_handoff))
                     self.assertLess(keys.index('ready_work'), keys.index('check_jobs'))
                     # Repeating a typed handoff remains valid; daemon spacing, not
                     # step-text deduplication, limits immediate continuations.

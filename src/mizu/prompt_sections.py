@@ -7,8 +7,10 @@ key that delivers something pending to the role: work-item events, CI waits,
 and the fixed ci_branch configuration, external_check_wake facts,
 capability-gated details route and capability-gated ci_head_state facts.
 The ci section carries only aggregate summaries and is strictly opt-in via include.
-The previous_state section carries the prior finish summary, handoff and note
-for the current conversation and is present by default for every role.
+The previous_state section carries the prior finish summary and note for the
+current conversation and is present by default for every role; the fixed
+continuation_step carries a typed handoff only for the writer admitted to
+perform it.
 Default membership is one uniform rule: a section is offered when the role holds a
 capability that reads or acts on it. Sections whose projection is already
 empty without that capability keep their (empty) keys, so a role's prompt only
@@ -53,7 +55,7 @@ SECTIONS: dict[str, Section] = {
 
 #: Keys of the opening that are never optional.
 FIXED_KEYS = frozenset({
-    "unit", "unit_tool_surface", "goal_digest", "admission", "grant_transition",
+    "unit", "unit_tool_surface", "goal_digest", "admission", "continuation_step", "grant_transition",
     "published_snapshot", "recent_snapshots", "snapshot_delta", "workspace", "workspace_mode",
     "work_item_events", "failure_events", "held_fact_events", "wait_events", "ci_wait_delivery",
     "proposal_wait_delivery",
