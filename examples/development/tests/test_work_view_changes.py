@@ -308,7 +308,7 @@ class FenceTests(_ChangesCase):
 
 
 class RetroactiveChangeTests(_ChangesCase):
-    def test_completed_checkpoint_detects_retroactive_removal(self):
+    def test_generation_change_after_completed_checkpoint_fails_closed(self):
         first = self.append_item(A)
         self.append_item(B)
         out = self.changes(limit=64)
