@@ -872,6 +872,86 @@ class WorkView(DevelopmentWorkFixture):
                          delivery_files_before)
         self.assertEqual(self.seed_fingerprint(), store_before)
 
+    def test_cli_outside_fact_resolution_plan_binds_notice_without_writing(self):
+        # Enable the documented optional digest index on this temporary project's
+        # notices queue so the process exercises the configured lookup path.
+        config_text = self.file.read_text(encoding="utf-8")
+        old_notices = '''[queues.notices]         # operator and host facts for the roles
+write = ["operator", "host"]
+read = ["role:*", "operator"]
+wake = ["role:worker"]
+[queues.notices.schema]
+body = {type = "string", max = 16384, required = true}
+'''
+        indexed_notices = '''[queues.notices]         # operator and host facts for the roles
+write = ["operator", "host"]
+read = ["role:*", "operator"]
+wake = ["role:worker"]
+query_indexes = ["outside_fact_digest"]
+[queues.notices.schema]
+body = {type = "string", max = 16384, required = true}
+outside_fact_digest = {type = "digest"}
+'''
+        self.assertEqual(config_text.count(old_notices), 1)
+        self.file.write_text(config_text.replace(old_notices, indexed_notices),
+                             encoding="utf-8")
+        self.config = load(self.file)
+        self.project = Project(self.config, self.project.name)
+
+        queue = self.project.kernel_queues
+        observation = "Release installed"
+        wait = {"kind": "outside_fact", "queue": "notices", "observation": observation}
+        events = [
+            row("item", ITEM_A, 1, 1, author="role:worker"),
+            row("transition", ITEM_A, 2, 2, author="role:worker",
+                status="blocked", holder="role:worker"),
+            row("wait", ITEM_A, 2, 3, author="role:worker", status="blocked",
+                body=canonical(wait).decode("utf-8")),
+        ]
+        stored = [queue.append("work", event["body"], "role:worker", id=event["id"],
+                               refs=event["refs"], now=event_time(event["seq"]))
+                  for event in events]
+        digest = hashlib.sha256(observation.encode("utf-8")).hexdigest()
+        notice = queue.append("notices", {
+            "body": observation, "outside_fact_digest": digest}, "host")
+        heads_before = {name: queue._stored_head(name) for name in ("work", "notices")}
+        actors = {"work": ("operator", "role:worker", "host"),
+                  "notices": ("operator", "role:worker")}
+
+        def deliveries():
+            return {(name, seq, actor): queue.delivered(name, seq, actor)
+                    for name, head in heads_before.items()
+                    for seq in range(1, head + 1) for actor in actors[name]}
+
+        deliveries_before = deliveries()
+        store_before = self.seed_fingerprint()
+        output = self.view("--item", ITEM_A, "--outside-fact-resolution-plan")
+
+        self.assertEqual(output.returncode, 0, output.stderr)
+        self.assertEqual(output.stderr, "")
+        report = json.loads(output.stdout)
+        self.assertEqual(report["project"], "sample")
+        self.assertEqual(report["work_item_wait_resolution"], "reopen")
+        plan = report["outside_fact_resolution_plan"]
+        self.assertEqual(plan["refs"], [stored[-1]["id"], notice["id"]])
+        body = plan["body"]
+        self.assertEqual((body["item"], body["rev"], body["status"], body["holder"]),
+                         (ITEM_A, 3, "open", "role:worker"))
+        self.assertEqual(body["reason"], "mizu:wait-resolution-v1")
+        bundle = json.loads(body["proof_bundle"])
+        self.assertEqual(bundle["wait_rev"], 2)
+        self.assertEqual(bundle["wait_digest"], hashlib.sha256(canonical(wait)).hexdigest())
+        self.assertEqual(bundle["evidence"], {"queue": "notices", "message_id": notice["id"]})
+        self.assertEqual(hashlib.sha256(canonical(bundle)).hexdigest(), body["proof"])
+        self.assertEqual({name: queue._stored_head(name) for name in heads_before}, heads_before)
+        self.assertEqual(deliveries(), deliveries_before)
+        self.assertEqual(self.seed_fingerprint(), store_before)
+        thread = VIEW.project_thread(
+            lambda request: query_queue(queue, request["queue"], "operator",
+                                        query=request["query"], cursor=request.get("cursor")),
+            ITEM_A, SCHEMA, message_lookup=lambda key: queue.message(key, "operator"))
+        self.assertEqual(thread["item"]["status"], "blocked")
+
     def test_queue_replay_of_result_resolution_does_not_mutate_the_work_store_or_deliver_result(self):
         self.make_item("legacy", "Legacy work", "Unrelated authoritative item")
         queue = self.project.kernel_queues
