@@ -12,6 +12,7 @@ from mizu.fs import canonical
 from mizu.kernel import parse_queues
 from mizu.kernel.queue_query import query_queue
 from mizu.kernel.queues import QueueStore
+from support import DevelopmentWorkFixture
 
 ROOT = Path(__file__).resolve().parents[1]
 DEV = ROOT / "examples" / "development"
@@ -736,6 +737,67 @@ class BlockedChainTests(ReadyQueueCase):
         limited = self.ready(catalog, replay_budget=1, object_wait_chain_limit=8)
         self.assertEqual(limited["unsupported_count"], 1)
         self.assertFalse(limited["coverage_complete"])
+
+
+class KernelStoreParityTests(ReadyQueueCase):
+    def setUp(self):
+        super().setUp()
+        self.kernel_fixture = DevelopmentWorkFixture("runTest")
+        self.kernel_fixture.setUp()
+        self.addCleanup(self.kernel_fixture.doCleanups)
+        self.addCleanup(self.kernel_fixture.tearDown)
+        self.kernel_store = self.kernel_fixture.project.work_items
+        self.kernel_store.doing_limit = 10
+        self.kernel_store.doing_limits["worker"] = 10
+
+    def compare_target(self, terminal):
+        store = self.kernel_store
+        target = store.create(idempotency_key=f"target-{terminal}", title="Target",
+                              actor="worker")["record"]["work_item"]
+        if terminal:
+            store.transition(target["id"], expected_rev=1, status="dropped",
+                             actor="worker", reason="Closed")
+        waiter = store.create(idempotency_key=f"waiter-{terminal}", title="Waiter",
+                              actor="worker")["record"]["work_item"]
+        wait = object_wait(target["id"])
+        store.transition(waiter["id"], expected_rev=1, status="blocked",
+                         actor="worker", wait=wait)
+
+        self.waiting(waiter["id"], wait)
+        if terminal:
+            self.close(target["id"], "dropped")
+        else:
+            self.append(target["id"], "item", 1, "open")
+        views = [self.view_for_catalog(waiter["id"])]
+        if not terminal:
+            views.append(self.view_for_catalog(target["id"]))
+        catalog = self.catalog(views)
+
+        stored = store.page_ready(limit=10, role_name="worker")
+        projected = self.ready(catalog)
+        expected = ([(waiter["id"], "blocked")] if terminal else
+                    [(target["id"], "open")])
+        self.assertEqual([(row["id"], row["status"]) for row in stored["items"]], expected)
+        self.assertEqual([(row["id"], row["status"]) for row in projected["items"]], expected)
+        self.assertEqual(stored["total"], projected["total"])
+        self.assertEqual((stored["capacity_in_use"], stored["capacity_limit"]),
+                         (projected["capacity_in_use"], projected["capacity_limit"]))
+        if terminal:
+            self.assertEqual(stored["items"][0]["wait"], wait)
+            self.assertEqual(projected["items"][0]["wait"], wait)
+        self.assertTrue(projected["coverage_complete"])
+        self.assertFalse(projected["source_coverage_proved"])
+        self.assertFalse(projected["runtime_parity"])
+        self.assertEqual(projected["wait_outcomes"], {
+            "scope": "role_visible_supplied_catalog_waiters",
+            "due": int(terminal), "pending": int(not terminal), "unsupported": 0,
+        })
+
+    def test_active_target_keeps_waiter_pending(self):
+        self.compare_target(terminal=False)
+
+    def test_dropped_target_makes_waiter_due(self):
+        self.compare_target(terminal=True)
 
 
 if __name__ == "__main__":
