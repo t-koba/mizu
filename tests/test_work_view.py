@@ -1546,6 +1546,15 @@ class WorkView(DevelopmentWorkFixture):
         self.assertEqual(queue._stored_head("work"), head)
         self.assertEqual({path: path.read_bytes() for path in delivery.rglob("*.json")}, before)
 
+    def test_abbreviated_exact_item_view_rejects_repeats_before_process_access(self):
+        queue = self.project.kernel_queues
+        head = queue._stored_head("work")
+        result = self.view("--catalog-s", "--ite", ITEM_A, "--ite", ITEM_B)
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(result.stdout, "")
+        self.assertIn("--catalog-summary accepts only one --item", result.stderr)
+        self.assertEqual(queue._stored_head("work"), head)
+
     def test_global_delivery_summary_matches_detailed_counts_without_consuming(self):
         queue = self.project.kernel_queues
         seed = row("item", ITEM_A, 1, 1)
@@ -5383,6 +5392,38 @@ class PageRules(unittest.TestCase):
                 self.assertIn("accepts only one --item", errors.getvalue())
                 declaration.assert_not_called()
                 query.assert_not_called()
+
+    def test_repeated_item_preflight_recognizes_argparse_long_option_prefixes(self):
+        cases = (
+            ("--catalog-summary", ["--catalog-s", "--item", ITEM_A, "--item", ITEM_B]),
+            ("--catalog-summary", ["--catalog-summary", "--ite", ITEM_A,
+                                   "--item", ITEM_B]),
+            ("--catalog-summary", ["--catalog-s", "--ite", ITEM_A, "--ite", ITEM_B]),
+        )
+        for expected_mode, options in cases:
+            with self.subTest(options=options):
+                output, errors = io.StringIO(), io.StringIO()
+                with (
+                    patch.object(VIEW, "declaration",
+                                 side_effect=AssertionError("queue setup")) as declaration,
+                    patch.object(VIEW, "query_queue",
+                                 side_effect=AssertionError("queue read")) as query,
+                    contextlib.redirect_stdout(output),
+                    contextlib.redirect_stderr(errors),
+                ):
+                    code = VIEW.main(["sample", *options])
+                self.assertEqual(code, 1)
+                self.assertEqual(output.getvalue(), "")
+                self.assertIn(f"{expected_mode} accepts only one --item", errors.getvalue())
+                declaration.assert_not_called()
+                query.assert_not_called()
+
+    def test_catalog_and_item_long_option_prefixes_remain_valid_for_one_item(self):
+        with patch.object(VIEW, "status_choices", return_value=("open", "doing")):
+            args = VIEW.parser().parse_args(["sample", "--catalog-s", "--ite", ITEM_A])
+        self.assertTrue(args.catalog_summary)
+        self.assertEqual(args.item, ITEM_A)
+        self.assertEqual(args._item_occurrences, 1)
 
     def test_cli_object_wait_resolution_plan_refuses_argument_conflicts(self):
         flag = "--object-wait-resolution-plan"

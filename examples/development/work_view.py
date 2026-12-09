@@ -549,6 +549,17 @@ _SINGLE_ITEM_VIEW_OPTIONS = (
 )
 
 
+def _long_option_prefix(token: str, options: tuple[str, ...]) -> str | None:
+    """Resolve an exact or unambiguous long-option spelling before parser setup."""
+    if not token.startswith("--"):
+        return None
+    option = token.partition("=")[0]
+    if option in options:
+        return option
+    matches = [candidate for candidate in options if candidate.startswith(option)]
+    return matches[0] if len(matches) == 1 else None
+
+
 def _repeated_item_view(argv: list[str] | None) -> str | None:
     """Return a single-item view flag on repeated selectors before parser setup."""
     arguments = sys.argv[1:] if argv is None else argv
@@ -557,12 +568,15 @@ def _repeated_item_view(argv: list[str] | None) -> str | None:
     for token in arguments:
         if token == "--":
             break
-        if token in ("-h", "--help"):
+        if token == "-h" or ("=" not in token and
+                              _long_option_prefix(token, ("--help",)) == "--help"):
             return None
-        if token == "--item" or token.startswith("--item="):
+        if _long_option_prefix(token, ("--item",)) == "--item":
             item_count += 1
-        elif token in _SINGLE_ITEM_VIEW_OPTIONS:
-            seen_modes.add(token)
+            continue
+        mode = _long_option_prefix(token, _SINGLE_ITEM_VIEW_OPTIONS)
+        if mode is not None:
+            seen_modes.add(mode)
     if item_count < 2:
         return None
     return next((mode for mode in _SINGLE_ITEM_VIEW_OPTIONS if mode in seen_modes), None)
