@@ -5278,7 +5278,9 @@ class LifecycleCompanionRecovery(unittest.TestCase):
 
 class PageRules(unittest.TestCase):
     def test_cli_arguments_and_errors_are_bounded(self):
-        for args in (["sample", "--pages", "0"], ["sample", "--pages", "65"],
+        for args in (["sample", "--pages", "0"],
+                     ["sample", "--pages",
+                      str(sys.maxsize // VIEW.MAX_QUERY_PAGES_PER_BUDGET + 1)],
                      ["sample", "--pages", "nope"], ["sample", "--item", "invalid"],
                      ["sample", "--catalog", "--item", "invalid"],
                      ["sample", "--catalog", "--pages", "0"],
