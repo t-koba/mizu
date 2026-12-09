@@ -552,7 +552,10 @@ nothing here specially.
   checks use the exact item index and return only that item's candidate evidence;
   absence is not proof the item is absent from the source or queue. Both catalog
   modes accept at most one `--item`; repeated selectors are rejected before project
-  or queue access. For the separate source-bound check on a quiesced project, run
+  or queue access. The same rule applies to `--wait-results`, `--open-requests`,
+  `--thread-audit`, object/outside-fact liveness and resolution, code-change resolution,
+  and selected-thread delivery views. For the separate source-bound check on a quiesced
+  project, run
   `python3 examples/development/verify_work_conversion.py --project-root DIR --catalog-coverage`.
   `--catalog-summary` reuses the same bounded indexed evidence and validation as
   `--catalog` but returns only a compact `catalog_summary` with the same

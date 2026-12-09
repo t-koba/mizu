@@ -1525,6 +1525,27 @@ class WorkView(DevelopmentWorkFixture):
         self.assertEqual(queue._stored_head("work"), head)
         self.assertEqual({path: path.read_bytes() for path in delivery.rglob("*.json")}, before)
 
+    def test_exact_item_views_reject_repeated_selectors_without_side_effects(self):
+        queue = self.project.kernel_queues
+        head = queue._stored_head("work")
+        delivery = self.project.root / "queues" / "work" / "delivery"
+        before = {path: path.read_bytes() for path in delivery.rglob("*.json")}
+        options = (
+            ("--object-wait-liveness",),
+            ("--outside-fact-resolution-plan",),
+            ("--code-change-resolution-plan", "--current-snapshot", "a" * 64),
+            ("--deliveries", "--delivery-audit"),
+        )
+        for mode_options in options:
+            with self.subTest(options=mode_options):
+                result = self.view("--item", ITEM_A, *mode_options,
+                                   "--item", ITEM_B)
+                self.assertEqual(result.returncode, 1)
+                self.assertEqual(result.stdout, "")
+                self.assertIn("accepts only one --item", result.stderr)
+        self.assertEqual(queue._stored_head("work"), head)
+        self.assertEqual({path: path.read_bytes() for path in delivery.rglob("*.json")}, before)
+
     def test_global_delivery_summary_matches_detailed_counts_without_consuming(self):
         queue = self.project.kernel_queues
         seed = row("item", ITEM_A, 1, 1)
@@ -5327,6 +5348,39 @@ class PageRules(unittest.TestCase):
                 self.assertEqual(output.getvalue(), "")
                 self.assertIn(f"work_view: {mode} accepts only one --item",
                               errors.getvalue())
+                declaration.assert_not_called()
+                query.assert_not_called()
+
+    def test_other_exact_item_views_reject_repeated_item_before_queue_access(self):
+        cases = (
+            ("--open-requests", ("--open-requests",)),
+            ("--thread-audit", ("--thread-audit",)),
+            ("--object-wait-liveness", ("--object-wait-liveness",)),
+            ("--object-wait-resolution-plan", ("--object-wait-resolution-plan",)),
+            ("--outside-fact-liveness", ("--outside-fact-liveness",)),
+            ("--outside-fact-resolution-plan", ("--outside-fact-resolution-plan",)),
+            ("--code-change-resolution-plan",
+             ("--code-change-resolution-plan", "--current-snapshot", "a" * 64)),
+            ("--deliveries-for", ("--deliveries", "--deliveries-for", "role:worker")),
+            ("--delivery-audit", ("--deliveries", "--delivery-audit")),
+            ("--deliveries", ("--deliveries",)),
+        )
+        for expected_mode, options in cases:
+            with self.subTest(mode=expected_mode):
+                output, errors = io.StringIO(), io.StringIO()
+                with (
+                    patch.object(VIEW, "declaration",
+                                 side_effect=AssertionError("queue setup")) as declaration,
+                    patch.object(VIEW, "query_queue",
+                                 side_effect=AssertionError("queue read")) as query,
+                    contextlib.redirect_stdout(output),
+                    contextlib.redirect_stderr(errors),
+                ):
+                    code = VIEW.main(["sample", "--item", ITEM_A, *options,
+                                      "--item", ITEM_B])
+                self.assertEqual(code, 1)
+                self.assertEqual(output.getvalue(), "")
+                self.assertIn("accepts only one --item", errors.getvalue())
                 declaration.assert_not_called()
                 query.assert_not_called()
 

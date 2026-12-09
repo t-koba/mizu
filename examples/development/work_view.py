@@ -541,8 +541,11 @@ class ItemAction(argparse.Action):
 
 
 _SINGLE_ITEM_VIEW_OPTIONS = (
-    "--catalog-summary", "--catalog", "--wait-results",
-    "--open-requests", "--thread-audit",
+    "--catalog-summary", "--catalog", "--wait-results", "--open-requests",
+    "--thread-audit", "--object-wait-liveness", "--object-wait-resolution-plan",
+    "--outside-fact-liveness", "--outside-fact-resolution-plan",
+    "--code-change-resolution-plan", "--deliveries-for", "--delivery-audit",
+    "--deliveries",
 )
 
 
@@ -563,6 +566,17 @@ def _repeated_item_view(argv: list[str] | None) -> str | None:
     if item_count < 2:
         return None
     return next((mode for mode in _SINGLE_ITEM_VIEW_OPTIONS if mode in seen_modes), None)
+
+
+def _selected_repeated_item_view(args: argparse.Namespace) -> str | None:
+    """Find a parsed exact-item mode for option abbreviations and aliases."""
+    if getattr(args, "_item_occurrences", 0) < 2:
+        return None
+    for mode in _SINGLE_ITEM_VIEW_OPTIONS:
+        value = getattr(args, mode[2:].replace("-", "_"), None)
+        if value is True or (mode == "--deliveries-for" and value is not None):
+            return mode
+    return None
 
 
 def parser() -> argparse.ArgumentParser:
@@ -2884,18 +2898,14 @@ def main(argv: list[str] | None = None) -> int:
         if repeated_item_view is not None:
             raise ConversionError(f"{repeated_item_view} accepts only one --item")
         args = parser().parse_args(argv)
-        if (args.catalog or args.catalog_summary) and getattr(args, "_item_occurrences", 0) > 1:
-            mode = "--catalog-summary" if args.catalog_summary else "--catalog"
-            raise ConversionError(f"{mode} accepts only one --item")
-        if args.wait_results and getattr(args, "_item_occurrences", 0) > 1:
-            raise ConversionError("--wait-results accepts only one --item")
+        repeated_item_view = _selected_repeated_item_view(args)
+        if repeated_item_view is not None:
+            raise ConversionError(f"{repeated_item_view} accepts only one --item")
         if not IDENTIFIER.fullmatch(args.project):
             raise ConversionError("invalid project name")
         if args.open_requests:
             if args.item is None:
                 raise ConversionError("--open-requests requires --item")
-            if getattr(args, "_item_occurrences", 0) > 1:
-                raise ConversionError("--open-requests accepts only one --item")
             if (args.catalog or args.catalog_summary or args.status is not None or args.deliveries
                     or args.deliveries_for is not None or args.delivery_audit
                     or args.global_delivery_audit or args.summary_only or args.inventory_summary
@@ -2942,8 +2952,6 @@ def main(argv: list[str] | None = None) -> int:
         if args.thread_audit:
             if args.item is None:
                 raise ConversionError("--thread-audit requires --item")
-            if getattr(args, "_item_occurrences", 0) > 1:
-                raise ConversionError("--thread-audit accepts only one --item")
             if (args.catalog or args.catalog_summary or args.status is not None or args.deliveries
                     or args.deliveries_for is not None or args.pages is not None
                     or args.object_wait_liveness or args.object_wait_resolution_plan
