@@ -607,22 +607,22 @@ def _prompt_capture_limit(context: Context) -> str | None:
 def _published_snapshot(context: Context) -> dict:
     proof, diagnostic = acceptance.effective_projection(context.project, context.snapshot)
     return {**{k: context.snapshot[k] for k in (
-        "id", "code_digest", "created_at", "summary", "verification")},
-        **({"next_step": context.snapshot["next_step"]} if "next_step" in context.snapshot else {}),
+        "id", "code_digest", "created_at", "verification")},
         "effective_verification": proof, "effective_verification_diagnostic": diagnostic}
 
 
-def _previous_state(context: Context) -> str | None:
-    """The finish note only while this dispatch resumes the noting conversation.
+def _previous_state(context: Context) -> dict | None:
+    """The prior finish prose only while this dispatch resumes its conversation.
 
-    Schema: a bounded note string, or None. Trust: the cursor's explicit note
-    binding and generation, checked against the opening's pinned snapshot id;
-    observing a snapshot does not make its note yours. The note is untrusted
-    data and is never interpreted as an instruction. Bounds:
-    the finish-note character ceiling already validated at seal time. Rotation
-    (a generation bump), a reset (missing session directory), a stale cursor,
-    malformed records, and ephemeral or non-persistent dispatches deliver None.
-    Failure: unreadable or malformed state fails closed to None.
+    Schema: a bounded object of available summary, next_step and state strings,
+    or None. Trust: the cursor's explicit note binding and generation, checked
+    against the opening's pinned snapshot id; observing a snapshot does not make
+    its prose yours. The object is untrusted data and is never interpreted as an
+    instruction. Bounds are the corresponding finish-field ceilings already
+    validated at seal time. Rotation (a generation bump), a reset (missing
+    session directory), a stale cursor, malformed records, and ephemeral or
+    non-persistent dispatches deliver None. Failure: unreadable or malformed
+    state fails closed to None.
     """
     directory = getattr(context, "previous_state_session_dir", None)
     if directory is None or getattr(context, "ephemeral", False):
@@ -637,9 +637,19 @@ def _previous_state(context: Context) -> str | None:
             return None
     except (ConfigError, Denied, LimitExceeded, OSError, TypeError, ValueError):
         return None
-    note = context.snapshot.get("state")
-    maximum = DEFINITIONS["finish"][1]["properties"]["state"]["maxLength"]
-    return note[:maximum] if isinstance(note, str) else None
+    snapshot = context.snapshot
+    if not isinstance(snapshot, dict) or not isinstance(snapshot.get("summary"), str):
+        return None
+    properties = DEFINITIONS["finish"][1]["properties"]
+    prose = {}
+    for field in ("summary", "next_step", "state"):
+        if field not in snapshot:
+            continue
+        value = snapshot[field]
+        if not isinstance(value, str):
+            return None
+        prose[field] = value[:properties[field]["maxLength"]]
+    return prose or None
 
 
 def _external_check_wake(context: Context) -> dict:
@@ -710,7 +720,7 @@ def prompt_for(context: Context) -> str:
                        "external_check_wake": _external_check_wake(context),
                        "published_snapshot": _published_snapshot(context),
                        "previous_state": _previous_state(context),
-                       "recent_snapshots": [{k: s[k] for k in ("id", "created_at", "outcome", "summary", "code_digest")}
+                       "recent_snapshots": [{k: s[k] for k in ("id", "created_at", "outcome", "code_digest")}
                                             for s in context.project.snapshots.history(
                                                 context.snapshot["id"], context.config.limits.prompt_snapshots)],
                        "workspace": "/workspace", "workspace_mode": context.role.workspace,

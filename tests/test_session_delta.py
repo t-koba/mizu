@@ -116,15 +116,21 @@ class SessionDeltaTests(Fixture):
                     path.unlink()
                 def followup(ctx, prompt, _):
                     decoded = json.loads(prompt)
-                    # The previous proposal stays in the snapshot pin, not a top-level task.
+                    # The typed handoff admits this unit; prior prose is present only
+                    # when its persistent conversation continues.
                     keys = list(decoded)
                     self.assertEqual(keys[:4], ['unit', 'unit_tool_surface', 'goal_digest', 'admission'])
                     self.assertNotIn('task', decoded)
                     self.assertEqual(decoded['published_snapshot']['id'], snapshot['id'])
-                    self.assertEqual(decoded['published_snapshot']['next_step'], step)
-                    self.assertEqual(decoded['published_snapshot']['summary'], 'Parser implemented')
+                    self.assertNotIn('next_step', decoded['published_snapshot'])
+                    self.assertNotIn('summary', decoded['published_snapshot'])
                     self.assertNotIn('state', decoded['published_snapshot'])
-                    self.assertEqual(decoded['previous_state'], state if resumed else None)
+                    self.assertEqual(decoded['previous_state'], {
+                        'summary': 'Parser implemented', 'next_step': step, 'state': state
+                    } if resumed else None)
+                    if not resumed:
+                        self.assertNotIn(step, json.dumps(decoded))
+                        self.assertNotIn('Parser implemented', json.dumps(decoded))
                     self.assertLess(keys.index('ready_work'), keys.index('check_jobs'))
                     # Repeating a typed handoff remains valid; daemon spacing, not
                     # step-text deduplication, limits immediate continuations.

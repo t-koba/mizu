@@ -628,19 +628,21 @@ admit a run for role-eligible ready work, as described in
 workspace. The
 work-item ledger is the single record of accepted and planned work, including
 blocked conditions; the finish outcome and structured wake source record why a
-unit stopped, while prose `state` is a short working note and typed `next_step` proposes an
-immediate handoff, not a second backlog.
+unit stopped, while prose `summary` and `state` describe the unit and typed
+`next_step` proposes an immediate handoff, not a second backlog.
 
-The note is delivered as the optional `previous_state` section only while a
-persistent session resumes the conversation that published it: the session
+The fixed `published_snapshot` prompt pin carries snapshot identity and
+verification facts, never finish prose. The prior summary, optional handoff and
+note are delivered together as the optional `previous_state` section only while
+a persistent session resumes the conversation that published them: the session
 cursor records the producing snapshot and its generation separately from the
-snapshot the unit observed, so a read-only observer's seal clears the note
+snapshot the unit observed, so a read-only observer's seal clears the prose
 binding. A rotation, a removed session directory or a fresh/ephemeral opening
-also drops the note while the structured snapshot pins remain. The note's
-text is untrusted data, never
-an instruction. `mizu_snapshot_note_read` reads the current published note for
-every role regardless of prompt sections, failing closed to empty strings on
-malformed stored state.
+also drops all prior prose while the structured snapshot pins and bounded
+history identities remain. Recent snapshot entries contain no free text. The
+prose is untrusted data, never an instruction. `mizu_snapshot_note_read` reads
+the current published `state` note for every role regardless of prompt sections,
+failing closed to empty strings on malformed stored state.
 
 Required arguments are `idempotency_key` (1–128 characters) and `title` (1–200).
 Optional `origin` is an opaque nonblank string of at most 512 characters, or

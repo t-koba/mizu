@@ -25,9 +25,12 @@ class Capture(ScriptDriver):
 class PreviousStateLifecycleTests(Fixture):
     NOTE = "Now: parser done.\nNext: add the regression test."
 
-    def run_with_note(self, note):
+    def run_with_note(self, note, next_step=None):
         def work(ctx, *_):
-            ctx.handle("finish", {"outcome": "wait", "summary": "Parser done", "state": note})
+            finish = {"outcome": "wait", "summary": "Parser done", "state": note}
+            if next_step is not None:
+                finish["next_step"] = next_step
+            ctx.handle("finish", finish)
 
         capture = Capture(work)
         result = Engine(self.config, driver=capture).run(self.project, "worker")
@@ -46,12 +49,15 @@ class PreviousStateLifecycleTests(Fixture):
         return ctx, json.loads(prompt), mode
 
     def test_same_persistent_conversation_carries_the_note(self):
-        _, full = self.run_with_note(self.NOTE)
+        _, full = self.run_with_note(self.NOTE, "Add the regression test.")
         self.assertIsNone(full["previous_state"])
         path = self.save_session()
         ctx, delta, mode = self.opening()
         self.assertEqual(mode, "delta")
-        self.assertEqual(delta["previous_state"], self.NOTE)
+        self.assertEqual(delta["previous_state"], {
+            "summary": "Parser done", "next_step": "Add the regression test.", "state": self.NOTE})
+        self.assertNotIn("summary", delta["published_snapshot"])
+        self.assertNotIn("next_step", delta["published_snapshot"])
         self.assertNotIn("state", delta["published_snapshot"])
         self.assertEqual(delta["published_snapshot"]["id"], self.project.snapshots.get()["id"])
         self.assertEqual(ctx.handle("snapshot_note_read", {}),
@@ -59,7 +65,7 @@ class PreviousStateLifecycleTests(Fixture):
         self.assertEqual(session_generation(path.parent), 0)
 
     def test_rotation_leaves_only_the_structured_pins(self):
-        self.run_with_note(self.NOTE)
+        self.run_with_note(self.NOTE, "Add the regression test.")
         path = self.save_session()
         rotate_session(path, self.context("worker").run_dir, "test rotation")
         _, prompt, mode = self.opening()
@@ -68,28 +74,47 @@ class PreviousStateLifecycleTests(Fixture):
         snapshot = self.project.snapshots.get()
         self.assertEqual(prompt["published_snapshot"]["id"], snapshot["id"])
         self.assertEqual(prompt["published_snapshot"]["code_digest"], snapshot["code_digest"])
-        self.assertEqual(prompt["published_snapshot"].get("next_step"), snapshot.get("next_step"))
+        self.assertNotIn("summary", prompt["published_snapshot"])
+        self.assertNotIn("next_step", prompt["published_snapshot"])
+        self.assertNotIn(self.NOTE, json.dumps(prompt))
+        self.assertNotIn("Parser done", json.dumps(prompt))
+        self.assertNotIn("Add the regression test.", json.dumps(prompt))
 
     def test_reset_directory_opens_without_the_note(self):
-        self.run_with_note(self.NOTE)
+        self.run_with_note(self.NOTE, "Add the regression test.")
         path = self.save_session()
         shutil.rmtree(path.parent)
         _, prompt, mode = self.opening()
         self.assertEqual(mode, "full")
         self.assertIsNone(prompt["previous_state"])
         self.assertEqual(prompt["published_snapshot"]["id"], self.project.snapshots.get()["id"])
+        self.assertNotIn("summary", prompt["published_snapshot"])
+        self.assertNotIn("next_step", prompt["published_snapshot"])
+        self.assertNotIn(self.NOTE, json.dumps(prompt))
+        self.assertNotIn("Parser done", json.dumps(prompt))
+        self.assertNotIn("Add the regression test.", json.dumps(prompt))
+        self.assertTrue(all(not ({"summary", "next_step", "state"} & entry.keys())
+                            for entry in prompt["recent_snapshots"]))
 
     def test_excluded_section_never_delivers_but_the_read_still_works(self):
         roles = dict(self.config.roles)
         roles["worker"] = dataclasses.replace(roles["worker"], context_exclude=("previous_state",))
         self.config = dataclasses.replace(self.config, roles=roles)
         self.project = Project(self.config, "sample")
-        _, full = self.run_with_note(self.NOTE)
+        _, full = self.run_with_note(self.NOTE, "Add the regression test.")
         self.assertNotIn("previous_state", full)
+        self.assertNotIn(self.NOTE, json.dumps(full))
+        self.assertNotIn("Parser done", json.dumps(full))
+        self.assertNotIn("Add the regression test.", json.dumps(full))
+        self.assertTrue(all(not ({"summary", "next_step", "state"} & entry.keys())
+                            for entry in full["recent_snapshots"]))
         self.save_session()
         ctx, delta, mode = self.opening()
         self.assertEqual(mode, "delta")
         self.assertNotIn("previous_state", delta)
+        self.assertNotIn(self.NOTE, json.dumps(delta))
+        self.assertNotIn("Parser done", json.dumps(delta))
+        self.assertNotIn("Add the regression test.", json.dumps(delta))
         self.assertEqual(ctx.handle("snapshot_note_read", {}),
                          {"snapshot": self.project.snapshots.get()["id"], "state": self.NOTE})
         with patch.object(self.project.snapshots, "get", side_effect=ValueError("malformed")):
@@ -128,7 +153,8 @@ class PreviousStateLifecycleTests(Fixture):
 
         def resumed(ctx, prompt, _):
             decoded = json.loads(prompt)
-            self.assertEqual(decoded["previous_state"], note)
+            self.assertEqual(decoded["previous_state"]["state"], note)
+            self.assertEqual(decoded["previous_state"]["summary"], "Parser done")
             self.assertNotIn(note, decoded["unit"])
             seen.append(decoded["unit_tool_surface"]["tools"])
             ctx.handle("finish", {"outcome": "wait", "summary": "Ignored the note", "state": "Unchanged"})

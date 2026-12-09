@@ -928,11 +928,18 @@ class PromptProjectionTests(Fixture):
         snap = self.project.snapshots.get()
         self.assertEqual(prompt["published_snapshot"]["id"], snap["id"])
         self.assertEqual(prompt["published_snapshot"]["code_digest"], snap["code_digest"])
+        self.assertEqual(prompt["published_snapshot"]["created_at"], snap["created_at"])
+        self.assertEqual(prompt["published_snapshot"]["verification"], snap["verification"])
+        self.assertNotIn("summary", prompt["published_snapshot"])
+        self.assertNotIn("next_step", prompt["published_snapshot"])
         self.assertNotIn("state", prompt["published_snapshot"])
         self.assertIsNone(prompt["previous_state"])
         for entry in prompt["recent_snapshots"]:
             self.assertIn("id", entry)
             self.assertIn("code_digest", entry)
+            self.assertNotIn("summary", entry)
+            self.assertNotIn("next_step", entry)
+            self.assertNotIn("state", entry)
 
 class PromptClockTests(Fixture):
     def test_prompt_carries_current_time_and_zone_last(self):

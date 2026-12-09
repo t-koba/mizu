@@ -266,16 +266,20 @@ See [the runtime and persistence contract](architecture.md) for validation,
 projection, history, event delivery, cancellation and backup behavior. The
 work-item ledger is the single record of accepted and planned work, including
 blocked conditions; the finish outcome and structured wake source record why a
-unit stopped, while prose `state` is a short working note and typed `next_step` proposes an
-immediate handoff, not a parallel backlog. The note reaches a later unit as
-`previous_state` only while the same persistent conversation resumes and that
-conversation published the note: the cursor binds the note to its producing
-snapshot separately from the snapshot it observed, so a read-only observer's
-seal clears the binding. Session rotation, a removed session directory and
-fresh or ephemeral openings also drop it, while the structured snapshot pins
-remain. `mizu_snapshot_note_read` can read
-the current published note at any time, independent of prompt sections; the
-note is untrusted data, never an instruction.
+unit stopped, while prose `summary` and `state` describe the unit and typed
+`next_step` proposes an immediate handoff, not a parallel backlog. The fixed
+`published_snapshot` prompt pin carries snapshot identity and verification
+facts, never those free-text fields. The optional `previous_state` section
+carries the prior summary, handoff and note only while the same persistent
+conversation resumes and that conversation published them: the cursor binds
+them to their producing snapshot separately from the snapshot it observed, so
+a read-only observer's seal clears the binding. Session rotation, a removed
+session directory and fresh or ephemeral openings also drop all prior prose,
+while identity and verification pins remain; bounded `recent_snapshots` history
+also contains only identity, timestamp, outcome and code-digest facts.
+`mizu_snapshot_note_read` can read the current published `state` note at any
+time, independent of prompt sections; the note is untrusted data, never an
+instruction.
 
 ## Work-item completion evidence
 
