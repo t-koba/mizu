@@ -301,40 +301,41 @@ active-candidate index. The separate `--inventory-summary` is aggregate-only
 (`replayed_work_items_only`, `source_coverage_proved=false`): it reports
 counts, not closed-item rows. These modes do not provide the store-backed
 paged closed inventory: the full-history path must replay history, while
-the fast item and catalog lookups cannot discover unknown closed IDs. The
-store-backed `mizu work-items PROJECT --changes` scan has no queue-backed
-incremental equivalent yet. The store selects current items by indexed
-`change_seq` beneath a fixed high-water fence; `query_queue` starts from the
-current queue head in descending `seq` order, and its opaque continuation is
-bound to that view and keyset position. Its optional `scope` can seek a known
-exact body-index value, but cannot start a fresh view at a lower sequence or
-enumerate distinct changed item IDs.
+the fast item and catalog lookups cannot discover unknown closed IDs. The store-backed `mizu work-items PROJECT --changes` scan remains authoritative;
+no queue-backed view replaces it and parity/cutover are not established. The
+advisory `work_view.py --changes [--change-cursor TOKEN] [--limit N]` mode is a
+pre-cutover page-local incremental current-item view built on the published
+bounded `seq` window/`high_water`/`generation`. Each response scans one bounded
+global page (`seq > after`, `seq <= INTEGER_LIMIT`, `limit` rows) under a fixed
+fence; in-progress pages resume via the native continuation. The versioned
+outer cursor carries the prior watermark, fence, content generation, pinned
+view time, last sequence, continuation and limit. Completed checkpoints retain
+the generation, so retroactive changes between polls fail closed; resync cannot
+recover expired queue gaps. Coverage is checked incrementally per page, and
+each event is probed through the exact `body.item` index to emit only the
+latest event in the window. Selected threads and work-queue dependencies replay
+through the same fence and original visibility time; rows that become due
+later fail closed. Other queue facts used in replay are not one atomic
+cross-queue snapshot. Items contain only the validated current projection,
+including terminal items, in descending event sequence. `has_more` follows the
+native continuation even when a page coalesces to no items; `window_complete`
+marks exhaustion; this view never computes or reports a total. Appends above the
+fence belong to the next poll; identical in-progress cursors return identical
+pages, and resuming requires the same `--limit`. The outer cursor is advisory
+and unauthenticated; malformed or generation-stale cursors fail closed, but a
+manually altered completed checkpoint may select a different watermark. Reuse
+emitted tokens verbatim and never treat them as proof of source coverage.
+Coverage is page-local with `source_coverage_proved=false`; the store-backed scan remains
+authoritative, and this view claims no parity or cutover.
 
-A caller holding the last fully processed queue sequence can still discover a
-quiescent append suffix with a fresh unfiltered descending query, stopping when
-it reaches that watermark. With page limit 2, a bounded experiment found three
-appended rows plus the watermark in two pages and four message-position reads
-whether there were 8 or 64 prior rows. This is append-delta candidate discovery,
-not a lower-bound range query or `--changes` parity. An append invalidates an
-in-flight continuation, so any restart must deduplicate already-read sequences
-and preserve the original watermark; a suffix scan also cannot detect removals
-or other older-position changes that have no appended lifecycle event, or prove
-continuity through retention. A bounded
-query using the shipped `work` declaration represents a removed row only as a
-tombstone with `seq`, `id`, `removed_by` and `removed_at`, with no `body.item`
-or message; a not-yet-due row exposes `deliver_at` while `body.item` and
-message are null. The
-queue sets `retain_days=0` but leaves `operation_retain_days` at its 30-day
-default, after which removal facts may expire once live dependencies end. Thus a
-full query cannot always associate a removed row with its item or a delayed row
-with its item before it is due. The shipped queue also permits removal by
-`host` and `operator`, so a complete equivalent must provide explicit coverage
-for older-position changes and coalesce candidate events into trustworthy
-current-item views. The migration gap is therefore a trustworthy,
-resumable, coalesced current-item view with explicit coverage under actual queue
-policy, not a lower-bound seek for discovering an append suffix. Keep the
-store-backed scan and claim no `work_view.py --changes` parity until this is
-verified; no kernel extension or cutover is implied.
+A bounded query using the shipped `work` declaration represents a removed row
+only as a tombstone with `seq`, `id`, `removed_by` and `removed_at`, without
+`body.item` or message; a not-yet-due row exposes `deliver_at` while the body
+and message are null. The queue sets `retain_days=0` but leaves
+`operation_retain_days` at its 30-day default, after which removal facts may
+expire once live dependencies end. The queue also permits removal by `host`
+and `operator`, so a resync after such loss cannot prove missing work. No
+kernel extension or cutover is implied.
 
 The operator-only `--open-requests` mode requires one exact `--item`
 and uses only the declared `work_open_requests.body.item` index, with an exhaustive

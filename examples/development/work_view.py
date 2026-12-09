@@ -16,6 +16,7 @@ The CLI is an operator-only userland proof, not a product command or runtime pat
     python3 examples/development/work_view.py PROJECT --open-request-result REQUEST_ID
     python3 examples/development/work_view.py PROJECT --global-delivery-audit [--pages N] [--summary-only]
     python3 examples/development/work_view.py PROJECT [--pages N] --inventory-summary
+    python3 examples/development/work_view.py PROJECT --changes [--change-cursor TOKEN] [--limit N]
 
 ``--pages`` defaults to 64 and bounds full-history reads. The default and
 ``--inventory-summary`` views accept larger positive budgets when explicitly
@@ -47,7 +48,26 @@ rerun before acting. ``--status`` cannot be combined with
 ``--item``, ``--catalog`` or ``--catalog-summary``; ``--catalog`` and
 ``--catalog-summary`` cannot be combined with each other or with
 ``--deliveries``; and ``--item`` cannot be combined with ``--pages`` unless
-``--catalog``, ``--catalog-summary`` or ``--open-requests`` is selected. ``--open-requests`` requires one ``--item`` and
+``--catalog``, ``--catalog-summary`` or ``--open-requests`` is selected. ``--changes`` cannot be combined with any other view flag or ``--pages``;
+``--change-cursor`` and ``--limit`` require ``--changes``. This read-only,
+pre-cutover feed scans one bounded ``seq`` page per response and pins a fixed
+high-water fence. In-progress pages resume with the native query continuation;
+the versioned outer cursor carries the prior watermark, fence, content
+generation, pinned view time, last sequence, continuation and limit. Completed
+checkpoints retain the generation, so retroactive content changes between
+polls fail closed; resync cannot repair a queue with expired gaps. Each row is
+checked against a bounded exact ``body.item`` scope query and emitted only when
+it is the item's latest event in the window. Selected threads and work-queue
+dependencies replay through the same fence and pinned visibility time; rows
+that become due after that time fail closed. Other queue facts are validated
+when needed but are not one atomic cross-queue snapshot. Output contains only
+the validated current projection, including terminal items. ``has_more``
+tracks sequence pagination even when a page coalesces to no items, and
+``window_complete`` marks exhaustion. Coverage is page-local, never source-wide;
+the outer cursor is advisory/unauthenticated, and the store-backed
+``mizu work-items --changes`` remains authoritative. No parity or cutover is
+claimed.
+``--open-requests`` requires one ``--item`` and
 uses the exact ``work_open_requests.body.item`` index, with an exhaustive
 stable-view query bounded by ``--pages`` (default 64, maximum 64). It lists
 request ids and validated deterministic result summaries, plus the current
@@ -468,6 +488,7 @@ latest declared body, preserved seed fields, parsed ``wait``, bound
 from __future__ import annotations
 
 import argparse
+import base64
 import datetime as dt
 import hashlib
 import json
@@ -499,7 +520,7 @@ else:
     )
 from mizu.errors import Denied, MizuError
 from mizu.fs import DIGEST
-from mizu.kernel.query import MAX_IN_VALUES
+from mizu.kernel.query import INTEGER_LIMIT, MAX_IN_VALUES
 from mizu.kernel.queue_query import MAX_CURSOR_CHARS, MAX_ROWS, query_queue
 
 import work_lineage
@@ -579,6 +600,7 @@ def _long_option_prefix(token: str, options: tuple[str, ...], *,
 
 _SINGLE_VALUE_SELECTOR_OPTIONS = (
     "--current-snapshot", "--open-request-result", "--deliveries-for",
+    "--change-cursor", "--limit",
 )
 
 
@@ -684,6 +706,12 @@ def parser(*, validate_status: bool = True) -> argparse.ArgumentParser:
                             help="Inspect one exact operator open-request result without delivery")
     cli_parser.add_argument("--status", choices=status_choices() if validate_status else None,
                             help="Filter fully replayed full-history views by current status")
+    cli_parser.add_argument("--changes", action="store_true",
+                            help="Show a bounded queue-backed incremental current-item view (pre-cutover advisory)")
+    cli_parser.add_argument("--change-cursor", metavar="TOKEN", default=None,
+                            help="With --changes, resume or poll from an opaque change cursor")
+    cli_parser.add_argument("--limit", type=int, default=None,
+                            help="With --changes, items per incremental page (1-64; default 25)")
     return cli_parser
 
 
@@ -2292,6 +2320,458 @@ def thread_audit_report(thread: dict | None, item: str) -> dict:
     return result
 
 
+
+CHANGES_VERSION = 1
+CHANGES_DEFAULT_LIMIT = 25
+CHANGES_LIMIT_MIN = 1
+CHANGES_LIMIT_MAX = 64
+CHANGES_OUTER_CURSOR_MAX_CHARS = 2048
+_CHANGES_SELECT = ["seq", "queue", "id", "author", "at", "deliver_at", "removed", "message"]
+_HEX32 = re.compile(r"[0-9a-f]{32}\Z")
+
+
+def _changes_check_limit(limit) -> int:
+    if limit is None:
+        return CHANGES_DEFAULT_LIMIT
+    if type(limit) is not int or not CHANGES_LIMIT_MIN <= limit <= CHANGES_LIMIT_MAX:
+        raise ConversionError(
+            f"change limit must be an integer in [{CHANGES_LIMIT_MIN}, {CHANGES_LIMIT_MAX}]")
+    return limit
+
+
+def _changes_check_generation(token) -> str:
+    if not isinstance(token, str) or ":" not in token:
+        raise ConversionError("invalid change cursor generation")
+    incarnation, _, counter_text = token.partition(":")
+    if _HEX32.fullmatch(incarnation) is None:
+        raise ConversionError("invalid change cursor generation")
+    try:
+        counter = int(counter_text)
+    except ValueError:
+        raise ConversionError("invalid change cursor generation") from None
+    if not 0 <= counter <= INTEGER_LIMIT or f"{incarnation}:{counter}" != token:
+        raise ConversionError("invalid change cursor generation")
+    return token
+
+
+def _changes_cursor_encode(*, after, fence, generation, view_at, last, inner, limit) -> str:
+    payload = {"v": CHANGES_VERSION, "after": after, "fence": fence,
+               "generation": generation, "view_at": view_at,
+               "last": last, "inner": inner, "limit": limit}
+    try:
+        raw = canonical(payload)
+    except (ValueError, TypeError, RecursionError) as exc:
+        raise ConversionError("change cursor cannot be encoded: " + bounded(exc)) from exc
+    token = base64.urlsafe_b64encode(raw).decode("ascii")
+    if len(token) > CHANGES_OUTER_CURSOR_MAX_CHARS:
+        raise ConversionError("change cursor exceeds its bound")
+    return token
+
+
+def _changes_cursor_decode(token) -> dict:
+    if not isinstance(token, str) or not token.strip() or len(token) > CHANGES_OUTER_CURSOR_MAX_CHARS:
+        raise ConversionError("invalid change cursor; full resync required")
+    try:
+        raw = base64.b64decode(token, altchars=b"-_", validate=True)
+        if base64.urlsafe_b64encode(raw).decode("ascii") != token:
+            raise ValueError("non-canonical cursor encoding")
+        payload = json.loads(raw.decode("utf-8"), parse_constant=reject_constant)
+    except (ValueError, TypeError, UnicodeError) as exc:
+        raise ConversionError("invalid change cursor; full resync required") from exc
+    if not isinstance(payload, dict) or set(payload) != {
+            "v", "after", "fence", "generation", "view_at", "last", "inner", "limit"}:
+        raise ConversionError("invalid change cursor; full resync required")
+    if canonical(payload) != raw:
+        raise ConversionError("invalid change cursor; full resync required")
+    if type(payload["v"]) is not int or payload["v"] != CHANGES_VERSION:
+        raise ConversionError("unsupported change cursor version; full resync required")
+    after, fence = payload["after"], payload["fence"]
+    last, inner, limit = payload["last"], payload["inner"], payload["limit"]
+    if (type(after) is not int or type(fence) is not int
+            or not 0 <= after <= INTEGER_LIMIT or not 0 <= fence <= INTEGER_LIMIT):
+        raise ConversionError("invalid change cursor; full resync required")
+    if type(limit) is not int or not CHANGES_LIMIT_MIN <= limit <= CHANGES_LIMIT_MAX:
+        raise ConversionError("invalid change cursor; full resync required")
+    if type(last) is not int or not 0 <= last <= INTEGER_LIMIT:
+        raise ConversionError("invalid change cursor; full resync required")
+    if fence == 0:
+        if inner is not None or payload["view_at"] is not None or last != after:
+            raise ConversionError("invalid change cursor; full resync required")
+    else:
+        if not after < fence or not after < last <= fence:
+            raise ConversionError("invalid change cursor; full resync required")
+        if (not isinstance(inner, str) or not 1 <= len(inner) <= MAX_CURSOR_CHARS
+                or not inner.strip()):
+            raise ConversionError("invalid change cursor; full resync required")
+        timestamp(payload["view_at"], "change cursor view_at")
+    _changes_check_generation(payload["generation"])
+    return payload
+
+
+def _changes_validate_global_page(page, *, bound) -> None:
+    if (not isinstance(page, dict) or not isinstance(page.get("rows"), list)
+            or len(page["rows"]) > bound or "next" not in page or "more" not in page
+            or "pending" not in page):
+        raise ConversionError("malformed work change query page")
+    stamp = page.get("view_at")
+    timestamp(stamp, "work change query view_at")
+    gen = page.get("generation")
+    _changes_check_generation(gen)
+    hw = page.get("high_water")
+    if type(hw) is not int or not 0 <= hw <= INTEGER_LIMIT:
+        raise ConversionError("malformed work change query window")
+    nxt = page["next"]
+    if nxt is None:
+        if page.get("pending") is not False or page.get("more") is not False:
+            raise ConversionError("work change query page is not exhausted")
+    else:
+        if (not isinstance(nxt, str) or not 1 <= len(nxt) <= MAX_CURSOR_CHARS
+                or not nxt.strip() or page.get("pending") is not True or page.get("more") is not None):
+            raise ConversionError("invalid work change query continuation")
+
+
+def _changes_validate_row(raw, *, view_at, after, fence, schema) -> tuple[int, str]:
+    if not isinstance(raw, dict):
+        raise ConversionError("work change row is not an object")
+    seq, identifier = raw.get("seq"), raw.get("id")
+    if type(seq) is not int or not 1 <= seq <= INTEGER_LIMIT:
+        raise ConversionError("malformed work change sequence")
+    if not isinstance(identifier, str) or not MESSAGE_ID.fullmatch(identifier):
+        raise ConversionError("malformed work change message id")
+    if not after < seq <= fence:
+        raise ConversionError("work change row is outside its window")
+    removed, message = raw.get("removed"), raw.get("message")
+    if removed is not False or message is None:
+        raise ConversionError("work change window has a removal or pending row")
+    created_at = timestamp(raw.get("at"), "work change event at")
+    if created_at > timestamp(view_at, "work change query view_at"):
+        raise ConversionError("work change event is after its pinned view")
+    deliver_at = raw.get("deliver_at")
+    if deliver_at is not None:
+        due = timestamp(deliver_at, "work change deliver_at")
+        if due > timestamp(view_at, "work change query view_at"):
+            raise ConversionError("work change window has a pending delayed row")
+    if not isinstance(message, dict) or set(message) != {"body", "refs"}:
+        raise ConversionError("malformed work change message")
+    refs = message["refs"]
+    if (not isinstance(refs, list) or any(
+            not isinstance(ref, str) or not MESSAGE_ID.fullmatch(ref) for ref in refs)):
+        raise ConversionError("malformed work change message refs")
+    row = check_row({"seq": seq, "id": identifier, "author": raw.get("author"),
+                     "at": raw.get("at"), "queue": raw.get("queue"),
+                     "removed": removed, **message}, 0,
+                    require_author=True)
+    try:
+        body = checked_body(row, schema)
+    except ConversionError as exc:
+        raise ConversionError("malformed work change event: " + bounded(exc)) from exc
+    candidate = body.get("item")
+    if not isinstance(candidate, str) or not ITEM_ID.fullmatch(candidate):
+        raise ConversionError("work change event has an unknown item")
+    return seq, candidate
+
+
+def _changes_scope_latest_seq(queue_query, item, *, after, fence, pinned_generation,
+                              pinned_view_at, schema) -> int:
+    if not isinstance(item, str) or not ITEM_ID.fullmatch(item):
+        raise ConversionError("malformed work item id")
+    request = {"queue": QUEUE, "query": {
+        "scope": {"field": "body.item", "value": item},
+        "where": {"op": "and", "args": [
+            {"op": "gt", "field": "seq", "value": after},
+            {"op": "le", "field": "seq", "value": fence}]},
+        "select": list(_CHANGES_SELECT), "limit": 1}}
+    try:
+        page = queue_query(request)
+    except Denied as exc:
+        raise ConversionError("work change scope query unavailable: " + bounded(exc)) from exc
+    if (not isinstance(page, dict) or not isinstance(page.get("rows"), list)
+            or len(page["rows"]) > 1 or "next" not in page or "more" not in page
+            or "pending" not in page):
+        raise ConversionError("malformed work change scope query page")
+    stamp = page.get("view_at")
+    timestamp(stamp, "work change scope query view_at")
+    gen, hw = page.get("generation"), page.get("high_water")
+    _changes_check_generation(gen)
+    if type(hw) is not int or hw != fence:
+        raise ConversionError("work change window moved during its scan")
+    if gen != pinned_generation:
+        raise ConversionError("work content generation changed; full resync required")
+    nxt = page.get("next")
+    if nxt is None:
+        if page.get("pending") is not False or page.get("more") is not False:
+            raise ConversionError("work change scope query page is not exhausted")
+    else:
+        if (not isinstance(nxt, str) or not 1 <= len(nxt) <= MAX_CURSOR_CHARS
+                or not nxt.strip() or page.get("pending") is not True or page.get("more") is not None):
+            raise ConversionError("invalid work change scope query continuation")
+    rows = page["rows"]
+    if not rows:
+        raise ConversionError("work change window has a gap, tombstone or removal")
+    seq, scope_item = _changes_validate_row(
+        rows[0], view_at=pinned_view_at, after=after, fence=fence, schema=schema)
+    if scope_item != item:
+        raise ConversionError("work change scope query does not match its item")
+    return seq
+
+
+def _changes_fenced_query(queue_query, fence, pinned_generation, pinned_view_at):
+    pinned_time = timestamp(pinned_view_at, "pinned work change view_at")
+
+    def fenced(request):
+        if not isinstance(request, dict) or request.get("queue") != QUEUE:
+            try:
+                return queue_query(request)
+            except Denied as exc:
+                raise ConversionError("work dependency query unavailable: " + bounded(exc)) from exc
+        query = request.get("query")
+        if not isinstance(query, dict):
+            raise ConversionError("malformed fenced work query")
+        where = query.get("where")
+        selected = query.get("select")
+        if not isinstance(selected, list) or any(not isinstance(field, str) for field in selected):
+            raise ConversionError("malformed fenced work query selection")
+        if "deliver_at" not in selected:
+            selected = [*selected, "deliver_at"]
+        fence_bound = {"op": "le", "field": "seq", "value": fence}
+        if where is None:
+            new_where = fence_bound
+        elif (isinstance(where, dict) and where.get("op") == "and"
+                and isinstance(where.get("args"), list)):
+            new_where = {"op": "and", "args": [*where["args"], fence_bound]}
+        else:
+            new_where = {"op": "and", "args": [where, fence_bound]}
+        fenced_request = {**request, "query": {**query, "where": new_where,
+                                                   "select": selected}}
+        try:
+            page = queue_query(fenced_request)
+        except Denied as exc:
+            raise ConversionError("work fenced query unavailable: " + bounded(exc)) from exc
+        _changes_validate_global_page(page, bound=MAX_ROWS)
+        if page.get("generation") != pinned_generation or page.get("high_water") != fence:
+            raise ConversionError("work content generation changed; full resync required")
+        for row in page["rows"]:
+            if (not isinstance(row, dict) or type(row.get("seq")) is not int
+                    or not 1 <= row["seq"] <= fence
+                    or row.get("removed") is not False or row.get("message") is None):
+                raise ConversionError("work fenced replay has an invalid, removed or pending row")
+            if timestamp(row.get("at"), "work fenced event at") > pinned_time:
+                raise ConversionError("work fenced replay has an event after the pinned view")
+            deliver_at = row.get("deliver_at")
+            if deliver_at is not None and timestamp(deliver_at, "work fenced deliver_at") > pinned_time:
+                raise ConversionError("work fenced replay has a row not due at the pinned view")
+        return page
+    return fenced
+
+
+def _changes_pinned_message_lookup(message_lookup, pinned_view_at):
+    if message_lookup is None:
+        return None
+    pinned_time = timestamp(pinned_view_at, "pinned work change view_at")
+
+    def lookup(message_id):
+        message = message_lookup(message_id)
+        if message is None:
+            return None
+        if not isinstance(message, dict) or (
+                "removed" in message and message["removed"] is not False):
+            raise ConversionError("work dependency message is malformed or removed")
+        if timestamp(message.get("at"), "work dependency message at") > pinned_time:
+            raise ConversionError("work dependency message is after the pinned view")
+        deliver_at = message.get("deliver_at")
+        if deliver_at is not None and timestamp(deliver_at, "work dependency deliver_at") > pinned_time:
+            raise ConversionError("work dependency message is not due at the pinned view")
+        return message
+
+    return lookup
+
+
+def _changes_replay_one(item, fence, pinned_generation, pinned_view_at, queue_query, schema, *,
+                        snapshot_lookup=None, message_lookup=None):
+    fenced = _changes_fenced_query(queue_query, fence, pinned_generation, pinned_view_at)
+    pinned_message_lookup = _changes_pinned_message_lookup(message_lookup, pinned_view_at)
+    try:
+        thread = project_thread(fenced, item, schema,
+                                snapshot_lookup=snapshot_lookup,
+                                message_lookup=pinned_message_lookup)
+    except Denied as exc:
+        raise ConversionError("work fenced replay unavailable: " + bounded(exc)) from exc
+    if thread is None:
+        raise ConversionError("work change item has no validated thread as of its fence")
+    return thread
+
+
+def changes_page(queue_query, schema, *, cursor=None, limit=None,
+                 snapshot_lookup=None, message_lookup=None) -> dict:
+    """Return one bounded page-local current-item page as of a pinned fence.
+
+    Each response scans exactly one bounded global ``work`` queue page
+    (``seq > after`` and ``seq <= INTEGER_LIMIT``, ``limit`` rows) plus at most
+    one bounded exact ``body.item`` scope probe per scanned row and one fenced
+    thread replay per emitted latest. The outer cursor is advisory and
+    unauthenticated (kernel continuations stay authenticated; userland holds no
+    fence key). Malformed, out-of-range, limit-mismatched or
+    generation-mismatched cursors fail closed. Because completed outer
+    checkpoints are unauthenticated, a manually altered token may select a
+    different watermark; reuse emitted tokens verbatim and never treat them as
+    proof of source coverage. The store-backed ``mizu work-items --changes`` scan remains
+    authoritative; this view is pre-cutover and advisory and establishes no
+    parity or cutover. Coverage is page-local only; ``source_coverage_proved``
+    stays false and no total is reported before the pinned scan ends.
+    """
+    bound = _changes_check_limit(limit)
+    if cursor is None:
+        after = 0
+        prior_generation = None
+        pinned_fence = None
+        pinned_view_at = None
+        prior_last = None
+        inner = None
+        input_cursor = None
+        fresh = True
+        completed_resume = False
+    else:
+        decoded = _changes_cursor_decode(cursor)
+        if decoded["limit"] != bound:
+            raise ConversionError("change cursor limit does not match --limit; full resync required")
+        input_cursor = cursor
+        if decoded["fence"] == 0:
+            after = decoded["after"]
+            prior_generation = decoded["generation"]
+            pinned_fence = None
+            pinned_view_at = None
+            prior_last = None
+            inner = None
+            fresh = True
+            completed_resume = True
+        else:
+            after = decoded["after"]
+            pinned_fence = decoded["fence"]
+            pinned_generation = decoded["generation"]
+            pinned_view_at = decoded["view_at"]
+            prior_last = decoded["last"]
+            inner = decoded["inner"]
+            fresh = False
+            completed_resume = False
+    if type(after) is not int or not 0 <= after <= INTEGER_LIMIT:
+        raise ConversionError("invalid change watermark")
+    where = {"op": "and", "args": [
+        {"op": "gt", "field": "seq", "value": after},
+        {"op": "le", "field": "seq", "value": INTEGER_LIMIT}]}
+    base = {"queue": QUEUE, "query": {
+        "where": where, "select": list(_CHANGES_SELECT), "limit": bound}}
+    request = dict(base) if inner is None else {**base, "cursor": inner}
+    try:
+        page = queue_query(request)
+    except Denied as exc:
+        if inner is not None:
+            raise ConversionError(
+                "work content generation changed; full resync required: " + bounded(exc)) from exc
+        raise ConversionError("work change query unavailable: " + bounded(exc)) from exc
+    _changes_validate_global_page(page, bound=bound)
+    scan_view_at = page["view_at"]
+    scan_generation = page["generation"]
+    scan_fence = page["high_water"]
+    if not 0 <= scan_fence <= INTEGER_LIMIT or after > scan_fence:
+        raise ConversionError("invalid change cursor; full resync required")
+    if fresh:
+        if completed_resume:
+            if scan_generation != prior_generation:
+                raise ConversionError("work content generation changed; full resync required")
+        pinned_generation_value = scan_generation
+        pinned_fence_value = scan_fence
+        pinned_view_at_value = scan_view_at
+        expected_first = scan_fence
+    else:
+        if scan_view_at != pinned_view_at:
+            raise ConversionError("work change query view moved during its scan")
+        if scan_generation != pinned_generation or scan_fence != pinned_fence:
+            if scan_generation != pinned_generation:
+                raise ConversionError("work content generation changed; full resync required")
+            raise ConversionError("work change window moved during its scan")
+        pinned_generation_value = pinned_generation
+        pinned_fence_value = pinned_fence
+        pinned_view_at_value = pinned_view_at
+        expected_first = prior_last - 1
+    rows = page["rows"]
+    if not rows:
+        if after != scan_fence:
+            raise ConversionError("work change window has a gap, tombstone or removal")
+        if page["next"] is not None:
+            raise ConversionError("work change window has a gap, tombstone or removal")
+        window_complete = True
+        has_more = False
+        last_scanned = after
+        validated: list[tuple[int, str]] = []
+    else:
+        validated = []
+        previous = None
+        for index, raw in enumerate(rows):
+            seq, item = _changes_validate_row(
+                raw, view_at=scan_view_at, after=after, fence=scan_fence, schema=schema)
+            if index == 0:
+                if seq != expected_first:
+                    raise ConversionError("work change window has a gap, tombstone or removal")
+            else:
+                assert previous is not None
+                if seq != previous - 1:
+                    raise ConversionError("work change window has a gap, tombstone or removal")
+            validated.append((seq, item))
+            previous = seq
+        last_scanned = validated[-1][0]
+        if page["next"] is None:
+            if last_scanned != after + 1:
+                raise ConversionError("work change window has a gap, tombstone or removal")
+            window_complete = True
+            has_more = False
+        else:
+            window_complete = False
+            has_more = True
+    scope_cache: dict[str, int] = {}
+    items: list[dict] = []
+    for seq, item in validated:
+        if item in scope_cache:
+            latest_seq = scope_cache[item]
+        else:
+            latest_seq = _changes_scope_latest_seq(
+                queue_query, item, after=after, fence=scan_fence,
+                pinned_generation=scan_generation, pinned_view_at=scan_view_at,
+                schema=schema)
+            scope_cache[item] = latest_seq
+        if latest_seq < seq:
+            raise ConversionError("work change scope index omitted a scanned event")
+        if latest_seq != seq:
+            continue
+        thread = _changes_replay_one(item, scan_fence, scan_generation, scan_view_at,
+                                     queue_query, schema, snapshot_lookup=snapshot_lookup,
+                                     message_lookup=message_lookup)
+        current = thread["item"]
+        entry: dict = {"item": item, "current": current, "latest_seq": seq}
+        seal = thread.get("seal_event")
+        if seal is not None:
+            entry["seal_event"] = seal
+        items.append(entry)
+        if len(items) > bound:
+            raise ConversionError("work change page exceeds its bound")
+    if len(validated) > bound or len(items) > bound:
+        raise ConversionError("work change page exceeds its bound")
+    if window_complete:
+        next_cursor = _changes_cursor_encode(
+            after=scan_fence, fence=0, generation=scan_generation,
+            view_at=None, last=scan_fence, inner=None, limit=bound)
+    else:
+        native_next = page["next"]
+        assert isinstance(native_next, str) and native_next.strip()
+        next_cursor = _changes_cursor_encode(
+            after=after, fence=pinned_fence_value, generation=pinned_generation_value,
+            view_at=pinned_view_at_value, last=last_scanned, inner=native_next, limit=bound)
+    return {"coverage": "bounded_window_page_only", "source_coverage_proved": False,
+            "advisory": True, "pre_cutover": True, "store_authoritative": True,
+            "after": after, "fence": scan_fence, "high_water": scan_fence,
+            "generation": scan_generation, "view_at": scan_view_at,
+            "items": items, "has_more": has_more, "window_complete": window_complete,
+            "cursor": input_cursor, "next_cursor": next_cursor, "limit": bound}
+
 _OPEN_REQUEST_QUERY_FIELDS = frozenset({
     "seq", "queue", "id", "author", "at", "deliver_at", "removed", "message",
 })
@@ -3187,6 +3667,33 @@ def main(argv: list[str] | None = None) -> int:
                 and not args.catalog and not args.catalog_summary and not args.open_requests):
             raise ConversionError(
                 "--item cannot be combined with --pages outside catalog, catalog-summary or open-requests mode")
+        changes_mode = bool(getattr(args, "changes", False) or getattr(args, "change_cursor", None) is not None)
+        if getattr(args, "change_cursor", None) is not None and not getattr(args, "changes", False):
+            raise ConversionError("--change-cursor requires --changes")
+        if getattr(args, "limit", None) is not None and not changes_mode:
+            raise ConversionError("--limit requires --changes")
+        if changes_mode:
+            if (args.item is not None or args.catalog or args.catalog_summary or args.status is not None
+                    or args.deliveries or args.deliveries_for is not None or args.delivery_audit
+                    or args.global_delivery_audit or getattr(args, "summary_only", False)
+                    or args.inventory_summary or args.thread_audit
+                    or args.object_wait_liveness or args.object_wait_resolution_plan
+                    or args.outside_fact_liveness or args.outside_fact_resolution_plan
+                    or args.code_change_resolution_plan or args.current_snapshot is not None
+                    or args.wait_results or args.open_requests
+                    or args.open_request_result is not None or args.pages is not None):
+                raise ConversionError(
+                    "--changes cannot be combined with --item, --catalog, --catalog-summary, "
+                    "--status, --deliveries, --deliveries-for, --delivery-audit, "
+                    "--global-delivery-audit, --summary-only, --inventory-summary, "
+                    "--thread-audit, --object-wait-liveness, --object-wait-resolution-plan, "
+                    "--outside-fact-liveness, --outside-fact-resolution-plan, "
+                    "--code-change-resolution-plan, --current-snapshot, --wait-results, "
+                    "--open-requests, --open-request-result or --pages")
+            if args.limit is not None and (
+                    type(args.limit) is not int or not CHANGES_LIMIT_MIN <= args.limit <= CHANGES_LIMIT_MAX):
+                raise ConversionError(
+                    f"--limit must be an integer in [{CHANGES_LIMIT_MIN}, {CHANGES_LIMIT_MAX}]")
         max_history_pages = sys.maxsize // MAX_QUERY_PAGES_PER_BUDGET
         pages = integer(args.pages if args.pages is not None else MAX_PAGES,
                         1, max_history_pages, "--pages")
@@ -3229,7 +3736,13 @@ def main(argv: list[str] | None = None) -> int:
                 if queue_declaration is None or not allows(queue_declaration.read, actor):
                     raise ConversionError("open request/result queue read access is unavailable")
 
-        if args.open_request_result is not None:
+        if changes_mode:
+            report = changes_page(
+                queue_query, schema, cursor=args.change_cursor,
+                limit=args.limit, snapshot_lookup=snapshot_lookup,
+                message_lookup=message_lookup)
+            output = {"project": args.project, "changes": report}
+        elif args.open_request_result is not None:
             require_open_request_reads()
             output = {"project": args.project,
                       "open_request_result": open_request_result_report(

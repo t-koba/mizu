@@ -541,10 +541,12 @@ nothing here specially.
   `python3 examples/development/work_view.py PROJECT --item wi_<32hex> --outside-fact-resolution-plan`,
   `python3 examples/development/work_view.py PROJECT --item wi_<32hex> --code-change-resolution-plan --current-snapshot SNAPSHOT_ID`,
   `python3 examples/development/work_view.py PROJECT --item wi_<32hex> --wait-results`,
-  `python3 examples/development/work_view.py PROJECT --item wi_<32hex> --open-requests [--pages N]`, or
-  `python3 examples/development/work_view.py PROJECT --open-request-result REQUEST_ID`.
-  `--current-snapshot`, `--open-request-result`, and `--deliveries-for` each accept one
-  exact selector value; repeated occurrences are rejected before project or queue access.
+  `python3 examples/development/work_view.py PROJECT --item wi_<32hex> --open-requests [--pages N]`,
+  `python3 examples/development/work_view.py PROJECT --open-request-result REQUEST_ID`, or
+  `python3 examples/development/work_view.py PROJECT --changes [--change-cursor TOKEN] [--limit N]`.
+  `--current-snapshot`, `--open-request-result`, `--deliveries-for`, `--change-cursor`,
+  and `--limit` each accept one exact selector value; repeated occurrences are rejected
+  before project or queue access.
   The default global and `--status` views return rows from the bounded full-history
   replay with `coverage: replayed_work_items_only`,
   `source_coverage_proved: false`, and `replay_page_budget` (the requested
@@ -668,6 +670,33 @@ nothing here specially.
   facts and claims no acknowledgement or delivery. Only `--pages` may be combined
   with it; `--status` and every other view flag are refused. Reads are
   non-consuming and not one atomic snapshot; rerun before acting.
+  `--changes` is a read-only pre-cutover advisory page-local incremental view:
+  `python3 examples/development/work_view.py PROJECT --changes [--change-cursor TOKEN] [--limit N]`.
+  Each response scans one bounded global `work` page (`seq > after`,
+  `seq <= INTEGER_LIMIT`, `limit` rows, 1-64, default 25) under a fixed fence;
+  in-progress pages resume through the native continuation. The versioned outer
+  cursor carries the watermark, fence, content generation, pinned view time,
+  last sequence, continuation and limit. Completed checkpoints retain their
+  generation, so retroactive changes between polls refuse; even a full resync
+  cannot recover expired queue gaps. Each row is checked with a bounded exact
+  `body.item` scope probe and emitted only if it is the latest event in the
+  window. Selected threads and work-queue dependencies replay through the same
+  fence and original visibility time; rows that become due later fail closed.
+  Other queue facts used in replay are not one atomic cross-queue snapshot.
+  Items contain only the validated current projection, item id and latest seq
+  (plus a direct seal when present), including terminal states. `has_more`
+  follows sequence pagination even when a page coalesces to no items;
+  `window_complete` marks the end of the pinned window; this view never
+  computes or reports a total. Appends above the fence belong to the next poll; identical
+  in-progress cursors return identical pages; resume with the same `--limit`.
+  The outer cursor is advisory and unauthenticated. Malformed or
+  generation-stale cursors fail closed, but a manually altered completed
+  checkpoint may select a different watermark; reuse emitted tokens verbatim
+  and never treat them as proof of source coverage. Coverage is page-local only with
+  `coverage: bounded_window_page_only`, `source_coverage_proved: false`, and
+  `store_authoritative: true`. The store-backed `mizu work-items --changes`
+  scan remains authoritative; no parity or cutover is claimed. This mode cannot
+  be combined with another view flag or `--pages`.
   `--thread-audit` requires one `--item` and excludes other view modes. It
   returns a body-free `thread_audit` summary containing current revision/status,
   event count and exact event ids/sequences/refs/kind/revision/status, plus the

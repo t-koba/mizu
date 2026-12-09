@@ -6149,6 +6149,9 @@ class PageRules(unittest.TestCase):
             ("--deliveries-for", ["--item", ITEM_A, "--deliveries",
                                    "--deliveries-for=role:worker",
                                    "--deliveries-f", "role:operator"]),
+            ("--change-cursor", ["--changes", "--change-cursor", "one",
+                                  "--change-cursor=two"]),
+            ("--limit", ["--changes", "--limit", "1", "--limit=2"]),
         )
         for selector, options in cases:
             with self.subTest(selector=selector):
@@ -6176,9 +6179,38 @@ class PageRules(unittest.TestCase):
         request = parser.parse_args(["sample", "--open-request-res", "1" * 32])
         target = parser.parse_args([
             "sample", "--item", ITEM_A, "--deliveries", "--deliveries-f", "role:worker"])
+        changes = parser.parse_args([
+            "sample", "--changes", "--change-cursor", "token", "--limit", "2"])
         self.assertEqual(snapshot.current_snapshot, "a" * 64)
         self.assertEqual(request.open_request_result, "1" * 32)
         self.assertEqual(target.deliveries_for, "role:worker")
+        self.assertTrue(changes.changes)
+        self.assertEqual(changes.change_cursor, "token")
+        self.assertEqual(changes.limit, 2)
+
+    def test_changes_mode_conflicts_fail_before_queue_access(self):
+        cases = (
+            (["--changes", "--item", ITEM_A], "cannot be combined"),
+            (["--change-cursor", "token"], "requires --changes"),
+            (["--limit", "1"], "requires --changes"),
+        )
+        for options, message in cases:
+            with self.subTest(options=options):
+                output, errors = io.StringIO(), io.StringIO()
+                with (
+                    patch.object(VIEW, "declaration",
+                                 side_effect=AssertionError("queue setup")) as declaration,
+                    patch.object(VIEW, "query_queue",
+                                 side_effect=AssertionError("queue read")) as query,
+                    contextlib.redirect_stdout(output),
+                    contextlib.redirect_stderr(errors),
+                ):
+                    code = VIEW.main(["sample", *options])
+                self.assertEqual(code, 1)
+                self.assertEqual(output.getvalue(), "")
+                self.assertIn(message, errors.getvalue())
+                declaration.assert_not_called()
+                query.assert_not_called()
 
     def test_repeated_item_preflight_recognizes_argparse_long_option_prefixes(self):
         cases = (
