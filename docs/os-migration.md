@@ -279,13 +279,17 @@ message bodies for replay. Neither kind of view proves source-wide delivery or
 acknowledgement coverage. Consequently,
 `work_view.py` still does not provide the full store-backed CLI inventory,
 source-wide event-delivery and complete acknowledgement summaries, or audit/repair
-interface. `work_view.py --item` replays one exact known thread but does not
-enumerate current closed items: the `work` queue exposes only its `item`
-query index, while `work_catalog` is an advisory active-candidate index.
-The separate `--inventory-summary` is aggregate-only (`replayed_work_items_only`,
-`source_coverage_proved=false`): it reports counts, not closed-item rows.
-Neither that aggregate, exact-ID replay nor catalog counts replace the
-store-backed paged closed inventory. The store-backed
+interface. `work_view.py --status` returns status-filtered rows from its
+bounded full-history replay with `source_coverage_proved=false`; it is not
+a status-indexed page of closed items, and its scan cost follows retained
+history. The fast `--item` mode replays one exact known thread; the `work`
+queue exposes only its `item` query index, while `work_catalog` is an advisory
+active-candidate index. The separate `--inventory-summary` is aggregate-only
+(`replayed_work_items_only`, `source_coverage_proved=false`): it reports
+counts, not closed-item rows. These modes do not provide the store-backed
+paged closed inventory: the full-history path must replay history, while
+the fast item and catalog lookups cannot discover unknown closed IDs. The
+store-backed
 `mizu work-items PROJECT --changes` scan has no queue-backed incremental
 equivalent yet. The store selects current
 items by indexed `change_seq` beneath a fixed high-water fence; `query_queue`
