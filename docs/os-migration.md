@@ -311,16 +311,18 @@ and uses only the declared `work_open_requests.body.item` index, with an exhaust
 stable-view non-consuming query bounded by `--pages` (default 64, maximum 64).
 It validates every live immediate operator request against that exact item and
 reports request ids, sequence/time, expected revision and reason, plus the
-request's deterministic result id and a validated live outcome when present.
+request's deterministic result id and any live result bound to that request.
 It also returns `thread_found` and the current revision/status from that exact
 replayed thread when present; false/null means no thread was observed in that
 read, not source absence. Current state does not establish that a separate
-result was written. Each live result is checked with the existing planner
-against the request and exact replayed work thread. A refusal carrying
-`observed_rev` must name a revision in that replayed history; `nonblocked` must
-also match a nonblocked status at the historical revision. Valid historical
-refusals remain visible after later thread advances. A `missing` result or exact
-index miss does not prove historical or source absence. A missing result is
+result was written. When a thread is present, refusal results carrying
+`observed_rev` must name a revision in its history; `nonblocked` must match a
+nonblocked status at that historical revision. Valid historical refusals remain
+visible after later thread advances. Without a thread, `result_state: live`
+means a live request-bound result was observed; its refusal outcome and
+`observed_rev` are not verified against history. The
+`missing` refusal outcome and an exact-index miss do not prove historical or
+source absence. A missing result is
 reported only as `result_state: not_present_at_read`, never inferred to be
 pending or absent from the source. The report uses
 `coverage: exact_item_request_index_only` and `source_coverage_proved: false`;
@@ -329,14 +331,18 @@ unexhausted evidence refuses the whole output. Request-index, result and work
 thread observations are non-consuming but not atomic; rerun before acting. The
 mode does not submit, acknowledge or remove messages, or change work state or
 runtime authority. The separate operator-only `--open-request-result REQUEST_ID`
-mode reads one exact live open request and its deterministic result id, replaying
-the request's exact work thread and validating a live result with the existing
-planner. A refusal carrying `observed_rev` must name a revision in that replay;
-`nonblocked` must also match a nonblocked status at that historical revision.
-A later thread advance does not invalidate a valid historical refusal. A
-`missing` refusal or exact-index miss is not proof of historical or source-wide
-absence. It reports the request item/revision, current thread revision/status
-when present, and either a validated result summary or
+mode reads one exact live open request and its deterministic result id,
+replaying the request's exact work thread. It validates the exact request/result
+binding. When the replayed
+thread is present, a refusal carrying `observed_rev` must name a revision in
+that history, and `nonblocked` must match a nonblocked status there. A later
+thread advance does not invalidate a valid historical refusal. If no thread
+is found, `result_state: live` means a live request-bound result was observed;
+its refusal outcome and `observed_rev` are not verified against history. The
+`missing` refusal outcome, `thread_found: false`, and
+an exact-index miss do not prove historical or source-wide absence. It reports
+the request item/revision, current thread revision/status
+when present, and either a live request-bound result summary or
 `result_state: not_present_at_read`; the latter is not an inference of pending
 work or source absence. Coverage is limited to those exact ids and the selected
 thread, with `source_coverage_proved: false`. The bounded work/request/result

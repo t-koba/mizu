@@ -1979,7 +1979,7 @@ class WorkView(DevelopmentWorkFixture):
         self.assertEqual(conflict.stdout, "")
         self.assertIn("cannot be combined", conflict.stderr)
 
-    def test_open_request_views_reject_refusal_claims_contradicted_by_thread(self):
+    def test_open_request_views_scope_refusal_checks_to_found_thread(self):
         policy = (ROOT / "examples" / "development" / "queues.toml").read_text(encoding="utf-8")
         start = policy.index("[queues.work_open_requests]")
         end = policy.index("[queues.work_wait_results]", start)
@@ -2055,6 +2055,47 @@ class WorkView(DevelopmentWorkFixture):
         requests_report = json.loads(per_item.stdout)["open_requests"]
         self.assertEqual(len(requests_report["requests"]), 1)
         self.assertEqual(requests_report["requests"][0]["result"]["outcome"], "nonblocked")
+
+        # Without an exact work thread, the request/result binding is still
+        # reportable, but its refusal claim cannot be checked against history. The
+        # exact miss is not source-absence evidence.
+        orphan_item = "wi_" + "9" * 32
+        orphan_id = "7" * 32
+        result_for(orphan_item, orphan_id, 1, "stale", 2)
+        queues = ("work", requests.REQUESTS, requests.RESULTS)
+        heads = {name: queue._stored_head(name) for name in queues}
+        deliveries = {name: {seq: queue.delivered(name, seq, "operator")
+                             for seq in range(1, heads[name] + 1)} for name in queues}
+        source_records = self.store.current_items()
+        self.assertFalse(any(record["id"] == orphan_item for record in source_records))
+        for args in (("--open-request-result", orphan_id),
+                     ("--item", orphan_item, "--open-requests")):
+            with self.subTest(args=args):
+                output = self.view(*args)
+                self.assertEqual(output.returncode, 0, output.stderr)
+                report = json.loads(output.stdout)
+                if args[0] == "--open-request-result":
+                    detail = report["open_request_result"]
+                    result_state, result_summary = detail["result_state"], detail["result"]
+                else:
+                    detail = report["open_requests"]
+                    self.assertEqual(len(detail["requests"]), 1)
+                    request_result = detail["requests"][0]
+                    result_state = request_result["result_state"]
+                    result_summary = request_result["result"]
+                self.assertFalse(detail["thread_found"])
+                self.assertIsNone(detail["current"])
+                self.assertFalse(detail["source_coverage_proved"])
+                self.assertEqual(result_state, "live")
+                self.assertEqual(result_summary["id"], requests.result_id(orphan_id))
+                self.assertEqual(result_summary["outcome"], "stale")
+                self.assertEqual(result_summary["observed_rev"], 2)
+
+        self.assertEqual({name: queue._stored_head(name) for name in queues}, heads)
+        self.assertEqual({name: {seq: queue.delivered(name, seq, "operator")
+                                 for seq in range(1, heads[name] + 1)} for name in queues},
+                         deliveries)
+        self.assertEqual(self.store.current_items(), source_records)
 
     def test_open_requests_inventory_is_exact_bounded_and_non_consuming(self):
         policy = (ROOT / "examples" / "development" / "queues.toml").read_text(encoding="utf-8")
