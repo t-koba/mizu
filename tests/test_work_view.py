@@ -2467,6 +2467,24 @@ class WorkView(DevelopmentWorkFixture):
             return item
 
         item = blocked_item("open-requests-main")
+        empty_names = ("work", requests.REQUESTS, requests.RESULTS)
+        empty_heads = {name: queue._stored_head(name) for name in empty_names}
+        empty_delivery = self.project.root / "queues" / "work" / "delivery"
+        empty_before = {path: path.read_bytes() for path in empty_delivery.rglob("*.json")}
+        empty_record = self.store.current(item)
+        empty_result = self.view("--item", item, "--open-requests")
+        self.assertEqual(empty_result.returncode, 0, empty_result.stderr)
+        empty = json.loads(empty_result.stdout)["open_requests"]
+        self.assertEqual(empty["coverage"], "exact_item_request_index_only")
+        self.assertIs(empty["source_coverage_proved"], False)
+        self.assertTrue(empty["thread_found"])
+        self.assertEqual(empty["current"], {"rev": 3, "status": "blocked"})
+        self.assertEqual(empty["request_count"], 0)
+        self.assertEqual(empty["requests"], [])
+        self.assertEqual({name: queue._stored_head(name) for name in empty_names}, empty_heads)
+        self.assertEqual({path: path.read_bytes() for path in empty_delivery.rglob("*.json")},
+                         empty_before)
+        self.assertEqual(self.store.current(item), empty_record)
         other_item = blocked_item("open-requests-other")
         pending_id, stale_id, other_id = "a" * 32, "b" * 32, "c" * 32
         pending = queue.append(
