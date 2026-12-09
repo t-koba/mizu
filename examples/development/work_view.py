@@ -540,6 +540,31 @@ class ItemAction(argparse.Action):
                 getattr(namespace, "_item_occurrences", 0) + 1)
 
 
+_SINGLE_ITEM_VIEW_OPTIONS = (
+    "--catalog-summary", "--catalog", "--wait-results",
+    "--open-requests", "--thread-audit",
+)
+
+
+def _repeated_item_view(argv: list[str] | None) -> str | None:
+    """Return a single-item view flag on repeated selectors before parser setup."""
+    arguments = sys.argv[1:] if argv is None else argv
+    seen_modes: set[str] = set()
+    item_count = 0
+    for token in arguments:
+        if token == "--":
+            break
+        if token in ("-h", "--help"):
+            return None
+        if token == "--item" or token.startswith("--item="):
+            item_count += 1
+        elif token in _SINGLE_ITEM_VIEW_OPTIONS:
+            seen_modes.add(token)
+    if item_count < 2:
+        return None
+    return next((mode for mode in _SINGLE_ITEM_VIEW_OPTIONS if mode in seen_modes), None)
+
+
 def parser() -> argparse.ArgumentParser:
     cli_parser = Parser(description="Operator-only proof reader for declared work messages.")
     cli_parser.add_argument("project", help="Managed project name")
@@ -2855,7 +2880,13 @@ def catalog_summary_report(catalog: dict, scope: str, page_limit: int) -> dict:
 
 def main(argv: list[str] | None = None) -> int:
     try:
+        repeated_item_view = _repeated_item_view(argv)
+        if repeated_item_view is not None:
+            raise ConversionError(f"{repeated_item_view} accepts only one --item")
         args = parser().parse_args(argv)
+        if (args.catalog or args.catalog_summary) and getattr(args, "_item_occurrences", 0) > 1:
+            mode = "--catalog-summary" if args.catalog_summary else "--catalog"
+            raise ConversionError(f"{mode} accepts only one --item")
         if args.wait_results and getattr(args, "_item_occurrences", 0) > 1:
             raise ConversionError("--wait-results accepts only one --item")
         if not IDENTIFIER.fullmatch(args.project):

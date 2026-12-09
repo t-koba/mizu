@@ -1516,6 +1516,12 @@ class WorkView(DevelopmentWorkFixture):
         self.assertNotEqual(refused.returncode, 0)
         self.assertEqual(refused.stdout, "")
         self.assertIn("cannot be combined", refused.stderr)
+        for mode in ("--catalog", "--catalog-summary"):
+            with self.subTest(repeated_item_mode=mode):
+                repeated = self.view(mode, "--item", ITEM_A, "--item", ITEM_B)
+                self.assertEqual(repeated.returncode, 1)
+                self.assertEqual(repeated.stdout, "")
+                self.assertIn(f"{mode} accepts only one --item", repeated.stderr)
         self.assertEqual(queue._stored_head("work"), head)
         self.assertEqual({path: path.read_bytes() for path in delivery.rglob("*.json")}, before)
 
@@ -5298,9 +5304,31 @@ class PageRules(unittest.TestCase):
         declaration.assert_not_called()
         query.assert_not_called()
 
-        # Item repetition remains the existing last-value behavior for unrelated modes.
+        # Parsing retains the last value; mode-specific validation enforces
+        # the zero-or-one contract where a view selects one exact item.
         parsed = VIEW.parser().parse_args(["sample", "--item", ITEM_A, "--item", ITEM_B])
         self.assertEqual(parsed.item, ITEM_B)
+
+    def test_catalog_modes_reject_repeated_item_before_queue_access(self):
+        for mode in ("--catalog", "--catalog-summary"):
+            with self.subTest(mode=mode):
+                output, errors = io.StringIO(), io.StringIO()
+                with (
+                    patch.object(VIEW, "declaration",
+                                 side_effect=AssertionError("queue setup")) as declaration,
+                    patch.object(VIEW, "query_queue",
+                                 side_effect=AssertionError("queue read")) as query,
+                    contextlib.redirect_stdout(output),
+                    contextlib.redirect_stderr(errors),
+                ):
+                    code = VIEW.main(["sample", mode, "--item", ITEM_A,
+                                      "--item", ITEM_B])
+                self.assertEqual(code, 1)
+                self.assertEqual(output.getvalue(), "")
+                self.assertIn(f"work_view: {mode} accepts only one --item",
+                              errors.getvalue())
+                declaration.assert_not_called()
+                query.assert_not_called()
 
     def test_cli_object_wait_resolution_plan_refuses_argument_conflicts(self):
         flag = "--object-wait-resolution-plan"
