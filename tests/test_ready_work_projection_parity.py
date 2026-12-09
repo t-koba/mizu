@@ -1,4 +1,4 @@
-"""Bounded no-wait characterization across store and queue ready projections."""
+"""Bounded pre-cutover characterization of store and queue-projection ready selectors."""
 import copy
 import datetime as dt
 import hashlib
@@ -96,6 +96,8 @@ class DeadlineReadyProjectionParityTests(Fixture):
         future_at = (current + dt.timedelta(hours=1)).isoformat(timespec="seconds")
         due = self.add_waiter("due-deadline", due_at)
         pending = self.add_waiter("pending-deadline", future_at)
+        # Supply the same complete synthetic candidates; queue extraction is
+        # outside this selector comparison.
         catalog = {"item_filter": None, "coverage_incomplete": False,
                    "incomplete": [],
                    "active": [_catalog_entry(item) for item in (due, pending)],
@@ -104,6 +106,63 @@ class DeadlineReadyProjectionParityTests(Fixture):
         stored = self.store.page_ready(limit=10, role_name=ROLE)
         projected = project_ready(catalog, role=f"role:{ROLE}", capacity_limit=1,
                                   limit=10, current_time=current_time)
+
+        self.assertEqual([(row["id"], row["status"]) for row in stored["items"]],
+                         [(due["id"], "blocked")])
+        self.assertEqual([(row["id"], row["status"]) for row in projected["items"]],
+                         [(due["id"], "blocked")])
+        self.assertEqual((stored["total"], stored["overflow_count"]),
+                         (projected["total"], projected["overflow_count"]))
+        self.assertEqual((stored["capacity_in_use"], stored["capacity_limit"]),
+                         (projected["capacity_in_use"], projected["capacity_limit"]))
+        self.assertEqual(projected["wait_outcomes"], {
+            "scope": "role_visible_supplied_catalog_waiters", "due": 1,
+            "pending": 1, "unsupported": 0})
+        self.assertFalse(projected["runtime_parity"])
+        self.assertFalse(projected["source_coverage_proved"])
+
+
+class CodeChangeReadyProjectionParityTests(Fixture):
+    OLD_DIGEST = "a" * 64
+    CURRENT_DIGEST = "b" * 64
+    SNAPSHOT_ID = "f" * 64
+
+    def setUp(self):
+        super().setUp()
+        self.store = self.project.work_items
+        self.store.doing_limit = 1
+        self.store.doing_limits[ROLE] = 1
+
+    def add_waiter(self, key, baseline):
+        item = self.store.create(idempotency_key=key, title=key,
+                                 actor=ROLE)["record"]["work_item"]
+        with patch.object(self.store.snapshots, "get",
+                          return_value={"code_digest": baseline}):
+            self.store.transition(item["id"], expected_rev=1, status="blocked",
+                                  actor=ROLE, wait={"kind": "code_change"})
+        return self.store.get(item["id"])
+
+    def test_changed_and_matching_digest_waiters_share_ready_selection(self):
+        due = self.add_waiter("changed-digest", self.OLD_DIGEST)
+        pending = self.add_waiter("matching-digest", self.CURRENT_DIGEST)
+        # Supply the same complete synthetic candidates; queue extraction is
+        # outside this selector comparison.
+        catalog = {"item_filter": None, "coverage_incomplete": False,
+                   "incomplete": [],
+                   "active": [_catalog_entry(item) for item in (due, pending)],
+                   "stale": []}
+
+        def snapshot_lookup(snapshot_id):
+            self.assertEqual(snapshot_id, self.SNAPSHOT_ID)
+            return {"id": snapshot_id, "code_digest": self.CURRENT_DIGEST}
+
+        with patch.object(self.store.snapshots, "get",
+                          return_value={"code_digest": self.CURRENT_DIGEST}):
+            stored = self.store.page_ready(limit=10, role_name=ROLE,
+                                           writer_roles={ROLE, "reviewer"})
+        projected = project_ready(
+            catalog, role=f"role:{ROLE}", capacity_limit=1, limit=10,
+            current_snapshot_id=self.SNAPSHOT_ID, snapshot_lookup=snapshot_lookup)
 
         self.assertEqual([(row["id"], row["status"]) for row in stored["items"]],
                          [(due["id"], "blocked")])
