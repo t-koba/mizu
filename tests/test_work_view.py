@@ -1659,6 +1659,14 @@ class WorkView(DevelopmentWorkFixture):
         self.assertEqual(queue._stored_head("work"), head)
 
     def test_global_delivery_summary_matches_detailed_counts_without_consuming(self):
+        config = self.file.read_text(encoding="utf-8")
+        grant = 'operator = ["role:worker"]\n'
+        self.assertEqual(config.count(grant), 1)
+        configured = config.replace(grant, 'operator = ["role:auditor", "role:worker"]\n', 1)
+        self.file.write_text(configured, encoding="utf-8")
+        self.config = load(self.file)
+        self.project = Project(self.config, self.project.name)
+        self.store = self.project.work_items
         queue = self.project.kernel_queues
         seed = row("item", ITEM_A, 1, 1)
         tail = row("transition", ITEM_A, 2, 2, status="doing", holder="role:worker")
@@ -1666,6 +1674,7 @@ class WorkView(DevelopmentWorkFixture):
         for event in (seed, tail, other):
             queue.append("work", event["body"], "role:worker", id=event["id"], refs=event["refs"])
         queue.read("work", "operator", limit=1, unit="fixture")
+        queue.read("work", "role:auditor", limit=1, unit="fixture")
         queue.read("work", "role:worker", cursor=seed["seq"], limit=1, unit="fixture")
         delivery = self.project.root / "queues" / "work" / "delivery"
         before = {path: path.read_bytes() for path in delivery.rglob("*.json")}
@@ -1707,7 +1716,16 @@ class WorkView(DevelopmentWorkFixture):
                          [True, False, False])
         self.assertEqual([event["delivered"] for event in
                           full["global_deliveries"]["targets"][0]["events"]],
+                         [True, False, False])
+        self.assertEqual([event["delivered"] for event in
+                          full["global_deliveries"]["targets"][1]["events"]],
                          [True, True, True])
+        self.assertEqual(summary["targets"], [
+            {"target": "role:auditor", "delivered_count": 1,
+             "not_delivered_count": 2},
+            {"target": "role:worker", "delivered_count": 3,
+             "not_delivered_count": 0},
+        ])
 
         paged = self.view("--global-delivery-audit", "--summary-only", "--pages", "1")
         self.assertEqual(paged.returncode, 0, paged.stderr)
@@ -1717,6 +1735,23 @@ class WorkView(DevelopmentWorkFixture):
                           if key != "replay_page_budget"},
                          {key: value for key, value in summary.items()
                           if key != "replay_page_budget"})
+
+        stanza = ('[queues.work.delivery_audit] # operator may inspect worker delivery facts, read-only\n'
+                  'operator = ["role:auditor", "role:worker"]\n')
+        self.assertEqual(configured.count(stanza), 1)
+        self.file.write_text(configured.replace(stanza, "", 1), encoding="utf-8")
+        self.config = load(self.file)
+        self.project = Project(self.config, self.project.name)
+        self.store = self.project.work_items
+        queue = self.project.kernel_queues
+        empty_result = self.view("--global-delivery-audit", "--summary-only")
+        self.assertEqual(empty_result.returncode, 0, empty_result.stderr)
+        empty = json.loads(empty_result.stdout)["global_delivery_summary"]
+        self.assertEqual(empty["targets"], [])
+        self.assertEqual((empty["delivered_count"], empty["not_delivered_count"]), (1, 2))
+        self.assertIs(empty["source_coverage_proved"], False)
+        self.assertNotIn("acknowledg", empty_result.stdout.lower())
+
         self.assertEqual({path: path.read_bytes() for path in delivery.rglob("*.json")}, before)
         self.assertEqual(queue._stored_head("work"), heads["work"])
         self.assertEqual(self.store.current_items(), records)
