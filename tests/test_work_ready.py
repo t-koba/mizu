@@ -351,6 +351,43 @@ class WorkReadyProjectionTests(Fixture):
         self.assertEqual(page["items"][0]["status"], "blocked")
         self.assertEqual(page["items"][0]["wait"], wait)
 
+    def test_wait_outcomes_count_due_pending_and_unsupported_catalog_waiters(self):
+        open_item = self.item("wait-outcome-open")
+        pending = self.item(
+            "wait-outcome-pending", status="blocked",
+            wait={"kind": "deadline", "at": "2999-01-01T00:00:00+00:00"})
+        due = self.item(
+            "wait-outcome-due", status="blocked",
+            wait={"kind": "deadline", "at": "2000-01-01T00:00:00+00:00"})
+        unknown = self.item("wait-outcome-unknown", status="doing")
+        invisible = self.item(
+            "wait-outcome-invisible", actor="searcher", status="doing",
+            wait={"kind": "deadline", "at": "2000-01-01T00:00:00+00:00"})
+        items = (open_item, pending, due, unknown, invisible)
+        catalog = {"active": [self.entry(item, candidate, seed)
+                               for item, candidate, seed in zip(
+                                   items, "abcd9", "ef012")],
+                   "stale": [], "incomplete": [],
+                   "coverage_incomplete": False, "item_filter": None}
+        unknown_entry = next(entry for entry in catalog["active"]
+                             if entry["item"] == unknown["id"])
+        unknown_entry["view"]["wait"] = {"kind": "unknown-extension"}
+
+        page = work_ready.project_ready(
+            catalog, role="role:worker", capacity_limit=4,
+            current_time="2025-01-01T00:00:00+00:00")
+
+        self.assertEqual(page["wait_outcomes"], {
+            "scope": "role_visible_supplied_catalog_waiters",
+            "due": 1, "pending": 1, "unsupported": 1,
+        })
+        self.assertEqual(page["unsupported_count"], page["wait_outcomes"]["unsupported"])
+        self.assertFalse(page["coverage_complete"])
+        self.assertFalse(page["source_coverage_proved"])
+        self.assertFalse(page["runtime_parity"])
+        self.assertEqual({row["id"] for row in page["items"]},
+                         {open_item["id"], due["id"]})
+
     def test_exact_proposal_merge_record_makes_wait_due(self):
         head = {"repo": "acme/widget", "ref": "main", "sha": "a" * 40}
         base = {"repo": "acme/widget", "ref": "main", "sha": "b" * 40}

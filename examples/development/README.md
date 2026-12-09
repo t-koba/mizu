@@ -449,13 +449,17 @@ nothing here specially.
   `status_created_at_item_id_legacy_id_fallback_v1` when fallback is needed;
   `runtime_parity=false` remains because this projection does not
   replace full runtime readiness and performs no `reopen`/`manual` transition.
-  It excludes pending non-due waits, reports
-  `unsupported_count`, and sets `coverage_complete` false when unsupported or
-  unreadable waits are present;
-  it never substitutes for wait-liveness evaluation or live readiness.
-  `coverage_complete` applies only to the supplied validated catalog candidates;
-  `source_coverage_proved` is always false because the advisory catalog does not
-  prove source-wide inventory coverage. The projection is pure: it performs no
+  Pending non-due waits stay out of the ready `items`. `wait_outcomes` separately
+  counts `due`, `pending`, and `unsupported` waits among role-visible,
+  wait-bearing candidates across the supplied catalog (not just the returned
+  page); a due count means the condition is proven, not that capacity or
+  pagination selected the row. `unsupported_count` equals the summary's
+  `unsupported` count. Unsupported or unreadable waits set `coverage_complete`
+  false; pending evidence does not. The summary is not a `Project.status()`
+  `blocked_work` replacement: it covers only the supplied candidate catalog
+  after role visibility, and `source_coverage_proved` remains false because the
+  advisory catalog does not prove source-wide inventory coverage. The projection
+  is pure: it performs no
   writes, reconciliation, status changes,
   delivery, acknowledgement, wake or runtime wiring. For
   an existing blocked work-item wait, the separate

@@ -621,8 +621,11 @@ def project_ready(catalog: dict, *, role: str, capacity_limit: int,
     through injected trusted, authorized, non-consuming lookups that never
     touch local files, wall-clock, VCS, or dispatch. Due candidates keep their
     recorded ``blocked``/``doing`` status; pending, unsupported, or unreadable
-    waits are excluded, with unsupported evidence leaving
-    ``coverage_complete`` false (``source_coverage_proved`` stays false). Extra
+    waits are excluded from ready items. ``wait_outcomes`` counts those states
+    for role-visible wait-bearing candidates in the supplied catalog only; it
+    does not prove source-wide coverage or store/runtime parity. Unsupported
+    evidence leaves ``coverage_complete`` false (``source_coverage_proved``
+    stays false). Extra
     proof work is bounded by explicit caller budgets (``replay_budget``,
     ``outside_fact_budget``, ``ci_budget``, ``publication_ci_budget`` with
     ``publication_ci_descendant_budget``, ``proposal_merged_budget``); missing
@@ -872,6 +875,11 @@ def project_ready(catalog: dict, *, role: str, capacity_limit: int,
     remaining_proposal_merged = (proposal_merged_budget
                                   if proposal_merged_budget is not None else 0)
     unsupported = total = eligible = ordering_fallback_count = 0
+    wait_outcomes = {"due": 0, "pending": 0}
+
+    def record_wait_outcome(outcome):
+        wait_outcomes[outcome] += 1
+
     selected = []
     snapshot_lookup_attempted = False
     snapshot_code_digest = None
@@ -920,9 +928,12 @@ def project_ready(catalog: dict, *, role: str, capacity_limit: int,
                 unsupported += 1
                 continue
             if current_moment >= due_at:
+                record_wait_outcome("due")
                 due_row = dict(row)
                 due_row["wait"] = wait
                 select(due_row, key)
+            else:
+                record_wait_outcome("pending")
             continue
         if isinstance(wait, dict) and wait.get("kind") == "code_change":
             try:
@@ -954,7 +965,9 @@ def project_ready(catalog: dict, *, role: str, capacity_limit: int,
                 unsupported += 1
                 continue
             if snapshot_code_digest == baseline:
+                record_wait_outcome("pending")
                 continue
+            record_wait_outcome("due")
             due_row = dict(row)
             due_row["wait"] = wait
             select(due_row, key)
@@ -999,6 +1012,7 @@ def project_ready(catalog: dict, *, role: str, capacity_limit: int,
             if not isinstance(candidate, str) or MESSAGE_ID.fullmatch(candidate) is None:
                 unsupported += 1
                 continue
+            record_wait_outcome("due")
             due_row = dict(row)
             due_row["wait"] = wait
             select(due_row, key)
@@ -1020,11 +1034,13 @@ def project_ready(catalog: dict, *, role: str, capacity_limit: int,
                 continue
             verdict = _ci_verdict(validated_wait, evidence)
             if verdict == "due":
+                record_wait_outcome("due")
                 due_row = dict(row)
                 due_row["wait"] = wait
                 select(due_row, key)
                 continue
             if verdict == "pending":
+                record_wait_outcome("pending")
                 continue
             unsupported += 1
             continue
@@ -1059,11 +1075,13 @@ def project_ready(catalog: dict, *, role: str, capacity_limit: int,
                 ci_wait_descendants=ci_wait_descendants,
                 descendant_budget=publication_ci_descendant_budget)
             if verdict == "due":
+                record_wait_outcome("due")
                 due_row = dict(row)
                 due_row["wait"] = wait
                 select(due_row, key)
                 continue
             if verdict == "pending":
+                record_wait_outcome("pending")
                 continue
             unsupported += 1
             continue
@@ -1089,11 +1107,13 @@ def project_ready(catalog: dict, *, role: str, capacity_limit: int,
                 continue
             verdict = _proposal_merged_verdict(validated_wait, row, evidence)
             if verdict == "due":
+                record_wait_outcome("due")
                 due_row = dict(row)
                 due_row["wait"] = wait
                 select(due_row, key)
                 continue
             if verdict == "pending":
+                record_wait_outcome("pending")
                 continue
             unsupported += 1
             continue
@@ -1148,11 +1168,13 @@ def project_ready(catalog: dict, *, role: str, capacity_limit: int,
                 continue
             target_status = target_view.get("status")
             if target_status in work_view.TERMINAL:
+                record_wait_outcome("due")
                 due_row = dict(row)
                 due_row["wait"] = wait
                 select(due_row, key)
                 continue
             if isinstance(target_status, str) and target_status in work_view.STATUS_STATES:
+                record_wait_outcome("pending")
                 continue
             unsupported += 1
             continue
@@ -1173,6 +1195,10 @@ def project_ready(catalog: dict, *, role: str, capacity_limit: int,
             "next_cursor": next_cursor, "overflow_count": overflow,
             "truncated": truncated, "coverage_complete": unsupported == 0,
             "source_coverage_proved": False,
+            "wait_outcomes": {"scope": "role_visible_supplied_catalog_waiters",
+                              "due": wait_outcomes["due"],
+                              "pending": wait_outcomes["pending"],
+                              "unsupported": unsupported},
             "unsupported_count": unsupported, "capacity_in_use": doing_in_use,
             "capacity_limit": capacity_limit,
             "ordering_basis": ("status_created_at_item_id_legacy_id_fallback_v1"
