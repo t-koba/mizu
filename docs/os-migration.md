@@ -229,17 +229,21 @@ event counts. A queue-backed `event_delivery` therefore requires a separate
 host-recorded terminal receipt fact; reinterpreting delivery or the `work`
 thread cannot produce the store's summary. An exact queue receipt would be
 one host-authored message per role and terminal event, carrying the role, the
-exact `work_item:<id>:<rev>` identity, the terminal payload digest and the
-acknowledgement time. The host writes it only after a successful finish, for a
-role whose configured subscription and source route match that event; queue
-read access is not that route. A reader matches receipts to replayed terminal
-events by exact identity and digest; a missing, malformed or stale receipt is
-pending, never acknowledged, and queue delivery stays a separate read fact.
-The reader applies the role's current configured subscription and source when
-selecting events, so a receipt that persists through a later unsubscribe or
-source change does not keep an unmatched event in that role's count. The
-schema and reader can be defined in userland; the host write point
-belongs to the finish path and is not part of this evidence slice. The
+exact `work_item:<id>:<rev>` identity, the digest of the canonical replayed
+terminal payload and the acknowledgement time. The host writes it only after a
+successful finish, for a role whose configured subscription and source route
+match that event; queue read access is not that route. A reader matches
+receipts to replayed terminal events by exact identity and digest and applies
+the role's current configured subscription and source when selecting events,
+so a receipt that persists through a later unsubscribe or source change does
+not keep an unmatched event in that role's count. A missing receipt is pending,
+never acknowledged. Malformed or ambiguous receipts—a matching identity with a
+wrong or stale binding, duplicate receipts, or an event the replay cannot
+establish—refuse the report as unsupported with incomplete coverage, never as
+pending; queue
+delivery stays a separate read fact. The schema and reader can be defined in
+userland; the host write point belongs to the finish path and is not part of
+this evidence slice. The
 queue-backed
 `examples/development/work_view.py` is a read-only proof reader, not a
 replacement for the complete interface. Its `--item` mode replays one exact
