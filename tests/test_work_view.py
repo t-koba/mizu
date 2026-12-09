@@ -817,6 +817,61 @@ class WorkView(DevelopmentWorkFixture):
         self.assertEqual(refused.stdout, "")
         self.assertIn("removed", refused.stderr)
 
+    def test_cli_code_change_resolution_plan_binds_current_snapshot_without_writing(self):
+        snapshot = self.make_snapshot("code-change-resolution-plan")
+        queue = self.project.kernel_queues
+        wait = {"kind": "code_change", "digest": "f" * 64}
+        events = [
+            row("item", ITEM_A, 1, 1, author="role:worker"),
+            row("transition", ITEM_A, 2, 2, author="role:worker",
+                status="blocked", holder="role:worker"),
+            row("wait", ITEM_A, 2, 3, author="role:worker", status="blocked",
+                body=canonical(wait).decode("utf-8")),
+        ]
+        stored = [queue.append("work", event["body"], "role:worker", id=event["id"],
+                               refs=event["refs"], now=event_time(event["seq"]))
+                  for event in events]
+        head_before = queue._stored_head("work")
+        deliveries_before = {
+            (seq, principal): queue.delivered("work", seq, principal)
+            for seq in range(1, head_before + 1)
+            for principal in ("operator", "role:worker", "host")
+        }
+        delivery_root = self.project.root / "queues" / "work" / "delivery"
+        delivery_files_before = {path: path.read_bytes() for path in delivery_root.rglob("*.json")}
+        store_before = self.seed_fingerprint()
+
+        output = self.view("--item", ITEM_A, "--code-change-resolution-plan",
+                           "--current-snapshot", snapshot["id"])
+
+        self.assertEqual(output.returncode, 0, output.stderr)
+        self.assertEqual(output.stderr, "")
+        report = json.loads(output.stdout)
+        self.assertEqual(report["project"], "sample")
+        self.assertEqual(report["work_item_wait_resolution"], "reopen")
+        plan = report["code_change_resolution_plan"]
+        self.assertEqual(plan["refs"], [stored[-1]["id"]])
+        body = plan["body"]
+        self.assertEqual((body["item"], body["rev"], body["status"], body["holder"]),
+                         (ITEM_A, 3, "open", "role:worker"))
+        self.assertEqual(body["reason"], "mizu:wait-resolution-v1")
+        bundle = json.loads(body["proof_bundle"])
+        self.assertEqual(bundle["wait_rev"], 2)
+        self.assertEqual(bundle["wait_digest"], hashlib.sha256(canonical(wait)).hexdigest())
+        self.assertEqual(bundle["evidence"], {
+            "snapshot_id": snapshot["id"], "code_digest": snapshot["code_digest"]})
+        self.assertEqual(hashlib.sha256(canonical(bundle)).hexdigest(), body["proof"])
+        self.assertNotEqual(snapshot["code_digest"], wait["digest"])
+        self.assertEqual(queue._stored_head("work"), head_before)
+        self.assertEqual({
+            (seq, principal): queue.delivered("work", seq, principal)
+            for seq in range(1, head_before + 1)
+            for principal in ("operator", "role:worker", "host")
+        }, deliveries_before)
+        self.assertEqual({path: path.read_bytes() for path in delivery_root.rglob("*.json")},
+                         delivery_files_before)
+        self.assertEqual(self.seed_fingerprint(), store_before)
+
     def test_queue_replay_of_result_resolution_does_not_mutate_the_work_store_or_deliver_result(self):
         self.make_item("legacy", "Legacy work", "Unrelated authoritative item")
         queue = self.project.kernel_queues
