@@ -2286,7 +2286,7 @@ class WorkView(DevelopmentWorkFixture):
             VIEW.open_requests_report(ITEM_A, lambda _query: page, SCHEMA,
                                       lambda _message_id: None, page_limit=1)
 
-    def test_open_requests_refuses_unexhausted_index_without_partial_output(self):
+    def test_open_requests_paginates_and_refuses_unexhausted_index(self):
         policy = (ROOT / "examples" / "development" / "queues.toml").read_text(encoding="utf-8")
         start = policy.index("[queues.work_open_requests]")
         end = policy.index("[queues.work_wait_results]", start)
@@ -2296,14 +2296,40 @@ class WorkView(DevelopmentWorkFixture):
         self.project = Project(self.config, self.project.name)
         queue = self.project.kernel_queues
         requests = VIEW.work_open_requests
-        for index in range(65):
+        ids = [f"{index + 1:032x}" for index in range(65)]
+        for identifier in ids:
             queue.append(requests.REQUESTS,
                          {"item": ITEM_A, "expected_rev": 1, "reason": "Bounded request"},
-                         "operator", id=f"{index + 1:032x}")
-        result = self.view("--item", ITEM_A, "--open-requests", "--pages", "1")
-        self.assertEqual(result.returncode, 1)
-        self.assertEqual(result.stdout, "")
-        self.assertIn("exceeds 1 pages", result.stderr)
+                         "operator", id=identifier)
+        queue_names = ("work", requests.REQUESTS, requests.RESULTS)
+        heads = {name: queue._stored_head(name) for name in queue_names}
+
+        def delivery_facts():
+            return {
+                (name, seq, principal): queue.delivered(name, seq, principal)
+                for name, head in heads.items() for seq in range(1, head + 1)
+                for principal in ("operator", "role:worker")
+            }
+
+        deliveries = delivery_facts()
+        paginated = self.view("--item", ITEM_A, "--open-requests", "--pages", "2")
+        self.assertEqual(paginated.returncode, 0, paginated.stderr)
+        report = json.loads(paginated.stdout)["open_requests"]
+        self.assertEqual(report["coverage"], "exact_item_request_index_only")
+        self.assertIs(report["source_coverage_proved"], False)
+        self.assertFalse(report["thread_found"])
+        self.assertIsNone(report["current"])
+        self.assertEqual(report["request_count"], 65)
+        self.assertEqual([row["id"] for row in report["requests"]], list(reversed(ids)))
+        self.assertTrue(all(row["result_state"] == "not_present_at_read"
+                            for row in report["requests"]))
+
+        refused = self.view("--item", ITEM_A, "--open-requests", "--pages", "1")
+        self.assertEqual(refused.returncode, 1)
+        self.assertEqual(refused.stdout, "")
+        self.assertIn("exceeds 1 pages", refused.stderr)
+        self.assertEqual({name: queue._stored_head(name) for name in queue_names}, heads)
+        self.assertEqual(delivery_facts(), deliveries)
 
     def test_worker_query_replays_a_sealed_chain_without_delivery(self):
         ctx = self.context("worker")  # Uses shipped queues capability and work read ACL.
