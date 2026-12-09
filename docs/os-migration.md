@@ -222,7 +222,12 @@ role-held doing waiters in that catalog, not the store-backed
 view (see the [projection
 contract](../examples/development/README.md#work-ready-projection-contract)).
 Queue-backed `work_view.py` delivery facts record queue reads, not terminal-event
-acknowledgements. The queue-backed
+acknowledgements. Delivery can show whether a role read one specific terminal
+event; it cannot show whether the read led to a completed unit, which roles
+subscribe to that status or source route, or the role's pending and acknowledged
+event counts. A queue-backed `event_delivery` therefore requires a separate
+host-recorded terminal receipt fact; reinterpreting delivery or the `work`
+thread cannot produce the store's summary. The queue-backed
 `examples/development/work_view.py` is a read-only proof reader, not a
 replacement for the complete interface. Its `--item` mode replays one exact
 indexed thread without scanning the queue, and `--catalog` exposes advisory
