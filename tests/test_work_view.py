@@ -4057,12 +4057,17 @@ outside_fact_digest = {type = "digest"}
         first["refs"] = [converted["id"]]
         fork = row("transition", ITEM_A, 3, 5, status="doing", body="description")
         fork["refs"] = [converted["id"]]
-        with self.assertRaisesRegex(VIEW.ConversionError, "refs do not extend"):
+        with self.assertRaisesRegex(VIEW.ConversionError, "refs do not extend") as fork_error:
             VIEW.project([seed, converted, seal, first, fork], SCHEMA)
+        self.assertIn(fork["id"], str(fork_error.exception))
+        self.assertIn(f"seq {fork['seq']}", str(fork_error.exception))
+        self.assertNotIn("description", str(fork_error.exception))
 
         first["refs"] = [seal["id"]]
-        with self.assertRaisesRegex(VIEW.ConversionError, "refs do not extend"):
+        with self.assertRaisesRegex(VIEW.ConversionError, "refs do not extend") as link_error:
             VIEW.project([seed, converted, seal, first], SCHEMA)
+        self.assertIn(first["id"], str(link_error.exception))
+        self.assertIn(f"seq {first['seq']}", str(link_error.exception))
 
         first["refs"] = [converted["id"]]
         first["seq"] = 3
@@ -4904,8 +4909,9 @@ class ReplayRules(unittest.TestCase):
                    refs=[seed["id"]])
 
         with self.assertRaisesRegex(VIEW.ConversionError,
-                                    "native work event refs do not follow"):
+                                    "native work event .* at seq 3 refs do not follow") as error:
             VIEW.project([seed, transition, fork], SCHEMA)
+        self.assertIn(fork["id"], str(error.exception))
 
     def test_invalid_sealed_lifecycle_is_not_masked_by_inventory(self):
         seed = row("item", ITEM_A, 1, 1, body="description")

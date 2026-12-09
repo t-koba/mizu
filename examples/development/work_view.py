@@ -1156,7 +1156,8 @@ def validate_native_events(events: list[tuple[dict, dict]]) -> None:
                 raise ConversionError("native work event has no seed")
             if not follows_live_predecessor(row, body, previous):
                 raise ConversionError(
-                    "native work event refs do not follow the previous event")
+                    f"native work event {row['id']} at seq {row['seq']} refs "
+                    "do not follow the previous event")
         previous = row["id"]
 
 
@@ -1913,7 +1914,9 @@ def _replay(messages, schema: dict, *, snapshot_lookup: FactLookup | None,
                 if live_body["kind"] == "item":
                     raise ConversionError("live work event cannot reseed a sealed converted item")
                 if not follows_live_predecessor(live_row, live_body, tail):
-                    raise ConversionError("live work event refs do not extend the sealed converted chain")
+                    raise ConversionError(
+                        f"live work event {live_row['id']} at seq {live_row['seq']} "
+                        "refs do not extend the sealed converted chain")
                 tail = live_row["id"]
             candidate_ids = {row["id"] for row, _ in chain}
             candidate_ids.update(row["id"] for row, _ in live_rows)

@@ -272,8 +272,11 @@ exact indexed thread: current revision/status, event ids/sequences/refs/kind/rev
 and the direct seal id when present. Its `coverage` is `selected_thread_only`,
 `source_coverage_proved` is false, and an empty exact index result does not
 prove source-wide absence. It does not record delivery, report acknowledgement,
-repair history, or change state. The global full-history and `--status`
-views use the same bounded, non-consuming `query_queue` pagination (512 work
+repair history, or change state. When predecessor refs do not extend a native
+thread or live sealed chain, the refusal identifies the offending queue
+sequence and message id without exposing its body; this is a narrow diagnostic,
+not the full store-backed audit/repair interface. The global full-history and
+`--status` views use the same bounded, non-consuming `query_queue` pagination (512 work
 rows per `--pages` budget page, with at most 512 query pages of up to 64 rows
 and subject to the 256 KiB response limit, plus stable-view and cursor-chain
 checks) and likewise record no delivery. The
