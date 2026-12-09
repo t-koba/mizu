@@ -53,7 +53,7 @@ read = ["role:writer", "operator"]       # principals that may read
 wake = ["role:writer"]                   # readers woken by a new message (subset of read)
 remove_wake = false                      # default false; wake prior readers on removal
 # remove = ["role:writer"]                # explicit cleanup authority; default []
-removal_binding = false                  # default false; bind explicit removals to their messages
+removal_binding = false                  # default false; bind removal tombstones to source and delivery
 retain_days = 30                         # body age, default 30; 0 disables age-based removal
 # expire_unread = true                  # opt in to expiry without delivery facts
 # expire_with_ref_targets = ["evidence"]  # couple age expiry to refs into declared target queues
@@ -190,15 +190,18 @@ explicitly with a cursor.
   a removal fact gives by-id, history and ref reads
   a minimal `{id, seq, queue, removed: {by, at, id}}` row, with no body, due
   check or delivery credit. With `removal_binding = true` (a boolean, default
-  `false`), an explicit removal also writes `removed.binding` in that row:
-  `{author, body_digest, refs_digest}`. `author` is the original message's
-  authenticated principal, not the remover (`by`). The digests are lowercase
-  SHA-256 hex of the exact stored body and ordered `refs` array, each encoded
-  separately as canonical JSON (sorted keys, compact UTF-8, trailing newline).
-  The binding is part of the removal intent's fingerprint, and replay verifies
-  it against the captured message. It adds no body, reference list, access or
-  retention. Only new removals use the setting; replay preserves what was
-  committed, and older tombstones never acquire a binding.
+  `false`), a new explicit removal also writes `removed.binding` in that row:
+  `{author, body_digest, refs_digest, deliver_at}`. `author` is the original
+  message's authenticated principal, not the remover (`by`); `deliver_at` is
+  the exact scheduled-delivery timestamp, or `null` for immediate messages.
+  The digests are lowercase SHA-256 hex of the exact stored body and ordered
+  `refs` array, each encoded separately as canonical JSON (sorted keys,
+  compact UTF-8, trailing newline). The binding is part of the removal
+  intent's fingerprint, and replay verifies it against the captured message.
+  It adds no body, reference list, access or retention. Existing content-only
+  bindings remain readable as committed; they are not upgraded and cannot
+  prove delivery timing that they did not retain. Unbound older tombstones
+  never acquire a binding.
   A queue may declare `remove_wake = true` (default `false`) to wake only
   readers on its `wake` list who already received the message. Other authorized
   readers can still read the removal fact.

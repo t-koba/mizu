@@ -227,10 +227,13 @@ open transition releases the holder. Replay verifies only these live proofs:
   event, holder, outer `wait_rev` and `wait_digest`, and the evidence. It
   re-encodes `detail`, recomputes `source_digest` and the deterministic result
   ID, and reads that ID without delivering or acknowledging it. The live
-  message must be host-authored with that exact body and ordered refs. If it
-  has been removed, `removed.binding` must instead attest `author=host` and
-  SHA-256 digests of that same canonical body and ordered refs. Missing,
-  legacy or mismatched bindings do not prove a resolution. Only `ci` resolves
+  message must be host-authored with that exact body and ordered refs. A
+  non-null `deliver_at` must be strictly earlier than the resolution work
+  event's `at`; equality or later delivery cannot resolve the wait. If the
+  message has been removed, `removed.binding` must instead attest `author=host`,
+  SHA-256 digests of that same canonical body and ordered refs, and the exact
+  `deliver_at` (or `null` for an immediate result). Missing, legacy or
+  mismatched bindings do not prove a resolution. Only `ci` resolves
   `ci` or `publication_ci`; only `proposal_merged` resolves `proposal_merged`.
   `publication_recorded` never resolves a wait.
 - `object_resolved`: the wait's `subject` is `{type: "work_item", id: ITEM_ID}`.
@@ -756,9 +759,12 @@ processing wins first, the result is consumed and a later work ref cannot be
 appended. The ack itself still does not resolve the wait or change work state.
 On processing the exact [acknowledgement](#work_wait_result_acks), the host
 retires the result body and its live index entries. `removal_binding = true`
-preserves the original author and canonical body and ordered refs digests on
-explicit removal. A committed work ref pins that bound tombstone, not the
-body, for historical replay. An unreferenced result for a superseded wait
+preserves the original author, canonical body and ordered refs digests, and
+exact `deliver_at` (null when immediate) on explicit removal. Replay compares
+a delayed result's availability with the resolution event time, so a removed
+future result cannot become valid when the clock advances. A committed work ref
+pins that bound tombstone, not the body, for historical replay. An unreferenced
+result for a superseded wait
 can be retired without an ack.
 `publication_recorded` is a
 nonterminal notice for `publication_ci`, not a CI conclusion. `ci` reports a

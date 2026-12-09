@@ -147,8 +147,8 @@ def result_resolution_thread(wait_kind, result_kind, detail=None):
     tail = events[-2]
     detail = {"fixture": True} if detail is None else detail
     stamp = event_time(4)
-    result = {"queue": RESULTS, "author": "host", "seq": 1, **build_result(
-        result_kind, tail, holder="role:worker", observed_at=stamp, detail=detail)}
+    result = {"queue": RESULTS, "author": "host", "seq": 1, "at": event_time(3), "deliver_at": None,
+              **build_result(result_kind, tail, holder="role:worker", observed_at=stamp, detail=detail)}
     bundle = json.loads(events[-1]["body"]["proof_bundle"])
     bundle["evidence"] = {"result_id": result["id"], "observed_at": stamp, "detail": detail}
     events[-1]["body"].update(proof_fields(bundle))
@@ -162,6 +162,7 @@ def result_tombstone(result):
             "author": result["author"],
             "body_digest": hashlib.sha256(canonical(result["body"])).hexdigest(),
             "refs_digest": hashlib.sha256(canonical(result["refs"])).hexdigest(),
+            "deliver_at": result["deliver_at"],
         }}}
 
 
@@ -4418,6 +4419,7 @@ class ReplayRules(unittest.TestCase):
             {**removal, "binding": {**binding, "author": "role:worker"}},
             {**removal, "binding": {**binding, "body_digest": "0" * 64}},
             {**removal, "binding": {**binding, "refs_digest": "0" * 64}},
+            {**removal, "binding": {key: value for key, value in binding.items() if key != "deliver_at"}},
         ):
             with self.subTest(removed=removed), self.assertRaisesRegex(VIEW.ConversionError, "invalid wait-result"):
                 VIEW.project(events, SCHEMA, message_lookup={result["id"]: {**tombstone, "removed": removed}}.get)

@@ -407,6 +407,7 @@ class Stage3WaitResultIntegrationTests(DeclaredWorkQueues, CiWaitFixture):
             self.assertNotIn("body", tombstone)
             self.assertEqual(tombstone["removed"]["binding"], {
                 "author": "host", "body_digest": binding.body_digest, "refs_digest": binding.refs_digest,
+                "deliver_at": None,
             })
             self.assertEqual(replay_work(), expected_work)
             self.assertEqual(self.store.get(item["id"]), item)
@@ -786,6 +787,67 @@ class QueueOnlyReceiptWaitTests(DeclaredWorkQueues, Fixture):
                 self.assertEqual(replay(), resolved)  # exact proof survives result retirement
                 self.assertEqual(schedule(facts), [])
                 self.assertFalse(self.wake.exists())
+
+    def test_resolution_cannot_use_a_result_before_its_delivery_even_after_removal(self):
+        wait, _, detail = self.fixture_wait("ci")
+        item, thread = self.declare(wait)
+        wait_event = thread["events"][-1][0]
+        deliver_at = "2026-01-01T00:02:00+00:00"
+        result = build_result("ci", wait_event, holder=WORKER, observed_at=STAMP, detail=detail)
+        row = self.queues.append(QUEUE, actor="host", **result, deliver_at=deliver_at, now=STAMP)
+        proof = canonical({"wait_rev": item["rev"], "wait_digest": digest(canonical(wait)),
+                           "evidence": self.result_evidence(row, detail)})
+        transition = {"kind": "transition", "item": item["id"], "title": item["title"],
+                      "status": "open", "rev": item["rev"] + 1, "holder": WORKER,
+                      "reason": WAIT_RESOLUTION_REASON, "proof": digest(proof),
+                      "proof_bundle": proof.decode()}
+        self.queues.append("work", transition, WORKER, refs=[wait_event["id"], row["id"]], now=STAMP)
+
+        replay_before_due = partial(
+            self.thread, item["id"],
+            message_lookup=partial(self.queues.message, actor="operator", now=STAMP, no_recovery=True),
+        )
+        replay_after_due = partial(
+            self.thread, item["id"],
+            message_lookup=partial(self.queues.message, actor="operator",
+                                   now="2026-01-01T00:03:00+00:00", no_recovery=True),
+        )
+        with self.assertRaisesRegex(ConversionError, "fact source is unavailable"):
+            replay_before_due()
+        with self.assertRaisesRegex(ConversionError, "not available by the resolution"):
+            replay_after_due()
+
+        tombstone = self.queues.remove(row["id"], "host", now=STAMP)
+        self.assertEqual(tombstone["removed"]["binding"]["deliver_at"], deliver_at)
+        for replay in (replay_before_due, replay_after_due):
+            with self.assertRaisesRegex(ConversionError, "not available by the resolution"):
+                replay()
+
+        # Delayed results remain usable once their scheduled time precedes the
+        # resolution event, even when the result is later retained as a tombstone.
+        late_wait, _, late_detail = self.fixture_wait("ci")
+        late_item, late_thread = self.declare(late_wait, key="after-delivery")
+        late_event = late_thread["events"][-1][0]
+        late_delivery = "2999-01-01T00:02:00+00:00"
+        late_resolution = "3000-01-01T00:00:00+00:00"
+        late_result = build_result("ci", late_event, holder=WORKER, observed_at=STAMP, detail=late_detail)
+        late_row = self.queues.append(QUEUE, actor="host", **late_result, deliver_at=late_delivery,
+                                      now="2998-01-01T00:00:00+00:00")
+        late_proof = canonical({"wait_rev": late_item["rev"],
+                                "wait_digest": digest(canonical(late_wait)),
+                                "evidence": self.result_evidence(late_row, late_detail)})
+        late_transition = {"kind": "transition", "item": late_item["id"],
+                           "title": late_item["title"], "status": "open",
+                           "rev": late_item["rev"] + 1, "holder": WORKER,
+                           "reason": WAIT_RESOLUTION_REASON, "proof": digest(late_proof),
+                           "proof_bundle": late_proof.decode()}
+        self.queues.append("work", late_transition, WORKER,
+                           refs=[late_event["id"], late_row["id"]], now=late_resolution)
+        self.queues.remove(late_row["id"], "host", now=late_resolution)
+        late_lookup = partial(self.queues.message, actor="operator", now=late_resolution,
+                              no_recovery=True)
+        resolved = self.thread(late_item["id"], message_lookup=late_lookup)
+        self.assertEqual(resolved["item"]["status"], "open")
 
     def test_advanced_schedule_reuses_first_source_and_reaches_later_candidate(self):
         later_wait, later_facts, _ = self.fixture_wait("ci")

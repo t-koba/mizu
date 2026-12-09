@@ -1830,7 +1830,8 @@ def _replay(messages, schema: dict, *, snapshot_lookup: FactLookup | None,
             result = lookup_fact(message_lookup, result_id, "wait-result")
             try:
                 validate_resolution_result(result, wait_event, holder=resolution_row["author"],
-                                           wait_kind=kind, bundle=bundle)
+                                           wait_kind=kind, bundle=bundle,
+                                           resolution_at=resolution_row.get("at"))
             except (TypeError, ValueError, RecursionError) as exc:
                 raise ConversionError("invalid wait-result resolution: " + bounded(exc)) from exc
             return

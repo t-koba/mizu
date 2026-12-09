@@ -96,7 +96,8 @@ _DIGEST = re.compile(r"[0-9a-f]{64}\Z")
 _DELIVERY_KEYS = frozenset({"unit", "at"})
 _REMOVED_KEYS = frozenset({"by", "at", "id"})
 _BOUND_REMOVED_KEYS = _REMOVED_KEYS | {"binding"}
-_REMOVAL_BINDING_KEYS = frozenset({"author", "body_digest", "refs_digest"})
+_LEGACY_REMOVAL_BINDING_KEYS = frozenset({"author", "body_digest", "refs_digest"})
+_REMOVAL_BINDING_KEYS = _LEGACY_REMOVAL_BINDING_KEYS | {"deliver_at"}
 #: Facts written before the id was carried inline; pointer lookup is a fallback.
 _LEGACY_REMOVED_KEYS = frozenset({"by", "at"})
 _LEGACY_OPERATION_KEYS = frozenset({
@@ -1622,8 +1623,18 @@ class QueueStore:
 
     @staticmethod
     def _removal_binding(message: Mapping) -> dict:
+        """Bind source content and availability metadata for a retained tombstone."""
         return {"author": message["author"], "body_digest": digest(canonical(message["body"])),
-                "refs_digest": digest(canonical(message["refs"]))}
+                "refs_digest": digest(canonical(message["refs"])),
+                "deliver_at": message.get("deliver_at")}
+
+    @classmethod
+    def _removal_binding_matches(cls, message: Mapping, binding: Mapping) -> bool:
+        """Validate old content-only bindings and new bindings with delivery time."""
+        expected = cls._removal_binding(message)
+        if binding.keys() == _LEGACY_REMOVAL_BINDING_KEYS:
+            expected.pop("deliver_at")
+        return dict(binding) == expected
 
     def _validate_removed(self, fact: Any) -> dict:
         if not isinstance(fact, dict) or fact.keys() not in (
@@ -1635,10 +1646,13 @@ class QueueStore:
             _id(fact["id"], "removed message id")
         if "binding" in fact:
             binding = fact["binding"]
-            if (not isinstance(binding, dict) or binding.keys() != _REMOVAL_BINDING_KEYS
+            if (not isinstance(binding, dict)
+                    or binding.keys() not in (_LEGACY_REMOVAL_BINDING_KEYS, _REMOVAL_BINDING_KEYS)
                     or any(not isinstance(binding[key], str) or not _DIGEST.fullmatch(binding[key])
                            for key in ("body_digest", "refs_digest"))):
                 raise Denied("Corrupt queue removal binding")
+            if "deliver_at" in binding and binding["deliver_at"] is not None:
+                _instant(binding["deliver_at"], "removal binding delivery time")
             self._actor(binding["author"])
         return fact
 
@@ -2115,7 +2129,7 @@ class QueueStore:
                 raise Denied("Corrupt queue removal intent")
             # Only unbound legacy intents may acquire an operation on replay.
             if "binding" in removed and ("operation" not in intent
-                                         or removed["binding"] != self._removal_binding(message)):
+                                         or not self._removal_binding_matches(message, removed["binding"])):
                 raise Denied("Queue removal intent has an invalid binding")
             author = removed["by"]
         elif (kind != "append" or set(intent) - {"kind", "message", "id_generated", "legacy", "operation"}

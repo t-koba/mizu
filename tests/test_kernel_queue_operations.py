@@ -59,16 +59,17 @@ class QueueOperations(unittest.TestCase):
             with self.subTest(invalid=invalid), self.assertRaisesRegex(ConfigError, "removal_binding"):
                 self.configure(removal_binding=invalid)
 
-    def test_removal_binding_exposes_only_exact_author_and_digests(self):
+    def test_removal_binding_preserves_exact_source_and_delivery(self):
         self.configure(removal_binding=True, write=["host", "role:writer"])
         self.append(1)
         self.append(2)
         body = {"z": "猫", "a": [True, 1]}
         refs = [ident(2), ident(1)]
-        target = self.store.append("notes", body, "role:writer", id=ident(3), refs=refs, now=at(1))
+        target = self.store.append("notes", body, "role:writer", id=ident(3), refs=refs,
+                                   deliver_at=at(2), now=at(1))
         reply = self.append(4, refs=[target["id"]])
         binding = {"author": "role:writer", "body_digest": digest(canonical(body)),
-                   "refs_digest": digest(canonical(refs))}
+                   "refs_digest": digest(canonical(refs)), "deliver_at": at(2)}
         fact = {"by": "host", "at": at(1), "id": ident(3), "binding": binding}
         expected = {"id": ident(3), "seq": target["seq"], "queue": "notes", "removed": fact}
         self.assertEqual(self.remove(3), expected)
@@ -80,8 +81,14 @@ class QueueOperations(unittest.TestCase):
 
         fact_path = self.path("notes", "removed", f"{target['seq']:020d}.json")
         self.assertEqual(json.loads(fact_path.read_bytes()), fact)
+        legacy_binding = {key: value for key, value in binding.items() if key != "deliver_at"}
+        legacy_fact = fact | {"binding": legacy_binding}
+        atomic_write(fact_path, canonical(legacy_fact))
+        self.assertEqual(self.store.message(ident(3), "role:reader", now=at(1)),
+                         {"id": ident(3), "seq": target["seq"], "queue": "notes",
+                          "removed": legacy_fact})
         for invalid in (None, binding | {"author": "role:*"}, binding | {"refs_digest": "A" * 64},
-                        binding | {"extra": "field"}):
+                        binding | {"deliver_at": "not-an-instant"}, binding | {"extra": "field"}):
             with self.subTest(invalid=invalid):
                 atomic_write(fact_path, canonical(fact | {"binding": invalid}))
                 with self.assertRaises(Denied):
@@ -102,9 +109,11 @@ class QueueOperations(unittest.TestCase):
         binding = fact["binding"]
         other_body = {"n": 2}
         changed_fact = fact | {"binding": binding | {"body_digest": digest(canonical(other_body))}}
+        changed_delivery = fact | {"binding": binding | {"deliver_at": at(2)}}
         cases = (
             (intent | {"removed": fact | {"binding": None}}, "Corrupt queue removal binding"),
             (intent | {"removed": changed_fact}, "invalid binding"),
+            (intent | {"removed": changed_delivery}, "invalid binding"),
             ({key: value for key, value in intent.items() if key != "operation"}, "invalid binding"),
             (intent | {"removed": {key: value for key, value in fact.items() if key != "binding"}},
              "Operation record does not match its intent"),

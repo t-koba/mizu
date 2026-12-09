@@ -471,7 +471,7 @@ class DeclaredWaitResults(unittest.TestCase):
         self.assertNotIn("body", tombstone)
         self.assertEqual(tombstone["removed"]["binding"], {
             "author": "host", "body_digest": digest(canonical(source["body"])),
-            "refs_digest": digest(canonical(source["refs"])),
+            "refs_digest": digest(canonical(source["refs"])), "deliver_at": None,
         })
         read = Mock()
         self.assertEqual(read_current_results(self.query, read, self.event, holder=WORKER), [])
@@ -512,6 +512,7 @@ class DeclaredWaitResults(unittest.TestCase):
         self.assertNotIn("body", tombstone)
         self.assertEqual(tombstone["removed"]["binding"], {
             "author": "host", "body_digest": binding.body_digest, "refs_digest": binding.refs_digest,
+            "deliver_at": None,
         })
         read = Mock()
         self.assertEqual(read_current_results(self.query, read, self.event, holder=WORKER), [])

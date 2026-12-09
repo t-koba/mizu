@@ -67,10 +67,16 @@ def _binding(kind: str, event: object, holder: str) -> dict:
     return {"kind": kind, **binding}
 
 
-def _timestamp(value: object) -> None:
-    if (not isinstance(value, str) or len(value) > 64
-            or dt.datetime.fromisoformat(value).tzinfo is None):
+def _timestamp(value: object) -> dt.datetime:
+    if not isinstance(value, str) or len(value) > 64:
         raise ValueError("expected a bounded, timezone-aware ISO timestamp")
+    try:
+        instant = dt.datetime.fromisoformat(value)
+    except ValueError:
+        raise ValueError("expected a bounded, timezone-aware ISO timestamp") from None
+    if instant.tzinfo is None or instant.utcoffset() is None:
+        raise ValueError("expected a bounded, timezone-aware ISO timestamp")
+    return instant
 
 
 def _decode_detail(text: object) -> tuple[dict, str]:
@@ -393,27 +399,34 @@ def _tombstone(row: dict) -> dict:
         raise ValueError("invalid wait result tombstone")
     _timestamp(fact["at"])
     binding = fact["binding"]
-    if (not isinstance(binding, dict) or set(binding) != {"author", "body_digest", "refs_digest"}
+    if (not isinstance(binding, dict)
+            or set(binding) != {"author", "body_digest", "refs_digest", "deliver_at"}
             or binding["author"] != "host"
             or any(not isinstance(binding[key], str) or not _DIGEST.fullmatch(binding[key])
                    for key in ("body_digest", "refs_digest"))):
         raise ValueError("invalid wait result tombstone binding")
+    if binding["deliver_at"] is not None:
+        _timestamp(binding["deliver_at"])
     return binding
 
 
-def _check_source_binding(row: dict, body_digest: str, refs_digest: str) -> None:
+def _check_source_binding(row: dict, body_digest: str, refs_digest: str) -> str | None:
     if row.get("queue") != QUEUE:
         raise ValueError("expected a work_wait_results source")
     if "removed" in row:
         binding = _tombstone(row)
     else:
-        binding = {"author": row.get("author"), "body_digest": digest(canonical(row.get("body"))),
-                   "refs_digest": digest(canonical(row.get("refs")))}
-    if binding != {"author": "host", "body_digest": body_digest, "refs_digest": refs_digest}:
+        _host_message(row)
+        binding = {"author": row["author"], "body_digest": digest(canonical(row["body"])),
+                   "refs_digest": digest(canonical(row["refs"])), "deliver_at": row["deliver_at"]}
+    if ({key: binding.get(key) for key in ("author", "body_digest", "refs_digest")}
+            != {"author": "host", "body_digest": body_digest, "refs_digest": refs_digest}):
         raise ValueError("source binding does not match the exact host result body and refs")
+    return binding["deliver_at"]
 
 
-def validate_resolution_result(row: dict, wait_event: dict, *, holder: str, wait_kind: str, bundle: dict) -> None:
+def validate_resolution_result(row: dict, wait_event: dict, *, holder: str, wait_kind: str,
+                               bundle: dict, resolution_at: str) -> None:
     """Match the compact resolution proof against a live result or its bound removal."""
     evidence = bundle["evidence"]
     kind = "proposal_merged" if wait_kind == "proposal_merged" else "ci"
@@ -424,7 +437,10 @@ def validate_resolution_result(row: dict, wait_event: dict, *, holder: str, wait
         raise ValueError("proof does not bind the exact work wait event")
     if result["id"] != evidence["result_id"] or row.get("id") != result["id"]:
         raise ValueError("deterministic id does not match the terminal wait result")
-    _check_source_binding(row, digest(canonical(body)), digest(canonical(result["refs"])))
+    deliver_at = _check_source_binding(row, digest(canonical(body)), digest(canonical(result["refs"])))
+    resolution_instant = _timestamp(resolution_at)
+    if deliver_at is not None and _timestamp(deliver_at) >= resolution_instant:
+        raise ValueError("wait result was not available by the resolution event time")
 
 
 def _source_author(kind: str) -> tuple[str, str]:
