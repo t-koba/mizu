@@ -1152,6 +1152,38 @@ class WorkView(DevelopmentWorkFixture):
         self.assertEqual(missing_thread.stdout, "")
         self.assertIn("thread evidence unavailable", missing_thread.stderr)
 
+    def test_audit_target_corrupt_fact_refuses_selected_and_global_reports(self):
+        queue = self.project.kernel_queues
+        seed = row("item", ITEM_A, 1, 1)
+        tail = row("transition", ITEM_A, 2, 2, status="doing", holder="role:worker")
+        for event in (seed, tail):
+            queue.append("work", event["body"], "role:worker", id=event["id"], refs=event["refs"])
+        queue.read("work", "operator", limit=1, unit="fixture")
+        delivery = self.project.root / "queues" / "work" / "delivery"
+        target_fact = delivery / f"{tail['seq']:020d}" / "role_worker.json"
+        self.assertTrue(target_fact.is_file())
+        target_fact.write_text("{}", encoding="utf-8")
+        before = {path: path.read_bytes() for path in delivery.rglob("*.json")}
+        heads = {"work": queue._stored_head("work")}
+        records = self.store.current_items()
+
+        for label, args in (
+                ("selected", ("--item", ITEM_A, "--deliveries", "--delivery-audit")),
+                ("global", ("--global-delivery-audit",))):
+            with self.subTest(mode=label):
+                result = self.view(*args)
+                self.assertEqual(result.returncode, 1)
+                self.assertEqual(result.stdout, "")
+                self.assertIn("Corrupt delivery record", result.stderr)
+                self.assertEqual(
+                    {path: path.read_bytes() for path in delivery.rglob("*.json")}, before)
+                self.assertEqual({name: queue._stored_head(name) for name in heads}, heads)
+                self.assertEqual(self.store.current_items(), records)
+
+        # Neither failed audit advanced the operator's real queue read.
+        next_read = queue.read("work", "operator", limit=1, unit="fixture")
+        self.assertEqual([event["id"] for event in next_read["messages"]], [tail["id"]])
+
     def test_global_delivery_audit_reports_replayed_history_without_consuming(self):
         queue = self.project.kernel_queues
         seed = row("item", ITEM_A, 1, 1)
