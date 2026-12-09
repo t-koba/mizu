@@ -797,8 +797,9 @@ nothing here specially.
   selected `--current-snapshot` snapshot id and excludes `--catalog`, `--status`,
   `--deliveries`, `--pages`, `--object-wait-liveness`, `--object-wait-resolution-plan`,
   `--outside-fact-liveness`, `--outside-fact-resolution-plan`, and `--wait-results`. The
-  selected snapshot id must match the current published snapshot. It replays that one waiter
-  through the exact `work` item index, then binds the snapshot through the trusted,
+  selected snapshot id is checked against the current published snapshot. It
+  replays that one waiter through the exact `work` item index, then binds the
+  snapshot through the trusted,
   authorized, non-consuming snapshot lookup and requires its
   `code_digest` to differ from the wait baseline. It returns `project`,
   `work_item_wait_resolution` (`reopen` or `manual`), and `code_change_resolution_plan`:
@@ -810,9 +811,12 @@ nothing here specially.
   non-blocked, unheld or without an exact `code_change` wait, the tail is unappendable,
   the selected snapshot is malformed, missing, mismatched or unavailable, or its digest
   equals the baseline (pending, not due); on refusal it exits 1 with no JSON and reruns
-  from the waiter. The plan is neither external truth nor proof until appended by an
-  authorized writer and queue-replayed; it does not append, resolve the wait, or prove a
-  status change.
+  from the waiter. The current-pointer check, waiter replay, and snapshot binding are
+  separate bounded observations, not one atomic snapshot: a publication or waiter update
+  can race with the command, so the candidate may be stale by return. Rerun from the latest
+  waiter and current snapshot before acting. The plan is neither external truth nor proof
+  until appended by an authorized writer and queue-replayed; it does not append, resolve the
+  wait, or prove a status change.
   `--wait-results` requires exactly one held waiter `--item` and excludes
   `--catalog`,
   `--status`, `--deliveries`, `--pages`, `--object-wait-liveness`,

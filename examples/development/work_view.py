@@ -256,10 +256,10 @@ an explicitly selected ``--current-snapshot`` snapshot id and excludes
 ``--catalog``, ``--status``, ``--deliveries`` (including ``--deliveries-for`` or ``--delivery-audit``),
 ``--pages``, ``--object-wait-liveness``, ``--object-wait-resolution-plan``,
 ``--outside-fact-liveness``, ``--outside-fact-resolution-plan`` and
-``--wait-results``. The selected snapshot id must match the current published
-snapshot. It replays that one waiter through the exact work-item index, then
-binds the snapshot through the trusted, authorized, non-consuming snapshot
-lookup and requires its
+``--wait-results``. The CLI checks the selected snapshot id against the current
+published snapshot. It replays that one waiter through the exact work-item
+index, then binds the snapshot through the trusted, authorized, non-consuming
+snapshot lookup and requires its
 ``code_digest`` to differ from the wait baseline. It returns the project's
 validated ``work_item_wait_resolution`` policy (``reopen`` or ``manual``) with
 ``project`` and ``code_change_resolution_plan``: the no-write
@@ -271,9 +271,13 @@ candidate; policy prevents automatic reconciliation, not explicit holder
 action. It refuses when the waiter is absent, non-blocked, unheld or without
 an exact ``code_change`` wait, the tail is unappendable, the selected snapshot
 is malformed, missing, mismatched or unavailable, or its digest equals the
-baseline (pending, not due); on refusal retry from the beginning. The plan is
-neither external truth nor proof until appended by an authorized writer and
-queue-replayed; it does not append, resolve the wait or prove a status change.
+baseline (pending, not due); on refusal retry from the beginning. The
+current-pointer check, waiter replay and snapshot binding are separate bounded
+observations, not one atomic snapshot: a publication or waiter update can race
+with the command, so the candidate may be stale by return. Rerun from the latest
+waiter and current snapshot before acting. The plan is neither external truth nor
+proof until appended by an authorized writer and queue-replayed; it does not
+append, resolve the wait or prove a status change.
 
 ``--wait-results`` requires exactly one held waiter ``--item`` and excludes
 ``--catalog``, ``--status``, ``--deliveries`` (including ``--deliveries-for`` or ``--delivery-audit``),
