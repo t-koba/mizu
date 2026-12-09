@@ -94,6 +94,31 @@ class WorkItemsCliViewTests(Fixture):
             execute(parser().parse_args(
                 ["--config", str(self.file), "work-items", "sample", "--repair"]))
 
+    def test_process_audit_repair_reports_findings_then_reaudit(self):
+        _, _, item_id = self.make_open("Repair audit item")
+        original = self.store.current(item_id)
+        forget_ledger(self.project.root)
+        env = dict(os.environ)
+        env["PYTHONPATH"] = (str(ROOT / "src") + os.pathsep + str(ROOT / "tests")
+                             + os.pathsep + env.get("PYTHONPATH", ""))
+
+        def audit(*options):
+            result = subprocess.run(
+                [sys.executable, "-m", "mizu", "--config", str(self.file), "work-items",
+                 self.project.name, "--audit", *options],
+                cwd=ROOT, capture_output=True, text=True, encoding="utf-8", env=env,
+                check=False, timeout=20)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            return json.loads(result.stdout)
+
+        repaired = audit("--repair")
+        self.assertEqual((repaired["items"], repaired["index"], repaired["consistent"],
+                          repaired["repaired"]), (1, "missing", False, True))
+        verified = audit()
+        self.assertEqual((verified["items"], verified["index"], verified["consistent"],
+                          verified["repaired"]), (1, "complete", True, False))
+        self.assertEqual(self.store.current(item_id), original)
+
     def test_execute_schema_open_matches_page_open(self):
         _, _, item_id = self.make_open("Open item")
         args = parser().parse_args(["--config", str(self.file), "work-items", "sample"])

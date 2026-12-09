@@ -709,7 +709,10 @@ replays every work-item history with full validation and compares it with the
 index; it prints `items`, `index` (`complete`, `partial`, `interrupted`,
 `outdated` or `missing`), `consistent`, `repaired`, and bounded `corrupt` and
 `divergent` lists with their counts. It changes nothing unless `--repair` is also given, which
-rebuilds the index when every history validates. Writers wait for the audit.
+rebuilds the index when every history validates. With repair, `index` and
+`consistent` describe the state found before rebuilding; `repaired` indicates
+that a rebuild ran. Run `--audit` again after `--repair` to verify the current
+indexes. Writers wait for the audit.
 
 - Options and defaults: `--limit` is the open page size (default 25, exact int
   1–100); `--cursor` is the opaque open-page continuation (default none);
