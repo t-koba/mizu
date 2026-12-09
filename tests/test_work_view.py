@@ -507,6 +507,28 @@ class WorkView(DevelopmentWorkFixture):
                         (("work", "operator"), {"field": "body.item", "value": item})
                         for item in (ITEM_A, ITEM_B)])
 
+        head_before = queue._stored_head("work")
+        deliveries_before = {
+            (seq, principal): queue.delivered("work", seq, principal)
+            for seq in range(1, head_before + 1)
+            for principal in ("operator", "role:worker", "host")
+        }
+        store_before = self.seed_fingerprint()
+        due = self.view(*args)
+        self.assertEqual(due.returncode, 0, due.stderr)
+        self.assertEqual(due.stderr, "")
+        self.assertEqual(json.loads(due.stdout), {
+            "project": "sample",
+            "object_wait_liveness": {"status": "due", "reason": "target_terminal"},
+        })
+        self.assertEqual(queue._stored_head("work"), head_before)
+        self.assertEqual({
+            (seq, principal): queue.delivered("work", seq, principal)
+            for seq in range(1, head_before + 1)
+            for principal in ("operator", "role:worker", "host")
+        }, deliveries_before)
+        self.assertEqual(self.seed_fingerprint(), store_before)
+
         queue.remove(seed["id"], "operator")
         refused = self.view(*args)
         self.assertEqual(refused.returncode, 1, refused.stderr)
