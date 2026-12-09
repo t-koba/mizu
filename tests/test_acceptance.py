@@ -83,12 +83,13 @@ class AcceptanceTests(Fixture):
         self.assertEqual(manifest.read_bytes(), raw)
         b = self.project.snapshots.capture_files(ctx.workspace)
         self.assertIsNone(acceptance.effective(self.project, b))
-        # Both prompt modes distinguish immutable publication proof from late proof.
+        # Both prompt modes distinguish immutable publication proof from late proof,
+        # while fixed snapshot pins exclude free-text fields.
         for prompt in (lambda: prompt_for(ctx), lambda: prompt_delta_for(ctx)):
             with patch.object(acceptance, 'effective_projection', wraps=acceptance.effective_projection) as projection:
                 header = json.loads(prompt())['published_snapshot']
             projection.assert_called_once_with(self.project, ctx.snapshot)
-            self.assertEqual(set(header), {'id', 'code_digest', 'created_at', 'summary',
+            self.assertEqual(set(header), {'id', 'code_digest', 'created_at',
                                            'verification', 'effective_verification',
                                            'effective_verification_diagnostic'})
             self.assertIsNone(header['verification'])
