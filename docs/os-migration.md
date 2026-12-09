@@ -282,9 +282,12 @@ source-wide event-delivery and complete acknowledgement summaries, or audit/repa
 interface. `work_view.py --item` replays one exact known thread but does not
 enumerate current closed items: the `work` queue exposes only its `item`
 query index, while `work_catalog` is an advisory active-candidate index.
-Neither exact-ID replay nor catalog counts replace the store-backed paged
-closed inventory. In particular, the store-backed `mizu work-items PROJECT --changes`
-scan has no queue-backed incremental equivalent yet. The store selects current
+The separate `--inventory-summary` is aggregate-only (`replayed_work_items_only`,
+`source_coverage_proved=false`): it reports counts, not closed-item rows.
+Neither that aggregate, exact-ID replay nor catalog counts replace the
+store-backed paged closed inventory. The store-backed
+`mizu work-items PROJECT --changes` scan has no queue-backed incremental
+equivalent yet. The store selects current
 items by indexed `change_seq` beneath a fixed high-water fence; `query_queue`
 starts from the queue head in descending `seq` order, and its opaque continuation
 is bound to the captured view and keyset position. Its optional `scope` can seek
