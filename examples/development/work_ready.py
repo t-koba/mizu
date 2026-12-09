@@ -813,6 +813,7 @@ def project_ready(catalog: dict, *, role: str, capacity_limit: int,
             continue
         if target is not None:
             has_relevant = True
+    object_statuses = frozenset()
     if has_relevant:
         if replay_budget is None or type(replay_budget) is not int or replay_budget < 1:
             raise ConversionError("ready-work object waits require a positive replay budget")
@@ -820,6 +821,11 @@ def project_ready(catalog: dict, *, role: str, capacity_limit: int,
             raise ConversionError("ready-work object waits require a queue query")
         if not isinstance(schema, dict):
             raise ConversionError("ready-work object waits require a declared schema")
+        try:
+            object_statuses = frozenset(work_view.status_choices())
+        except Exception:
+            # Invalid or unavailable userland policy cannot prove a target pending.
+            object_statuses = frozenset()
     if has_outside_fact:
         if (outside_fact_budget is None or type(outside_fact_budget) is not int
                 or outside_fact_budget < 1):
@@ -1173,7 +1179,7 @@ def project_ready(catalog: dict, *, role: str, capacity_limit: int,
                 due_row["wait"] = wait
                 select(due_row, key)
                 continue
-            if isinstance(target_status, str) and target_status in work_view.STATUS_STATES:
+            if isinstance(target_status, str) and target_status in object_statuses:
                 record_wait_outcome("pending")
                 continue
             unsupported += 1

@@ -238,6 +238,7 @@ class DuePendingAbsentTests(ReadyQueueCase):
         self.assertEqual(page["total"], 0)
         self.assertTrue(page["coverage_complete"])
         self.assertEqual(page["unsupported_count"], 0)
+        self.assertEqual(page["wait_outcomes"]["pending"], 1)
         self.assertFalse(page["runtime_parity"])
         self.assertEqual(self.reads, [
             ("work", {"field": "body.item", "value": WAITER}),
@@ -267,6 +268,38 @@ class DuePendingAbsentTests(ReadyQueueCase):
         self.assertEqual(page["total"], 0)
         self.assertTrue(page["coverage_complete"])
         self.assertEqual(page["unsupported_count"], 0)
+        self.assertEqual(page["wait_outcomes"]["pending"], 1)
+
+    def test_declared_status_vocabulary_is_read_once_for_object_waiters(self):
+        second_waiter = "wi_" + "1" * 32
+        self.waiting(WAITER, object_wait(TARGET_A))
+        self.append(TARGET_A, "item", 1, "open")
+        self.waiting(second_waiter, object_wait(TARGET_B))
+        self.waiting(TARGET_B, {"kind": "deadline", "at": "2999-01-01T00:00:00+00:00"})
+        catalog = self.catalog([self.view_for_catalog(WAITER),
+                                self.view_for_catalog(second_waiter)])
+
+        with patch.object(work_ready.work_view, "status_choices",
+                          wraps=work_ready.work_view.status_choices) as status_choices:
+            page = self.ready(catalog)
+
+        status_choices.assert_called_once_with()
+        self.assertEqual(page["wait_outcomes"]["pending"], 2)
+        self.assertEqual(page["wait_outcomes"]["unsupported"], 0)
+        self.assertTrue(page["coverage_complete"])
+
+    def test_unavailable_declared_statuses_leave_object_wait_unsupported(self):
+        self.waiting(WAITER, object_wait(TARGET_A))
+        self.append(TARGET_A, "item", 1, "open")
+        catalog = self.catalog([self.view_for_catalog(WAITER)])
+
+        with patch.object(work_ready.work_view, "status_choices",
+                          side_effect=ValueError("unavailable status policy")):
+            page = self.ready(catalog)
+
+        self.assertEqual(page["items"], [])
+        self.assertFalse(page["coverage_complete"])
+        self.assertEqual(page["wait_outcomes"]["unsupported"], 1)
 
     def test_pending_blocked_target_is_excluded(self):
         self.waiting(WAITER, object_wait(TARGET_A))
