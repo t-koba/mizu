@@ -436,6 +436,54 @@ class QueueFactsTests(QueueFixture):
         self.assertEqual(store.message(unseen["id"], "role:worker", unit="exact-read")["body"],
                          {"title": "UNSEEN"})
 
+    def test_exact_fit_referred_body_is_handed_over_before_truncation(self):
+        body = {"n": "abcdef"}
+        budget = len(json.dumps(body, ensure_ascii=True).encode("utf-8"))
+        limits = dataclasses.replace(self.config.limits, queue_opening_messages=2,
+                                     queue_opening_ref_bytes=budget)
+        roles = dict(self.config.roles)
+        roles["worker"] = dataclasses.replace(
+            roles["worker"], capabilities=(*roles["worker"].capabilities, "queues"))
+        config = dataclasses.replace(self.config, roles=roles, limits=limits)
+        self.project = Project(config, self.project.name)
+        store = self.project.kernel_queues
+        store.append("answers", {"title": "filler-1"}, "operator")
+        store.append("answers", {"title": "filler-2"}, "operator")
+        first = store.append("answers", body, "operator")
+        second_body = {**body, "n": "ghijkl"}
+        second = store.append("answers", second_body, "operator")
+        store.append("notes", {"title": "first"}, "operator",
+                     refs=[first["id"], second["id"]])
+        store.append("notes", {"title": "second"}, "operator", refs=[first["id"]])
+        prompts = []
+
+        def reader(ctx, prompt, profile=None):
+            prompts.append(json.loads(prompt))
+            ctx.handle("finish", {"outcome": "wait", "summary": "Read", "state": "Next."})
+
+        Engine(config, driver=ScriptDriver(reader)).run(self.project, "worker")
+        notes = next(row for row in prompts[0]["queues"] if row["queue"] == "notes")["messages"]
+        self.assertEqual([message["body"]["title"] for message in notes], ["first", "second"])
+        # The first body fits the budget exactly; the second unseen ref stops
+        # expansion, but the body already paid for is handed over.
+        self.assertEqual(notes[0]["refs"], [first["id"], second["id"]])
+        self.assertTrue(notes[0]["refers_truncated"])
+        self.assertEqual([ref["id"] for ref in notes[0]["refers"]], [first["id"]])
+        self.assertEqual(notes[0]["refers"][0]["body"], body)
+        # The later parent's stub is truthful: the body it names is in this
+        # same opening, so it is neither truncated nor repeated.
+        self.assertEqual(notes[1]["refers"],
+                         [{"id": first["id"], "body_omitted": "already_in_opening"}])
+        self.assertNotIn("refers_truncated", notes[1])
+        embedded = [ref for message in notes for ref in message.get("refers", []) if "body" in ref]
+        self.assertEqual(len(embedded), 1)
+        self.assertEqual(sum(len(json.dumps(ref["body"]).encode("utf-8")) for ref in embedded),
+                         budget)
+        self.assertTrue(store.delivered("answers", first["seq"], "role:worker"))
+        self.assertFalse(store.delivered("answers", second["seq"], "role:worker"))
+        self.assertEqual(store.message(second["id"], "role:worker", unit="exact-read")["body"],
+                         second_body)
+
     def test_future_dated_referred_body_is_withheld_until_due(self):
         """A future referred body stays out of openings and is credited once due."""
         limits = dataclasses.replace(self.config.limits, queue_opening_messages=1)
