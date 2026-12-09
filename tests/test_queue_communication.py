@@ -4,11 +4,14 @@ import dataclasses
 import datetime as dt
 import io
 import json
+import os
+import subprocess
+import sys
 import unittest
 from unittest.mock import patch
 
 import support  # noqa: F401
-from support import Fixture, ScriptDriver, history_write_json
+from support import Fixture, ROOT, ScriptDriver, history_write_json
 from mizu import cli, dispatch_evidence, queue_facts, unit_finish
 from mizu.errors import Denied, ProtocolError
 from mizu.fs import write_json
@@ -500,6 +503,31 @@ class QueueFactsTests(QueueFixture):
 
 
 class ImportedWorkTests(Fixture):
+    def test_operator_open_command_runs_as_process_and_records_one_cas(self):
+        store = self.project.work_items
+        item = store.create(idempotency_key="operator-open-process", title="Blocked for operator",
+                            actor="worker")["record"]["work_item"]
+        store.transition(item["id"], expected_rev=1, status="doing", actor="worker")
+        store.transition(item["id"], expected_rev=2, status="blocked", actor="worker",
+                         wait={"kind": "deadline", "at": "2099-12-31T00:00:00Z"})
+        env = dict(os.environ)
+        env["PYTHONPATH"] = (str(ROOT / "src") + os.pathsep + str(ROOT / "tests")
+                             + os.pathsep + env.get("PYTHONPATH", ""))
+        result = subprocess.run(
+            [sys.executable, "-m", "mizu", "--config", str(self.file), "work-items", "open",
+             self.project.name, item["id"], "--expected-rev", "3", "--reason", "Operator reroute"],
+            cwd=ROOT, capture_output=True, text=True, encoding="utf-8", env=env,
+            check=False, timeout=20)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        opened = json.loads(result.stdout)
+        current = store.current(item["id"])
+        self.assertEqual((opened["status"], opened["rev"], opened["actor"], opened["reason"]),
+                         ("open", 4, "operator", "Operator reroute"))
+        self.assertIsNone(opened.get("wait"))
+        self.assertEqual((current["status"], current["rev"], current.get("wait")),
+                         ("open", 4, None))
+        self.assertTrue(store.audit()["consistent"])
+
     def test_imported_seed_with_legacy_origin_and_inert_wait_opens_by_operator(self):
         item_id = "wi_" + "c" * 32
         seed = make_seed(item_id, "Converted work", {"insight_id": "abc", "rev": 2},
