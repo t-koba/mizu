@@ -1873,6 +1873,78 @@ class WorkView(DevelopmentWorkFixture):
         self.assertEqual(delivery_facts(), delivered_before)
         self.assertEqual(self.seed_fingerprint(), store_before)
 
+    def test_wait_results_distinguishes_no_candidate_and_no_live_receipt(self):
+        policy = (ROOT / "examples" / "development" / "queues.toml").read_text(
+            encoding="utf-8")
+        start = policy.index("[queues.work_wait_results]")
+        end = policy.index("[queues.work_catalog]", start)
+        config = self.file.read_text(encoding="utf-8")
+        self.file.write_text(config.rstrip() + "\n\n" + policy[start:end], encoding="utf-8")
+        self.config = load(self.file)
+        self.project = Project(self.config, self.project.name)
+        queue = self.project.kernel_queues
+
+        def add_waiter(item_id, first_seq, *, with_result):
+            events = [
+                row("item", item_id, 1, first_seq, author="role:worker"),
+                row("transition", item_id, 2, first_seq + 1, author="role:worker",
+                    status="blocked", holder="role:worker"),
+                row("wait", item_id, 2, first_seq + 2, author="role:worker",
+                    status="blocked", body=json.dumps({"kind": "ci"})),
+            ]
+            stored = [queue.append(
+                "work", event["body"], "role:worker", id=event["id"],
+                refs=event["refs"], now=event_time(event["seq"])) for event in events]
+            if not with_result:
+                return stored[-1], None
+            result = queue.append(
+                RESULTS, actor="host",
+                **build_result("ci", stored[-1], holder="role:worker",
+                               observed_at=event_time(first_seq + 3), detail={"seen": True}))
+            return stored[-1], result
+
+        no_receipt_wait, result = add_waiter(ITEM_B, 1, with_result=True)
+        empty_wait, _ = add_waiter(ITEM_C, 4, with_result=False)
+        queues = ("work", RESULTS, ACK_QUEUE)
+        heads_before = {name: queue._stored_head(name) for name in queues}
+
+        def delivery_facts():
+            return {
+                (name, seq, principal): queue.delivered(name, seq, principal)
+                for name, head in heads_before.items() for seq in range(1, head + 1)
+                for principal in ("operator", "role:worker", "host")
+                if not (name == ACK_QUEUE and principal == "role:worker")
+            }
+
+        delivered_before = delivery_facts()
+        store_before = self.seed_fingerprint()
+        no_receipt_output = self.view("--item", ITEM_B, "--wait-results")
+        empty_output = self.view("--item", ITEM_C, "--wait-results")
+        self.assertEqual(no_receipt_output.returncode, 0, no_receipt_output.stderr)
+        self.assertEqual(empty_output.returncode, 0, empty_output.stderr)
+        no_receipt = json.loads(no_receipt_output.stdout)["wait_results"]
+        empty = json.loads(empty_output.stdout)["wait_results"]
+
+        def assert_conservative(report):
+            self.assertEqual(report["coverage"], "exact_current_wait_event_only")
+            for field in ("source_truth_proved", "delivery_proved", "resolution_proved",
+                          "historical_coverage_proved", "acknowledgement_proved"):
+                self.assertIs(report[field], False)
+
+        self.assertEqual(no_receipt["wait_event"], no_receipt_wait["id"])
+        self.assertEqual(no_receipt["candidates"], [{
+            "id": result["id"], "kind": "ci", "observed_at": event_time(4),
+            "source_digest": result["body"]["source_digest"], "detail": {"seen": True},
+            "acknowledgement": {"status": "no_live_receipt_observed"},
+        }])
+        assert_conservative(no_receipt)
+        self.assertEqual(empty["wait_event"], empty_wait["id"])
+        self.assertEqual(empty["candidates"], [])
+        assert_conservative(empty)
+        self.assertEqual({name: queue._stored_head(name) for name in queues}, heads_before)
+        self.assertEqual(delivery_facts(), delivered_before)
+        self.assertEqual(self.seed_fingerprint(), store_before)
+
     def test_open_request_result_refuses_undeclared_or_unreadable_queues(self):
         for args in (("--open-request-result", "a" * 32),
                      ("--item", ITEM_A, "--open-requests")):
