@@ -294,18 +294,32 @@ active-candidate index. The separate `--inventory-summary` is aggregate-only
 counts, not closed-item rows. These modes do not provide the store-backed
 paged closed inventory: the full-history path must replay history, while
 the fast item and catalog lookups cannot discover unknown closed IDs. The
-store-backed
-`mizu work-items PROJECT --changes` scan has no queue-backed incremental
-equivalent yet. The store selects current
-items by indexed `change_seq` beneath a fixed high-water fence; `query_queue`
-starts from the queue head in descending `seq` order, and its opaque continuation
-is bound to the captured view and keyset position. Its optional `scope` can seek
-a known exact body-index value, but cannot start a fresh view at an earlier
-sequence or enumerate distinct changed item ids. Replaying all retained work
-messages on every poll would make cost track history rather than the changes
-requested, so `work_view.py` intentionally does not claim `--changes` parity.
-A scalable equivalent needs an efficient fresh-view sequence-range or
-change-position source, which is outside the current userland-only slice.
+store-backed `mizu work-items PROJECT --changes` scan has no queue-backed
+incremental equivalent yet. The store selects current items by indexed
+`change_seq` beneath a fixed high-water fence; `query_queue` starts from the
+current queue head in descending `seq` order, and its opaque continuation is
+bound to that view and keyset position. Its optional `scope` can seek a known
+exact body-index value, but cannot start a fresh view at a lower sequence or
+enumerate distinct changed item IDs.
+
+A caller holding the last fully processed queue sequence can still discover a
+quiescent append suffix with a fresh unfiltered descending query, stopping when
+it reaches that watermark. With page limit 2, a bounded experiment found three
+appended rows plus the watermark in two pages and four message-position reads
+whether there were 8 or 64 prior rows. This is append-delta candidate discovery,
+not a lower-bound range query or `--changes` parity. An append invalidates an
+in-flight continuation, so any restart must deduplicate already-read sequences
+and preserve the original watermark; a suffix scan also cannot detect removals
+or mutations at older positions or prove continuity through retention. The
+shipped `work` declaration sets `retain_days=0` (no age expiry) but permits
+removal by `host` and `operator`, so a complete equivalent must provide explicit
+coverage for older-position changes and coalesce candidate events into
+trustworthy current-item views. The migration gap is therefore a trustworthy,
+resumable, coalesced current-item view with explicit coverage under actual queue
+policy, not a lower-bound seek for discovering an append suffix. Keep the
+store-backed scan and claim no `work_view.py --changes` parity until this is
+verified; no kernel extension or cutover is implied.
+
 The operator-only `--open-requests` mode requires one exact `--item`
 and uses only the declared `work_open_requests.body.item` index, with an exhaustive
 stable-view non-consuming query bounded by `--pages` (default 64, maximum 64).
