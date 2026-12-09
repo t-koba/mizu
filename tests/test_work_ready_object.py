@@ -750,6 +750,24 @@ class KernelStoreParityTests(ReadyQueueCase):
         self.kernel_store.doing_limit = 10
         self.kernel_store.doing_limits["worker"] = 10
 
+    def assert_pages(self, stored, projected, expected, *, due, pending, wait=None):
+        for page in (stored, projected):
+            rows = [(row["id"], row["status"]) for row in page["items"]]
+            self.assertEqual(rows, expected)
+        self.assertEqual(stored["total"], projected["total"])
+        self.assertEqual((stored["capacity_in_use"], stored["capacity_limit"]),
+                         (projected["capacity_in_use"], projected["capacity_limit"]))
+        if wait is not None:
+            self.assertEqual(stored["items"][0]["wait"], wait)
+            self.assertEqual(projected["items"][0]["wait"], wait)
+        self.assertTrue(projected["coverage_complete"])
+        self.assertFalse(projected["source_coverage_proved"])
+        self.assertFalse(projected["runtime_parity"])
+        self.assertEqual(projected["wait_outcomes"], {
+            "scope": "role_visible_supplied_catalog_waiters",
+            "due": due, "pending": pending, "unsupported": 0,
+        })
+
     def compare_target(self, terminal):
         store = self.kernel_store
         target = store.create(idempotency_key=f"target-{terminal}", title="Target",
@@ -777,27 +795,58 @@ class KernelStoreParityTests(ReadyQueueCase):
         projected = self.ready(catalog)
         expected = ([(waiter["id"], "blocked")] if terminal else
                     [(target["id"], "open")])
-        self.assertEqual([(row["id"], row["status"]) for row in stored["items"]], expected)
-        self.assertEqual([(row["id"], row["status"]) for row in projected["items"]], expected)
-        self.assertEqual(stored["total"], projected["total"])
-        self.assertEqual((stored["capacity_in_use"], stored["capacity_limit"]),
-                         (projected["capacity_in_use"], projected["capacity_limit"]))
-        if terminal:
-            self.assertEqual(stored["items"][0]["wait"], wait)
-            self.assertEqual(projected["items"][0]["wait"], wait)
-        self.assertTrue(projected["coverage_complete"])
-        self.assertFalse(projected["source_coverage_proved"])
-        self.assertFalse(projected["runtime_parity"])
-        self.assertEqual(projected["wait_outcomes"], {
-            "scope": "role_visible_supplied_catalog_waiters",
-            "due": int(terminal), "pending": int(not terminal), "unsupported": 0,
-        })
+        self.assert_pages(stored, projected, expected, due=int(terminal),
+                          pending=int(not terminal), wait=wait if terminal else None)
 
     def test_active_target_keeps_waiter_pending(self):
         self.compare_target(terminal=False)
 
     def test_dropped_target_makes_waiter_due(self):
         self.compare_target(terminal=True)
+
+    def compare_chain(self, terminal):
+        store = self.kernel_store
+        final = store.create(idempotency_key=f"final-{terminal}", title="Final",
+                             actor="worker")["record"]["work_item"]
+        if terminal:
+            store.transition(final["id"], expected_rev=1, status="dropped",
+                             actor="worker", reason="Closed")
+        middle = store.create(idempotency_key=f"middle-{terminal}", title="Middle",
+                              actor="worker")["record"]["work_item"]
+        middle_wait = object_wait(final["id"])
+        store.transition(middle["id"], expected_rev=1, status="blocked",
+                         actor="worker", wait=middle_wait)
+        waiter = store.create(idempotency_key=f"outer-{terminal}", title="Outer",
+                              actor="worker")["record"]["work_item"]
+        outer_wait = object_wait(middle["id"])
+        store.transition(waiter["id"], expected_rev=1, status="blocked",
+                         actor="worker", wait=outer_wait)
+
+        if terminal:
+            self.close(final["id"], "dropped")
+        else:
+            self.append(final["id"], "item", 1, "open")
+        self.waiting(middle["id"], middle_wait)
+        self.waiting(waiter["id"], outer_wait)
+        views = [self.view_for_catalog(waiter["id"]),
+                 self.view_for_catalog(middle["id"])]
+        if not terminal:
+            views.append(self.view_for_catalog(final["id"]))
+        catalog = self.catalog(views)
+
+        stored = store.page_ready(limit=10, role_name="worker")
+        projected = self.ready(catalog)
+        expected = ([(middle["id"], "blocked")] if terminal else
+                    [(final["id"], "open")])
+        self.assert_pages(stored, projected, expected, due=int(terminal),
+                          pending=2 - int(terminal),
+                          wait=middle_wait if terminal else None)
+
+    def test_open_final_target_keeps_chain_waiters_pending(self):
+        self.compare_chain(terminal=False)
+
+    def test_dropped_final_target_resolves_only_middle_waiter(self):
+        self.compare_chain(terminal=True)
 
 
 if __name__ == "__main__":
