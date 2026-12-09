@@ -1979,6 +1979,83 @@ class WorkView(DevelopmentWorkFixture):
         self.assertEqual(conflict.stdout, "")
         self.assertIn("cannot be combined", conflict.stderr)
 
+    def test_open_request_views_reject_refusal_claims_contradicted_by_thread(self):
+        policy = (ROOT / "examples" / "development" / "queues.toml").read_text(encoding="utf-8")
+        start = policy.index("[queues.work_open_requests]")
+        end = policy.index("[queues.work_wait_results]", start)
+        config = self.file.read_text(encoding="utf-8")
+        self.file.write_text(config.rstrip() + "\n\n" + policy[start:end], encoding="utf-8")
+        self.config = load(self.file)
+        self.project = Project(self.config, self.project.name)
+        self.store = self.project.work_items
+        requests = VIEW.work_open_requests
+        queue = self.project.kernel_queues
+
+        def item(key, *, blocked=False):
+            item_id = self.make_item(key, "Open-request item", "Description")
+            if blocked:
+                self.store.transition(item_id, expected_rev=1, status="doing", actor="worker",
+                                      reason="Claimed")
+                self.store.transition(
+                    item_id, expected_rev=2, status="blocked", actor="worker",
+                    reason="Waiting", wait={"kind": "deadline",
+                                             "at": "2035-01-01T00:00:00+00:00"})
+            converted = self.convert_chain_in_process(item_id)
+            self.assertEqual(converted.returncode, 0, converted.stderr)
+            return item_id
+
+        def result_for(item_id, request_id, expected_rev, outcome, observed_rev):
+            queue.append(requests.REQUESTS,
+                         {"item": item_id, "expected_rev": expected_rev,
+                          "reason": "Please reopen"},
+                         "operator", id=request_id)
+            return queue.append(
+                requests.RESULTS, actor="role:worker",
+                **requests._result(request_id, item_id, expected_rev, outcome, observed_rev))
+
+        future_item = item("open-request-future-revision")
+        future_id = "d" * 32
+        result_for(future_item, future_id, 1, "stale", 25)
+        for args in (("--open-request-result", future_id),
+                     ("--item", future_item, "--open-requests")):
+            with self.subTest(args=args):
+                output = self.view(*args)
+                self.assertEqual(output.returncode, 1)
+                self.assertEqual(output.stdout, "")
+                self.assertIn("replayed work thread", output.stderr)
+
+        blocked_item = item("open-request-nonblocked-contradiction", blocked=True)
+        blocked_id = "e" * 32
+        result_for(blocked_item, blocked_id, 3, "nonblocked", 3)
+        for args in (("--open-request-result", blocked_id),
+                     ("--item", blocked_item, "--open-requests")):
+            with self.subTest(args=args):
+                output = self.view(*args)
+                self.assertEqual(output.returncode, 1)
+                self.assertEqual(output.stdout, "")
+                self.assertIn("replayed work thread", output.stderr)
+
+        nonblocked_item = item("open-request-nonblocked-control")
+        nonblocked_id = "f" * 32
+        result_for(nonblocked_item, nonblocked_id, 1, "nonblocked", 1)
+        self.store.transition(nonblocked_item, expected_rev=1, status="doing", actor="worker",
+                              reason="Claimed")
+        self.store.transition(
+            nonblocked_item, expected_rev=2, status="blocked", actor="worker",
+            reason="Waiting", wait={"kind": "deadline",
+                                     "at": "2035-01-01T00:00:00+00:00"})
+        converted = self.convert_chain_in_process(nonblocked_item)
+        self.assertEqual(converted.returncode, 0, converted.stderr)
+        exact = self.view("--open-request-result", nonblocked_id)
+        self.assertEqual(exact.returncode, 0, exact.stderr)
+        self.assertEqual(json.loads(exact.stdout)["open_request_result"]["result"]["outcome"],
+                         "nonblocked")
+        per_item = self.view("--item", nonblocked_item, "--open-requests")
+        self.assertEqual(per_item.returncode, 0, per_item.stderr)
+        requests_report = json.loads(per_item.stdout)["open_requests"]
+        self.assertEqual(len(requests_report["requests"]), 1)
+        self.assertEqual(requests_report["requests"][0]["result"]["outcome"], "nonblocked")
+
     def test_open_requests_inventory_is_exact_bounded_and_non_consuming(self):
         policy = (ROOT / "examples" / "development" / "queues.toml").read_text(encoding="utf-8")
         start = policy.index("[queues.work_open_requests]")
@@ -2024,16 +2101,17 @@ class WorkView(DevelopmentWorkFixture):
 
         lookup = lambda key: queue.message(key, "operator")
         thread = VIEW.project_thread(query, item, SCHEMA, message_lookup=lookup)
+        transition, stale_result = requests.plan_open_request(stale, thread, result=None)
+        self.assertIsNone(transition)
+        self.assertEqual(stale_result["body"]["outcome"], "stale")
+        self.assertEqual(stale_result["body"]["observed_rev"], 3)
+        stale_receipt = queue.append(requests.RESULTS, actor="role:worker", **stale_result)
         transition, _ = requests.plan_open_request(pending, thread, result=None)
         self.assertIsNotNone(transition)
         queue.append("work", actor="role:worker", **transition)
         applied_thread = VIEW.project_thread(query, item, SCHEMA, message_lookup=lookup)
         self.assertEqual(applied_thread["item"]["status"], "open")
         self.assertEqual(applied_thread["item"]["rev"], 4)
-        transition, stale_result = requests.plan_open_request(stale, applied_thread, result=None)
-        self.assertIsNone(transition)
-        self.assertEqual(stale_result["body"]["outcome"], "stale")
-        stale_receipt = queue.append(requests.RESULTS, actor="role:worker", **stale_result)
         heads = {name: queue._stored_head(name) for name in
                  ("work", requests.REQUESTS, requests.RESULTS)}
         deliveries = {(name, seq): queue.delivered(name, seq, "operator")
@@ -2060,7 +2138,7 @@ class WorkView(DevelopmentWorkFixture):
         self.assertEqual(by_id[stale_id]["result_id"], stale_receipt["id"])
         self.assertEqual(by_id[stale_id]["result_state"], "live")
         self.assertEqual(by_id[stale_id]["result"]["outcome"], "stale")
-        self.assertEqual(by_id[stale_id]["result"]["observed_rev"], 4)
+        self.assertEqual(by_id[stale_id]["result"]["observed_rev"], 3)
         self.assertEqual({name: queue._stored_head(name) for name in heads}, heads)
         self.assertEqual({(name, seq): queue.delivered(name, seq, "operator")
                           for name, head in heads.items() for seq in range(1, head + 1)},

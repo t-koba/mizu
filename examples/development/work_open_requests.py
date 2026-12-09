@@ -132,8 +132,8 @@ def _check_legacy_refusal(result: dict, request_id: str) -> None:
 
 
 def _check_result(result: dict, request_id: str, item: str, expected_rev: int,
-                  opened: dict | None) -> None:
-    """Match either current or legacy immutable result bodies to the request."""
+                  opened: dict | None, thread: dict | None = None) -> None:
+    """Match immutable results to the request and any supplied replayed thread."""
     _check_result_envelope(result)
     body = result["body"]
     fields_present = ("item" in body, "expected_rev" in body)
@@ -155,6 +155,32 @@ def _check_result(result: dict, request_id: str, item: str, expected_rev: int,
                 or outcome == "nonblocked" and rev == expected_rev
                 or outcome == "exhausted" and rev == MAX_REVISIONS)):
             raise ConversionError("invalid open refusal result")
+        if thread is not None and rev is not None:
+            if not isinstance(thread, dict):
+                raise ConversionError("open refusal needs its complete replayed work thread")
+            view, events = thread.get("item"), thread.get("events")
+            if (not isinstance(view, dict) or view.get("item") != item
+                    or type(view.get("rev")) is not int
+                    or not 1 <= view["rev"] <= MAX_REVISIONS
+                    or not isinstance(events, list) or not 1 <= len(events) <= 2 * MAX_REVISIONS):
+                raise ConversionError("open refusal needs its complete replayed work thread")
+            revisions, statuses = set(), {}
+            for entry in events:
+                if (not isinstance(entry, tuple) or len(entry) != 2
+                        or not isinstance(entry[1], dict)
+                        or type(entry[1].get("rev")) is not int
+                        or not 1 <= entry[1]["rev"] <= MAX_REVISIONS):
+                    raise ConversionError("open refusal thread has malformed revision history")
+                event_rev, status = entry[1]["rev"], entry[1].get("status")
+                revisions.add(event_rev)
+                if status is not None:
+                    if not isinstance(status, str):
+                        raise ConversionError("open refusal thread has malformed revision state")
+                    statuses[event_rev] = status
+            if rev not in revisions or view["rev"] not in revisions or rev > view["rev"]:
+                raise ConversionError("open refusal revision is absent from the replayed work thread")
+            if outcome == "nonblocked" and statuses.get(rev) in {None, "blocked"}:
+                raise ConversionError("nonblocked refusal contradicts the replayed work thread")
         opened = _result(request_id, item, expected_rev, outcome, rev)
     legacy = _legacy_result(request_id, opened["body"]["outcome"],
                             opened["body"].get("observed_rev"),
@@ -201,7 +227,7 @@ def plan_request_retirement(request: dict, result: dict, thread: dict | None,
             raise ConversionError("refusal result does not match its exact request")
         if fields_present not in {(False, False), (True, True)}:
             raise ConversionError("refusal result has a partial request binding")
-        _check_result(result, request_id, item, expected_rev, None)
+        _check_result(result, request_id, item, expected_rev, None, thread=thread)
         request_removal = request_id
     else:
         if (not isinstance(removed, dict) or removed.get("by") != "operator"
@@ -213,7 +239,7 @@ def plan_request_retirement(request: dict, result: dict, thread: dict | None,
             if (not isinstance(item, str) or not ITEM_ID.fullmatch(item)
                     or type(expected_rev) is not int or not 1 <= expected_rev < MAX_REVISIONS):
                 raise ConversionError("request retirement has malformed refusal binding")
-            _check_result(result, request_id, item, expected_rev, None)
+            _check_result(result, request_id, item, expected_rev, None, thread=thread)
         elif fields_present == (False, False):
             _check_legacy_refusal(result, request_id)
         else:
@@ -249,13 +275,11 @@ def plan_request_retirement(request: dict, result: dict, thread: dict | None,
                 raise ConversionError("refusal item thread is unavailable")
             view, events = thread.get("item"), thread.get("events")
             if (not isinstance(view, dict) or view.get("item") != item
+                    or type(view.get("rev")) is not int
+                    or not 1 <= view["rev"] <= MAX_REVISIONS
                     or not isinstance(events, list) or not 1 <= len(events) <= 2 * MAX_REVISIONS
                     or result_body["outcome"] == "missing"):
                 raise ConversionError("refusal item thread is inconsistent or incomplete")
-            observed_rev, view_rev = result_body.get("observed_rev"), view.get("rev")
-            if (type(observed_rev) is not int or type(view_rev) is not int
-                    or not 1 <= view_rev <= MAX_REVISIONS or view_rev < observed_rev):
-                raise ConversionError("refusal revision is not present in the replayed work thread")
             for event in events:
                 if (not isinstance(event, tuple) or len(event) != 2
                         or not isinstance(event[0], dict) or not isinstance(event[1], dict)
@@ -302,7 +326,7 @@ def plan_open_request(request: dict, thread: dict | None, *, result: dict | None
                               row["id"])
             break
     if result is not None:
-        _check_result(result, request_id, body["item"], expected_rev, opened)
+        _check_result(result, request_id, body["item"], expected_rev, opened, thread=thread)
         return None, None
     if opened is not None:
         return None, opened
