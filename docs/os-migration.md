@@ -280,7 +280,8 @@ acknowledgement coverage. Consequently,
 `work_view.py` still does not provide the full store-backed CLI inventory,
 source-wide event-delivery and complete acknowledgement summaries, or audit/repair
 interface. `work_view.py --status` returns status-filtered rows from its
-bounded full-history replay with `source_coverage_proved=false`; it is not
+bounded full-history replay labeled `coverage: replayed_work_items_only` and
+`source_coverage_proved=false`; it is not
 a status-indexed page of closed items, and its scan cost follows retained
 history. The fast `--item` mode replays one exact known thread; the `work`
 queue exposes only its `item` query index, while `work_catalog` is an advisory

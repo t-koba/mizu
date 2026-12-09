@@ -5114,7 +5114,10 @@ class PageRules(unittest.TestCase):
               contextlib.redirect_stdout(output), contextlib.redirect_stderr(errors)):
             self.assertEqual(VIEW.main(["sample", "--status", "blocked"]), 0)
         self.assertEqual(json.loads(output.getvalue()), {
-            "project": "sample", "items": [item for item in projected if item["status"] == "blocked"]})
+            "project": "sample",
+            "items": [item for item in projected if item["status"] == "blocked"],
+            "coverage": "replayed_work_items_only",
+            "source_coverage_proved": False})
         self.assertEqual(errors.getvalue(), "")
 
         output = io.StringIO()
@@ -5122,7 +5125,9 @@ class PageRules(unittest.TestCase):
               contextlib.redirect_stdout(output), contextlib.redirect_stderr(io.StringIO())):
             self.assertEqual(VIEW.main(["sample"]), 0)
         self.assertEqual(output.getvalue(), json.dumps(
-            {"project": "sample", "items": projected},
+            {"project": "sample", "items": projected,
+             "coverage": "replayed_work_items_only",
+             "source_coverage_proved": False},
             ensure_ascii=True, sort_keys=True, allow_nan=False) + "\n")
         self.assertEqual(VIEW.parser().parse_args(["sample", "--status", "continued"]).status,
                          "continued")
@@ -5192,9 +5197,13 @@ class PageRules(unittest.TestCase):
                       contextlib.redirect_stderr(errors)):
                     self.assertEqual(VIEW.main(argv), 0, errors.getvalue())
                 rendered = json.loads(output.getvalue())
-                self.assertEqual(rendered, {"project": "sample", "items": wanted})
+                expected_output = {
+                    "project": "sample", "items": wanted,
+                    "coverage": "replayed_work_items_only",
+                    "source_coverage_proved": False}
+                self.assertEqual(rendered, expected_output)
                 self.assertEqual(output.getvalue(), json.dumps(
-                    {"project": "sample", "items": wanted},
+                    expected_output,
                     ensure_ascii=True, sort_keys=True, allow_nan=False) + "\n")
                 self.assertEqual(errors.getvalue(), "")
             self.assertFalse(store.delivered("work", 1, "operator"))
