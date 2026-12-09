@@ -1,12 +1,14 @@
 """Read-only work-items CLI view: open plus newest-closed, no locks or recovery."""
 import json
 import os
+import subprocess
+import sys
 from pathlib import Path
 from unittest.mock import patch
 
-from support import Fixture, bind_delivery, forget_ledger
+from support import Fixture, ROOT, bind_delivery, forget_ledger
 from mizu.cli import parser, execute
-from mizu import work_items as work_items_module
+from mizu import work_item_events, work_items as work_items_module
 from mizu.errors import ConfigError, Denied, LimitExceeded
 from mizu.fs import canonical
 from mizu.work_items import (
@@ -174,6 +176,42 @@ class WorkItemsCliViewTests(Fixture):
             cursor = paged["closed"]["next_cursor"]
         self.assertEqual(seen, [ids[2], ids[1], ids[0]])
         self.assertIsNone(cursor)
+
+    def test_process_closed_view_reports_explicit_receipt_without_writes(self):
+        config_text = self.file.read_text(encoding="utf-8")
+        self.file.write_text(config_text.replace(
+            "[roles.reviewer]", '[roles.reviewer]\nwork_item_events = ["dropped"]', 1),
+            encoding="utf-8")
+        seed = self.store.create(idempotency_key="receipt-process", title="Receipt process",
+                                 actor="reviewer")["record"]["work_item"]
+        self.store.transition(seed["id"], expected_rev=1, status="dropped",
+                              actor="worker", reason="No longer needed")
+        pending = work_item_events.pending(self.store, "reviewer", ["dropped"], sources="own")
+        self.assertEqual(len(pending["events"]), 1)
+        event_id = pending["events"][0]["event"]
+        work_item_events.acknowledge(self.store, "reviewer", pending["events"])
+
+        def contents():
+            return {path.relative_to(self.project.root).as_posix():
+                    (path.stat().st_mtime_ns, path.read_bytes())
+                    for path in self.project.root.rglob("*") if path.is_file()}
+
+        before = contents()
+        env = dict(os.environ)
+        env["PYTHONPATH"] = str(ROOT / "src") + os.pathsep + env.get("PYTHONPATH", "")
+        result = subprocess.run(
+            [sys.executable, "-m", "mizu", "--config", str(self.file), "work-items",
+             self.project.name, "--closed", "10"],
+            cwd=ROOT, capture_output=True, text=True, encoding="utf-8", env=env, check=False)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        output = json.loads(result.stdout)
+        row = next(row for row in output["closed"]["items"] if row["id"] == seed["id"])
+        self.assertEqual(row["event_acknowledgements"], {"reviewer": True})
+        reviewer = next(role for role in output["event_delivery"]["roles"]
+                        if role["role"] == "reviewer")
+        self.assertEqual((reviewer["pending"], reviewer["acknowledged"],
+                          reviewer["acknowledged_event_ids"]), (0, 1, [event_id]))
+        self.assertEqual(contents(), before)
 
     def test_closed_limit_zero_reports_total_without_rows(self):
         self.make_open("Solo")
