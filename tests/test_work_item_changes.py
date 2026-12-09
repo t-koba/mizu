@@ -287,9 +287,12 @@ else:
             with self.subTest(option=other), self.assertRaises(ConfigError):
                 execute(parser().parse_args(argv))
 
-    def test_cli_changes_process_returns_exact_readonly_page(self):
-        item = self.item()
-        expected = self.page(limit=1)
+    def test_cli_changes_and_cursor_process_return_exact_readonly_pages(self):
+        first, second = self.item(), self.item()
+        expected_first = self.page(limit=1)
+        expected_second = self.page(cursor=expected_first["next_cursor"], limit=1)
+        self.assertTrue(expected_first["has_more"])
+        self.assertFalse(expected_second["has_more"])
 
         def contents():
             return {path.relative_to(self.project.root).as_posix():
@@ -299,12 +302,20 @@ else:
         before = contents()
         env = dict(os.environ)
         env["PYTHONPATH"] = str(ROOT / "src") + os.pathsep + env.get("PYTHONPATH", "")
-        result = subprocess.run(
-            [sys.executable, "-m", "mizu", "--config", str(self.file), "work-items",
-             self.project.name, "--changes", "--limit", "1"],
-            cwd=ROOT, capture_output=True, text=True, encoding="utf-8", env=env, check=False)
-        self.assertEqual(result.returncode, 0, result.stderr)
-        output = json.loads(result.stdout)
-        self.assertEqual(output, expected)
-        self.assertEqual(output["items"][0]["item"]["id"], item["id"])
+
+        def invoke(*options):
+            result = subprocess.run(
+                [sys.executable, "-m", "mizu", "--config", str(self.file), "work-items",
+                 self.project.name, *options],
+                cwd=ROOT, capture_output=True, text=True, encoding="utf-8", env=env,
+                check=False, timeout=20)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            return json.loads(result.stdout)
+
+        output_first = invoke("--changes", "--limit", "1")
+        self.assertEqual(output_first, expected_first)
+        self.assertEqual(output_first["items"][0]["item"]["id"], first["id"])
+        output_second = invoke("--change-cursor", output_first["next_cursor"], "--limit", "1")
+        self.assertEqual(output_second, expected_second)
+        self.assertEqual(output_second["items"][0]["item"]["id"], second["id"])
         self.assertEqual(contents(), before)
