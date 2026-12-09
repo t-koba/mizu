@@ -709,6 +709,36 @@ it before unlinking the message. If a queue operation is
 interrupted, queries return busy until ordinary queue recovery completes,
 instead of recovering and possibly recording delivery themselves.
 
+A query with a conjunctive root `seq` upper bound is a bounded sequence-window
+read. Lower/upper bounds derive only from direct root `seq` comparisons joined
+under conjunctive `and` nodes (`eq`/`lt`/`le`/`gt`/`ge`/`between` and contiguous `in`);
+`or`, `not` and joined filters never narrow the window, sparse (non-contiguous)
+`in` sets stay unbounded, and the predicate itself is never rewritten. The scan
+covers `[lower, fence]` where `fence` is the resolved high-water
+`min(upper, head)` at the first page clamped to never go below zero (valid
+negative bounds read as empty results with `high_water` zero); unscoped
+traversals and scoped index seeks both stop at the lower bound, and scoped
+backfill covers only to the pinned fence so continuation pages never read or
+index appends above it. Bounded pages expose `high_water` (the fence) and a
+durable per-queue content `generation` token (`"<incarnation>:<counter>"`) for
+client baselines; the opaque continuation pins that same fence and reuses it
+despite later appends above it. The token lives in
+`queues/<queue>/query-generation.json` as `{incarnation, generation}` and its
+counter advances before retroactive sequence-content changes (explicit removals,
+retention pruning, tombstone expiry/pruning, predecessor `replaced_by` changes
+from replacement appends and legacy removal upgrades); ordinary appends without
+predecessor mutation, deliveries or reference-index updates never advance it.
+Deleting the generation file cannot repeat a previously issued revision: the
+replacement file carries a fresh random incarnation, so old tokens and cursors
+fail closed, and corrupt state refuses rather than resetting. Bounded
+continuations are sealed with a stable `query-fence-key.json` (which never
+rotates on deliveries or references; the rotating `query-key.json` is
+unsuitable) and bind fence, retention prefix and revision, content token and
+scoped epoch; any mismatch, a stale or malformed range, or incomplete scoped
+coverage fails closed. Queries without a root `seq` upper bound stay unbounded
+and unchanged: they expose no `high_water` or `generation` and still refuse old
+cursors after appends.
+
 ## Drivers
 
 A driver is an operator-configured command speaking a JSON request/response

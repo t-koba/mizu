@@ -1894,5 +1894,383 @@ class QueueTools(Fixture):
         self.assertNotIn("queue_ack", definitions)
 
 
+class BoundedQueueWindows(Fixture):
+    """Generic bounded seq-window reads with a content-only token."""
+
+    def setUp(self):
+        super().setUp()
+        roles = {}
+        for name, role in self.config.roles.items():
+            capabilities = tuple(role.capabilities)
+            if name in ("worker", "searcher"):
+                capabilities += ("queues",)
+            roles[name] = dataclasses.replace(role, capabilities=capabilities)
+        self.config = dataclasses.replace(self.config, roles=roles,
+                                          queues=parse_queues(QUEUES))
+        self.project = Project(self.config, self.project.name)
+
+    def granted(self, name="worker"):
+        return self.context(name)
+
+    def _append_notes(self, ctx, count, start="2026-01-01T00:00:00+00:00", prefix="t"):
+        store = self.project.kernel_queues
+        with patch("mizu.kernel.queues.clock", return_value=start):
+            for i in range(count):
+                store.append("notes", {"title": f"{prefix}{i}"}, "role:worker", now=start)
+        return store
+
+    def _query(self, ctx, where, **extra):
+        args = {"queue": "notes", "query": {"where": where, "select": ["seq"], **extra}}
+        with patch("mizu.kernel.queue_query.now", return_value="2026-01-02T00:00:00+00:00"):
+            with patch("mizu.kernel.queues.clock", return_value="2026-01-02T00:00:00+00:00"):
+                return ctx.handle("queue_query", args)
+
+    def _resume(self, ctx, where, cursor, **extra):
+        args = {"queue": "notes", "query": {"where": where, "select": ["seq"], **extra},
+                "cursor": cursor}
+        with patch("mizu.kernel.queue_query.now", return_value="2026-01-02T00:00:00+00:00"):
+            with patch("mizu.kernel.queues.clock", return_value="2026-01-02T00:00:00+00:00"):
+                return ctx.handle("queue_query", args)
+
+    def test_lower_and_upper_bounds_limit_unscoped_reads(self):
+        ctx = self.granted()
+        store = self._append_notes(ctx, 100)
+        where = {"op": "and", "args": [
+            {"op": "gt", "field": "seq", "value": 90},
+            {"op": "le", "field": "seq", "value": 95},
+        ]}
+        from mizu.kernel.queue_query import _SequenceSource
+        scanned = []
+        original = _SequenceSource.iter_after
+
+        def record(source, after):
+            for row in original(source, after):
+                scanned.append(row["seq"])
+                yield row
+
+        with patch.object(_SequenceSource, "iter_after", record):
+            page = self._query(ctx, where, limit=10)
+        self.assertEqual([row["seq"] for row in page["rows"]], [95, 94, 93, 92, 91])
+        self.assertEqual(page["high_water"], 95)
+        self.assertFalse(page["pending"])
+        self.assertEqual(scanned, [95, 94, 93, 92, 91])
+
+    def test_bounded_window_resumes_at_same_fence_after_appends_above(self):
+        ctx = self.granted()
+        self._append_notes(ctx, 5)
+        where = {"op": "le", "field": "seq", "value": 3}
+        first = self._query(ctx, where, limit=2)
+        self.assertTrue(first["pending"])
+        self.assertEqual(first["high_water"], 3)
+        self.assertIsInstance(first["generation"], str)
+        self.assertIn(":", first["generation"])
+        self.assertEqual([row["seq"] for row in first["rows"]], [3, 2])
+        store = self.project.kernel_queues
+        with patch("mizu.kernel.queues.clock", return_value="2026-01-02T01:00:00+00:00"):
+            store.append("notes", {"title": "above"}, "role:worker", now="2026-01-02T01:00:00+00:00")
+            store.append("notes", {"title": "above2"}, "role:worker", now="2026-01-02T01:00:00+00:00")
+        self.assertEqual(store._query_generation("notes"), first["generation"])
+        second = self._resume(ctx, where, first["next"], limit=2)
+        self.assertEqual([row["seq"] for row in second["rows"]], [1])
+        self.assertFalse(second["pending"])
+        self.assertEqual(second["high_water"], 3)
+        self.assertEqual(second["generation"], first["generation"])
+
+    def test_bounded_generation_stable_on_append_delivery_and_reference(self):
+        ctx = self.granted()
+        self._append_notes(ctx, 4)
+        where = {"op": "le", "field": "seq", "value": 4}
+        first = self._query(ctx, where, limit=1)
+        self.assertTrue(first["pending"])
+        self.assertIsInstance(first["generation"], str)
+        store = self.project.kernel_queues
+        with patch("mizu.kernel.queues.clock", return_value="2026-01-02T01:00:00+00:00"):
+            store.append("notes", {"title": "new"}, "role:worker", now="2026-01-02T01:00:00+00:00")
+        self.assertEqual(store._query_generation("notes"), first["generation"])
+        with patch("mizu.kernel.queues.clock", return_value="2026-01-02T01:00:00+00:00"):
+            store.record_delivery("notes", 4, "role:worker", "unit-1", now="2026-01-02T01:00:00+00:00")
+        self.assertEqual(store._query_generation("notes"), first["generation"])
+        target = store._message("notes", 1)
+        with patch("mizu.kernel.queues.clock", return_value="2026-01-02T01:00:00+00:00"):
+            store.append("notes", {"title": "ref"}, "role:worker", now="2026-01-02T01:00:00+00:00",
+                         refs=[target["id"]])
+        self.assertEqual(store._query_generation("notes"), first["generation"])
+        second = self._resume(ctx, where, first["next"], limit=1)
+        self.assertEqual([row["seq"] for row in second["rows"]], [3])
+        self.assertTrue(second["pending"])
+        self.assertEqual(second["generation"], first["generation"])
+
+    def test_bounded_removal_and_retention_pruning_invalidate(self):
+        ctx = self.granted()
+        self._append_notes(ctx, 5)
+        where = {"op": "le", "field": "seq", "value": 4}
+        first = self._query(ctx, where, limit=1)
+        self.assertTrue(first["pending"])
+        token_before = first["generation"]
+        self.assertIsInstance(token_before, str)
+        store = self.project.kernel_queues
+        victim = store._message("notes", 3)
+        with patch("mizu.kernel.queues.clock", return_value="2026-01-02T02:00:00+00:00"):
+            store.remove(victim["id"], "role:worker", now="2026-01-02T02:00:00+00:00")
+        token_after = store._query_generation("notes")
+        self.assertIsInstance(token_after, str)
+        self.assertNotEqual(token_after, token_before)
+        # Same incarnation, bumped counter.
+        self.assertEqual(token_after.split(":")[0], token_before.split(":")[0])
+        self.assertNotEqual(token_after.split(":")[1], token_before.split(":")[1])
+        with self.assertRaisesRegex(Denied, "stale|retained|outside"):
+            self._resume(ctx, where, first["next"], limit=1)
+        # A fresh bounded view uses the new generation and keeps the tombstone visible.
+        fresh = self._query(ctx, where, limit=10)
+        self.assertEqual(fresh["generation"], token_after)
+        # Removed rows stay visible as tombstones without a removed filter.
+        self.assertEqual([row["seq"] for row in fresh["rows"]], [4, 3, 2, 1])
+        # Retention pruning via retain_last also advances the generation.
+        retained_ctx = self.granted()
+        retained_store = self.project.kernel_queues
+        with patch("mizu.kernel.queues.clock", return_value="2026-01-01T00:00:00+00:00"):
+            for i in range(5):
+                retained_store.append("retained", {}, "operator",
+                                      now="2026-01-01T00:00:00+00:00")
+        # The retained queue needs no schema fields; use an upper bound only.
+        with patch("mizu.kernel.queue_query.now", return_value="2026-01-02T00:00:00+00:00"):
+            with patch("mizu.kernel.queues.clock", return_value="2026-01-02T00:00:00+00:00"):
+                before = retained_ctx.handle("queue_query", {"queue": "retained",
+                    "query": {"where": {"op": "le", "field": "seq", "value": 5},
+                              "select": ["seq"], "limit": 1}})
+        gen_before = before["generation"]
+        self.assertIsInstance(gen_before, str)
+        with patch("mizu.kernel.queues.clock", return_value="2026-01-02T03:00:00+00:00"):
+            retained_store.append("retained", {}, "operator", now="2026-01-02T03:00:00+00:00")
+            retained_store.append("retained", {}, "operator", now="2026-01-02T03:00:00+00:00")
+            with patch("mizu.kernel.queue_query.now", return_value="2026-01-02T03:00:00+00:00"):
+                retained_ctx.handle("queue_query", {"queue": "retained",
+                    "query": {"select": ["seq"], "limit": 1}})
+        gen_pruned = retained_store._query_generation("retained")
+        self.assertIsInstance(gen_pruned, str)
+        self.assertNotEqual(gen_pruned, gen_before)
+        with patch("mizu.kernel.queue_query.now", return_value="2026-01-02T00:00:00+00:00"):
+            with patch("mizu.kernel.queues.clock", return_value="2026-01-02T00:00:00+00:00"):
+                with self.assertRaisesRegex(Denied, "stale|retained|outside"):
+                    retained_ctx.handle("queue_query", {"queue": "retained",
+                        "query": {"where": {"op": "le", "field": "seq", "value": 5},
+                                  "select": ["seq"], "limit": 1}, "cursor": before["next"]})
+
+    def test_seq_bounds_come_only_from_conjunctive_root_comparisons(self):
+        ctx = self.granted()
+        self._append_notes(ctx, 5)
+        # AND of seq comparisons bounds the window without changing matches.
+        conj = {"op": "and", "args": [
+            {"op": "ge", "field": "seq", "value": 2},
+            {"op": "le", "field": "seq", "value": 4}]}
+        page = self._query(ctx, conj, limit=10)
+        self.assertEqual([row["seq"] for row in page["rows"]], [4, 3, 2])
+        self.assertEqual(page["high_water"], 4)
+        self.assertIn("generation", page)
+        # OR never bounds: the same seq values stay unbounded and expose no fence.
+        disj = {"op": "or", "args": [
+            {"op": "le", "field": "seq", "value": 2},
+            {"op": "ge", "field": "seq", "value": 4}]}
+        or_page = self._query(ctx, disj, limit=2)
+        self.assertNotIn("high_water", or_page)
+        self.assertNotIn("generation", or_page)
+        self.assertTrue(or_page["pending"])
+        store = self.project.kernel_queues
+        with patch("mizu.kernel.queues.clock", return_value="2026-01-02T04:00:00+00:00"):
+            store.append("notes", {"title": "tail"}, "role:worker", now="2026-01-02T04:00:00+00:00")
+        with self.assertRaisesRegex(Denied, "stale"):
+            self._resume(ctx, disj, or_page["next"], limit=2)
+        # NOT and body fields never bound either.
+        for where in ({"op": "not", "arg": {"op": "gt", "field": "seq", "value": 5}},
+                      {"op": "le", "field": "body.seq", "value": 3}):
+            unbounded = self._query(ctx, where, limit=10)
+            self.assertNotIn("high_water", unbounded)
+        # between/contiguous-in/eq bound the window.
+        for where, fence in (({"op": "between", "field": "seq", "low": 2, "high": 3}, 3),
+                             ({"op": "in", "field": "seq", "values": [3, 4]}, 4),
+                             ({"op": "in", "field": "seq", "values": [1, 2, 3, 4]}, 4),
+                             ({"op": "eq", "field": "seq", "value": 2}, 2)):
+            bounded = self._query(ctx, where, limit=10)
+            self.assertEqual(bounded["high_water"], fence)
+            self.assertIn("generation", bounded)
+        # Sparse ``in`` sets stay unbounded: they expose no fence and match
+        # exactly the listed sequences.
+        for sparse in ({"op": "in", "field": "seq", "values": [1, 4]},
+                       {"op": "in", "field": "seq", "values": [4, 1]},
+                       {"op": "in", "field": "seq", "values": [1, 2, 4]}):
+            unbounded = self._query(ctx, sparse, limit=10)
+            self.assertNotIn("high_water", unbounded)
+            self.assertNotIn("generation", unbounded)
+            self.assertEqual(sorted(row["seq"] for row in unbounded["rows"]),
+                             sorted(sparse["values"]))
+
+    def test_unbounded_cursor_semantics_are_unchanged(self):
+        ctx = self.granted()
+        self._append_notes(ctx, 4)
+        first = self._query(ctx, {"op": "ge", "field": "seq", "value": 2}, limit=1)
+        self.assertNotIn("high_water", first)
+        self.assertNotIn("generation", first)
+        self.assertTrue(first["pending"])
+        store = self.project.kernel_queues
+        with patch("mizu.kernel.queues.clock", return_value="2026-01-02T05:00:00+00:00"):
+            store.append("notes", {"title": "new-head"}, "role:worker", now="2026-01-02T05:00:00+00:00")
+        with self.assertRaisesRegex(Denied, "stale|retained|outside"):
+            self._resume(ctx, {"op": "ge", "field": "seq", "value": 2}, first["next"], limit=1)
+        # A lower-only bound is still unbounded: no fence is exposed.
+        self.assertNotIn("high_water", first)
+        # Cross-shape resumption fails closed.
+        bounded_first = self._query(ctx, {"op": "le", "field": "seq", "value": 3}, limit=1)
+        self.assertIn("high_water", bounded_first)
+        with self.assertRaisesRegex(Denied, "stale"):
+            self._resume(ctx, {"op": "ge", "field": "seq", "value": 1}, bounded_first["next"], limit=1)
+        with self.assertRaisesRegex(Denied, "stale"):
+            self._resume(ctx, {"op": "le", "field": "seq", "value": 3}, first["next"], limit=1)
+
+    def test_bounded_malformed_ranges_fail_closed(self):
+        ctx = self.granted()
+        self._append_notes(ctx, 3)
+        where = {"op": "le", "field": "seq", "value": 2}
+        first = self._query(ctx, where, limit=1)
+        self.assertTrue(first["pending"])
+        with self.assertRaisesRegex(Denied, "stale|invalid|malformed|outside"):
+            self._resume(ctx, {"op": "le", "field": "seq", "value": 1}, first["next"], limit=1)
+        tampered = first["next"][:-4] + ("AAAA" if not first["next"].endswith("AAAA") else "BBBB")
+        with self.assertRaisesRegex(Denied, "stale|invalid"):
+            self._resume(ctx, where, tampered, limit=1)
+        store = self.project.kernel_queues
+        store._query_generation("notes")
+        with open(store._query_generation_path("notes"), "w") as handle:
+            handle.write("{not-json")
+        with self.assertRaisesRegex(Denied, "Corrupt|generation"):
+            self._query(ctx, where, limit=1)
+
+    def test_bounded_generation_incarnation_survives_deletion(self):
+        ctx = self.granted()
+        self._append_notes(ctx, 5)
+        where = {"op": "le", "field": "seq", "value": 4}
+        first = self._query(ctx, where, limit=1)
+        self.assertTrue(first["pending"])
+        token_old = first["generation"]
+        self.assertIsInstance(token_old, str)
+        self.assertIn(":", token_old)
+        store = self.project.kernel_queues
+        victim = store._message("notes", 3)
+        with patch("mizu.kernel.queues.clock", return_value="2026-01-02T02:00:00+00:00"):
+            store.remove(victim["id"], "role:worker", now="2026-01-02T02:00:00+00:00")
+        token_mid = store._query_generation("notes")
+        self.assertNotEqual(token_mid, token_old)
+        self.assertEqual(token_mid.split(":")[0], token_old.split(":")[0])
+        # Deleting the generation state cannot repeat a prior revision.
+        store._query_generation_path("notes").unlink()
+        with self.assertRaisesRegex(Denied, "stale|invalid|outside|generation|Corrupt"):
+            self._resume(ctx, where, first["next"], limit=1)
+        fresh = self._query(ctx, where, limit=10)
+        token_new = fresh["generation"]
+        self.assertIsInstance(token_new, str)
+        self.assertNotEqual(token_new, token_old)
+        self.assertNotEqual(token_new, token_mid)
+        self.assertNotEqual(token_new.split(":")[0], token_old.split(":")[0])
+        self.assertEqual(fresh["high_water"], 4)
+        # The old cursor stays stale after the epoch changed.
+        with self.assertRaisesRegex(Denied, "stale|invalid|outside|generation|Corrupt"):
+            self._resume(ctx, where, first["next"], limit=1)
+
+    def test_scoped_bounded_pins_fence_against_appends_above(self):
+        store = self.project.kernel_queues
+        ctx = self.granted()
+        # Append without an index so backfill is the only indexer: this keeps
+        # coverage behind the head and makes above-fence reads observable.
+        legacy = QueueStore(self.project.root, {**self.config.queues, "indexed": dataclasses.replace(
+            self.config.queues["indexed"], query_indexes=(), query_live_indexes=())})
+        with patch("mizu.kernel.queues.clock", return_value="2026-01-01T00:00:00+00:00"):
+            for _ in range(5):
+                legacy.append("indexed", {"tag": "pinned"}, "operator",
+                              now="2026-01-01T00:00:00+00:00")
+        where = {"op": "le", "field": "seq", "value": 3}
+        scope = {"field": "body.tag", "value": "pinned"}
+        def scoped_query(**extra):
+            args = {"queue": "indexed",
+                    "query": {"where": where, "select": ["seq"], "scope": scope, **extra}}
+            with patch("mizu.kernel.queue_query.now", return_value="2026-01-02T00:00:00+00:00"):
+                with patch("mizu.kernel.queues.clock", return_value="2026-01-02T00:00:00+00:00"):
+                    return ctx.handle("queue_query", args)
+        def scoped_resume(cursor, **extra):
+            args = {"queue": "indexed",
+                    "query": {"where": where, "select": ["seq"], "scope": scope, **extra},
+                    "cursor": cursor}
+            with patch("mizu.kernel.queue_query.now", return_value="2026-01-02T00:00:00+00:00"):
+                with patch("mizu.kernel.queues.clock", return_value="2026-01-02T00:00:00+00:00"):
+                    return ctx.handle("queue_query", args)
+        first = scoped_query(limit=2)
+        self.assertTrue(first["pending"])
+        self.assertEqual(first["high_water"], 3)
+        self.assertEqual([row["seq"] for row in first["rows"]], [3, 2])
+        token = first["generation"]
+        with store._query_index("indexed", create=False) as db:
+            self.assertIsNotNone(db)
+            covered = db.execute("SELECT head FROM coverage WHERE field='tag'").fetchone()[0]
+            self.assertEqual(covered, 3)
+        with patch("mizu.kernel.queues.clock", return_value="2026-01-02T01:00:00+00:00"):
+            store.append("indexed", {"tag": "pinned"}, "operator",
+                         now="2026-01-02T01:00:00+00:00")
+            store.append("indexed", {"tag": "pinned"}, "operator",
+                         now="2026-01-02T01:00:00+00:00")
+        self.assertEqual(store._stored_head("indexed"), 7)
+        self.assertEqual(store._query_generation("indexed"), token)
+        with patch.object(store, "_message", wraps=store._message) as reads:
+            second = scoped_resume(first["next"], limit=2)
+            for call in reads.call_args_list:
+                call_args, _ = call
+                # Bound method wraps as (queue, seq); unbound as (store, queue, seq).
+                seq = call_args[-1]
+                self.assertLessEqual(seq, 3)
+        self.assertEqual([row["seq"] for row in second["rows"]], [1])
+        self.assertFalse(second["pending"])
+        self.assertEqual(second["high_water"], 3)
+        self.assertEqual(second["generation"], token)
+        with store._query_index("indexed", create=False) as db:
+            covered = db.execute("SELECT head FROM coverage WHERE field='tag'").fetchone()[0]
+            self.assertEqual(covered, 3)
+
+    def test_negative_seq_bounds_clamp_to_zero(self):
+        ctx = self.granted()
+        self._append_notes(ctx, 3)
+        for where in ({"op": "le", "field": "seq", "value": -1},
+                      {"op": "eq", "field": "seq", "value": -5},
+                      {"op": "between", "field": "seq", "low": -10, "high": -5},
+                      {"op": "lt", "field": "seq", "value": 0},
+                      {"op": "in", "field": "seq", "values": [-2, -1]}):
+            page = self._query(ctx, where, limit=10)
+            self.assertEqual(page["rows"], [])
+            self.assertIn("high_water", page)
+            self.assertEqual(page["high_water"], 0)
+            self.assertGreaterEqual(page["high_water"], 0)
+            self.assertIn("generation", page)
+            self.assertIsInstance(page["generation"], str)
+            self.assertFalse(page["pending"])
+            self.assertIsNone(page["next"])
+        # A negative lower bound still reads the retained prefix.
+        page = self._query(ctx, {"op": "between", "field": "seq", "low": -10, "high": 2}, limit=10)
+        self.assertEqual([row["seq"] for row in page["rows"]], [2, 1])
+        self.assertEqual(page["high_water"], 2)
+
+    def test_sparse_in_with_wide_gap_stays_unbounded(self):
+        ctx = self.granted()
+        self._append_notes(ctx, 5)
+        # A sparse set with a wide gap must not bound the window: deriving
+        # [min, max] would imply continuous coverage and could scan the gap.
+        sparse = {"op": "in", "field": "seq", "values": [1, 100000]}
+        page = self._query(ctx, sparse, limit=10)
+        self.assertNotIn("high_water", page)
+        self.assertNotIn("generation", page)
+        self.assertEqual([row["seq"] for row in page["rows"]], [1])
+        # Contiguous sets of the same span still bound.
+        contiguous = {"op": "in", "field": "seq", "values": [1, 2, 3]}
+        bounded = self._query(ctx, contiguous, limit=10)
+        self.assertEqual(bounded["high_water"], 3)
+        self.assertIn("generation", bounded)
+        self.assertEqual(sorted(row["seq"] for row in bounded["rows"]), [1, 2, 3])
+
+
 if __name__ == "__main__":
     unittest.main()

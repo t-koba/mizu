@@ -19,6 +19,21 @@ delivery:
   selected target need queue ``read``. No fact is created and no queue history
   is scanned.
 
+A bounded sequence window is derived only from conjunctive root ``seq``
+comparisons (never through ``or``/``not``/joins) without rewriting the
+predicate: the scan covers ``[lower, fence]`` where ``fence`` is the resolved
+high-water ``min(upper, head)`` clamped to never go below zero. Only
+contiguous ``in`` value sets bound the window; sparse ``in`` sets stay
+unbounded to avoid implying continuous coverage or scanning a wide gap.
+The fence is exposed, pinned in the opaque continuation and reused despite
+later appends above it; unscoped and scoped sources stop at the lower bound,
+and scoped backfill covers only to the pinned fence. A durable per-queue
+content token (incarnation plus counter) bumps before retroactive
+sequence-content changes (replacement appends mutate the predecessor and
+advance; ordinary appends without predecessor mutation, deliveries or
+reference updates never advance), is bound into bounded continuations and
+returned as opaque ``generation`` for client baselines.
+
 Supported root joins use the target-id index (references) or the caller's
 delivery fact (deliveries); audited targets require explicit selection. Nested
 filters are scalar only::
@@ -160,37 +175,85 @@ class _SequenceSource:
     head: int
     retention: _Retention
     candidates: _Candidates | None = None
+    lower: int | None = None
+    fence: int | None = None
+    generation: str | None = None
     relation = RELATION
     key = "seq"
     order = ORDER
 
     @property
+    def bounded(self) -> bool:
+        return self.fence is not None
+
+    def _low_exclusive(self) -> int:
+        if self.lower is None:
+            return self.retention.seq
+        return max(self.retention.seq, self.lower - 1)
+
+    @property
     def revision(self) -> str:
-        revision = f"exact:{self.head}:{self.retention.seq}:{self.retention.revision}"
+        if not self.bounded:
+            revision = f"exact:{self.head}:{self.retention.seq}:{self.retention.revision}"
+            return f"{revision}:{self.candidates.epoch}" if self.candidates is not None else revision
+        if type(self.fence) is not int or not 0 <= self.fence <= engine.INTEGER_LIMIT:
+            raise Denied("Corrupt bounded queue query window")
+        token = self.generation
+        if type(token) is not str or ":" not in token:
+            raise Denied("Corrupt bounded queue query window")
+        incarnation, _, counter_text = token.partition(":")
+        if _HEX32.fullmatch(incarnation) is None:
+            raise Denied("Corrupt bounded queue query window")
+        try:
+            counter = int(counter_text)
+        except ValueError:
+            raise Denied("Corrupt bounded queue query window")
+        if type(counter) is not int or not 0 <= counter <= engine.INTEGER_LIMIT:
+            raise Denied("Corrupt bounded queue query window")
+        if f"{incarnation}:{counter}" != token:
+            raise Denied("Corrupt bounded queue query window")
+        revision = (f"bounded:{self.fence}:{self.retention.seq}:"
+                    f"{self.retention.revision}:{token}")
         return f"{revision}:{self.candidates.epoch}" if self.candidates is not None else revision
 
     def _start(self, after: tuple | None) -> int:
+        if not self.bounded:
+            if after is None:
+                return self.head
+            if not self.retention.seq < after[0] <= self.head:
+                raise Denied("Query continuation is outside the retained queue")
+            return after[0] - 1
+        if type(self.fence) is not int or type(self.retention.seq) is not int:
+            raise Denied("Corrupt bounded queue query window")
+        if self.fence > self.head:
+            raise Denied("Bounded queue query fence is beyond the queue head")
         if after is None:
-            return self.head
-        if not self.retention.seq < after[0] <= self.head:
+            return self.fence
+        if not isinstance(after, tuple) or len(after) != 1 or type(after[0]) is not int:
+            raise Denied("Query continuation is invalid or stale")
+        if not self.retention.seq < after[0] <= self.fence:
             raise Denied("Query continuation is outside the retained queue")
+        if self.lower is not None and after[0] < self.lower:
+            raise Denied("Query continuation is outside its sequence window")
         return after[0] - 1
 
     def has_after(self, after: tuple | None) -> bool:
         start = self._start(after)
+        low = self._low_exclusive() if self.bounded else self.retention.seq
         if self.candidates is not None:
-            with contextlib.closing(self.candidates.sequences(self.retention.seq, start)) as rows:
+            with contextlib.closing(self.candidates.sequences(low, start)) as rows:
                 return rows.fetchone() is not None
-        return start > self.retention.seq
+        return start > low
 
     def iter_after(self, after: tuple | None) -> Iterator[dict]:
         start = self._start(after)
+        low = self._low_exclusive() if self.bounded else self.retention.seq
         if self.candidates is not None:
-            with contextlib.closing(self.candidates.sequences(self.retention.seq, start)) as rows:
+            with contextlib.closing(self.candidates.sequences(low, start)) as rows:
                 for (seq,) in rows:
                     yield self._row(seq)
         else:
-            for seq in range(start, self.retention.seq, -1):
+            for seq in range(start, low, -1):
                 yield self._row(seq)
 
     def _row(self, seq: int) -> dict:
@@ -439,14 +502,100 @@ def _mac(key: bytes, raw: bytes) -> bytes:
     return hmac.digest(key, b"queue-query-v1\0" + raw, "sha256")
 
 
+def _seq_window(where: object) -> tuple[int | None, int | None]:
+    """Derive a safe scan window from conjunctive root ``seq`` comparisons.
+
+    Only direct ``seq`` comparisons joined by top-level ``and`` (including a
+    single comparison) contribute bounds; ``or``, ``not`` and joined filters
+    never narrow the window, and the predicate itself is never rewritten.
+    Skipping outside ``[lower, upper]`` is safe because every conjunct must
+    hold, so no match can lie outside the intersection.
+    """
+    lower: int | None = None
+    upper: int | None = None
+
+    def apply_low(value: int | None) -> None:
+        nonlocal lower
+        if value is not None:
+            lower = value if lower is None else max(lower, value)
+
+    def apply_high(value: int | None) -> None:
+        nonlocal upper
+        if value is not None:
+            upper = value if upper is None else min(upper, value)
+
+    def visit(node: object) -> None:
+        if not isinstance(node, dict):
+            return
+        op = node.get("op")
+        if op == "and" and isinstance(node.get("args"), list):
+            for arg in node["args"]:
+                visit(arg)
+            return
+        if op in ("eq", "lt", "le", "gt", "ge") and node.get("field") == "seq":
+            value = node.get("value")
+            if type(value) is not int or not -engine.INTEGER_LIMIT <= value <= engine.INTEGER_LIMIT:
+                return
+            if op == "eq":
+                apply_low(value)
+                apply_high(value)
+            elif op == "gt":
+                apply_low(value + 1)
+            elif op == "ge":
+                apply_low(value)
+            elif op == "lt":
+                apply_high(value - 1)
+            elif op == "le":
+                apply_high(value)
+            return
+        if op == "between" and node.get("field") == "seq":
+            low, high = node.get("low"), node.get("high")
+            if type(low) is not int or type(high) is not int:
+                return
+            if not -engine.INTEGER_LIMIT <= low <= engine.INTEGER_LIMIT:
+                return
+            if not -engine.INTEGER_LIMIT <= high <= engine.INTEGER_LIMIT:
+                return
+            apply_low(low)
+            apply_high(high)
+            return
+        if op == "in" and node.get("field") == "seq":
+            values = node.get("values")
+            if not isinstance(values, list) or not values:
+                return
+            for item in values:
+                if (type(item) is not int
+                        or not -engine.INTEGER_LIMIT <= item <= engine.INTEGER_LIMIT):
+                    return
+            # A sparse ``in`` set is not a contiguous sequence window. Deriving
+            # ``[min, max]`` would imply continuous coverage and could scan an
+            # arbitrarily wide gap, so only contiguous sets bound the window.
+            unique = sorted(set(values))
+            if unique[-1] - unique[0] + 1 != len(unique):
+                return
+            apply_low(unique[0])
+            apply_high(unique[-1])
+            return
+
+    visit(where)
+    return lower, upper
+
+
 def _open_cursor(key: bytes | None, cursor: str) -> tuple:
     try:
         raw = base64.b64decode(cursor, altchars=b"-_", validate=True)
         data, mac = raw[:-32], raw[-32:]
         if (key is not None and hmac.compare_digest(mac, _mac(key, data))
                 and base64.urlsafe_b64encode(raw).decode("ascii") == cursor):
-            stamp, position = loads_finite(data)
-            return _instant(stamp, "cursor view time"), position
+            decoded = loads_finite(data)
+            if isinstance(decoded, list) and len(decoded) == 2:
+                stamp, position = decoded
+                return _instant(stamp, "cursor view time"), position, None
+            if isinstance(decoded, list) and len(decoded) == 3:
+                stamp, position, fence = decoded
+                if type(fence) is not int or not 0 <= fence <= engine.INTEGER_LIMIT:
+                    raise Denied("Queue query continuation is invalid or stale")
+                return _instant(stamp, "cursor view time"), position, fence
     except ValueError:
         pass
     raise Denied("Queue query continuation is invalid or stale")
@@ -639,12 +788,49 @@ def query_queue(store: QueueStore, queue: str, actor: str, *, query: dict,
         except Exception as exc:
             raise Denied("Queue retention housekeeping failed") from exc
         retention = store._retention(queue, head)
+        lower, upper = _seq_window(user_where)
+        bounded = upper is not None
+        if bounded and (type(upper) is not int
+                        or (lower is not None and type(lower) is not int)):
+            raise Denied("Corrupt bounded queue query window")
+        generation: str | None = store._query_generation(queue) if bounded else None
+        fence: int | None = None
+        if bounded:
+            if type(upper) is not int:
+                raise Denied("Corrupt bounded queue query window")
+            # Clamp valid negative upper bounds so ``high_water`` is never a
+            # negative sequence; the scan below a zero fence is empty.
+            fence = min(upper, head)
+            if fence < 0:
+                fence = 0
         stamp = query_now
         position = key = None
+        fence_key: bytes | None = None
         key_ephemeral = False
         if cursor is not None:
-            key = _read_key(store, queue)
-            view_time, position = _open_cursor(key, cursor)
+            if not isinstance(cursor, str) or len(cursor) > MAX_CURSOR_CHARS:
+                raise Denied("Queue query continuation is invalid or stale")
+            if bounded:
+                # Bounded continuations are sealed with a fence key that never
+                # rotates on deliveries or reference updates; the rotating
+                # query key is unsuitable and would stale stable windows.
+                fence_key = _read_fence_key(store, queue)
+                view_time, position, resumed_fence = _open_cursor(fence_key, cursor)
+                key = _read_key(store, queue)
+                if resumed_fence is None:
+                    raise Denied("Queue query continuation is invalid or stale")
+                assert resumed_fence is not None
+                assert fence is not None
+                if resumed_fence > fence:
+                    raise Denied("Queue query continuation is invalid or stale")
+                if resumed_fence > head:
+                    raise Denied("Bounded queue query fence is beyond the queue head")
+                fence = resumed_fence
+            else:
+                key = _read_key(store, queue)
+                view_time, position, resumed_fence = _open_cursor(key, cursor)
+                if resumed_fence is not None:
+                    raise Denied("Queue query continuation is invalid or stale")
             if view_time > stamp:
                 raise Denied("Queue query continuation has a future view time")
             stamp = view_time
@@ -682,11 +868,26 @@ def query_queue(store: QueueStore, queue: str, actor: str, *, query: dict,
             expected_candidates = None
             if scope_field is not None:
                 keys = _QueryKeys(db, live)
-                epoch = keys.cover(store, declaration, scope_field, head, retention)
-                expected_candidates = keys.count(scope_field.name, scope_value)
+                if not bounded:
+                    epoch = keys.cover(store, declaration, scope_field, head, retention)
+                else:
+                    assert fence is not None
+                    # Pin scoped backfill to the fence so continuation pages do
+                    # not read or index appends above it.
+                    epoch = keys.cover(store, declaration, scope_field, fence, retention)
+                if not bounded:
+                    expected_candidates = keys.count(scope_field.name, scope_value)
+                else:
+                    assert fence is not None
+                    low_exclusive = max(retention.seq, (lower - 1) if lower is not None else retention.seq)
+                    expected_candidates = keys.count_range(
+                        scope_field.name, scope_value, low_exclusive, fence)
                 candidates = _Candidates(keys, scope_field, scope_value, epoch)
             source = _SequenceSource(store, queue, body_fields, include_message, stamp, visibility,
-                                     head, retention, candidates)
+                                     head, retention, candidates,
+                                     lower=lower if bounded else None,
+                                     fence=fence if bounded else None,
+                                     generation=generation if bounded else None)
             relations = {RELATION: source}
             if joined:
                 relations[REFERENCES] = _ReferencesSource(store, actor, lookup_revision, visibility)
@@ -705,20 +906,37 @@ def query_queue(store: QueueStore, queue: str, actor: str, *, query: dict,
                         or (not page["pending"] and actual_candidates != expected_candidates)):
                     raise Denied("Queue query index is incomplete for its scope")
         if page["next"] is not None:
-            if not joined:
-                key = key or _read_key(store, queue)
-            if key is None:
-                key = secrets.token_bytes(32)
-                atomic_write(store._query_key_path(queue), canonical(key.hex()))
-            elif key_ephemeral:
-                atomic_write(store._query_key_path(queue), canonical(key.hex()))
-            raw = canonical([view_at, page["next"]])
-            page["next"] = base64.urlsafe_b64encode(raw + _mac(key, raw)).decode("ascii")
+            if bounded:
+                assert fence is not None
+                if fence_key is None:
+                    fence_key = _read_fence_key(store, queue)
+                if fence_key is None:
+                    fence_key = secrets.token_bytes(32)
+                    atomic_write(store._query_fence_key_path(queue), canonical(fence_key.hex()))
+                if joined and key_ephemeral:
+                    assert key is not None
+                    atomic_write(store._query_key_path(queue), canonical(key.hex()))
+                raw = canonical([view_at, page["next"], fence])
+                page["next"] = base64.urlsafe_b64encode(raw + _mac(fence_key, raw)).decode("ascii")
+            else:
+                if not joined:
+                    key = key or _read_key(store, queue)
+                if key is None:
+                    key = secrets.token_bytes(32)
+                    atomic_write(store._query_key_path(queue), canonical(key.hex()))
+                elif key_ephemeral:
+                    atomic_write(store._query_key_path(queue), canonical(key.hex()))
+                raw = canonical([view_at, page["next"]])
+                page["next"] = base64.urlsafe_b64encode(raw + _mac(key, raw)).decode("ascii")
         for row in page["rows"]:
             row.pop("pruned", None)
             for field, value in list(row.items()):
                 if isinstance(value, dt.datetime):
                     row[field] = value.astimezone(dt.timezone.utc).isoformat()
+        if bounded:
+            assert fence is not None and generation is not None
+            assert isinstance(generation, str) and 0 <= fence <= engine.INTEGER_LIMIT
+            return {**page, "view_at": view_at, "high_water": fence, "generation": generation}
         return {**page, "view_at": view_at}
 
 
@@ -735,3 +953,18 @@ def _read_key(store: QueueStore, queue: str) -> bytes | None:
     except ValueError:
         pass
     raise Denied("Corrupt queue query revision state")
+
+
+def _read_fence_key(store: QueueStore, queue: str) -> bytes | None:
+    path = store._query_fence_key_path(queue).relative_to(store.root)
+    key = _state(store, path.as_posix())
+    if key is None:
+        return None
+    try:
+        if isinstance(key, str) and len(key) == 64:
+            raw = bytes.fromhex(key)
+            if len(raw) == 32:
+                return raw
+    except ValueError:
+        pass
+    raise Denied("Corrupt queue query fence state")

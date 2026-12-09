@@ -14,6 +14,13 @@ Layout under the project root:
   queues/<queue>/removed/<seq:020d>.json   derived: who removed <seq> and when
   queues/<queue>/query-key.json           lazy continuation key, retired before message,
                                            incoming-reference or delivery-view changes
+  queues/<queue>/query-fence-key.json     stable bounded-window continuation key
+  queues/<queue>/query-generation.json     durable content-mutation token (incarnation plus
+                                           counter), bumped before retroactive
+                                           sequence-content changes (replacement appends
+                                           mutate the predecessor and advance; ordinary
+                                           appends, deliveries or reference-index updates
+                                           never advance)
   queues/<queue>/query-index.sqlite3      opt-in scalar candidate/live keys and per-value witnesses
   queues/<queue>/operations/<op:020d>.json  immutable versioned request facts and fingerprint
   queues/<queue>/operation.json            operation head, clock and bounded expiry range
@@ -114,6 +121,7 @@ _LEGACY_RETIRE_BUCKET = "retire"
 _QUEUE_ROOT_ENTRIES = frozenset({
     "cursors", "dead-0", "dead-1", "dead.json", "delivery", "head.json",
     "messages", "operation.json", "operations", "pruned", "query-key.json",
+    "query-generation.json", "query-fence-key.json",
     "query-index.sqlite3", "query-index.sqlite3-journal",
     "removed", "replaced", "retain.json", "skip", "woken",
 })
@@ -600,15 +608,29 @@ class _QueryKeys:
 
     def cover(self, store: QueueStore, declaration: Queue, field: QueueField,
               head: int, retention: _Retention) -> str:
+        # ``head`` is the coverage target: the live head for unbounded reads
+        # and the pinned fence for bounded windows. The durable coverage head
+        # may already lie beyond a fence after an unbounded read indexed
+        # further; that still covers the fence and must not backfill above it.
         if retention.legacy_next is not None:
             raise Busy("Queue retention history is still being reconciled")
         queue, name = declaration.name, field.name
+        actual = store._stored_head(queue)
+        if type(actual) is not int or not 0 <= actual <= INTEGER_LIMIT:
+            raise Denied("Corrupt queue sequence boundary")
+        if type(head) is not int or not 0 <= head <= actual:
+            raise Denied("Invalid queue query index coverage")
         with self.db:
             self.declare(declaration)
             covered, epoch = self._execute("SELECT head, epoch FROM {p}coverage WHERE field=?", (name,)).fetchone()
-            if (type(covered) is not int or not 0 <= covered <= head
+            if (type(covered) is not int or not 0 <= covered <= actual
                     or not isinstance(epoch, str) or not _ID.fullmatch(epoch)):
                 raise Denied("Invalid queue query index coverage")
+            if covered >= head:
+                if (not self.live
+                        and self.sequences(name, None, retention.seq, head).fetchone() is not None):
+                    raise Denied("Queue query index cannot scope a historical removal")
+                return epoch
             start = max(covered, retention.seq)
             stop = min(head, start + MAX_QUERY_INDEX_SCAN)
             for seq in range(start + 1, stop + 1):
@@ -645,6 +667,23 @@ class _QueryKeys:
             raise Denied("Queue query index witness is corrupt")
         return expected
 
+    def count_range(self, field: str, value: bytes | None, low_exclusive: int, high_inclusive: int) -> int:
+        """Count indexed candidates in ``(low_exclusive, high_inclusive]`` in bounded work."""
+        if type(low_exclusive) is not int or type(high_inclusive) is not int:
+            raise Denied("Corrupt queue query index range")
+        if high_inclusive < low_exclusive:
+            return 0
+        try:
+            found = self._execute(
+                "SELECT COUNT(*) FROM {p}keys INDEXED BY {p}candidates "
+                "WHERE field=? AND value IS ? AND seq>? AND seq<=?",
+                (field, value, low_exclusive, high_inclusive)).fetchone()
+        except Exception as exc:
+            raise Denied("Queue query index is unavailable") from exc
+        if found is None or type(found[0]) is not int or found[0] < 0:
+            raise Denied("Queue query index witness is corrupt")
+        return found[0]
+
 
 class ExpectedReferenceUnavailable(Denied):
     """The exact reference is gone, differs, or is no longer the guarded tail."""
@@ -680,6 +719,76 @@ class QueueStore:
 
     def _query_key_path(self, queue: str) -> Path:
         return self.root / self._relative(queue, "query-key.json")
+
+    def _query_generation_path(self, queue: str) -> Path:
+        return self.root / self._relative(queue, "query-generation.json")
+
+    def _query_fence_key_path(self, queue: str) -> Path:
+        return self.root / self._relative(queue, "query-fence-key.json")
+
+    def _query_generation(self, queue: str) -> str:
+        """Durable content-mutation token for bounded queue queries.
+
+        The token is ``"<incarnation>:<counter>"`` where ``incarnation`` is a
+        per-queue random 32-hex epoch created with the file and ``counter``
+        advances before any retroactive change to retained sequence content
+        (explicit removals, retention pruning, tombstone expiry/pruning,
+        predecessor ``replaced_by`` changes from replacement appends and
+        other mutations of already-assigned sequences). Ordinary appends
+        without predecessor mutation, delivery facts and reference-index
+        updates never advance it; the existing continuation key already
+        rotates for those joined views. A missing file creates a fresh
+        incarnation at counter zero so deletion cannot repeat a previously
+        issued revision; corrupt state fails closed rather than resetting.
+        """
+        name = self._relative(queue, "query-generation.json")
+        stored = self._retention_json(name, "Corrupt queue query generation")
+        if stored is None:
+            incarnation = secrets.token_hex(16)
+            atomic_write(self._query_generation_path(queue),
+                         canonical({"incarnation": incarnation, "generation": 0}))
+            return f"{incarnation}:0"
+        if (set(stored) != {"incarnation", "generation"}
+                or not isinstance(stored["incarnation"], str)
+                or _ID.fullmatch(stored["incarnation"]) is None
+                or type(stored["generation"]) is not int
+                or not 0 <= stored["generation"] <= INTEGER_LIMIT):
+            raise Denied("Corrupt queue query generation")
+        return f"{stored['incarnation']}:{stored['generation']}"
+
+    def _bump_query_generation(self, queue: str) -> str:
+        """Advance the content token before a retroactive mutation.
+
+        Bump-first is crash-safe in the stale direction: a crash between the
+        bump and the mutation leaves a spurious advance (extra staleness),
+        while the mutation itself is replayed from its durable intent. A
+        missing bump would hide a retroactive change, so callers bump before
+        the body, marker or tombstone mutation under the queue lock. A
+        missing file creates a fresh incarnation at counter one so deletion
+        cannot hide the mutation; corrupt state fails closed.
+        """
+        if queue not in self.queues:
+            return f"{'0' * 32}:0"
+        name = self._relative(queue, "query-generation.json")
+        stored = self._retention_json(name, "Corrupt queue query generation")
+        if stored is None:
+            incarnation = secrets.token_hex(16)
+            atomic_write(self._query_generation_path(queue),
+                         canonical({"incarnation": incarnation, "generation": 1}))
+            return f"{incarnation}:1"
+        if (set(stored) != {"incarnation", "generation"}
+                or not isinstance(stored["incarnation"], str)
+                or _ID.fullmatch(stored["incarnation"]) is None
+                or type(stored["generation"]) is not int
+                or not 0 <= stored["generation"] <= INTEGER_LIMIT):
+            raise Denied("Corrupt queue query generation")
+        generation = stored["generation"]
+        if generation >= INTEGER_LIMIT:
+            raise Denied("Queue query generation exhausted")
+        following = generation + 1
+        atomic_write(self._query_generation_path(queue),
+                     canonical({"incarnation": stored["incarnation"], "generation": following}))
+        return f"{stored['incarnation']}:{following}"
 
     def _invalidate_query_key(self, queue: str) -> None:
         """Retire issued continuations before changing joined views.
@@ -1297,6 +1406,8 @@ class QueueStore:
                         raise Denied("Conflicting legacy removal fact")
                     if "id" not in fact:
                         self._invalidate_query_key(queue)
+                        if seq > self._retained(queue):
+                            self._bump_query_generation(queue)
                         atomic_write(self.root / self._relative(queue, "removed", f"{seq:020d}.json"),
                                      canonical({**fact, "id": message_id}))
             if "operation" not in pointer:
@@ -1457,6 +1568,8 @@ class QueueStore:
         removed_path = self.root / self._relative(queue, "removed", f"{seq:020d}.json")
         if self._present(removed_path):
             if seq > self._retained(queue):
+                # _record_pruned advances the content token before its marker;
+                # that also precedes removing this tombstone fact.
                 self._record_pruned(queue, seq)
             self._invalidate_query_key(queue)
         self._unlink_synced(removed_path)
@@ -1746,6 +1859,8 @@ class QueueStore:
         state = self._retention(queue)
         marker = self.root / self._pruned_name(queue, seq)
         if not self._pruned(queue, seq):
+            if seq > state.seq:
+                self._bump_query_generation(queue)
             self._write_retention(queue, state)
             atomic_write(marker, canonical({"seq": seq}), exclusive=True)
         else:
@@ -2012,6 +2127,9 @@ class QueueStore:
             target = self._id_pointer(replaced)
             if target is None or target["queue"] != queue:
                 raise Denied("Corrupt replacement target pointer")
+            if type(target.get("seq")) is int and target["seq"] > self._retained(queue):
+                # The predecessor's ``replaced_by`` changes retroactively.
+                self._bump_query_generation(queue)
             self._link_replacement(replaced, "next", message)
             self._link_replacement(message_id, "previous", {**target, "id": replaced})
             self._write_once(self._replaced_path(queue, target["seq"]), {"by": message_id})
@@ -3392,6 +3510,8 @@ class QueueStore:
 
     def _clear_pruned(self, queue: str, seq: int) -> None:
         if self._pruned(queue, seq):
+            if seq > self._retention(queue).seq:
+                self._bump_query_generation(queue)
             self._write_retention(queue, self._retention(queue))
             self._forget_pruned(queue, seq, seq)
         else:
@@ -3436,6 +3556,11 @@ class QueueStore:
     def _remove_message(self, queue: str, seq: int, message: Mapping, *,
                         pruned: bool = True, stamp: dt.datetime | None = None) -> None:
         """Record exact evidence before unlink and keep dependent cleanup replayable."""
+        if seq > self._retention(queue).seq and self._present(self._body_path(queue, seq)):
+            # Bump before the retire intent and body/marker mutations so a
+            # crash can only leave a spurious advance, never a hidden change.
+            # Below-prefix bodies are invisible to sequence scans and skip it.
+            self._bump_query_generation(queue)
         if (not isinstance(message, Mapping) or message.get("queue") != queue
                 or message.get("seq") != seq):
             raise Denied("Corrupt queue message")
