@@ -19,6 +19,7 @@ with patch.object(sys, "path", [str(DEVELOPMENT), *sys.path]):
     from work_object_liveness import observe_object_wait
     from work_object_waits import ConversionError, check_object_wait_registration, exact_work_reader
     from work_wait_resolutions import build_object_wait_resolution
+    from work_resolution_fixtures import append_sealed_waiter
     import work_lineage
     import work_view
 
@@ -96,30 +97,24 @@ class _WorkQueueCase(unittest.TestCase):
             self.lineage_appended.append(row)
         return source_event, target_event
 
-    def archived_waiting(self, item, wait, *, sealed=False):
-        identify = convert_work.chain_message_id if sealed else convert_work.legacy_chain_message_id
+    def archived_waiting(self, item, wait, *, sealed=False, holder=WORKER):
+        if sealed:
+            return append_sealed_waiter(self.store, item, wait, holder=holder)
         bodies = [
             {"kind": "item", "item": item, "rev": 1, "status": "open", "title": "Example"},
             {"kind": "transition", "item": item, "rev": 2, "status": "blocked",
-             "title": "Example", "holder": WORKER, "reason": "Wait"},
+             "title": "Example", "holder": holder, "reason": "Wait"},
             {"kind": "wait", "item": item, "rev": 2, "status": "blocked",
              "title": "Example", "body": json.dumps(wait)},
         ]
         events = []
         for body in bodies:
             links = [] if not events else [events[-1]["id"]]
-            event_id = identify(item, body["rev"], body["kind"])
-            event = {"id": event_id, "body": body, "refs": links}
+            event_id = convert_work.legacy_chain_message_id(item, body["rev"], body["kind"])
             self.store.append("work", body, "host", refs=links, id=event_id)
-            events.append(event)
-        if sealed:
-            manifest = work_view.chain_manifest(events)
-            seal_id = work_view.chain_seal_id(item, manifest["count"], manifest["digest"])
-            seal = {"kind": "transition", "item": item, "rev": 2, "title": "Example",
-                    "status": "blocked", "reason": work_view.CHAIN_SEAL_REASON,
-                    "body": canonical(manifest).decode("utf-8").rstrip("\n")}
-            self.store.append("work", seal, "host", refs=[events[-1]["id"]], id=seal_id)
+            events.append({"id": event_id})
         return events[-1]["id"]
+
 
 
 class ObjectWaitRegistrationTests(_WorkQueueCase):
@@ -417,6 +412,23 @@ class ObjectWaitResolutionTests(_WorkQueueCase):
         self.assertIsNotNone(before["seal_event"])
         self.reads.clear()
         self.assert_resolution_replays(state="dropped")
+
+    def test_directly_sealed_non_worker_archival_waiter_refuses_plan(self):
+        self.archived_waiting(WAITER, object_wait(A), sealed=True, holder="role:auditor")
+        self.close(A, "dropped")
+        before = work_view.project_thread(self.query, WAITER, SCHEMA)
+        self.assertIsNotNone(before["seal_event"])
+        self.assertEqual(before["item"]["holder"], "role:auditor")
+        head = self.store._stored_head("work")
+        self.reads.clear()
+
+        with self.assertRaisesRegex(ConversionError, "holder to be role:worker"):
+            self.build()
+        self.assert_reads(WAITER)
+        self.assertEqual(self.store._stored_head("work"), head)
+        after = work_view.project_thread(self.query, WAITER, SCHEMA)["item"]
+        self.assertEqual((after["status"], after["rev"], after["holder"]),
+                         ("blocked", 2, "role:auditor"))
 
     def test_refuses_absent_nonblocked_and_nonobject_waiters_before_target_reads(self):
         self.waiting(A, object_wait(B), status="doing")

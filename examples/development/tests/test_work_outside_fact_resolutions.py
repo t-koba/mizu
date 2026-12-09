@@ -15,6 +15,7 @@ with patch.object(sys, "path", [str(DEVELOPMENT), *sys.path]):
     import work_view
     from work_outside_fact_liveness import observe_outside_fact
     from work_outside_fact_resolutions import build_outside_fact_resolution
+    from work_resolution_fixtures import append_sealed_waiter
     from convert_work import ConversionError, WAIT_RESOLUTION_REASON, canonical
     from mizu.kernel import QueueStore, parse_queues
     from mizu.kernel.queue_query import query_queue
@@ -127,6 +128,19 @@ class PlanShapeTests(_OutsideFactResolutionCase):
                      for seq in (1, 2, 3)], before)
                 view = work_view.project_thread(self.query, WAITER, SCHEMA)["item"]
                 self.assertEqual(view["status"], "blocked")
+
+    def test_directly_sealed_non_worker_holder_refuses_before_candidate_queue_read(self):
+        append_sealed_waiter(self.store, WAITER,
+                             outside_wait("notices", "Release installed"),
+                             holder="role:auditor")
+        self.notice("Release installed")
+        self.reads.clear()
+
+        with self.assertRaisesRegex(ConversionError, "holder to be role:worker"):
+            self.build()
+        self.assertEqual([queue for queue, _ in self.reads], ["work"])
+        item = work_view.project_thread(self.query, WAITER, SCHEMA)["item"]
+        self.assertEqual((item["status"], item["holder"]), ("blocked", "role:auditor"))
 
     def test_due_notice_builds_canonical_open_transition_with_two_refs(self):
         self.waiting(WAITER, outside_wait("notices", "Release installed"))

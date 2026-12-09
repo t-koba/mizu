@@ -502,7 +502,9 @@ non-consuming snapshot and message lookups for prior waiter and target
 resolutions. It returns `{"body": ..., "refs": [wait_event_id]}` without
 appending anything. It refuses
 an absent, malformed or unreplayable waiter or target, a nonterminal target, or
-a waiter without both a current blocked work-item wait and a holder.
+a waiter without both a current blocked work-item wait and holder `role:worker`.
+A directly sealed archival tail does not make a non-worker holder eligible: the
+planned transition must be appendable and replayable by the worker.
 
 The operator-only `work_view.py PROJECT --item WI_ID --object-wait-resolution-plan`
 command displays those arguments under `object_wait_resolution_plan` alongside
@@ -533,7 +535,7 @@ for a worker resolution: status `open`, holder and scope preserved,
 only bounded exact `work` and digest-index reads and returns
 `{"body": ..., "refs": [wait_event_id, candidate_id]}` without appending anything. It
 refuses an absent, malformed or unreplayable waiter, a waiter without a current blocked
-`outside_fact` wait and holder, a holder without candidate-queue read access, an
+`outside_fact` wait held by `role:worker`, a holder without candidate-queue read access, an
 unappendable tail, or any `unknown` liveness (absent, ambiguous, delayed, removed,
 unsupported or malformed evidence). The plan is neither
 external truth nor proof until appended and queue-replayed.
@@ -566,7 +568,7 @@ revision and canonical digest, evidence `{snapshot_id, code_digest}`, and the ca
 `proof_bundle` with its `proof` digest. It uses only bounded exact `work` reads plus the
 single snapshot binding and returns `{"body": ..., "refs": [wait_event_id]}` without
 appending anything. It refuses an absent, malformed or unreplayable waiter, a waiter
-without a current blocked `code_change` wait and holder, an unappendable tail, a
+without a current blocked `code_change` wait held by `role:worker`, an unappendable tail, a
 malformed, missing, mismatched or unavailable snapshot binding, or an equal digest
 (pending, not due). The plan is neither external truth nor proof until appended and
 queue-replayed.

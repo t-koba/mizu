@@ -19,8 +19,9 @@ def build_outside_fact_resolution(queue_query: work_view.QueueQuery, waiter_id: 
     """Return append arguments for one validated blocked outside-fact waiter.
 
     Use the declared work schema, the declared queue map, and a trusted,
-    authorized, non-consuming reader. The waiter must be blocked on an exact
-    ``outside_fact`` wait whose named queue declares the ``outside_fact_digest``
+    authorized, non-consuming reader. The waiter must be blocked, held by
+    ``role:worker``, and have an exact ``outside_fact`` wait whose named queue
+    declares the ``outside_fact_digest``
     index, and that queue must currently hold exactly one due live
     ``host``/``operator`` message matching both the digest and the verbatim
     body. The result is a planned ``mizu:wait-resolution-v1`` transition, not
@@ -43,8 +44,7 @@ def build_outside_fact_resolution(queue_query: work_view.QueueQuery, waiter_id: 
     item = waiter["item"]
     if item["status"] != "blocked":
         raise ConversionError("outside-fact waiter is not blocked")
-    if item.get("holder") is None:
-        raise ConversionError("outside-fact waiter has no holder")
+    work_transitions.require_worker_resolution_holder(item)
     work_view.appendable_tail(waiter)
     wait = item.get("wait")
     if not isinstance(wait, dict) or wait.get("kind") != "outside_fact":

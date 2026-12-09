@@ -14,6 +14,7 @@ DEVELOPMENT = Path(__file__).resolve().parents[1]
 with patch.object(sys, "path", [str(DEVELOPMENT), *sys.path]):
     import work_view
     from work_code_change_resolutions import build_code_change_resolution
+    from work_resolution_fixtures import append_sealed_waiter
     from convert_work import ConversionError, WAIT_RESOLUTION_REASON, canonical
     from mizu.kernel import QueueStore, parse_queues
     from mizu.kernel.queue_query import query_queue
@@ -312,6 +313,22 @@ class WaiterValidationTests(_CodeChangeResolutionCase):
                     "host", refs=[transition["id"]])
         with self.assertRaises(ConversionError):
             self.build(snapshot_lookup=lookup)
+
+    def test_directly_sealed_non_worker_holder_refuses_before_snapshot_lookup(self):
+        append_sealed_waiter(self.store, WAITER, code_change_wait(DIGEST_OLD),
+                             holder="role:auditor")
+        calls = []
+
+        def lookup(key):
+            calls.append(key)
+            return self.binding()
+
+        with self.assertRaisesRegex(ConversionError, "holder to be role:worker"):
+            self.build(snapshot_lookup=lookup)
+        self.assertEqual(calls, [])
+        self.assertEqual([queue for queue, _ in self.reads], ["work"])
+        item = work_view.project_thread(self.query, WAITER, SCHEMA)["item"]
+        self.assertEqual((item["status"], item["holder"]), ("blocked", "role:auditor"))
 
     def test_non_code_change_wait_refuses(self):
         self.waiting(WAITER, {"kind": "deadline", "at": "2030-01-01T00:00:00+00:00"})

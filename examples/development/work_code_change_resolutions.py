@@ -20,7 +20,7 @@ def build_code_change_resolution(queue_query: work_view.QueueQuery, waiter_id: s
     and trusted, authorized, non-consuming readers. The same optional trusted,
     authorized, non-consuming snapshot and message lookups replay the waiter,
     including its prior resolutions. The waiter must be blocked on an exact
-    ``code_change`` wait with a holder, and the explicitly selected current
+    ``code_change`` wait held by ``role:worker``, and the explicitly selected current
     snapshot binding must carry a valid ``code_digest`` that differs from the
     wait baseline. The result is a planned ``mizu:wait-resolution-v1``
     transition, not a write: it does not append, wake, reopen or change
@@ -43,8 +43,7 @@ def build_code_change_resolution(queue_query: work_view.QueueQuery, waiter_id: s
     item = waiter["item"]
     if item["status"] != "blocked":
         raise ConversionError("code-change waiter is not blocked")
-    if item.get("holder") is None:
-        raise ConversionError("code-change waiter has no holder")
+    work_transitions.require_worker_resolution_holder(item)
     work_view.appendable_tail(waiter)
     wait = _validated_code_change_wait(item.get("wait"))
 

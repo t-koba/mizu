@@ -1,8 +1,16 @@
-"""Pure field construction shared by Stage-3 work transition planners."""
+"""Shared worker eligibility checks and field construction for Stage-3 transitions."""
 from __future__ import annotations
+
+from convert_work import ConversionError
 
 WORKER = "role:worker"
 _UNSET = object()
+
+
+def require_worker_resolution_holder(current: dict) -> None:
+    """Require the current holder to be the actor that can append a resolution."""
+    if current.get("holder") != WORKER:
+        raise ConversionError("wait resolution requires its holder to be role:worker")
 
 
 def transition_body(current: dict, *, status: str, reason: str | None = None,

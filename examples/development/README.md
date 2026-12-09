@@ -736,10 +736,12 @@ nothing here specially.
   `--object-wait-liveness`, `--outside-fact-liveness`, `--outside-fact-resolution-plan`, and `--code-change-resolution-plan`. It uses the same bounded, non-consuming exact index
   reads and returns `project`, `work_item_wait_resolution` (`reopen` or `manual`),
   and `object_wait_resolution_plan` only when replay validates the blocked
-  object wait and terminal target and the selected tail is appendable. Native
-  live worker-authored tails and directly sealed converted tails can accept the
-  planned append; unsealed host-authored archival history is refused before
-  JSON output. `--object-wait-liveness` remains independent and may report a
+  object wait and terminal target, the current holder is `role:worker`, and the
+  selected tail is appendable. Native worker-authored live tails and directly
+  sealed converted tails are appendable only for a `role:worker` holder; a
+  non-worker holder is refused even when its archival tail is sealed. Unsealed
+  host-authored archival history is also refused before JSON output.
+  `--object-wait-liveness` remains independent and may report a
   terminal target without claiming appendability. The policy is read from
   the project's validated settings (default `reopen`); `manual` leaves
   automatic reconciliation read-only and requires explicit holder action. The
@@ -784,13 +786,14 @@ nothing here specially.
   `body.outside_fact_digest` index used by `--outside-fact-liveness`. It returns
   `project`, `work_item_wait_resolution` (`reopen` or `manual`), and
   `outside_fact_resolution_plan`: the no-write `mizu:wait-resolution-v1` append
-  arguments with status `open`, the current holder and scope, the wait revision and
-  canonical wait digest, evidence `{queue, message_id}`, the proof digest and bundle,
+  arguments with status `open`, the `role:worker` holder and scope, the wait revision
+  and canonical wait digest, evidence `{queue, message_id}`, the proof digest and bundle,
   and refs `[current wait-event id, candidate id]`. Under `manual` it still prints the
   no-write candidate; policy prevents automatic reconciliation, not explicit holder
   action. It refuses when liveness is `unknown`, the match is absent, ambiguous,
-  delayed, removed, unsupported or malformed, or the waiter is not an appendable
-  blocked holder wait; on refusal it exits 1 with no JSON and reruns from the waiter.
+  delayed, removed, unsupported or malformed, or the waiter is not a blocked wait
+  held by `role:worker` with an appendable tail; on refusal it exits 1 with no JSON
+  and reruns from the waiter.
   The plan is neither external truth nor proof until appended by an authorized writer
   and queue-replayed; it does not append, resolve the wait, or prove a status change.
   `--code-change-resolution-plan` requires the blocked waiter's `--item` with an explicitly
@@ -804,12 +807,13 @@ nothing here specially.
   `code_digest` to differ from the wait baseline. It returns `project`,
   `work_item_wait_resolution` (`reopen` or `manual`), and `code_change_resolution_plan`:
   the no-write `mizu:wait-resolution-v1` append arguments with status `open`, the current
-  holder and scope, the wait revision and canonical wait digest, evidence
+  `role:worker` holder and scope, the wait revision and canonical wait digest, evidence
   `{snapshot_id, code_digest}`, the proof digest and bundle, and refs `[current wait-event
   id]`. Under `manual` it still prints the no-write candidate; policy prevents automatic
   reconciliation, not explicit holder action. It refuses when the waiter is absent,
-  non-blocked, unheld or without an exact `code_change` wait, the tail is unappendable,
-  the selected snapshot is malformed, missing, mismatched or unavailable, or its digest
+  non-blocked, not held by `role:worker`, or without an exact `code_change` wait, the
+  tail is unappendable, the selected snapshot is malformed, missing, mismatched or
+  unavailable, or its digest
   equals the baseline (pending, not due); on refusal it exits 1 with no JSON and reruns
   from the waiter. The current-pointer check, waiter replay, and snapshot binding are
   separate bounded observations, not one atomic snapshot: a publication or waiter update

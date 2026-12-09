@@ -19,7 +19,8 @@ def build_object_wait_resolution(queue_query: work_view.QueueQuery, waiter_id: s
     The same optional trusted, authorized, non-consuming snapshot and message
     lookups replay both the waiter and target, including their prior resolutions.
     The waiter must be blocked on an exact work-item subject whose current target
-    projection is terminal. The result is a planned transition, not a write: it
+    projection is terminal, and the current holder must be ``role:worker``. The
+    result is a planned transition, not a write: it
     does not append, wake, reopen or change status, and its two thread reads are
     not an atomic snapshot.
     """
@@ -32,8 +33,7 @@ def build_object_wait_resolution(queue_query: work_view.QueueQuery, waiter_id: s
     item = waiter["item"]
     if item["status"] != "blocked":
         raise ConversionError("object wait waiter is not blocked")
-    if item.get("holder") is None:
-        raise ConversionError("object wait waiter has no holder")
+    work_transitions.require_worker_resolution_holder(item)
     work_view.appendable_tail(waiter)
     target = object_wait_target(item.get("wait"))
     if target is None:

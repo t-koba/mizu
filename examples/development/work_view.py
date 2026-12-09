@@ -196,7 +196,9 @@ excludes ``--catalog``, ``--status``, ``--deliveries`` (including
 ``--object-wait-liveness``, ``--outside-fact-liveness``,
 ``--outside-fact-resolution-plan`` and ``--code-change-resolution-plan``. It uses the same bounded, non-consuming exact
 item index reads and trusted, authorized, non-consuming snapshot and message
-lookups for prior resolutions, then requires a validated terminal target. It
+lookups for prior resolutions, then requires a validated terminal target and a
+current ``role:worker`` holder. The selected tail must also be appendable: a
+native worker-authored tail or a directly sealed converted chain. It
 returns the project's validated ``work_item_wait_resolution`` policy
 (``reopen`` or ``manual``) with ``project`` and ``object_wait_resolution_plan``. Under ``manual`` it still
 prints the no-write candidate; policy prevents automatic reconciliation, not
@@ -233,21 +235,23 @@ excludes ``--catalog``, ``--status``, ``--deliveries`` (including
 ``--deliveries-for`` or ``--delivery-audit``),
 ``--pages``, ``--object-wait-liveness``, ``--object-wait-resolution-plan``,
 ``--outside-fact-liveness`` and ``--code-change-resolution-plan``. It replays that one waiter through the exact work-item
-index, then requires the same currently matching single due live ``host``/``operator``
-candidate from the wait's named declaration-backed ``body.outside_fact_digest`` index
+index, then requires the waiter to be held by ``role:worker`` and the same currently
+matching single due live ``host``/``operator`` candidate from the wait's named
+declaration-backed ``body.outside_fact_digest`` index
 used by ``--outside-fact-liveness``. It returns the project's validated
 ``work_item_wait_resolution`` policy (``reopen`` or ``manual``) with ``project`` and
 ``outside_fact_resolution_plan``: the no-write ``mizu:wait-resolution-v1`` append
-arguments with status ``open``, the current holder and scope, the wait revision and
-canonical wait digest, evidence ``{queue, message_id}``, the proof digest and bundle,
+arguments with status ``open``, holder ``role:worker`` and scope, wait revision
+and canonical wait digest, evidence ``{queue, message_id}``, the proof digest and
+bundle,
 and refs ``[current wait-event id, candidate id]``. The candidate queue's current
 ``read`` declaration must grant the holder access; otherwise the plan refuses instead
 of widening access. Under ``manual`` it still prints the
 no-write candidate; policy prevents automatic reconciliation, not explicit holder
 action. It refuses when liveness is ``unknown``, the match is absent, ambiguous,
 delayed, removed, unsupported or malformed, the holder cannot read the candidate queue,
-or the waiter is not an appendable blocked holder wait; on refusal retry from the
-beginning. The plan is neither external truth nor proof until appended by an
+or the waiter is not an appendable blocked wait held by ``role:worker``; on refusal
+retry from the beginning. The plan is neither external truth nor proof until appended by an
 authorized writer and queue-replayed; it does not append, resolve the wait or prove a
 status change.
 
@@ -258,19 +262,21 @@ an explicitly selected ``--current-snapshot`` snapshot id and excludes
 ``--outside-fact-liveness``, ``--outside-fact-resolution-plan`` and
 ``--wait-results``. The CLI checks the selected snapshot id against the current
 published snapshot. It replays that one waiter through the exact work-item
-index, then binds the snapshot through the trusted, authorized, non-consuming
+index and requires the waiter to be held by ``role:worker`` with an appendable
+tail, then binds the snapshot through the trusted, authorized, non-consuming
 snapshot lookup and requires its
 ``code_digest`` to differ from the wait baseline. It returns the project's
 validated ``work_item_wait_resolution`` policy (``reopen`` or ``manual``) with
 ``project`` and ``code_change_resolution_plan``: the no-write
-``mizu:wait-resolution-v1`` append arguments with status ``open``, the current
-holder and scope, the wait revision and canonical wait digest, evidence
+``mizu:wait-resolution-v1`` append arguments with status ``open``, holder
+``role:worker`` and scope, wait revision and canonical wait digest, evidence
 ``{snapshot_id, code_digest}``, the proof digest and bundle, and refs
 ``[current wait-event id]``. Under ``manual`` it still prints the no-write
 candidate; policy prevents automatic reconciliation, not explicit holder
-action. It refuses when the waiter is absent, non-blocked, unheld or without
-an exact ``code_change`` wait, the tail is unappendable, the selected snapshot
-is malformed, missing, mismatched or unavailable, or its digest equals the
+action. It refuses when the waiter is absent, non-blocked, not held by
+``role:worker`` or without an exact ``code_change`` wait, the tail is
+unappendable, the selected snapshot is malformed, missing, mismatched or
+unavailable, or its digest equals the
 baseline (pending, not due); on refusal retry from the beginning. The
 current-pointer check, waiter replay and snapshot binding are separate bounded
 observations, not one atomic snapshot: a publication or waiter update can race
@@ -2459,9 +2465,10 @@ def open_requests_report(item: str, queue_query: QueueQuery, schema: dict,
 def appendable_tail(thread: object) -> dict:
     """Return the replayed tail only when a worker append remains replayable.
 
-    A native live tail is appendable by its worker author. An archival converted
-    tail is appendable only when its complete chain is directly sealed; the
-    projector sets ``seal_event`` only for that exact selected tail.
+    A native live tail is appendable when its latest row is worker-authored. An
+    archival converted tail is structurally appendable only when its complete
+    chain is directly sealed; resolution planners separately require holder
+    ``role:worker``. The projector sets ``seal_event`` only for that exact tail.
     """
     if not isinstance(thread, dict):
         raise ConversionError("work append requires a complete projected thread")
