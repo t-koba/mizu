@@ -30,6 +30,7 @@ from mizu.fs import canonical
 from mizu.kernel import parse_queues
 from mizu.kernel.queue_query import query_queue
 from mizu.kernel.queues import QueueStore
+from mizu.message_acks import Source as MessageAckSource
 from mizu.project import Project
 from mizu.work_items import MAX_EVENT_BYTES, MAX_REVISIONS
 
@@ -72,7 +73,8 @@ with patch("sys.path", [str(VIEW_SCRIPT.parent), *sys.path]):
     )
     import work_catalog as WORK_CATALOG  # noqa: E402 (loaded with work_view)
 import convert_work as CONVERTER  # noqa: E402 (loaded with work_view)
-from work_wait_results import MAX_DETAIL, QUEUE as RESULTS, build_result  # noqa: E402 (loaded with work_view)
+from work_wait_results import (ACK_QUEUE, MAX_DETAIL, QUEUE as RESULTS,
+                               build_result)  # noqa: E402 (loaded with work_view)
 
 
 def row(kind, item, rev, seq, *, refs=None, author=None, **fields):
@@ -1726,6 +1728,101 @@ class WorkView(DevelopmentWorkFixture):
         conflict = self.view("--item", item, "--thread-audit", "--deliveries")
         self.assertEqual(conflict.returncode, 1)
         self.assertIn("cannot be combined", conflict.stderr)
+
+    def test_wait_results_process_cli_reports_live_receipt_without_consuming(self):
+        policy = (ROOT / "examples" / "development" / "queues.toml").read_text(
+            encoding="utf-8")
+        start = policy.index("[queues.work_wait_results]")
+        end = policy.index("[queues.work_catalog]", start)
+        config = self.file.read_text(encoding="utf-8")
+        self.file.write_text(config.rstrip() + "\n\n" + policy[start:end], encoding="utf-8")
+        self.config = load(self.file)
+        self.project = Project(self.config, self.project.name)
+        queue = self.project.kernel_queues
+
+        wait = {"kind": "ci"}
+        events = [
+            row("item", ITEM_A, 1, 1, author="role:worker"),
+            row("transition", ITEM_A, 2, 2, author="role:worker",
+                status="blocked", holder="role:worker"),
+            row("wait", ITEM_A, 2, 3, author="role:worker", status="blocked",
+                body=json.dumps(wait)),
+        ]
+        stored = []
+        for event in events:
+            stored.append(queue.append(
+                "work", event["body"], "role:worker", id=event["id"],
+                refs=event["refs"], now=event_time(event["seq"])))
+        seed, transition, wait_event = stored
+        result = queue.append(
+            RESULTS, actor="host",
+            **build_result("ci", wait_event, holder="role:worker",
+                           observed_at=event_time(4), detail={"seen": True}))
+        receipt = MessageAckSource(
+            RESULTS, result["id"],
+            hashlib.sha256(canonical(result["body"])).hexdigest(),
+            hashlib.sha256(canonical(result["refs"])).hexdigest(), ACK_QUEUE)
+        token = receipt.token("worker")
+        self.assertTrue(receipt.append(queue, "worker", token))
+
+        queues = ("work", RESULTS, ACK_QUEUE)
+        heads_before = {name: queue._stored_head(name) for name in queues}
+        delivered_before = {
+            (name, seq, principal): queue.delivered(name, seq, principal)
+            for name, head in heads_before.items() for seq in range(1, head + 1)
+            for principal in ("operator", "role:worker", "host")
+            if not (name == ACK_QUEUE and principal == "role:worker")}
+        store_before = self.seed_fingerprint()
+
+        output = self.view("--item", ITEM_A, "--wait-results")
+
+        self.assertEqual(output.returncode, 0, output.stderr)
+        self.assertEqual(output.stderr, "")
+        report = json.loads(output.stdout)
+        self.assertEqual(report["project"], "sample")
+        waits = report["wait_results"]
+        self.assertEqual(waits["wait_event"], wait_event["id"])
+        self.assertEqual(waits["coverage"], "exact_current_wait_event_only")
+        self.assertEqual(waits["candidates"], [{
+            "id": result["id"], "kind": "ci", "observed_at": event_time(4),
+            "source_digest": result["body"]["source_digest"],
+            "detail": {"seen": True},
+            "acknowledgement": {"status": "live_receipt", "receipt": token[:32],
+                                 "principal": "role:worker"},
+        }])
+        self.assertTrue(waits["acknowledgement_proved"])
+        self.assertFalse(waits["source_truth_proved"])
+        self.assertFalse(waits["delivery_proved"])
+        self.assertFalse(waits["resolution_proved"])
+        self.assertFalse(waits["historical_coverage_proved"])
+        self.assertEqual({name: queue._stored_head(name) for name in queues}, heads_before)
+
+        def delivery_facts():
+            return {
+                (name, seq, principal): queue.delivered(name, seq, principal)
+                for name, head in heads_before.items() for seq in range(1, head + 1)
+                for principal in ("operator", "role:worker", "host")
+                if not (name == ACK_QUEUE and principal == "role:worker")}
+
+        self.assertEqual(delivery_facts(), delivered_before)
+        scopes = {
+            "work": {"field": "body.item", "value": ITEM_A},
+            RESULTS: {"field": "body.wait_event", "value": wait_event["id"]},
+            ACK_QUEUE: {"field": "body.source_id", "value": result["id"]},
+        }
+        expected_ids = {
+            "work": {seed["id"], transition["id"], wait_event["id"]},
+            RESULTS: {result["id"]}, ACK_QUEUE: {token[:32]},
+        }
+        for name in queues:
+            page = query_queue(queue, name, "operator", query={
+                "scope": scopes[name], "select": ["id", "removed"], "limit": 8})
+            self.assertIsNone(page["next"])
+            self.assertFalse(page["more"])
+            self.assertEqual({row["id"] for row in page["rows"]}, expected_ids[name])
+            self.assertTrue(all(row["removed"] is False for row in page["rows"]))
+        self.assertEqual(delivery_facts(), delivered_before)
+        self.assertEqual(self.seed_fingerprint(), store_before)
 
     def test_open_request_result_refuses_undeclared_or_unreadable_queues(self):
         for args in (("--open-request-result", "a" * 32),
