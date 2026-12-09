@@ -227,7 +227,20 @@ event; it cannot show whether the read led to a completed unit, which roles
 subscribe to that status or source route, or the role's pending and acknowledged
 event counts. A queue-backed `event_delivery` therefore requires a separate
 host-recorded terminal receipt fact; reinterpreting delivery or the `work`
-thread cannot produce the store's summary. The queue-backed
+thread cannot produce the store's summary. An exact queue receipt would be
+one host-authored message per role and terminal event, carrying the role, the
+exact `work_item:<id>:<rev>` identity, the terminal payload digest and the
+acknowledgement time. The host writes it only after a successful finish, for a
+role whose configured subscription and source route match that event; queue
+read access is not that route. A reader matches receipts to replayed terminal
+events by exact identity and digest; a missing, malformed or stale receipt is
+pending, never acknowledged, and queue delivery stays a separate read fact.
+The reader applies the role's current configured subscription and source when
+selecting events, so a receipt that persists through a later unsubscribe or
+source change does not keep an unmatched event in that role's count. The
+schema and reader can be defined in userland; the host write point
+belongs to the finish path and is not part of this evidence slice. The
+queue-backed
 `examples/development/work_view.py` is a read-only proof reader, not a
 replacement for the complete interface. Its `--item` mode replays one exact
 indexed thread without scanning the queue, and `--catalog` exposes advisory
