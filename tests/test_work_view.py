@@ -1503,6 +1503,39 @@ class WorkView(DevelopmentWorkFixture):
                          empty_before)
         self.assertEqual(self.store.current_items(), empty_records)
 
+        unindexed_item = self.make_item(
+            "catalog-summary-unindexed-source", "Unindexed source", "No catalog candidate")
+        converted = self.convert_chain_in_process(unindexed_item)
+        self.assertEqual(converted.returncode, 0, converted.stderr)
+        unindexed_rows = query_queue(
+            queue, "work", "role:worker",
+            query=item_query(unindexed_item)["query"])["rows"]
+        unindexed_seed = min(unindexed_rows, key=lambda row: row["seq"])["id"]
+        unindexed_record = self.store.current(unindexed_item)
+        self.assertTrue(any(record["id"] == unindexed_item
+                            for record in self.store.current_items()))
+        unindexed_heads = {name: queue._stored_head(name) for name in empty_names}
+        unindexed_before = {path: path.read_bytes()
+                            for path in empty_delivery.rglob("*.json")}
+        source_only_detailed = self.view("--catalog")
+        self.assertEqual(source_only_detailed.returncode, 0, source_only_detailed.stderr)
+        source_only_full = json.loads(source_only_detailed.stdout)["catalog"]
+        self.assertEqual((source_only_full["active"], source_only_full["stale"],
+                          source_only_full["incomplete"]), ([], [], []))
+        source_only_result = self.view("--catalog-summary")
+        self.assertEqual(source_only_result.returncode, 0, source_only_result.stderr)
+        source_only = json.loads(source_only_result.stdout)["catalog_summary"]
+        self.assertEqual((source_only["active_count"], source_only["stale_count"],
+                          source_only["incomplete_count"]), (0, 0, 0))
+        self.assertEqual(source_only["incomplete_reasons"], {})
+        self.assertIs(source_only["coverage_incomplete"], False)
+        self.assertIs(source_only["source_coverage_proved"], False)
+        self.assertEqual({name: queue._stored_head(name) for name in empty_names},
+                         unindexed_heads)
+        self.assertEqual({path: path.read_bytes()
+                          for path in empty_delivery.rglob("*.json")}, unindexed_before)
+        self.assertEqual(self.store.current(unindexed_item), unindexed_record)
+
         def queue_query(request):
             return query_queue(queue, request["queue"], "role:worker",
                                query=request["query"], cursor=request.get("cursor"))
@@ -1621,7 +1654,8 @@ class WorkView(DevelopmentWorkFixture):
         self.assertEqual({name: queue._stored_head(name) for name in heads}, heads)
         self.assertEqual(self.store.current_items(), records)
         next_read = queue.read("work", "operator", limit=1, unit="fixture")
-        self.assertEqual([event["id"] for event in next_read["messages"]], [seed["id"]])
+        self.assertEqual([event["id"] for event in next_read["messages"]],
+                         [unindexed_seed])
 
     def test_catalog_summary_refuses_argument_conflicts_and_page_bounds(self):
         queue = self.project.kernel_queues
