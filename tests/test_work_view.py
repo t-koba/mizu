@@ -4909,7 +4909,7 @@ class ReplayRules(unittest.TestCase):
                    refs=[seed["id"]])
 
         with self.assertRaisesRegex(VIEW.ConversionError,
-                                    "native work event .* at seq 3 refs do not follow") as error:
+                                    "native work event refs do not follow") as error:
             VIEW.project([seed, transition, fork], SCHEMA)
         self.assertIn(fork["id"], str(error.exception))
 
