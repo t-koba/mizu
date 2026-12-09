@@ -2115,6 +2115,68 @@ class WorkView(DevelopmentWorkFixture):
                          heads_after_removal)
         self.assertEqual(delivery_facts(), deliveries_after_removal)
 
+    def test_wait_results_reports_proposal_merge_without_claiming_resolution(self):
+        policy = (ROOT / "examples" / "development" / "queues.toml").read_text(
+            encoding="utf-8")
+        start = policy.index("[queues.work_wait_results]")
+        end = policy.index("[queues.work_catalog]", start)
+        config = self.file.read_text(encoding="utf-8")
+        self.file.write_text(config.rstrip() + "\n\n" + policy[start:end], encoding="utf-8")
+        self.config = load(self.file)
+        self.project = Project(self.config, self.project.name)
+        queue = self.project.kernel_queues
+
+        wait = {"kind": "proposal_merged", "publication_id": "a" * 64,
+                "proposal_id": "forge:owner/repo#1",
+                "head": {"repo": "owner/repo", "ref": "refs/heads/feature", "sha": "b" * 40},
+                "base": {"repo": "owner/repo", "ref": "main", "sha": "c" * 40}}
+        events = [
+            row("item", ITEM_A, 1, 1, author="role:worker"),
+            row("transition", ITEM_A, 2, 2, author="role:worker",
+                status="blocked", holder="role:worker"),
+            row("wait", ITEM_A, 2, 3, author="role:worker", status="blocked",
+                body=canonical(wait).decode("utf-8")),
+        ]
+        stored = [queue.append("work", event["body"], "role:worker", id=event["id"],
+                               refs=event["refs"], now=event_time(event["seq"]))
+                  for event in events]
+        detail = {"kind": "proposal_merged", "trust": "external-untrusted",
+                  "state": "merged", "wait": wait}
+        result = queue.append(RESULTS, actor="host", **build_result(
+            "proposal_merged", stored[-1], holder="role:worker",
+            observed_at=event_time(4), detail=detail))
+        queues = ("work", RESULTS, ACK_QUEUE)
+        heads_before = {name: queue._stored_head(name) for name in queues}
+
+        def delivery_facts():
+            return {
+                (name, seq, principal): queue.delivered(name, seq, principal)
+                for name, head in heads_before.items() for seq in range(1, head + 1)
+                for principal in ("operator", "role:worker", "host")
+                if not (name == ACK_QUEUE and principal == "role:worker")
+            }
+
+        delivered_before = delivery_facts()
+        store_before = self.seed_fingerprint()
+        output = self.view("--item", ITEM_A, "--wait-results")
+        self.assertEqual(output.returncode, 0, output.stderr)
+        self.assertEqual(output.stderr, "")
+        report = json.loads(output.stdout)["wait_results"]
+        self.assertEqual(report["wait_event"], stored[-1]["id"])
+        self.assertEqual(report["wait_kind"], "proposal_merged")
+        self.assertEqual(report["coverage"], "exact_current_wait_event_only")
+        self.assertEqual(report["candidates"], [{
+            "id": result["id"], "kind": "proposal_merged", "observed_at": event_time(4),
+            "source_digest": result["body"]["source_digest"], "detail": detail,
+            "acknowledgement": {"status": "no_live_receipt_observed"},
+        }])
+        for field in ("source_truth_proved", "delivery_proved", "resolution_proved",
+                      "historical_coverage_proved", "acknowledgement_proved"):
+            self.assertIs(report[field], False)
+        self.assertEqual({name: queue._stored_head(name) for name in queues}, heads_before)
+        self.assertEqual(delivery_facts(), delivered_before)
+        self.assertEqual(self.seed_fingerprint(), store_before)
+
     def test_wait_results_distinguishes_missing_and_refuses_malformed_receipts(self):
         policy = (ROOT / "examples" / "development" / "queues.toml").read_text(
             encoding="utf-8")
