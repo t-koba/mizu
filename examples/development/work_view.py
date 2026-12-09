@@ -26,20 +26,24 @@ filters fully replayed full-history views to one of
 ``--catalog`` or ``--catalog-summary`` filters candidate diagnostics to that exact item.
 ``--catalog`` uses indexed candidate and activation queries to report validated
 active, stale, and incomplete catalog evidence without scanning the global
-``work`` queue. Its output always sets ``source_coverage_proved`` to false:
-``coverage_incomplete`` describes only discovered catalog gaps, not missing
-source items. Item-scoped catalog output reports only indexed evidence for the
-requested ID; absence does not prove that the source or queue lacks that item.
-Use ``verify_work_conversion.py --catalog-coverage`` for the separate
-source-bound check. ``--catalog-summary`` reuses the same bounded indexed
-evidence and validation as ``--catalog`` but returns only a compact
-``catalog_summary`` with the same ``catalog_scope``/``item_filter`` markers,
-``active_count``/``stale_count``/``incomplete_count``, sorted
-``incomplete_reasons`` counts, ``page_limit`` (the per-query ``--pages``
-bound, not pages consumed), ``coverage_incomplete`` and
+``work`` queue. Each indexed query is consistently paged/bounded, but separate
+catalog, activation, and exact work-thread observations are not one atomic
+snapshot and can span concurrent changes; counts/evidence can become stale or
+omit a newly completed candidate, so rerun before acting. Its output always sets
+``source_coverage_proved`` to false: ``coverage_incomplete`` describes only
+discovered catalog gaps, not missing source items. Item-scoped catalog output
+reports only indexed evidence for the requested ID; absence does not prove that
+the source or queue lacks that item. Use
+``verify_work_conversion.py --catalog-coverage`` for the separate source-bound
+check. ``--catalog-summary`` reuses the same bounded indexed evidence and
+validation as ``--catalog`` but returns only a compact ``catalog_summary`` with
+the same ``catalog_scope``/``item_filter`` markers, ``active_count``/``stale_count``/
+``incomplete_count``, sorted ``incomplete_reasons`` counts, ``page_limit`` (the
+per-query ``--pages`` bound, not pages consumed), ``coverage_incomplete`` and
 ``source_coverage_proved`` set to false. Counts are catalog candidates, not
-unique work items; the summary carries no per-candidate facts and
-claims no source-queue completeness. ``--status`` cannot be combined with
+unique work items; the summary carries no per-candidate facts and claims no
+source-queue completeness. Like ``--catalog``, it is not one atomic snapshot;
+rerun before acting. ``--status`` cannot be combined with
 ``--item``, ``--catalog`` or ``--catalog-summary``; ``--catalog`` and
 ``--catalog-summary`` cannot be combined with each other or with
 ``--deliveries``; and ``--item`` cannot be combined with ``--pages`` unless
@@ -2912,9 +2916,12 @@ def catalog_summary_report(catalog: dict, scope: str, page_limit: int) -> dict:
     same bounded indexed reads; ``scope`` mirrors the ``--catalog`` scope
     label and ``page_limit`` is the requested per-query ``--pages`` bound,
     not pages consumed. Counts are catalog candidate records and agree exactly
-    with the detailed report. The summary
-    covers only indexed candidate evidence and never proves source-queue
-    completeness.
+    with the detailed report. Each indexed query is consistently paged/bounded,
+    but the separate catalog, activation, and exact work-thread observations
+    are not one atomic snapshot and can span concurrent changes; counts can
+    become stale or omit a newly completed candidate, so rerun before acting.
+    The summary covers only indexed candidate evidence and never proves
+    source-queue completeness.
     """
     if not isinstance(catalog, dict):
         raise ConversionError("catalog evidence is malformed")

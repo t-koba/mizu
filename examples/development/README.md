@@ -550,11 +550,15 @@ nothing here specially.
   coverage.
   `--catalog` uses bounded indexed candidate and activation queries to report
   validated `active`, `stale` and `incomplete` catalog evidence without a global
-  `work` scan. Its `coverage_incomplete` field reports discovered catalog gaps,
-  not source-wide inventory coverage, and the top-level
-  `source_coverage_proved` is always `false`. With `--catalog --item`, the same
-  checks use the exact item index and return only that item's candidate evidence;
-  absence is not proof the item is absent from the source or queue. Both catalog
+  `work` scan. Each indexed query is consistently paged/bounded, but separate
+  catalog, activation, and exact work-thread observations are not one atomic
+  snapshot and can span concurrent changes; counts/evidence can become stale or
+  omit a newly completed candidate, so rerun before acting. Its
+  `coverage_incomplete` field reports discovered catalog gaps, not source-wide
+  inventory coverage, and the top-level `source_coverage_proved` is always
+  `false`. With `--catalog --item`, the same checks use the exact item index
+  and return only that item's candidate evidence; absence is not proof the item
+  is absent from the source or queue. Both catalog
   modes accept at most one `--item`; repeated selectors are rejected before project
   or queue access. The same rule applies to `--wait-results`, `--open-requests`,
   `--thread-audit`, object/outside-fact liveness and resolution, code-change resolution,
@@ -568,7 +572,8 @@ nothing here specially.
   `incomplete_reasons` counts, `page_limit` (the per-query `--pages` bound),
   `coverage_incomplete`, and `source_coverage_proved: false`. Counts are
   catalog candidate records, not unique work items; the summary carries no
-  per-candidate facts and never proves source-queue completeness. With
+  per-candidate facts and never proves source-queue completeness. Like
+  `--catalog`, it is not one atomic snapshot; rerun before acting. With
   `--catalog-summary --item`, the same item-index filtering applies; absence still
   proves nothing about the source or queue.
   `--pages` defaults to 64 for full-history views; the default, `--status` and

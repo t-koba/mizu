@@ -81,7 +81,11 @@ def retirement_id(item: str, seed_event: str, candidate: str, completion: str) -
 def _indexed_rows(queue_query, queue: str, field: str, value: str, limit: int,
                   page_limit: int, label: str, *, where: dict | None = None,
                   select: list[str] | None = None):
-    """Yield one complete, consistently paged indexed query in descending order."""
+    """Yield one complete, consistently paged indexed query in descending order.
+
+    Consistency holds within this query only; separate catalog, activation,
+    and work-thread queries are not one atomic snapshot.
+    """
     chosen = list(select) if select is not None else [
         "seq", "queue", "id", "author", "removed", "removed_by",
         "removed_at", "deliver_at", "replaces", "replaced_by", "message",
@@ -1049,8 +1053,12 @@ def project_catalog(queue_query: QueueQuery, schema: dict, *, item: str | None =
 
     Missing work or an orphan intent is never active. Corrupt, conflicting and
     unexhausted evidence fails closed; these separate reads perform no writes.
-    The result's ``item_filter`` distinguishes global discovery from a complete
-    per-item view. Global discovery uses only small intent metadata, never chunk
+    Each indexed query is consistently paged/bounded, but the separate
+    catalog, activation, and exact work-thread observations are not one atomic
+    snapshot and can span concurrent changes; evidence can become stale or
+    omit a newly completed candidate, so rerun before acting. The result's
+    ``item_filter`` distinguishes global discovery from a complete per-item
+    view. Global discovery uses only small intent metadata, never chunk
     payloads. Optionally include the exact replayed tail ID for each candidate.
     """
     result = {"active": [], "stale": [], "incomplete": []}

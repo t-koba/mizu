@@ -182,7 +182,12 @@ stale the projection, so rerun before any separate action. The operator-only
 scanning the global `work` queue. Its optional `--item WI_ID` form scopes every
 catalog query to the exact item index for targeted diagnostics; neither form
 proves source-wide catalog coverage or source presence for an item with no
-candidate. The separate `verify_work_conversion.py --catalog-coverage` gate
+candidate. Each indexed query is consistently paged/bounded, but separate
+catalog, activation, and exact work-thread observations are not one atomic
+snapshot; concurrent changes can stale counts or omit a newly completed
+candidate, so rerun before acting. The `--catalog-summary` mode reuses the same
+bounded indexed evidence and validation and has the same non-atomic observation
+limit. The separate `verify_work_conversion.py --catalog-coverage` gate
 binds completeness to a quiesced source inventory. For candidates with
 `created_at`, it orders by status,
 normalized UTC-microsecond creation time, then item ID, matching the store's
