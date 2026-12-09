@@ -1178,7 +1178,8 @@ class WorkView(DevelopmentWorkFixture):
 
         for label, args in (
                 ("selected", ("--item", ITEM_A, "--deliveries", "--delivery-audit")),
-                ("global", ("--global-delivery-audit",))):
+                ("global", ("--global-delivery-audit",)),
+                ("global summary", ("--global-delivery-audit", "--summary-only"))):
             with self.subTest(mode=label):
                 result = self.view(*args)
                 self.assertEqual(result.returncode, 1)
