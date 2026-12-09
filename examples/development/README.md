@@ -653,8 +653,11 @@ nothing here specially.
   deterministic result id and any validated live outcome. It also reports
   `thread_found` and the current `{rev, status}` from that exact replayed thread
   when present; false/null means no thread was observed in that read, not source
-  absence. Result receipts are checked against the request and thread with the
-  shared planner. A missing live result remains only
+  absence. Refusal results carrying `observed_rev` must name a revision in the
+  exact replayed history; a `nonblocked` refusal must match a nonblocked status
+  at that historical revision. This preserves a valid historical refusal when
+  later revisions advance the thread. A `missing` result or exact-index miss is
+  not proof of historical or source absence. A missing live result remains only
   `result_state: not_present_at_read`; current state does not establish whether
   a separate result was written. Coverage is `exact_item_request_index_only`
   with `source_coverage_proved: false`; removed,
@@ -664,9 +667,13 @@ nothing here specially.
   resolve requests or change work state.
   `--open-request-result REQUEST_ID` reads one exact live operator request and
   its deterministic result id, replaying only the request's exact work thread.
-  It validates a live result before returning its outcome; otherwise
-  `result_state` is `not_present_at_read`, which is not a pending or absence
-  conclusion. The compact summary reports request item/revision, current
+  It validates a live result against the request and exact replayed thread.
+  For refusals carrying `observed_rev`, that revision must occur in the replay;
+  `nonblocked` must match a nonblocked status at that revision. A later thread
+  advance does not invalidate a valid historical refusal. A `missing` refusal
+  or exact-index miss is not proof of historical or source-wide absence. When
+  no live result is found, `result_state` is `not_present_at_read`, not a pending
+  or absence conclusion. The compact summary reports request item/revision, current
   thread revision/status when present, and exact coverage labels with
   `source_coverage_proved: false`. Reads across work, request and result queues
   are non-consuming but not atomic; rerun before acting. Missing/removed

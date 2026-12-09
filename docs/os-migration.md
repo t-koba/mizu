@@ -316,9 +316,13 @@ It also returns `thread_found` and the current revision/status from that exact
 replayed thread when present; false/null means no thread was observed in that
 read, not source absence. Current state does not establish that a separate
 result was written. Each live result is checked with the existing planner
-against the request and exact replayed work thread. A missing result is reported
-only as `result_state: not_present_at_read`, never inferred to be pending
-or absent from the source. The report uses
+against the request and exact replayed work thread. A refusal carrying
+`observed_rev` must name a revision in that replayed history; `nonblocked` must
+also match a nonblocked status at the historical revision. Valid historical
+refusals remain visible after later thread advances. A `missing` result or exact
+index miss does not prove historical or source absence. A missing result is
+reported only as `result_state: not_present_at_read`, never inferred to be
+pending or absent from the source. The report uses
 `coverage: exact_item_request_index_only` and `source_coverage_proved: false`;
 removed, delayed, malformed, mismatched or
 unexhausted evidence refuses the whole output. Request-index, result and work
@@ -327,7 +331,11 @@ mode does not submit, acknowledge or remove messages, or change work state or
 runtime authority. The separate operator-only `--open-request-result REQUEST_ID`
 mode reads one exact live open request and its deterministic result id, replaying
 the request's exact work thread and validating a live result with the existing
-planner. It reports the request item/revision, current thread revision/status
+planner. A refusal carrying `observed_rev` must name a revision in that replay;
+`nonblocked` must also match a nonblocked status at that historical revision.
+A later thread advance does not invalidate a valid historical refusal. A
+`missing` refusal or exact-index miss is not proof of historical or source-wide
+absence. It reports the request item/revision, current thread revision/status
 when present, and either a validated result summary or
 `result_state: not_present_at_read`; the latter is not an inference of pending
 work or source absence. Coverage is limited to those exact ids and the selected
