@@ -231,6 +231,17 @@ class WorkView(DevelopmentWorkFixture):
     def view(self, *args):
         return self.run_script(VIEW_SCRIPT, "sample", *args)
 
+    def configure_wait_results_queue(self):
+        policy = (ROOT / "examples" / "development" / "queues.toml").read_text(
+            encoding="utf-8")
+        start = policy.index("[queues.work_wait_results]")
+        end = policy.index("[queues.work_catalog]", start)
+        config = self.file.read_text(encoding="utf-8")
+        self.file.write_text(config.rstrip() + "\n\n" + policy[start:end], encoding="utf-8")
+        self.config = load(self.file)
+        self.project = Project(self.config, self.project.name)
+        return self.project.kernel_queues
+
     def make_item(self, key, title, description, *, scope=None, origin=None):
         options = {"scope": scope, "origin": origin}
         record = self.store.create(idempotency_key=key, title=title, actor="worker",
@@ -2010,15 +2021,7 @@ class WorkView(DevelopmentWorkFixture):
         self.assertIn("cannot be combined", conflict.stderr)
 
     def test_wait_results_reports_live_receipt_and_refuses_removed_receipt(self):
-        policy = (ROOT / "examples" / "development" / "queues.toml").read_text(
-            encoding="utf-8")
-        start = policy.index("[queues.work_wait_results]")
-        end = policy.index("[queues.work_catalog]", start)
-        config = self.file.read_text(encoding="utf-8")
-        self.file.write_text(config.rstrip() + "\n\n" + policy[start:end], encoding="utf-8")
-        self.config = load(self.file)
-        self.project = Project(self.config, self.project.name)
-        queue = self.project.kernel_queues
+        queue = self.configure_wait_results_queue()
 
         wait = {"kind": "ci"}
         events = [
@@ -2116,15 +2119,7 @@ class WorkView(DevelopmentWorkFixture):
         self.assertEqual(delivery_facts(), deliveries_after_removal)
 
     def test_wait_results_reports_proposal_merge_without_claiming_resolution(self):
-        policy = (ROOT / "examples" / "development" / "queues.toml").read_text(
-            encoding="utf-8")
-        start = policy.index("[queues.work_wait_results]")
-        end = policy.index("[queues.work_catalog]", start)
-        config = self.file.read_text(encoding="utf-8")
-        self.file.write_text(config.rstrip() + "\n\n" + policy[start:end], encoding="utf-8")
-        self.config = load(self.file)
-        self.project = Project(self.config, self.project.name)
-        queue = self.project.kernel_queues
+        queue = self.configure_wait_results_queue()
 
         wait = {"kind": "proposal_merged", "publication_id": "a" * 64,
                 "proposal_id": "forge:owner/repo#1",
@@ -2177,16 +2172,65 @@ class WorkView(DevelopmentWorkFixture):
         self.assertEqual(delivery_facts(), delivered_before)
         self.assertEqual(self.seed_fingerprint(), store_before)
 
+    def test_wait_results_lists_publication_notice_and_ci_candidates(self):
+        queue = self.configure_wait_results_queue()
+        wait = {"kind": "publication_ci", "snapshot_id": "a" * 64,
+                "code_digest": "b" * 64, "checks": ["build"]}
+        events = [
+            row("item", ITEM_A, 1, 1, author="role:worker"),
+            row("transition", ITEM_A, 2, 2, author="role:worker",
+                status="blocked", holder="role:worker"),
+            row("wait", ITEM_A, 2, 3, author="role:worker", status="blocked",
+                body=canonical(wait).decode("utf-8")),
+        ]
+        stored = [queue.append("work", event["body"], "role:worker", id=event["id"],
+                               refs=event["refs"], now=event_time(event["seq"]))
+                  for event in events]
+        notice = queue.append(RESULTS, actor="host", **build_result(
+            "publication_recorded", stored[-1], holder="role:worker",
+            observed_at=event_time(4), detail={"source": "publication"}))
+        ci = queue.append(RESULTS, actor="host", **build_result(
+            "ci", stored[-1], holder="role:worker",
+            observed_at=event_time(5), detail={"source": "ci"}))
+        queues = ("work", RESULTS, ACK_QUEUE)
+        heads_before = {name: queue._stored_head(name) for name in queues}
+
+        def delivery_facts():
+            return {
+                (name, seq, principal): queue.delivered(name, seq, principal)
+                for name, head in heads_before.items() for seq in range(1, head + 1)
+                for principal in ("operator", "role:worker", "host")
+                if not (name == ACK_QUEUE and principal == "role:worker")
+            }
+
+        delivered_before = delivery_facts()
+        store_before = self.seed_fingerprint()
+        output = self.view("--item", ITEM_A, "--wait-results")
+        self.assertEqual(output.returncode, 0, output.stderr)
+        self.assertEqual(output.stderr, "")
+        report = json.loads(output.stdout)["wait_results"]
+        self.assertEqual(report["wait_event"], stored[-1]["id"])
+        self.assertEqual(report["wait_kind"], "publication_ci")
+        self.assertEqual(report["holder"], "role:worker")
+        self.assertEqual(report["coverage"], "exact_current_wait_event_only")
+        self.assertEqual(report["candidates"], [
+            {"id": ci["id"], "kind": "ci", "observed_at": event_time(5),
+             "source_digest": ci["body"]["source_digest"], "detail": {"source": "ci"},
+             "acknowledgement": {"status": "no_live_receipt_observed"}},
+            {"id": notice["id"], "kind": "publication_recorded", "observed_at": event_time(4),
+             "source_digest": notice["body"]["source_digest"],
+             "detail": {"source": "publication"},
+             "acknowledgement": {"status": "no_live_receipt_observed"}},
+        ])
+        for field in ("source_truth_proved", "delivery_proved", "resolution_proved",
+                      "historical_coverage_proved", "acknowledgement_proved"):
+            self.assertIs(report[field], False)
+        self.assertEqual({name: queue._stored_head(name) for name in queues}, heads_before)
+        self.assertEqual(delivery_facts(), delivered_before)
+        self.assertEqual(self.seed_fingerprint(), store_before)
+
     def test_wait_results_distinguishes_missing_and_refuses_malformed_receipts(self):
-        policy = (ROOT / "examples" / "development" / "queues.toml").read_text(
-            encoding="utf-8")
-        start = policy.index("[queues.work_wait_results]")
-        end = policy.index("[queues.work_catalog]", start)
-        config = self.file.read_text(encoding="utf-8")
-        self.file.write_text(config.rstrip() + "\n\n" + policy[start:end], encoding="utf-8")
-        self.config = load(self.file)
-        self.project = Project(self.config, self.project.name)
-        queue = self.project.kernel_queues
+        queue = self.configure_wait_results_queue()
 
         def add_waiter(item_id, first_seq, *, with_result, status="blocked"):
             events = [
