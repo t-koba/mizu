@@ -716,7 +716,8 @@ def prompt_for(context: Context) -> str:
     # project-wide work-item page. `queues` states, per readable queue with
     # due undelivered messages, the count and selected pending
     # `[limits] queue_opening_messages` messages per queue; unique referenced
-    # message-body JSON bytes follow `[limits] queue_opening_ref_bytes`.
+    # message-body JSON bytes examined and embedded follow
+    # `[limits] queue_opening_ref_bytes`.
     # `recent_snapshots` follow `[limits] prompt_snapshots`; exact snapshot
     # references are always pinned.
     # `admission` is the exact normalized

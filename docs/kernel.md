@@ -157,8 +157,10 @@ explicitly with a cursor.
   to another wakes that message's author (when the author is a role that may
   read the reply), whatever the queue's `wake` list says. A unit opening may
   embed due, readable referenced bodies as context, each once and none already
-  delivered, within the deployment's reference budget; exact `refs` ids remain
-  visible, and `message_read(id)` retrieves an omitted body. Future or
+  delivered, within the deployment's reference budget; the same budget bounds
+  the bodies examined, so once it is spent later refs stay unexamined and the
+  parent is marked `refers_truncated`. Exact `refs` ids remain visible, and
+  `message_read(id)` retrieves an omitted body. Future or
   unreadable refs remain withheld. A question needs no waking queue for its
   answer to reach whoever asked.
 - `deliver_at` delays delivery: the message is stored at once but is neither

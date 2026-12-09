@@ -484,6 +484,39 @@ class QueueFactsTests(QueueFixture):
         self.assertEqual(store.message(second["id"], "role:worker", unit="exact-read")["body"],
                          second_body)
 
+    def test_budget_stops_examining_after_one_over_budget_body(self):
+        big_body = {"x": "a" * 64}
+        small_body = {"x": "b"}
+        budget = len(json.dumps(big_body, ensure_ascii=True).encode("utf-8")) - 1
+        limits = dataclasses.replace(self.config.limits, queue_opening_messages=1,
+                                     queue_opening_ref_bytes=budget)
+        roles = dict(self.config.roles)
+        roles["worker"] = dataclasses.replace(
+            roles["worker"], capabilities=(*roles["worker"].capabilities, "queues"))
+        config = dataclasses.replace(self.config, roles=roles, limits=limits)
+        self.project = Project(config, self.project.name)
+        store = self.project.kernel_queues
+        store.append("answers", {"title": "filler"}, "operator")
+        big = store.append("answers", big_body, "operator")
+        small = store.append("answers", small_body, "operator")
+        store.append("notes", {"title": "parent"}, "operator",
+                     refs=[big["id"], small["id"]])
+        rows = queue_facts.opening(self.project, "worker")
+        note = next(row for row in rows if row["queue"] == "notes")["messages"][0]
+        self.assertEqual(note["refs"], [big["id"], small["id"]])
+        # The first body alone exhausts the examination allowance, so its
+        # over-budget stub is the only reason established; the small sibling
+        # is never fetched even though its body would fit.
+        self.assertEqual(note["refers"],
+                         [{"id": big["id"], "body_omitted": "budget"}])
+        self.assertTrue(note["refers_truncated"])
+        queue_facts.deliver_opening(self.project, "worker", rows, "unit")
+        self.assertTrue(store.delivered("notes", note["seq"], "role:worker"))
+        self.assertFalse(store.delivered("answers", big["seq"], "role:worker"))
+        self.assertFalse(store.delivered("answers", small["seq"], "role:worker"))
+        self.assertEqual(store.message(small["id"], "role:worker", unit="exact-read")["body"],
+                         small_body)
+
     def test_future_dated_referred_body_is_withheld_until_due(self):
         """A future referred body stays out of openings and is credited once due."""
         limits = dataclasses.replace(self.config.limits, queue_opening_messages=1)

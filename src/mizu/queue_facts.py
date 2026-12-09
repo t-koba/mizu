@@ -121,14 +121,15 @@ def opening(project, role_name: str) -> list[dict]:
 
     ``queue_opening_messages`` selects pending rows per queue. Referenced
     bodies are added context: at most ``queue_opening_ref_bytes`` of unique
-    due, readable bodies are embedded across the opening, each body once and
-    never one already delivered to the reader. Exact ``refs`` ids stay visible;
-    ``message_read`` retrieves any omitted body. A queue that cannot be read
-    is listed with its error instead of a count.
+    due, readable bodies are examined and embedded across the opening, each
+    body once and never one already delivered to the reader. Exact ``refs`` ids
+    stay visible; ``message_read`` retrieves any omitted body. A queue that
+    cannot be read is listed with its error instead of a count.
     """
     store = project.kernel_queues
     message_limit = project.config.limits.queue_opening_messages
     state = {"remaining": project.config.limits.queue_opening_ref_bytes,
+             "examined": project.config.limits.queue_opening_ref_bytes,
              "shown": {}}
     rows = []
     actor = principal(role_name)
@@ -160,8 +161,9 @@ def _with_thread(store, message: dict, actor: str, state: dict) -> dict:
 
     A prior-delivered, duplicate or over-budget body is represented only by
     its exact message id and an omission reason. Future or unreadable refs stay
-    withheld without a stub. Once the budget is exhausted expansion stops, the
-    parent is marked ``refers_truncated`` and its exact ``refs`` ids remain.
+    withheld without a stub. Each fetched body is charged against the reference
+    budget; once it is exhausted expansion stops, the parent is marked
+    ``refers_truncated`` and its exact ``refs`` ids remain.
     """
     refers = []
     for ref in message.get("refs") or ():
@@ -170,7 +172,7 @@ def _with_thread(store, message: dict, actor: str, state: dict) -> dict:
             if reason != "unavailable":
                 refers.append({"id": ref, "body_omitted": reason})
             continue
-        if state["remaining"] <= 0:
+        if state["remaining"] <= 0 or state["examined"] <= 0:
             # Keep the reasons already established for earlier refs; the
             # remaining ids are still named by the parent's exact ``refs``.
             truncated = {**message, "refers_truncated": True}
@@ -185,6 +187,10 @@ def _with_thread(store, message: dict, actor: str, state: dict) -> dict:
         if "body" not in referred:
             state["shown"][ref] = "unavailable"
             continue
+        # The budget also bounds work: a body fetched to decide whether it fits
+        # is charged even when it is not embedded.
+        size = _body_size(referred["body"])
+        state["examined"] = max(0, state["examined"] - size)
         try:
             if store.delivered(referred["queue"], referred["seq"], actor):
                 state["shown"][ref] = "previously_delivered"
@@ -193,7 +199,6 @@ def _with_thread(store, message: dict, actor: str, state: dict) -> dict:
         except (Denied, OSError, ValueError):
             state["shown"][ref] = "unavailable"
             continue
-        size = _body_size(referred["body"])
         if size > state["remaining"]:
             state["shown"][ref] = "budget"
             refers.append({"id": ref, "body_omitted": "budget"})
