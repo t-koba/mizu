@@ -1132,6 +1132,11 @@ class WorkView(DevelopmentWorkFixture):
         self.assertEqual([item["item"] for item in rendered["items"]],
                          sorted(item["item"] for item in rendered["items"]))
         audit = rendered["global_deliveries"]
+        self.assertEqual(set(audit), {
+            "actor", "authorization", "coverage", "source_coverage_proved",
+            "replay_event_count", "replay_page_budget", "events", "targets",
+        })
+        self.assertNotIn("acknowledg", result.stdout.lower())
         self.assertEqual(audit["actor"], "operator")
         self.assertEqual(audit["authorization"], "delivery_audit")
         self.assertEqual(audit["coverage"], "replayed_history_events_only")
