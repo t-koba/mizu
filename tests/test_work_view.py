@@ -6613,6 +6613,16 @@ class QueryPageRules(unittest.TestCase):
             with self.assertRaisesRegex(VIEW.ConversionError, "status declaration is malformed"):
                 VIEW.parser()
 
+    def test_main_validates_status_after_argument_mode_preflight(self):
+        output, errors = io.StringIO(), io.StringIO()
+        with (patch.object(VIEW, "declaration", return_value=SCHEMA),
+              patch.object(VIEW, "read_global_messages",
+                           side_effect=AssertionError("query before status validation")),
+              contextlib.redirect_stdout(output), contextlib.redirect_stderr(errors)):
+            self.assertEqual(VIEW.main(["sample", "--status", "ready"]), 1)
+        self.assertEqual(output.getvalue(), "")
+        self.assertIn("invalid choice: 'ready'", errors.getvalue())
+
     def test_delivery_flag_requires_item(self):
         output, errors = io.StringIO(), io.StringIO()
         with contextlib.redirect_stdout(output), contextlib.redirect_stderr(errors):

@@ -506,9 +506,9 @@ CONTINUED = "continued"
 CLOSED = TERMINAL | {CONTINUED}
 
 
-def status_choices() -> tuple[str, ...]:
+def status_choices(schema: dict | None = None) -> tuple[str, ...]:
     """Return the work queue's declared status values for the CLI filter."""
-    spec = declared(declaration(), "status")
+    spec = declared(declaration() if schema is None else schema, "status")
     values = spec.get("values")
     if (
         spec.get("type") != "string" or not isinstance(values, list) or not values
@@ -623,7 +623,8 @@ def _selected_repeated_item_view(args: argparse.Namespace) -> str | None:
     return None
 
 
-def parser() -> argparse.ArgumentParser:
+def parser(*, validate_status: bool = True) -> argparse.ArgumentParser:
+    """Build the CLI parser, optionally deferring status schema validation."""
     cli_parser = Parser(description="Operator-only proof reader for declared work messages.")
     cli_parser.add_argument("project", help="Managed project name")
     cli_parser.add_argument("--pages", type=int, default=None,
@@ -667,7 +668,7 @@ def parser() -> argparse.ArgumentParser:
                             help="With --item, list exact requests, current item summary, and validated results")
     cli_parser.add_argument("--open-request-result", metavar="REQUEST_ID", default=None,
                             help="Inspect one exact operator open-request result without delivery")
-    cli_parser.add_argument("--status", choices=status_choices(),
+    cli_parser.add_argument("--status", choices=status_choices() if validate_status else None,
                             help="Filter fully replayed full-history views by current status")
     return cli_parser
 
@@ -2944,7 +2945,11 @@ def main(argv: list[str] | None = None) -> int:
         repeated_item_view = _repeated_item_view(argv)
         if repeated_item_view is not None:
             raise ConversionError(f"{repeated_item_view} accepts only one --item")
-        args = parser().parse_args(argv)
+        arguments = sys.argv[1:] if argv is None else argv
+        # Mode conflicts must win before status schema lookup; help keeps choices.
+        validate_status = any(_help_option(token) for token in arguments)
+        cli_parser = parser(validate_status=validate_status)
+        args = cli_parser.parse_args(argv)
         repeated_item_view = _selected_repeated_item_view(args)
         if repeated_item_view is not None:
             raise ConversionError(f"{repeated_item_view} accepts only one --item")
@@ -3165,6 +3170,13 @@ def main(argv: list[str] | None = None) -> int:
                 f"--pages must be at most {MAX_PAGES} with --catalog, --catalog-summary, --global-delivery-audit "
                 "or --open-requests")
         schema = declaration()
+        if args.status is not None:
+            choices = status_choices(schema)
+            if args.status not in choices:
+                choices_text = ", ".join(repr(choice) for choice in choices)
+                cli_parser.error(
+                    f"argument --status: invalid choice: {args.status!r} "
+                    f"(choose from {choices_text})")
 
         @cache
         def fact_project():
