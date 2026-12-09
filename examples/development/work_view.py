@@ -3196,7 +3196,7 @@ def main(argv: list[str] | None = None) -> int:
         snapshot_lookup = lambda key: fact_project().snapshots.binding(key)
         actor = "operator"
 
-        message_lookup = lambda key: fact_project().kernel_queues.message(key, actor)
+        message_lookup = lambda key: fact_project().kernel_queues.message(key, actor, no_recovery=True)
         queue_query = lambda query: query_queue(
             fact_project().kernel_queues, query["queue"], actor,
             query=query["query"], cursor=query.get("cursor"))
@@ -3226,7 +3226,7 @@ def main(argv: list[str] | None = None) -> int:
 
             def catalog_message_lookup(key):
                 try:
-                    return fact_project().kernel_queues.message(key, actor)
+                    return fact_project().kernel_queues.message(key, actor, no_recovery=True)
                 except Denied as exc:
                     if exc.args == (f"No message {key}",):
                         return None

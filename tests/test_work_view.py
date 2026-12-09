@@ -231,6 +231,18 @@ class WorkView(DevelopmentWorkFixture):
     def view(self, *args):
         return self.run_script(VIEW_SCRIPT, "sample", *args)
 
+    def configure_open_request_queues(self):
+        policy = (ROOT / "examples" / "development" / "queues.toml").read_text(
+            encoding="utf-8")
+        start = policy.index("[queues.work_open_requests]")
+        end = policy.index("[queues.work_wait_results]", start)
+        config = self.file.read_text(encoding="utf-8")
+        self.file.write_text(config.rstrip() + "\n\n" + policy[start:end], encoding="utf-8")
+        self.config = load(self.file)
+        self.project = Project(self.config, self.project.name)
+        self.store = self.project.work_items
+        return self.project.kernel_queues
+
     def configure_wait_results_queue(self):
         policy = (ROOT / "examples" / "development" / "queues.toml").read_text(
             encoding="utf-8")
@@ -2512,17 +2524,60 @@ outside_fact_digest = {type = "digest"}
         self.assertEqual(conflict.stdout, "")
         self.assertIn("cannot be combined", conflict.stderr)
 
-    def test_open_request_result_view_is_exact_and_non_consuming(self):
-        policy = (ROOT / "examples" / "development" / "queues.toml").read_text(encoding="utf-8")
-        start = policy.index("[queues.work_open_requests]")
-        end = policy.index("[queues.work_wait_results]", start)
-        config = self.file.read_text(encoding="utf-8")
-        self.file.write_text(config.rstrip() + "\n\n" + policy[start:end], encoding="utf-8")
-        self.config = load(self.file)
-        self.project = Project(self.config, self.project.name)
-        self.store = self.project.work_items
+    def test_open_request_result_refuses_pending_mutation_without_recovery(self):
+        queue = self.configure_open_request_queues()
         requests = VIEW.work_open_requests
-        queue = self.project.kernel_queues
+        item = self.make_item("open-result-pending-mutation", "Blocked item", "Description")
+        self.store.transition(item, expected_rev=1, status="doing", actor="worker",
+                              reason="Claimed")
+        self.store.transition(
+            item, expected_rev=2, status="blocked", actor="worker", reason="Waiting",
+            wait={"kind": "deadline", "at": "2035-01-01T00:00:00+00:00"})
+        converted = self.convert_chain_in_process(item)
+        self.assertEqual(converted.returncode, 0, converted.stderr)
+
+        existing_id, pending_id = "c" * 32, "d" * 32
+        existing = queue.append(
+            requests.REQUESTS,
+            {"item": item, "expected_rev": 3, "reason": "Existing request"},
+            "operator", id=existing_id)
+        intent = self.project.root / "queues" / "intent.json"
+        original_recover = queue._recover
+
+        def interrupt_after_intent():
+            if intent.exists():
+                raise RuntimeError("simulated interruption after durable append intent")
+            return original_recover()
+
+        with patch.object(queue, "_recover", side_effect=interrupt_after_intent):
+            with self.assertRaisesRegex(RuntimeError, "simulated interruption"):
+                queue.append(
+                    requests.REQUESTS,
+                    {"item": item, "expected_rev": 3, "reason": "Pending request"},
+                    "operator", id=pending_id)
+
+        intent_before = intent.read_bytes()
+        head_before = queue._stored_head(requests.REQUESTS)
+        existing_delivery = queue.delivered(requests.REQUESTS, existing["seq"], "operator")
+        pending_delivery = queue.delivered(requests.REQUESTS, head_before + 1, "operator")
+        self.assertEqual(head_before, existing["seq"])
+        self.assertTrue(existing_delivery)
+        self.assertFalse(pending_delivery)
+
+        report = self.view("--open-request-result", existing_id)
+        self.assertEqual(report.returncode, 1)
+        self.assertEqual(report.stdout, "")
+        self.assertIn("Queue mutation awaits recovery", report.stderr)
+        self.assertTrue(intent.exists())
+        self.assertEqual(intent.read_bytes(), intent_before)
+        self.assertEqual(queue._stored_head(requests.REQUESTS), head_before)
+        self.assertEqual(queue.delivered(requests.REQUESTS, existing["seq"], "operator"),
+                         existing_delivery)
+        self.assertFalse(queue.delivered(requests.REQUESTS, head_before + 1, "operator"))
+
+    def test_open_request_result_view_is_exact_and_non_consuming(self):
+        queue = self.configure_open_request_queues()
+        requests = VIEW.work_open_requests
 
         def blocked_item(key):
             item = self.make_item(key, "Blocked item", "Description")
@@ -2645,16 +2700,8 @@ outside_fact_digest = {type = "digest"}
         self.assertIn("cannot be combined", conflict.stderr)
 
     def test_open_request_views_scope_refusal_checks_to_found_thread(self):
-        policy = (ROOT / "examples" / "development" / "queues.toml").read_text(encoding="utf-8")
-        start = policy.index("[queues.work_open_requests]")
-        end = policy.index("[queues.work_wait_results]", start)
-        config = self.file.read_text(encoding="utf-8")
-        self.file.write_text(config.rstrip() + "\n\n" + policy[start:end], encoding="utf-8")
-        self.config = load(self.file)
-        self.project = Project(self.config, self.project.name)
-        self.store = self.project.work_items
+        queue = self.configure_open_request_queues()
         requests = VIEW.work_open_requests
-        queue = self.project.kernel_queues
 
         def item(key, *, blocked=False):
             item_id = self.make_item(key, "Open-request item", "Description")
@@ -2763,16 +2810,8 @@ outside_fact_digest = {type = "digest"}
         self.assertEqual(self.store.current_items(), source_records)
 
     def test_open_requests_inventory_is_exact_bounded_and_non_consuming(self):
-        policy = (ROOT / "examples" / "development" / "queues.toml").read_text(encoding="utf-8")
-        start = policy.index("[queues.work_open_requests]")
-        end = policy.index("[queues.work_wait_results]", start)
-        config = self.file.read_text(encoding="utf-8")
-        self.file.write_text(config.rstrip() + "\n\n" + policy[start:end], encoding="utf-8")
-        self.config = load(self.file)
-        self.project = Project(self.config, self.project.name)
-        self.store = self.project.work_items
+        queue = self.configure_open_request_queues()
         requests = VIEW.work_open_requests
-        queue = self.project.kernel_queues
 
         def blocked_item(key):
             item = self.make_item(key, "Blocked item", "Description")

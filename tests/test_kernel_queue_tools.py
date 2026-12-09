@@ -619,6 +619,76 @@ class QueueTools(Fixture):
             self.assertEqual(count_result["count"], 0)
             read.assert_not_called()
 
+    def test_message_no_recovery_refuses_pending_append_without_replay_delivery(self):
+        store = self.project.kernel_queues
+        existing = store.append("notes", {"title": "existing"}, "role:worker")
+        existing_delivery = store.delivered("notes", existing["seq"], "role:worker")
+        self.assertTrue(existing_delivery)
+        with self.assertRaisesRegex(Denied, "cannot record delivery"):
+            store.message(existing["id"], "role:worker", unit="inspection", no_recovery=True)
+        self.assertEqual(store.delivered("notes", existing["seq"], "role:worker"), existing_delivery)
+        with self.assertRaises(Denied):
+            store.message(existing["id"], "operator", no_recovery=True)
+
+        intent = self.project.root / "queues" / "intent.json"
+        original_recover = store._recover
+
+        def interrupt_after_intent():
+            if intent.exists():
+                raise RuntimeError("simulated interruption after durable append intent")
+            return original_recover()
+
+        with patch.object(store, "_recover", side_effect=interrupt_after_intent):
+            with self.assertRaisesRegex(RuntimeError, "simulated interruption"):
+                store.append("notes", {"title": "pending"}, "role:worker", id="e" * 32)
+
+        intent_before = intent.read_bytes()
+        head_before = store._stored_head("notes")
+        pending_delivery_before = store.delivered("notes", head_before + 1, "role:worker")
+        with self.assertRaises(Busy):
+            store.message(existing["id"], "role:worker", no_recovery=True)
+        self.assertEqual(intent.read_bytes(), intent_before)
+        self.assertEqual(store._stored_head("notes"), head_before)
+        self.assertEqual(store.delivered("notes", existing["seq"], "role:worker"), existing_delivery)
+        self.assertEqual(store.delivered("notes", head_before + 1, "role:worker"),
+                         pending_delivery_before)
+
+        # The default lookup retains its established recovery behavior.
+        self.assertEqual(store.message(existing["id"], "role:worker")["id"], existing["id"])
+        self.assertFalse(intent.exists())
+        self.assertEqual(store._stored_head("notes"), head_before + 1)
+        self.assertTrue(store.delivered("notes", head_before + 1, "role:worker"))
+
+    def test_message_no_recovery_refuses_pending_removal_without_finalizing(self):
+        store = self.project.kernel_queues
+        existing = store.append("notes", {"title": "existing"}, "role:worker")
+        existing_delivery = store.delivered("notes", existing["seq"], "role:worker")
+        message_path = store._body_path("notes", existing["seq"])
+        removed_path = self.project.root / store._relative(
+            "notes", "removed", f"{existing['seq']:020d}.json")
+        body_before = message_path.read_bytes()
+        head_before = store._stored_head("notes")
+        intent = self.project.root / "queues" / "intent.json"
+        original_recover = store._recover
+
+        def interrupt_after_intent():
+            if intent.exists():
+                raise RuntimeError("simulated interruption after durable removal intent")
+            return original_recover()
+
+        with patch.object(store, "_recover", side_effect=interrupt_after_intent):
+            with self.assertRaisesRegex(RuntimeError, "simulated interruption"):
+                store.remove(existing["id"], "role:worker")
+
+        intent_before = intent.read_bytes()
+        with self.assertRaises(Busy):
+            store.message(existing["id"], "role:worker", no_recovery=True)
+        self.assertEqual(intent.read_bytes(), intent_before)
+        self.assertEqual(store._stored_head("notes"), head_before)
+        self.assertEqual(message_path.read_bytes(), body_before)
+        self.assertFalse(removed_path.exists())
+        self.assertEqual(store.delivered("notes", existing["seq"], "role:worker"), existing_delivery)
+
     def test_query_withholds_body_at_cursor_time_without_delivering(self):
         ctx, store = self.granted(), self.project.kernel_queues
         before = "2026-01-01T00:00:00+00:00"

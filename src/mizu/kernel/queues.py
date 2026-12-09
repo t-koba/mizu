@@ -2850,23 +2850,30 @@ class QueueStore:
             raise Denied(f"No message {message_id}")
         return message
 
-    def message(self, id: str, actor: str, *, unit=None, now=None) -> dict:
+    def message(self, id: str, actor: str, *, unit=None, now=None,
+                no_recovery: bool = False) -> dict:
         """Resolve one readable, due message, optionally recording its delivery.
 
         ``unit`` names the consuming operation; without it no delivery fact is
-        recorded. Recovery completes any committed queue operation under the
-        lock before lookup. The body is handed over only at or after its
+        recorded. By default, recovery completes any committed queue operation
+        under the lock before lookup. An inspection may pass ``no_recovery`` to
+        refuse a pending operation with ``Busy`` instead; this mode cannot
+        record a delivery. The body is handed over only at or after its
         ``deliver_at``; a body withheld by the deadline is neither returned nor
         credited.
         """
         actor = self._actor(actor)
+        if type(no_recovery) is not bool:
+            raise Denied("no_recovery must be a boolean")
+        if no_recovery and unit is not None:
+            raise Denied("non-recovering message lookup cannot record delivery")
         if unit is not None and (not isinstance(unit, str) or len(unit) > _DELIVERY_UNIT_MAX
                                  or "\x00" in unit):
             raise Denied("delivery unit must be a bounded string")
         stamp = _instant(now, "now") if now is not None else _instant(clock(), "now")
-        # Complete any committed operation before resolving the id; otherwise
-        # a by-id read could expose a body whose removal intent is pending.
-        with self._locked(migrate=False):
+        # Normal reads complete committed operations before resolving an id;
+        # exact inspection instead refuses to expose another operation's result.
+        with self._locked(migrate=False, no_recovery=no_recovery):
             message = self._read_by_id(id, actor, stamp)
             if "removed" in message:
                 return message  # no body, no due check and no delivery credit

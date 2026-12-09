@@ -182,9 +182,12 @@ explicitly with a cursor.
 - `remove` deletes a message body under a queue's declared `remove` authority,
   whose default is the empty list (nobody). `mizu_queue_remove` uses the `queues`
   capability and that authority. A durable intent commits the removal before
-  any removal fact or body mutation. Consuming access completes an interrupted
-  intent before exposing a body; `queue_query` instead returns busy until
-  recovery. While retained, a removal fact gives by-id, history and ref reads
+  any removal fact or body mutation. Normal by-id access completes an
+  interrupted intent before exposing a body; `queue_query` and an exact
+  `QueueStore.message(..., no_recovery=True)` inspection instead return busy
+  until recovery completes. The non-recovering point lookup still checks the
+  actor's read grant and due time and cannot record delivery. While retained,
+  a removal fact gives by-id, history and ref reads
   a minimal `{id, seq, queue, removed: {by, at, id}}` row, with no body, due
   check or delivery credit. With `removal_binding = true` (a boolean, default
   `false`), an explicit removal also writes `removed.binding` in that row:
