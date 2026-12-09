@@ -137,9 +137,7 @@ class WorkReadyProjectionTests(Fixture):
         self.assertEqual(first["overflow_count"], queue_all["total"] - 1)
         self.assertTrue(first["truncated"])
         self.assertEqual(first["next_cursor"],
-                         f"wr2|{first['items'][0]['status']}|"
-                         f"{work_ready._timestamp_order(first['items'][0]['created_at'])}|"
-                         f"{first['items'][0]['id']}")
+                         work_ready._cursor_token(first["items"][0], "role:worker"))
         reversed_catalog = {**catalog, "active": list(reversed(catalog["active"]))}
         reversed_page = work_ready.project_ready(
             reversed_catalog, role="role:worker", capacity_limit=2, limit=100)
@@ -175,7 +173,7 @@ class WorkReadyProjectionTests(Fixture):
                          [item["id"] for item in known])
         self.assertEqual([row["id"] for row in second["items"]], [legacy[0]["id"]])
         self.assertEqual([row["id"] for row in third["items"]], [legacy[1]["id"]])
-        self.assertEqual(second["next_cursor"], f"wr2|open|-|{legacy[0]['id']}")
+        self.assertEqual(second["next_cursor"], work_ready._cursor_token(second["items"][0], "role:worker"))
         self.assertFalse(first["items"][0]["ordering_fallback"])
         self.assertTrue(second["items"][0]["ordering_fallback"])
         self.assertNotIn("created_at", second["items"][0])
@@ -207,13 +205,14 @@ class WorkReadyProjectionTests(Fixture):
             -3_600_000_000)
         self.assertEqual(first["items"][0]["id"], items[0]["id"])
         self.assertEqual(first["next_cursor"],
-                         f"wr2|open|-3600000000|{items[0]['id']}")
+                         work_ready._cursor_token(first["items"][0], "role:worker"))
         self.assertEqual([row["id"] for row in second["items"]], [items[1]["id"]])
         self.assertIsNone(second["next_cursor"])
 
-        longest = f"wr2|blocked|-999999999999999999|{items[0]['id']}"
+        role_digest = hashlib.sha256(b"role:worker").hexdigest()
+        longest = f"wr3|{role_digest}|blocked|-999999999999999999|{items[0]['id']}"
         self.assertEqual(len(longest), work_ready.MAX_CURSOR_CHARS)
-        self.assertIsNotNone(work_ready._cursor_key(longest))
+        self.assertIsNotNone(work_ready._cursor_key(longest, "role:worker"))
 
     def test_malformed_source_timestamp_fails_closed(self):
         item = self.item("bad-created-at")
@@ -505,8 +504,10 @@ class WorkReadyProjectionTests(Fixture):
             **catalog["active"][0]["view"], "status": []})]}
         with self.assertRaisesRegex(work_ready.ConversionError, "invalid ready-work item view"):
             work_ready.project_ready(malformed, role="role:worker", capacity_limit=1)
-        for cursor in ("not-a-cursor", "wr1|open|" + item["id"],
-                       "wr2|open|x|" + item["id"]):
+        role_digest = hashlib.sha256(b"role:worker").hexdigest()
+        for cursor in ("not-a-cursor", "wr2|open|-|" + item["id"],
+                       f"wr3|{role_digest}|open|x|{item['id']}",
+                       f"wr3|{'0' * 64}|open|-|{item['id']}"):
             with self.subTest(cursor=cursor), self.assertRaisesRegex(
                     work_ready.ConversionError, "cursor"):
                 work_ready.project_ready(catalog, role="role:worker", capacity_limit=1,

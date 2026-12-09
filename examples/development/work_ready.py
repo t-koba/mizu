@@ -33,7 +33,7 @@ from work_outside_fact_liveness import (
 import work_view
 
 MAX_PAGE_ROWS = 100
-MAX_CURSOR_CHARS = 67
+MAX_CURSOR_CHARS = 132
 MAX_ACTIVE = 2 * work_view.MAX_PAGES * work_view.MAX_ROWS  # candidates and activations
 STATUS_ORDER = {"doing": 0, "blocked": 1, "open": 2}
 _CURSOR_TIME = re.compile(r"-?(?:0|[1-9][0-9]{0,17})\Z")
@@ -514,22 +514,24 @@ def _timestamp_order(value):
     return ((delta.days * 86400 + delta.seconds) * 1_000_000) + delta.microseconds
 
 
-def _cursor_key(cursor):
+def _cursor_key(cursor, role):
     if cursor is None:
         return None
     if not isinstance(cursor, str) or len(cursor) > MAX_CURSOR_CHARS:
         raise ConversionError("invalid ready-work cursor")
     parts = cursor.split("|")
-    if (len(parts) != 4 or parts[0] != "wr2" or parts[1] not in STATUS_ORDER
-            or not ITEM_ID.fullmatch(parts[3])):
-        raise ConversionError("invalid ready-work cursor")
-    if parts[2] == "-":
+    role_digest = hashlib.sha256(role.encode("utf-8")).hexdigest()
+    if (len(parts) != 5 or parts[0] != "wr3"
+            or not _is_digest(parts[1]) or parts[1] != role_digest
+            or parts[2] not in STATUS_ORDER or not ITEM_ID.fullmatch(parts[4])):
+        raise ConversionError("invalid ready-work cursor or role binding")
+    if parts[3] == "-":
         instant_rank, instant = 1, 0
-    elif _CURSOR_TIME.fullmatch(parts[2]):
-        instant_rank, instant = 0, int(parts[2])
+    elif _CURSOR_TIME.fullmatch(parts[3]):
+        instant_rank, instant = 0, int(parts[3])
     else:
         raise ConversionError("invalid ready-work cursor")
-    return STATUS_ORDER[parts[1]], instant_rank, instant, int(parts[3][3:], 16)
+    return STATUS_ORDER[parts[2]], instant_rank, instant, int(parts[4][3:], 16)
 
 
 def _role_principal(value):
@@ -588,9 +590,10 @@ def _row(entry):
     return view, row, key
 
 
-def _cursor_token(row):
+def _cursor_token(row, role):
     instant = "-" if "created_at" not in row else str(_timestamp_order(row["created_at"]))
-    return f"wr2|{row['status']}|{instant}|{row['id']}"
+    role_digest = hashlib.sha256(role.encode("utf-8")).hexdigest()
+    return f"wr3|{role_digest}|{row['status']}|{instant}|{row['id']}"
 
 
 def project_ready(catalog: dict, *, role: str, capacity_limit: int,
@@ -659,7 +662,9 @@ def project_ready(catalog: dict, *, role: str, capacity_limit: int,
     Missing
     or invalid budget/configuration raises ``ConversionError`` and never
     implies pending. Ordering is status, normalized UTC-microsecond creation
-    time, then item id. The projection is pure: no writes, reconciliation,
+    time, then item id. Generated keyset cursors bind the exact role principal;
+    a cursor reused by another role is refused instead of silently skipping
+    that role's earlier items. The projection is pure: no writes, reconciliation,
     status changes, delivery, acknowledgement, wake, or runtime wiring, and
     ``runtime_parity`` remains false. See
     ``examples/development/README.md#work-ready-projection-contract`` for the
@@ -738,7 +743,7 @@ def project_ready(catalog: dict, *, role: str, capacity_limit: int,
                           if current_time is not None else None)
     except ConversionError:
         current_moment = None
-    after = _cursor_key(cursor)
+    after = _cursor_key(cursor, role)
     doing_in_use = sum(
         isinstance(entry, dict) and isinstance(entry.get("view"), dict)
         and entry["view"].get("status") == "doing"
@@ -1272,7 +1277,7 @@ def project_ready(catalog: dict, *, role: str, capacity_limit: int,
     rows = [value[2] for value in ordered]
     overflow = max(0, eligible - len(rows))
     truncated = overflow > 0
-    next_cursor = _cursor_token(rows[-1]) if truncated and rows else None
+    next_cursor = _cursor_token(rows[-1], role) if truncated and rows else None
     fallback = ordering_fallback_count > 0
     return {"items": rows, "total": total, "cursor": cursor,
             "next_cursor": next_cursor, "overflow_count": overflow,

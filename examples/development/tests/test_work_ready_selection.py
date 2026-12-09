@@ -7,6 +7,7 @@ from unittest.mock import patch
 
 DEVELOPMENT = Path(__file__).resolve().parents[1]
 with patch.object(sys, "path", [str(DEVELOPMENT), *sys.path]):
+    from convert_work import ConversionError
     from work_ready import project_ready
 
 WORKER = "role:worker"
@@ -67,6 +68,25 @@ class VisibilityTests(unittest.TestCase):
         by_id = {item["id"]: item for item in result["items"]}
         self.assertEqual(by_id[DOING_MINE]["status"], "doing")
         self.assertEqual(by_id[DOING_MINE]["holder"], WORKER)
+
+
+    def test_cursor_is_bound_to_role_visibility(self):
+        entries = [
+            entry_for(OPEN_MINE, status="open", holder=WORKER,
+                      created_at="2026-01-02T00:00:00+00:00", seed="a", ident="a"),
+            entry_for(DOING_MINE, status="open", holder=WORKER,
+                      created_at="2026-01-03T00:00:00+00:00", seed="b", ident="b"),
+            entry_for(OPEN_OTHER, status="open", holder=OTHER,
+                      created_at="2026-01-01T00:00:00+00:00", seed="c", ident="c"),
+        ]
+        worker_page = ready(entries, limit=1)
+        self.assertEqual([item["id"] for item in worker_page["items"]], [OPEN_MINE])
+        self.assertIsNotNone(worker_page["next_cursor"])
+
+        searcher_full = ready(entries, role=OTHER, limit=10)
+        self.assertEqual([item["id"] for item in searcher_full["items"]], [OPEN_OTHER])
+        with self.assertRaisesRegex(ConversionError, "role binding"):
+            ready(entries, role=OTHER, limit=10, cursor=worker_page["next_cursor"])
 
 
 class CapacityTests(unittest.TestCase):

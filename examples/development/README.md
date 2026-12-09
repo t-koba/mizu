@@ -213,7 +213,9 @@ nothing here specially.
   preparation-only exact/strict-descendant `publication_ci` slice, and a bounded preparation-only
   exact `proposal_merged` slice,
   preserving role
-  visibility, doing capacity and bounded cursors. A
+  visibility, doing capacity and bounded role-bound cursors. A cursor generated
+  for one role is refused when presented for another, rather than silently
+  skipping that role's earlier candidates. A
   visible blocked or held-doing waiter with an exact `object_resolved`
   work-item subject is revalidated through a readiness-specific exact replay;
   optional schema-supported `smoke_refs` are validated and preserved but do not
