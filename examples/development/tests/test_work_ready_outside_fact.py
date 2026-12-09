@@ -87,7 +87,11 @@ class _ReadyOutsideCase(unittest.TestCase):
 class DueTests(_ReadyOutsideCase):
     def test_single_due_host_notice_is_included_preserving_status_and_wait(self):
         wait = outside_wait("notices", "Release installed")
+        wake = self.store.root / "wake" / "worker"
+        self.assertFalse(wake.exists())
         row = self.notice("Release installed")
+        self.assertIsNone(row["deliver_at"])
+        self.assertTrue(wake.is_file())
         before = self.store.delivered("notices", row["seq"], WORKER)
         result = self.ready([entry_for(WAITER, wait=wait)], outside_fact_budget=1)
         self.assertTrue(result["coverage_complete"])
@@ -103,6 +107,7 @@ class DueTests(_ReadyOutsideCase):
         self.assert_scopes(("notices", {"field": "body.outside_fact_digest",
                                         "value": outside_digest("Release installed")}))
         self.assertEqual(self.store.delivered("notices", row["seq"], WORKER), before)
+        self.assertTrue(wake.is_file())
 
     def test_single_due_operator_proposal_for_held_doing_is_included(self):
         wait = outside_wait("proposals", "Ship it")
