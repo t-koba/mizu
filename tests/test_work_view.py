@@ -1884,7 +1884,7 @@ class WorkView(DevelopmentWorkFixture):
                          heads_after_removal)
         self.assertEqual(delivery_facts(), deliveries_after_removal)
 
-    def test_wait_results_distinguishes_no_candidate_and_no_live_receipt(self):
+    def test_wait_results_distinguishes_missing_and_refuses_malformed_receipts(self):
         policy = (ROOT / "examples" / "development" / "queues.toml").read_text(
             encoding="utf-8")
         start = policy.index("[queues.work_wait_results]")
@@ -1916,6 +1916,18 @@ class WorkView(DevelopmentWorkFixture):
 
         no_receipt_wait, result = add_waiter(ITEM_B, 1, with_result=True)
         empty_wait, _ = add_waiter(ITEM_C, 4, with_result=False)
+        malformed_wait, malformed_result = add_waiter(ITEM_A, 7, with_result=True)
+        actual_digest = hashlib.sha256(canonical(malformed_result["body"])).hexdigest()
+        wrong_digest = "f" * 64 if actual_digest != "f" * 64 else "e" * 64
+        refs_digest = hashlib.sha256(canonical(malformed_result["refs"])).hexdigest()
+        malformed_source = MessageAckSource(
+            RESULTS, malformed_result["id"], wrong_digest, refs_digest, ACK_QUEUE)
+        malformed_token = malformed_source.token("worker")
+        queue.append(ACK_QUEUE,
+                     {"source_queue": RESULTS, "source_id": malformed_result["id"],
+                      "source_digest": wrong_digest, "source_refs_digest": refs_digest,
+                      "ack_token": malformed_token, "principal": "role:worker"},
+                     "host", id=malformed_token[:32], refs=[malformed_result["id"]])
         queues = ("work", RESULTS, ACK_QUEUE)
         heads_before = {name: queue._stored_head(name) for name in queues}
 
@@ -1931,8 +1943,13 @@ class WorkView(DevelopmentWorkFixture):
         store_before = self.seed_fingerprint()
         no_receipt_output = self.view("--item", ITEM_B, "--wait-results")
         empty_output = self.view("--item", ITEM_C, "--wait-results")
+        malformed_output = self.view("--item", ITEM_A, "--wait-results")
         self.assertEqual(no_receipt_output.returncode, 0, no_receipt_output.stderr)
         self.assertEqual(empty_output.returncode, 0, empty_output.stderr)
+        self.assertEqual(malformed_output.returncode, 1)
+        self.assertEqual(malformed_output.stdout, "")
+        self.assertIn("wait result acknowledgement digest does not match the exact result",
+                      malformed_output.stderr)
         no_receipt = json.loads(no_receipt_output.stdout)["wait_results"]
         empty = json.loads(empty_output.stdout)["wait_results"]
 
@@ -1952,6 +1969,7 @@ class WorkView(DevelopmentWorkFixture):
         self.assertEqual(empty["wait_event"], empty_wait["id"])
         self.assertEqual(empty["candidates"], [])
         assert_conservative(empty)
+        self.assertEqual(malformed_wait["id"], malformed_result["body"]["wait_event"])
         self.assertEqual({name: queue._stored_head(name) for name in queues}, heads_before)
         self.assertEqual(delivery_facts(), delivered_before)
         self.assertEqual(self.seed_fingerprint(), store_before)
