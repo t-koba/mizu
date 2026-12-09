@@ -631,9 +631,13 @@ class Limits:
     #: discard already-sealed publishable work. The per-record transport
     #: bound stays fixed mechanism, never policy.
     event_stream_bytes: int = 4 * 1024 * 1024
-    #: Newest due messages stated per readable queue in a unit opening (0-64;
+    #: Oldest due undelivered messages stated per readable queue (0-64;
     #: default 3). The count of due messages is always stated.
     queue_opening_messages: int = 3
+    #: Aggregate JSON bytes of unique referenced message bodies added to one
+    #: unit opening (0-16 MiB; default 64 KiB). 0 disables that context;
+    #: omitted bodies remain available by exact id.
+    queue_opening_ref_bytes: int = 65536
     #: Maximum open work-item rows offered in each full or delta prompt.
     work_items_prompt: int = 20
     #: Bulky unchanged row details in resumed persistent-session deltas.
@@ -686,6 +690,7 @@ _LIMIT_RANGES = {"selection_max_interval_seconds": (1, TOML_INTEGER_MAX),
                  "smoke_retention_metadata_bytes": (1, TOML_INTEGER_MAX),
                  "smoke_retention_report_bytes": (1, TOML_INTEGER_MAX),
                  "queue_opening_messages": (0, 64),
+                 "queue_opening_ref_bytes": (0, 16777216),
                  "work_items_prompt": (1, 100), "work_items_doing": (1, 100),
                  "work_items_stale_seconds": (1, 31536000),
                  "work_item_events_limit": (1, 100),

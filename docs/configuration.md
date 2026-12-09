@@ -560,7 +560,8 @@ See [check jobs](check-jobs.md) for the exact lifecycle, safety and backup limit
 | `session_max_cost_usd` | Estimated session cost (USD) at which a resumed persistent session restarts (0 disables; 0–1,000,000; default 0). Cost is the native provider estimate where reported (ADR-005); sessions without cost evidence never rotate on this bound |
 | `session_max_age_seconds` | Wall-clock conversation lifetime (stable creation time surviving same-id saves; legacy files fall back to mtime) at which a resumed persistent session restarts (0 disables; 0–31,536,000s; default 0) |
 | `free_disk_mb` | Minimum free-disk reserve for work-unit admission, checks, recovery probes, and backup destinations (default 1,024 MiB; 0 disables; integer 0–1,073,741,824 MiB; one MiB is 1,048,576 bytes) |
-| `queue_opening_messages` | Integer 0–64, default `3`. Newest due messages stated per readable queue in a unit opening; the count is always stated. Bounds prompt size, not delivery. |
+| `queue_opening_messages` | Integer 0–64, default `3`. Oldest due undelivered messages stated per readable queue in a unit opening; the count is always stated. Referenced context is bounded separately by `queue_opening_ref_bytes`. |
+| `queue_opening_ref_bytes` | Integer 0–16 MiB, default `65536`. Aggregate JSON bytes of unique referenced message bodies added as context to one unit opening; 0 disables that expansion. Each body appears at most once, and one already delivered is not repeated. `body_omitted` stubs keep exact IDs for prior-delivered, duplicate or over-budget refs; `refers_truncated` marks a parent whose remaining refs were not examined. `message_read(id)` retrieves any omitted body, and only serialized bodies are credited as delivered. |
 
 The four work-item read-view budgets above are positive exact TOML integers
 through 9,223,372,036,854,775,807; zero does not disable caching. They apply to

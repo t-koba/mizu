@@ -714,9 +714,12 @@ def prompt_for(context: Context) -> str:
     # Mechanism enforces grants, not policy choice: capability-gated context
     # is offered where appropriate, alongside the always-present, bounded
     # project-wide work-item page. `queues` states, per readable queue with
-    # due undelivered messages, the count and the newest
-    # `[limits] queue_opening_messages` messages; `recent_snapshots` follows `[limits] prompt_snapshots`. Exact snapshot
-    # references are always pinned. `admission` is the exact normalized
+    # due undelivered messages, the count and selected pending
+    # `[limits] queue_opening_messages` messages per queue; unique referenced
+    # message-body JSON bytes follow `[limits] queue_opening_ref_bytes`.
+    # `recent_snapshots` follow `[limits] prompt_snapshots`; exact snapshot
+    # references are always pinned.
+    # `admission` is the exact normalized
     # dispatch label selected by the host. Publication/commit and `should_run`
     # transitions below are the fixed single-writer contract, not policy.
     from . import work_order as _plan
@@ -783,7 +786,7 @@ def prompt_delta_for(context: Context, *, grant_transition: dict | None = None,
     the dispatch-validated ``continuation_step`` when a handoff is pending,
     and an optional ``grant_transition`` when bounded same-session evidence
     proves the broker tool surface changed, then the ``queues`` facts (due
-    unacknowledged counts and newest messages per readable queue, restated
+    unacknowledged counts and selected pending messages per readable queue, restated
     every unit), the always-present bounded ``open_work_items`` page,
     workspace markers, capability-gated acceptance commands, and a
     capability-gated ``previous_report`` preview for roles holding
@@ -799,7 +802,9 @@ def prompt_delta_for(context: Context, *, grant_transition: dict | None = None,
     ``recent_snapshots`` history is not repeated in deltas. Key order is fixed (stable context
     first, volatile ready-work age, run identity and clock last) so
     repeated prompts preserve as much identical prefix as possible.
-    Bounds: newest queue messages follow ``[limits] queue_opening_messages``;
+    Bounds: selected pending queue messages follow
+    ``[limits] queue_opening_messages`` and unique referenced message-body
+    JSON bytes across the opening follow ``[limits] queue_opening_ref_bytes``;
     the work-item page follows ``[limits] work_items_prompt`` and includes its
     overflow count, cursor and truncation.
     ``session_delta_details=elide`` replaces bulky previews with exact read

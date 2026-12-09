@@ -135,6 +135,26 @@ class WaitEventsLimitConfigTests(Fixture):
                         load(self.file)
 
 
+class QueueOpeningRefBytesConfigTests(Fixture):
+    def test_default_range_boundaries_and_refusals(self):
+        key = "queue_opening_ref_bytes"
+        base = re.sub(rf"(?m)^{key} = .*\n", "", self.file.read_text())
+        self.file.write_text(base)
+        self.assertEqual(load(self.file).limits.queue_opening_ref_bytes, 65536)
+        self.assertEqual(Limits().queue_opening_ref_bytes, 65536)
+        self.assertEqual(_LIMIT_RANGES[key], (0, 16777216))
+        for value in ("0", "1", "65536", "16777216", "-1", "16777217",
+                      "true", "1.0", '"65536"', "[]", "{}"):
+            with self.subTest(value=value):
+                self.file.write_text(base.replace(
+                    "\n[limits]\n", f"\n[limits]\n{key} = {value}\n", 1))
+                if value in ("0", "1", "65536", "16777216"):
+                    self.assertEqual(load(self.file).limits.queue_opening_ref_bytes, int(value))
+                else:
+                    with self.assertRaisesRegex(ConfigError, rf"limits\.{key}"):
+                        load(self.file)
+
+
 class SessionDeltaDetailConfigTests(Fixture):
     def test_default_override_and_invalid_values(self):
         base = re.sub(r'(?m)^session_delta_details = .*\n', '', self.file.read_text())

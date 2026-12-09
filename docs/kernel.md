@@ -155,9 +155,12 @@ explicitly with a cursor.
   simply a later message that refers to an earlier one, in whatever queue the
   deployment declares for it. References make threads: a message that refers
   to another wakes that message's author (when the author is a role that may
-  read the reply), whatever the queue's `wake` list says, and is delivered with
-  the messages it refers to that its reader may read. A question needs no
-  waking queue for its answer to reach whoever asked.
+  read the reply), whatever the queue's `wake` list says. A unit opening may
+  embed due, readable referenced bodies as context, each once and none already
+  delivered, within the deployment's reference budget; exact `refs` ids remain
+  visible, and `message_read(id)` retrieves an omitted body. Future or
+  unreadable refs remain withheld. A question needs no waking queue for its
+  answer to reach whoever asked.
 - `deliver_at` delays delivery: the message is stored at once but is neither
   delivered nor wakes anyone before that instant. Delayed messages are the only
   timers: a deferral, a revisit or a deadline is a message to oneself or to

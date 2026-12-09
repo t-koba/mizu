@@ -1,6 +1,6 @@
 """Queue facts for one role: what wakes it and what its unit opening states.
 
-The facts are counts and the newest messages of each declared queue the role
+The facts are counts and selected due messages of each declared queue the role
 may read; nothing here interprets a message or names a queue. Delivery facts
 are the only reader state: a due message wakes a role until it is delivered,
 and a dispatched unit records delivery for every message its serialized
@@ -9,6 +9,8 @@ Readiness admits a role when a queue that wakes it has a due message that has
 not been delivered to it yet.
 """
 from __future__ import annotations
+
+import json
 
 from . import prompt_sections
 from .errors import Denied
@@ -80,35 +82,28 @@ def deliver_opening(project, role_name: str, rows: list[dict], unit: str) -> Non
     """Record delivery for every message the dispatched unit opening showed.
 
     ``rows`` is the queues projection actually serialized into the dispatched
-    opening, including referred bodies embedded by ``_with_thread``; a role
-    whose prompt omits that section passes no rows, so no unseen message is
-    credited. A racing retention removal
-    or a corrupt fact cannot fail dispatch: such a message stays undelivered
-    and can still wake a later unit.
+    opening, including referred bodies embedded by ``_with_thread``. Only
+    bodies present in those rows are credited; a role whose prompt omits the
+    section passes no rows. A racing retention removal or corrupt fact cannot
+    fail dispatch: such a message stays undelivered and can wake a later unit.
     """
     store = project.kernel_queues
     actor = principal(role_name)
 
     def credit(message: dict, default_queue) -> None:
-        # A serialized message is credited by its own queue and sequence. A
-        # referred body (see _with_thread) is serialized into the same opening
-        # and must be credited too, or the next opening shows it again even
-        # though the reader already received it. Only due bodies are embedded
-        # there; a future-dated body stays withheld and uncredited. Bodies
-        # that were not serialized are absent here and stay undelivered.
-        if not isinstance(message, dict) or type(message.get("seq")) is not int:
+        # A serialized body is credited by its own queue and sequence.
+        # Referred bodies are included only when due, readable and within the
+        # opening budget. Stubs and other bodyless rows remain undelivered.
+        if not isinstance(message, dict):
             return
         queue = message.get("queue", default_queue)
-        if not isinstance(queue, str):
-            return
-        try:
-            # The handoff establishes the fact: this body was serialized into
-            # the dispatched opening, so a deadline crossing between the
-            # projection and this credit cannot make the reader unsee it.
-            # Eligibility paths still honour the deadline.
-            store.record_delivery(queue, message["seq"], actor, unit, handed=True)
-        except (Denied, OSError, ValueError):
-            pass
+        if isinstance(queue, str) and type(message.get("seq")) is int and "body" in message:
+            try:
+                # The handoff establishes the fact: this body was serialized
+                # into the opening, so a deadline crossing cannot make it unseen.
+                store.record_delivery(queue, message["seq"], actor, unit, handed=True)
+            except (Denied, OSError, ValueError):
+                pass
         refers = message.get("refers")
         if isinstance(refers, list):
             for referred in refers:
@@ -122,37 +117,83 @@ def deliver_opening(project, role_name: str, rows: list[dict], unit: str) -> Non
 
 
 def opening(project, role_name: str) -> list[dict]:
-    """Per readable queue with due messages: count, ``more`` and the oldest few.
+    """Project due queue messages for one role's unit opening.
 
-    The number of newest messages is ``[limits] queue_opening_messages``. A
-    queue that cannot be read is listed with its error instead of a count.
+    ``queue_opening_messages`` selects pending rows per queue. Referenced
+    bodies are added context: at most ``queue_opening_ref_bytes`` of unique
+    due, readable bodies are embedded across the opening, each body once and
+    never one already delivered to the reader. Exact ``refs`` ids stay visible;
+    ``message_read`` retrieves any omitted body. A queue that cannot be read
+    is listed with its error instead of a count.
     """
     store = project.kernel_queues
-    newest = project.config.limits.queue_opening_messages
+    message_limit = project.config.limits.queue_opening_messages
+    state = {"remaining": project.config.limits.queue_opening_ref_bytes,
+             "shown": {}}
     rows = []
+    actor = principal(role_name)
     for name in readable(project.config, role_name):
         try:
-            facts = store.pending(name, principal(role_name), newest=newest)
+            facts = store.pending(name, actor, newest=message_limit)
         except (Denied, OSError, ValueError) as exc:
             rows.append({"queue": name, "error": str(exc)[:512]})
             continue
         if facts["count"]:
-            facts["messages"] = [_with_thread(store, message, principal(role_name))
-                                 for message in facts["messages"]]
             rows.append(facts)
+            for message in facts["messages"]:
+                if isinstance(message.get("id"), str):
+                    state["shown"][message["id"]] = "already_in_opening"
+    for row in rows:
+        if "messages" in row:
+            row["messages"] = [_with_thread(store, message, actor, state)
+                               for message in row["messages"]]
     return rows
 
 
-def _with_thread(store, message: dict, actor: str) -> dict:
-    """A reply arrives with the due messages it refers to that the reader may read.
+def _body_size(body) -> int:
+    """JSON bytes of one body using the unit prompt's encoder settings."""
+    return len(json.dumps(body, ensure_ascii=True).encode("utf-8"))
 
-    ``store.message`` gates each body by ``deliver_at``, so a future-dated
-    reference is not serialized into this opening and earns no delivery fact.
+
+def _with_thread(store, message: dict, actor: str, state: dict) -> dict:
+    """Attach unique due refs while preserving their exact parent reference ids.
+
+    A prior-delivered, duplicate or over-budget body is represented only by
+    its exact message id and an omission reason. Future or unreadable refs stay
+    withheld without a stub. Once the budget is exhausted expansion stops, the
+    parent is marked ``refers_truncated`` and its exact ``refs`` ids remain.
     """
     refers = []
     for ref in message.get("refs") or ():
-        try:
-            refers.append(store.message(ref, actor))
-        except (Denied, OSError, ValueError):
+        reason = state["shown"].get(ref)
+        if reason is not None:
+            if reason != "unavailable":
+                refers.append({"id": ref, "body_omitted": reason})
             continue
+        if state["remaining"] <= 0:
+            return {**message, "refers_truncated": True}
+        try:
+            referred = store.message(ref, actor)
+        except (Denied, OSError, ValueError):
+            state["shown"][ref] = "unavailable"
+            continue
+        if "body" not in referred:
+            state["shown"][ref] = "unavailable"
+            continue
+        try:
+            if store.delivered(referred["queue"], referred["seq"], actor):
+                state["shown"][ref] = "previously_delivered"
+                refers.append({"id": ref, "body_omitted": "previously_delivered"})
+                continue
+        except (Denied, OSError, ValueError):
+            state["shown"][ref] = "unavailable"
+            continue
+        size = _body_size(referred["body"])
+        if size > state["remaining"]:
+            state["shown"][ref] = "budget"
+            refers.append({"id": ref, "body_omitted": "budget"})
+            continue
+        state["remaining"] -= size
+        state["shown"][ref] = "already_in_opening"
+        refers.append(referred)
     return {**message, "refers": refers} if refers else message

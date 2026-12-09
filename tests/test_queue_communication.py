@@ -257,6 +257,149 @@ class QueueFactsTests(QueueFixture):
         self.assertNotIn(target["seq"], [m["seq"] for m in
                          store.pending("answers", "role:worker")["messages"]])
 
+    def test_shared_referred_body_is_serialized_once_per_opening(self):
+        limits = dataclasses.replace(self.config.limits, queue_opening_messages=2)
+        roles = dict(self.config.roles)
+        roles["worker"] = dataclasses.replace(
+            roles["worker"], capabilities=(*roles["worker"].capabilities, "queues"))
+        config = dataclasses.replace(self.config, roles=roles, limits=limits)
+        self.project = Project(config, self.project.name)
+        store = self.project.kernel_queues
+        store.append("answers", {"title": "filler-1"}, "operator")
+        store.append("answers", {"title": "filler-2"}, "operator")
+        target = store.append("answers", {"title": "TARGET"}, "operator")
+        store.append("notes", {"title": "reply-1"}, "operator", refs=[target["id"]])
+        store.append("notes", {"title": "reply-2"}, "operator", refs=[target["id"]])
+        prompts = []
+
+        def reader(ctx, prompt, profile=None):
+            prompts.append(json.loads(prompt))
+            ctx.handle("finish", {"outcome": "wait", "summary": "Read", "state": "Next."})
+
+        Engine(config, driver=ScriptDriver(reader)).run(self.project, "worker")
+        rows = prompts[0]["queues"]
+        notes = next(row for row in rows if row["queue"] == "notes")["messages"]
+        self.assertEqual([message["refs"] for message in notes], [[target["id"]], [target["id"]]])
+        references = [ref for message in notes for ref in message.get("refers", [])]
+        self.assertEqual([ref["id"] for ref in references], [target["id"], target["id"]])
+        bodies = [ref for ref in references if "body" in ref]
+        self.assertEqual(len(bodies), 1)
+        self.assertEqual(bodies[0]["body"]["title"], "TARGET")
+        self.assertEqual(references[1]["body_omitted"], "already_in_opening")
+        self.assertTrue(store.delivered("answers", target["seq"], "role:worker"))
+
+    def test_previously_delivered_referred_body_is_not_repeated(self):
+        limits = dataclasses.replace(self.config.limits, queue_opening_messages=2)
+        roles = dict(self.config.roles)
+        roles["worker"] = dataclasses.replace(
+            roles["worker"], capabilities=(*roles["worker"].capabilities, "queues"))
+        config = dataclasses.replace(self.config, roles=roles, limits=limits)
+        self.project = Project(config, self.project.name)
+        store = self.project.kernel_queues
+        target = store.append("answers", {"title": "TARGET"}, "operator")
+        store.record_delivery("answers", target["seq"], "role:worker", "prior-unit")
+        store.append("notes", {"title": "reply-1"}, "operator", refs=[target["id"]])
+        store.append("notes", {"title": "reply-2"}, "operator", refs=[target["id"]])
+        prompts = []
+
+        def reader(ctx, prompt, profile=None):
+            prompts.append(json.loads(prompt))
+            ctx.handle("finish", {"outcome": "wait", "summary": "Read", "state": "Next."})
+
+        Engine(config, driver=ScriptDriver(reader)).run(self.project, "worker")
+        notes = next(row for row in prompts[0]["queues"] if row["queue"] == "notes")["messages"]
+        references = [ref for message in notes for ref in message.get("refers", [])]
+        self.assertEqual(len(references), 2)
+        self.assertTrue(all(ref == {"id": target["id"],
+                                   "body_omitted": "previously_delivered"}
+                            for ref in references))
+        self.assertTrue(all(message["refs"] == [target["id"]] for message in notes))
+        self.assertTrue(store.delivered("answers", target["seq"], "role:worker"))
+        self.assertEqual(store.message(target["id"], "role:worker")["body"],
+                         {"title": "TARGET"})
+
+    def test_over_budget_referred_body_is_omitted_without_delivery_and_allows_exact_read(self):
+        limits = dataclasses.replace(self.config.limits, queue_opening_messages=1,
+                                     queue_opening_ref_bytes=18)
+        roles = dict(self.config.roles)
+        roles["worker"] = dataclasses.replace(
+            roles["worker"], capabilities=(*roles["worker"].capabilities, "queues"))
+        config = dataclasses.replace(self.config, roles=roles, limits=limits)
+        self.project = Project(config, self.project.name)
+        store = self.project.kernel_queues
+        store.append("answers", {"title": "filler"}, "operator")
+        target = store.append("answers", {"title": "TARGET"}, "operator")
+        reply = store.append("notes", {"title": "reply"}, "operator", refs=[target["id"]])
+        prompts = []
+
+        def reader(ctx, prompt, profile=None):
+            prompts.append(json.loads(prompt))
+            ctx.handle("finish", {"outcome": "wait", "summary": "Read", "state": "Next."})
+
+        Engine(config, driver=ScriptDriver(reader)).run(self.project, "worker")
+        note = next(row for row in prompts[0]["queues"] if row["queue"] == "notes")["messages"][0]
+        self.assertEqual(note["body"], {"title": "reply"})
+        self.assertEqual(note["refers"], [{"id": target["id"], "body_omitted": "budget"}])
+        # The pending message itself is handed over and credited; the omitted
+        # context keeps its exact id and is not credited until it is read.
+        self.assertTrue(store.delivered("notes", reply["seq"], "role:worker"))
+        self.assertFalse(store.delivered("answers", target["seq"], "role:worker"))
+        self.assertEqual(store.message(target["id"], "role:worker", unit="exact-read")["body"],
+                         {"title": "TARGET"})
+        self.assertTrue(store.delivered("answers", target["seq"], "role:worker"))
+
+    def test_ref_to_selected_pending_message_reuses_the_row_body(self):
+        limits = dataclasses.replace(self.config.limits, queue_opening_messages=2)
+        roles = dict(self.config.roles)
+        roles["worker"] = dataclasses.replace(
+            roles["worker"], capabilities=(*roles["worker"].capabilities, "queues"))
+        config = dataclasses.replace(self.config, roles=roles, limits=limits)
+        self.project = Project(config, self.project.name)
+        store = self.project.kernel_queues
+        original = store.append("notes", {"title": "original"}, "operator")
+        reply = store.append("notes", {"title": "reply"}, "operator", refs=[original["id"]])
+        prompts = []
+
+        def reader(ctx, prompt, profile=None):
+            prompts.append(json.loads(prompt))
+            ctx.handle("finish", {"outcome": "wait", "summary": "Read", "state": "Next."})
+
+        Engine(config, driver=ScriptDriver(reader)).run(self.project, "worker")
+        notes = next(row for row in prompts[0]["queues"] if row["queue"] == "notes")["messages"]
+        self.assertEqual([message["body"]["title"] for message in notes], ["original", "reply"])
+        self.assertEqual(notes[1]["refers"],
+                         [{"id": original["id"], "body_omitted": "already_in_opening"}])
+        self.assertEqual(notes[0]["body"]["title"], "original")
+        self.assertTrue(store.delivered("notes", original["seq"], "role:worker"))
+        self.assertTrue(store.delivered("notes", reply["seq"], "role:worker"))
+
+    def test_zero_ref_budget_leaves_refs_unexpanded_and_uncredited(self):
+        limits = dataclasses.replace(self.config.limits, queue_opening_messages=1,
+                                     queue_opening_ref_bytes=0)
+        roles = dict(self.config.roles)
+        roles["worker"] = dataclasses.replace(
+            roles["worker"], capabilities=(*roles["worker"].capabilities, "queues"))
+        config = dataclasses.replace(self.config, roles=roles, limits=limits)
+        self.project = Project(config, self.project.name)
+        store = self.project.kernel_queues
+        store.append("answers", {"title": "filler"}, "operator")
+        target = store.append("answers", {"title": "TARGET"}, "operator")
+        store.append("notes", {"title": "reply"}, "operator", refs=[target["id"]])
+        prompts = []
+
+        def reader(ctx, prompt, profile=None):
+            prompts.append(json.loads(prompt))
+            ctx.handle("finish", {"outcome": "wait", "summary": "Read", "state": "Next."})
+
+        Engine(config, driver=ScriptDriver(reader)).run(self.project, "worker")
+        note = next(row for row in prompts[0]["queues"] if row["queue"] == "notes")["messages"][0]
+        self.assertEqual(note["refs"], [target["id"]])
+        self.assertTrue(note["refers_truncated"])
+        self.assertNotIn("refers", note)
+        self.assertFalse(store.delivered("answers", target["seq"], "role:worker"))
+        self.assertEqual(store.message(target["id"], "role:worker", unit="exact-read")["body"],
+                         {"title": "TARGET"})
+
     def test_future_dated_referred_body_is_withheld_until_due(self):
         """A future referred body stays out of openings and is credited once due."""
         limits = dataclasses.replace(self.config.limits, queue_opening_messages=1)
@@ -469,7 +612,7 @@ class QueueFactsTests(QueueFixture):
         self.assertTrue(self.project.kernel_queues.delivered("notes", message["seq"], "role:worker"))
         self.assertFalse(queue_facts.due(self.project, "worker"))
 
-    def test_answer_wakes_the_asker_and_arrives_with_its_question(self):
+    def test_answer_wakes_asker_and_preserves_exact_question_reference(self):
         roles = dict(self.config.roles)
         roles["worker"] = dataclasses.replace(
             roles["worker"], capabilities=(*roles["worker"].capabilities, "queues"))
@@ -484,7 +627,10 @@ class QueueFactsTests(QueueFixture):
         self.assertTrue(queue_facts.due(self.project, "worker"))
         rows = queue_facts.opening(self.project, "worker")
         answer = next(m for m in rows[0]["messages"] if m["author"] == "operator")
-        self.assertEqual([m["body"]["body"] for m in answer["refers"]], ["May I?"])
+        self.assertEqual(answer["refs"], [asked["id"]])
+        self.assertEqual(answer["refers"], [{"id": asked["id"],
+                                             "body_omitted": "previously_delivered"}])
+        self.assertEqual(store.message(asked["id"], "role:worker")["body"]["body"], "May I?")
 
     def test_higher_priority_queue_admission_receives_pending_writer_handoff(self):
         roles = dict(self.config.roles)

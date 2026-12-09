@@ -231,7 +231,7 @@ class ObservationDeclaration(unittest.TestCase):
 
             # The generic queue opening follows the same grant, not the fixed key.
             cfg = SimpleNamespace(queues=queues,
-                                  limits=SimpleNamespace(queue_opening_messages=8))
+                                  limits=SimpleNamespace(queue_opening_messages=8, queue_opening_ref_bytes=65536))
             project = SimpleNamespace(config=cfg, kernel_queues=store)
             self.assertIn(HEAD_QUEUE, queue_facts.readable(cfg, "worker"))
             self.assertIn(SUMMARY_QUEUE, queue_facts.readable(cfg, "worker"))
