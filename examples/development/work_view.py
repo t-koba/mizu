@@ -1853,7 +1853,8 @@ def _replay(messages, schema: dict, *, snapshot_lookup: FactLookup | None,
             if (set(evidence) != {"queue", "message_id"}
                     or not isinstance(queue, str) or not queue
                     or evidence["queue"] != queue or not isinstance(message_id, str)
-                    or not MESSAGE_ID.fullmatch(message_id) or len(refs) != 2 or message_id not in refs
+                    or not MESSAGE_ID.fullmatch(message_id) or wait_event is None
+                    or refs != [wait_event["id"], message_id]
                     or not isinstance(observation, str) or not observation.strip()):
                 raise ConversionError("outside-fact resolution lacks its matching message reference")
             message = lookup_fact(message_lookup, message_id, "outside-fact")

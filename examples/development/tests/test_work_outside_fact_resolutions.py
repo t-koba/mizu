@@ -203,6 +203,19 @@ class PlanShapeTests(_OutsideFactResolutionCase):
         with self.assertRaisesRegex(ConversionError, "fact source is unavailable"):
             self.build()
 
+    def test_replay_rejects_reversed_wait_and_candidate_refs(self):
+        self.waiting(WAITER, outside_wait("notices", "Release installed"))
+        candidate = self.notice("Release installed")
+        planned = self.build()
+        self.assertEqual(planned["refs"][1], candidate["id"])
+
+        self.store.append("work", planned["body"], WORKER,
+                          refs=list(reversed(planned["refs"])))
+        with self.assertRaisesRegex(
+                ConversionError, "outside-fact resolution lacks its matching message reference"):
+            work_view.project_thread(
+                self.query, WAITER, SCHEMA, message_lookup=self.message_lookup)
+
     def test_scope_is_preserved(self):
         seed = self.append("work", {"item": WAITER, "title": "Example", "kind": "item", "rev": 1, "status": "open", "scope": "team-a"}, WORKER)
         transition = self.append("work", {"item": WAITER, "title": "Example", "kind": "transition", "rev": 2, "status": "blocked", "holder": WORKER, "scope": "team-a", "reason": "Wait"}, WORKER, refs=[seed["id"]])
