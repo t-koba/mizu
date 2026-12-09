@@ -687,7 +687,10 @@ nothing here specially.
   (plus a direct seal when present), including terminal states. `has_more`
   follows sequence pagination even when a page coalesces to no items;
   `window_complete` marks the end of the pinned window; this view never
-  computes or reports a total. Appends above the fence belong to the next poll; identical
+  computes or reports a total. Work-message queue replacements are not yet
+  projected: any selected `replaces` or `replaced_by` fact refuses the whole
+  page rather than reporting superseded state as current. Appends above the
+  fence belong to the next poll; identical
   in-progress cursors return identical pages; resume with the same `--limit`.
   The outer cursor is advisory and unauthenticated. Malformed or
   generation-stale cursors fail closed, but a manually altered completed

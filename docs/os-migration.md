@@ -326,7 +326,10 @@ and unauthenticated; malformed or generation-stale cursors fail closed, but a
 manually altered completed checkpoint may select a different watermark. Reuse
 emitted tokens verbatim and never treat them as proof of source coverage.
 Coverage is page-local with `source_coverage_proved=false`; the store-backed scan remains
-authoritative, and this view claims no parity or cutover.
+authoritative, and this view claims no parity or cutover. Queue-level work-message
+replacements are not yet projected: any selected `replaces` or `replaced_by`
+fact refuses the whole page, including a fresh window, rather than returning a
+superseded item as current.
 
 A bounded query using the shipped `work` declaration represents a removed row
 only as a tombstone with `seq`, `id`, `removed_by` and `removed_at`, without

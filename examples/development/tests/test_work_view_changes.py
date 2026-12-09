@@ -290,6 +290,14 @@ class FenceTests(_ChangesCase):
         self.assertEqual(p4["items"][0]["latest_seq"], 4)
         self.assertEqual(p4["items"][0]["current"]["status"], "doing")
 
+    def test_queue_replacement_is_refused_in_fresh_window(self):
+        old = self.append_item(A)
+        self.store.append("work", {
+            "item": B, "title": "Revised", "kind": "item", "rev": 1, "status": "open"
+        }, WORKER, refs=[], replaces=old["id"])
+        with self.assertRaisesRegex(ConversionError, "queue-replaced"):
+            self.changes(limit=64)
+
     def test_exact_as_of_fence_thread_state(self):
         s1 = self.append_item(A)
         self.append_item(B)
@@ -308,6 +316,15 @@ class FenceTests(_ChangesCase):
 
 
 class RetroactiveChangeTests(_ChangesCase):
+    def test_replacement_after_completed_checkpoint_fails_closed(self):
+        old = self.append_item(A)
+        out = self.changes(limit=64)
+        self.store.append("work", {
+            "item": B, "title": "Revised", "kind": "item", "rev": 1, "status": "open"
+        }, WORKER, refs=[], replaces=old["id"])
+        with self.assertRaisesRegex(ConversionError, "generation"):
+            self.changes(cursor=out["next_cursor"], limit=64)
+
     def test_generation_change_after_completed_checkpoint_fails_closed(self):
         first = self.append_item(A)
         self.append_item(B)

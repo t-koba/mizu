@@ -2408,6 +2408,23 @@ def _changes_cursor_decode(token) -> dict:
     return payload
 
 
+def _changes_replacement_guard(queue_query):
+    """Refuse work rows whose queue-level replacement meaning is unprojected."""
+    def guarded(request):
+        if not isinstance(request, dict) or request.get("queue") != QUEUE:
+            return queue_query(request)
+        query = request.get("query")
+        selected = query.get("select") if isinstance(query, dict) else None
+        if not isinstance(selected, list) or any(not isinstance(field, str) for field in selected):
+            raise ConversionError("malformed work change query selection")
+        selected = list(selected)
+        for field in ("replaces", "replaced_by"):
+            if field not in selected:
+                selected.append(field)
+        return queue_query({**request, "query": {**query, "select": selected}})
+    return guarded
+
+
 def _changes_validate_global_page(page, *, bound) -> None:
     if (not isinstance(page, dict) or not isinstance(page.get("rows"), list)
             or len(page["rows"]) > bound or "next" not in page or "more" not in page
@@ -2440,6 +2457,8 @@ def _changes_validate_row(raw, *, view_at, after, fence, schema) -> tuple[int, s
         raise ConversionError("malformed work change message id")
     if not after < seq <= fence:
         raise ConversionError("work change row is outside its window")
+    if raw.get("replaces") is not None or raw.get("replaced_by") is not None:
+        raise ConversionError("work change view cannot project queue-replaced messages")
     removed, message = raw.get("removed"), raw.get("message")
     if removed is not False or message is None:
         raise ConversionError("work change window has a removal or pending row")
@@ -2550,6 +2569,9 @@ def _changes_fenced_query(queue_query, fence, pinned_generation, pinned_view_at)
         _changes_validate_global_page(page, bound=MAX_ROWS)
         if page.get("generation") != pinned_generation or page.get("high_water") != fence:
             raise ConversionError("work content generation changed; full resync required")
+        if any(row.get("replaces") is not None or row.get("replaced_by") is not None
+               for row in page["rows"] if isinstance(row, dict)):
+            raise ConversionError("work change view cannot project queue-replaced messages")
         for row in page["rows"]:
             if (not isinstance(row, dict) or type(row.get("seq")) is not int
                     or not 1 <= row["seq"] <= fence
@@ -2605,6 +2627,8 @@ def changes_page(queue_query, schema, *, cursor=None, limit=None,
                  snapshot_lookup=None, message_lookup=None) -> dict:
     """Return one bounded page-local current-item page as of a pinned fence.
 
+    Queue-level replacements are not yet projected: any ``replaces`` or
+    ``replaced_by`` fact in a queried work row refuses the whole page.
     Each response scans exactly one bounded global ``work`` queue page
     (``seq > after`` and ``seq <= INTEGER_LIMIT``, ``limit`` rows) plus at most
     one bounded exact ``body.item`` scope probe per scanned row and one fenced
@@ -2619,6 +2643,7 @@ def changes_page(queue_query, schema, *, cursor=None, limit=None,
     parity or cutover. Coverage is page-local only; ``source_coverage_proved``
     stays false and no total is reported before the pinned scan ends.
     """
+    queue_query = _changes_replacement_guard(queue_query)
     bound = _changes_check_limit(limit)
     if cursor is None:
         after = 0
