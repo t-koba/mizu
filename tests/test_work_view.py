@@ -567,9 +567,10 @@ class WorkView(DevelopmentWorkFixture):
         snapshot_lookup = lambda key: self.project.snapshots.binding(key)
         message_lookup = lambda key: queue.message(key, "operator")
 
+        pin = "a" * 32
         seed = work(waiter_id, "Waiter", "item", 1, "open")
         first = work(waiter_id, "Waiter", "transition", 2, "blocked",
-                     refs=[seed["id"]], holder="role:worker")
+                     refs=[seed["id"]], holder="role:worker", smoke_refs=[pin])
         outside_wait_row = work(waiter_id, "Waiter", "wait", 2, "blocked",
                                 refs=[first["id"]], body=json.dumps(outside_wait))
         digest = hashlib.sha256(observation.encode("utf-8")).hexdigest()
@@ -586,11 +587,13 @@ class WorkView(DevelopmentWorkFixture):
                 query, waiter_id, SCHEMA, declarations,
                 snapshot_lookup=snapshot_lookup, message_lookup=message_lookup)
             self.assertEqual(outside_plan["refs"], [outside_wait_row["id"], notice["id"]])
+            self.assertEqual(outside_plan["body"]["smoke_refs"], [pin])
             resolved = append_work(outside_plan["body"], outside_plan["refs"])
 
             current = VIEW.project_thread(
                 query, waiter_id, SCHEMA, snapshot_lookup=snapshot_lookup,
                 message_lookup=message_lookup)["item"]
+            self.assertEqual(current["smoke_refs"], [pin])
             self.assertFalse(queue.delivered("notices", notice["seq"], "operator"))
             doing_body = transition_body(current, status="doing")
             doing_body["holder"] = "role:worker"

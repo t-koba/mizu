@@ -17,6 +17,7 @@ EXAMPLE = ROOT / "examples" / "development"
 with patch.object(sys, "path", [str(EXAMPLE), *sys.path]):
     import convert_work
     import work_revisions
+    import work_transitions
     import work_view
 
 QUEUES = tomllib.loads((EXAMPLE / "queues.toml").read_text(encoding="utf-8"))["queues"]
@@ -83,6 +84,18 @@ class ScopeRevisionTest(unittest.TestCase):
         self.assertEqual(plan["body"]["smoke_refs"], [pin])
         self.store.append("work", actor=WORKER, **plan)
         self.assertEqual(self.thread()["item"]["smoke_refs"], [pin])
+
+    def test_transition_builder_inherits_pins_and_allows_explicit_release(self):
+        current = {"item": ITEM, "rev": 2, "status": "doing", "holder": WORKER,
+                   "title": "Example", "body": "Description", "scope": "Scope",
+                   "smoke_refs": ["a" * 32]}
+        inherited = work_transitions.transition_body(current, status="open")
+        self.assertEqual(inherited["smoke_refs"], current["smoke_refs"])
+        cleared = work_transitions.transition_body(current, status="open", smoke_refs=[])
+        self.assertEqual(cleared["smoke_refs"], [])
+        without_pins = {key: value for key, value in current.items() if key != "smoke_refs"}
+        self.assertNotIn(
+            "smoke_refs", work_transitions.transition_body(without_pins, status="open"))
 
     def test_unsealed_host_archive_refuses_scope_append_before_replay_breaks(self):
         self.store = QueueStore(Path(self.enterContext(TemporaryDirectory())), parse_queues(QUEUES))
