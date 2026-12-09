@@ -310,11 +310,19 @@ whether there were 8 or 64 prior rows. This is append-delta candidate discovery,
 not a lower-bound range query or `--changes` parity. An append invalidates an
 in-flight continuation, so any restart must deduplicate already-read sequences
 and preserve the original watermark; a suffix scan also cannot detect removals
-or mutations at older positions or prove continuity through retention. The
-shipped `work` declaration sets `retain_days=0` (no age expiry) but permits
-removal by `host` and `operator`, so a complete equivalent must provide explicit
-coverage for older-position changes and coalesce candidate events into
-trustworthy current-item views. The migration gap is therefore a trustworthy,
+or other older-position changes that have no appended lifecycle event, or prove
+continuity through retention. A bounded
+query using the shipped `work` declaration represents a removed row only as a
+tombstone with `seq`, `id`, `removed_by` and `removed_at`, with no `body.item`
+or message; a not-yet-due row exposes `deliver_at` while `body.item` and
+message are null. The
+queue sets `retain_days=0` but leaves `operation_retain_days` at its 30-day
+default, after which removal facts may expire once live dependencies end. Thus a
+full query cannot always associate a removed row with its item or a delayed row
+with its item before it is due. The shipped queue also permits removal by
+`host` and `operator`, so a complete equivalent must provide explicit coverage
+for older-position changes and coalesce candidate events into trustworthy
+current-item views. The migration gap is therefore a trustworthy,
 resumable, coalesced current-item view with explicit coverage under actual queue
 policy, not a lower-bound seek for discovering an append suffix. Keep the
 store-backed scan and claim no `work_view.py --changes` parity until this is
