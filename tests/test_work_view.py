@@ -1778,7 +1778,7 @@ class WorkView(DevelopmentWorkFixture):
         self.assertEqual(conflict.returncode, 1)
         self.assertIn("cannot be combined", conflict.stderr)
 
-    def test_wait_results_process_cli_reports_live_receipt_without_consuming(self):
+    def test_wait_results_reports_live_receipt_and_refuses_removed_receipt(self):
         policy = (ROOT / "examples" / "development" / "queues.toml").read_text(
             encoding="utf-8")
         start = policy.index("[queues.work_wait_results]")
@@ -1872,6 +1872,17 @@ class WorkView(DevelopmentWorkFixture):
             self.assertTrue(all(row["removed"] is False for row in page["rows"]))
         self.assertEqual(delivery_facts(), delivered_before)
         self.assertEqual(self.seed_fingerprint(), store_before)
+
+        queue.remove(token[:32], "operator")
+        heads_after_removal = {name: queue._stored_head(name) for name in queues}
+        deliveries_after_removal = delivery_facts()
+        refused = self.view("--item", ITEM_A, "--wait-results")
+        self.assertEqual(refused.returncode, 1)
+        self.assertEqual(refused.stdout, "")
+        self.assertIn("removed wait result acknowledgement", refused.stderr)
+        self.assertEqual({name: queue._stored_head(name) for name in queues},
+                         heads_after_removal)
+        self.assertEqual(delivery_facts(), deliveries_after_removal)
 
     def test_wait_results_distinguishes_no_candidate_and_no_live_receipt(self):
         policy = (ROOT / "examples" / "development" / "queues.toml").read_text(
