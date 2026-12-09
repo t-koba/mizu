@@ -515,9 +515,11 @@ nothing here specially.
   `python3 examples/development/work_view.py PROJECT --item wi_<32hex> --open-requests [--pages N]`, or
   `python3 examples/development/work_view.py PROJECT --open-request-result REQUEST_ID`.
   The default global and `--status` views return rows from the bounded full-history
-  replay with `coverage: replayed_work_items_only` and
-  `source_coverage_proved: false`; `--status` filters after replay and does not
-  turn the scan into an indexed query or prove store-wide coverage.
+  replay with `coverage: replayed_work_items_only`,
+  `source_coverage_proved: false`, and `replay_page_budget` (the requested
+  `--pages` bound, not pages consumed; default 64); `--status` filters after
+  replay and does not turn the scan into an indexed query or prove store-wide
+  coverage.
   `--catalog` uses bounded indexed candidate and activation queries to report
   validated `active`, `stale` and `incomplete` catalog evidence without a global
   `work` scan. Its `coverage_incomplete` field reports discovered catalog gaps,

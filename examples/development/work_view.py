@@ -3319,7 +3319,8 @@ def main(argv: list[str] | None = None) -> int:
                     items = [item for item in items if item["status"] == args.status]
                 output = {"project": args.project, "items": items,
                           "coverage": "replayed_work_items_only",
-                          "source_coverage_proved": False}
+                          "source_coverage_proved": False,
+                          "replay_page_budget": pages}
         print(json.dumps(output, ensure_ascii=True, sort_keys=True, allow_nan=False))
         return 0
     except (ConversionError, MizuError) as exc:

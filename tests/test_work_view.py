@@ -1271,9 +1271,12 @@ class WorkView(DevelopmentWorkFixture):
         detailed = self.view("--pages", "65")
         self.assertEqual(detailed.returncode, 0, detailed.stderr)
         full = json.loads(detailed.stdout)
+        self.assertEqual(full["replay_page_budget"], 65)
         filtered = self.view("--pages", "65", "--status", "open")
         self.assertEqual(filtered.returncode, 0, filtered.stderr)
-        self.assertEqual(json.loads(filtered.stdout)["items"], full["items"])
+        filtered_report = json.loads(filtered.stdout)
+        self.assertEqual(filtered_report["items"], full["items"])
+        self.assertEqual(filtered_report["replay_page_budget"], 65)
         summary = self.view("--inventory-summary", "--pages", "65")
         self.assertEqual(summary.returncode, 0, summary.stderr)
         report = json.loads(summary.stdout)["inventory_summary"]
@@ -5117,7 +5120,8 @@ class PageRules(unittest.TestCase):
             "project": "sample",
             "items": [item for item in projected if item["status"] == "blocked"],
             "coverage": "replayed_work_items_only",
-            "source_coverage_proved": False})
+            "source_coverage_proved": False,
+            "replay_page_budget": VIEW.MAX_PAGES})
         self.assertEqual(errors.getvalue(), "")
 
         output = io.StringIO()
@@ -5127,7 +5131,8 @@ class PageRules(unittest.TestCase):
         self.assertEqual(output.getvalue(), json.dumps(
             {"project": "sample", "items": projected,
              "coverage": "replayed_work_items_only",
-             "source_coverage_proved": False},
+             "source_coverage_proved": False,
+             "replay_page_budget": VIEW.MAX_PAGES},
             ensure_ascii=True, sort_keys=True, allow_nan=False) + "\n")
         self.assertEqual(VIEW.parser().parse_args(["sample", "--status", "continued"]).status,
                          "continued")
@@ -5200,7 +5205,8 @@ class PageRules(unittest.TestCase):
                 expected_output = {
                     "project": "sample", "items": wanted,
                     "coverage": "replayed_work_items_only",
-                    "source_coverage_proved": False}
+                    "source_coverage_proved": False,
+                    "replay_page_budget": VIEW.MAX_PAGES}
                 self.assertEqual(rendered, expected_output)
                 self.assertEqual(output.getvalue(), json.dumps(
                     expected_output,
