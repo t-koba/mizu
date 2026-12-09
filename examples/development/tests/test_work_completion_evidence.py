@@ -1,4 +1,4 @@
-"""Bounded acceptance/refusal cover for the development-userland validator."""
+"""Bounded acceptance/refusal and kernel-parity cover for completion evidence."""
 import hashlib
 import sys
 from pathlib import Path
@@ -10,6 +10,25 @@ with patch.object(sys, "path", [str(DEVELOPMENT), *sys.path]):
     import work_completion_evidence as userland
     import work_view
     from convert_work import ConversionError
+
+from mizu.completion_evidence import (
+    HOLDER_ATTESTATION as KERNEL_HOLDER_ATTESTATION,
+    MAX_EVIDENCE_BYTES as KERNEL_MAX_EVIDENCE_BYTES,
+    MAX_EVIDENCE_DEPTH as KERNEL_MAX_EVIDENCE_DEPTH,
+    POLICIES as KERNEL_POLICIES,
+    VERIFIED_SNAPSHOT as KERNEL_VERIFIED_SNAPSHOT,
+    recorded_policy as kernel_recorded_policy,
+    validate_attestation as kernel_validate_attestation,
+)
+from mizu.errors import Denied
+from mizu.fs import canonical as kernel_canonical
+
+
+def _result(call):
+    try:
+        return ("accepted", call())
+    except (Denied, userland.CompletionEvidenceError):
+        return ("refused", None)
 
 
 def proof_body(bundle, *, status="done"):
@@ -49,6 +68,58 @@ class PolicyTests(unittest.TestCase):
         self.assertIs(work_view.recorded_policy, userland.recorded_policy)
         self.assertEqual(work_view.validate_attestation.__module__,
                          userland.__name__)
+
+
+class KernelParityTests(unittest.TestCase):
+    def assert_same_result(self, userland_call, kernel_call):
+        self.assertEqual(_result(userland_call), _result(kernel_call))
+
+    def test_policy_names_defaults_and_refusals_match(self):
+        self.assertEqual(userland.VERIFIED_SNAPSHOT, KERNEL_VERIFIED_SNAPSHOT)
+        self.assertEqual(userland.HOLDER_ATTESTATION, KERNEL_HOLDER_ATTESTATION)
+        self.assertEqual(userland.POLICIES, KERNEL_POLICIES)
+        for record in ({}, {"completion_policy": userland.VERIFIED_SNAPSHOT},
+                       {"completion_policy": userland.HOLDER_ATTESTATION},
+                       {"completion_policy": "unknown"}, {"completion_policy": None}):
+            with self.subTest(record=record):
+                self.assert_same_result(
+                    lambda: userland.recorded_policy(record),
+                    lambda: kernel_recorded_policy(record))
+
+    def test_attestation_acceptance_refusal_and_boundaries_match(self):
+        self.assertEqual(userland.MAX_EVIDENCE_BYTES, KERNEL_MAX_EVIDENCE_BYTES)
+        self.assertEqual(userland.MAX_EVIDENCE_DEPTH, KERNEL_MAX_EVIDENCE_DEPTH)
+
+        nested_ok = None
+        for _ in range(userland.MAX_EVIDENCE_DEPTH - 1):
+            nested_ok = [nested_ok]
+        nested_bad = [nested_ok]
+        exact = {"statement": "a" * (userland.MAX_EVIDENCE_BYTES - 17)}
+        oversized = {"statement": "a" * (userland.MAX_EVIDENCE_BYTES - 16)}
+        accepted = [
+            {"statement": "done"},
+            {"statement": "é", "attachment": {"items": [1, True, None]}},
+            {"statement": "ok", "attachment": nested_ok},
+            exact,
+        ]
+        refused = [
+            None, [], {"statement": "  "},
+            {"statement": "ok", "value": float("inf")},
+            {1: "bad", "statement": "ok"},
+            {"statement": "ok", "attachment": nested_bad},
+            oversized,
+        ]
+        for evidence in accepted:
+            with self.subTest(evidence=repr(evidence)[:80]):
+                self.assertEqual(userland.canonical(evidence), kernel_canonical(evidence))
+        for evidence in accepted + refused:
+            with self.subTest(evidence=repr(evidence)[:80]):
+                self.assert_same_result(
+                    lambda: userland.validate_attestation(evidence),
+                    lambda: kernel_validate_attestation(evidence))
+        self.assert_same_result(
+            lambda: userland.validate_attestation({"statement": "ok"}, maximum_bytes=1),
+            lambda: kernel_validate_attestation({"statement": "ok"}, maximum_bytes=1))
 
 
 class AttestationTests(unittest.TestCase):
