@@ -270,8 +270,11 @@ unit stopped, while prose `summary` and `state` describe the unit and typed
 `next_step` proposes an immediate handoff, not a parallel backlog. The fixed
 `published_snapshot` prompt pin carries snapshot identity and verification
 facts, never those free-text fields. The fixed `continuation_step` carries
-the typed `next_step` only when a writer is admitted as `next_task`; all other
-openings receive null. The optional `previous_state` section carries only the
+the dispatch-validated pending typed `next_step`, even when a higher-priority
+event such as a queue message supplies the admission cause; it is null without
+a validated handoff. An event-admitted writer either performs that step or
+renews unfinished work through the existing `next_step` finish field. The
+optional `previous_state` section carries only the
 prior summary and note while the same persistent conversation resumes and that
 conversation published them: the cursor binds them to their producing snapshot
 separately from the snapshot it observed, so

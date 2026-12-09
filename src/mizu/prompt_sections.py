@@ -9,8 +9,8 @@ capability-gated details route and capability-gated ci_head_state facts.
 The ci section carries only aggregate summaries and is strictly opt-in via include.
 The previous_state section carries the prior finish summary and note for the
 current conversation and is present by default for every role; the fixed
-continuation_step carries a typed handoff only for the writer admitted to
-perform it.
+continuation_step carries the dispatch-validated typed handoff even when a
+higher-priority event supplies the writer's admission cause.
 Default membership is one uniform rule: a section is offered when the role holds a
 capability that reads or acts on it. Sections whose projection is already
 empty without that capability keep their (empty) keys, so a role's prompt only

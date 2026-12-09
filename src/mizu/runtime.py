@@ -260,6 +260,8 @@ class Context(ContextFinishMixin, ContextDriverMixin, ContextLifecycleMixin,
         self.goal_digest = digest(self.goal.encode())
         # Normalized cause selected by dispatch; exposed to the unit prompt only.
         self.admission: str | None = None
+        # Validated writer handoff copied from dispatch, even if an event wins.
+        self.pending_next_step: str | None = None
         self.external_check_wake_facts = []
         self.wake_generation = _normalized_wake_generation(
             project.control().get("wake_generation", ""))

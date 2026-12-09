@@ -137,6 +137,14 @@ class DispatchEvaluatorTests(unittest.TestCase):
         code_event = dataclasses.replace(event, code_unchanged=False, has_code_event=True)
         self.assertEqual(evaluate_dispatch(code_event).admission, "change")
 
+    def test_queue_event_preempts_but_does_not_cancel_pending_next_task(self):
+        facts = dataclasses.replace(
+            _dispatch(on_change=True, code_unchanged=True, has_next_task=True),
+            event_trigger=True, has_message=True)
+        decision = evaluate_dispatch(facts)
+        self.assertEqual(decision.admission, "queue")
+        self.assertTrue(facts.has_next_task)
+
     def test_inputs_are_immutable(self):
         facts = _dispatch()
         with self.assertRaises(dataclasses.FrozenInstanceError):

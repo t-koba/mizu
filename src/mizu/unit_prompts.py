@@ -612,18 +612,18 @@ def _published_snapshot(context: Context) -> dict:
 
 
 def _continuation_step(context: Context) -> str | None:
-    """Expose the exact typed handoff only to its admitted writer continuation.
+    """Expose the pending typed handoff even when a higher-priority event wins.
 
-    Schema: one validated finish ``next_step`` string or None. Trust: admission
-    ``next_task`` is the host's result of validating this snapshot's writer
-    handoff; other admission causes never inherit it. Bounds: the protocol's
-    intrinsic next-step limit. Failure: malformed or absent step fails closed
-    to None.
+    Schema: one validated finish ``next_step`` string or None. Trust: the
+    dispatch path already validated the writer handoff and copied it into the
+    Context; admission cause does not erase it. Bounds: the protocol's intrinsic
+    next-step limit. Failure: malformed or absent step fails closed to None.
     """
-    if context.admission != "next_task" or not isinstance(context.snapshot, dict):
+    value = getattr(context, "pending_next_step", None)
+    if value is None:
         return None
     try:
-        return validate_next_step(context.snapshot.get("next_step"))
+        return validate_next_step(value)
     except (Denied, OSError, ValueError, TypeError):
         return None
 
@@ -780,8 +780,8 @@ def prompt_delta_for(context: Context, *, grant_transition: dict | None = None,
     route, the ``goal_digest`` pin, the
     pinned ``published_snapshot`` and a small ``snapshot_delta``
     (previous/current ids), plus the normalized dispatch ``admission`` label,
-    the typed ``continuation_step`` when admitted as ``next_task``, and an
-    optional ``grant_transition`` when bounded same-session evidence
+    the dispatch-validated ``continuation_step`` when a handoff is pending,
+    and an optional ``grant_transition`` when bounded same-session evidence
     proves the broker tool surface changed, then the ``queues`` facts (due
     unacknowledged counts and newest messages per readable queue, restated
     every unit), the always-present bounded ``open_work_items`` page,

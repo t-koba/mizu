@@ -633,8 +633,10 @@ unit stopped, while prose `summary` and `state` describe the unit and typed
 
 The fixed `published_snapshot` prompt pin carries snapshot identity and
 verification facts, never finish prose. The fixed `continuation_step` carries
-the typed `next_step` only when a writer is admitted as `next_task`; other
-openings receive null. The prior summary and
+the dispatch-validated pending typed `next_step`, even when a higher-priority
+event supplies the admission cause; without a validated handoff it is null. An
+event-admitted writer either performs that step or renews unfinished work
+through the existing `next_step` finish field. The prior summary and
 note are delivered together as the optional `previous_state` section only while
 a persistent session resumes the conversation that published them: the session
 cursor records the producing snapshot and its generation separately from the

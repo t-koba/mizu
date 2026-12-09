@@ -486,6 +486,54 @@ class QueueFactsTests(QueueFixture):
         answer = next(m for m in rows[0]["messages"] if m["author"] == "operator")
         self.assertEqual([m["body"]["body"] for m in answer["refers"]], ["May I?"])
 
+    def test_higher_priority_queue_admission_receives_pending_writer_handoff(self):
+        roles = dict(self.config.roles)
+        roles["worker"] = dataclasses.replace(
+            roles["worker"], capabilities=(*roles["worker"].capabilities, "queues"))
+        self.config = dataclasses.replace(self.config, roles=roles)
+        self.project = Project(self.config, self.project.name)
+        step = "Add the regression test."
+
+        def handoff(ctx, *_):
+            (ctx.workspace / "app.py").write_text("VALUE = 1\n", encoding="utf-8")
+            ctx.handle("finish", {"outcome": "continue", "summary": "Prepared parser",
+                                  "state": "The next unit should add the test.",
+                                  "next_step": step})
+
+        first = Engine(self.config, driver=ScriptDriver(handoff)).run(self.project, "worker")
+        self.assertEqual(first["finish"]["next_step"], step)
+        message = self.write("Observed upstream release")
+        self.assertTrue(queue_facts.due(self.project, "worker"))
+        prompts = []
+
+        def handle_event(ctx, prompt, _=None):
+            decoded = json.loads(prompt)
+            prompts.append(decoded)
+            ctx.handle("finish", {"outcome": "continue", "summary": "Handled event and renewed handoff",
+                                  "state": "The handoff is still pending.", "next_step": step})
+
+        Engine(self.config, driver=ScriptDriver(handle_event)).run(
+            self.project, "worker", event_trigger=True)
+        self.assertEqual(len(prompts), 1)
+        self.assertEqual(prompts[0]["admission"], "queue")
+        self.assertEqual(prompts[0]["continuation_step"], step)
+        self.assertEqual(prompts[0]["queues"][0]["messages"][0]["id"], message["id"])
+        # The event unit explicitly renews unfinished work through the existing
+        # typed finish handoff.
+        self.assertEqual(self.project.snapshots.get()["next_step"], step)
+        later_prompts = []
+
+        def complete(ctx, prompt, _=None):
+            later_prompts.append(json.loads(prompt))
+            ctx.handle("finish", {"outcome": "wait", "summary": "Completed the handoff",
+                                  "state": "The requested test is complete."})
+
+        Engine(self.config, driver=ScriptDriver(complete)).run(self.project, "worker")
+        self.assertEqual(later_prompts[0]["continuation_step"], step)
+        snapshot = self.project.snapshots.get()
+        self.assertNotIn("next_step", snapshot)
+        self.assertIsNone(unit_finish._writer_next_task(self.project, snapshot, "worker"))
+
     def test_readiness_admits_on_due_message_in_a_waking_queue(self):
         snapshot = self.project.snapshots.get()
         self.project.set_control(armed=True, paused=False)
