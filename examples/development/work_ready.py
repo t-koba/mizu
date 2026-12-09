@@ -1206,6 +1206,7 @@ def project_ready(catalog: dict, *, role: str, capacity_limit: int,
                               "pending": wait_outcomes["pending"],
                               "unsupported": unsupported},
             "unsupported_count": unsupported, "capacity_in_use": doing_in_use,
+            "capacity_scope": "role_held_doing_items_in_supplied_active_catalog",
             "capacity_limit": capacity_limit,
             "ordering_basis": ("status_created_at_item_id_legacy_id_fallback_v1"
                                if fallback else "status_created_at_item_id_v1"),

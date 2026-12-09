@@ -197,7 +197,9 @@ nothing here specially.
   `ci_status_lookup`, `publication_ci_status_lookup` (branch from
   `publication_ci_branch`), and `proposal_merged_status_lookup`; outside-fact
   queue indexes come from the caller-supplied `queue_declarations` mapping and
-  doing capacity from the caller-supplied `capacity_limit`.
+  doing capacity from the caller-supplied `capacity_limit`. `capacity_in_use`
+  counts role-held doing items in the supplied `active` catalog;
+  `capacity_scope` labels that subset, not a source-wide capacity proof.
   `work_ready.py`
   projects the globally catalogued no-wait cohort (role-visible open work
   and held doing work) plus a bounded, preparation-only `object_resolved`

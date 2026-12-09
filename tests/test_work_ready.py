@@ -114,6 +114,10 @@ class WorkReadyProjectionTests(Fixture):
                          {row["id"] for row in store_page["items"]})
         self.assertEqual(queue_all["total"], store_page["total"])
         self.assertEqual(queue_all["capacity_in_use"], store_page["capacity_in_use"])
+        self.assertEqual(
+            queue_all["capacity_scope"],
+            "role_held_doing_items_in_supplied_active_catalog")
+        self.assertFalse(queue_all["source_coverage_proved"])
         self.assertTrue(queue_all["coverage_complete"])
         self.assertEqual(queue_all["unsupported_count"], 0)
         self.assertEqual([row["id"] for row in queue_all["items"]],
