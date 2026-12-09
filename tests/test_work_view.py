@@ -2125,13 +2125,13 @@ class WorkView(DevelopmentWorkFixture):
         self.project = Project(self.config, self.project.name)
         queue = self.project.kernel_queues
 
-        def add_waiter(item_id, first_seq, *, with_result):
+        def add_waiter(item_id, first_seq, *, with_result, status="blocked"):
             events = [
                 row("item", item_id, 1, first_seq, author="role:worker"),
                 row("transition", item_id, 2, first_seq + 1, author="role:worker",
-                    status="blocked", holder="role:worker"),
+                    status=status, holder="role:worker"),
                 row("wait", item_id, 2, first_seq + 2, author="role:worker",
-                    status="blocked", body=json.dumps({"kind": "ci"})),
+                    status=status, body=json.dumps({"kind": "ci"})),
             ]
             stored = [queue.append(
                 "work", event["body"], "role:worker", id=event["id"],
@@ -2147,6 +2147,8 @@ class WorkView(DevelopmentWorkFixture):
         no_receipt_wait, result = add_waiter(ITEM_B, 1, with_result=True)
         empty_wait, _ = add_waiter(ITEM_C, 4, with_result=False)
         malformed_wait, malformed_result = add_waiter(ITEM_A, 7, with_result=True)
+        doing_item = "wi_" + "d" * 32
+        doing_wait, _ = add_waiter(doing_item, 10, with_result=False, status="doing")
         actual_digest = hashlib.sha256(canonical(malformed_result["body"])).hexdigest()
         wrong_digest = "f" * 64 if actual_digest != "f" * 64 else "e" * 64
         refs_digest = hashlib.sha256(canonical(malformed_result["refs"])).hexdigest()
@@ -2174,14 +2176,17 @@ class WorkView(DevelopmentWorkFixture):
         no_receipt_output = self.view("--item", ITEM_B, "--wait-results")
         empty_output = self.view("--item", ITEM_C, "--wait-results")
         malformed_output = self.view("--item", ITEM_A, "--wait-results")
+        doing_output = self.view("--item", doing_item, "--wait-results")
         self.assertEqual(no_receipt_output.returncode, 0, no_receipt_output.stderr)
         self.assertEqual(empty_output.returncode, 0, empty_output.stderr)
+        self.assertEqual(doing_output.returncode, 0, doing_output.stderr)
         self.assertEqual(malformed_output.returncode, 1)
         self.assertEqual(malformed_output.stdout, "")
         self.assertIn("wait result acknowledgement digest does not match the exact result",
                       malformed_output.stderr)
         no_receipt = json.loads(no_receipt_output.stdout)["wait_results"]
         empty = json.loads(empty_output.stdout)["wait_results"]
+        doing = json.loads(doing_output.stdout)["wait_results"]
 
         def assert_conservative(report):
             self.assertEqual(report["coverage"], "exact_current_wait_event_only")
@@ -2199,6 +2204,11 @@ class WorkView(DevelopmentWorkFixture):
         self.assertEqual(empty["wait_event"], empty_wait["id"])
         self.assertEqual(empty["candidates"], [])
         assert_conservative(empty)
+        self.assertEqual(doing["wait_event"], doing_wait["id"])
+        self.assertEqual(doing["wait_kind"], "ci")
+        self.assertEqual(doing["holder"], "role:worker")
+        self.assertEqual(doing["candidates"], [])
+        assert_conservative(doing)
         self.assertEqual(malformed_wait["id"], malformed_result["body"]["wait_event"])
         self.assertEqual({name: queue._stored_head(name) for name in queues}, heads_before)
         self.assertEqual(delivery_facts(), delivered_before)
