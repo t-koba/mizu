@@ -536,6 +536,12 @@ nothing here specially.
   use caller ids chosen for idempotent retries, change no runtime authority
   and are not product commands. `--dry-run` prints planned messages without
   appending; mixing the two modes' options fails closed.
+- `work_writer.py` is the first live-writer slice. `append_seed(queue, schema,
+  actor=..., idempotency_key=..., title=..., ...)` validates a new seed with
+  the converter's rules, derives the same actor-scoped item identity as the
+  store, omits the host-only `created_at` field from the live event, and
+  appends the `item` message idempotently. It is not wired into runtime;
+  transitions, waits, completion and the cutover remain store-backed.
 - `work_view.py` is the operator-run proof reader for those messages:
   `python3 examples/development/work_view.py PROJECT [--pages N] [--status STATE]`,
   `python3 examples/development/work_view.py PROJECT --catalog [--pages N] [--item wi_<32hex>]`,
