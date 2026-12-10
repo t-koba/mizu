@@ -2127,8 +2127,8 @@ SYMBOLIC_RANGE_ARGUMENTS = {
         'start', 'mechanism',
         'kernel queue query / iterate from the start derived from the authenticated continuation'),
     ('kernel/queue_query.py', '_SequenceSource.iter_after', 1, 0): (
-        'self.retention.seq', 'mechanism',
-        'kernel queue query / stop before the durable retained-prefix boundary'),
+        'low', 'mechanism',
+        'kernel queue query / stop before the durable retained-prefix boundary or the scoped candidate bound'),
     ('kernel/queues.py', 'QueueStore._migrate_cursors', 1, 0): (
         'min(seq, self._head(queue)) + 1', 'mechanism',
         'kernel queues / cursor migration replays up to the cursor without passing the head'),
