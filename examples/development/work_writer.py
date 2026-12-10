@@ -8,9 +8,10 @@ from __future__ import annotations
 
 import datetime as dt
 import hashlib
+from pathlib import Path
 
 from convert_work import (
-    ROLE,
+    IDENTIFIER,
     ConversionError,
     canonical,
     chain_body,
@@ -22,7 +23,7 @@ import work_view
 
 
 def _item_id(actor: str, idempotency_key: str) -> str:
-    if not isinstance(actor, str) or ROLE.fullmatch(actor) is None:
+    if not isinstance(actor, str) or IDENTIFIER.fullmatch(actor) is None:
         raise ConversionError("invalid work-item actor")
     if (not isinstance(idempotency_key, str)
             or not 1 <= len(idempotency_key) <= 128):
@@ -48,13 +49,16 @@ def _stamp(value: str | None) -> str:
 def append_seed(queue, schema: dict, *, actor: str, idempotency_key: str,
                 title: str, origin: str | None = None,
                 description: str | None = None, scope: str | None = None,
-                smoke_refs=None, now: str | None = None) -> dict:
+                smoke_refs=None, root: str | Path | None = None,
+                now: str | None = None) -> dict:
     """Append one immutable seed and return its validated seed and message.
 
     The item identity is actor-scoped and deterministic, like the store's
     direct creation key. Repeating the exact request reuses the same queue
     message id; a conflicting request fails closed in the queue append.
     """
+    if origin is not None and not isinstance(origin, str):
+        raise ConversionError("live work-item origin must be a string")
     item = _item_id(actor, idempotency_key)
     created_at = _stamp(now)
     seed = {
@@ -74,6 +78,15 @@ def append_seed(queue, schema: dict, *, actor: str, idempotency_key: str,
     if smoke_refs is not None:
         seed["smoke_refs"] = smoke_refs
     validate_seed(seed, item, imported=False)
+    if smoke_refs:
+        if root is None:
+            raise ConversionError("live work-item smoke references need a project root")
+        from mizu.errors import MizuError
+        from mizu.smoke_refs import require_pairs
+        try:
+            require_pairs(Path(root), smoke_refs)
+        except MizuError as exc:
+            raise ConversionError(str(exc)) from exc
     body = chain_body(seed, item, 1, "item", schema, creator=actor)
     # Live seed time is the authenticated queue message time; only converted
     # host archives carry an explicit created_at field.
@@ -82,6 +95,13 @@ def append_seed(queue, schema: dict, *, actor: str, idempotency_key: str,
         "work", body, "role:" + actor,
         id=_message_id(item), now=created_at,
     )
+    committed = message.get("at")
+    if not isinstance(committed, str):
+        raise ConversionError("work queue message has no committed timestamp")
+    timestamp(committed, "work queue timestamp")
+    # An exact retry returns the original message; the seed must describe that
+    # committed event, not the retry request's uncommitted clock value.
+    seed["created_at"] = seed["updated_at"] = committed
     return {"item": seed, "message": message}
 
 
@@ -113,7 +133,7 @@ def append_transition(queue, schema: dict, *, previous: dict,
         raise ConversionError("previous work-item revision does not match")
     if status not in ("doing", "open"):
         raise ConversionError("only nonterminal doing/open transitions are supported")
-    if not isinstance(actor, str) or ROLE.fullmatch(actor) is None:
+    if not isinstance(actor, str) or IDENTIFIER.fullmatch(actor) is None:
         raise ConversionError("invalid work-item actor")
     if reason is not None and not isinstance(reason, str):
         raise ConversionError("invalid work-item reason")

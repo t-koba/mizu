@@ -540,7 +540,9 @@ nothing here specially.
   actor=..., idempotency_key=..., title=..., ...)` validates a new seed with
   the converter's rules, derives the same actor-scoped item identity as the
   store, omits the host-only `created_at` field from the live event, and
-  appends the `item` message idempotently. `append_transition(...,
+  appends the `item` message idempotently. An exact retry returns the
+  committed queue timestamp; origins are strings; nonempty smoke refs require
+  `root=` and retained pairs. `append_transition(...,
   previous=..., previous_event_id=..., expected_rev=..., status=..., ...)`
   appends one nonterminal doing/open transition from the replayed predecessor,
   references that exact live event, and uses the converter's body rules. It is

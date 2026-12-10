@@ -192,6 +192,48 @@ class WorkWriterTests(DevelopmentWorkFixture):
                 status="doing", actor="worker", reason="wrong predecessor")
         self.assertEqual(self.project.kernel_queues._stored_head("work"), before)
 
+    def test_seed_retry_returns_the_committed_timestamp(self):
+        first = work_writer.append_seed(
+            self.project.kernel_queues, SCHEMA, actor="worker",
+            idempotency_key="retry-time", title="Retry time",
+            now="2035-01-01T00:00:00+00:00")
+        retry = work_writer.append_seed(
+            self.project.kernel_queues, SCHEMA, actor="worker",
+            idempotency_key="retry-time", title="Retry time",
+            now="2035-01-01T00:00:05+00:00")
+        self.assertEqual(retry["item"], first["item"])
+        self.assertEqual(retry["item"]["created_at"], first["message"]["at"])
+        view = work_view.project(self.messages(), SCHEMA)[0]
+        self.assertEqual(view["created_at"], retry["item"]["created_at"])
+
+    def test_seed_rejects_nonstring_origin_before_append(self):
+        before = self.project.kernel_queues._stored_head("work")
+        with self.assertRaises(convert_work.ConversionError):
+            work_writer.append_seed(
+                self.project.kernel_queues, SCHEMA, actor="worker",
+                idempotency_key="origin", title="Origin", origin={"a": 1})
+        self.assertEqual(self.project.kernel_queues._stored_head("work"), before)
+
+    def test_seed_requires_retained_smoke_pairs(self):
+        before = self.project.kernel_queues._stored_head("work")
+        with self.assertRaises(convert_work.ConversionError):
+            work_writer.append_seed(
+                self.project.kernel_queues, SCHEMA, actor="worker",
+                idempotency_key="smoke", title="Smoke",
+                smoke_refs=["a" * 32])
+        with self.assertRaises(convert_work.ConversionError):
+            work_writer.append_seed(
+                self.project.kernel_queues, SCHEMA, actor="worker",
+                idempotency_key="smoke", title="Smoke",
+                smoke_refs=["a" * 32], root=self.project.root)
+        self.assertEqual(self.project.kernel_queues._stored_head("work"), before)
+
+    def test_digit_led_actor_matches_store_identity(self):
+        self.assertEqual(
+            work_writer._item_id("0abc", "key"),
+            self.project.work_items._create_id("0abc", "key"),
+        )
+
     def test_conflicting_retry_fails_closed(self):
         work_writer.append_seed(
             self.project.kernel_queues, SCHEMA, actor="worker",

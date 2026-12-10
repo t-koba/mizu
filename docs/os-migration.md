@@ -815,7 +815,9 @@ but does not select the role's completion policy or verify retained snapshot
 acceptance/CI. The [development work policy](../examples/development/policies/messages.md#work)
 defines that contract; a queue-backed writer must enforce the same evidence
 bindings before cutover. The userland `work_writer.py` appends immutable seeds
-with the store's actor-scoped identity and converter validation, and appends
+with the store's actor-scoped identity and converter validation, including
+string-only origins and retained-pair checks when smoke refs and a project root
+are supplied; an exact retry returns the committed queue timestamp. It appends
 one nonterminal doing/open transition from an exact replayed predecessor with
 an explicit event reference; wait and completion writes remain store-backed.
 
