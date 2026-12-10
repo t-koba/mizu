@@ -578,9 +578,10 @@ nothing here specially.
   evidence names the exact message in the waited queue and is appended as the
   second reference; receipt evidence is `{result_id, observed_at, detail}`,
   with the result id appended as the second reference. The reader verifies
-  the source; result truth, cross-item target history and cycles, and snapshot
-  retention stay the store's authority, and an object wait cannot target its
-  own item.
+  the source; result production/source truth and snapshot retention stay the
+  store's authority. The writer validates cross-item target history and cycles
+  through a caller-supplied trusted exact work-history query; without it object
+  waits fail closed, and an object wait cannot target its own item.
   `append_completion(..., evidence=...)` appends one done transition carrying
   a holder-attestation proof bundle; `append_completion(..., snapshot=...)`
   does the same for a verified snapshot, requiring a prior live delivery

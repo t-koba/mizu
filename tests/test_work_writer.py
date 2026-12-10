@@ -34,6 +34,11 @@ class WorkWriterTests(DevelopmentWorkFixture):
             pages=4,
         )
 
+    def object_wait_query(self, request):
+        return query_queue(
+            self.project.kernel_queues, request["queue"], "operator",
+            query=request["query"], cursor=request.get("cursor"))
+
     def test_seed_matches_store_create_and_exact_retry_is_idempotent(self):
         stored = self.project.work_items.create(
             actor="worker", idempotency_key="seed-key", title="Seed title",
@@ -852,15 +857,23 @@ class WorkWriterTests(DevelopmentWorkFixture):
             self.project.kernel_queues, SCHEMA, previous=open_view,
             previous_event_id=seed["message"]["id"], expected_rev=1,
             status="doing", actor="worker")
-        target = "wi_" + "a" * 32
+        target_seed = work_writer.append_seed(
+            self.project.kernel_queues, SCHEMA, actor="worker",
+            idempotency_key="resolve-invalid-target",
+            title="Resolve invalid target")
+        target = target_seed["item"]["id"]
         wait = {"kind": "object_resolved",
                 "subject": {"type": "work_item", "id": target}}
-        view = work_view.project(self.messages(), SCHEMA)[0]
+        view = next(view for view in work_view.project(self.messages(), SCHEMA)
+                    if view["item"] == seed["item"]["id"])
         blocked = work_writer.append_blocked(
             self.project.kernel_queues, SCHEMA, previous=view,
             previous_event_id=doing["message"]["id"], expected_rev=2,
-            actor="worker", reason="Wait", wait=wait)
-        blocked_view = work_view.project(self.messages(), SCHEMA)[0]
+            actor="worker", reason="Wait", wait=wait,
+            object_wait_query=self.object_wait_query,
+            object_wait_chain_limit=8)
+        blocked_view = next(view for view in work_view.project(self.messages(), SCHEMA)
+                            if view["item"] == seed["item"]["id"])
         good = {"event": target, "digest": "a" * 64, "rev": 2, "state": "dropped"}
         before = len(self.messages())
         common = dict(previous=blocked_view, previous_event_id=blocked["message"]["id"],
@@ -922,6 +935,179 @@ class WorkWriterTests(DevelopmentWorkFixture):
                 actor="worker", reason="Wait", wait=wait)
         self.assertEqual(len(self.messages()), before)
 
+    def test_object_wait_exact_retry_ignores_changed_target_history(self):
+        target_seed = work_writer.append_seed(
+            self.project.kernel_queues, SCHEMA, actor="worker",
+            idempotency_key="retry-target", title="Retry target")
+        target_id = target_seed["item"]["id"]
+        waiter_seed = work_writer.append_seed(
+            self.project.kernel_queues, SCHEMA, actor="worker",
+            idempotency_key="retry-waiter", title="Retry waiter")
+        waiter_id = waiter_seed["item"]["id"]
+        waiter_open = next(view for view in work_view.project(
+            self.messages(), SCHEMA) if view["item"] == waiter_id)
+        doing = work_writer.append_transition(
+            self.project.kernel_queues, SCHEMA, previous=waiter_open,
+            previous_event_id=waiter_seed["message"]["id"], expected_rev=1,
+            status="doing", actor="worker")
+        waiter_doing = next(view for view in work_view.project(
+            self.messages(), SCHEMA) if view["item"] == waiter_id)
+        wait = {"kind": "object_resolved",
+                "subject": {"type": "work_item", "id": target_id}}
+        blocked = work_writer.append_blocked(
+            self.project.kernel_queues, SCHEMA, previous=waiter_doing,
+            previous_event_id=doing["message"]["id"], expected_rev=2,
+            actor="worker", reason="Wait for target", wait=wait,
+            object_wait_query=self.object_wait_query,
+            object_wait_chain_limit=8)
+        self.project.kernel_queues.remove(target_seed["message"]["id"], "host")
+        retry = work_writer.append_blocked(
+            self.project.kernel_queues, SCHEMA, previous=waiter_doing,
+            previous_event_id=doing["message"]["id"], expected_rev=2,
+            actor="worker", reason="Wait for target", wait=wait,
+            now="2036-01-01T00:00:00+00:00")
+        self.assertEqual(retry["message"], blocked["message"])
+        self.assertEqual(retry["record"], blocked["record"])
+
+    def test_object_waits_require_trusted_history_query(self):
+        target_seed = work_writer.append_seed(
+            self.project.kernel_queues, SCHEMA, actor="worker",
+            idempotency_key="history-query-target",
+            title="History query target")
+        seed = work_writer.append_seed(
+            self.project.kernel_queues, SCHEMA, actor="worker",
+            idempotency_key="history-query-waiter",
+            title="History query waiter")
+        waiter_id = seed["item"]["id"]
+        open_view = next(view for view in work_view.project(
+            self.messages(), SCHEMA) if view["item"] == waiter_id)
+        doing = work_writer.append_transition(
+            self.project.kernel_queues, SCHEMA, previous=open_view,
+            previous_event_id=seed["message"]["id"], expected_rev=1,
+            status="doing", actor="worker")
+        view = next(view for view in work_view.project(
+            self.messages(), SCHEMA) if view["item"] == waiter_id)
+        wait = {"kind": "object_resolved",
+                "subject": {"type": "work_item",
+                            "id": target_seed["item"]["id"]}}
+        before = len(self.messages())
+        with self.assertRaisesRegex(
+                convert_work.ConversionError,
+                "trusted target-history query and chain limit"):
+            work_writer.append_blocked(
+                self.project.kernel_queues, SCHEMA, previous=view,
+                previous_event_id=doing["message"]["id"], expected_rev=2,
+                actor="worker", reason="Wait", wait=wait)
+        with self.assertRaisesRegex(
+                convert_work.ConversionError,
+                "trusted target-history query and chain limit"):
+            work_writer.append_wait(
+                self.project.kernel_queues, SCHEMA, previous=view,
+                previous_event_id=doing["message"]["id"], expected_rev=2,
+                actor="worker", wait=wait,
+                object_wait_query=self.object_wait_query)
+        with self.assertRaisesRegex(
+                convert_work.ConversionError,
+                "trusted target-history query and chain limit"):
+            work_writer.append_blocked(
+                self.project.kernel_queues, SCHEMA, previous=view,
+                previous_event_id=doing["message"]["id"], expected_rev=2,
+                actor="worker", reason="Wait", wait=wait,
+                object_wait_query=self.object_wait_query,
+                object_wait_chain_limit=0)
+        with self.assertRaisesRegex(
+                convert_work.ConversionError,
+                "trusted target-history query and chain limit"):
+            work_writer.append_blocked(
+                self.project.kernel_queues, SCHEMA, previous=view,
+                previous_event_id=doing["message"]["id"], expected_rev=2,
+                actor="worker", reason="Wait", wait=wait,
+                object_wait_query=self.object_wait_query,
+                object_wait_chain_limit="8")
+        self.assertEqual(len(self.messages()), before)
+
+    def test_object_waits_refuse_missing_target(self):
+        seed = work_writer.append_seed(
+            self.project.kernel_queues, SCHEMA, actor="worker",
+            idempotency_key="missing-target-waiter",
+            title="Missing target waiter")
+        waiter_id = seed["item"]["id"]
+        open_view = next(view for view in work_view.project(
+            self.messages(), SCHEMA) if view["item"] == waiter_id)
+        doing = work_writer.append_transition(
+            self.project.kernel_queues, SCHEMA, previous=open_view,
+            previous_event_id=seed["message"]["id"], expected_rev=1,
+            status="doing", actor="worker")
+        view = next(view for view in work_view.project(
+            self.messages(), SCHEMA) if view["item"] == waiter_id)
+        wait = {"kind": "object_resolved",
+                "subject": {"type": "work_item", "id": "wi_" + "f" * 32}}
+        before = len(self.messages())
+        with self.assertRaisesRegex(
+                convert_work.ConversionError, "object wait target missing"):
+            work_writer.append_blocked(
+                self.project.kernel_queues, SCHEMA, previous=view,
+                previous_event_id=doing["message"]["id"], expected_rev=2,
+                actor="worker", reason="Wait", wait=wait,
+                object_wait_query=self.object_wait_query,
+                object_wait_chain_limit=8)
+        with self.assertRaisesRegex(
+                convert_work.ConversionError, "object wait target missing"):
+            work_writer.append_wait(
+                self.project.kernel_queues, SCHEMA, previous=view,
+                previous_event_id=doing["message"]["id"], expected_rev=2,
+                actor="worker", wait=wait,
+                object_wait_query=self.object_wait_query,
+                object_wait_chain_limit=8)
+        self.assertEqual(len(self.messages()), before)
+
+    def test_object_waits_refuse_blocked_cycle(self):
+        a_seed = work_writer.append_seed(
+            self.project.kernel_queues, SCHEMA, actor="worker",
+            idempotency_key="cycle-a", title="Cycle A")
+        b_seed = work_writer.append_seed(
+            self.project.kernel_queues, SCHEMA, actor="worker",
+            idempotency_key="cycle-b", title="Cycle B")
+        a_id = a_seed["item"]["id"]
+        b_id = b_seed["item"]["id"]
+        a_open = next(view for view in work_view.project(
+            self.messages(), SCHEMA) if view["item"] == a_id)
+        a_doing = work_writer.append_transition(
+            self.project.kernel_queues, SCHEMA, previous=a_open,
+            previous_event_id=a_seed["message"]["id"], expected_rev=1,
+            status="doing", actor="worker")
+        b_open = next(view for view in work_view.project(
+            self.messages(), SCHEMA) if view["item"] == b_id)
+        b_doing = work_writer.append_transition(
+            self.project.kernel_queues, SCHEMA, previous=b_open,
+            previous_event_id=b_seed["message"]["id"], expected_rev=1,
+            status="doing", actor="worker")
+        a_view = next(view for view in work_view.project(
+            self.messages(), SCHEMA) if view["item"] == a_id)
+        a_blocked = work_writer.append_blocked(
+            self.project.kernel_queues, SCHEMA, previous=a_view,
+            previous_event_id=a_doing["message"]["id"], expected_rev=2,
+            actor="worker", reason="Wait for B",
+            wait={"kind": "object_resolved",
+                  "subject": {"type": "work_item", "id": b_id}},
+            object_wait_query=self.object_wait_query,
+            object_wait_chain_limit=8)
+        self.assertEqual(a_blocked["wait"]["subject"]["id"], b_id)
+        b_view = next(view for view in work_view.project(
+            self.messages(), SCHEMA) if view["item"] == b_id)
+        before = len(self.messages())
+        with self.assertRaisesRegex(
+                convert_work.ConversionError, "object wait cycle"):
+            work_writer.append_blocked(
+                self.project.kernel_queues, SCHEMA, previous=b_view,
+                previous_event_id=b_doing["message"]["id"], expected_rev=2,
+                actor="worker", reason="Wait for A",
+                wait={"kind": "object_resolved",
+                      "subject": {"type": "work_item", "id": a_id}},
+                object_wait_query=self.object_wait_query,
+                object_wait_chain_limit=8)
+        self.assertEqual(len(self.messages()), before)
+
     def test_inline_object_resolution_replays_from_queue_evidence(self):
         target = self.project.work_items.create(
             actor="worker", idempotency_key="resolve-target",
@@ -970,7 +1156,9 @@ class WorkWriterTests(DevelopmentWorkFixture):
         blocked = work_writer.append_blocked(
             self.project.kernel_queues, SCHEMA, previous=waiter_view,
             previous_event_id=doing["message"]["id"], expected_rev=2,
-            actor="worker", reason="Wait for target", wait=wait)
+            actor="worker", reason="Wait for target", wait=wait,
+            object_wait_query=self.object_wait_query,
+            object_wait_chain_limit=8)
         blocked_view = next(view for view in work_view.project(
             self.messages(), SCHEMA) if view["item"] == waiter["id"])
         target_view = next(view for view in work_view.project(
@@ -1777,6 +1965,10 @@ class WorkWriterTests(DevelopmentWorkFixture):
             actor="worker", idempotency_key="object-target",
             title="Target title",
         )["record"]["work_item"]
+        work_writer.append_seed(
+            self.project.kernel_queues, SCHEMA, actor="worker",
+            idempotency_key="object-target", title="Target title",
+            now=target["created_at"])
         wait = {"kind": "object_resolved",
                 "subject": {"type": "work_item", "id": target["id"]}}
         for state in ("blocked", "doing"):
@@ -1822,13 +2014,17 @@ class WorkWriterTests(DevelopmentWorkFixture):
                         self.project.kernel_queues, SCHEMA, previous=previous,
                         previous_event_id=doing["message"]["id"], expected_rev=2,
                         actor="worker", wait=wait,
-                        now=stored_wait["updated_at"])
+                        now=stored_wait["updated_at"],
+                        object_wait_query=self.object_wait_query,
+                        object_wait_chain_limit=8)
                 else:
                     written = work_writer.append_blocked(
                         self.project.kernel_queues, SCHEMA, previous=previous,
                         previous_event_id=doing["message"]["id"], expected_rev=2,
                         actor="worker", reason="blocked", wait=wait,
-                        now=stored_wait["updated_at"])
+                        now=stored_wait["updated_at"],
+                        object_wait_query=self.object_wait_query,
+                        object_wait_chain_limit=8)
 
                 _, messages = convert_work.chain_plan(
                     self.project.root, stored_seed["id"], SCHEMA)
@@ -1864,7 +2060,9 @@ class WorkWriterTests(DevelopmentWorkFixture):
                     previous_event_id=doing["message"]["id"], expected_rev=2,
                     actor="worker", **({"wait": wait} if state == "doing"
                                        else {"wait": wait, "reason": "blocked"}),
-                    now="2036-01-01T00:00:00+00:00")
+                    now="2036-01-01T00:00:00+00:00",
+                    object_wait_query=self.object_wait_query,
+                    object_wait_chain_limit=8)
                 self.assertEqual(retry["message"], written["message"])
                 self.assertEqual(retry["record"], written["record"])
 
@@ -1916,13 +2114,17 @@ class WorkWriterTests(DevelopmentWorkFixture):
                         self.project.kernel_queues, SCHEMA, previous=previous,
                         previous_event_id=doing["message"]["id"], expected_rev=2,
                         actor="worker", wait=wait,
-                        now=stored_wait["updated_at"])
+                        now=stored_wait["updated_at"],
+                        object_wait_query=self.object_wait_query,
+                        object_wait_chain_limit=8)
                 else:
                     written = work_writer.append_blocked(
                         self.project.kernel_queues, SCHEMA, previous=previous,
                         previous_event_id=doing["message"]["id"], expected_rev=2,
                         actor="worker", reason="blocked", wait=wait,
-                        now=stored_wait["updated_at"])
+                        now=stored_wait["updated_at"],
+                        object_wait_query=self.object_wait_query,
+                        object_wait_chain_limit=8)
 
                 _, messages = convert_work.chain_plan(
                     self.project.root, stored_seed["id"], SCHEMA)
@@ -1958,7 +2160,9 @@ class WorkWriterTests(DevelopmentWorkFixture):
                     previous_event_id=doing["message"]["id"], expected_rev=2,
                     actor="worker", **({"wait": wait} if state == "doing"
                                        else {"wait": wait, "reason": "blocked"}),
-                    now="2036-01-01T00:00:00+00:00")
+                    now="2036-01-01T00:00:00+00:00",
+                    object_wait_query=self.object_wait_query,
+                    object_wait_chain_limit=8)
                 self.assertEqual(retry["message"], written["message"])
                 self.assertEqual(retry["record"], written["record"])
 

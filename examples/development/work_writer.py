@@ -10,8 +10,10 @@ blocked wait, a done transition carrying its completion proof inline, a
 dropped transition that is its own completion, and a revision-ceiling
 retirement completion. Each append validates the converter's body rules and
 binds the exact predecessor event; the store remains authoritative until
-cutover. Result production/source truth, cross-item target history and cycles,
-and snapshot retention remain store-backed.
+cutover. The writer validates cross-item target history and cycles through a
+caller-supplied trusted exact work-history query; without it object waits fail
+closed. Result production/source truth and snapshot retention remain
+store-backed.
 """
 from __future__ import annotations
 
@@ -46,6 +48,7 @@ from work_completion_evidence import (
     CompletionEvidenceError,
     validate_attestation,
 )
+import work_object_waits
 import work_view
 
 
@@ -147,8 +150,8 @@ def _normalized_wait_shape(wait: object) -> dict:
 
     A code-change baseline is a trusted projection of the currently published
     code digest, and an object subject is an exact work-item identity. The
-    writer validates shape; snapshot retention, target history and cycles stay
-    the store's authority.
+    writer validates shape; snapshot retention stays the store's authority while
+    the writer checks target history and cycles through the caller's trusted query.
     """
     if not isinstance(wait, dict):
         raise ConversionError("a work-item wait must be an object")
@@ -740,10 +743,53 @@ def _refuse_self_object_wait(item: str, wait: dict) -> None:
         raise ConversionError("an object wait cannot target its own item")
 
 
+def _existing_live_event(queue, item: str, rev: int, kind: str, actor: str):
+    """Return an already committed event for an idempotent retry, if any."""
+    try:
+        message = queue.message(_message_id(item, rev, kind), "role:" + actor)
+    except (Denied, OSError, ValueError):
+        return None
+    return message if isinstance(message, dict) and "body" in message else None
+
+
+def _check_object_wait_history(item: str, wait: dict, schema: dict, *,
+                               object_wait_query=None,
+                               object_wait_chain_limit=None,
+                               object_wait_snapshot_lookup=None,
+                               object_wait_message_lookup=None) -> None:
+    """Validate cross-item target history and cycles through the queue checker."""
+    if wait.get("kind") != "object_resolved":
+        return
+    if (not callable(object_wait_query)
+            or type(object_wait_chain_limit) is not int
+            or object_wait_chain_limit < 1):
+        raise ConversionError(
+            "an object wait requires a trusted target-history query and chain limit")
+    try:
+        work_object_waits.check_object_wait_registration(
+            object_wait_query, item, wait, schema,
+            max_hops=object_wait_chain_limit,
+            snapshot_lookup=object_wait_snapshot_lookup,
+            message_lookup=object_wait_message_lookup,
+        )
+    except ConversionError as exc:
+        text = str(exc)
+        if ("object wait target missing" in text
+                or "object wait cycle" in text
+                or "object wait traversal limit exceeded" in text):
+            raise
+        raise ConversionError("object wait target history is unavailable") from None
+    except Exception:
+        raise ConversionError("object wait target history is unavailable") from None
+
+
 def append_wait(queue, schema: dict, *, previous: dict,
                 previous_event_id: str, expected_rev: int, actor: str,
                 wait: dict, reason: str | None = None,
-                now: str | None = None) -> dict:
+                now: str | None = None,
+                object_wait_query=None, object_wait_chain_limit=None,
+                object_wait_snapshot_lookup=None,
+                object_wait_message_lookup=None) -> dict:
     """Append one same-revision wait overlay on a doing item.
 
     The item stays ``doing`` and no blocked transition is attempted. Waits are
@@ -753,9 +799,11 @@ def append_wait(queue, schema: dict, *, previous: dict,
     work-item identity, an outside-fact wait names its queue and the exact
     observation text, a CI wait carries its trusted receipt/snapshot
     projection and normalized check set, and a proposal wait carries its
-    trusted publication and exact endpoint projection. Cross-item target
-    history and cycles, receipt selection and retention stay the store's
-    authority until cutover; an object wait cannot target its own item.
+    trusted publication and exact endpoint projection. The writer validates
+    cross-item target history and cycles through a caller-supplied trusted
+    exact work-history query; without it object waits fail closed. Receipt
+    selection and retention stay the store's authority until cutover; an
+    object wait cannot target its own item.
     """
     if not isinstance(previous, dict):
         raise ConversionError("invalid previous work item")
@@ -808,6 +856,15 @@ def append_wait(queue, schema: dict, *, previous: dict,
     work_view.check_event_scope(previous, body, "wait")
     work_view.check_live_wait_holder(
         previous, {"author": "role:" + actor}, body)
+    if normalized.get("kind") == "object_resolved":
+        if _existing_live_event(queue, item, expected_rev, "wait", actor) is None:
+            _check_object_wait_history(
+                item, normalized, schema,
+                object_wait_query=object_wait_query,
+                object_wait_chain_limit=object_wait_chain_limit,
+                object_wait_snapshot_lookup=object_wait_snapshot_lookup,
+                object_wait_message_lookup=object_wait_message_lookup,
+            )
     message = queue.append(
         "work", body, "role:" + actor, refs=[previous_event_id],
         id=_message_id(item, expected_rev, "wait"),
@@ -891,9 +948,9 @@ def append_resolution(queue, schema: dict, *, previous: dict,
     projection for an object subject, the exact queue and message id of the
     outside-fact observation, or {result_id, observed_at, detail} for a
     ci/publication_ci/proposal_merged result. The writer validates shape and
-    wait binding; result truth, cross-item target history and cycles, and
-    snapshot retention stay the store's authority. An object wait cannot
-    target its own item.
+    wait binding; result truth and snapshot retention stay the store's authority
+    (cross-item history was checked when the wait was written). An object wait
+    cannot target its own item.
     """
     if not isinstance(previous, dict):
         raise ConversionError("invalid previous work item")
@@ -987,12 +1044,18 @@ def append_resolution(queue, schema: dict, *, previous: dict,
 def append_blocked(queue, schema: dict, *, previous: dict,
                    previous_event_id: str, expected_rev: int, actor: str,
                    wait: dict, reason: str | None = None,
-                   now: str | None = None) -> dict:
+                   now: str | None = None,
+                   object_wait_query=None, object_wait_chain_limit=None,
+                   object_wait_snapshot_lookup=None,
+                   object_wait_message_lookup=None) -> dict:
     """Append one blocked transition with a CI wait or a local/outside-fact wait.
 
     The transition itself carries the canonical wait payload, so a crash can
     never publish a blocked revision without its wait. Archive conversion keeps
-    its separate same-revision wait message; replay accepts both forms.
+    its separate same-revision wait message; replay accepts both forms. An
+    object wait validates cross-item target history and cycles through a
+    caller-supplied trusted exact work-history query; without it the wait fails
+    closed before anything is appended.
     """
     if not isinstance(previous, dict):
         raise ConversionError("invalid previous work item")
@@ -1054,6 +1117,15 @@ def append_blocked(queue, schema: dict, *, previous: dict,
         previous, {"author": "role:" + actor}, body)
     work_view.check_transition_effect(previous, body, replacement_wait=True)
     work_view.parsed_wait(payload, schema)
+    if normalized.get("kind") == "object_resolved":
+        if _existing_live_event(queue, item, record["rev"], "transition", actor) is None:
+            _check_object_wait_history(
+                item, normalized, schema,
+                object_wait_query=object_wait_query,
+                object_wait_chain_limit=object_wait_chain_limit,
+                object_wait_snapshot_lookup=object_wait_snapshot_lookup,
+                object_wait_message_lookup=object_wait_message_lookup,
+            )
     message = queue.append(
         "work", body, "role:" + actor, refs=[previous_event_id],
         id=_message_id(item, record["rev"], "transition"),
