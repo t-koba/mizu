@@ -3,14 +3,15 @@
 It appends the immutable seed, nonterminal doing/open transitions (including
 an ordinary reopen or resume from blocked), a
 doing-to-doing retained-snapshot delivery binding, a same-revision deadline,
-code-change, object-resolution or outside-fact wait overlay on a doing item, a
-doing-to-blocked transition whose
+code-change, object-resolution, outside-fact or CI wait overlay on a doing item,
+a doing-to-blocked transition whose
 wait travels in the same message, a single transition resolving an inline
 blocked wait, a done transition carrying its completion proof inline, and a
 dropped transition that is its own completion. Each append
 validates the converter's body rules and binds the exact predecessor event;
-the store remains authoritative until cutover. Other wait kinds, snapshot
-retention and retirement at the revision ceiling remain store-backed.
+the store remains authoritative until cutover. Receipt-routed wait
+resolutions, proposal waits, snapshot retention and retirement at the revision
+ceiling remain store-backed.
 """
 from __future__ import annotations
 
@@ -45,6 +46,33 @@ import work_view
 
 
 QUEUE_NAME = re.compile(r"[a-z][a-z0-9_-]{0,62}\Z")
+SHA = re.compile(r"[0-9a-f]{40}(?:[0-9a-f]{24})?\Z")
+
+
+def _checked_branch(branch: object) -> str:
+    if (not isinstance(branch, str) or not 1 <= len(branch) <= 256
+            or "\\" in branch or ":" in branch or branch.startswith("/")
+            or any(part in ("", ".", "..") for part in branch.split("/"))
+            or any(ord(char) < 32 or ord(char) == 127 for char in branch)):
+        raise ConversionError("invalid CI wait branch")
+    return branch
+
+
+def _checked_checks(checks: object) -> list:
+    if (not isinstance(checks, list) or not 1 <= len(checks) <= 64
+            or any(not isinstance(check, str) or not 1 <= len(check) <= 256
+                   or any(ord(char) < 32 or ord(char) == 127 for char in check)
+                   for check in checks)
+            or len(set(checks)) != len(checks)):
+        raise ConversionError(
+            "CI waits require 1-64 unique nonempty check names of at most 256 characters")
+    try:
+        encoded = canonical(sorted(checks))
+    except (ValueError, TypeError, RecursionError, UnicodeError):
+        raise ConversionError("CI wait checks cannot be encoded") from None
+    if len(encoded) > 2048:
+        raise ConversionError("CI wait check set exceeds its declared bound")
+    return sorted(checks)
 
 
 def _item_id(actor: str, idempotency_key: str) -> str:
@@ -117,6 +145,29 @@ def _normalized_wait(wait: object) -> dict:
                 "an object resolution wait requires exactly kind and a work-item subject")
         return {"kind": "object_resolved",
                 "subject": {"type": "work_item", "id": subject["id"]}}
+    if kind in ("ci", "publication_ci"):
+        checks = _checked_checks(wait.get("checks"))
+        branch = _checked_branch(wait.get("branch"))
+        if kind == "ci":
+            publication_id = wait.get("publication_id")
+            sha = wait.get("sha")
+            if (set(wait) != {"kind", "publication_id", "branch", "sha", "checks"}
+                    or not isinstance(publication_id, str)
+                    or SHA.fullmatch(publication_id) is None
+                    or not isinstance(sha, str) or SHA.fullmatch(sha) is None):
+                raise ConversionError(
+                    "a ci wait requires kind, publication receipt, branch, sha and checks")
+            return {"kind": "ci", "publication_id": publication_id,
+                    "branch": branch, "sha": sha, "checks": checks}
+        snapshot_id = wait.get("snapshot_id")
+        code_digest = wait.get("code_digest")
+        if (set(wait) != {"kind", "snapshot_id", "code_digest", "branch", "checks"}
+                or not isinstance(snapshot_id, str) or DIGEST.fullmatch(snapshot_id) is None
+                or not isinstance(code_digest, str) or DIGEST.fullmatch(code_digest) is None):
+            raise ConversionError(
+                "a publication_ci wait requires kind, snapshot, code digest, branch and checks")
+        return {"kind": "publication_ci", "snapshot_id": snapshot_id,
+                "code_digest": code_digest, "branch": branch, "checks": checks}
     if kind == "outside_fact":
         queue = wait.get("queue")
         observation = wait.get("observation")
@@ -129,7 +180,7 @@ def _normalized_wait(wait: object) -> dict:
         return {"kind": "outside_fact", "queue": queue,
                 "observation": observation}
     raise ConversionError(
-        "a work-item wait must be a deadline, code_change, object_resolved or outside_fact wait")
+        "a work-item wait must be a deadline, code_change, object_resolved, outside_fact, ci or publication_ci wait")
 
 
 def _previous_delivery(previous: dict):
@@ -579,9 +630,10 @@ def append_wait(queue, schema: dict, *, previous: dict,
     The item stays ``doing`` and no blocked transition is attempted. Waits are
     accepted only in normalized form; a code-change digest is a trusted
     projection of the published baseline, an object subject is an exact
-    work-item identity, and an outside-fact wait names its queue and the exact
-    observation text. Target history, cycles and retention stay the store's
-    authority until cutover.
+    work-item identity, an outside-fact wait names its queue and the exact
+    observation text, and a CI wait carries its trusted receipt/snapshot
+    projection and normalized check set. Target history, cycles, receipt
+    selection and retention stay the store's authority until cutover.
     """
     if not isinstance(previous, dict):
         raise ConversionError("invalid previous work item")
@@ -782,7 +834,7 @@ def append_blocked(queue, schema: dict, *, previous: dict,
                    previous_event_id: str, expected_rev: int, actor: str,
                    wait: dict, reason: str | None = None,
                    now: str | None = None) -> dict:
-    """Append one blocked transition with a local or outside-fact wait.
+    """Append one blocked transition with a CI wait or a local/outside-fact wait.
 
     The transition itself carries the canonical wait payload, so a crash can
     never publish a blocked revision without its wait. Archive conversion keeps

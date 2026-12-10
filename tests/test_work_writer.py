@@ -291,6 +291,94 @@ class WorkWriterTests(DevelopmentWorkFixture):
         self.assertEqual(json.loads(view["delivery"]), binding_store["delivery"])
         self.assertEqual(resolved["record"]["delivery"], binding_store["delivery"])
 
+    def test_ci_waits_carry_their_normalized_projection(self):
+        from mizu.ci_waits import normalize_publication
+        snapshot = self.make_snapshot("ci-wait-projection")
+        publication = {
+            "kind": "publication_ci", "snapshot_id": snapshot["id"],
+            "code_digest": snapshot["code_digest"], "branch": "mizu",
+            "checks": ["unit", "lint"],
+        }
+        expected = normalize_publication(
+            {"kind": "publication_ci", "snapshot_id": snapshot["id"],
+             "checks": ["unit", "lint"]},
+            snapshots=self.project.snapshots, branch="mizu")
+        waiter = self.project.work_items.create(
+            actor="worker", idempotency_key="publication-wait",
+            title="Publication wait")["record"]["work_item"]
+        self.project.work_items.transition(
+            waiter["id"], expected_rev=1, status="doing", actor="worker")
+        seed = work_writer.append_seed(
+            self.project.kernel_queues, SCHEMA, actor="worker",
+            idempotency_key="publication-wait", title="Publication wait",
+            now=waiter["created_at"])
+        view = work_view.project(self.messages(), SCHEMA)[0]
+        doing = work_writer.append_transition(
+            self.project.kernel_queues, SCHEMA, previous=view,
+            previous_event_id=seed["message"]["id"], expected_rev=1,
+            status="doing", actor="worker")
+        view = work_view.project(self.messages(), SCHEMA)[0]
+        doing_view = view
+        blocked = work_writer.append_blocked(
+            self.project.kernel_queues, SCHEMA, previous=view,
+            previous_event_id=doing["message"]["id"], expected_rev=2,
+            actor="worker", reason="Wait for publication CI",
+            wait=publication)
+        self.assertEqual(blocked["wait"], expected)
+        view = work_view.project(self.messages(), SCHEMA)[0]
+        self.assertEqual(view["wait"], expected)
+        retry = work_writer.append_blocked(
+            self.project.kernel_queues, SCHEMA, previous=doing_view,
+            previous_event_id=doing["message"]["id"], expected_rev=2,
+            actor="worker", reason="Wait for publication CI",
+            wait=publication, now="2036-01-02T00:00:00+00:00")
+        self.assertEqual(retry["message"], blocked["message"])
+        self.project.work_items.transition(
+            waiter["id"], expected_rev=2, status="open", actor="worker",
+            reason="Release store slot")
+
+        second = self.project.work_items.create(
+            actor="worker", idempotency_key="receipt-wait",
+            title="Receipt wait")["record"]["work_item"]
+        self.project.work_items.transition(
+            second["id"], expected_rev=1, status="doing", actor="worker")
+        second_seed = work_writer.append_seed(
+            self.project.kernel_queues, SCHEMA, actor="worker",
+            idempotency_key="receipt-wait", title="Receipt wait",
+            now=second["created_at"])
+        second_view = next(view for view in work_view.project(
+            self.messages(), SCHEMA) if view["item"] == second["id"])
+        second_doing = work_writer.append_transition(
+            self.project.kernel_queues, SCHEMA, previous=second_view,
+            previous_event_id=second_seed["message"]["id"], expected_rev=1,
+            status="doing", actor="worker")
+        second_view = next(view for view in work_view.project(
+            self.messages(), SCHEMA) if view["item"] == second["id"])
+        receipt_wait = {"kind": "ci", "publication_id": "a" * 40,
+                        "branch": "mizu", "sha": "b" * 40,
+                        "checks": ["unit", "lint"]}
+        receipt = work_writer.append_blocked(
+            self.project.kernel_queues, SCHEMA, previous=second_view,
+            previous_event_id=second_doing["message"]["id"], expected_rev=2,
+            actor="worker", reason="Wait for receipt CI", wait=receipt_wait)
+        self.assertEqual(receipt["wait"]["checks"], ["lint", "unit"])
+        view = next(view for view in work_view.project(
+            self.messages(), SCHEMA) if view["item"] == second["id"])
+        self.assertEqual(view["wait"]["checks"], ["lint", "unit"])
+
+        for bad in ({**publication, "checks": ["unit", "unit"]},
+                    {**publication, "checks": ["unit", ""]},
+                    {**publication, "branch": "bad branch"},
+                    {**receipt_wait, "publication_id": "bad"},
+                    {**receipt_wait, "sha": "bad"}):
+            with self.subTest(bad=bad), self.assertRaises(
+                    convert_work.ConversionError):
+                work_writer.append_blocked(
+                    self.project.kernel_queues, SCHEMA,
+                    previous=work_view.project(self.messages(), SCHEMA)[0],
+                    previous_event_id=doing["message"]["id"], expected_rev=2,
+                    actor="worker", reason="Bad wait", wait=bad)
+
     def test_outside_fact_resolution_binds_its_notice(self):
         observation = "Release installed"
         notice = self.project.kernel_queues.append(

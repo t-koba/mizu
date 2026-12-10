@@ -561,8 +561,10 @@ nothing here specially.
   transition and blocked reasons follow the store's nonblank 4000-character
   rule. `append_wait(...)` accepts a deadline, a code-change digest trusted as
   a projection of the published baseline, an `object_resolved` wait whose
-  subject is an exact work-item identity, or an `outside_fact` wait naming its
-  queue and exact observation. It appends one same-revision locally
+  subject is an exact work-item identity, an `outside_fact` wait naming its
+  queue and exact observation, or a `ci`/`publication_ci` wait carrying its
+  trusted receipt/snapshot projection and normalized check set. It appends one
+  same-revision locally
   observable wait overlay on a doing item held by the caller, using the same
   exact predecessor binding. `append_blocked(...)` appends one doing-to-blocked
   transition carrying any of those waits in that same message, so the revision
@@ -572,8 +574,9 @@ nothing here specially.
   changed snapshot fact; object evidence is the replayed terminal digest of
   the queue's target projection, not the store record digest; outside-fact
   evidence names the exact message in the waited queue and is appended as the
-  second reference. The reader verifies the source; target history, cycles and
-  snapshot retention stay the store's authority.
+  second reference. The reader verifies the source; receipt selection, target
+  history, cycles and snapshot retention stay the store's authority. Resolving
+  a `ci` or `publication_ci` wait remains store-backed.
   `append_completion(..., evidence=...)` appends one done transition carrying
   a holder-attestation proof bundle; `append_completion(..., snapshot=...)`
   does the same for a verified snapshot, requiring a prior live delivery
