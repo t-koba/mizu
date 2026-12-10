@@ -175,6 +175,7 @@ def _roles(subscriptions: object) -> dict[str, tuple[tuple[str, ...], str]]:
             raise ReceiptError("subscription has an unexpected shape")
         actions, sources = config["actions"], config["sources"]
         if (not isinstance(actions, (list, tuple))
+                or any(not isinstance(action, str) for action in actions)
                 or len(set(actions)) != len(actions)
                 or any(action not in ACTIONS for action in actions)):
             raise ReceiptError("subscription actions are invalid")

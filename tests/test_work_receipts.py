@@ -160,6 +160,21 @@ class ReceiptSummaryTests(unittest.TestCase):
         body = payload() | {"kind": "completion"}
         self.assertEqual(work_receipts.identity(body), f"work_item:{ITEM}:4")
 
+    def test_unhashable_subscription_actions_refuse_without_raising(self):
+        for actions in ([["done"]], [{"done": True}], [None],
+                        ["done", ["dropped"]]):
+            with self.subTest(actions=actions):
+                result = work_receipts.report(
+                    [terminal()], [],
+                    {"worker": {"actions": actions, "sources": "own"}})
+                self.assertFalse(result["supported"])
+                self.assertEqual(result["coverage"], "incomplete")
+                self.assertIn("error", result)
+        accepted = work_receipts.report(
+            [terminal()], [],
+            {"worker": {"actions": ("done",), "sources": "own"}})
+        self.assertTrue(accepted["supported"])
+
     def test_invalid_payload_and_subscription_refuse(self):
         with self.assertRaises(work_receipts.ReceiptError):
             work_receipts.build_receipt("worker", payload(status="doing"), ACK)
