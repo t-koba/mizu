@@ -279,7 +279,7 @@ def _json_input(path: Path, label: str) -> object:
 
 def _jsonl_input(path: Path, label: str) -> list:
     rows = []
-    for line in _input_text(path, label).splitlines():
+    for line in _input_text(path, label).split("\n"):
         if not line.strip():
             continue
         try:

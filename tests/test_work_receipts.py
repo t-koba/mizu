@@ -342,6 +342,20 @@ class ReceiptCliTests(unittest.TestCase):
         self.assertEqual(reader.read_sizes, [11])
         self.assertEqual(reader.bytes_read, 11)
 
+    def test_cli_jsonl_literal_line_separator_matches_escaped_form(self):
+        body = payload(title="Terminal\u2028label")
+        receipt = work_receipts.build_receipt("worker", body, ACK)
+        self.receipts.write_text(json.dumps(receipt) + "\n", encoding="utf-8")
+        results = []
+        for ensure_ascii in (False, True):
+            with self.subTest(ensure_ascii=ensure_ascii):
+                text = json.dumps(terminal(body), ensure_ascii=ensure_ascii) + "\r\n"
+                self.terminal.write_bytes(text.encode("utf-8"))
+                results.append(self.run_main())
+        self.assertEqual(results[0], results[1])
+        self.assertEqual(results[0][0], 0)
+        self.assertTrue(results[0][1]["supported"])
+
     def test_cli_plan_outputs_missing_receipts(self):
         self.receipts.write_text("", encoding="utf-8")
         output = io.StringIO()
