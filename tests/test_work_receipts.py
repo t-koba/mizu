@@ -457,16 +457,22 @@ class ConvertedChainReceiptTests(DevelopmentWorkFixture):
         self.assertEqual(len(rows), 1)
         with tempfile.TemporaryDirectory(prefix="mizu-pipeline-") as temporary:
             root = Path(temporary)
+            roles = {
+                "worker": {"actions": ["done"], "sources": "own"},
+                "reviewer": {"actions": ["done"], "sources": "any"},
+                "reporter": {"actions": ["dropped"], "sources": "any"},
+            }
+            plan = work_receipts.plan(rows, [], roles, ACK)
+            self.assertTrue(plan["supported"])
+            self.assertEqual(len(plan["receipts"]), 2)
             terminals = root / "terminals.jsonl"
             terminals.write_text(output.getvalue(), encoding="utf-8")
             receipts = root / "receipts.jsonl"
-            receipt = work_receipts.build_receipt("worker", rows[0]["payload"], ACK)
-            receipts.write_text(json.dumps(receipt) + "\n", encoding="utf-8")
+            receipts.write_text(
+                "\n".join(json.dumps(receipt) for receipt in plan["receipts"]) + "\n",
+                encoding="utf-8")
             roles_path = root / "roles.json"
-            roles_path.write_text(json.dumps({
-                "worker": {"actions": ["done"], "sources": "own"},
-                "reviewer": {"actions": ["done"], "sources": "any"},
-            }), encoding="utf-8")
+            roles_path.write_text(json.dumps(roles), encoding="utf-8")
             report_output = io.StringIO()
             with contextlib.redirect_stdout(report_output):
                 code = work_receipts.main([
@@ -477,7 +483,8 @@ class ConvertedChainReceiptTests(DevelopmentWorkFixture):
         result = json.loads(report_output.getvalue())
         self.assertTrue(result["supported"])
         self.assertEqual(result["roles"]["worker"]["acknowledged_count"], 1)
-        self.assertEqual(result["roles"]["reviewer"]["pending_count"], 1)
+        self.assertEqual(result["roles"]["reviewer"]["acknowledged_count"], 1)
+        self.assertEqual(result["roles"]["reporter"]["pending_count"], 0)
 
     def test_reader_matches_a_converted_done_chain(self):
         snapshot = self.snapshot()
