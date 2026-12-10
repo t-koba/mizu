@@ -3,6 +3,7 @@ import copy
 import datetime as dt
 import hashlib
 import os
+import shutil
 import subprocess
 import sys
 import tomllib
@@ -329,6 +330,47 @@ class ObjectReadyProjectionParityTests(DevelopmentWorkFixture):
             "pending": 1, "unsupported": 0})
         self.assertFalse(projected["runtime_parity"])
         self.assertFalse(projected["source_coverage_proved"])
+
+    def test_object_wait_ready_projection_survives_store_retirement(self):
+        target = self.add_item("object-retire-target")
+        waiter = self.add_waiter("object-retire-waiter", target)
+        snapshot = self.make_snapshot("object-ready-retire")
+        bind_delivery(self.project, target["id"], snapshot["id"])
+        self.store.transition(target["id"], expected_rev=3, status="done",
+                              actor=ROLE, reason="Finished",
+                              snapshot_id=snapshot["id"])
+        self.convert(waiter["id"])
+        self.convert(target["id"])
+        catalog = self.catalog(waiter)
+        queue = self.project.kernel_queues
+
+        def projected():
+            def query(request):
+                return query_queue(queue, request["queue"], "operator",
+                                   query=request["query"],
+                                   cursor=request.get("cursor"))
+            return project_ready(
+                catalog, role=f"role:{ROLE}", capacity_limit=1, limit=10,
+                queue_query=query, schema=SCHEMA, replay_budget=1,
+                object_wait_chain_limit=4,
+                snapshot_lookup=self.project.snapshots.binding,
+                writer_roles=frozenset({ROLE}))
+
+        before = projected()
+        store_directory = self.project.root / "work-items"
+        retired_directory = self.project.root / "work-items-retired"
+        store_directory.rename(retired_directory)
+        try:
+            after = projected()
+        finally:
+            if store_directory.exists():
+                shutil.rmtree(store_directory)
+            retired_directory.rename(store_directory)
+
+        self.assertEqual(after, before)
+        self.assertEqual([(row["id"], row["status"]) for row in after["items"]],
+                         [(waiter["id"], "blocked")])
+        self.assertEqual(after["wait_outcomes"]["due"], 1)
 
     def test_terminal_object_target_makes_waiter_ready_like_store(self):
         target = self.add_item("object-done-target")
