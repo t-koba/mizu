@@ -823,12 +823,15 @@ an explicit event reference that preserves any carried delivery binding (a
 blocked predecessor may reopen or resume, clearing its wait without proof), one
 doing-to-doing retained-snapshot delivery binding built from a trusted snapshot
 projection, one same-revision deadline,
-code-change or object-resolution wait overlay on a doing item, one
-doing-to-blocked transition carrying any of those waits in the same message,
-one transition resolving an inline blocked code-change or object wait with its
-exact proof bundle, and one dropped transition that is its own completion.
-Object resolution evidence is the replayed terminal digest of the queue's
-target projection; the store's record digest does not transfer to the queue.
+code-change, object-resolution or outside-fact wait overlay on a doing item,
+one doing-to-blocked transition carrying any of those waits in the same
+message, one transition resolving an inline blocked code-change, object or
+outside-fact wait with its exact proof bundle, and one dropped transition that
+is its own completion. Object resolution evidence is the replayed terminal
+digest of the queue's target projection; the store's record digest does not
+transfer to the queue. Outside-fact resolution evidence names the exact
+host/operator message in the waited queue; the reader verifies its author,
+body and availability.
 Exact retries return the committed queue timestamp;
 transition or blocked reasons use the store's nonblank 4000-character rule;
 receipt-routed waits, target history and cycles, snapshot retention and

@@ -3,7 +3,7 @@
 It appends the immutable seed, nonterminal doing/open transitions (including
 an ordinary reopen or resume from blocked), a
 doing-to-doing retained-snapshot delivery binding, a same-revision deadline,
-code-change or object-resolution wait overlay on a doing item, a
+code-change, object-resolution or outside-fact wait overlay on a doing item, a
 doing-to-blocked transition whose
 wait travels in the same message, a single transition resolving an inline
 blocked wait, a done transition carrying its completion proof inline, and a
@@ -17,6 +17,7 @@ from __future__ import annotations
 import datetime as dt
 import hashlib
 import json
+import re
 from pathlib import Path
 
 from convert_work import (
@@ -24,6 +25,7 @@ from convert_work import (
     IDENTIFIER,
     ITEM_ID,
     MAX_REVISIONS,
+    MESSAGE_ID,
     WAIT_RESOLUTION_REASON,
     ConversionError,
     canonical,
@@ -40,6 +42,9 @@ from work_completion_evidence import (
     validate_attestation,
 )
 import work_view
+
+
+QUEUE_NAME = re.compile(r"[a-z][a-z0-9_-]{0,62}\Z")
 
 
 def _item_id(actor: str, idempotency_key: str) -> str:
@@ -112,8 +117,19 @@ def _normalized_wait(wait: object) -> dict:
                 "an object resolution wait requires exactly kind and a work-item subject")
         return {"kind": "object_resolved",
                 "subject": {"type": "work_item", "id": subject["id"]}}
+    if kind == "outside_fact":
+        queue = wait.get("queue")
+        observation = wait.get("observation")
+        if (set(wait) != {"kind", "queue", "observation"}
+                or not isinstance(queue, str) or QUEUE_NAME.fullmatch(queue) is None
+                or not isinstance(observation, str) or not observation.strip()
+                or len(observation) > 16384 or "\x00" in observation):
+            raise ConversionError(
+                "an outside-fact wait requires exactly kind, a queue and an observation")
+        return {"kind": "outside_fact", "queue": queue,
+                "observation": observation}
     raise ConversionError(
-        "a work-item wait must be a deadline, code_change or object_resolved wait")
+        "a work-item wait must be a deadline, code_change, object_resolved or outside_fact wait")
 
 
 def _previous_delivery(previous: dict):
@@ -562,8 +578,9 @@ def append_wait(queue, schema: dict, *, previous: dict,
 
     The item stays ``doing`` and no blocked transition is attempted. Waits are
     accepted only in normalized form; a code-change digest is a trusted
-    projection of the published baseline, and an object subject is an exact
-    work-item identity. Target history, cycles and retention stay the store's
+    projection of the published baseline, an object subject is an exact
+    work-item identity, and an outside-fact wait names its queue and the exact
+    observation text. Target history, cycles and retention stay the store's
     authority until cutover.
     """
     if not isinstance(previous, dict):
@@ -640,6 +657,15 @@ def _checked_resolution_evidence(wait: dict, evidence: object) -> dict:
             raise ConversionError(
                 "code-change resolution requires changed snapshot evidence")
         return evidence
+    if kind == "outside_fact":
+        if (set(evidence) != {"queue", "message_id"}
+                or evidence.get("queue") != wait.get("queue")
+                or not isinstance(evidence.get("queue"), str)
+                or not isinstance(evidence.get("message_id"), str)
+                or MESSAGE_ID.fullmatch(evidence["message_id"]) is None):
+            raise ConversionError(
+                "outside-fact resolution requires its exact queue and message")
+        return evidence
     subject = wait.get("subject")
     if (set(evidence) != {"event", "digest", "rev", "state"}
             or not isinstance(subject, dict)
@@ -679,8 +705,10 @@ def append_resolution(queue, schema: dict, *, previous: dict,
     if previous.get("status") != "blocked":
         raise ConversionError("wait resolutions require a blocked item")
     wait = previous.get("wait")
-    if not isinstance(wait, dict) or wait.get("kind") not in ("code_change", "object_resolved"):
-        raise ConversionError("only code-change and object waits can be resolved locally")
+    if not isinstance(wait, dict) or wait.get("kind") not in (
+            "code_change", "object_resolved", "outside_fact"):
+        raise ConversionError(
+            "only code-change, object or outside-fact waits can be resolved locally")
     if type(expected_rev) is not int or expected_rev < 1:
         raise ConversionError("previous work-item revision is invalid")
     if previous.get("rev") != expected_rev:
@@ -736,8 +764,11 @@ def append_resolution(queue, schema: dict, *, previous: dict,
         lambda *args: None)
     if bundle is None or bundle["evidence"] != evidence:
         raise ConversionError("wait resolution bundle does not match its evidence")
+    refs = [previous_event_id]
+    if wait["kind"] == "outside_fact":
+        refs.append(evidence["message_id"])
     message = queue.append(
-        "work", body, "role:" + actor, refs=[previous_event_id],
+        "work", body, "role:" + actor, refs=refs,
         id=_message_id(item, record["rev"], "transition"),
         now=record["updated_at"],
     )
@@ -751,7 +782,7 @@ def append_blocked(queue, schema: dict, *, previous: dict,
                    previous_event_id: str, expected_rev: int, actor: str,
                    wait: dict, reason: str | None = None,
                    now: str | None = None) -> dict:
-    """Append one blocked transition with a deadline, code-change or object wait.
+    """Append one blocked transition with a local or outside-fact wait.
 
     The transition itself carries the canonical wait payload, so a crash can
     never publish a blocked revision without its wait. Archive conversion keeps

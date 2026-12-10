@@ -291,6 +291,62 @@ class WorkWriterTests(DevelopmentWorkFixture):
         self.assertEqual(json.loads(view["delivery"]), binding_store["delivery"])
         self.assertEqual(resolved["record"]["delivery"], binding_store["delivery"])
 
+    def test_outside_fact_resolution_binds_its_notice(self):
+        observation = "Release installed"
+        notice = self.project.kernel_queues.append(
+            "notices", {"body": observation}, "host")
+        waiter = self.project.work_items.create(
+            actor="worker", idempotency_key="outside-resolution",
+            title="Outside resolution")["record"]["work_item"]
+        self.project.work_items.transition(
+            waiter["id"], expected_rev=1, status="doing", actor="worker")
+        seed = work_writer.append_seed(
+            self.project.kernel_queues, SCHEMA, actor="worker",
+            idempotency_key="outside-resolution", title="Outside resolution",
+            now=waiter["created_at"])
+        view = work_view.project(self.messages(), SCHEMA)[0]
+        doing = work_writer.append_transition(
+            self.project.kernel_queues, SCHEMA, previous=view,
+            previous_event_id=seed["message"]["id"], expected_rev=1,
+            status="doing", actor="worker")
+        view = work_view.project(self.messages(), SCHEMA)[0]
+        blocked = work_writer.append_blocked(
+            self.project.kernel_queues, SCHEMA, previous=view,
+            previous_event_id=doing["message"]["id"], expected_rev=2,
+            actor="worker", reason="Wait for release",
+            wait={"kind": "outside_fact", "queue": "notices",
+                  "observation": observation})
+        evidence = {"queue": "notices", "message_id": notice["id"]}
+        blocked_view = work_view.project(self.messages(), SCHEMA)[0]
+        resolved = work_writer.append_resolution(
+            self.project.kernel_queues, SCHEMA, previous=blocked_view,
+            previous_event_id=blocked["message"]["id"], expected_rev=3,
+            actor="worker", evidence=evidence)
+        lookup = {notice["id"]: notice}.get
+        view = work_view.project(self.messages(), SCHEMA,
+                                 message_lookup=lookup)[0]
+        self.assertEqual((view["rev"], view["status"], view.get("wait")),
+                         (4, "open", None))
+        self.assertEqual(view["wait_resolution"]["evidence"], evidence)
+        self.assertEqual(resolved["message"]["refs"],
+                         [blocked["message"]["id"], notice["id"]])
+        retry = work_writer.append_resolution(
+            self.project.kernel_queues, SCHEMA, previous=blocked_view,
+            previous_event_id=blocked["message"]["id"], expected_rev=3,
+            actor="worker", evidence=evidence,
+            now="2036-01-02T00:00:00+00:00")
+        self.assertEqual(retry["message"], resolved["message"])
+        self.assertEqual(retry["record"], resolved["record"])
+
+        for evidence in ({"queue": "notices", "message_id": "bad"},
+                         {"queue": "questions", "message_id": notice["id"]}):
+            with self.subTest(evidence=evidence), self.assertRaises(
+                    convert_work.ConversionError):
+                work_writer.append_resolution(
+                    self.project.kernel_queues, SCHEMA, previous=blocked_view,
+                    previous_event_id=blocked["message"]["id"], expected_rev=3,
+                    actor="worker", evidence=evidence)
+
     def test_wait_resolution_refuses_invalid_requests_before_append(self):
         seed = work_writer.append_seed(
             self.project.kernel_queues, SCHEMA, actor="worker",
