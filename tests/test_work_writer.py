@@ -1,4 +1,4 @@
-"""Stage-3 proof: the first live writer appends a replayable work-item seed."""
+"""Stage-3 proof: the live writer appends replayable work-item seeds and transitions."""
 import json
 import sys
 import tomllib
@@ -20,7 +20,7 @@ import work_view
 import work_writer
 
 
-class SeedWriterTests(DevelopmentWorkFixture):
+class WorkWriterTests(DevelopmentWorkFixture):
     def messages(self):
         return work_view.read_global_messages(
             lambda query: query_queue(
@@ -66,6 +66,131 @@ class SeedWriterTests(DevelopmentWorkFixture):
         self.assertEqual(view["body"], stored["description"])
         self.assertEqual(view["scope"], stored["scope"])
         self.assertEqual(view["created_at"], stored["created_at"])
+
+    def test_transition_matches_store_and_replays(self):
+        stored_seed = self.project.work_items.create(
+            actor="worker", idempotency_key="transition-key",
+            title="Transition title", origin="insight:456",
+            description="Transition description", scope="Transition scope",
+        )["record"]["work_item"]
+        stored_current = self.project.work_items.transition(
+            stored_seed["id"], expected_rev=1, status="doing",
+            actor="worker", reason="start work",
+        )
+        seed = work_writer.append_seed(
+            self.project.kernel_queues, SCHEMA, actor="worker",
+            idempotency_key="transition-key", title="Transition title",
+            origin="insight:456", description="Transition description",
+            scope="Transition scope", now=stored_seed["created_at"],
+        )
+        previous = work_view.project(self.messages(), SCHEMA)[0]
+        written = work_writer.append_transition(
+            self.project.kernel_queues, SCHEMA, previous=previous,
+            previous_event_id=seed["message"]["id"], expected_rev=1,
+            status="doing", actor="worker", reason="start work",
+            now=stored_current["updated_at"],
+        )
+        expected_body = convert_work.chain_body(
+            stored_current, stored_seed["id"], 2, "transition", SCHEMA,
+            previous=stored_seed, status="doing", reason="start work",
+        )
+        self.assertEqual(written["message"]["body"], expected_body)
+        self.assertEqual(written["message"]["author"], "role:worker")
+        self.assertEqual(written["message"]["refs"], [seed["message"]["id"]])
+
+        current = work_view.project(self.messages(), SCHEMA)[0]
+        self.assertEqual(current["rev"], 2)
+        self.assertEqual(current["status"], "doing")
+        self.assertEqual(current["holder"], "role:worker")
+        self.assertEqual(current["reason"], "start work")
+        self.assertEqual(current["title"], stored_current["title"])
+        self.assertEqual(current["body"], stored_current["description"])
+        self.assertEqual(current["scope"], stored_current["scope"])
+        self.assertEqual(current["created_at"], stored_current["created_at"])
+
+        retry = work_writer.append_transition(
+            self.project.kernel_queues, SCHEMA, previous=previous,
+            previous_event_id=seed["message"]["id"], expected_rev=1,
+            status="doing", actor="worker", reason="start work",
+            now=stored_current["updated_at"],
+        )
+        self.assertEqual(retry["message"], written["message"])
+        self.assertEqual(len(self.messages()), 2)
+
+    def test_open_transition_matches_store_scope_change(self):
+        stored_seed = self.project.work_items.create(
+            actor="worker", idempotency_key="open-key", title="Open title",
+            scope="Initial scope",
+        )["record"]["work_item"]
+        stored_doing = self.project.work_items.transition(
+            stored_seed["id"], expected_rev=1, status="doing",
+            actor="worker", reason="start",
+        )
+        seed = work_writer.append_seed(
+            self.project.kernel_queues, SCHEMA, actor="worker",
+            idempotency_key="open-key", title="Open title",
+            scope="Initial scope", now=stored_seed["created_at"],
+        )
+        doing_view = work_view.project(self.messages(), SCHEMA)[0]
+        doing = work_writer.append_transition(
+            self.project.kernel_queues, SCHEMA, previous=doing_view,
+            previous_event_id=seed["message"]["id"], expected_rev=1,
+            status="doing", actor="worker", reason="start",
+            now=stored_doing["updated_at"],
+        )
+        stored_open = self.project.work_items.transition(
+            stored_seed["id"], expected_rev=2, status="open", actor="worker",
+            reason="narrow scope", scope="Narrowed scope",
+        )
+        current = work_view.project(self.messages(), SCHEMA)[0]
+        written = work_writer.append_transition(
+            self.project.kernel_queues, SCHEMA, previous=current,
+            previous_event_id=doing["message"]["id"], expected_rev=2,
+            status="open", actor="worker", reason="narrow scope",
+            scope="Narrowed scope", now=stored_open["updated_at"],
+        )
+        expected_body = convert_work.chain_body(
+            stored_open, stored_seed["id"], 3, "transition", SCHEMA,
+            previous=stored_doing, status="open", reason="narrow scope",
+        )
+        self.assertEqual(written["message"]["body"], expected_body)
+        opened = work_view.project(self.messages(), SCHEMA)[0]
+        self.assertEqual(opened["rev"], 3)
+        self.assertEqual(opened["status"], "open")
+        self.assertIsNone(opened.get("holder"))
+        self.assertEqual(opened["scope"], "Narrowed scope")
+        self.assertEqual(opened["reason"], "narrow scope")
+
+    def test_scope_change_without_reason_fails_before_append(self):
+        seed = work_writer.append_seed(
+            self.project.kernel_queues, SCHEMA, actor="worker",
+            idempotency_key="scope", title="Scope", scope="Initial scope")
+        previous = work_view.project(self.messages(), SCHEMA)[0]
+        before = self.project.kernel_queues._stored_head("work")
+        with self.assertRaises(convert_work.ConversionError):
+            work_writer.append_transition(
+                self.project.kernel_queues, SCHEMA, previous=previous,
+                previous_event_id=seed["message"]["id"], expected_rev=1,
+                status="doing", actor="worker", scope="Changed scope")
+        self.assertEqual(self.project.kernel_queues._stored_head("work"), before)
+
+    def test_transition_rejects_stale_revision_before_append(self):
+        seed = work_writer.append_seed(
+            self.project.kernel_queues, SCHEMA, actor="worker",
+            idempotency_key="stale", title="Stale")
+        previous = work_view.project(self.messages(), SCHEMA)[0]
+        before = self.project.kernel_queues._stored_head("work")
+        with self.assertRaises(convert_work.ConversionError):
+            work_writer.append_transition(
+                self.project.kernel_queues, SCHEMA, previous=previous,
+                previous_event_id=seed["message"]["id"], expected_rev=2,
+                status="doing", actor="worker", reason="stale")
+        with self.assertRaises(convert_work.ConversionError):
+            work_writer.append_transition(
+                self.project.kernel_queues, SCHEMA, previous=previous,
+                previous_event_id="0" * 32, expected_rev=1,
+                status="doing", actor="worker", reason="wrong predecessor")
+        self.assertEqual(self.project.kernel_queues._stored_head("work"), before)
 
     def test_conflicting_retry_fails_closed(self):
         work_writer.append_seed(

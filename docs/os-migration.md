@@ -815,8 +815,9 @@ but does not select the role's completion policy or verify retained snapshot
 acceptance/CI. The [development work policy](../examples/development/policies/messages.md#work)
 defines that contract; a queue-backed writer must enforce the same evidence
 bindings before cutover. The userland `work_writer.py` appends immutable seeds
-with the store's actor-scoped identity and converter validation; transition,
-wait and completion writes remain store-backed.
+with the store's actor-scoped identity and converter validation, and appends
+one nonterminal doing/open transition from an exact replayed predecessor with
+an explicit event reference; wait and completion writes remain store-backed.
 
 Store-retirement tests separately run the queue-backed consumers with the
 dedicated `work-items` directory moved aside:

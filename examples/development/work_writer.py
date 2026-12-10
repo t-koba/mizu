@@ -1,8 +1,8 @@
-"""Authoritative queue writer for new work-item seeds.
+"""Authoritative queue writer for live work-item events.
 
-This is the first live-writer slice. It validates and appends one immutable
-``item`` event through the declared ``work`` queue; transitions, waits and
-completion remain store-backed until their writer slices land.
+This is the first live-writer slice. It validates and appends immutable
+``item`` and nonterminal ``transition`` events through the declared ``work``
+queue; waits and completion remain store-backed until their slices land.
 """
 from __future__ import annotations
 
@@ -18,6 +18,7 @@ from convert_work import (
     timestamp,
     validate_seed,
 )
+import work_view
 
 
 def _item_id(actor: str, idempotency_key: str) -> str:
@@ -30,10 +31,10 @@ def _item_id(actor: str, idempotency_key: str) -> str:
     return "wi_" + digest[:32]
 
 
-def _message_id(item: str) -> str:
-    digest = hashlib.sha256(canonical(["live-work-item", item, 1, "item"])).hexdigest()
+def _message_id(item: str, rev: int = 1, kind: str = "item") -> str:
+    digest = hashlib.sha256(canonical(["live-work-item", item, rev, kind])).hexdigest()
     identifier = digest[:32]
-    if chain_event_version(item, 1, "item", identifier):
+    if chain_event_version(item, rev, kind, identifier):
         raise ConversionError("live work-item event identity collides with an archive identity")
     return identifier
 
@@ -41,7 +42,7 @@ def _message_id(item: str) -> str:
 def _stamp(value: str | None) -> str:
     if value is None:
         return dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
-    return timestamp(value, "work-item seed created_at").isoformat(timespec="seconds")
+    return timestamp(value, "work-item timestamp").isoformat(timespec="seconds")
 
 
 def append_seed(queue, schema: dict, *, actor: str, idempotency_key: str,
@@ -82,3 +83,77 @@ def append_seed(queue, schema: dict, *, actor: str, idempotency_key: str,
         id=_message_id(item), now=created_at,
     )
     return {"item": seed, "message": message}
+
+
+def append_transition(queue, schema: dict, *, previous: dict,
+                      previous_event_id: str, expected_rev: int,
+                      status: str, actor: str, reason: str | None = None,
+                      scope: str | None = None, now: str | None = None) -> dict:
+    """Append one nonterminal transition after an exact replayed predecessor.
+
+    ``previous`` is the current item projected by ``work_view`` and
+    ``previous_event_id`` is its live tail. This slice supports ``doing`` and
+    ``open`` transitions without waits or completion; the store remains the
+    authority until the later cutover.
+    """
+    if not isinstance(previous, dict):
+        raise ConversionError("invalid previous work item")
+    item = previous.get("item")
+    if not isinstance(item, str):
+        raise ConversionError("previous work item has no identity")
+    if not isinstance(previous.get("title"), str):
+        raise ConversionError("previous work item has no title")
+    if previous.get("kind") not in ("item", "transition"):
+        raise ConversionError("previous work item is not an item or transition view")
+    if previous.get("status") not in ("open", "doing"):
+        raise ConversionError("only open or doing items support this transition")
+    if type(expected_rev) is not int or expected_rev < 1:
+        raise ConversionError("previous work-item revision is invalid")
+    if previous.get("rev") != expected_rev:
+        raise ConversionError("previous work-item revision does not match")
+    if status not in ("doing", "open"):
+        raise ConversionError("only nonterminal doing/open transitions are supported")
+    if not isinstance(actor, str) or ROLE.fullmatch(actor) is None:
+        raise ConversionError("invalid work-item actor")
+    if reason is not None and not isinstance(reason, str):
+        raise ConversionError("invalid work-item reason")
+    if (scope is not None and scope != previous.get("scope")
+            and (reason is None or not reason.strip())):
+        raise ConversionError("a scope change requires a reason")
+    previous_kind = "item" if expected_rev == 1 else "transition"
+    if previous_event_id != _message_id(item, expected_rev, previous_kind):
+        raise ConversionError("previous event does not match the replayed revision")
+
+    record = {
+        "title": previous["title"],
+        "status": status,
+        "rev": expected_rev + 1,
+        "holder": actor if status == "doing" else None,
+        "updated_at": _stamp(now),
+        "reason": reason,
+        "delivery_schema": 1,
+        "delivery": None,
+    }
+    if "body" in previous:
+        record["description"] = previous["body"]
+    if scope is not None:
+        record["scope"] = scope
+    elif "scope" in previous:
+        record["scope"] = previous["scope"]
+    if "smoke_refs" in previous:
+        record["smoke_refs"] = previous["smoke_refs"]
+
+    # The replayed view carries the canonical delivery text; the converter
+    # compares store-shaped decoded values, so decode only that field here.
+    body_previous = dict(previous)
+    if "delivery_schema" in body_previous:
+        body_previous["delivery"] = work_view.delivery_value(body_previous)
+    body = chain_body(record, item, record["rev"], "transition", schema,
+                      previous=body_previous, status=status, reason=reason)
+    work_view.check_transition_effect(previous, body)
+    message = queue.append(
+        "work", body, "role:" + actor, refs=[previous_event_id],
+        id=_message_id(item, record["rev"], "transition"),
+        now=record["updated_at"],
+    )
+    return {"item": item, "record": record, "message": message}

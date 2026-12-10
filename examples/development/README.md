@@ -540,8 +540,12 @@ nothing here specially.
   actor=..., idempotency_key=..., title=..., ...)` validates a new seed with
   the converter's rules, derives the same actor-scoped item identity as the
   store, omits the host-only `created_at` field from the live event, and
-  appends the `item` message idempotently. It is not wired into runtime;
-  transitions, waits, completion and the cutover remain store-backed.
+  appends the `item` message idempotently. `append_transition(...,
+  previous=..., previous_event_id=..., expected_rev=..., status=..., ...)`
+  appends one nonterminal doing/open transition from the replayed predecessor,
+  references that exact live event, and uses the converter's body rules. It is
+  not wired into runtime; waits, completion and the cutover remain
+  store-backed.
 - `work_view.py` is the operator-run proof reader for those messages:
   `python3 examples/development/work_view.py PROJECT [--pages N] [--status STATE]`,
   `python3 examples/development/work_view.py PROJECT --catalog [--pages N] [--item wi_<32hex>]`,

@@ -856,6 +856,11 @@ def _parse_delivery(body: dict) -> tuple[bool, dict | None]:
     return (True, value)
 
 
+def delivery_value(body: dict) -> dict | None:
+    """Decode one explicit delivery representation; null means no binding."""
+    return _parse_delivery(body)[1]
+
+
 def checked_delivery_binding(current: dict, body: dict, *, snapshot_lookup,
                              is_reopening: bool = False,
                              author: str | None = None) -> dict | None:
