@@ -120,16 +120,19 @@ def opening(project, role_name: str) -> list[dict]:
     """Project due queue messages for one role's unit opening.
 
     ``queue_opening_messages`` selects pending rows per queue. Referenced
-    bodies are added context: at most ``queue_opening_ref_bytes`` of unique
-    due, readable bodies are examined and embedded across the opening, each
-    body once and never one already delivered to the reader. Exact ``refs`` ids
-    stay visible; ``message_read`` retrieves any omitted body. A queue that
-    cannot be read is listed with its error instead of a count.
+    bodies are added context under two separate limits, each at most
+    ``queue_opening_ref_bytes``: immutable message-record bytes loaded
+    (including metadata, charged even for delayed refs) and JSON body bytes
+    embedded. An oversized record is refused before load and leaves an exact-id
+    budget stub without spending read bytes; only due, readable bodies are
+    embedded, each once and never one already delivered to the reader. Exact
+    ``refs`` ids stay visible; ``message_read`` retrieves any omitted body. A
+    queue that cannot be read is listed with its error instead of a count.
     """
     store = project.kernel_queues
     message_limit = project.config.limits.queue_opening_messages
-    state = {"remaining": project.config.limits.queue_opening_ref_bytes,
-             "examined": project.config.limits.queue_opening_ref_bytes,
+    state = {"embedded_remaining": project.config.limits.queue_opening_ref_bytes,
+             "read_remaining": project.config.limits.queue_opening_ref_bytes,
              "shown": {}}
     rows = []
     actor = principal(role_name)
@@ -161,9 +164,12 @@ def _with_thread(store, message: dict, actor: str, state: dict) -> dict:
 
     A prior-delivered, duplicate or over-budget body is represented only by
     its exact message id and an omission reason. Future or unreadable refs stay
-    withheld without a stub. Each fetched body is charged against the reference
-    budget; once it is exhausted expansion stops, the parent is marked
-    ``refers_truncated`` and its exact ``refs`` ids remain.
+    withheld without a body. Each loaded record is charged by its actual file
+    bytes against the read budget, even when delayed, and each embedded body
+    by its JSON bytes against the separate embedded budget. An oversized
+    record is refused without reading; that refusal does not consume read
+    bytes, so later refs may still fit. Once either budget is actually spent,
+    later refs stay unexamined and the parent is marked ``refers_truncated``.
     """
     refers = []
     for ref in message.get("refs") or ():
@@ -172,7 +178,7 @@ def _with_thread(store, message: dict, actor: str, state: dict) -> dict:
             if reason != "unavailable":
                 refers.append({"id": ref, "body_omitted": reason})
             continue
-        if state["remaining"] <= 0 or state["examined"] <= 0:
+        if state["embedded_remaining"] <= 0 or state["read_remaining"] <= 0:
             # Keep the reasons already established for earlier refs; the
             # remaining ids are still named by the parent's exact ``refs``.
             truncated = {**message, "refers_truncated": True}
@@ -180,32 +186,52 @@ def _with_thread(store, message: dict, actor: str, state: dict) -> dict:
                 truncated["refers"] = refers
             return truncated
         try:
-            referred = store.message(ref, actor)
+            info = store.peek_ref(ref, actor, max_bytes=state["read_remaining"])
         except (Denied, OSError, ValueError):
             state["shown"][ref] = "unavailable"
             continue
-        if "body" not in referred:
+        if not isinstance(info, dict) or type(info.get("size_refused")) is not bool:
+            state["shown"][ref] = "unavailable"
+            state["read_remaining"] = 0
+            continue
+        if info["size_refused"]:
+            # The target id was already named by the parent's exact refs; do
+            # not expose its body or deadline when the bounded read is refused.
+            state["shown"][ref] = "budget"
+            refers.append({"id": ref, "body_omitted": "budget"})
+            continue
+        charged = info.get("record_bytes")
+        if type(charged) is not int or charged < 0 or charged > state["read_remaining"]:
+            state["shown"][ref] = "unavailable"
+            state["read_remaining"] = 0
+            continue
+        # Charge actual record bytes even when the loaded body is delayed.
+        state["read_remaining"] = max(0, state["read_remaining"] - charged)
+        record = info.get("record")
+        if record is None or info.get("due") is not True:
             state["shown"][ref] = "unavailable"
             continue
-        # The budget also bounds work: a body fetched to decide whether it fits
-        # is charged even when it is not embedded.
-        size = _body_size(referred["body"])
-        state["examined"] = max(0, state["examined"] - size)
+        if not isinstance(record, dict) or "body" not in record:
+            state["shown"][ref] = "unavailable"
+            continue
+        # The embedded budget also bounds work: bodies are charged by JSON
+        # bytes, while reads above are charged by immutable record bytes.
+        size = _body_size(record["body"])
         try:
-            if store.delivered(referred["queue"], referred["seq"], actor):
+            if store.delivered(record["queue"], record["seq"], actor):
                 state["shown"][ref] = "previously_delivered"
                 refers.append({"id": ref, "body_omitted": "previously_delivered"})
                 continue
         except (Denied, OSError, ValueError):
             state["shown"][ref] = "unavailable"
             continue
-        if size > state["remaining"]:
+        if size > state["embedded_remaining"]:
             state["shown"][ref] = "budget"
             refers.append({"id": ref, "body_omitted": "budget"})
             continue
-        state["remaining"] -= size
+        state["embedded_remaining"] -= size
         state["shown"][ref] = "already_in_opening"
-        refers.append(referred)
+        refers.append(record)
     return {**message, "refers": refers} if refers else message
 
 

@@ -157,12 +157,20 @@ explicitly with a cursor.
   to another wakes that message's author (when the author is a role that may
   read the reply), whatever the queue's `wake` list says. A unit opening may
   embed due, readable referenced bodies as context, each once and none already
-  delivered, within the deployment's reference budget; the same budget bounds
-  the bodies examined, so once it is spent later refs stay unexamined and the
-  parent is marked `refers_truncated`. Exact `refs` ids remain visible, and
-  `message_read(id)` retrieves an omitted body. Future or
-  unreadable refs remain withheld. When the final serialized opening would
-  exceed the selected driver's local prompt cap, the dispatch trims only
+  delivered, within the deployment's reference budget; the read budget bounds
+  the immutable message-record bytes loaded through a bounded lookup under
+  the queue lock (body plus id, queue, seq and other metadata, so metadata
+  counts toward read I/O), while a separate embedded-body budget, never larger
+  than the configured value, bounds body bytes embedded; these limits are
+  separate, not additive. A record larger than the remaining read budget is
+  refused without loading and becomes an exact-id `budget` stub without
+  consuming read bytes, so later refs may still fit. A loaded delayed record
+  still charges its record bytes while its body stays withheld without credit.
+  Once either budget is actually spent later refs stay unexamined and the
+  parent is marked `refers_truncated`.
+  Exact `refs` ids remain visible, and `message_read(id)` retrieves an omitted
+  body. Future or unreadable refs remain withheld. When the final serialized
+  opening would exceed the selected driver's local prompt cap, the dispatch trims only
   queued bodies -- referenced bodies first, then newest top-level bodies so
   the oldest due messages fit first -- replacing each body with
   `body_omitted: "prompt_budget"` while keeping its exact `id`/`queue`/`seq`/`refs`

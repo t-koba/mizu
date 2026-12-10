@@ -68,7 +68,8 @@ from typing import Any, Iterator, Mapping, Sequence
 
 from ..errors import Busy, ConfigError, Denied, LimitExceeded
 from ..fs import (ATOMIC_WRITE_TEMP_PREFIX, atomic_write, canonical, digest, identifier,
-                  loads_finite, lock, mkdir, now as clock, rename_exclusive, safe_read, sync_dir)
+                  loads_finite, lock, mkdir, now as clock, rename_exclusive, safe_read,
+                  safe_read_info, sync_dir)
 
 #: Mechanism bounds: one MiB body (docs/kernel.md), pages of 64 capped at 512,
 #: bounded reference indexes and retention work per append/read.
@@ -3015,6 +3016,61 @@ class QueueStore:
                 self._write_delivery(message["queue"], message["seq"], actor, unit,
                                      stamp.isoformat(timespec="seconds"))
             return self._view(message)
+
+    def peek_ref(self, id: str, actor: str, *, max_bytes: int, now=None) -> dict:
+        """Bounded opening lookup for one referenced message record.
+
+        Under the queue lock, resolves id for actor and checks the
+        immutable message record file size before reading or parsing it,
+        via safe_read_info with the smaller of ``max_bytes`` and the
+        intrinsic message-record bound. Returns a dict with ``record``
+        (due view or None), ``record_bytes`` (actual file bytes loaded,
+        zero when refused), ``size_refused`` and ``due`` (None when size
+        prevented learning the deadline).
+
+        A delayed record is read only when its complete file fits the
+        remaining allowance; its bytes are charged, but its body is not
+        returned or credited. Readable due records return their view
+        (including replaced_by when replaced). Missing, unreadable,
+        removed or corrupt targets raise Denied without loading record
+        bytes, matching the opening unavailable path. Recovery completes
+        a committed operation before the lookup, as other reads do.
+        """
+        actor = self._actor(actor)
+        if type(max_bytes) is not int or max_bytes < 0:
+            raise Denied("reference read budget must be a non-negative integer")
+        stamp = _instant(now, "now") if now is not None else _instant(clock(), "now")
+        with self._locked(migrate=False):
+            message_id = _id(id, "message id")
+            pointer = self._id_pointer(message_id)
+            if pointer is None:
+                raise Denied(f"No message {message_id}")
+            queue, seq = pointer["queue"], pointer["seq"]
+            declaration = self._decl(queue)
+            if not allows(declaration.read, actor):
+                if self._present(self._body_path(queue, seq)):
+                    self._grant(queue, actor, write=False)
+                raise Denied(f"No message {message_id}")
+            self._maintain_operations(declaration, stamp)
+            name = self._relative(queue, "messages", f"{seq:020d}.json")
+            limit = min(max_bytes, MAX_MESSAGE_BYTES)
+            try:
+                raw, _ = safe_read_info(self.root, name, limit)
+            except LimitExceeded as exc:
+                if max_bytes >= MAX_MESSAGE_BYTES:
+                    raise Denied("Queue message exceeds its intrinsic record bound") from exc
+                return {"record": None, "record_bytes": 0,
+                        "size_refused": True, "due": None}
+            message = loads_finite(raw, object_pairs_hook=_unique_retention_keys)
+            if (not isinstance(message, Mapping) or message.get("queue") != queue
+                    or type(message.get("seq")) is not int or message["seq"] != seq):
+                raise Denied("Corrupt queue message")
+            record = dict(message)
+            if record.get("id") != message_id:
+                raise Denied("Message id index does not match its body")
+            due = self._due(record, stamp)
+            return {"record": self._view(record) if due else None,
+                    "record_bytes": len(raw), "size_refused": False, "due": due}
 
     def refs(self, id: str, direction: str, actor: str, *, cursor=None, limit=PAGE_DEFAULT,
              unit=None, now=None) -> dict:

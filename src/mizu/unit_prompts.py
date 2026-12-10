@@ -715,10 +715,11 @@ def prompt_for(context: Context) -> str:
     # is offered where appropriate, alongside the always-present, bounded
     # project-wide work-item page. `queues` states, per readable queue with
     # due undelivered messages, the count and selected pending
-    # `[limits] queue_opening_messages` messages per queue; unique referenced
-    # message-body JSON bytes examined and embedded follow
-    # `[limits] queue_opening_ref_bytes`. Bodies beyond the driver's local
-    # prompt cap trim to exact-id `body_omitted: "prompt_budget"` stubs
+    # `[limits] queue_opening_messages` messages per queue; referenced-message
+    # record bytes loaded (including metadata) and body JSON bytes embedded
+    # each follow `[limits] queue_opening_ref_bytes`. Delayed records charge
+    # read bytes but their bodies stay withheld. Bodies beyond the driver's
+    # local prompt cap trim to exact-id `body_omitted: "prompt_budget"` stubs
     # (referenced first, then newest); only serialized bodies are credited.
     # `recent_snapshots` follow `[limits] prompt_snapshots`; exact snapshot
     # references are always pinned.
@@ -806,8 +807,9 @@ def prompt_delta_for(context: Context, *, grant_transition: dict | None = None,
     first, volatile ready-work age, run identity and clock last) so
     repeated prompts preserve as much identical prefix as possible.
     Bounds: selected pending queue messages follow
-    ``[limits] queue_opening_messages`` and unique referenced message-body
-    JSON bytes across the opening follow ``[limits] queue_opening_ref_bytes``;
+    ``[limits] queue_opening_messages``; referenced-message record bytes read
+    (including metadata) and JSON body bytes embedded each follow
+    ``[limits] queue_opening_ref_bytes``;
     the work-item page follows ``[limits] work_items_prompt`` and includes its
     overflow count, cursor and truncation.
     ``session_delta_details=elide`` replaces bulky previews with exact read

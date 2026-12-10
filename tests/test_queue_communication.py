@@ -438,13 +438,10 @@ class QueueFactsTests(QueueFixture):
 
     def test_exact_fit_referred_body_is_handed_over_before_truncation(self):
         body = {"n": "abcdef"}
-        budget = len(json.dumps(body, ensure_ascii=True).encode("utf-8"))
-        limits = dataclasses.replace(self.config.limits, queue_opening_messages=2,
-                                     queue_opening_ref_bytes=budget)
         roles = dict(self.config.roles)
         roles["worker"] = dataclasses.replace(
             roles["worker"], capabilities=(*roles["worker"].capabilities, "queues"))
-        config = dataclasses.replace(self.config, roles=roles, limits=limits)
+        config = dataclasses.replace(self.config, roles=roles)
         self.project = Project(config, self.project.name)
         store = self.project.kernel_queues
         store.append("answers", {"title": "filler-1"}, "operator")
@@ -455,6 +452,17 @@ class QueueFactsTests(QueueFixture):
         store.append("notes", {"title": "first"}, "operator",
                      refs=[first["id"], second["id"]])
         store.append("notes", {"title": "second"}, "operator", refs=[first["id"]])
+        # The read budget counts immutable record bytes (body plus metadata),
+        # so the exact-fit budget is the first record's file bytes, not just
+        # its body JSON bytes. Measure it via the bounded lookup.
+        budget = store.peek_ref(first["id"], "role:worker",
+                                max_bytes=1024 * 1024)["record_bytes"]
+        self.assertGreater(budget, len(json.dumps(body, ensure_ascii=True).encode("utf-8")))
+        config = dataclasses.replace(
+            config, limits=dataclasses.replace(
+                config.limits, queue_opening_messages=2,
+                queue_opening_ref_bytes=budget))
+        self.project.config = config
         prompts = []
 
         def reader(ctx, prompt, profile=None):
@@ -478,44 +486,134 @@ class QueueFactsTests(QueueFixture):
         embedded = [ref for message in notes for ref in message.get("refers", []) if "body" in ref]
         self.assertEqual(len(embedded), 1)
         self.assertEqual(sum(len(json.dumps(ref["body"]).encode("utf-8")) for ref in embedded),
-                         budget)
+                         len(json.dumps(body, ensure_ascii=True).encode("utf-8")))
+        # The embedded body fits, and its record consumed the read budget exactly.
+        self.assertLessEqual(
+            sum(len(json.dumps(ref["body"]).encode("utf-8")) for ref in embedded), budget)
+        self.assertEqual(store.peek_ref(
+            first["id"], "role:worker", max_bytes=1024 * 1024)["record_bytes"], budget)
         self.assertTrue(store.delivered("answers", first["seq"], "role:worker"))
         self.assertFalse(store.delivered("answers", second["seq"], "role:worker"))
         self.assertEqual(store.message(second["id"], "role:worker", unit="exact-read")["body"],
                          second_body)
 
-    def test_budget_stops_examining_after_one_over_budget_body(self):
-        big_body = {"x": "a" * 64}
-        small_body = {"x": "b"}
-        budget = len(json.dumps(big_body, ensure_ascii=True).encode("utf-8")) - 1
-        limits = dataclasses.replace(self.config.limits, queue_opening_messages=1,
-                                     queue_opening_ref_bytes=budget)
+    def test_delayed_ref_charges_read_budget_and_stays_withheld(self):
+        from mizu.fs import safe_read_info
+        import mizu.kernel.queues as queue_kernel
         roles = dict(self.config.roles)
         roles["worker"] = dataclasses.replace(
             roles["worker"], capabilities=(*roles["worker"].capabilities, "queues"))
-        config = dataclasses.replace(self.config, roles=roles, limits=limits)
+        config = dataclasses.replace(self.config, roles=roles)
         self.project = Project(config, self.project.name)
         store = self.project.kernel_queues
-        store.append("answers", {"title": "filler"}, "operator")
-        big = store.append("answers", big_body, "operator")
-        small = store.append("answers", small_body, "operator")
+        deadline = (dt.datetime.now(dt.timezone.utc) + dt.timedelta(days=1)).isoformat()
+        delayed = store.append("answers", {"title": "DELAYED"}, "operator",
+                               deliver_at=deadline)
+        small = store.append("answers", {"title": "s"}, "operator")
         store.append("notes", {"title": "parent"}, "operator",
-                     refs=[big["id"], small["id"]])
-        rows = queue_facts.opening(self.project, "worker")
+                     refs=[delayed["id"], small["id"]])
+        raw, _ = safe_read_info(
+            store.root, f"queues/answers/messages/{delayed['seq']:020d}.json", 1024 * 1024)
+        budget = len(raw)
+        delayed_info = store.peek_ref(delayed["id"], "role:worker", max_bytes=budget)
+        self.assertFalse(delayed_info["due"])
+        self.assertFalse(delayed_info["size_refused"])
+        self.assertIsNone(delayed_info["record"])
+        self.assertEqual(delayed_info["record_bytes"], budget)
+        real_safe_read_info = queue_kernel.safe_read_info
+        read_limits = []
+        read_lengths = []
+
+        def measured_read(root, name, maximum, *args, **kwargs):
+            read_limits.append(maximum)
+            data, info = real_safe_read_info(root, name, maximum, *args, **kwargs)
+            if "/messages/" in name:
+                read_lengths.append(len(data))
+            return data, info
+
+        config = dataclasses.replace(
+            config, limits=dataclasses.replace(
+                config.limits, queue_opening_messages=1,
+                queue_opening_ref_bytes=budget))
+        self.project.config = config
+        with patch.object(queue_kernel, "safe_read_info", side_effect=measured_read):
+            rows = queue_facts.opening(self.project, "worker")
         note = next(row for row in rows if row["queue"] == "notes")["messages"][0]
-        self.assertEqual(note["refs"], [big["id"], small["id"]])
-        # The first body alone exhausts the examination allowance, so its
-        # over-budget stub is the only reason established; the small sibling
-        # is never fetched even though its body would fit.
-        self.assertEqual(note["refers"],
-                         [{"id": big["id"], "body_omitted": "budget"}])
-        self.assertTrue(note["refers_truncated"])
+        self.assertEqual(note["refs"], [delayed["id"], small["id"]])
+        # The delayed record consumed the bounded read allowance; its body is
+        # withheld and the later sibling remains named but unexamined.
+        self.assertTrue(note.get("refers_truncated"))
+        self.assertNotIn("refers", note)
+        self.assertEqual(read_lengths, [budget])
+        self.assertEqual(sum(read_lengths), budget)
+        self.assertTrue(all(maximum <= budget for maximum in read_limits))
         queue_facts.deliver_opening(self.project, "worker", rows, "unit")
         self.assertTrue(store.delivered("notes", note["seq"], "role:worker"))
-        self.assertFalse(store.delivered("answers", big["seq"], "role:worker"))
+        self.assertFalse(store.delivered("answers", delayed["seq"], "role:worker"))
         self.assertFalse(store.delivered("answers", small["seq"], "role:worker"))
         self.assertEqual(store.message(small["id"], "role:worker", unit="exact-read")["body"],
-                         small_body)
+                         {"title": "s"})
+
+    def test_due_oversized_ref_is_stubbed_without_full_record_read(self):
+        from mizu.fs import safe_read_info
+        import mizu.kernel.queues as queue_kernel
+        roles = dict(self.config.roles)
+        roles["worker"] = dataclasses.replace(
+            roles["worker"], capabilities=(*roles["worker"].capabilities, "queues"))
+        config = dataclasses.replace(self.config, roles=roles)
+        self.project = Project(config, self.project.name)
+        store = self.project.kernel_queues
+        store.append("answers", {"title": "filler-1"}, "operator")
+        store.append("answers", {"title": "filler-2"}, "operator")
+        big = store.append("answers", {"x": "a" * 200}, "operator")
+        small = store.append("answers", {"x": "b"}, "operator")
+        big_raw, _ = safe_read_info(
+            store.root, f"queues/answers/messages/{big['seq']:020d}.json", 1024 * 1024)
+        small_raw, _ = safe_read_info(
+            store.root, f"queues/answers/messages/{small['seq']:020d}.json", 1024 * 1024)
+        big_bytes, small_bytes = len(big_raw), len(small_raw)
+        budget = big_bytes - 1
+        self.assertGreater(big_bytes, budget)
+        self.assertLessEqual(small_bytes, budget)
+        refused = store.peek_ref(big["id"], "role:worker", max_bytes=budget)
+        self.assertTrue(refused["size_refused"])
+        self.assertIsNone(refused["due"])
+        self.assertEqual(refused["record_bytes"], 0)
+        self.assertIsNone(refused["record"])
+        store.append("notes", {"title": "parent"}, "operator",
+                     refs=[big["id"], small["id"]])
+        config = dataclasses.replace(
+            config, limits=dataclasses.replace(
+                config.limits, queue_opening_messages=1,
+                queue_opening_ref_bytes=budget))
+        self.project.config = config
+        read_limits = []
+        read_lengths = []
+        real_safe_read_info = queue_kernel.safe_read_info
+
+        def measured_read(root, name, maximum, *args, **kwargs):
+            read_limits.append(maximum)
+            data, info = real_safe_read_info(root, name, maximum, *args, **kwargs)
+            if "/messages/" in name:
+                read_lengths.append(len(data))
+            return data, info
+
+        with patch.object(queue_kernel, "safe_read_info", side_effect=measured_read):
+            rows = queue_facts.opening(self.project, "worker")
+        note = next(row for row in rows if row["queue"] == "notes")["messages"][0]
+        self.assertEqual(note["refers"][0], {"id": big["id"], "body_omitted": "budget"})
+        self.assertEqual(note["refers"][1]["id"], small["id"])
+        self.assertEqual(note["refers"][1]["body"], {"x": "b"})
+        self.assertNotIn("refers_truncated", note)
+        self.assertTrue(all(maximum <= budget for maximum in read_limits))
+        self.assertEqual(read_lengths, [small_bytes])
+        self.assertLessEqual(sum(read_lengths), budget)
+        queue_facts.deliver_opening(self.project, "worker", rows, "unit")
+        self.assertTrue(store.delivered("notes", note["seq"], "role:worker"))
+        self.assertTrue(store.delivered("answers", small["seq"], "role:worker"))
+        self.assertFalse(store.delivered("answers", big["seq"], "role:worker"))
+        self.assertEqual(store.message(big["id"], "role:worker", unit="exact-read")["body"],
+                         {"x": "a" * 200})
 
     def test_future_dated_referred_body_is_withheld_until_due(self):
         """A future referred body stays out of openings and is credited once due."""
