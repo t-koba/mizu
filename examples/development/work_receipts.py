@@ -27,16 +27,24 @@ it never becomes pending.  The reader reports only the supplied replay
 Receipts for events no longer selected by the
 role's current route drop out, so an unsubscribe or source change does not keep
 them in the count.  Queue delivery remains a separate read fact.
+
+The read-only CLI takes ``--terminals`` (JSON lines of ``{payload, creator}``),
+``--receipts`` (JSON lines of receipt bodies) and ``--roles`` (a JSON object of
+role to ``{actions, sources}``), prints one report and exits nonzero when the
+report is unsupported.  It reads bounded files and writes nothing.
 """
 from __future__ import annotations
 
+import argparse
 import datetime
 import hashlib
 import json
 import re
+from pathlib import Path
 
 SOURCE = "work_item"
 ACTIONS = ("done", "dropped")
+MAX_INPUT_BYTES = 4 * 1024 * 1024
 IDENTIFIER = re.compile(r"[a-z0-9][a-z0-9_-]{0,62}\Z")
 ITEM = re.compile(r"wi_[0-9a-f]{32}\Z")
 EVENT = re.compile(r"work_item:(wi_[0-9a-f]{32}):([1-9][0-9]{0,2})\Z")
@@ -211,3 +219,67 @@ def report(terminals: object, receipts: object, subscriptions: object) -> dict:
     except ReceiptError as exc:
         return {"supported": False, "coverage": "incomplete",
                 "source_coverage_proved": False, "error": _bounded(exc)}
+
+
+def _input_text(path: Path, label: str) -> str:
+    try:
+        info = path.stat()
+        if info.st_size > MAX_INPUT_BYTES:
+            raise ReceiptError(f"{label} exceeds its byte bound")
+        raw = path.read_bytes()
+    except OSError as exc:
+        raise ReceiptError(f"{label} is unreadable: {_bounded(exc)}") from None
+    if len(raw) > MAX_INPUT_BYTES:
+        raise ReceiptError(f"{label} exceeds its byte bound")
+    try:
+        return raw.decode("utf-8")
+    except UnicodeDecodeError:
+        raise ReceiptError(f"{label} is not UTF-8") from None
+
+
+def _json_input(path: Path, label: str) -> object:
+    text = _input_text(path, label)
+    try:
+        return json.loads(text)
+    except (ValueError, RecursionError):
+        raise ReceiptError(f"{label} is not valid JSON") from None
+
+
+def _jsonl_input(path: Path, label: str) -> list:
+    rows = []
+    for line in _input_text(path, label).splitlines():
+        if not line.strip():
+            continue
+        try:
+            rows.append(json.loads(line))
+        except (ValueError, RecursionError):
+            raise ReceiptError(f"{label} is not valid JSON lines") from None
+    return rows
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Read terminal, receipt and role inputs; print one report; never write."""
+    parser = argparse.ArgumentParser(
+        prog="work_receipts.py",
+        description="Match host-authored terminal receipts to replayed terminal events.")
+    parser.add_argument("--terminals", required=True, metavar="PATH",
+                        help="JSON lines of {payload, creator} terminal rows")
+    parser.add_argument("--receipts", required=True, metavar="PATH",
+                        help="JSON lines of receipt bodies")
+    parser.add_argument("--roles", required=True, metavar="PATH",
+                        help="JSON object of role to {actions, sources}")
+    args = parser.parse_args(argv)
+    try:
+        terminals = _jsonl_input(Path(args.terminals), "terminals")
+        receipts = _jsonl_input(Path(args.receipts), "receipts")
+        roles = _json_input(Path(args.roles), "roles")
+        result = report(terminals, receipts, roles)
+    except ReceiptError as exc:
+        result = {"supported": False, "coverage": "incomplete",
+                  "source_coverage_proved": False, "error": _bounded(exc)}
+    print(json.dumps(result, ensure_ascii=True, sort_keys=True, allow_nan=False))
+    return 0 if result.get("supported") is True else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

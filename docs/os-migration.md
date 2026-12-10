@@ -245,7 +245,8 @@ delivery stays a separate read fact. The schema and reader are defined in userla
 (`examples/development/work_receipts.py`); the reader digests the exact
 compact UTF-8 JSON terminal body, labels its result
 `replayed_terminal_events_only` with `source_coverage_proved=false`, and
-writes nothing. The host write point
+writes nothing. Its read-only CLI takes bounded terminal, receipt and role
+JSON/JSONL inputs and exits nonzero when the report is unsupported. The host write point
 belongs to the finish path and is not part of this evidence slice. The
 queue-backed
 `examples/development/work_view.py` is a read-only proof reader, not a

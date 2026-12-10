@@ -1,11 +1,15 @@
 """Userland terminal receipts: exact identity and digest, fail-closed matching."""
+import contextlib
 import dataclasses
 import hashlib
+import io
 import json
 import sys
+import tempfile
 import tomllib
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 import support  # noqa: F401  (puts src on the path)
 from support import DevelopmentWorkFixture, bind_delivery
@@ -159,6 +163,66 @@ class ReceiptSummaryTests(unittest.TestCase):
         self.assertEqual(empty["roles"]["worker"],
                          {"pending": [], "pending_count": 0,
                           "acknowledged": [], "acknowledged_count": 0})
+
+
+class ReceiptCliTests(unittest.TestCase):
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory(prefix="mizu-receipts-")
+        self.addCleanup(self.temporary.cleanup)
+        self.root = Path(self.temporary.name)
+        self.terminal = self.root / "terminals.jsonl"
+        self.receipts = self.root / "receipts.jsonl"
+        self.roles = self.root / "roles.json"
+        self.terminal.write_text(json.dumps(terminal()) + "\n", encoding="utf-8")
+        self.roles.write_text(json.dumps(roles()), encoding="utf-8")
+
+    def run_main(self):
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            code = work_receipts.main([
+                "--terminals", str(self.terminal),
+                "--receipts", str(self.receipts),
+                "--roles", str(self.roles)])
+        return code, json.loads(output.getvalue())
+
+    def test_cli_reports_pending_and_acknowledged(self):
+        receipt = work_receipts.build_receipt("worker", payload(), ACK)
+        self.receipts.write_text(json.dumps(receipt) + "\n", encoding="utf-8")
+        code, result = self.run_main()
+        self.assertEqual(code, 0)
+        self.assertTrue(result["supported"])
+        self.assertEqual(result["coverage"], "replayed_terminal_events_only")
+        self.assertEqual(result["roles"]["worker"]["acknowledged_count"], 1)
+        self.assertEqual(result["roles"]["reviewer"]["pending_count"], 1)
+
+    def test_cli_exits_nonzero_when_unsupported(self):
+        receipt = work_receipts.build_receipt("worker", payload(), ACK)
+        receipt["digest"] = "0" * 64
+        self.receipts.write_text(json.dumps(receipt) + "\n", encoding="utf-8")
+        code, result = self.run_main()
+        self.assertEqual(code, 1)
+        self.assertFalse(result["supported"])
+        self.assertNotIn("roles", result)
+
+    def test_cli_refuses_oversized_or_malformed_inputs(self):
+        self.receipts.write_text("{}\n", encoding="utf-8")
+        with patch.object(work_receipts, "MAX_INPUT_BYTES", 10):
+            code, result = self.run_main()
+        self.assertEqual(code, 1)
+        self.assertFalse(result["supported"])
+        self.assertIn("byte bound", result["error"])
+
+        self.terminal.write_text("not json\n", encoding="utf-8")
+        code, result = self.run_main()
+        self.assertEqual(code, 1)
+        self.assertFalse(result["supported"])
+        self.assertIn("JSON lines", result["error"])
+
+    def test_cli_refuses_missing_input_as_unsupported(self):
+        code, result = self.run_main()
+        self.assertEqual(code, 1)
+        self.assertFalse(result["supported"])
+        self.assertIn("unreadable", result["error"])
 
 
 class ConvertedChainReceiptTests(DevelopmentWorkFixture):
