@@ -536,6 +536,53 @@ class ConvertedChainReceiptTests(DevelopmentWorkFixture):
         self.assertEqual(result["roles"]["reporter"]["pending_count"], 0)
         self.assertNotIn("reporter", store_acks)
 
+    def test_dropped_reader_and_planner_match_store_acknowledgements(self):
+        seed = self.store.create(actor="worker", idempotency_key="receipts-dropped",
+                                 title="Dropped parity")["record"]["work_item"]
+        self.store.transition(seed["id"], expected_rev=1, status="dropped",
+                              actor="worker", reason="Dropped")
+        record = self.store.get(seed["id"])
+        identity = f"work_item:{seed['id']}:{record['rev']}"
+        pending = work_item_events.pending(
+            self.store, "reporter", ("dropped",), sources="any")
+        event = next(item for item in pending["events"] if item["event"] == identity)
+        work_item_events.acknowledge(self.store, "reporter", [event])
+        reporter = work_item_events.pending(
+            self.store, "reporter", ("dropped",), sources="any")
+        worker = work_item_events.pending(self.store, "worker", ("done",), sources="own")
+        self.assertEqual((reporter["pending"], reporter["acknowledged"]), (0, 1))
+        self.assertEqual((worker["pending"], worker["acknowledged"]), (0, 0))
+        closed = work_item_events.closed_page(self.store, self.config.roles, limit=10)
+        row = next(item for item in closed["items"] if item["id"] == seed["id"])
+        self.assertEqual(row["event_acknowledgements"], {"reporter": True})
+        _, messages = convert_work.chain_plan(self.project.root, seed["id"], SCHEMA)
+        queue_rows = [
+            {"seq": index + 1, "id": message["id"], "author": "host", "at": ACK,
+             "queue": "work", "removed": False, "body": message["body"],
+             "refs": message.get("refs", [])}
+            for index, message in enumerate(messages)]
+        produced = work_view.terminal_rows(
+            queue_rows, SCHEMA,
+            snapshot_lookup=lambda snapshot_id: self.project.snapshots.binding(snapshot_id))
+        self.assertEqual(len(produced), 1)
+        self.assertEqual(produced[0]["payload"]["status"], "dropped")
+        reader_roles = {
+            name: {"actions": list(role.work_item_events),
+                   "sources": role.work_item_sources}
+            for name, role in self.config.roles.items()}
+        plan = work_receipts.plan(produced, [], reader_roles, ACK)
+        self.assertTrue(plan["supported"])
+        self.assertEqual([receipt["role"] for receipt in plan["receipts"]],
+                         ["reporter"])
+        result = work_receipts.report(produced, plan["receipts"], reader_roles)
+        self.assertTrue(result["supported"])
+        self.assertIn(identity, result["roles"]["reporter"]["acknowledged"])
+        self.assertEqual(result["roles"]["reporter"]["acknowledged_count"], 1)
+        self.assertEqual(result["roles"]["worker"]["pending_count"], 0)
+        self.assertEqual(result["roles"]["reviewer"]["pending_count"], 0)
+        self.assertNotIn("worker", row["event_acknowledgements"])
+        self.assertNotIn("reviewer", row["event_acknowledgements"])
+
     def test_reader_matches_a_converted_done_chain(self):
         snapshot = self.snapshot()
         seed = self.store.create(actor="worker", idempotency_key="receipts-done",
