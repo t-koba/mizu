@@ -110,12 +110,10 @@ class CoalescingTests(_ChangesCase):
         self.assertTrue(out["advisory"])
         self.assertTrue(out["pre_cutover"])
         self.assertEqual(out["coverage"], "bounded_window_page_only")
-        # Terminal items are included via the next poll.
+        # A live worker drop carries its completion inline; the next poll
+        # includes that terminal state without a duplicate completion row.
         seed = self.append_item(C)
-        tr = self.append_transition(C, 2, "dropped", seed["id"], reason="Nope")
-        self.store.append("work", {"item": C, "title": "Example", "kind": "completion",
-                                    "rev": 2, "status": "dropped", "reason": "Nope"},
-                          WORKER, refs=[tr["id"]])
+        self.append_transition(C, 2, "dropped", seed["id"], reason="Nope")
         out2 = self.changes(cursor=out["next_cursor"], limit=64)
         self.assertTrue(out2["window_complete"])
         self.assertFalse(out2["has_more"])
