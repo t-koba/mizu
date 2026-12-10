@@ -2650,10 +2650,22 @@ class _ChangesFenceError(ConversionError):
 
     Raised only for global page/cursor/generation/fence/query-coherence
     failures observed through the pinned fence (generation or window moved,
-    view moved, unavailable fenced queries, pinned-lookup fence violations).
-    The integrity audit lets this abort the whole report; per-thread replay
-    validation failures remain plain ConversionError and are collected.
+    view moved, a denied continuation, or pinned-lookup fence violations).
+    The integrity audit lets this abort the whole report; per-item query
+    denials without continuation evidence and thread validation failures are
+    collected instead.
     """
+
+
+class _ChangesItemQueryError(ConversionError):
+    """A per-item replay query was denied without evidence of a stale fence."""
+
+
+def _changes_raise_query_denial(request, label, exc):
+    detail = bounded(exc)
+    if isinstance(request, dict) and request.get("cursor") is not None:
+        raise _ChangesFenceError(label + " continuation unavailable: " + detail) from exc
+    raise _ChangesItemQueryError(label + " unavailable: " + detail) from exc
 
 
 def _changes_fenced_query(queue_query, fence, pinned_generation, pinned_view_at):
@@ -2667,7 +2679,7 @@ def _changes_fenced_query(queue_query, fence, pinned_generation, pinned_view_at)
             try:
                 return queue_query(request)
             except Denied as exc:
-                raise _ChangesFenceError("work dependency query unavailable: " + bounded(exc)) from exc
+                _changes_raise_query_denial(request, "work dependency query", exc)
         query = request.get("query")
         if not isinstance(query, dict):
             raise _ChangesFenceError("malformed fenced work query")
@@ -2690,7 +2702,7 @@ def _changes_fenced_query(queue_query, fence, pinned_generation, pinned_view_at)
         try:
             page = queue_query(fenced_request)
         except Denied as exc:
-            raise _ChangesFenceError("work fenced query unavailable: " + bounded(exc)) from exc
+            _changes_raise_query_denial(fenced_request, "work per-item query", exc)
         try:
             _changes_validate_global_page(page, bound=MAX_ROWS)
             if page.get("generation") != pinned_generation or page.get("high_water") != fence:
@@ -2755,7 +2767,7 @@ def _changes_replay_one(item, fence, pinned_generation, pinned_view_at, queue_qu
                                 snapshot_lookup=snapshot_lookup,
                                 message_lookup=pinned_message_lookup)
     except Denied as exc:
-        raise _ChangesFenceError("work fenced replay unavailable: " + bounded(exc)) from exc
+        raise _ChangesItemQueryError("work thread dependency unavailable: " + bounded(exc)) from exc
     if thread is None:
         raise ConversionError("work change item has no validated thread as of its fence")
     return thread

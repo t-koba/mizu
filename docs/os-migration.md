@@ -377,12 +377,13 @@ superseded item as current. The explicit read-only
 `work_view.py --changes --integrity-audit [--change-cursor TOKEN] [--limit N]`
 mode reuses that same fixed-fence cursor and bounded page scan but, instead of
 emitting current projections, validates each latest item thread in the page
-independently: a per-item full-replay or query failure is collected as a
-thread validation failure (never labeled proven corruption) while the scan
-continues with the other latest items in the page. Malformed or incomplete
-global pages, cursor or generation changes, and other page-level evidence
-failures still refuse the whole report, as does a stale fence observed inside a
-per-item replay. The report carries only page-local `checked`/`validated`/`failed`
+independently: a per-item full-replay failure or an individual replay-query
+denial without continuation/fence evidence is collected as a thread validation
+failure (never labeled proven corruption) while the scan continues with the
+other latest items in the page. A denied continuation, malformed or incomplete
+global page, cursor or generation/fence/view change, and other page-level
+evidence failures still refuse the whole report. The report carries only
+page-local `checked`/`validated`/`failed`
 item ids with bounded error diagnostics, `source_coverage_proved=false`, no
 consistency claim, and the same `next_cursor`/`window_complete` for resumption
 with the same `--limit`. It records no delivery facts and changes no queue state.

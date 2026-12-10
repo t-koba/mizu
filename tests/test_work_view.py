@@ -6627,6 +6627,44 @@ class PageRules(unittest.TestCase):
             self.assertIsNotNone(report["next_cursor"])
             self.assertIn("next_cursor", report)
 
+    def test_changes_integrity_audit_collects_item_query_denial_but_refuses_stale_cursor(self):
+        with tempfile.TemporaryDirectory() as root:
+            store = self._broken_predecessor_store(root)
+            base_query = self._integrity_queue_query(store)
+
+            def deny_one_item(request):
+                query = request.get("query", {}) if isinstance(request, dict) else {}
+                if (isinstance(request, dict) and request.get("queue") == VIEW.QUEUE
+                        and query.get("scope") == {"field": "body.item", "value": ITEM_B}
+                        and query.get("limit") == VIEW.MAX_ROWS):
+                    raise VIEW.Denied("item query unavailable")
+                return base_query(request)
+
+            report = VIEW.changes_integrity_audit(deny_one_item, SCHEMA, limit=25)
+            self.assertEqual(sorted(report["checked"]), sorted([ITEM_A, ITEM_B, ITEM_C]))
+            self.assertEqual(report["validated"], [ITEM_C])
+            failures = {entry["item"]: entry["error"] for entry in report["failed"]}
+            self.assertEqual(set(failures), {ITEM_A, ITEM_B})
+            self.assertIn("thread validation failure", failures[ITEM_B])
+            self.assertIn("item query unavailable", failures[ITEM_B])
+            self.assertTrue(report["window_complete"])
+            self.assertFalse(report["has_more"])
+            self.assertIsNotNone(report["next_cursor"])
+
+        def deny(_request):
+            raise VIEW.Denied("stale continuation")
+
+        fenced = VIEW._changes_fenced_query(
+            deny, fence=6, pinned_generation="a" * 32 + ":1",
+            pinned_view_at="2026-12-10T12:00:00+00:00")
+        request = {"queue": VIEW.QUEUE,
+                   "query": {"where": {"op": "le", "field": "seq", "value": 6},
+                             "select": ["seq"], "limit": 1}}
+        with self.assertRaises(VIEW._ChangesItemQueryError):
+            fenced(request)
+        with self.assertRaises(VIEW._ChangesFenceError):
+            fenced({**request, "cursor": "stale-token"})
+
     def test_changes_integrity_audit_resumes_across_small_pages_without_mutation(self):
         with tempfile.TemporaryDirectory() as root:
             store = self._broken_predecessor_store(root)
