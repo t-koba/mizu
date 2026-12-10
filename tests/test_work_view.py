@@ -1600,6 +1600,7 @@ outside_fact_digest = {type = "digest"}
 
     def test_global_delivery_audit_reports_replayed_history_without_consuming(self):
         queue = self.project.kernel_queues
+        self.make_item("delivery-retirement", "Store-only item", "No queue events")
         seed = row("item", ITEM_A, 1, 1)
         tail = row("transition", ITEM_A, 2, 2, status="doing", holder="role:worker")
         other = row("item", ITEM_B, 1, 3)
@@ -1655,6 +1656,10 @@ outside_fact_digest = {type = "digest"}
         self.assertEqual({path: path.read_bytes() for path in delivery.rglob("*.json")}, before)
         self.assertEqual({name: queue._stored_head(name) for name in heads}, heads)
         self.assertEqual(self.store.current_items(), records)
+        with retired_store(self.project):
+            retired = self.view("--global-delivery-audit")
+        self.assertEqual(retired.returncode, 0, retired.stderr)
+        self.assertEqual(json.loads(retired.stdout), rendered)
         next_read = queue.read("work", "operator", limit=1, unit="fixture")
         self.assertEqual([event["id"] for event in next_read["messages"]], [tail["id"]])
 
