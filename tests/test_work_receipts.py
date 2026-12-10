@@ -14,6 +14,7 @@ from unittest.mock import patch
 
 import support  # noqa: F401  (puts src on the path)
 from support import DevelopmentWorkFixture, bind_delivery
+from mizu import work_item_events
 from mizu.project import Project
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -485,6 +486,55 @@ class ConvertedChainReceiptTests(DevelopmentWorkFixture):
         self.assertEqual(result["roles"]["worker"]["acknowledged_count"], 1)
         self.assertEqual(result["roles"]["reviewer"]["acknowledged_count"], 1)
         self.assertEqual(result["roles"]["reporter"]["pending_count"], 0)
+
+    def test_reader_matches_store_event_acknowledgements(self):
+        snapshot = self.snapshot()
+        seed = self.store.create(actor="worker", idempotency_key="receipts-parity",
+                                 title="Receipt parity")["record"]["work_item"]
+        bind_delivery(self.project, seed["id"], snapshot["id"])
+        self.store.transition(seed["id"], expected_rev=3, status="done", actor="worker",
+                              reason="Done", snapshot_id=snapshot["id"])
+        record = self.store.get(seed["id"])
+        identity = f"work_item:{seed['id']}:{record['rev']}"
+        pending = work_item_events.pending(self.store, "worker", ("done",), sources="own")
+        event = next(item for item in pending["events"] if item["event"] == identity)
+        work_item_events.acknowledge(self.store, "worker", [event])
+        worker = work_item_events.pending(self.store, "worker", ("done",), sources="own")
+        reviewer = work_item_events.pending(self.store, "reviewer", ("done",), sources="any")
+        self.assertEqual((worker["pending"], worker["acknowledged"]), (0, 1))
+        self.assertEqual((reviewer["pending"], reviewer["acknowledged"]), (1, 0))
+        closed = work_item_events.closed_page(self.store, self.config.roles, limit=10)
+        row = next(item for item in closed["items"] if item["id"] == seed["id"])
+        store_acks = row["event_acknowledgements"]
+        self.assertEqual(store_acks, {"reviewer": False, "worker": True})
+        _, messages = convert_work.chain_plan(self.project.root, seed["id"], SCHEMA)
+        queue_rows = [
+            {"seq": index + 1, "id": message["id"], "author": "host", "at": ACK,
+             "queue": "work", "removed": False, "body": message["body"],
+             "refs": message.get("refs", [])}
+            for index, message in enumerate(messages)]
+        produced = work_view.terminal_rows(
+            queue_rows, SCHEMA,
+            snapshot_lookup=lambda snapshot_id: self.project.snapshots.binding(snapshot_id))
+        self.assertEqual(len(produced), 1)
+        receipt = work_receipts.build_receipt("worker", produced[0]["payload"], ACK)
+        reader_roles = {
+            name: {"actions": list(role.work_item_events),
+                   "sources": role.work_item_sources}
+            for name, role in self.config.roles.items()}
+        result = work_receipts.report(produced, [receipt], reader_roles)
+        self.assertTrue(result["supported"])
+        for role, acknowledged in store_acks.items():
+            lane = result["roles"][role]["acknowledged" if acknowledged else "pending"]
+            self.assertIn(identity, lane)
+        self.assertEqual(
+            (result["roles"]["worker"]["pending_count"],
+             result["roles"]["worker"]["acknowledged_count"]), (0, 1))
+        self.assertEqual(
+            (result["roles"]["reviewer"]["pending_count"],
+             result["roles"]["reviewer"]["acknowledged_count"]), (1, 0))
+        self.assertEqual(result["roles"]["reporter"]["pending_count"], 0)
+        self.assertNotIn("reporter", store_acks)
 
     def test_reader_matches_a_converted_done_chain(self):
         snapshot = self.snapshot()
