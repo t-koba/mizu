@@ -2,13 +2,20 @@
 import copy
 import datetime as dt
 import hashlib
+import os
+import subprocess
 import sys
+import tomllib
 from pathlib import Path
 from unittest.mock import patch
 
-from support import Fixture
+from support import DevelopmentWorkFixture, Fixture, bind_delivery
+from mizu.kernel.queue_query import query_queue
 
 DEVELOPMENT = Path(__file__).resolve().parents[1] / "examples" / "development"
+CONVERT = DEVELOPMENT / "convert_work.py"
+SCHEMA = tomllib.loads((DEVELOPMENT / "queues.toml").read_text(encoding="utf-8"))[
+    "queues"]["work"]["schema"]
 with patch.object(sys, "path", [str(DEVELOPMENT), *sys.path]):
     from work_ready import project_ready
 
@@ -236,3 +243,116 @@ class CodeChangeReadyProjectionParityTests(Fixture):
                           stored["capacity_limit"]),
                          (projected["total"], projected["capacity_in_use"],
                           projected["capacity_limit"]))
+
+class ObjectReadyProjectionParityTests(DevelopmentWorkFixture):
+    def setUp(self):
+        super().setUp()
+        self.store = self.project.work_items
+        self.store.doing_limit = 1
+        self.store.doing_limits[ROLE] = 1
+
+    def add_item(self, key):
+        item = self.store.create(idempotency_key=key, title=key,
+                                 actor=ROLE)["record"]["work_item"]
+        return self.store.get(item["id"])
+
+    def add_waiter(self, key, target):
+        waiter = self.add_item(key)
+        self.store.transition(waiter["id"], expected_rev=1, status="blocked",
+                              actor=ROLE,
+                              wait={"kind": "object_resolved",
+                                    "subject": {"type": "work_item",
+                                                "id": target["id"]}})
+        return self.store.get(waiter["id"])
+
+    def make_snapshot(self, run):
+        captured = self.project.snapshots.capture_files(self.project.workspace)
+        verification = {"passed": True, "code_digest": captured["code_digest"],
+                        "run": run}
+        snapshot = self.project.snapshots.create(
+            captured, goal="Goal", state="State", run=run, outcome="done",
+            summary="Snapshot", verification=verification)
+        self.project.snapshots.publish(snapshot)
+        return snapshot
+
+    def convert(self, item):
+        variables = dict(os.environ)
+        variables["MIZU_CONFIG"] = str(self.file)
+        variables["PYTHONPATH"] = str(Path(__file__).resolve().parents[1] / "src") + \
+            os.pathsep + variables.get("PYTHONPATH", "")
+        result = subprocess.run(
+            [sys.executable, str(CONVERT), "--project-root", str(self.project.root),
+             "--item", item], capture_output=True, text=True, env=variables)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def catalog(self, *items):
+        return {"item_filter": None, "coverage_incomplete": False,
+                "incomplete": [], "active": [_catalog_entry(item) for item in items],
+                "stale": []}
+
+    def compare(self, catalog):
+        queue = self.project.kernel_queues
+
+        def query(request):
+            return query_queue(queue, request["queue"], "operator",
+                               query=request["query"],
+                               cursor=request.get("cursor"))
+
+        stored = self.store.page_ready(limit=10, role_name=ROLE,
+                                       writer_roles={ROLE})
+        projected = project_ready(
+            catalog, role=f"role:{ROLE}", capacity_limit=1, limit=10,
+            queue_query=query, schema=SCHEMA, replay_budget=1,
+            object_wait_chain_limit=4,
+            snapshot_lookup=self.project.snapshots.binding,
+            writer_roles=frozenset({ROLE}))
+        return stored, projected
+
+    def test_open_object_target_keeps_waiter_pending_like_store(self):
+        target = self.add_item("object-pending-target")
+        waiter = self.add_waiter("object-pending-waiter", target)
+        self.convert(waiter["id"])
+        self.convert(target["id"])
+        stored, projected = self.compare(self.catalog(waiter, target))
+
+        selected = [(target["id"], "open")]
+        self.assertEqual([(row["id"], row["status"]) for row in stored["items"]],
+                         selected)
+        self.assertEqual([(row["id"], row["status"]) for row in projected["items"]],
+                         selected)
+        self.assertEqual((stored["total"], stored["overflow_count"]),
+                         (projected["total"], projected["overflow_count"]))
+        self.assertEqual((stored["capacity_in_use"], stored["capacity_limit"]),
+                         (projected["capacity_in_use"], projected["capacity_limit"]))
+        self.assertEqual(projected["wait_outcomes"], {
+            "scope": "role_visible_supplied_catalog_waiters", "due": 0,
+            "pending": 1, "unsupported": 0})
+        self.assertFalse(projected["runtime_parity"])
+        self.assertFalse(projected["source_coverage_proved"])
+
+    def test_terminal_object_target_makes_waiter_ready_like_store(self):
+        target = self.add_item("object-done-target")
+        waiter = self.add_waiter("object-done-waiter", target)
+        snapshot = self.make_snapshot("object-ready-run")
+        bind_delivery(self.project, target["id"], snapshot["id"])
+        self.store.transition(target["id"], expected_rev=3, status="done",
+                              actor=ROLE, reason="Finished",
+                              snapshot_id=snapshot["id"])
+        self.convert(waiter["id"])
+        self.convert(target["id"])
+        stored, projected = self.compare(self.catalog(waiter))
+
+        selected = [(waiter["id"], "blocked")]
+        self.assertEqual([(row["id"], row["status"]) for row in stored["items"]],
+                         selected)
+        self.assertEqual([(row["id"], row["status"]) for row in projected["items"]],
+                         selected)
+        self.assertEqual((stored["total"], stored["overflow_count"]),
+                         (projected["total"], projected["overflow_count"]))
+        self.assertEqual((stored["capacity_in_use"], stored["capacity_limit"]),
+                         (projected["capacity_in_use"], projected["capacity_limit"]))
+        self.assertEqual(projected["wait_outcomes"], {
+            "scope": "role_visible_supplied_catalog_waiters", "due": 1,
+            "pending": 0, "unsupported": 0})
+        self.assertFalse(projected["runtime_parity"])
+        self.assertFalse(projected["source_coverage_proved"])
