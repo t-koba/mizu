@@ -11,6 +11,7 @@ import importlib.util
 import io
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -692,6 +693,47 @@ class WorkView(DevelopmentWorkFixture):
         self.assertEqual(len(plan["refs"]), 1)
         self.assertEqual(self.store.get(waiter), waiter_before)
         self.assertEqual(queue._stored_head("work"), head_before)
+
+    def test_object_wait_userland_survives_store_retirement(self):
+        target = self.make_item("wait-retire-target", "Retire target", "Retire target")
+        waiter = self.make_item("wait-retire-waiter", "Retire waiter", "Retire waiter")
+        self.store.transition(waiter, expected_rev=1, status="blocked", actor="worker",
+                              wait={"kind": "object_resolved",
+                                    "subject": {"type": "work_item", "id": target}},
+                              reason="Wait for target")
+        snapshot = self.make_snapshot("wait-retire-run")
+        bind_delivery(self.project, target, snapshot["id"])
+        self.store.transition(target, expected_rev=3, status="done", actor="worker",
+                              reason="Finished", snapshot_id=snapshot["id"])
+        self.convert_chain_in_process(waiter)
+        self.convert_chain_in_process(target)
+
+        liveness = ["--item", waiter, "--object-wait-liveness"]
+        planning = ["--item", waiter, "--object-wait-resolution-plan"]
+        before_liveness = self.view(*liveness)
+        before_planning = self.view(*planning)
+        self.assertEqual((before_liveness.returncode, before_planning.returncode), (0, 0),
+                         before_liveness.stderr + before_planning.stderr)
+
+        store_directory = self.project.root / "work-items"
+        retired_directory = self.project.root / "work-items-retired"
+        store_directory.rename(retired_directory)
+        try:
+            after_liveness = self.view(*liveness)
+            after_planning = self.view(*planning)
+        finally:
+            if store_directory.exists():
+                shutil.rmtree(store_directory)
+            retired_directory.rename(store_directory)
+
+        for before, after in ((before_liveness, after_liveness),
+                              (before_planning, after_planning)):
+            self.assertEqual(after.returncode, 0, after.stderr)
+            self.assertEqual(after.stderr, "")
+            self.assertEqual((after.stdout, after.stderr),
+                             (before.stdout, before.stderr))
+        self.assertEqual(json.loads(after_liveness.stdout)["object_wait_liveness"],
+                         {"status": "due", "reason": "target_terminal"})
 
     def test_object_wait_replays_prior_outside_fact_through_trusted_lookups(self):
         declarations = parse_queues(QUEUES)
