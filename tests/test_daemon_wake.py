@@ -924,7 +924,10 @@ class NativeWakeTests(unittest.TestCase):
         """
         from mizu import daemon_notify
         calls = []
+        wait_deadlines = []
+        clock = [0.0]
         some_path = self.root / "remote-mount"
+        deadline = 10.0
 
         class FakeWatcher:
             # Registration SUCCEEDED: nothing is unwatchable, yet wait() never
@@ -935,9 +938,12 @@ class NativeWakeTests(unittest.TestCase):
             def __init__(self, *args, **kwargs):
                 calls.append("armed")
 
-            def wait(self, deadline):
+            def wait(self, wait_deadline):
                 calls.append("wait")
-                stop.wait(max(0, deadline - time.monotonic()))
+                wait_deadlines.append(wait_deadline)
+                # First OS wait returns early; the re-armed wait then reaches
+                # the same absolute deadline, all without wall-clock timing.
+                clock[0] = 1.0 if len(wait_deadlines) == 1 else wait_deadline
 
             def close(self):
                 pass
@@ -950,21 +956,21 @@ class NativeWakeTests(unittest.TestCase):
 
         baseline = daemon_wake.fingerprint(self.root)
         stop = threading.Event()
-        deadline = time.monotonic() + 0.2
         captured = io.StringIO()
         with patch.object(daemon_notify, "available", return_value=True), \
                 patch.object(daemon_notify, "Watcher", FakeWatcher), \
+                patch.object(daemon_wake, "time", types.SimpleNamespace(monotonic=lambda: clock[0])), \
                 patch.object(daemon_wake, "_wait_portable",
                              side_effect=AssertionError("polling fallback ran")), \
                 contextlib.redirect_stdout(captured):
             reason = daemon_wake.wait(stop, self.root, baseline, deadline)
 
         self.assertEqual(reason, "deadline")
-        self.assertGreaterEqual(time.monotonic(), deadline - 0.02)
-        # An OS timer may return early against the same absolute deadline;
-        # the native path re-arms without changing that deadline or polling.
-        self.assertIn("armed", calls)
-        self.assertGreaterEqual(calls.count("wait"), 1, calls)
+        self.assertEqual(clock[0], deadline)
+        # The first early wake re-arms against the same absolute deadline;
+        # the second wait reaches it without polling or a real-time delay.
+        self.assertEqual(wait_deadlines, [deadline, deadline])
+        self.assertGreaterEqual(calls.count("armed"), 2, calls)
         lines = [line for line in captured.getvalue().splitlines() if line.strip()]
         events = [json.loads(line) for line in lines]
         coverage = [e for e in events if e.get("event") == "native_wake_coverage"]
