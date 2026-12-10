@@ -358,6 +358,49 @@ class ConvertedChainReceiptTests(DevelopmentWorkFixture):
                 self.assertEqual(code, 1)
                 self.assertIn("cannot be combined", error.getvalue())
 
+    def test_producer_output_feeds_the_receipt_cli(self):
+        snapshot = self.snapshot()
+        seed = self.store.create(actor="worker", idempotency_key="receipts-pipeline",
+                                 title="Receipt pipeline")["record"]["work_item"]
+        bind_delivery(self.project, seed["id"], snapshot["id"])
+        self.store.transition(seed["id"], expected_rev=3, status="done", actor="worker",
+                              reason="Done", snapshot_id=snapshot["id"])
+        _, messages = convert_work.chain_plan(self.project.root, seed["id"], SCHEMA)
+        for message in messages:
+            self.project.kernel_queues.append(
+                "work", message["body"], "host", id=message["id"],
+                refs=message.get("refs", []))
+        output = io.StringIO()
+        with patch.dict(os.environ, {"MIZU_CONFIG": str(self.file)}):
+            with contextlib.redirect_stdout(output):
+                code = work_view.main([self.project.name, "--terminal-rows"])
+        self.assertEqual(code, 0)
+        rows = [json.loads(line) for line in output.getvalue().splitlines()]
+        self.assertEqual(len(rows), 1)
+        with tempfile.TemporaryDirectory(prefix="mizu-pipeline-") as temporary:
+            root = Path(temporary)
+            terminals = root / "terminals.jsonl"
+            terminals.write_text(output.getvalue(), encoding="utf-8")
+            receipts = root / "receipts.jsonl"
+            receipt = work_receipts.build_receipt("worker", rows[0]["payload"], ACK)
+            receipts.write_text(json.dumps(receipt) + "\n", encoding="utf-8")
+            roles_path = root / "roles.json"
+            roles_path.write_text(json.dumps({
+                "worker": {"actions": ["done"], "sources": "own"},
+                "reviewer": {"actions": ["done"], "sources": "any"},
+            }), encoding="utf-8")
+            report_output = io.StringIO()
+            with contextlib.redirect_stdout(report_output):
+                code = work_receipts.main([
+                    "--terminals", str(terminals),
+                    "--receipts", str(receipts),
+                    "--roles", str(roles_path)])
+        self.assertEqual(code, 0)
+        result = json.loads(report_output.getvalue())
+        self.assertTrue(result["supported"])
+        self.assertEqual(result["roles"]["worker"]["acknowledged_count"], 1)
+        self.assertEqual(result["roles"]["reviewer"]["pending_count"], 1)
+
     def test_reader_matches_a_converted_done_chain(self):
         snapshot = self.snapshot()
         seed = self.store.create(actor="worker", idempotency_key="receipts-done",
