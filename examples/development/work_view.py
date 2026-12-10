@@ -1788,7 +1788,8 @@ def project(messages, schema=None, *, snapshot_lookup: FactLookup | None = None,
 
 
 def terminal_rows(messages, schema=None, *, snapshot_lookup: FactLookup | None = None,
-                  message_lookup: FactLookup | None = None) -> list[dict]:
+                  message_lookup: FactLookup | None = None,
+                  queue_query: QueueQuery | None = None) -> list[dict]:
     """Return exact terminal payloads and seed creators for receipt matching.
 
     Only a selected lifecycle chain yields a row: an inventory-only closed
@@ -1797,12 +1798,16 @@ def terminal_rows(messages, schema=None, *, snapshot_lookup: FactLookup | None =
     completion proof; a retirement completion is the terminal event when the
     last stored revision is not itself terminal. Reopened items are open and
     contribute no row. The seed ``creator`` is carried unchanged, or null when
-    the chain predates that field.
+    the chain predates that field. Continued transitions must first prove
+    their exact indexed outgoing edge through ``queue_query``, as in
+    ``project``; without it, continued work refuses.
     """
-    views, _, selected_events, _ = _replay(
+    views, state_events, selected_events, _ = _replay(
         messages, declaration() if schema is None else schema,
         snapshot_lookup=snapshot_lookup, message_lookup=message_lookup,
         include_selected_events=True)
+    _require_continuations(state_events, queue_query,
+                           lambda _, event: state_events.get(event))
     rows = []
     for view in views:
         if view.get("status") not in TERMINAL:
@@ -3817,7 +3822,8 @@ def main(argv: list[str] | None = None) -> int:
         if args.terminal_rows:
             for row in terminal_rows(read_global_messages(queue_query, pages), schema,
                                      snapshot_lookup=snapshot_lookup,
-                                     message_lookup=message_lookup):
+                                     message_lookup=message_lookup,
+                                     queue_query=queue_query):
                 print(json.dumps(row, ensure_ascii=True, sort_keys=True, allow_nan=False))
             return 0
         if changes_mode:

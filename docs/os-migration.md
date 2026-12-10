@@ -249,8 +249,9 @@ writes nothing. Its read-only CLI takes bounded terminal, receipt and role
 JSON/JSONL inputs and exits nonzero when the report is unsupported. The same replay
 exposes `work_view.terminal_rows` and the read-only `work_view.py PROJECT
 --terminal-rows [--pages N]` mode, which prints one JSONL row `{payload, creator}` per
-exact terminal chain for the receipt CLI; an inventory-only closed projection has no exact
-terminal event and yields no row. The host write point
+exact terminal chain for the receipt CLI; continued transitions are proven through the
+queue query before any row is emitted, and an inventory-only closed projection has no
+exact terminal event and yields no row. The host write point
 belongs to the finish path and is not part of this evidence slice. The
 queue-backed
 `examples/development/work_view.py` is a read-only proof reader, not a
