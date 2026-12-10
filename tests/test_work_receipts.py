@@ -5,6 +5,7 @@ import hashlib
 import io
 import json
 import os
+import shutil
 import sys
 import tempfile
 import tomllib
@@ -390,6 +391,74 @@ class ConvertedChainReceiptTests(DevelopmentWorkFixture):
         self.assertTrue(result["supported"])
         self.assertEqual(result["roles"]["worker"]["acknowledged_count"], 1)
         self.assertEqual(result["roles"]["reviewer"]["pending_count"], 1)
+
+    def test_operator_terminal_rows_and_plan_survive_store_retirement(self):
+        snapshot = self.snapshot()
+        done = self.store.create(actor="worker", idempotency_key="receipts-cli-done",
+                                 title="Operator done")["record"]["work_item"]
+        bind_delivery(self.project, done["id"], snapshot["id"])
+        self.store.transition(done["id"], expected_rev=3, status="done", actor="worker",
+                              reason="Done", snapshot_id=snapshot["id"])
+        dropped = self.store.create(actor="worker", idempotency_key="receipts-cli-dropped",
+                                    title="Operator dropped")["record"]["work_item"]
+        self.store.transition(dropped["id"], expected_rev=1, status="dropped",
+                              actor="worker", reason="Not needed")
+        for item in (done["id"], dropped["id"]):
+            for message in convert_work.chain_plan(self.project.root, item, SCHEMA)[1]:
+                self.project.kernel_queues.append(
+                    "work", message["body"], "host", id=message["id"],
+                    refs=message.get("refs", []))
+
+        def terminal_rows():
+            output = io.StringIO()
+            with patch.dict(os.environ, {"MIZU_CONFIG": str(self.file)}):
+                with contextlib.redirect_stdout(output):
+                    code = work_view.main([self.project.name, "--terminal-rows"])
+            return code, output.getvalue()
+
+        role_settings = {
+            "worker": {"actions": ["done"], "sources": "own"},
+            "reviewer": {"actions": ["done"], "sources": "any"},
+            "reporter": {"actions": ["dropped"], "sources": "any"},
+        }
+        with tempfile.TemporaryDirectory(prefix="mizu-receipt-cli-") as directory:
+            directory = Path(directory)
+            terminals, receipts = directory / "terminals.jsonl", directory / "receipts.jsonl"
+            roles_path = directory / "roles.json"
+            roles_path.write_text(json.dumps(role_settings), encoding="utf-8")
+
+            def plan(rows):
+                terminals.write_text(rows, encoding="utf-8")
+                receipts.write_text("", encoding="utf-8")
+                output = io.StringIO()
+                with contextlib.redirect_stdout(output):
+                    code = work_receipts.main([
+                        "--terminals", str(terminals), "--receipts", str(receipts),
+                        "--roles", str(roles_path), "--plan",
+                        "--acknowledged-at", ACK])
+                return code, output.getvalue()
+
+            before_code, before_rows = terminal_rows()
+            before_plan_code, before_plan = plan(before_rows)
+            store_directory = self.project.root / "work-items"
+            retired_directory = self.project.root / "work-items-retired"
+            store_directory.rename(retired_directory)
+            try:
+                after_code, after_rows = terminal_rows()
+                after_plan_code, after_plan = plan(after_rows)
+            finally:
+                if store_directory.exists():
+                    shutil.rmtree(store_directory)
+                retired_directory.rename(store_directory)
+
+        self.assertEqual((before_code, after_code), (0, 0))
+        self.assertEqual(after_rows, before_rows)
+        self.assertEqual({row["payload"]["status"] for row in
+                          (json.loads(line) for line in after_rows.splitlines())},
+                         {"done", "dropped"})
+        self.assertEqual((before_plan_code, after_plan_code), (0, 0))
+        self.assertEqual(after_plan, before_plan)
+        self.assertEqual(len(json.loads(after_plan)["receipts"]), 3)
 
     def test_inventory_only_projection_emits_no_terminal_row(self):
         snapshot = self.snapshot()
