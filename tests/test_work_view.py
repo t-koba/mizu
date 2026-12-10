@@ -565,6 +565,51 @@ class WorkView(DevelopmentWorkFixture):
         self.assertEqual(legacy.stdout, json.dumps(
             {"project": "sample", "thread": thread}, ensure_ascii=True, sort_keys=True, allow_nan=False) + "\n")
 
+    def test_store_waiter_state_matches_object_wait_liveness(self):
+        def blocked_waiter(key, target):
+            waiter = self.make_item(key, key, key)
+            self.store.transition(
+                waiter, expected_rev=1, status="blocked", actor="worker",
+                wait={"kind": "object_resolved",
+                      "subject": {"type": "work_item", "id": target}},
+                reason="Wait for target")
+            return waiter
+
+        pending_target = self.make_item("wait-pending-target", "Pending target",
+                                        "Pending target")
+        pending_waiter = blocked_waiter("wait-pending", pending_target)
+        done_target = self.make_item("wait-done-target", "Done target", "Done target")
+        done_waiter = blocked_waiter("wait-done", done_target)
+        snapshot = self.make_snapshot("wait-done-run")
+        bind_delivery(self.project, done_target, snapshot["id"])
+        self.store.transition(done_target, expected_rev=3, status="done", actor="worker",
+                              reason="Finished", snapshot_id=snapshot["id"])
+
+        for item in (pending_waiter, pending_target, done_waiter, done_target):
+            self.convert_chain_in_process(item)
+
+        for waiter, target, expected in (
+                (pending_waiter, pending_target,
+                 {"status": "pending", "reason": "target_active"}),
+                (done_waiter, done_target,
+                 {"status": "due", "reason": "target_terminal"})):
+            with self.subTest(status=expected["status"]):
+                record = self.store.get(waiter)
+                self.assertEqual(record["status"], "blocked")
+                stored_wait = record["wait"]
+                if isinstance(stored_wait, str):
+                    stored_wait = json.loads(stored_wait)
+                self.assertEqual(stored_wait, {
+                    "kind": "object_resolved",
+                    "subject": {"type": "work_item", "id": target}})
+                self.assertEqual(self.store.get(target)["status"],
+                                 "done" if expected["status"] == "due" else "open")
+                result = self.view("--item", waiter, "--object-wait-liveness")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stderr, "")
+                self.assertEqual(json.loads(result.stdout), {
+                    "project": "sample", "object_wait_liveness": expected})
+
     def test_object_wait_replays_prior_outside_fact_through_trusted_lookups(self):
         declarations = parse_queues(QUEUES)
         queue = QueueStore(self.project.root, declarations)
