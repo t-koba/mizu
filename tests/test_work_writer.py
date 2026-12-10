@@ -316,22 +316,31 @@ class WorkWriterTests(DevelopmentWorkFixture):
         self.assertEqual(retry["record"], written["record"])
         self.assertEqual(len(self.messages()), 3)
 
-    def test_wait_rejects_wrong_kind_and_holder_before_append(self):
+    def test_wait_rejects_bad_shape_and_holder_before_append(self):
         at = "2035-01-01T00:00:00+00:00"
         seed = work_writer.append_seed(
             self.project.kernel_queues, SCHEMA, actor="worker",
             idempotency_key="wait-bad", title="Wait bad")
+        open_view = work_view.project(self.messages(), SCHEMA)[0]
+        doing = work_writer.append_transition(
+            self.project.kernel_queues, SCHEMA, previous=open_view,
+            previous_event_id=seed["message"]["id"], expected_rev=1,
+            status="doing", actor="worker")
         previous = work_view.project(self.messages(), SCHEMA)[0]
         before = self.project.kernel_queues._stored_head("work")
+        for wait in ({"kind": "code_change"}, {"kind": "deadline"},
+                     {"kind": "deadline", "at": at, "extra": 1},
+                     {"kind": "deadline", "at": 123}):
+            with self.subTest(wait=wait), self.assertRaises(
+                    convert_work.ConversionError):
+                work_writer.append_wait(
+                    self.project.kernel_queues, SCHEMA, previous=previous,
+                    previous_event_id=doing["message"]["id"], expected_rev=2,
+                    actor="worker", wait=wait)
         with self.assertRaises(convert_work.ConversionError):
             work_writer.append_wait(
                 self.project.kernel_queues, SCHEMA, previous=previous,
-                previous_event_id=seed["message"]["id"], expected_rev=1,
-                actor="worker", wait={"kind": "code_change"})
-        with self.assertRaises(convert_work.ConversionError):
-            work_writer.append_wait(
-                self.project.kernel_queues, SCHEMA, previous=previous,
-                previous_event_id=seed["message"]["id"], expected_rev=1,
+                previous_event_id=doing["message"]["id"], expected_rev=2,
                 actor="other", wait={"kind": "deadline", "at": at})
         self.assertEqual(self.project.kernel_queues._stored_head("work"), before)
 
@@ -357,11 +366,15 @@ class WorkWriterTests(DevelopmentWorkFixture):
                 self.project.kernel_queues, SCHEMA, previous=current,
                 previous_event_id=doing["message"]["id"], expected_rev=2,
                 actor="other", wait={"kind": "deadline", "at": at})
-        with self.assertRaises(convert_work.ConversionError):
-            work_writer.append_blocked(
-                self.project.kernel_queues, SCHEMA, previous=current,
-                previous_event_id=doing["message"]["id"], expected_rev=2,
-                actor="worker", wait={"kind": "code_change"})
+        for wait in ({"kind": "code_change"}, {"kind": "deadline"},
+                     {"kind": "deadline", "at": at, "extra": 1},
+                     {"kind": "deadline", "at": 123}):
+            with self.subTest(wait=wait), self.assertRaises(
+                    convert_work.ConversionError):
+                work_writer.append_blocked(
+                    self.project.kernel_queues, SCHEMA, previous=current,
+                    previous_event_id=doing["message"]["id"], expected_rev=2,
+                    actor="worker", wait=wait)
         self.assertEqual(len(self.messages()), 2)
 
     def test_transition_rejects_stale_revision_before_append(self):
