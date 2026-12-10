@@ -246,8 +246,11 @@ delivery stays a separate read fact. The schema and reader are defined in userla
 compact UTF-8 JSON terminal body, labels its result
 `replayed_terminal_events_only` with `source_coverage_proved=false`, and
 writes nothing. Its read-only CLI takes bounded terminal, receipt and role
-JSON/JSONL inputs and exits nonzero when the report is unsupported. The same replay
-exposes `work_view.terminal_rows` and the read-only `work_view.py PROJECT
+JSON/JSONL inputs and exits nonzero when the report is unsupported. Its `--plan
+--acknowledged-at TIME` mode (and `plan()`) emits only the exact missing receipts for
+current lanes, labels the result `missing_receipts_for_current_lanes` with source coverage
+false, and writes nothing; the host still owns writing them. The same replay exposes
+`work_view.terminal_rows` and the read-only `work_view.py PROJECT
 --terminal-rows [--pages N]` mode, which prints one JSONL row `{payload, creator}` per
 exact terminal chain for the receipt CLI; continued transitions are proven through the
 queue query before any row is emitted, and an inventory-only closed projection has no

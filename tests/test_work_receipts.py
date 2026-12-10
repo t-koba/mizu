@@ -176,6 +176,48 @@ class ReceiptSummaryTests(unittest.TestCase):
             {"worker": {"actions": ("done",), "sources": "own"}})
         self.assertTrue(accepted["supported"])
 
+    def test_plan_emits_only_missing_receipts_for_current_lanes(self):
+        body = payload()
+        result = work_receipts.plan([terminal(body)], [], roles(), ACK)
+        self.assertTrue(result["supported"])
+        self.assertEqual(result["coverage"], "missing_receipts_for_current_lanes")
+        self.assertFalse(result["source_coverage_proved"])
+        self.assertEqual([receipt["role"] for receipt in result["receipts"]],
+                         ["reviewer", "worker"])
+        follow = work_receipts.report([terminal(body)], result["receipts"], roles())
+        self.assertTrue(follow["supported"])
+        self.assertEqual(follow["roles"]["worker"]["acknowledged_count"], 1)
+        self.assertEqual(follow["roles"]["reviewer"]["acknowledged_count"], 1)
+        self.assertEqual(follow["roles"]["reporter"]["pending_count"], 0)
+
+    def test_plan_skips_existing_and_non_route_lanes(self):
+        body = payload()
+        existing = work_receipts.build_receipt("worker", body, ACK)
+        stale = work_receipts.build_receipt("reporter", body, ACK)
+        result = work_receipts.plan([terminal(body)], [existing, stale], roles(), ACK)
+        self.assertTrue(result["supported"])
+        self.assertEqual([receipt["role"] for receipt in result["receipts"]],
+                         ["reviewer"])
+        follow = work_receipts.report(
+            [terminal(body)], [existing, stale] + result["receipts"], roles())
+        self.assertTrue(follow["supported"])
+        self.assertEqual(follow["roles"]["worker"]["acknowledged_count"], 1)
+        self.assertEqual(follow["roles"]["reviewer"]["acknowledged_count"], 1)
+        self.assertEqual(follow["roles"]["reporter"]["acknowledged_count"], 0)
+
+    def test_plan_refuses_wrong_digest_and_bad_ack_time(self):
+        body = payload()
+        existing = work_receipts.build_receipt("worker", body, ACK)
+        wrong = existing | {"digest": "0" * 64}
+        result = work_receipts.plan([terminal(body)], [wrong], roles(), ACK)
+        self.assertFalse(result["supported"])
+        self.assertEqual(result["coverage"], "incomplete")
+        self.assertIn("digest", result["error"])
+        naive = work_receipts.plan([terminal(body)], [], roles(),
+                                   "2026-12-10T00:00:00")
+        self.assertFalse(naive["supported"])
+        self.assertIn("timezone", naive["error"])
+
     def test_invalid_payload_and_subscription_refuse(self):
         with self.assertRaises(work_receipts.ReceiptError):
             work_receipts.build_receipt("worker", payload(status="doing"), ACK)
@@ -251,6 +293,42 @@ class ReceiptCliTests(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertFalse(result["supported"])
         self.assertIn("JSON lines", result["error"])
+
+    def test_cli_plan_outputs_missing_receipts(self):
+        self.receipts.write_text("", encoding="utf-8")
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            code = work_receipts.main([
+                "--terminals", str(self.terminal),
+                "--receipts", str(self.receipts),
+                "--roles", str(self.roles),
+                "--plan", "--acknowledged-at", ACK])
+        self.assertEqual(code, 0)
+        result = json.loads(output.getvalue())
+        self.assertTrue(result["supported"])
+        self.assertEqual(result["coverage"], "missing_receipts_for_current_lanes")
+        self.assertEqual(len(result["receipts"]), 2)
+        self.receipts.write_text(
+            "\n".join(json.dumps(receipt) for receipt in result["receipts"]) + "\n",
+            encoding="utf-8")
+        code, report = self.run_main()
+        self.assertEqual(code, 0)
+        self.assertEqual(report["roles"]["worker"]["acknowledged_count"], 1)
+        self.assertEqual(report["roles"]["reviewer"]["acknowledged_count"], 1)
+
+    def test_cli_plan_requires_acknowledged_at(self):
+        self.receipts.write_text("", encoding="utf-8")
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            code = work_receipts.main([
+                "--terminals", str(self.terminal),
+                "--receipts", str(self.receipts),
+                "--roles", str(self.roles),
+                "--plan"])
+        self.assertEqual(code, 1)
+        result = json.loads(output.getvalue())
+        self.assertFalse(result["supported"])
+        self.assertIn("requires --acknowledged-at", result["error"])
 
     def test_cli_refuses_missing_input_as_unsupported(self):
         code, result = self.run_main()

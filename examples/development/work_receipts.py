@@ -185,34 +185,60 @@ def _roles(subscriptions: object) -> dict[str, tuple[tuple[str, ...], str]]:
     return result
 
 
-def summarize(terminals: object, receipts: object, subscriptions: object) -> dict:
-    """Match receipts to replayed terminals; raise on any unsupported fact."""
-    established = _terminal_events(terminals)
-    receipt_map = _receipts(receipts, established)
-    roles = _roles(subscriptions)
-    ordered = sorted(established)
-    result = {}
+def _lanes(established, receipt_map, roles):
+    """Yield current role/event lanes with their exact receipt digest or None."""
     for role, (actions, sources) in sorted(roles.items()):
-        pending = []
-        acknowledged = []
-        for event in ordered:
+        for event in sorted(established):
             payload, creator = established[event]
             if payload["status"] not in actions:
                 continue
             if sources == "own" and creator != role:
                 continue
             receipt_digest = receipt_map.get((role, event))
-            if receipt_digest is None:
-                pending.append(event)
-            elif receipt_digest != digest(payload):
+            if receipt_digest is not None and receipt_digest != digest(payload):
                 raise ReceiptError("receipt digest does not bind its event")
-            else:
-                acknowledged.append(event)
-        result[role] = {"pending": pending, "pending_count": len(pending),
-                        "acknowledged": acknowledged,
-                        "acknowledged_count": len(acknowledged)}
+            yield role, event, payload, receipt_digest
+
+
+def summarize(terminals: object, receipts: object, subscriptions: object) -> dict:
+    """Match receipts to replayed terminals; raise on any unsupported fact."""
+    established = _terminal_events(terminals)
+    receipt_map = _receipts(receipts, established)
+    roles = _roles(subscriptions)
+    result = {role: {"pending": [], "pending_count": 0,
+                     "acknowledged": [], "acknowledged_count": 0}
+              for role in sorted(roles)}
+    for role, event, _payload, receipt_digest in _lanes(established, receipt_map, roles):
+        lane = "pending" if receipt_digest is None else "acknowledged"
+        result[role][lane].append(event)
+        result[role][lane + "_count"] += 1
     return {"supported": True, "coverage": "replayed_terminal_events_only",
             "source_coverage_proved": False, "roles": result}
+
+
+def plan_receipts(terminals: object, receipts: object, subscriptions: object,
+                  acknowledged_at: object) -> list[dict]:
+    """Return exact missing receipts for current lanes; never write them."""
+    _instant(acknowledged_at)
+    established = _terminal_events(terminals)
+    receipt_map = _receipts(receipts, established)
+    roles = _roles(subscriptions)
+    return [build_receipt(role, payload, acknowledged_at)
+            for role, _event, payload, receipt_digest
+            in _lanes(established, receipt_map, roles)
+            if receipt_digest is None]
+
+
+def plan(terminals: object, receipts: object, subscriptions: object,
+         acknowledged_at: object) -> dict:
+    """Fail closed and return a read-only plan of the missing receipts."""
+    try:
+        planned = plan_receipts(terminals, receipts, subscriptions, acknowledged_at)
+    except ReceiptError as exc:
+        return {"supported": False, "coverage": "incomplete",
+                "source_coverage_proved": False, "error": _bounded(exc)}
+    return {"supported": True, "coverage": "missing_receipts_for_current_lanes",
+            "source_coverage_proved": False, "receipts": planned}
 
 
 def report(terminals: object, receipts: object, subscriptions: object) -> dict:
@@ -261,22 +287,33 @@ def _jsonl_input(path: Path, label: str) -> list:
 
 
 def main(argv: list[str] | None = None) -> int:
-    """Read terminal, receipt and role inputs; print one report; never write."""
+    """Read terminal, receipt and role inputs; print one report or plan; never write."""
     parser = argparse.ArgumentParser(
         prog="work_receipts.py",
-        description="Match host-authored terminal receipts to replayed terminal events.")
+        description="Match or plan host-authored receipts for replayed terminal events.")
     parser.add_argument("--terminals", required=True, metavar="PATH",
                         help="JSON lines of {payload, creator} terminal rows")
     parser.add_argument("--receipts", required=True, metavar="PATH",
                         help="JSON lines of receipt bodies")
     parser.add_argument("--roles", required=True, metavar="PATH",
                         help="JSON object of role to {actions, sources}")
+    parser.add_argument("--plan", action="store_true",
+                        help="Print the exact missing receipts for current lanes")
+    parser.add_argument("--acknowledged-at", metavar="TIME", default=None,
+                        help="Host acknowledgement time for --plan (timezone-aware ISO)")
     args = parser.parse_args(argv)
     try:
         terminals = _jsonl_input(Path(args.terminals), "terminals")
         receipts = _jsonl_input(Path(args.receipts), "receipts")
         roles = _json_input(Path(args.roles), "roles")
-        result = report(terminals, receipts, roles)
+        if args.plan:
+            if args.acknowledged_at is None:
+                raise ReceiptError("--plan requires --acknowledged-at")
+            result = plan(terminals, receipts, roles, args.acknowledged_at)
+        else:
+            if args.acknowledged_at is not None:
+                raise ReceiptError("--acknowledged-at requires --plan")
+            result = report(terminals, receipts, roles)
     except ReceiptError as exc:
         result = {"supported": False, "coverage": "incomplete",
                   "source_coverage_proved": False, "error": _bounded(exc)}
