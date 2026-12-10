@@ -108,13 +108,16 @@ class WorkWriterTests(DevelopmentWorkFixture):
         self.assertEqual(current["scope"], stored_current["scope"])
         self.assertEqual(current["created_at"], stored_current["created_at"])
 
+        self.assertEqual(written["record"]["updated_at"],
+                         written["message"]["at"])
         retry = work_writer.append_transition(
             self.project.kernel_queues, SCHEMA, previous=previous,
             previous_event_id=seed["message"]["id"], expected_rev=1,
             status="doing", actor="worker", reason="start work",
-            now=stored_current["updated_at"],
+            now="2036-01-01T00:00:00+00:00",
         )
         self.assertEqual(retry["message"], written["message"])
+        self.assertEqual(retry["record"], written["record"])
         self.assertEqual(len(self.messages()), 2)
 
     def test_open_transition_matches_store_scope_change(self):
@@ -160,6 +163,21 @@ class WorkWriterTests(DevelopmentWorkFixture):
         self.assertIsNone(opened.get("holder"))
         self.assertEqual(opened["scope"], "Narrowed scope")
         self.assertEqual(opened["reason"], "narrow scope")
+
+    def test_blank_transition_reason_fails_before_append(self):
+        seed = work_writer.append_seed(
+            self.project.kernel_queues, SCHEMA, actor="worker",
+            idempotency_key="blank-reason", title="Blank reason")
+        previous = work_view.project(self.messages(), SCHEMA)[0]
+        before = self.project.kernel_queues._stored_head("work")
+        for reason in ("", "   ", "\x00bad"):
+            with self.subTest(reason=reason), self.assertRaises(
+                    convert_work.ConversionError):
+                work_writer.append_transition(
+                    self.project.kernel_queues, SCHEMA, previous=previous,
+                    previous_event_id=seed["message"]["id"], expected_rev=1,
+                    status="doing", actor="worker", reason=reason)
+        self.assertEqual(self.project.kernel_queues._stored_head("work"), before)
 
     def test_scope_change_without_reason_fails_before_append(self):
         seed = work_writer.append_seed(
@@ -216,13 +234,16 @@ class WorkWriterTests(DevelopmentWorkFixture):
         self.assertEqual(waited["holder"], "role:worker")
         self.assertEqual(waited["wait"], {"kind": "deadline", "at": at})
 
+        self.assertEqual(written["record"]["updated_at"],
+                         written["message"]["at"])
         retry = work_writer.append_wait(
             self.project.kernel_queues, SCHEMA, previous=current,
             previous_event_id=doing["message"]["id"], expected_rev=2,
             actor="worker", wait={"kind": "deadline", "at": at},
-            now=stored_doing["updated_at"],
+            now="2036-01-01T00:00:00+00:00",
         )
         self.assertEqual(retry["message"], written["message"])
+        self.assertEqual(retry["record"], written["record"])
         self.assertEqual(len(self.messages()), 3)
 
     def test_blocked_inline_wait_matches_store_and_replays(self):
@@ -282,14 +303,17 @@ class WorkWriterTests(DevelopmentWorkFixture):
         self.assertEqual(waited["wait"], {"kind": "deadline", "at": at})
         self.assertEqual(waited["reason"], "blocked")
 
+        self.assertEqual(written["record"]["updated_at"],
+                         written["message"]["at"])
         retry = work_writer.append_blocked(
             self.project.kernel_queues, SCHEMA, previous=current,
             previous_event_id=doing["message"]["id"], expected_rev=2,
             actor="worker", reason="blocked",
             wait={"kind": "deadline", "at": at},
-            now=stored_blocked["updated_at"],
+            now="2036-01-01T00:00:00+00:00",
         )
         self.assertEqual(retry["message"], written["message"])
+        self.assertEqual(retry["record"], written["record"])
         self.assertEqual(len(self.messages()), 3)
 
     def test_wait_rejects_wrong_kind_and_holder_before_append(self):

@@ -821,7 +821,9 @@ are supplied; an exact retry returns the committed queue timestamp. It appends
 one nonterminal doing/open transition from an exact replayed predecessor with
 an explicit event reference, one same-revision deadline wait overlay on a
 doing item, and one doing-to-blocked deadline transition whose wait payload is
-carried in the same message; other wait kinds and completion writes remain
+carried in the same message. Exact retries return the committed queue
+timestamp, and transition or blocked reasons use the store's nonblank
+4000-character rule; other wait kinds and completion writes remain
 store-backed.
 
 Store-retirement tests separately run the queue-backed consumers with the

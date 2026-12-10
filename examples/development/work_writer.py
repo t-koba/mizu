@@ -17,6 +17,7 @@ from convert_work import (
     canonical,
     chain_body,
     chain_event_version,
+    text_field,
     timestamp,
     validate_seed,
 )
@@ -45,6 +46,19 @@ def _stamp(value: str | None) -> str:
     if value is None:
         return dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
     return timestamp(value, "work-item timestamp").isoformat(timespec="seconds")
+
+
+def _committed_timestamp(message: dict) -> str:
+    committed = message.get("at")
+    if not isinstance(committed, str):
+        raise ConversionError("work queue message has no committed timestamp")
+    return timestamp(committed, "work queue timestamp").isoformat(timespec="seconds")
+
+
+def _checked_reason(reason: str | None) -> str | None:
+    if reason is None:
+        return None
+    return text_field(reason, "work-item reason")
 
 
 def append_seed(queue, schema: dict, *, actor: str, idempotency_key: str,
@@ -96,13 +110,9 @@ def append_seed(queue, schema: dict, *, actor: str, idempotency_key: str,
         "work", body, "role:" + actor,
         id=_message_id(item), now=created_at,
     )
-    committed = message.get("at")
-    if not isinstance(committed, str):
-        raise ConversionError("work queue message has no committed timestamp")
-    timestamp(committed, "work queue timestamp")
     # An exact retry returns the original message; the seed must describe that
     # committed event, not the retry request's uncommitted clock value.
-    seed["created_at"] = seed["updated_at"] = committed
+    seed["created_at"] = seed["updated_at"] = _committed_timestamp(message)
     return {"item": seed, "message": message}
 
 
@@ -136,8 +146,7 @@ def append_transition(queue, schema: dict, *, previous: dict,
         raise ConversionError("only nonterminal doing/open transitions are supported")
     if not isinstance(actor, str) or IDENTIFIER.fullmatch(actor) is None:
         raise ConversionError("invalid work-item actor")
-    if reason is not None and not isinstance(reason, str):
-        raise ConversionError("invalid work-item reason")
+    reason = _checked_reason(reason)
     if (scope is not None and scope != previous.get("scope")
             and (reason is None or not reason.strip())):
         raise ConversionError("a scope change requires a reason")
@@ -177,6 +186,7 @@ def append_transition(queue, schema: dict, *, previous: dict,
         id=_message_id(item, record["rev"], "transition"),
         now=record["updated_at"],
     )
+    record["updated_at"] = _committed_timestamp(message)
     return {"item": item, "record": record, "message": message}
 
 
@@ -243,6 +253,7 @@ def append_wait(queue, schema: dict, *, previous: dict,
         id=_message_id(item, expected_rev, "wait"),
         now=record["updated_at"],
     )
+    record["updated_at"] = _committed_timestamp(message)
     return {"item": item, "record": record, "wait": normalized,
             "message": message}
 
@@ -278,8 +289,7 @@ def append_blocked(queue, schema: dict, *, previous: dict,
         raise ConversionError("invalid work-item actor")
     if previous.get("holder") != "role:" + actor:
         raise ConversionError("blocked transition must be written by the current holder")
-    if reason is not None and (not isinstance(reason, str) or not reason.strip()):
-        raise ConversionError("invalid work-item reason")
+    reason = _checked_reason(reason)
     if not isinstance(wait, dict) or wait.get("kind") != "deadline":
         raise ConversionError("only deadline waits are supported")
     if set(wait) - {"kind", "at"}:
@@ -327,5 +337,6 @@ def append_blocked(queue, schema: dict, *, previous: dict,
         id=_message_id(item, record["rev"], "transition"),
         now=record["updated_at"],
     )
+    record["updated_at"] = _committed_timestamp(message)
     return {"item": item, "record": record, "wait": normalized,
             "message": message}

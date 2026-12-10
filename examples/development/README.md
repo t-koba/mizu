@@ -546,7 +546,9 @@ nothing here specially.
   previous=..., previous_event_id=..., expected_rev=..., status=..., ...)`
   appends one nonterminal doing/open transition from the replayed predecessor,
   references that exact live event, and uses the converter's body rules.
-  `append_wait(..., wait={"kind": "deadline", "at": ...})` appends one
+  Exact retries of every live append return the committed queue timestamp;
+  transition and blocked reasons follow the store's nonblank 4000-character
+  rule. `append_wait(..., wait={"kind": "deadline", "at": ...})` appends one
   same-revision deadline overlay on a doing item held by the caller, using the
   same exact predecessor binding. `append_blocked(...)` appends one
   doing-to-blocked deadline transition with the wait payload carried in that
