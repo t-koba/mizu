@@ -583,6 +583,64 @@ class ConvertedChainReceiptTests(DevelopmentWorkFixture):
         self.assertNotIn("worker", row["event_acknowledgements"])
         self.assertNotIn("reviewer", row["event_acknowledgements"])
 
+    def test_reopened_completion_has_no_current_receipt_lane(self):
+        snapshot = self.snapshot()
+        seed = self.store.create(actor="worker", idempotency_key="receipts-reopened",
+                                 title="Reopened receipt")["record"]["work_item"]
+        bind_delivery(self.project, seed["id"], snapshot["id"])
+        self.store.transition(seed["id"], expected_rev=3, status="done", actor="worker",
+                              reason="Done", snapshot_id=snapshot["id"])
+        identity = f"work_item:{seed['id']}:4"
+
+        def rows():
+            _, messages = convert_work.chain_plan(self.project.root, seed["id"], SCHEMA)
+            return [{"seq": index + 1, "id": message["id"], "author": "host",
+                     "at": ACK, "queue": "work", "removed": False,
+                     "body": message["body"],
+                     "refs": message.get("refs", [])}
+                    for index, message in enumerate(messages)]
+
+        produced = work_view.terminal_rows(
+            rows(), SCHEMA,
+            snapshot_lookup=lambda snapshot_id: self.project.snapshots.binding(snapshot_id))
+        self.assertEqual(len(produced), 1)
+        self.assertEqual(produced[0]["payload"]["status"], "done")
+        for role, sources in (("worker", "own"), ("reviewer", "any")):
+            pending = work_item_events.pending(
+                self.store, role, ("done",), sources=sources)
+            event = next(item for item in pending["events"] if item["event"] == identity)
+            work_item_events.acknowledge(self.store, role, [event])
+            self.assertEqual(work_item_events.pending(
+                self.store, role, ("done",), sources=sources)["pending"], 0)
+
+        reopened = self.store.reopen(seed["id"], expected_rev=4,
+                                     reason="Challenge the completion", actor="operator")
+        self.assertEqual(reopened["status"], "open")
+        self.assertEqual(self.store.get(seed["id"])["status"], "open")
+        self.assertNotIn(seed["id"], [
+            row["id"] for row in work_item_events.closed_page(
+                self.store, self.config.roles, limit=10)["items"]])
+        for role, sources in (("worker", "own"), ("reviewer", "any")):
+            pending = work_item_events.pending(
+                self.store, role, ("done",), sources=sources)
+            self.assertEqual((pending["pending"], pending["acknowledged"]), (0, 0))
+
+        after = work_view.terminal_rows(
+            rows(), SCHEMA,
+            snapshot_lookup=lambda snapshot_id: self.project.snapshots.binding(snapshot_id))
+        self.assertEqual(after, [])
+        reader_roles = {name: {"actions": list(role.work_item_events),
+                               "sources": role.work_item_sources}
+                        for name, role in self.config.roles.items()}
+        plan = work_receipts.plan(after, [], reader_roles, ACK)
+        self.assertTrue(plan["supported"])
+        self.assertEqual(plan["receipts"], [])
+        stale = work_receipts.build_receipt("worker", produced[0]["payload"], ACK)
+        result = work_receipts.report(after, [stale], reader_roles)
+        self.assertFalse(result["supported"])
+        self.assertEqual(result["coverage"], "incomplete")
+        self.assertIn("cannot be established", result["error"])
+
     def test_reader_matches_a_converted_done_chain(self):
         snapshot = self.snapshot()
         seed = self.store.create(actor="worker", idempotency_key="receipts-done",
