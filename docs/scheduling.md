@@ -969,16 +969,20 @@ results without a shared receipt replay. Current WorkItems history, the complete
 Publication receipt, exact wait digest, holder and declared check set are
 revalidated for each new delivery. SharedRecords receipt validation uses the
 unit's frozen role/token/record-digest manifest and exact retained envelope.
-The host finish boundary additionally rejects a CI token after its waiter's
-blocked revision or holder changes. Acknowledge the handled token in a
-successful finish before changing that waiter; if a transition is needed, hand
-it off and perform it in a resumed unit. The acknowledgement itself never
-changes work status. The per-source 128 KiB evidence limit and existing generic record
-bound are unchanged; no smaller aggregate cap is added. A page stops before the
-next oldest row that would exceed the remaining frame; after the delivered
-prefix is explicitly receipted, replay
-starts at that row. Each individually valid source event fits an empty frame
-under the per-source bound. No timestamp cursor is introduced.
+The host finish boundary validates the unit's frozen role/token/record-digest
+manifest and exact retained envelope. A same-unit waiter revision, holder or
+wait change does not invalidate acknowledgement of an event already delivered;
+current source eligibility is required for every new delivery, so obsolete waits
+are never newly delivered or revived. Acknowledgement itself never changes work
+status. Until deployed hosts include this finish rule, preserve the safe order:
+acknowledge the handled token in a successful finish before changing the waiter;
+if a transition is needed, hand it off and perform it in a resumed unit. The
+per-source 128 KiB evidence limit and existing generic record bound are
+unchanged; no smaller aggregate cap is added. A page stops before the next
+oldest row that would exceed the remaining frame; after the delivered prefix is
+explicitly receipted, replay starts at that row. Each individually valid source
+event fits an empty frame under the per-source bound. No timestamp cursor is
+introduced.
 
 The unit freezes a holder-only host manifest. Rows add `record_id`,
 `record_digest` and `ack_token`; full and resumed prompts state the
@@ -986,11 +990,12 @@ The unit freezes a holder-only host manifest. Rows add `record_id`,
 `finish.ack_events` may produce generic per-role SharedRecords receipts after
 successful completion. Omitted/empty/partial selections leave other events
 pending. The frozen manifest token and exact retained record digest are checked
-before receipt writes; the host also requires the waiter's blocked revision and
-holder to remain current at finish. Thus a waiter transition must follow, not
-precede, acknowledgement. A missing or mismatched retained envelope fails
-closed. Bounded/bound-hit units and finishes registering another check
-wait write none. Finishing alone is never handling.
+before receipt writes; a missing or mismatched retained envelope fails closed.
+A same-unit waiter change need not leave the source current to settle that
+unit's already-delivered event; current blocked revision, holder and source
+checks apply before each new delivery.
+Bounded/bound-hit units and finishes registering another check wait write none.
+Finishing alone is never handling.
 
 Status diagnostics remain holder-only, bounded and read-only; they report a
 corrupt shared receipt only after validating the current source evidence. Legacy

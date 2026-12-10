@@ -621,6 +621,8 @@ class CiWaitTests(CiWaitFixture):
             with patch.object(type(shared), "records", side_effect=AssertionError("scanned shared records")):
                 opened = self.store.transition(item["id"], expected_rev=item["rev"], status="open", actor="worker",
                                                reason="receipt_route_terminal: continue after CI")
+            # A same-unit waiter change leaves this frozen delivery acknowledgeable,
+            # without making the obsolete source eligible for a new delivery.
             for pin in pins:
                 self.assertTrue(record.is_file())
                 token, = [entry.ack_token for entry in pin.ci_wait_manifest]
