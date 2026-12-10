@@ -823,11 +823,16 @@ an explicit event reference, one doing-to-doing retained-snapshot delivery
 binding built from a trusted snapshot projection, one same-revision deadline
 wait overlay on a doing item, and one doing-to-blocked deadline transition
 whose wait payload is carried in the same message. Exact retries return the
-committed queue timestamp, and transition or blocked reasons use the store's nonblank
-4000-character rule; other wait kinds and completion writes remain
+committed queue timestamp; transition or blocked reasons use the store's
+nonblank 4000-character rule; other wait kinds and dropped completion writes remain
 store-backed. The reader already accepts a terminal transition carrying its
 proof bundle in that same event and replays it as the archive transition plus
-completion pair; the converter still emits the separate completion message.
+completion pair. The live writer now emits that inline proof for done: holder
+attestation validates its evidence, and verified snapshot requires a prior live
+delivery binding plus a trusted snapshot projection carrying the id, code
+digest and verification. The writer validates shape and delivery, not the
+store's completion-policy, snapshot-retention or acceptance authorization; the
+converter still emits the separate archive completion message.
 
 Store-retirement tests separately run the queue-backed consumers with the
 dedicated `work-items` directory moved aside:

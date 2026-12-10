@@ -556,12 +556,18 @@ nothing here specially.
   same-revision deadline overlay on a doing item held by the caller, using the
   same exact predecessor binding. `append_blocked(...)` appends one
   doing-to-blocked deadline transition with the wait payload carried in that
-  same message, so the revision and its wait cannot be split. It is not wired
-  into runtime; other wait kinds and completion writes remain store-backed.
-  The reader already applies a terminal transition that carries its proof
-  bundle in one event, identically to the archive's transition plus separate
-  completion message; the converter still writes the archive pair, and the
-  writer does not yet emit inline terminal proof.
+  same message, so the revision and its wait cannot be split.
+  `append_completion(..., evidence=...)` appends one done transition carrying
+  a holder-attestation proof bundle; `append_completion(..., snapshot=...)`
+  does the same for a verified snapshot, requiring a prior live delivery
+  binding and a trusted `{id, code_digest, verification}` projection. The
+  canonical proof bundle travels in that one message, so no separate completion
+  can be lost. The writer validates evidence and delivery shape but does not
+  replace the store's completion-policy or snapshot-retention authorization;
+  dropped completion and other wait kinds remain store-backed. The reader
+  applies both the inline proof and the archive's transition plus separate
+  completion message; the converter still writes the archive pair. It is not
+  wired into runtime.
 - `work_view.py` is the operator-run proof reader for those messages:
   `python3 examples/development/work_view.py PROJECT [--pages N] [--status STATE]`,
   `python3 examples/development/work_view.py PROJECT --catalog [--pages N] [--item wi_<32hex>]`,

@@ -2,10 +2,11 @@
 
 It appends the immutable seed, nonterminal doing/open transitions, a
 doing-to-doing retained-snapshot delivery binding, a same-revision deadline
-wait overlay on a doing item, and a doing-to-blocked deadline transition whose
-wait travels in the same message. Each append validates the converter's body
-rules and binds the exact predecessor event; the store remains authoritative
-until cutover. Other wait kinds and completion remain store-backed.
+wait overlay on a doing item, a doing-to-blocked deadline transition whose wait
+travels in the same message, and a done transition carrying its completion
+proof inline. Each append validates the converter's body rules and binds the
+exact predecessor event; the store remains authoritative until cutover. Other
+wait kinds and dropped completion remain store-backed.
 """
 from __future__ import annotations
 
@@ -23,6 +24,12 @@ from convert_work import (
     text_field,
     timestamp,
     validate_seed,
+)
+from work_completion_evidence import (
+    HOLDER_ATTESTATION,
+    VERIFIED_SNAPSHOT,
+    CompletionEvidenceError,
+    validate_attestation,
 )
 import work_view
 
@@ -292,6 +299,133 @@ def append_binding(queue, schema: dict, *, previous: dict,
     )
     record["updated_at"] = _committed_timestamp(message)
     return {"item": item, "record": record, "message": message}
+
+
+def append_completion(queue, schema: dict, *, previous: dict,
+                      previous_event_id: str, expected_rev: int, actor: str,
+                      evidence: dict | None = None,
+                      snapshot: dict | None = None,
+                      reason: str | None = None,
+                      now: str | None = None) -> dict:
+    """Append one done transition carrying its completion proof inline.
+
+    Exactly one completion source selects the policy: ``evidence`` for holder
+    attestation, or ``snapshot`` for verified snapshot. The snapshot projection
+    carries ``id``, ``code_digest`` and ``verification`` from a trusted retained
+    snapshot; the prior delivery binding must already name that snapshot and
+    code digest. The queue event is the only completion message.
+    """
+    if not isinstance(previous, dict):
+        raise ConversionError("invalid previous work item")
+    item = previous.get("item")
+    if not isinstance(item, str):
+        raise ConversionError("previous work item has no identity")
+    if not isinstance(previous.get("title"), str):
+        raise ConversionError("previous work item has no title")
+    if previous.get("kind") not in ("item", "transition"):
+        raise ConversionError("previous work item is not an item or transition view")
+    if previous.get("status") != "doing":
+        raise ConversionError("completion requires a doing item")
+    if not isinstance(actor, str) or IDENTIFIER.fullmatch(actor) is None:
+        raise ConversionError("invalid work-item actor")
+    if previous.get("holder") != "role:" + actor:
+        raise ConversionError("completion must be written by the current holder")
+    if previous.get("wait") is not None:
+        raise ConversionError("doing item already has a wait")
+    if type(expected_rev) is not int or expected_rev < 1:
+        raise ConversionError("previous work-item revision is invalid")
+    if previous.get("rev") != expected_rev:
+        raise ConversionError("previous work-item revision does not match")
+    if (evidence is None) == (snapshot is None):
+        raise ConversionError("completion requires exactly one proof source")
+    reason = _checked_reason(reason)
+    previous_kind = "item" if expected_rev == 1 else "transition"
+    if previous_event_id != _message_id(item, expected_rev, previous_kind):
+        raise ConversionError("previous event does not match the replayed revision")
+
+    body_previous = dict(previous)
+    if "delivery_schema" in body_previous:
+        body_previous["delivery"] = work_view.delivery_value(body_previous)
+    delivery = body_previous.get("delivery")
+    record = {
+        "title": previous["title"],
+        "status": "done",
+        "rev": expected_rev + 1,
+        "holder": None,
+        "reason": reason,
+        "updated_at": _stamp(now),
+        "delivery_schema": 1,
+        "delivery": delivery,
+    }
+    if "body" in previous:
+        record["description"] = previous["body"]
+    if "scope" in previous:
+        record["scope"] = previous["scope"]
+    if "smoke_refs" in previous:
+        record["smoke_refs"] = previous["smoke_refs"]
+    if "checks" in previous:
+        record["checks"] = previous["checks"]
+    if evidence is not None:
+        try:
+            validate_attestation(evidence)
+        except CompletionEvidenceError as exc:
+            raise ConversionError(str(exc)) from None
+        record.update({
+            "snapshot_id": None,
+            "verification": None,
+            "delivered_tree": None,
+            "completion_policy": HOLDER_ATTESTATION,
+            "completion_evidence": evidence,
+        })
+    else:
+        if (not isinstance(snapshot, dict)
+                or set(snapshot) != {"id", "code_digest", "verification"}):
+            raise ConversionError(
+                "completion snapshot must carry id, code_digest and verification")
+        snapshot_id = snapshot["id"]
+        code_digest = snapshot["code_digest"]
+        verification = snapshot["verification"]
+        if not work_view.is_digest(snapshot_id) or not work_view.is_digest(code_digest):
+            raise ConversionError("completion snapshot identity is invalid")
+        if (not isinstance(verification, dict)
+                or verification.get("passed") is not True
+                or verification.get("code_digest") != code_digest):
+            raise ConversionError(
+                "completion snapshot verification is not passing and digest-bound")
+        if not isinstance(delivery, dict):
+            raise ConversionError("verified completion requires a prior delivery binding")
+        if (delivery.get("snapshot_id") != snapshot_id
+                or delivery.get("code_digest") != code_digest):
+            raise ConversionError("completion snapshot does not match the delivery binding")
+        record.update({
+            "snapshot_id": snapshot_id,
+            "verification": verification,
+            "delivered_tree": code_digest,
+            "completion_policy": VERIFIED_SNAPSHOT,
+            "completion_evidence": None,
+        })
+    body = chain_body(record, item, record["rev"], "transition", schema,
+                      previous=body_previous, status="done", reason=reason)
+    completion = chain_body(record, item, record["rev"], "completion", schema,
+                            previous=body_previous, status="done", reason=reason)
+    body["proof"] = completion["proof"]
+    body["proof_bundle"] = completion["proof_bundle"]
+    work_view.checked_body({"body": body}, schema)
+    work_view.check_immutable_fields(previous, body, has_description=True)
+    work_view.check_event_scope(previous, body, "transition")
+    work_view.check_live_transition(
+        previous, {"author": "role:" + actor}, body)
+    work_view.check_transition_effect(previous, body)
+    checked_bundle = work_view.checked_completion_bundle(body)
+    work_view.checked_completion_delivery(previous, checked_bundle)
+    message = queue.append(
+        "work", body, "role:" + actor, refs=[previous_event_id],
+        id=_message_id(item, record["rev"], "transition"),
+        now=record["updated_at"],
+    )
+    record["updated_at"] = _committed_timestamp(message)
+    return {"item": item, "record": record, "proof": body["proof"],
+            "message": message}
 
 
 def append_wait(queue, schema: dict, *, previous: dict,

@@ -7,8 +7,10 @@ from pathlib import Path
 
 import support  # noqa: F401
 from support import DevelopmentWorkFixture, bind_delivery
+from mizu.config import load
 from mizu.errors import Denied
 from mizu.kernel.queue_query import query_queue
+from mizu.project import Project
 
 ROOT = Path(__file__).resolve().parents[1]
 SCHEMA = tomllib.loads(
@@ -18,6 +20,7 @@ sys.path.insert(0, str(ROOT / "examples" / "development"))
 import convert_work
 import work_view
 import work_writer
+from work_completion_evidence import HOLDER_ATTESTATION
 
 
 class WorkWriterTests(DevelopmentWorkFixture):
@@ -75,6 +78,15 @@ class WorkWriterTests(DevelopmentWorkFixture):
             summary="Snapshot", verification=verification)
         self.project.snapshots.publish(snapshot)
         return snapshot
+
+    def configure_holder_attestation(self):
+        text = self.file.read_text()
+        marker = "[completion_evidence.by_role]\n"
+        self.assertIn(marker, text)
+        self.file.write_text(text.replace(
+            marker, marker + 'worker = "holder_attestation_v1"\n', 1))
+        self.config = load(self.file)
+        self.project = Project(self.config, self.project.name)
 
     def test_delivery_binding_matches_store_and_replays(self):
         stored_seed = self.project.work_items.create(
@@ -180,6 +192,186 @@ class WorkWriterTests(DevelopmentWorkFixture):
                 previous_event_id=binding["message"]["id"], expected_rev=3,
                 actor="worker",
                 snapshot={"id": snapshot["id"], "code_digest": snapshot["code_digest"]})
+        self.assertEqual(len(self.messages()), before)
+
+    def test_inline_completion_attestation_matches_store_and_replays(self):
+        self.configure_holder_attestation()
+        evidence = {"statement": "Checked inline completion", "attachment": {"n": 1}}
+        stored_seed = self.project.work_items.create(
+            actor="worker", idempotency_key="complete-att", title="Complete att",
+            description="Complete att description", scope="Complete scope",
+        )["record"]["work_item"]
+        stored_doing = self.project.work_items.transition(
+            stored_seed["id"], expected_rev=1, status="doing", actor="worker")
+        stored_done = self.project.work_items.transition(
+            stored_seed["id"], expected_rev=2, status="done", actor="worker",
+            evidence=evidence)
+        self.assertEqual(stored_done["completion_policy"], HOLDER_ATTESTATION)
+
+        seed = work_writer.append_seed(
+            self.project.kernel_queues, SCHEMA, actor="worker",
+            idempotency_key="complete-att", title="Complete att",
+            description="Complete att description", scope="Complete scope",
+            now=stored_seed["created_at"])
+        previous = work_view.project(self.messages(), SCHEMA)[0]
+        doing = work_writer.append_transition(
+            self.project.kernel_queues, SCHEMA, previous=previous,
+            previous_event_id=seed["message"]["id"], expected_rev=1,
+            status="doing", actor="worker", now=stored_doing["updated_at"])
+        previous = work_view.project(self.messages(), SCHEMA)[0]
+        done = work_writer.append_completion(
+            self.project.kernel_queues, SCHEMA, previous=previous,
+            previous_event_id=doing["message"]["id"], expected_rev=2,
+            actor="worker", evidence=evidence, now=stored_done["updated_at"])
+
+        expected_transition = convert_work.chain_body(
+            stored_done, stored_seed["id"], 3, "transition", SCHEMA,
+            previous=stored_doing, status="done")
+        expected_completion = convert_work.chain_body(
+            stored_done, stored_seed["id"], 3, "completion", SCHEMA,
+            previous=stored_doing, status="done")
+        expected_body = {**expected_transition,
+                         "proof": expected_completion["proof"],
+                         "proof_bundle": expected_completion["proof_bundle"]}
+        self.assertEqual(done["message"]["body"], expected_body)
+        self.assertEqual(done["message"]["author"], "role:worker")
+        self.assertEqual(done["message"]["refs"], [doing["message"]["id"]])
+        self.assertEqual(done["proof"], expected_completion["proof"])
+        self.assertEqual(len(self.messages()), 3)
+
+        rows = self.messages()
+        view = work_view.project(rows, SCHEMA)[0]
+        self.assertEqual((view["kind"], view["status"], view["rev"]),
+                         ("completion", "done", 3))
+        self.assertEqual(view["proof"], done["proof"])
+        self.assertEqual(json.loads(view["proof_bundle"])["completion_evidence"],
+                         evidence)
+        self.assertFalse(any(row["body"]["kind"] == "completion" for row in rows))
+
+        retry = work_writer.append_completion(
+            self.project.kernel_queues, SCHEMA, previous=previous,
+            previous_event_id=doing["message"]["id"], expected_rev=2,
+            actor="worker", evidence=evidence,
+            now="2036-01-01T00:00:00+00:00")
+        self.assertEqual(retry["message"], done["message"])
+        self.assertEqual(retry["record"], done["record"])
+
+    def test_inline_completion_verified_snapshot_matches_store_and_replays(self):
+        stored_seed = self.project.work_items.create(
+            actor="worker", idempotency_key="complete-snap", title="Complete snap",
+            description="Complete snap description", scope="Complete scope",
+        )["record"]["work_item"]
+        stored_doing = self.project.work_items.transition(
+            stored_seed["id"], expected_rev=1, status="doing", actor="worker")
+        snapshot = self.make_snapshot("complete-run")
+        stored_binding = bind_delivery(self.project, stored_seed["id"],
+                                       snapshot["id"], expected_rev=2)
+        stored_done = self.project.work_items.transition(
+            stored_seed["id"], expected_rev=3, status="done", actor="worker",
+            reason="Finished", snapshot_id=snapshot["id"])
+        self.assertIsNone(stored_done["completion_evidence"])
+
+        seed = work_writer.append_seed(
+            self.project.kernel_queues, SCHEMA, actor="worker",
+            idempotency_key="complete-snap", title="Complete snap",
+            description="Complete snap description", scope="Complete scope",
+            now=stored_seed["created_at"])
+        previous = work_view.project(self.messages(), SCHEMA)[0]
+        doing = work_writer.append_transition(
+            self.project.kernel_queues, SCHEMA, previous=previous,
+            previous_event_id=seed["message"]["id"], expected_rev=1,
+            status="doing", actor="worker")
+        previous = work_view.project(self.messages(), SCHEMA)[0]
+        binding = work_writer.append_binding(
+            self.project.kernel_queues, SCHEMA, previous=previous,
+            previous_event_id=doing["message"]["id"], expected_rev=2,
+            actor="worker",
+            snapshot={"id": snapshot["id"], "code_digest": snapshot["code_digest"]},
+            now=stored_binding["updated_at"])
+        previous = work_view.project(
+            self.messages(), SCHEMA,
+            snapshot_lookup=lambda key: ({"id": snapshot["id"],
+                                          "code_digest": snapshot["code_digest"]}
+                                         if key == snapshot["id"] else None))[0]
+        done = work_writer.append_completion(
+            self.project.kernel_queues, SCHEMA, previous=previous,
+            previous_event_id=binding["message"]["id"], expected_rev=3,
+            actor="worker", reason="Finished",
+            snapshot={"id": snapshot["id"], "code_digest": snapshot["code_digest"],
+                      "verification": stored_done["verification"]},
+            now=stored_done["updated_at"])
+
+        expected_transition = convert_work.chain_body(
+            stored_done, stored_seed["id"], 4, "transition", SCHEMA,
+            previous=stored_binding, status="done", reason="Finished")
+        expected_completion = convert_work.chain_body(
+            stored_done, stored_seed["id"], 4, "completion", SCHEMA,
+            previous=stored_binding, status="done", reason="Finished")
+        expected_body = {**expected_transition,
+                         "proof": expected_completion["proof"],
+                         "proof_bundle": expected_completion["proof_bundle"]}
+        self.assertEqual(done["message"]["body"], expected_body)
+        self.assertEqual(len(self.messages()), 4)
+
+        lookup = lambda key: ({"id": snapshot["id"], "code_digest": snapshot["code_digest"]}
+                              if key == snapshot["id"] else None)
+        view = work_view.project(self.messages(), SCHEMA, snapshot_lookup=lookup)[0]
+        self.assertEqual((view["kind"], view["status"], view["rev"]),
+                         ("completion", "done", 4))
+        self.assertEqual(view["snapshot"], snapshot["id"])
+        self.assertIn("proof_bundle", view)
+        self.assertFalse(any(row["body"]["kind"] == "completion" for row in self.messages()))
+
+        retry = work_writer.append_completion(
+            self.project.kernel_queues, SCHEMA, previous=previous,
+            previous_event_id=binding["message"]["id"], expected_rev=3,
+            actor="worker", reason="Finished",
+            snapshot={"id": snapshot["id"], "code_digest": snapshot["code_digest"],
+                      "verification": stored_done["verification"]},
+            now="2036-01-01T00:00:00+00:00")
+        self.assertEqual(retry["message"], done["message"])
+        self.assertEqual(retry["record"], done["record"])
+
+    def test_inline_completion_refuses_invalid_requests_before_append(self):
+        self.configure_holder_attestation()
+        stored_seed = self.project.work_items.create(
+            actor="worker", idempotency_key="complete-invalid", title="Complete invalid",
+            description="Complete invalid",
+        )["record"]["work_item"]
+        self.project.work_items.transition(
+            stored_seed["id"], expected_rev=1, status="doing", actor="worker")
+        seed = work_writer.append_seed(
+            self.project.kernel_queues, SCHEMA, actor="worker",
+            idempotency_key="complete-invalid", title="Complete invalid",
+            description="Complete invalid", now=stored_seed["created_at"])
+        previous = work_view.project(self.messages(), SCHEMA)[0]
+        doing = work_writer.append_transition(
+            self.project.kernel_queues, SCHEMA, previous=previous,
+            previous_event_id=seed["message"]["id"], expected_rev=1,
+            status="doing", actor="worker")
+        previous = work_view.project(self.messages(), SCHEMA)[0]
+        before = len(self.messages())
+        common = dict(previous=previous, previous_event_id=doing["message"]["id"],
+                      expected_rev=2)
+        fake = "a" * 64
+        cases = (
+            (dict(actor="worker", evidence={"statement": "ok"},
+                  snapshot={"id": fake, "code_digest": fake,
+                            "verification": {"passed": True, "code_digest": fake}}),
+             "exactly one proof source"),
+            (dict(actor="reviewer", evidence={"statement": "ok"}),
+             "current holder"),
+            (dict(actor="worker", evidence={}), "evidence.statement"),
+            (dict(actor="worker", snapshot={"id": fake, "code_digest": fake,
+                                           "verification": {"passed": True,
+                                                            "code_digest": fake}}),
+             "prior delivery binding"),
+        )
+        for kwargs, error in cases:
+            with self.subTest(error=error), self.assertRaisesRegex(
+                    convert_work.ConversionError, error):
+                work_writer.append_completion(self.project.kernel_queues, SCHEMA,
+                                              **kwargs, **common)
         self.assertEqual(len(self.messages()), before)
 
     def test_transition_matches_store_and_replays(self):
