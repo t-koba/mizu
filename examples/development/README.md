@@ -603,10 +603,12 @@ nothing here specially.
   last event. The store sidecar keeps chain-hash and CI-cleanup authority until
   cutover. The
   writer validates evidence, delivery shape, snapshot existence/code digest,
-  embedded snapshot verification and the complete retained receipt schema
-  but does not replace the store's
-  completion-policy, retained-acceptance or publication authorization; other
-  wait kinds remain store-backed. The reader
+  embedded snapshot verification and completion-specific receipt bindings.
+  For retained acceptance, live callers must supply the authoritative
+  `mizu.acceptance.get(project.root, receipt_id)` lookup (or an equivalent
+  publication-validated reader); the writer trusts it to validate receipt
+  schema and the schema-2 CI publication binding rather than duplicating that
+  proof logic. Other wait kinds remain store-backed. The reader
   applies inline proof, a live
   dropped transition, and the archive's transition plus separate completion
   message; the converter still writes the archive pair. It is not wired into

@@ -16,11 +16,13 @@ closed. Result production/source truth and retained acceptance/publication
 remain store-backed; the caller's snapshot lookup confirms existence and code
 digest, embedded verification is matched exactly, and a retained-acceptance
 verification is checked through a caller-supplied trusted exact-acceptance
-lookup that returns the immutable receipt for the requested receipt id. The
-writer validates the complete retained receipt schema with the store's
-receipt validator, checks the delivered code digest, computes the canonical
-acceptance-scope digest as verification_scope in the completion proof bundle,
-and keeps that acceptance scope distinct from the item's delivery scope_digest.
+lookup that returns the immutable receipt for the requested receipt id. Live
+callers must use ``mizu.acceptance.get(project.root, receipt_id)`` or an
+equivalent publication-validated reader; the writer trusts that reader to
+validate the receipt schema and publication binding. The writer checks its own
+completion bindings (code digest, passing verdict and snapshot), computes the
+canonical acceptance-scope digest as verification_scope in the completion proof
+bundle, and keeps it distinct from the item's delivery scope_digest.
 """
 from __future__ import annotations
 
@@ -492,10 +494,13 @@ def append_completion(queue, schema: dict, *, previous: dict,
     or the completion fails closed. When the verification uses
     ``source="retained_acceptance"`` a caller-supplied trusted exact-acceptance
     lookup must return the exact immutable receipt for the requested
-    ``receipt_id``; the writer validates the complete retained receipt schema
-    with the store's receipt validator, checks the delivered code digest,
-    computes the canonical acceptance-scope digest as ``verification_scope``
-    in the completion proof bundle, and keeps that acceptance scope distinct
+    ``receipt_id``; live callers must use ``mizu.acceptance.get(project.root,
+    receipt_id)`` or an equivalent publication-validated reader that validates
+    the complete versioned receipt and, for schema-2 CI receipts, the immutable
+    publication binding. The writer checks its own completion bindings (code
+    digest, passing verdict and snapshot), computes the canonical
+    acceptance-scope digest as ``verification_scope`` in the completion proof
+    bundle, and keeps that acceptance scope distinct
     from the item's delivery ``scope_digest``. For schema-2 CI receipts the
     receipt scope's snapshot id must name the bound snapshot. The prior delivery
     binding must already name that snapshot and code digest. The queue event is
@@ -889,15 +894,15 @@ def _trusted_acceptance(acceptance_lookup, receipt_id: str, code_digest: str,
                         snapshot_id: str) -> tuple[dict, str]:
     """Return the exact immutable acceptance receipt and its scope digest.
 
-    Mirrors ``WorkItems._retained_verification``: the lookup must return the
-    exact immutable receipt for ``receipt_id``. The complete versioned receipt
-    structure is validated with the store's receipt validator
-    (``mizu.acceptance._validate``), covering identity, schema version, scope,
-    producer/commands for schema 1 and CI evidence for schema 2. The delivered
-    code digest, the canonical acceptance-scope digest returned as
-    ``verification_scope``, and for schema-2 CI receipts the receipt scope's
-    snapshot id naming the bound snapshot are checked separately. Anything
-    else fails closed before any append.
+    The lookup is the authority: live callers must use
+    ``mizu.acceptance.get(project.root, receipt_id)`` or an equivalent
+    publication-validated reader that validates the complete versioned receipt
+    and, for schema-2 CI receipts, the immutable publication binding. The
+    writer checks only its own bindings: the delivered code digest and passing
+    verdict match, the canonical acceptance-scope digest returned as
+    ``verification_scope`` is computed from the receipt's scope, and for
+    schema-2 CI receipts the receipt scope's snapshot id names the bound
+    snapshot. Anything else fails closed before any append.
     """
     if not callable(acceptance_lookup):
         raise ConversionError(
@@ -910,40 +915,16 @@ def _trusted_acceptance(acceptance_lookup, receipt_id: str, code_digest: str,
     if not isinstance(receipt, dict):
         raise ConversionError(
             "verified completion acceptance receipt is missing")
-    try:
-        encoded = canonical(receipt)
-    except (TypeError, ValueError, RecursionError, UnicodeError):
-        raise ConversionError(
-            "verified completion acceptance receipt is invalid") from None
-    if hashlib.sha256(encoded).hexdigest() != receipt_id:
-        raise ConversionError(
-            "verified completion acceptance receipt identity mismatch")
     if receipt.get("passed") is not True:
         raise ConversionError(
             "verified completion acceptance receipt is not passing")
     if receipt.get("code_digest") != code_digest:
         raise ConversionError(
             "verified completion acceptance receipt code mismatch")
-    schema = receipt.get("schema")
-    if type(schema) is not int or schema not in (1, 2):
-        raise ConversionError(
-            "verified completion acceptance receipt is invalid")
     scope = receipt.get("scope")
     if not isinstance(scope, dict):
         raise ConversionError(
             "verified completion acceptance scope is invalid")
-    try:
-        from mizu.acceptance import _scope as _check_acceptance_scope
-        _check_acceptance_scope(scope)
-    except Exception:
-        raise ConversionError(
-            "verified completion acceptance scope is invalid") from None
-    try:
-        from mizu.acceptance import _validate as _check_receipt
-        _check_receipt(receipt, receipt_id)
-    except Exception:
-        raise ConversionError(
-            "verified completion acceptance receipt is invalid") from None
     try:
         verification_scope = hashlib.sha256(canonical(scope)).hexdigest()
     except (TypeError, ValueError, RecursionError, UnicodeError):
