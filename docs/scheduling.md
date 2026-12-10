@@ -965,18 +965,19 @@ time. Only current eligible sources without an exact explicit generic receipt
 enter the oldest-first bounded page (ten rows or the existing generic 1 MiB
 frame measured against the actual serialized `wait_events` prompt contribution).
 Legacy per-item auto-ack files are not imported or rewritten; still-current
-results without a shared receipt replay. Current WorkItems history, the completed
-Publication receipt, exact wait digest, holder and declared check set are
-revalidated for each new delivery. SharedRecords receipt validation uses the
-unit's frozen role/token/record-digest manifest and exact retained envelope.
-The host finish boundary validates the unit's frozen role/token/record-digest
-manifest and exact retained envelope. A same-unit waiter revision, holder or
-wait change does not invalidate acknowledgement of an event already delivered;
-current source eligibility is required for every new delivery, so obsolete waits
-are never newly delivered or revived. Acknowledgement itself never changes work
-status. Until deployed hosts include this finish rule, preserve the safe order:
-acknowledge the handled token in a successful finish before changing the waiter;
-if a transition is needed, hand it off and perform it in a resumed unit. The
+results without a shared receipt replay. Current WorkItems history, the
+completed Publication receipt, exact wait digest, holder and declared check
+set are revalidated for each new delivery.
+For acknowledgement, SharedRecords and the integrated `finish` path validate
+the unit's frozen role/token/record-digest manifest and exact retained envelope;
+they do not recheck mutable waiter or source eligibility. A waiter revision,
+holder or wait change after delivery therefore does not invalidate that event's
+acknowledgement. Current source eligibility still gates every new delivery, and
+acknowledgement never changes work status or revives an obsolete wait. This is
+repository behavior, not an installed-host guarantee. Until deployed-host
+behavior is independently established, preserve the safe order: acknowledge
+the handled token in a successful finish before changing the waiter; if a
+transition is needed, hand it off and perform it in a resumed unit. The
 per-source 128 KiB evidence limit and existing generic record bound are
 unchanged; no smaller aggregate cap is added. A page stops before the next
 oldest row that would exceed the remaining frame; after the delivered prefix is

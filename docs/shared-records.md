@@ -195,7 +195,20 @@ The record digest is `sha256(canonical(record))`; it is recomputed, not self-ass
 
 Kind policy declares a closed payload validator/size bound, authorized writer, structured route, role subscription/filter, whether a wake is permitted, the source-current eligibility predicate, and retention. These are declarations, not executable expressions. Resolved recipient sets are not immutable record fields (typed addressee/source fields may be): current trusted policy resolves delivery and wake independently. New subscribers see retained events that are still source-eligible; removed recipients receive no new deliveries or wakes. Remove/re-add does not erase a role's exact prior receipts. Policy changes cannot rewrite an already-frozen delivery manifest or let one role acknowledge another's delivery.
 
-Source-current eligibility is distinct from retention and acknowledgement. A retained obsolete CI result whose wait revision/holder moved must not be newly delivered or woken, even without a receipt. Revalidate eligibility and current routing at each new delivery/wake; neither retention nor absence of a receipt proves eligibility. Once a record has been delivered through a frozen manifest, the shared receipt store records receipt of that exact event using its role-bound token and retained digest-pinned envelope, even if the waiter or source has since moved. It never mutates or revives the source or authorizes another delivery. Retention keeps evidence, not delivery authority. The integrated host `finish` boundary additionally requires the CI waiter's blocked revision and holder to remain current when selecting its token; operationally, acknowledge before changing the waiter and transition only in a resumed unit (see [exact-SHA waits](scheduling.md#exact-sha-work-item-ci-waits)).
+Source-current eligibility is distinct from retention and acknowledgement. A
+retained obsolete CI result whose wait revision/holder moved must not be newly
+delivered or woken. Revalidate eligibility and current routing at each new
+delivery/wake; neither retention nor absence of a receipt proves eligibility.
+Once a record has been delivered through a frozen manifest, the current
+repository `finish` path acknowledges that exact event using the unit's
+role/token/record-digest binding and retained envelope; it does not recheck the
+mutable waiter or source. A waiter change after delivery therefore does not
+invalidate acknowledgement, which never mutates or revives the source or
+authorizes another delivery. Retention keeps evidence, not delivery authority.
+This is repository behavior, not an installed-host guarantee. Until deployed-host
+behavior is independently established, preserve the safe order: acknowledge the
+handled token in a successful finish before changing the waiter, then perform
+any transition in a resumed unit (see [exact-SHA waits](scheduling.md#exact-sha-work-item-ci-waits)).
 
 Keep each kind's existing event-time meaning, including the blocked revision's `updated_at` for a CI waiter, rather than replacing it with projection/arrival time. Filter source-ineligible and exactly acknowledged rows before bounded oldest-first selection. If the oldest eligible payload exceeds a page, deliver a bounded digest-pinned preview/reference with paged retrieval of the exact immutable content; the delivery manifest still binds the full record digest. Retrieval must validate that identity across pages. Do not silently skip the row or stall forever behind it. The byte budget must accommodate the bounded reference and metadata; otherwise report an explicit configuration/budget failure, not an empty successful page.
 
