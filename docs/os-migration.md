@@ -6,7 +6,11 @@ is complete: the proposal, decision, question, answer, notice and receipt
 machinery was deleted from `src/mizu`, and those flows are declared queues and
 policy text. A stage is complete only when its dedicated code is deleted.
 
-Stage 3 is **not complete**. `Project.work_items` and the `src/mizu/work_items.py`,
+Stage 3 is **not complete**. The queue-backed userland read path—conversion,
+replay, operator views, bounded readiness slices and per-consumer
+store-retirement proofs—is complete and verified. The store-backed runtime
+projections and `mizu status` diagnostics, the authoritative writer and the
+cutover remain. `Project.work_items` and the `src/mizu/work_items.py`,
 `work_item_*`, and completion modules still own the authoritative lifecycle;
 runtime readiness and prompt projections still consume that store. The
 queue-backed `examples/development/work_ready.py` remains a conservative
