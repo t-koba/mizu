@@ -274,15 +274,9 @@ class WorkView(DevelopmentWorkFixture):
         self.store = self.project.work_items
         return self.project.kernel_queues
 
-    def configure_wait_results_queue(self):
-        policy = (ROOT / "examples" / "development" / "queues.toml").read_text(
-            encoding="utf-8")
-        start = policy.index("[queues.work_wait_results]")
-        end = policy.index("[queues.work_catalog]", start)
+    def wait_results_queue(self):
         config = self.file.read_text(encoding="utf-8")
-        self.file.write_text(config.rstrip() + "\n\n" + policy[start:end], encoding="utf-8")
-        self.config = load(self.file)
-        self.project = Project(self.config, self.project.name)
+        self.assertIn("[queues.work_wait_results]", config)
         return self.project.kernel_queues
 
     def make_item(self, key, title, description, *, scope=None, origin=None):
@@ -1624,8 +1618,9 @@ outside_fact_digest = {type = "digest"}
         config = self.file.read_text(encoding="utf-8")
         target_read = 'read = ["role:*", "operator", "host"]\n'
         worker_wake = 'wake = ["role:worker"]\n'
-        start = config.index("[queues.work]")
-        end = config.index("[queues.notices]", start)
+        header = config.index("[queues.work]")
+        start = config.rfind("\n", 0, header) + 1
+        end = config.index("\n[", header)
         work_config = config[start:end]
         self.assertEqual(work_config.count(target_read), 1)
         self.assertEqual(work_config.count(worker_wake), 1)
@@ -2517,7 +2512,7 @@ outside_fact_digest = {type = "digest"}
         self.assertIn("cannot be combined", conflict.stderr)
 
     def test_wait_results_reports_live_receipt_and_refuses_removed_receipt(self):
-        queue = self.configure_wait_results_queue()
+        queue = self.wait_results_queue()
         self.make_item("wait-results-retirement", "Store-only item", "No queue events")
 
         wait = {"kind": "ci"}
@@ -2620,7 +2615,7 @@ outside_fact_digest = {type = "digest"}
         self.assertEqual(delivery_facts(), deliveries_after_removal)
 
     def test_wait_results_reports_proposal_merge_without_claiming_resolution(self):
-        queue = self.configure_wait_results_queue()
+        queue = self.wait_results_queue()
 
         wait = {"kind": "proposal_merged", "publication_id": "a" * 64,
                 "proposal_id": "forge:owner/repo#1",
@@ -2674,7 +2669,7 @@ outside_fact_digest = {type = "digest"}
         self.assertEqual(self.seed_fingerprint(), store_before)
 
     def test_wait_results_lists_publication_notice_and_ci_candidates(self):
-        queue = self.configure_wait_results_queue()
+        queue = self.wait_results_queue()
         wait = {"kind": "publication_ci", "snapshot_id": "a" * 64,
                 "code_digest": "b" * 64, "checks": ["build"]}
         events = [
@@ -2731,7 +2726,7 @@ outside_fact_digest = {type = "digest"}
         self.assertEqual(self.seed_fingerprint(), store_before)
 
     def test_wait_results_distinguishes_missing_and_refuses_malformed_receipts(self):
-        queue = self.configure_wait_results_queue()
+        queue = self.wait_results_queue()
 
         def add_waiter(item_id, first_seq, *, with_result, status="blocked"):
             events = [
