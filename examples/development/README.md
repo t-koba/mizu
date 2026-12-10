@@ -546,6 +546,10 @@ nothing here specially.
   previous=..., previous_event_id=..., expected_rev=..., status=..., ...)`
   appends one nonterminal doing/open transition from the replayed predecessor,
   references that exact live event, and uses the converter's body rules.
+  `append_binding(...)` appends one doing-to-doing retained-snapshot delivery
+  from a trusted `{id, code_digest}` projection, with the store's delivery
+  object and scope digest; retaining and publishing the snapshot stays the
+  store's authority until cutover.
   Exact retries of every live append return the committed queue timestamp;
   transition and blocked reasons follow the store's nonblank 4000-character
   rule. `append_wait(..., wait={"kind": "deadline", "at": ...})` appends one

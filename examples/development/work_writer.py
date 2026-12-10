@@ -1,11 +1,11 @@
 """Authoritative queue writer for live work-item events.
 
 It appends the immutable seed, nonterminal doing/open transitions, a
-same-revision deadline wait overlay on a doing item, and a doing-to-blocked
-deadline transition whose wait travels in the same message. Each append
-validates the converter's body rules and binds the exact predecessor event;
-the store remains authoritative until cutover. Other wait kinds and completion
-remain store-backed.
+doing-to-doing retained-snapshot delivery binding, a same-revision deadline
+wait overlay on a doing item, and a doing-to-blocked deadline transition whose
+wait travels in the same message. Each append validates the converter's body
+rules and binds the exact predecessor event; the store remains authoritative
+until cutover. Other wait kinds and completion remain store-backed.
 """
 from __future__ import annotations
 
@@ -192,6 +192,99 @@ def append_transition(queue, schema: dict, *, previous: dict,
     body = chain_body(record, item, record["rev"], "transition", schema,
                       previous=body_previous, status=status, reason=reason)
     work_view.check_transition_effect(previous, body)
+    message = queue.append(
+        "work", body, "role:" + actor, refs=[previous_event_id],
+        id=_message_id(item, record["rev"], "transition"),
+        now=record["updated_at"],
+    )
+    record["updated_at"] = _committed_timestamp(message)
+    return {"item": item, "record": record, "message": message}
+
+
+def append_binding(queue, schema: dict, *, previous: dict,
+                   previous_event_id: str, expected_rev: int, actor: str,
+                   snapshot: dict, reason: str | None = None,
+                   now: str | None = None) -> dict:
+    """Bind one retained snapshot to a doing item in the next revision.
+
+    ``snapshot`` is a trusted projection carrying exactly ``id`` and
+    ``code_digest``. The delivery object and its scope digest match the store's
+    doing-to-doing binding; retaining and publishing the snapshot stays the
+    store's authority until cutover.
+    """
+    if not isinstance(previous, dict):
+        raise ConversionError("invalid previous work item")
+    item = previous.get("item")
+    if not isinstance(item, str):
+        raise ConversionError("previous work item has no identity")
+    if not isinstance(previous.get("title"), str):
+        raise ConversionError("previous work item has no title")
+    if previous.get("kind") not in ("item", "transition"):
+        raise ConversionError("previous work item is not an item or transition view")
+    if previous.get("status") != "doing":
+        raise ConversionError("delivery binding requires a doing item")
+    if not isinstance(actor, str) or IDENTIFIER.fullmatch(actor) is None:
+        raise ConversionError("invalid work-item actor")
+    if previous.get("holder") != "role:" + actor:
+        raise ConversionError("delivery binding must be written by the current holder")
+    if previous.get("wait") is not None:
+        raise ConversionError("doing item already has a wait")
+    if "delivery_schema" in previous and work_view.delivery_value(previous) is not None:
+        raise ConversionError("doing item already has a delivery binding")
+    if type(expected_rev) is not int or expected_rev < 1:
+        raise ConversionError("previous work-item revision is invalid")
+    if previous.get("rev") != expected_rev:
+        raise ConversionError("previous work-item revision does not match")
+    if not isinstance(snapshot, dict) or set(snapshot) != {"id", "code_digest"}:
+        raise ConversionError(
+            "delivery snapshot projection must carry exactly id and code_digest")
+    snapshot_id = snapshot.get("id")
+    code_digest = snapshot.get("code_digest")
+    if not work_view.is_digest(snapshot_id) or not work_view.is_digest(code_digest):
+        raise ConversionError("delivery snapshot projection is invalid")
+    reason = _checked_reason(reason)
+    previous_kind = "item" if expected_rev == 1 else "transition"
+    if previous_event_id != _message_id(item, expected_rev, previous_kind):
+        raise ConversionError("previous event does not match the replayed revision")
+
+    delivery = {
+        "snapshot_id": snapshot_id,
+        "code_digest": code_digest,
+        "scope_digest": (hashlib.sha256(canonical(previous["scope"])).hexdigest()
+                         if previous.get("scope") is not None else None),
+        "binding_rev": expected_rev + 1,
+    }
+    record = {
+        "title": previous["title"],
+        "status": "doing",
+        "rev": expected_rev + 1,
+        "holder": actor,
+        "reason": reason,
+        "updated_at": _stamp(now),
+        "delivery_schema": 1,
+        "delivery": delivery,
+    }
+    if "body" in previous:
+        record["description"] = previous["body"]
+    if "scope" in previous:
+        record["scope"] = previous["scope"]
+    if "smoke_refs" in previous:
+        record["smoke_refs"] = previous["smoke_refs"]
+    body_previous = dict(previous)
+    if "delivery_schema" in body_previous:
+        body_previous["delivery"] = work_view.delivery_value(body_previous)
+    body = chain_body(record, item, record["rev"], "transition", schema,
+                      previous=body_previous, status="doing", reason=reason)
+    work_view.check_immutable_fields(previous, body, has_description=True)
+    work_view.check_event_scope(previous, body, "transition")
+    work_view.check_live_transition(
+        previous, {"author": "role:" + actor}, body)
+    work_view.check_transition_effect(previous, body)
+    work_view.checked_delivery_binding(
+        previous, body,
+        snapshot_lookup=lambda key: ({"id": snapshot_id, "code_digest": code_digest}
+                                     if key == snapshot_id else None),
+        author="role:" + actor)
     message = queue.append(
         "work", body, "role:" + actor, refs=[previous_event_id],
         id=_message_id(item, record["rev"], "transition"),

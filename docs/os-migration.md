@@ -819,10 +819,11 @@ with the store's actor-scoped identity and converter validation, including
 string-only origins and retained-pair checks when smoke refs and a project root
 are supplied; an exact retry returns the committed queue timestamp. It appends
 one nonterminal doing/open transition from an exact replayed predecessor with
-an explicit event reference, one same-revision deadline wait overlay on a
-doing item, and one doing-to-blocked deadline transition whose wait payload is
-carried in the same message. Exact retries return the committed queue
-timestamp, and transition or blocked reasons use the store's nonblank
+an explicit event reference, one doing-to-doing retained-snapshot delivery
+binding built from a trusted snapshot projection, one same-revision deadline
+wait overlay on a doing item, and one doing-to-blocked deadline transition
+whose wait payload is carried in the same message. Exact retries return the
+committed queue timestamp, and transition or blocked reasons use the store's nonblank
 4000-character rule; other wait kinds and completion writes remain
 store-backed. The reader already accepts a terminal transition carrying its
 proof bundle in that same event and replays it as the archive transition plus

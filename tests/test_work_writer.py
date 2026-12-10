@@ -6,7 +6,7 @@ import unittest
 from pathlib import Path
 
 import support  # noqa: F401
-from support import DevelopmentWorkFixture
+from support import DevelopmentWorkFixture, bind_delivery
 from mizu.errors import Denied
 from mizu.kernel.queue_query import query_queue
 
@@ -66,6 +66,121 @@ class WorkWriterTests(DevelopmentWorkFixture):
         self.assertEqual(view["body"], stored["description"])
         self.assertEqual(view["scope"], stored["scope"])
         self.assertEqual(view["created_at"], stored["created_at"])
+
+    def make_snapshot(self, run):
+        captured = self.project.snapshots.capture_files(self.project.workspace)
+        verification = {"passed": True, "code_digest": captured["code_digest"], "run": run}
+        snapshot = self.project.snapshots.create(
+            captured, goal="Goal", state="State", run=run, outcome="done",
+            summary="Snapshot", verification=verification)
+        self.project.snapshots.publish(snapshot)
+        return snapshot
+
+    def test_delivery_binding_matches_store_and_replays(self):
+        stored_seed = self.project.work_items.create(
+            actor="worker", idempotency_key="binding-key", title="Binding title",
+            description="Binding description", scope="Binding scope",
+        )["record"]["work_item"]
+        stored_doing = self.project.work_items.transition(
+            stored_seed["id"], expected_rev=1, status="doing", actor="worker")
+        snapshot = self.make_snapshot("binding-run")
+        stored_binding = bind_delivery(self.project, stored_seed["id"],
+                                       snapshot["id"], expected_rev=2)
+        self.assertEqual(stored_binding["rev"], 3)
+
+        seed = work_writer.append_seed(
+            self.project.kernel_queues, SCHEMA, actor="worker",
+            idempotency_key="binding-key", title="Binding title",
+            description="Binding description", scope="Binding scope",
+            now=stored_seed["created_at"])
+        previous = work_view.project(self.messages(), SCHEMA)[0]
+        doing = work_writer.append_transition(
+            self.project.kernel_queues, SCHEMA, previous=previous,
+            previous_event_id=seed["message"]["id"], expected_rev=1,
+            status="doing", actor="worker", now=stored_doing["updated_at"])
+        previous = work_view.project(self.messages(), SCHEMA)[0]
+        binding = work_writer.append_binding(
+            self.project.kernel_queues, SCHEMA, previous=previous,
+            previous_event_id=doing["message"]["id"], expected_rev=2,
+            actor="worker",
+            snapshot={"id": snapshot["id"], "code_digest": snapshot["code_digest"]},
+            now=stored_binding["updated_at"])
+
+        expected_body = convert_work.chain_body(
+            stored_binding, stored_seed["id"], 3, "transition", SCHEMA,
+            previous=stored_doing, status="doing")
+        self.assertEqual(binding["message"]["body"], expected_body)
+        self.assertEqual(binding["message"]["author"], "role:worker")
+        self.assertEqual(binding["message"]["refs"], [doing["message"]["id"]])
+        self.assertEqual(binding["record"]["updated_at"],
+                         binding["message"]["at"])
+
+        lookup = lambda key: ({"id": snapshot["id"], "code_digest": snapshot["code_digest"]}
+                              if key == snapshot["id"] else None)
+        view = work_view.project(self.messages(), SCHEMA, snapshot_lookup=lookup)[0]
+        self.assertEqual((view["rev"], view["status"], view["holder"]),
+                         (3, "doing", "role:worker"))
+        self.assertEqual(view["delivery_schema"], 1)
+        self.assertEqual(json.loads(view["delivery"]), stored_binding["delivery"])
+
+        retry = work_writer.append_binding(
+            self.project.kernel_queues, SCHEMA, previous=previous,
+            previous_event_id=doing["message"]["id"], expected_rev=2,
+            actor="worker",
+            snapshot={"id": snapshot["id"], "code_digest": snapshot["code_digest"]},
+            now="2036-01-01T00:00:00+00:00")
+        self.assertEqual(retry["message"], binding["message"])
+        self.assertEqual(retry["record"], binding["record"])
+
+    def test_delivery_binding_refuses_invalid_requests_before_append(self):
+        stored_seed = self.project.work_items.create(
+            actor="worker", idempotency_key="binding-invalid", title="Binding invalid",
+            description="Binding invalid",
+        )["record"]["work_item"]
+        self.project.work_items.transition(
+            stored_seed["id"], expected_rev=1, status="doing", actor="worker")
+        snapshot = self.make_snapshot("binding-invalid-run")
+        seed = work_writer.append_seed(
+            self.project.kernel_queues, SCHEMA, actor="worker",
+            idempotency_key="binding-invalid", title="Binding invalid",
+            description="Binding invalid", now=stored_seed["created_at"])
+        previous = work_view.project(self.messages(), SCHEMA)[0]
+        doing = work_writer.append_transition(
+            self.project.kernel_queues, SCHEMA, previous=previous,
+            previous_event_id=seed["message"]["id"], expected_rev=1,
+            status="doing", actor="worker")
+        previous = work_view.project(self.messages(), SCHEMA)[0]
+        before = len(self.messages())
+        common = dict(previous=previous, previous_event_id=doing["message"]["id"],
+                      expected_rev=2)
+        with self.assertRaisesRegex(convert_work.ConversionError, "current holder"):
+            work_writer.append_binding(
+                self.project.kernel_queues, SCHEMA, actor="reviewer",
+                snapshot={"id": snapshot["id"], "code_digest": snapshot["code_digest"]},
+                **common)
+        with self.assertRaisesRegex(convert_work.ConversionError, "projection is invalid"):
+            work_writer.append_binding(
+                self.project.kernel_queues, SCHEMA, actor="worker",
+                snapshot={"id": "bad", "code_digest": snapshot["code_digest"]},
+                **common)
+        self.assertEqual(len(self.messages()), before)
+
+        binding = work_writer.append_binding(
+            self.project.kernel_queues, SCHEMA, actor="worker",
+            snapshot={"id": snapshot["id"], "code_digest": snapshot["code_digest"]},
+            **common)
+        previous = work_view.project(self.messages(), SCHEMA, snapshot_lookup=lambda key: (
+            {"id": snapshot["id"], "code_digest": snapshot["code_digest"]}
+            if key == snapshot["id"] else None))[0]
+        before = len(self.messages())
+        with self.assertRaisesRegex(convert_work.ConversionError,
+                                    "already has a delivery binding"):
+            work_writer.append_binding(
+                self.project.kernel_queues, SCHEMA, previous=previous,
+                previous_event_id=binding["message"]["id"], expected_rev=3,
+                actor="worker",
+                snapshot={"id": snapshot["id"], "code_digest": snapshot["code_digest"]})
+        self.assertEqual(len(self.messages()), before)
 
     def test_transition_matches_store_and_replays(self):
         stored_seed = self.project.work_items.create(
