@@ -637,6 +637,45 @@ class WorkWriterTests(DevelopmentWorkFixture):
                            row["payload"]["status"]) for row in rows],
                          [(view["item"], 4, "dropped")])
 
+    @patch.object(work_view, "MAX_REVISIONS", 5)
+    def test_retirement_clears_a_blocked_wait_at_the_ceiling(self):
+        seed = work_writer.append_seed(
+            self.project.kernel_queues, SCHEMA, actor="worker",
+            idempotency_key="retire-blocked", title="Retire blocked")
+        view = work_view.project(self.messages(), SCHEMA)[0]
+        doing = work_writer.append_transition(
+            self.project.kernel_queues, SCHEMA, previous=view,
+            previous_event_id=seed["message"]["id"], expected_rev=1,
+            status="doing", actor="worker")
+        view = work_view.project(self.messages(), SCHEMA)[0]
+        opened = work_writer.append_transition(
+            self.project.kernel_queues, SCHEMA, previous=view,
+            previous_event_id=doing["message"]["id"], expected_rev=2,
+            status="open", actor="worker")
+        view = work_view.project(self.messages(), SCHEMA)[0]
+        doing = work_writer.append_transition(
+            self.project.kernel_queues, SCHEMA, previous=view,
+            previous_event_id=opened["message"]["id"], expected_rev=3,
+            status="doing", actor="worker")
+        view = work_view.project(self.messages(), SCHEMA)[0]
+        blocked = work_writer.append_blocked(
+            self.project.kernel_queues, SCHEMA, previous=view,
+            previous_event_id=doing["message"]["id"], expected_rev=4,
+            actor="worker", reason="Wait",
+            wait={"kind": "deadline", "at": "2036-01-01T00:00:00+00:00"})
+        view = work_view.project(self.messages(), SCHEMA)[0]
+        self.assertEqual((view["rev"], view["status"]), (5, "blocked"))
+        self.assertIsNotNone(view["wait"])
+        work_writer.append_retirement(
+            self.project.kernel_queues, SCHEMA, previous=view,
+            previous_event_id=blocked["message"]["id"], expected_rev=5,
+            actor="worker", reason="Retire blocked")
+        final = work_view.project(self.messages(), SCHEMA)[0]
+        self.assertEqual((final["rev"], final["status"], final["reason"]),
+                         (5, "dropped", "Retire blocked"))
+        self.assertNotIn("holder", final)
+        self.assertNotIn("wait", final)
+
     def test_wait_honors_the_stored_canonical_byte_bound(self):
         observation = "x" * 4000
         waiter = self.project.work_items.create(
