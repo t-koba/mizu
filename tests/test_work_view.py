@@ -1795,6 +1795,7 @@ outside_fact_digest = {type = "digest"}
 
     def test_inventory_summary_matches_detailed_status_counts_without_consuming(self):
         queue = self.project.kernel_queues
+        self.make_item("inventory-retirement", "Store-only item", "No queue events")
         empty_delivery = self.project.root / "queues" / "work" / "delivery"
         empty_before = {path: path.read_bytes() for path in empty_delivery.rglob("*.json")}
         empty_head = queue._stored_head("work")
@@ -1861,6 +1862,10 @@ outside_fact_digest = {type = "digest"}
         self.assertEqual({path: path.read_bytes() for path in delivery.rglob("*.json")}, before)
         self.assertEqual(queue._stored_head("work"), head)
         self.assertEqual(self.store.current_items(), records)
+        with retired_store(self.project):
+            retired = self.view("--inventory-summary")
+        self.assertEqual(retired.returncode, 0, retired.stderr)
+        self.assertEqual(json.loads(retired.stdout), rendered)
 
     def test_inventory_summary_rejects_other_view_modes(self):
         item = ITEM_A
