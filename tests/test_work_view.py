@@ -1282,6 +1282,7 @@ outside_fact_digest = {type = "digest"}
 
     def test_delivery_diagnostic_reports_only_operator_facts_without_consuming(self):
         queue = self.project.kernel_queues
+        self.make_item("delivery-diagnostic-retirement", "Store-only item", "No queue events")
         seed = row("item", ITEM_A, 1, 1)
         tail = row("transition", ITEM_A, 2, 2, status="doing", holder="role:worker")
         other = row("item", ITEM_B, 1, 3)
@@ -1313,6 +1314,14 @@ outside_fact_digest = {type = "digest"}
             },
         })
         self.assertEqual({path: path.read_bytes() for path in delivery.rglob("*.json")}, before)
+        views = (("--item", ITEM_A, "--deliveries"),)
+        before_retirement = [self.view(*args) for args in views]
+        with retired_store(self.project):
+            retired = [self.view(*args) for args in views]
+        for args, current, after in zip(views, before_retirement, retired):
+            with self.subTest(args=args):
+                self.assertEqual(after.returncode, current.returncode, after.stderr)
+                self.assertEqual(json.loads(after.stdout), json.loads(current.stdout))
         # The next real operator read still receives the worker-only event.
         next_read = queue.read("work", "operator", limit=1, unit="fixture")
         self.assertEqual([event["id"] for event in next_read["messages"]], [tail["id"]])
