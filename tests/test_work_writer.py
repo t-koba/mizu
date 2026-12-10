@@ -39,6 +39,26 @@ class WorkWriterTests(DevelopmentWorkFixture):
             self.project.kernel_queues, request["queue"], "operator",
             query=request["query"], cursor=request.get("cursor"))
 
+    def _doing_with_wait_overlay(self, key, title):
+        seed = work_writer.append_seed(
+            self.project.kernel_queues, SCHEMA, actor="worker",
+            idempotency_key=key, title=title)
+        view = work_view.project(self.messages(), SCHEMA)[0]
+        doing = work_writer.append_transition(
+            self.project.kernel_queues, SCHEMA, previous=view,
+            previous_event_id=seed["message"]["id"], expected_rev=1,
+            status="doing", actor="worker", reason="Start")
+        stale_view = dict(work_view.project(self.messages(), SCHEMA)[0])
+        overlay = work_writer.append_wait(
+            self.project.kernel_queues, SCHEMA, previous=stale_view,
+            previous_event_id=doing["message"]["id"], expected_rev=2,
+            actor="worker",
+            wait={"kind": "deadline", "at": "2036-01-01T00:00:00+00:00"})
+        view = work_view.project(self.messages(), SCHEMA)[0]
+        self.assertEqual((view["rev"], view["status"]), (2, "doing"))
+        self.assertIsNotNone(view.get("wait"))
+        return seed, doing, overlay, view, stale_view
+
     def test_seed_matches_store_create_and_exact_retry_is_idempotent(self):
         stored = self.project.work_items.create(
             actor="worker", idempotency_key="seed-key", title="Seed title",
@@ -698,6 +718,7 @@ class WorkWriterTests(DevelopmentWorkFixture):
             previous_event_id=opened["message"]["id"], expected_rev=3,
             status="doing", actor="worker")
         view = work_view.project(self.messages(), SCHEMA)[0]
+        stale_view = dict(view)
         overlay = work_writer.append_wait(
             self.project.kernel_queues, SCHEMA, previous=view,
             previous_event_id=doing["message"]["id"], expected_rev=4,
@@ -707,6 +728,13 @@ class WorkWriterTests(DevelopmentWorkFixture):
         self.assertEqual((view["rev"], view["status"]), (4, "doing"))
         self.assertIsNotNone(view["wait"])
         before = len(self.messages())
+        with self.assertRaisesRegex(
+                convert_work.ConversionError, "no longer the live tail"):
+            work_writer.append_retirement(
+                self.project.kernel_queues, SCHEMA, previous=stale_view,
+                previous_event_id=doing["message"]["id"], expected_rev=4,
+                actor="worker", reason="Retire wait")
+        self.assertEqual(len(self.messages()), before)
         with self.assertRaisesRegex(convert_work.ConversionError, "replayed"):
             work_writer.append_retirement(
                 self.project.kernel_queues, SCHEMA, previous=view,
@@ -722,6 +750,121 @@ class WorkWriterTests(DevelopmentWorkFixture):
                          (4, "dropped", "Retire wait"))
         self.assertNotIn("holder", final)
         self.assertNotIn("wait", final)
+
+    def test_transition_rejects_stale_wait_tail_without_append(self):
+        _seed, doing, _overlay, view, _stale_view = self._doing_with_wait_overlay(
+            "stale-tail", "Stale tail")
+        before = [row["id"] for row in self.messages()]
+        with self.assertRaises(convert_work.ConversionError):
+            work_writer.append_transition(
+                self.project.kernel_queues, SCHEMA, previous=view,
+                previous_event_id=doing["message"]["id"], expected_rev=2,
+                status="open", actor="worker", reason="Stale resume")
+        self.assertEqual([row["id"] for row in self.messages()], before)
+        current = work_view.project(self.messages(), SCHEMA)[0]
+        self.assertEqual((current["rev"], current["status"]), (2, "doing"))
+        self.assertIsNotNone(current.get("wait"))
+
+    def test_stale_projection_cannot_skip_new_wait_overlay(self):
+        _seed, doing, _overlay, _view, stale_view = self._doing_with_wait_overlay(
+            "stale-projection", "Stale projection")
+        before = [row["id"] for row in self.messages()]
+        with self.assertRaisesRegex(
+                convert_work.ConversionError, "no longer the live tail"):
+            work_writer.append_transition(
+                self.project.kernel_queues, SCHEMA, previous=stale_view,
+                previous_event_id=doing["message"]["id"], expected_rev=2,
+                status="open", actor="worker", reason="Stale projection")
+        self.assertEqual([row["id"] for row in self.messages()], before)
+        current = work_view.project(self.messages(), SCHEMA)[0]
+        self.assertEqual((current["rev"], current["status"]), (2, "doing"))
+        self.assertIsNotNone(current.get("wait"))
+
+    def test_transition_from_wait_overlay_clears_and_replays(self):
+        _seed, _doing, overlay, view, _stale_view = self._doing_with_wait_overlay(
+            "overlay-tail", "Overlay tail")
+        opened = work_writer.append_transition(
+            self.project.kernel_queues, SCHEMA, previous=view,
+            previous_event_id=overlay["message"]["id"], expected_rev=2,
+            status="open", actor="worker", reason="Wait cleared")
+        self.assertEqual(opened["message"]["refs"], [overlay["message"]["id"]])
+        final = work_view.project(self.messages(), SCHEMA)[0]
+        self.assertEqual((final["rev"], final["status"]), (3, "open"))
+        self.assertIsNone(final.get("wait"))
+
+    def test_exact_transition_retry_survives_a_tail_guard_race(self):
+        _seed, _doing, overlay, view, _stale_view = self._doing_with_wait_overlay(
+            "retry-race", "Retry race")
+        store = self.project.kernel_queues
+        append = store.append
+        raced = False
+
+        def append_with_competing_exact_write(queue, body, actor, **kwargs):
+            nonlocal raced
+            if not raced and "_expected_tail" in kwargs:
+                raced = True
+                unguarded = {key: value for key, value in kwargs.items()
+                             if key not in ("_expected_tail", "_expected_ref")}
+                append(queue, body, actor, **unguarded)
+                raise work_writer.ExpectedReferenceUnavailable("tail advanced")
+            return append(queue, body, actor, **kwargs)
+
+        before = len(self.messages())
+        with patch.object(store, "append", new=append_with_competing_exact_write):
+            opened = work_writer.append_transition(
+                store, SCHEMA, previous=view,
+                previous_event_id=overlay["message"]["id"], expected_rev=2,
+                status="open", actor="worker", reason="Wait cleared")
+        self.assertTrue(raced)
+        self.assertEqual(len(self.messages()), before + 1)
+        self.assertEqual(opened["message"]["refs"], [overlay["message"]["id"]])
+        final = work_view.project(self.messages(), SCHEMA)[0]
+        self.assertEqual((final["rev"], final["status"]), (3, "open"))
+        self.assertIsNone(final.get("wait"))
+
+    def test_transition_from_blocked_inline_wait_still_replays(self):
+        seed = work_writer.append_seed(
+            self.project.kernel_queues, SCHEMA, actor="worker",
+            idempotency_key="blocked-tail", title="Blocked tail")
+        view = work_view.project(self.messages(), SCHEMA)[0]
+        doing = work_writer.append_transition(
+            self.project.kernel_queues, SCHEMA, previous=view,
+            previous_event_id=seed["message"]["id"], expected_rev=1,
+            status="doing", actor="worker", reason="Start")
+        view = work_view.project(self.messages(), SCHEMA)[0]
+        blocked = work_writer.append_blocked(
+            self.project.kernel_queues, SCHEMA, previous=view,
+            previous_event_id=doing["message"]["id"], expected_rev=2,
+            actor="worker", reason="Wait for deadline",
+            wait={"kind": "deadline", "at": "2036-01-01T00:00:00+00:00"})
+        view = work_view.project(self.messages(), SCHEMA)[0]
+        resumed = work_writer.append_transition(
+            self.project.kernel_queues, SCHEMA, previous=view,
+            previous_event_id=blocked["message"]["id"], expected_rev=3,
+            status="doing", actor="worker", reason="Resume after deadline")
+        self.assertEqual(resumed["message"]["refs"], [blocked["message"]["id"]])
+        final = work_view.project(self.messages(), SCHEMA)[0]
+        self.assertEqual((final["rev"], final["status"]), (4, "doing"))
+        self.assertIsNone(final.get("wait"))
+
+    def test_transition_exact_retry_from_wait_overlay_is_idempotent(self):
+        _seed, _doing, overlay, view, _stale_view = self._doing_with_wait_overlay(
+            "retry-tail", "Retry tail")
+        opened = work_writer.append_transition(
+            self.project.kernel_queues, SCHEMA, previous=view,
+            previous_event_id=overlay["message"]["id"], expected_rev=2,
+            status="open", actor="worker", reason="Wait cleared")
+        before = [row["id"] for row in self.messages()]
+        retry = work_writer.append_transition(
+            self.project.kernel_queues, SCHEMA, previous=view,
+            previous_event_id=overlay["message"]["id"], expected_rev=2,
+            status="open", actor="worker", reason="Wait cleared",
+            now="2036-02-02T00:00:00+00:00")
+        self.assertEqual(retry["message"], opened["message"])
+        self.assertEqual([row["id"] for row in self.messages()], before)
+        final = work_view.project(self.messages(), SCHEMA)[0]
+        self.assertEqual((final["rev"], final["status"]), (3, "open"))
+        self.assertIsNone(final.get("wait"))
 
     @patch.object(work_view, "MAX_REVISIONS", 5)
     def test_retirement_clears_a_blocked_wait_at_the_ceiling(self):

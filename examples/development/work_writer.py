@@ -32,6 +32,7 @@ from pathlib import Path
 
 from mizu import ci_waits as _ci_waits, vcs as _vcs
 from mizu.errors import Denied
+from mizu.kernel.queues import ExpectedReferenceUnavailable
 
 from convert_work import (
     DIGEST,
@@ -332,8 +333,14 @@ def append_transition(queue, schema: dict, *, previous: dict,
     if (scope is not None and scope != previous.get("scope")
             and (reason is None or not reason.strip())):
         raise ConversionError("a scope change requires a reason")
-    previous_kind = "item" if expected_rev == 1 else "transition"
-    if previous_event_id != _message_id(item, expected_rev, previous_kind):
+    # A doing wait is a separate same-revision overlay; the next transition
+    # must follow that wait event, not skip it. Blocked waits emitted live
+    # are inline on their transition and keep the transition tail.
+    if previous.get("status") == "doing" and previous.get("wait") is not None:
+        tail_kind = "wait"
+    else:
+        tail_kind = "item" if expected_rev == 1 else "transition"
+    if previous_event_id != _message_id(item, expected_rev, tail_kind):
         raise ConversionError("previous event does not match the replayed revision")
 
     record = {
@@ -363,10 +370,10 @@ def append_transition(queue, schema: dict, *, previous: dict,
     body = chain_body(record, item, record["rev"], "transition", schema,
                       previous=body_previous, status=status, reason=reason)
     work_view.check_transition_effect(previous, body)
-    message = queue.append(
-        "work", body, "role:" + actor, refs=[previous_event_id],
-        id=_message_id(item, record["rev"], "transition"),
-        now=record["updated_at"],
+    message = _append_after_tail(
+        queue, item=item, rev=record["rev"], kind="transition", actor=actor,
+        previous_event_id=previous_event_id, body=body,
+        refs=[previous_event_id], now=record["updated_at"],
     )
     record["updated_at"] = _committed_timestamp(message)
     return {"item": item, "record": record, "message": message}
@@ -786,13 +793,34 @@ def append_retirement(queue, schema: dict, *, previous: dict,
     if work_view.checked_completion_bundle(body) is not None:
         raise ConversionError("retirement completion cannot carry proof")
     work_view.checked_completion_delivery(previous, None)
-    message = queue.append(
-        "work", body, "role:" + actor, refs=[previous_event_id],
-        id=_message_id(item, expected_rev, "completion"),
-        now=record["updated_at"],
+    message = _append_after_tail(
+        queue, item=item, rev=expected_rev, kind="completion", actor=actor,
+        previous_event_id=previous_event_id, body=body,
+        refs=[previous_event_id], now=record["updated_at"],
     )
     record["updated_at"] = _committed_timestamp(message)
     return {"item": item, "record": record, "message": message}
+
+
+def _tail_guard(queue, tail_id: str, actor: str) -> dict:
+    """Return the live tail/refs guards binding the exact predecessor."""
+    holder = "role:" + actor
+    try:
+        event = queue.message(tail_id, holder)
+    except Exception:
+        raise ConversionError("previous work event is unavailable") from None
+    if (not isinstance(event, dict) or event.get("id") != tail_id
+            or event.get("queue") != "work"
+            or event.get("removed", False) is not False
+            or "body" not in event or "refs" not in event):
+        raise ConversionError("previous work event is unavailable")
+    try:
+        body_digest = hashlib.sha256(canonical(event["body"])).hexdigest()
+        refs_digest = hashlib.sha256(canonical(event["refs"])).hexdigest()
+    except (TypeError, ValueError, RecursionError, UnicodeError):
+        raise ConversionError("previous work event is unavailable") from None
+    return {"_expected_tail": ("work", tail_id),
+            "_expected_ref": ("work", body_digest, refs_digest)}
 
 
 def _refuse_self_object_wait(item: str, wait: dict) -> None:
@@ -809,6 +837,36 @@ def _existing_live_event(queue, item: str, rev: int, kind: str, actor: str):
     except (Denied, OSError, ValueError):
         return None
     return message if isinstance(message, dict) and "body" in message else None
+
+
+def _append_after_tail(queue, *, item: str, rev: int, kind: str, actor: str,
+                      previous_event_id: str, body: dict, refs: list,
+                      now: str) -> dict:
+    """Append after an exact tail, preserving deterministic retries.
+
+    The queue guard checks the source fingerprint and lack of same-queue
+    referrers under its append lock. If another identical writer wins between
+    our preflight read and that guard, retry without the guard so the queue can
+    verify the exact deterministic operation rather than misclassifying it as
+    stale.
+    """
+    event_id = _message_id(item, rev, kind)
+
+    def append(*, guarded: bool) -> dict:
+        extra = _tail_guard(queue, previous_event_id, actor) if guarded else {}
+        return queue.append(
+            "work", body, "role:" + actor, refs=refs, id=event_id, now=now,
+            **extra,
+        )
+
+    if _existing_live_event(queue, item, rev, kind, actor) is not None:
+        return append(guarded=False)
+    try:
+        return append(guarded=True)
+    except ExpectedReferenceUnavailable:
+        if _existing_live_event(queue, item, rev, kind, actor) is not None:
+            return append(guarded=False)
+        raise ConversionError("previous event is no longer the live tail") from None
 
 
 def _trusted_snapshot(snapshot_lookup, snapshot_id: str, code_digest: str,
