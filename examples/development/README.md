@@ -590,8 +590,10 @@ nothing here specially.
   the whole retirement; the reader treats a worker-authored dropped transition
   as its own completion, while an archived host chain still requires the
   archive's separate completion message. `append_retirement(...)` appends the
-  terminal completion at the revision ceiling without adding a revision; the
-  store sidecar keeps chain-hash and CI-cleanup authority until cutover. The
+  terminal completion at the revision ceiling without adding a revision; it
+  follows a doing wait overlay when one is present, since that overlay is the
+  last event. The store sidecar keeps chain-hash and CI-cleanup authority until
+  cutover. The
   writer validates evidence and delivery shape but does not replace the
   store's completion-policy or snapshot-retention authorization; other wait
   kinds remain store-backed. The reader applies inline proof, a live

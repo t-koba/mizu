@@ -669,8 +669,9 @@ def append_retirement(queue, schema: dict, *, previous: dict,
     """Append the terminal completion that retires an exhausted item.
 
     A revision-ceiling retirement is one completion at the last revision; it
-    carries no new revision, holder or proof and clears the wait. The store
-    sidecar keeps the chain hash and CI cleanup until cutover.
+    carries no new revision, holder or proof and clears the wait. A doing wait
+    overlay is the predecessor; a blocked wait travels inline on its transition.
+    The store sidecar keeps the chain hash and CI cleanup until cutover.
     """
     if not isinstance(previous, dict):
         raise ConversionError("invalid previous work item")
@@ -693,7 +694,12 @@ def append_retirement(queue, schema: dict, *, previous: dict,
     if (type(expected_rev) is not int or expected_rev != work_view.MAX_REVISIONS
             or previous.get("rev") != expected_rev):
         raise ConversionError("retirement requires the revision ceiling")
-    if previous_event_id != _message_id(item, expected_rev, "transition"):
+    # A doing wait is a separate same-revision overlay; the completion must
+    # follow that wait event, not skip it. Blocked waits emitted live are
+    # inline on their transition and keep the transition tail.
+    tail_kind = ("wait" if previous.get("status") == "doing"
+                 and previous.get("wait") is not None else "transition")
+    if previous_event_id != _message_id(item, expected_rev, tail_kind):
         raise ConversionError("previous event does not match the replayed revision")
     reason = _checked_reason(reason)
     if reason is None:

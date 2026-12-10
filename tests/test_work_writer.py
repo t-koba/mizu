@@ -637,6 +637,52 @@ class WorkWriterTests(DevelopmentWorkFixture):
                            row["payload"]["status"]) for row in rows],
                          [(view["item"], 4, "dropped")])
 
+    @patch.object(work_view, "MAX_REVISIONS", 4)
+    def test_retirement_follows_a_doing_wait_overlay(self):
+        seed = work_writer.append_seed(
+            self.project.kernel_queues, SCHEMA, actor="worker",
+            idempotency_key="retire-wait", title="Retire wait")
+        view = work_view.project(self.messages(), SCHEMA)[0]
+        doing = work_writer.append_transition(
+            self.project.kernel_queues, SCHEMA, previous=view,
+            previous_event_id=seed["message"]["id"], expected_rev=1,
+            status="doing", actor="worker")
+        view = work_view.project(self.messages(), SCHEMA)[0]
+        opened = work_writer.append_transition(
+            self.project.kernel_queues, SCHEMA, previous=view,
+            previous_event_id=doing["message"]["id"], expected_rev=2,
+            status="open", actor="worker")
+        view = work_view.project(self.messages(), SCHEMA)[0]
+        doing = work_writer.append_transition(
+            self.project.kernel_queues, SCHEMA, previous=view,
+            previous_event_id=opened["message"]["id"], expected_rev=3,
+            status="doing", actor="worker")
+        view = work_view.project(self.messages(), SCHEMA)[0]
+        overlay = work_writer.append_wait(
+            self.project.kernel_queues, SCHEMA, previous=view,
+            previous_event_id=doing["message"]["id"], expected_rev=4,
+            actor="worker",
+            wait={"kind": "deadline", "at": "2036-01-01T00:00:00+00:00"})
+        view = work_view.project(self.messages(), SCHEMA)[0]
+        self.assertEqual((view["rev"], view["status"]), (4, "doing"))
+        self.assertIsNotNone(view["wait"])
+        before = len(self.messages())
+        with self.assertRaisesRegex(convert_work.ConversionError, "replayed"):
+            work_writer.append_retirement(
+                self.project.kernel_queues, SCHEMA, previous=view,
+                previous_event_id=doing["message"]["id"], expected_rev=4,
+                actor="worker", reason="Retire wait")
+        self.assertEqual(len(self.messages()), before)
+        work_writer.append_retirement(
+            self.project.kernel_queues, SCHEMA, previous=view,
+            previous_event_id=overlay["message"]["id"], expected_rev=4,
+            actor="worker", reason="Retire wait")
+        final = work_view.project(self.messages(), SCHEMA)[0]
+        self.assertEqual((final["rev"], final["status"], final["reason"]),
+                         (4, "dropped", "Retire wait"))
+        self.assertNotIn("holder", final)
+        self.assertNotIn("wait", final)
+
     @patch.object(work_view, "MAX_REVISIONS", 5)
     def test_retirement_clears_a_blocked_wait_at_the_ceiling(self):
         seed = work_writer.append_seed(
