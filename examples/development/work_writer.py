@@ -688,6 +688,10 @@ def append_resolution(queue, schema: dict, *, previous: dict,
         raise ConversionError("wait resolution must be written by the current holder")
     if previous_event_id != _message_id(item, expected_rev, "transition"):
         raise ConversionError("previous event does not match the replayed revision")
+    normalized = _normalized_wait(wait)
+    if normalized != wait:
+        raise ConversionError("wait resolution does not match an exact local wait")
+    wait = normalized
     evidence = _checked_resolution_evidence(wait, evidence)
     stamp = _stamp(now)
     wait_digest = hashlib.sha256(canonical(wait)).hexdigest()

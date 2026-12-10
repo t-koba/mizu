@@ -184,6 +184,12 @@ class WorkWriterTests(DevelopmentWorkFixture):
                           "wait": {"kind": "deadline", "at": "2036-01-01T00:00:00+00:00"}},
                 previous_event_id=blocked["message"]["id"], expected_rev=3,
                 actor="worker", evidence=good)
+        with self.assertRaises(convert_work.ConversionError):
+            work_writer.append_resolution(
+                self.project.kernel_queues, SCHEMA,
+                previous={**blocked_view, "wait": {**wait, "extra": 1}},
+                previous_event_id=blocked["message"]["id"], expected_rev=3,
+                actor="worker", evidence=good)
         for evidence in ({}, {**good, "digest": "bad"},
                          {**good, "extra": 1}, {**good, "event": "wi_" + "b" * 32}):
             with self.subTest(evidence=evidence), self.assertRaises(
