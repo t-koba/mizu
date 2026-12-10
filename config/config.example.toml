@@ -148,6 +148,8 @@ proof_bundle = {type = "string", max = 131593}
 # stores it as declared data and does not interpret or authorize it.
 delivery_schema = {type = "integer", min = 1, max = 1}
 delivery = {type = "string", max = 1024}
+# A transition carries its same-revision wait as canonical JSON.
+wait = {type = "string", max = 32768}
 
 [queues.notices]         # operator and host facts for the roles
 write = ["operator", "host"]
