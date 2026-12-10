@@ -548,8 +548,11 @@ nothing here specially.
   references that exact live event, and uses the converter's body rules.
   `append_wait(..., wait={"kind": "deadline", "at": ...})` appends one
   same-revision deadline overlay on a doing item held by the caller, using the
-  same exact predecessor binding. It is not wired into runtime; blocked waits,
-  other wait kinds, completion and the cutover remain store-backed.
+  same exact predecessor binding. `append_blocked(...)` appends one
+  doing-to-blocked deadline transition with the wait payload carried in that
+  same message, so the revision and its wait cannot be split. It is not wired
+  into runtime; other wait kinds, completion and the cutover remain
+  store-backed.
 - `work_view.py` is the operator-run proof reader for those messages:
   `python3 examples/development/work_view.py PROJECT [--pages N] [--status STATE]`,
   `python3 examples/development/work_view.py PROJECT --catalog [--pages N] [--item wi_<32hex>]`,
@@ -944,10 +947,12 @@ nothing here specially.
   event-delivery/acknowledgement summaries, or the audit/repair interface.
   In lifecycle chains,
   waits are allowed only on blocked or doing revisions and at most once per
-  revision; each blocked seed or transition requires its same-revision wait
-  before another event in that thread or end of history; a doing wait is
-  optional. A live worker may revise title, description and scope only while
-  both revisions are nonterminal; scope changes require a reason, and a closing
+  revision; a blocked transition carries its wait either in the same message's
+  `wait` field or in the immediate same-revision wait message produced by
+  archive conversion, and a blocked seed or transition without one fails
+  closed; a doing wait is optional. A live worker may revise title,
+  description and scope only while both revisions are nonterminal; scope
+  changes require a reason, and a closing
   transition binds the accepted scope. The preparation-only `work_revisions.py`
   planner builds one worker scope-change append for a fully replayed, unheld
   open item and carries any existing `smoke_refs` pins through that revision.

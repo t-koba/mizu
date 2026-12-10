@@ -245,3 +245,87 @@ def append_wait(queue, schema: dict, *, previous: dict,
     )
     return {"item": item, "record": record, "wait": normalized,
             "message": message}
+
+
+def append_blocked(queue, schema: dict, *, previous: dict,
+                   previous_event_id: str, expected_rev: int, actor: str,
+                   wait: dict, reason: str | None = None,
+                   now: str | None = None) -> dict:
+    """Append one blocked deadline transition as a single queue message.
+
+    The transition itself carries the canonical wait payload, so a crash can
+    never publish a blocked revision without its wait. Archive conversion keeps
+    its separate same-revision wait message; replay accepts both forms.
+    """
+    if not isinstance(previous, dict):
+        raise ConversionError("invalid previous work item")
+    item = previous.get("item")
+    if not isinstance(item, str):
+        raise ConversionError("previous work item has no identity")
+    if not isinstance(previous.get("title"), str):
+        raise ConversionError("previous work item has no title")
+    if previous.get("kind") not in ("item", "transition"):
+        raise ConversionError("previous work item is not an item or transition view")
+    if previous.get("status") != "doing":
+        raise ConversionError("blocked transitions require a doing item")
+    if previous.get("wait") is not None:
+        raise ConversionError("doing item already has a wait")
+    if type(expected_rev) is not int or expected_rev < 1:
+        raise ConversionError("previous work-item revision is invalid")
+    if previous.get("rev") != expected_rev:
+        raise ConversionError("previous work-item revision does not match")
+    if not isinstance(actor, str) or IDENTIFIER.fullmatch(actor) is None:
+        raise ConversionError("invalid work-item actor")
+    if previous.get("holder") != "role:" + actor:
+        raise ConversionError("blocked transition must be written by the current holder")
+    if reason is not None and (not isinstance(reason, str) or not reason.strip()):
+        raise ConversionError("invalid work-item reason")
+    if not isinstance(wait, dict) or wait.get("kind") != "deadline":
+        raise ConversionError("only deadline waits are supported")
+    if set(wait) - {"kind", "at"}:
+        raise ConversionError("a deadline wait takes only at")
+    moment = timestamp(wait["at"], "deadline wait")
+    normalized = {"kind": "deadline", "at": moment.isoformat(timespec="seconds")}
+    previous_kind = "item" if expected_rev == 1 else "transition"
+    if previous_event_id != _message_id(item, expected_rev, previous_kind):
+        raise ConversionError("previous event does not match the replayed revision")
+
+    record = {
+        "title": previous["title"],
+        "status": "blocked",
+        "rev": expected_rev + 1,
+        "holder": actor,
+        "reason": reason,
+        "updated_at": _stamp(now),
+        "delivery_schema": 1,
+        "delivery": None,
+    }
+    if "body" in previous:
+        record["description"] = previous["body"]
+    if "scope" in previous:
+        record["scope"] = previous["scope"]
+    if "smoke_refs" in previous:
+        record["smoke_refs"] = previous["smoke_refs"]
+    payload = json.dumps(normalized, ensure_ascii=False, sort_keys=True,
+                         separators=(",", ":"), allow_nan=False)
+    body_previous = dict(previous)
+    if "delivery_schema" in body_previous:
+        body_previous["delivery"] = work_view.delivery_value(body_previous)
+    body = chain_body(record, item, record["rev"], "transition", schema,
+                      previous=body_previous, status="blocked", reason=reason)
+    body["wait"] = payload
+    work_view.check_immutable_fields(previous, body, has_description=True)
+    work_view.check_event_scope(previous, body, "transition")
+    work_view.check_live_transition(
+        previous, {"author": "role:" + actor}, body)
+    work_view.check_live_wait_holder(
+        previous, {"author": "role:" + actor}, body)
+    work_view.check_transition_effect(previous, body, replacement_wait=True)
+    work_view.parsed_wait(payload, schema)
+    message = queue.append(
+        "work", body, "role:" + actor, refs=[previous_event_id],
+        id=_message_id(item, record["rev"], "transition"),
+        now=record["updated_at"],
+    )
+    return {"item": item, "record": record, "wait": normalized,
+            "message": message}

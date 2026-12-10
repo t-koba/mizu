@@ -955,9 +955,9 @@ def check_transition_effect(current: dict, body: dict, *, replacement_wait: bool
     """Reject no-op transitions while accounting for separately validated effects."""
     if body["status"] != current["status"]:
         return
-    if body["status"] == "blocked" and replacement_wait:
-        # A blocked transition must be followed by a different same-revision
-        # wait; replay validates that companion event before accepting the thread.
+    if replacement_wait:
+        # The caller has already validated the inline or companion wait; a
+        # changed wait is an effective state change even at the same status.
         return
     if body["status"] == "doing":
         current_repr = "delivery_schema" in current or "delivery" in current
@@ -976,8 +976,9 @@ def check_transition_effect(current: dict, body: dict, *, replacement_wait: bool
             # A represented doing-to-doing binding change is effective.
             return
         # A separate doing wait is cleared by this transition, matching the
-        # source lifecycle's wait-change effect.
-        if current.get("wait"):
+        # source lifecycle's wait-change effect. An inline wait on this body is
+        # not a clearing event and must differ to be effective.
+        if current.get("wait") and "wait" not in body:
             return
         # A represented identical binding needs another state change below.
     fields = ("title", "body", "scope", "holder", "smoke_refs", "snapshot",
@@ -1076,6 +1077,10 @@ def checked_body(row: dict, schema: dict) -> dict:
     if "delivery_schema" in body or "delivery" in body:
         if body["kind"] != "transition":
             raise ConversionError("work delivery is only valid on transition messages")
+    if "wait" in body:
+        if body.get("kind") != "transition" or body.get("status") not in {"doing", "blocked"}:
+            raise ConversionError("work inline wait is only valid on doing or blocked transitions")
+        parsed_wait(body["wait"], schema)
     item = body.get("item")
     if not isinstance(item, str) or not ITEM_ID.fullmatch(item):
         raise ConversionError("malformed work item id")
@@ -1527,9 +1532,13 @@ def replay_item(events: list[tuple[dict, dict]], schema: dict,
                 for name in ("reason", "proof", "proof_bundle"):
                     replacement.pop(name, None)
                 replacement["wait_resolution"] = resolution
+            inline_wait = (parsed_wait(body.get("wait"), schema)
+                           if "wait" in body else None)
             next_body = events[index + 1][1] if index + 1 < len(events) else None
-            replacement_wait = False
-            if (body["status"] == "blocked" and isinstance(next_body, dict)
+            replacement_wait = (inline_wait is not None
+                                and inline_wait != current.get("wait"))
+            if (not replacement_wait and body["status"] == "blocked"
+                    and isinstance(next_body, dict)
                     and next_body.get("kind") == "wait"
                     and next_body.get("item") == body["item"]
                     and next_body.get("rev") == body["rev"]
@@ -1545,12 +1554,17 @@ def replay_item(events: list[tuple[dict, dict]], schema: dict,
             if legacy_done_scope_pending and row.get("author") != "host":
                 raise ConversionError("first scope at done requires an authenticated host transition")
             current = replacement
+            if inline_wait is not None:
+                check_live_wait_holder(current, row, body)
+                current = {**current, "wait": inline_wait}
+                wait_event = row
+            else:
+                wait_event = None
             if current["status"] != CONTINUED:  # Record closure only after the receipt.
                 record_state(state_timeline, current["rev"], current["status"],
                              None, row["seq"])
-            blocked_wait_pending = current["status"] == "blocked"
+            blocked_wait_pending = current["status"] == "blocked" and inline_wait is None
             closing_receipt_pending = current["status"] in CLOSED
-            wait_event = None
         elif kind == "wait":
             if current is None:
                 raise ConversionError("work wait has no state")
