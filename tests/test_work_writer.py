@@ -520,13 +520,14 @@ class WorkWriterTests(DevelopmentWorkFixture):
         evidence = {"result_id": result["id"], "observed_at": observed_at,
                     "detail": detail}
         blocked_view = work_view.project(self.messages(), SCHEMA)[0]
+        lookup = {result_row["id"]: result_row}.get
         resolved = work_writer.append_resolution(
             self.project.kernel_queues, SCHEMA, previous=blocked_view,
             previous_event_id=blocked["message"]["id"], expected_rev=3,
-            actor="worker", evidence=evidence, now=resolved_at)
+            actor="worker", evidence=evidence, now=resolved_at,
+            message_lookup=lookup)
         self.assertEqual(resolved["message"]["refs"],
                          [blocked["message"]["id"], result["id"]])
-        lookup = {result_row["id"]: result_row}.get
         view = work_view.project(self.messages(), SCHEMA,
                                  message_lookup=lookup)[0]
         self.assertEqual((view["rev"], view["status"], view.get("wait")),
@@ -536,7 +537,8 @@ class WorkWriterTests(DevelopmentWorkFixture):
             self.project.kernel_queues, SCHEMA, previous=blocked_view,
             previous_event_id=blocked["message"]["id"], expected_rev=3,
             actor="worker", evidence=evidence,
-            now="2036-01-02T00:00:00+00:00")
+            now="2036-01-02T00:00:00+00:00",
+            message_lookup=lookup)
         self.assertEqual(retry["message"], resolved["message"])
         self.assertEqual(retry["record"], resolved["record"])
 
@@ -616,7 +618,8 @@ class WorkWriterTests(DevelopmentWorkFixture):
                     evidence={"result_id": result["id"],
                               "observed_at": "2026-12-10T06:47:00+00:00",
                               "detail": detail},
-                    now="2026-12-10T06:47:01+00:00")
+                    now="2026-12-10T06:47:01+00:00",
+                    message_lookup=lookup.get)
                 view = next(view for view in work_view.project(
                     self.messages(), SCHEMA, message_lookup=lookup.get)
                     if view["item"] == item["id"])
@@ -851,11 +854,12 @@ class WorkWriterTests(DevelopmentWorkFixture):
                   "observation": observation})
         evidence = {"queue": "notices", "message_id": notice["id"]}
         blocked_view = work_view.project(self.messages(), SCHEMA)[0]
+        lookup = {notice["id"]: notice}.get
         resolved = work_writer.append_resolution(
             self.project.kernel_queues, SCHEMA, previous=blocked_view,
             previous_event_id=blocked["message"]["id"], expected_rev=3,
-            actor="worker", evidence=evidence)
-        lookup = {notice["id"]: notice}.get
+            actor="worker", evidence=evidence,
+            message_lookup=lookup)
         view = work_view.project(self.messages(), SCHEMA,
                                  message_lookup=lookup)[0]
         self.assertEqual((view["rev"], view["status"], view.get("wait")),
@@ -867,7 +871,8 @@ class WorkWriterTests(DevelopmentWorkFixture):
             self.project.kernel_queues, SCHEMA, previous=blocked_view,
             previous_event_id=blocked["message"]["id"], expected_rev=3,
             actor="worker", evidence=evidence,
-            now="2036-01-02T00:00:00+00:00")
+            now="2036-01-02T00:00:00+00:00",
+            message_lookup=lookup)
         self.assertEqual(retry["message"], resolved["message"])
         self.assertEqual(retry["record"], resolved["record"])
 
@@ -879,6 +884,205 @@ class WorkWriterTests(DevelopmentWorkFixture):
                     self.project.kernel_queues, SCHEMA, previous=blocked_view,
                     previous_event_id=blocked["message"]["id"], expected_rev=3,
                     actor="worker", evidence=evidence)
+
+    def test_outside_fact_resolution_validates_trusted_fact_before_append(self):
+        observation = "Release installed trusted"
+        notice = self.project.kernel_queues.append(
+            "notices", {"body": observation}, "host")
+        other = self.project.kernel_queues.append(
+            "notices", {"body": "Other text"}, "host")
+        delayed = self.project.kernel_queues.append(
+            "notices", {"body": observation}, "host",
+            deliver_at="2099-01-01T00:00:00+00:00")
+        waiter = self.project.work_items.create(
+            actor="worker", idempotency_key="outside-trusted-fact",
+            title="Outside trusted fact")["record"]["work_item"]
+        self.project.work_items.transition(
+            waiter["id"], expected_rev=1, status="doing", actor="worker")
+        seed = work_writer.append_seed(
+            self.project.kernel_queues, SCHEMA, actor="worker",
+            idempotency_key="outside-trusted-fact", title="Outside trusted fact",
+            now=waiter["created_at"])
+        view = work_view.project(self.messages(), SCHEMA)[0]
+        doing = work_writer.append_transition(
+            self.project.kernel_queues, SCHEMA, previous=view,
+            previous_event_id=seed["message"]["id"], expected_rev=1,
+            status="doing", actor="worker")
+        view = work_view.project(self.messages(), SCHEMA)[0]
+        blocked = work_writer.append_blocked(
+            self.project.kernel_queues, SCHEMA, previous=view,
+            previous_event_id=doing["message"]["id"], expected_rev=2,
+            actor="worker", reason="Wait for release",
+            wait={"kind": "outside_fact", "queue": "notices",
+                  "observation": observation})
+        blocked_view = work_view.project(self.messages(), SCHEMA)[0]
+        good = {"queue": "notices", "message_id": notice["id"]}
+        good_lookup = {notice["id"]: notice,
+                       other["id"]: other,
+                       delayed["id"]: delayed}.get
+        before = len(self.messages())
+        common = dict(previous=blocked_view,
+                      previous_event_id=blocked["message"]["id"],
+                      expected_rev=3, actor="worker")
+        with self.assertRaisesRegex(
+                convert_work.ConversionError, "fact source is unavailable"):
+            work_writer.append_resolution(
+                self.project.kernel_queues, SCHEMA, **common, evidence=good)
+        self.assertEqual(len(self.messages()), before)
+        with self.assertRaises(convert_work.ConversionError):
+            work_writer.append_resolution(
+                self.project.kernel_queues, SCHEMA, **common,
+                evidence={"queue": "notices", "message_id": "c" * 32},
+                message_lookup={}.get)
+        self.assertEqual(len(self.messages()), before)
+        with self.assertRaisesRegex(
+                convert_work.ConversionError, "does not match the wait"):
+            work_writer.append_resolution(
+                self.project.kernel_queues, SCHEMA, **common,
+                evidence={"queue": "notices", "message_id": other["id"]},
+                message_lookup=good_lookup)
+        self.assertEqual(len(self.messages()), before)
+        fake = dict(notice, queue="questions")
+        with self.assertRaisesRegex(
+                convert_work.ConversionError, "does not match the wait"):
+            work_writer.append_resolution(
+                self.project.kernel_queues, SCHEMA, **common, evidence=good,
+                message_lookup={notice["id"]: fake}.get)
+        self.assertEqual(len(self.messages()), before)
+        forged = {**blocked_view, "wait": {**blocked_view["wait"],
+                                           "observation": "Forged observation"}}
+        with self.assertRaisesRegex(
+                convert_work.ConversionError, "exact current wait event"):
+            work_writer.append_resolution(
+                self.project.kernel_queues, SCHEMA, previous=forged,
+                previous_event_id=blocked["message"]["id"],
+                expected_rev=3, actor="worker", evidence=good,
+                message_lookup=good_lookup)
+        self.assertEqual(len(self.messages()), before)
+        tampered_wait = dict(blocked["message"], refs=[seed["message"]["id"]])
+        with self.assertRaisesRegex(
+                convert_work.ConversionError, "exact current wait event"):
+            work_writer.append_resolution(
+                self.project.kernel_queues, SCHEMA, **common, evidence=good,
+                message_lookup=good_lookup,
+                wait_event_lookup={blocked["message"]["id"]: tampered_wait}.get)
+        self.assertEqual(len(self.messages()), before)
+        with self.assertRaisesRegex(
+                convert_work.ConversionError, "not available before"):
+            work_writer.append_resolution(
+                self.project.kernel_queues, SCHEMA, **common,
+                evidence={"queue": "notices", "message_id": delayed["id"]},
+                message_lookup=good_lookup,
+                now="2026-12-10T06:46:01+00:00")
+        self.assertEqual(len(self.messages()), before)
+        resolved = work_writer.append_resolution(
+            self.project.kernel_queues, SCHEMA, **common, evidence=good,
+            message_lookup=good_lookup)
+        self.assertEqual(resolved["message"]["refs"],
+                         [blocked["message"]["id"], notice["id"]])
+        view = work_view.project(
+            self.messages(), SCHEMA,
+            message_lookup={notice["id"]: notice}.get)[0]
+        self.assertEqual((view["rev"], view["status"]), (4, "open"))
+        self.assertEqual(view["wait_resolution"]["evidence"], good)
+        retry = work_writer.append_resolution(
+            self.project.kernel_queues, SCHEMA, **common, evidence=good,
+            message_lookup=good_lookup, now="2036-01-02T00:00:00+00:00")
+        self.assertEqual(retry["message"], resolved["message"])
+        self.assertEqual(retry["record"], resolved["record"])
+
+    def test_receipt_resolution_validates_trusted_result_before_append(self):
+        observed_at = "2026-12-10T06:46:00+00:00"
+        resolved_at = "2026-12-10T06:46:01+00:00"
+        waiter = self.project.work_items.create(
+            actor="worker", idempotency_key="receipt-trusted-result",
+            title="Receipt trusted result")["record"]["work_item"]
+        self.project.work_items.transition(
+            waiter["id"], expected_rev=1, status="doing", actor="worker")
+        seed = work_writer.append_seed(
+            self.project.kernel_queues, SCHEMA, actor="worker",
+            idempotency_key="receipt-trusted-result",
+            title="Receipt trusted result", now=waiter["created_at"])
+        view = work_view.project(self.messages(), SCHEMA)[0]
+        doing = work_writer.append_transition(
+            self.project.kernel_queues, SCHEMA, previous=view,
+            previous_event_id=seed["message"]["id"], expected_rev=1,
+            status="doing", actor="worker")
+        view = work_view.project(self.messages(), SCHEMA)[0]
+        wait = {"kind": "ci", "publication_id": "a" * 40,
+                "branch": "mizu", "sha": "b" * 40, "checks": ["unit"]}
+        blocked = work_writer.append_blocked(
+            self.project.kernel_queues, SCHEMA, previous=view,
+            previous_event_id=doing["message"]["id"], expected_rev=2,
+            actor="worker", reason="Wait for receipt CI", wait=wait)
+        detail = {"kind": "ci", "conclusion": "success", "checks": []}
+        result = work_wait_results.build_result(
+            "ci", blocked["message"], holder="role:worker",
+            observed_at=observed_at, detail=detail)
+        result_row = self.project.kernel_queues.append(
+            "work_wait_results", result["body"], "host",
+            refs=result["refs"], id=result["id"], now=observed_at)
+        good = {"result_id": result["id"], "observed_at": observed_at,
+                "detail": detail}
+        good_lookup = {result_row["id"]: result_row}.get
+        blocked_view = work_view.project(self.messages(), SCHEMA)[0]
+        before = len(self.messages())
+        common = dict(previous=blocked_view,
+                      previous_event_id=blocked["message"]["id"],
+                      expected_rev=3, actor="worker")
+        with self.assertRaisesRegex(
+                convert_work.ConversionError, "fact source is unavailable"):
+            work_writer.append_resolution(
+                self.project.kernel_queues, SCHEMA, **common, evidence=good)
+        self.assertEqual(len(self.messages()), before)
+        with self.assertRaises(convert_work.ConversionError):
+            work_writer.append_resolution(
+                self.project.kernel_queues, SCHEMA, **common,
+                evidence={"result_id": "c" * 32,
+                          "observed_at": observed_at, "detail": detail},
+                message_lookup={}.get)
+        self.assertEqual(len(self.messages()), before)
+        forged_detail = {"kind": "ci", "conclusion": "failure", "checks": []}
+        with self.assertRaisesRegex(
+                convert_work.ConversionError, "invalid wait-result resolution"):
+            work_writer.append_resolution(
+                self.project.kernel_queues, SCHEMA, **common,
+                evidence={"result_id": result["id"],
+                          "observed_at": observed_at,
+                          "detail": forged_detail},
+                message_lookup=good_lookup)
+        self.assertEqual(len(self.messages()), before)
+        tampered = dict(result_row, refs=[])
+        with self.assertRaisesRegex(
+                convert_work.ConversionError, "invalid wait-result resolution"):
+            work_writer.append_resolution(
+                self.project.kernel_queues, SCHEMA, **common, evidence=good,
+                message_lookup={result_row["id"]: tampered}.get)
+        self.assertEqual(len(self.messages()), before)
+        forged_wait = dict(wait, sha="c" * 40)
+        forged = {**blocked_view, "wait": forged_wait}
+        with self.assertRaisesRegex(
+                convert_work.ConversionError, "exact current wait event"):
+            work_writer.append_resolution(
+                self.project.kernel_queues, SCHEMA, previous=forged,
+                previous_event_id=blocked["message"]["id"],
+                expected_rev=3, actor="worker", evidence=good,
+                message_lookup=good_lookup)
+        self.assertEqual(len(self.messages()), before)
+        resolved = work_writer.append_resolution(
+            self.project.kernel_queues, SCHEMA, **common, evidence=good,
+            message_lookup=good_lookup, now=resolved_at)
+        self.assertEqual(resolved["message"]["refs"],
+                         [blocked["message"]["id"], result["id"]])
+        view = work_view.project(
+            self.messages(), SCHEMA, message_lookup=good_lookup)[0]
+        self.assertEqual((view["rev"], view["status"]), (4, "open"))
+        self.assertEqual(view["wait_resolution"]["evidence"], good)
+        retry = work_writer.append_resolution(
+            self.project.kernel_queues, SCHEMA, **common, evidence=good,
+            message_lookup=good_lookup, now="2036-01-02T00:00:00+00:00")
+        self.assertEqual(retry["message"], resolved["message"])
+        self.assertEqual(retry["record"], resolved["record"])
 
     def test_wait_resolution_refuses_invalid_requests_before_append(self):
         seed = work_writer.append_seed(

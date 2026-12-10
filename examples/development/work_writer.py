@@ -950,7 +950,14 @@ def append_wait(queue, schema: dict, *, previous: dict,
     cross-item target history and cycles through a caller-supplied trusted
     exact work-history query; without it object waits fail closed. Receipt
     selection and retention stay the store's authority until cutover; an
-    object wait cannot target its own item.
+    object wait cannot target its own item. For outside-fact and receipt waits the writer
+    reuses the replay predicates before the first queue append, checking the
+    exact current wait event and deterministic refs plus the exact trusted
+    host fact identity, body binding and availability through trusted
+    authorized lookups. A missing or unavailable lookup fails closed and
+    caller evidence is never trusted; code-change and object waits keep
+    their shape-only writer check. A refused first attempt appends nothing
+    so a corrected retry can succeed.
     """
     if not isinstance(previous, dict):
         raise ConversionError("invalid previous work item")
@@ -1086,7 +1093,9 @@ def _checked_resolution_evidence(wait: dict, evidence: object) -> dict:
 
 def append_resolution(queue, schema: dict, *, previous: dict,
                       previous_event_id: str, expected_rev: int, actor: str,
-                      evidence: dict, now: str | None = None) -> dict:
+                      evidence: dict, now: str | None = None,
+                      message_lookup=None,
+                      wait_event_lookup=None) -> dict:
     """Resolve one inline blocked wait as a single open transition.
 
     Code-change, object, outside-fact and receipt-routed waits are accepted.
@@ -1097,7 +1106,14 @@ def append_resolution(queue, schema: dict, *, previous: dict,
     ci/publication_ci/proposal_merged result. The writer validates shape and
     wait binding; result truth and snapshot retention stay the store's authority
     (cross-item history was checked when the wait was written). An object wait
-    cannot target its own item.
+    cannot target its own item. For outside-fact and receipt waits the writer
+    reuses the replay predicates before the first queue append, checking the
+    exact current wait event and deterministic refs plus the exact trusted
+    host fact identity, body binding and availability through trusted
+    authorized lookups. A missing or unavailable lookup fails closed and
+    caller evidence is never trusted; code-change and object waits keep
+    their shape-only writer check. A refused first attempt appends nothing
+    so a corrected retry can succeed.
     """
     if not isinstance(previous, dict):
         raise ConversionError("invalid previous work item")
@@ -1167,16 +1183,75 @@ def append_resolution(queue, schema: dict, *, previous: dict,
     work_view.check_live_transition(
         previous, {"author": "role:" + actor}, body, resolution)
     work_view.check_transition_effect(previous, body)
-    bundle = work_view.checked_wait_resolution(
-        previous, {"author": "role:" + actor}, body,
-        lambda *args: None)
-    if bundle is None or bundle["evidence"] != evidence:
-        raise ConversionError("wait resolution bundle does not match its evidence")
     refs = [previous_event_id]
     if wait["kind"] == "outside_fact":
         refs.append(evidence["message_id"])
     elif wait["kind"] in ("ci", "publication_ci", "proposal_merged"):
         refs.append(evidence["result_id"])
+    if wait["kind"] in ("outside_fact", "ci", "publication_ci", "proposal_merged"):
+        existing = _existing_live_event(
+            queue, item, record["rev"], "transition", actor)
+        if existing is None:
+            holder = "role:" + actor
+            if wait_event_lookup is not None:
+                try:
+                    wait_event = wait_event_lookup(previous_event_id)
+                except Exception:
+                    raise ConversionError(
+                        "wait resolution current wait event is unavailable") from None
+                if not isinstance(wait_event, dict):
+                    raise ConversionError(
+                        "wait resolution current wait event is missing")
+            else:
+                try:
+                    wait_event = queue.message(previous_event_id, holder)
+                except Exception:
+                    raise ConversionError(
+                        "wait resolution current wait event is unavailable") from None
+                if not isinstance(wait_event, dict):
+                    raise ConversionError(
+                        "wait resolution current wait event is missing")
+            if expected_rev < 2:
+                raise ConversionError("previous event does not match the replayed revision")
+            previous_kind = "item" if expected_rev == 2 else "transition"
+            previous_ref = _message_id(item, expected_rev - 1, previous_kind)
+            work_view.check_resolution_wait_event(
+                wait_event, wait, item=item, rev=expected_rev,
+                holder=holder, expected_id=previous_event_id,
+                expected_ref=previous_ref)
+
+            def _verify_wait_resolution(wait_arg, bundle_arg, row_arg,
+                                        wait_event_arg) -> None:
+                kind = wait_arg.get("kind")
+                if kind in ("ci", "publication_ci", "proposal_merged"):
+                    work_view.check_wait_result_resolution(
+                        wait_arg, bundle_arg, wait_event_arg, row_arg,
+                        message_lookup=message_lookup)
+                elif kind == "outside_fact":
+                    work_view.check_outside_fact_resolution(
+                        wait_arg, bundle_arg, wait_event_arg, row_arg,
+                        message_lookup=message_lookup)
+
+            bundle = work_view.checked_wait_resolution(
+                previous, {"author": holder, "refs": refs, "at": stamp},
+                body, _verify_wait_resolution, wait_event=wait_event)
+            if bundle is None or bundle["evidence"] != evidence:
+                raise ConversionError(
+                    "wait resolution bundle does not match its evidence")
+        else:
+            bundle = work_view.checked_wait_resolution(
+                previous, {"author": "role:" + actor}, body,
+                lambda *args: None)
+            if bundle is None or bundle["evidence"] != evidence:
+                raise ConversionError(
+                    "wait resolution bundle does not match its evidence")
+    else:
+        bundle = work_view.checked_wait_resolution(
+            previous, {"author": "role:" + actor}, body,
+            lambda *args: None)
+        if bundle is None or bundle["evidence"] != evidence:
+            raise ConversionError(
+                "wait resolution bundle does not match its evidence")
     message = queue.append(
         "work", body, "role:" + actor, refs=refs,
         id=_message_id(item, record["rev"], "transition"),

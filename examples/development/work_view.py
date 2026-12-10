@@ -1385,6 +1385,119 @@ def checked_wait_resolution(current: dict, row: dict, body: dict,
     return bundle
 
 
+def check_resolution_wait_event(wait_event: dict | None, wait: dict, *, item: str,
+                                rev: int, holder: str, expected_id: str,
+                                expected_ref: str) -> None:
+    """Validate the exact inline blocked transition behind a live resolution.
+
+    The event must be the live ``work`` row named by ``expected_id``, linked
+    to ``expected_ref``, and hold exactly ``wait`` at ``rev`` for ``item`` and
+    ``holder``. Anything else fails closed without trusting caller evidence.
+    """
+    if not isinstance(wait_event, dict):
+        raise ConversionError("wait resolution lacks its exact current wait event")
+    body = wait_event.get("body")
+    if (wait_event.get("id") != expected_id
+            or wait_event.get("queue") != "work"
+            or wait_event.get("removed", False) is not False
+            or wait_event.get("refs") != [expected_ref]
+            or wait_event.get("author") not in ("host", holder)
+            or not isinstance(body, dict)
+            or body.get("kind") != "transition"
+            or body.get("item") != item or body.get("rev") != rev
+            or body.get("status") != "blocked" or body.get("holder") != holder):
+        raise ConversionError(
+            "wait resolution does not bind the exact current wait event")
+    payload = body.get("wait")
+    if not isinstance(payload, str):
+        raise ConversionError(
+            "wait resolution does not bind the exact current wait event")
+    try:
+        decoded = json.loads(payload, parse_constant=reject_constant)
+    except (ValueError, TypeError, RecursionError) as exc:
+        raise ConversionError(
+            "wait resolution does not bind the exact current wait event") from exc
+    if decoded != wait:
+        raise ConversionError(
+            "wait resolution does not bind the exact current wait event")
+
+
+def check_wait_result_resolution(wait: dict, bundle: dict, wait_event: dict | None,
+                                 resolution_row: dict, *,
+                                 message_lookup: FactLookup | None) -> None:
+    """Validate one receipt resolution against its exact trusted host result.
+
+    Shared by replay and the live writer: the evidence projection, the
+    deterministic ``[wait_event, result]`` refs and the trusted host result
+    identity, body binding and availability are all checked. Anything
+    missing or mismatched fails closed; caller evidence is never trusted.
+    """
+    evidence = bundle.get("evidence") if isinstance(bundle, dict) else None
+    kind = wait.get("kind") if isinstance(wait, dict) else None
+    refs = resolution_row.get("refs", []) if isinstance(resolution_row, dict) else []
+    result_id = evidence.get("result_id") if isinstance(evidence, dict) else None
+    if (not isinstance(evidence, dict)
+            or set(evidence) != {"result_id", "observed_at", "detail"}
+            or not isinstance(result_id, str)
+            or not MESSAGE_ID.fullmatch(result_id) or wait_event is None
+            or not isinstance(wait_event, dict)
+            or refs != [wait_event.get("id"), result_id]):
+        raise ConversionError(
+            "wait-result resolution lacks its matching result reference")
+    result = lookup_fact(message_lookup, result_id, "wait-result")
+    try:
+        validate_resolution_result(result, wait_event,
+                                   holder=resolution_row.get("author"),
+                                   wait_kind=kind, bundle=bundle,
+                                   resolution_at=resolution_row.get("at"))
+    except (TypeError, ValueError, RecursionError) as exc:
+        raise ConversionError(
+            "invalid wait-result resolution: " + bounded(exc)) from exc
+
+
+def check_outside_fact_resolution(wait: dict, bundle: dict, wait_event: dict | None,
+                                   resolution_row: dict, *,
+                                   message_lookup: FactLookup | None) -> None:
+    """Validate one outside-fact resolution against its exact trusted message.
+
+    Shared by replay and the live writer: the evidence projection, the
+    deterministic ``[wait_event, message]`` refs and the trusted host
+    message identity, verbatim body and availability are all checked.
+    Anything missing or mismatched fails closed; caller evidence is never
+    trusted.
+    """
+    evidence = bundle.get("evidence") if isinstance(bundle, dict) else None
+    observation = wait.get("observation") if isinstance(wait, dict) else None
+    message_id = evidence.get("message_id") if isinstance(evidence, dict) else None
+    queue = wait.get("queue") if isinstance(wait, dict) else None
+    refs = resolution_row.get("refs", []) if isinstance(resolution_row, dict) else []
+    if (not isinstance(evidence, dict)
+            or set(evidence) != {"queue", "message_id"}
+            or not isinstance(queue, str) or not queue
+            or evidence.get("queue") != queue or not isinstance(message_id, str)
+            or not MESSAGE_ID.fullmatch(message_id) or wait_event is None
+            or not isinstance(wait_event, dict)
+            or refs != [wait_event.get("id"), message_id]
+            or not isinstance(observation, str) or not observation.strip()):
+        raise ConversionError(
+            "outside-fact resolution lacks its matching message reference")
+    message = lookup_fact(message_lookup, message_id, "outside-fact")
+    body = message.get("body")
+    if (message.get("id") != message_id or message.get("queue") != queue
+            or message.get("author") not in ("operator", "host")
+            or message.get("removed", False) is not False
+            or not isinstance(body, dict) or body.get("body") != observation):
+        raise ConversionError(
+            "outside-fact resolution message does not match the wait")
+    checked_instant(message.get("at"), "outside-fact message")
+    resolution_at = checked_instant(resolution_row.get("at"), "outside-fact resolution")
+    deliver_at = message.get("deliver_at")
+    if (deliver_at is not None
+            and checked_instant(deliver_at, "outside-fact delivery") >= resolution_at):
+        raise ConversionError(
+            "outside-fact message was not available before the resolution")
+
+
 def check_open_request(current: dict, row: dict, body: dict, previous: str,
                        message_lookup: FactLookup | None) -> None:
     request_id = row["refs"][1]
@@ -1961,18 +2074,8 @@ def _replay(messages, schema: dict, *, snapshot_lookup: FactLookup | None,
         kind = wait.get("kind")
         refs = resolution_row.get("refs", [])
         if kind in ("ci", "publication_ci", "proposal_merged"):
-            result_id = evidence.get("result_id")
-            if (set(evidence) != {"result_id", "observed_at", "detail"} or not isinstance(result_id, str)
-                    or not MESSAGE_ID.fullmatch(result_id) or wait_event is None
-                    or refs != [wait_event["id"], result_id]):
-                raise ConversionError("wait-result resolution lacks its matching result reference")
-            result = lookup_fact(message_lookup, result_id, "wait-result")
-            try:
-                validate_resolution_result(result, wait_event, holder=resolution_row["author"],
-                                           wait_kind=kind, bundle=bundle,
-                                           resolution_at=resolution_row.get("at"))
-            except (TypeError, ValueError, RecursionError) as exc:
-                raise ConversionError("invalid wait-result resolution: " + bounded(exc)) from exc
+            check_wait_result_resolution(wait, bundle, wait_event, resolution_row,
+                                         message_lookup=message_lookup)
             return
         if kind != "outside_fact" and len(refs) != 1:
             raise ConversionError("only an outside-fact resolution or a wait-result resolution may carry a second ref")
@@ -1987,30 +2090,8 @@ def _replay(messages, schema: dict, *, snapshot_lookup: FactLookup | None,
             if binding.get("id") != snapshot_id or binding.get("code_digest") != evidence["code_digest"]:
                 raise ConversionError("code-change resolution snapshot binding mismatch")
         elif kind == "outside_fact":
-            observation = wait.get("observation")
-            message_id = evidence.get("message_id")
-            queue = wait.get("queue")
-            if (set(evidence) != {"queue", "message_id"}
-                    or not isinstance(queue, str) or not queue
-                    or evidence["queue"] != queue or not isinstance(message_id, str)
-                    or not MESSAGE_ID.fullmatch(message_id) or wait_event is None
-                    or refs != [wait_event["id"], message_id]
-                    or not isinstance(observation, str) or not observation.strip()):
-                raise ConversionError("outside-fact resolution lacks its matching message reference")
-            message = lookup_fact(message_lookup, message_id, "outside-fact")
-            body = message.get("body")
-            if (message.get("id") != message_id or message.get("queue") != queue
-                    or message.get("author") not in ("operator", "host")
-                    or message.get("removed", False) is not False
-                    or not isinstance(body, dict) or body.get("body") != observation):
-                raise ConversionError("outside-fact resolution message does not match the wait")
-            checked_instant(message.get("at"), "outside-fact message")
-            resolution_at = checked_instant(resolution_row.get("at"), "outside-fact resolution")
-            # The queue validates refs under its shared lock. For an explicit
-            # delay, the pre-lock request time is a conservative due cutoff.
-            deliver_at = message.get("deliver_at")
-            if deliver_at is not None and checked_instant(deliver_at, "outside-fact delivery") >= resolution_at:
-                raise ConversionError("outside-fact message was not available before the resolution")
+            check_outside_fact_resolution(wait, bundle, wait_event, resolution_row,
+                                          message_lookup=message_lookup)
         elif kind == "object_resolved":
             target = evidence.get("event")
             if (set(evidence) != {"event", "digest", "rev", "state"}
