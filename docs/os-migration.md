@@ -824,8 +824,11 @@ doing-to-doing retained-snapshot delivery binding built from a trusted snapshot
 projection, one same-revision deadline,
 code-change or object-resolution wait overlay on a doing item, one
 doing-to-blocked transition carrying any of those waits in the same message,
-and one dropped transition that is its own completion. Exact retries return the
-committed queue timestamp;
+one transition resolving an inline blocked code-change or object wait with its
+exact proof bundle, and one dropped transition that is its own completion.
+Object resolution evidence is the replayed terminal digest of the queue's
+target projection; the store's record digest does not transfer to the queue.
+Exact retries return the committed queue timestamp;
 transition or blocked reasons use the store's nonblank 4000-character rule;
 receipt-routed waits, target history and cycles, snapshot retention and
 retirement at the revision ceiling remain store-backed.

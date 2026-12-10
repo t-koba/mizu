@@ -144,6 +144,190 @@ class WorkWriterTests(DevelopmentWorkFixture):
         self.assertEqual(retry["message"], binding["message"])
         self.assertEqual(retry["record"], binding["record"])
 
+    def test_wait_resolution_refuses_invalid_requests_before_append(self):
+        seed = work_writer.append_seed(
+            self.project.kernel_queues, SCHEMA, actor="worker",
+            idempotency_key="resolve-invalid", title="Resolve invalid")
+        open_view = work_view.project(self.messages(), SCHEMA)[0]
+        doing = work_writer.append_transition(
+            self.project.kernel_queues, SCHEMA, previous=open_view,
+            previous_event_id=seed["message"]["id"], expected_rev=1,
+            status="doing", actor="worker")
+        target = "wi_" + "a" * 32
+        wait = {"kind": "object_resolved",
+                "subject": {"type": "work_item", "id": target}}
+        view = work_view.project(self.messages(), SCHEMA)[0]
+        blocked = work_writer.append_blocked(
+            self.project.kernel_queues, SCHEMA, previous=view,
+            previous_event_id=doing["message"]["id"], expected_rev=2,
+            actor="worker", reason="Wait", wait=wait)
+        blocked_view = work_view.project(self.messages(), SCHEMA)[0]
+        good = {"event": target, "digest": "a" * 64, "rev": 2, "state": "dropped"}
+        before = len(self.messages())
+        common = dict(previous=blocked_view, previous_event_id=blocked["message"]["id"],
+                      expected_rev=3, actor="worker")
+        with self.assertRaisesRegex(convert_work.ConversionError, "blocked item"):
+            work_writer.append_resolution(
+                self.project.kernel_queues, SCHEMA, previous=open_view,
+                previous_event_id=seed["message"]["id"], expected_rev=1,
+                actor="worker", evidence=good)
+        with self.assertRaisesRegex(convert_work.ConversionError, "current holder"):
+            work_writer.append_resolution(
+                self.project.kernel_queues, SCHEMA,
+                previous={**blocked_view, "holder": "role:reviewer"},
+                previous_event_id=blocked["message"]["id"], expected_rev=3,
+                actor="worker", evidence=good)
+        with self.assertRaisesRegex(convert_work.ConversionError, "only code-change"):
+            work_writer.append_resolution(
+                self.project.kernel_queues, SCHEMA,
+                previous={**blocked_view,
+                          "wait": {"kind": "deadline", "at": "2036-01-01T00:00:00+00:00"}},
+                previous_event_id=blocked["message"]["id"], expected_rev=3,
+                actor="worker", evidence=good)
+        for evidence in ({}, {**good, "digest": "bad"},
+                         {**good, "extra": 1}, {**good, "event": "wi_" + "b" * 32}):
+            with self.subTest(evidence=evidence), self.assertRaises(
+                    convert_work.ConversionError):
+                work_writer.append_resolution(
+                    self.project.kernel_queues, SCHEMA, **common, evidence=evidence)
+        self.assertEqual(len(self.messages()), before)
+
+    def test_inline_object_resolution_replays_from_queue_evidence(self):
+        target = self.project.work_items.create(
+            actor="worker", idempotency_key="resolve-target",
+            title="Resolve target",
+        )["record"]["work_item"]
+        target_dropped = self.project.work_items.transition(
+            target["id"], expected_rev=1, status="dropped",
+            actor="worker", reason="Target closed")
+        waiter = self.project.work_items.create(
+            actor="worker", idempotency_key="resolve-waiter",
+            title="Resolve waiter", description="Resolve description",
+            scope="Resolve scope",
+        )["record"]["work_item"]
+        self.project.work_items.transition(
+            waiter["id"], expected_rev=1, status="doing", actor="worker")
+        wait = {"kind": "object_resolved",
+                "subject": {"type": "work_item", "id": target["id"]}}
+        self.project.work_items.transition(
+            waiter["id"], expected_rev=2, status="blocked", actor="worker",
+            reason="Wait for target", wait=wait)
+
+        target_seed = work_writer.append_seed(
+            self.project.kernel_queues, SCHEMA, actor="worker",
+            idempotency_key="resolve-target", title="Resolve target",
+            now=target["created_at"])
+        target_view = next(view for view in work_view.project(
+            self.messages(), SCHEMA) if view["item"] == target["id"])
+        work_writer.append_drop(
+            self.project.kernel_queues, SCHEMA, previous=target_view,
+            previous_event_id=target_seed["message"]["id"], expected_rev=1,
+            actor="worker", reason="Target closed",
+            now=target_dropped["updated_at"])
+        waiter_seed = work_writer.append_seed(
+            self.project.kernel_queues, SCHEMA, actor="worker",
+            idempotency_key="resolve-waiter", title="Resolve waiter",
+            description="Resolve description", scope="Resolve scope",
+            now=waiter["created_at"])
+        waiter_view = next(view for view in work_view.project(
+            self.messages(), SCHEMA) if view["item"] == waiter["id"])
+        doing = work_writer.append_transition(
+            self.project.kernel_queues, SCHEMA, previous=waiter_view,
+            previous_event_id=waiter_seed["message"]["id"], expected_rev=1,
+            status="doing", actor="worker", reason="Start")
+        waiter_view = next(view for view in work_view.project(
+            self.messages(), SCHEMA) if view["item"] == waiter["id"])
+        blocked = work_writer.append_blocked(
+            self.project.kernel_queues, SCHEMA, previous=waiter_view,
+            previous_event_id=doing["message"]["id"], expected_rev=2,
+            actor="worker", reason="Wait for target", wait=wait)
+        blocked_view = next(view for view in work_view.project(
+            self.messages(), SCHEMA) if view["item"] == waiter["id"])
+        target_view = next(view for view in work_view.project(
+            self.messages(), SCHEMA) if view["item"] == target["id"])
+        evidence = {"event": target["id"],
+                    "digest": work_view.terminal_digest_of(target_view),
+                    "rev": 2, "state": "dropped"}
+        resolved = work_writer.append_resolution(
+            self.project.kernel_queues, SCHEMA, previous=blocked_view,
+            previous_event_id=blocked["message"]["id"], expected_rev=3,
+            actor="worker", evidence=evidence,
+            now="2036-01-01T00:00:00+00:00")
+        view = next(view for view in work_view.project(
+            self.messages(), SCHEMA) if view["item"] == waiter["id"])
+        self.assertEqual((view["rev"], view["status"], view.get("wait")),
+                         (4, "open", None))
+        self.assertEqual(view["wait_resolution"]["evidence"], evidence)
+        self.assertEqual(view["wait_resolution"]["wait_rev"], 3)
+        self.assertEqual(resolved["message"]["refs"], [blocked["message"]["id"]])
+        self.assertEqual(resolved["message"]["author"], "role:worker")
+        self.assertEqual(resolved["record"]["holder"], "worker")
+        self.assertEqual(resolved["record"]["wait_resolution"]["evidence"], evidence)
+        retry = work_writer.append_resolution(
+            self.project.kernel_queues, SCHEMA, previous=blocked_view,
+            previous_event_id=blocked["message"]["id"], expected_rev=3,
+            actor="worker", evidence=evidence,
+            now="2036-01-02T00:00:00+00:00")
+        self.assertEqual(retry["message"], resolved["message"])
+        self.assertEqual(retry["record"], resolved["record"])
+
+    def test_inline_code_change_resolution_replays_with_snapshot_facts(self):
+        snapshot = self.make_snapshot("resolution-baseline")
+        waiter = self.project.work_items.create(
+            actor="worker", idempotency_key="code-resolve", title="Code resolve",
+        )["record"]["work_item"]
+        self.project.work_items.transition(
+            waiter["id"], expected_rev=1, status="doing", actor="worker")
+        self.project.work_items.transition(
+            waiter["id"], expected_rev=2, status="blocked", actor="worker",
+            reason="Wait for code", wait={"kind": "code_change"})
+
+        seed = work_writer.append_seed(
+            self.project.kernel_queues, SCHEMA, actor="worker",
+            idempotency_key="code-resolve", title="Code resolve",
+            now=waiter["created_at"])
+        view = work_view.project(self.messages(), SCHEMA)[0]
+        doing = work_writer.append_transition(
+            self.project.kernel_queues, SCHEMA, previous=view,
+            previous_event_id=seed["message"]["id"], expected_rev=1,
+            status="doing", actor="worker", reason="Start")
+        view = work_view.project(self.messages(), SCHEMA)[0]
+        blocked = work_writer.append_blocked(
+            self.project.kernel_queues, SCHEMA, previous=view,
+            previous_event_id=doing["message"]["id"], expected_rev=2,
+            actor="worker", reason="Wait for code",
+            wait={"kind": "code_change", "digest": snapshot["code_digest"]})
+        view = work_view.project(self.messages(), SCHEMA)[0]
+        blocked_view = view
+        with self.assertRaisesRegex(convert_work.ConversionError,
+                                    "changed snapshot evidence"):
+            work_writer.append_resolution(
+                self.project.kernel_queues, SCHEMA, previous=blocked_view,
+                previous_event_id=blocked["message"]["id"], expected_rev=3,
+                actor="worker",
+                evidence={"snapshot_id": snapshot["id"],
+                          "code_digest": snapshot["code_digest"]})
+        evidence = {"snapshot_id": snapshot["id"], "code_digest": "b" * 64}
+        resolved = work_writer.append_resolution(
+            self.project.kernel_queues, SCHEMA, previous=view,
+            previous_event_id=blocked["message"]["id"], expected_rev=3,
+            actor="worker", evidence=evidence)
+        lookup = lambda key: ({"id": snapshot["id"], "code_digest": "b" * 64}
+                              if key == snapshot["id"] else None)
+        view = work_view.project(self.messages(), SCHEMA,
+                                 snapshot_lookup=lookup)[0]
+        self.assertEqual((view["rev"], view["status"], view.get("wait")),
+                         (4, "open", None))
+        self.assertEqual(view["wait_resolution"]["evidence"], evidence)
+        self.assertEqual(view["wait_resolution"]["wait_rev"], 3)
+        retry = work_writer.append_resolution(
+            self.project.kernel_queues, SCHEMA, previous=blocked_view,
+            previous_event_id=blocked["message"]["id"], expected_rev=3,
+            actor="worker", evidence=evidence,
+            now="2036-01-01T00:00:00+00:00")
+        self.assertEqual(retry["message"], resolved["message"])
+        self.assertEqual(retry["record"], resolved["record"])
+
     def test_nonterminal_transitions_preserve_delivery_binding(self):
         stored_seed = self.project.work_items.create(
             actor="worker", idempotency_key="delivery-carry",

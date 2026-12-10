@@ -4,8 +4,9 @@ It appends the immutable seed, nonterminal doing/open transitions, a
 doing-to-doing retained-snapshot delivery binding, a same-revision deadline,
 code-change or object-resolution wait overlay on a doing item, a
 doing-to-blocked transition whose
-wait travels in the same message, a done transition carrying its completion
-proof inline, and a dropped transition that is its own completion. Each append
+wait travels in the same message, a single transition resolving an inline
+blocked wait, a done transition carrying its completion proof inline, and a
+dropped transition that is its own completion. Each append
 validates the converter's body rules and binds the exact predecessor event;
 the store remains authoritative until cutover. Other wait kinds, snapshot
 retention and retirement at the revision ceiling remain store-backed.
@@ -21,6 +22,8 @@ from convert_work import (
     DIGEST,
     IDENTIFIER,
     ITEM_ID,
+    MAX_REVISIONS,
+    WAIT_RESOLUTION_REASON,
     ConversionError,
     canonical,
     chain_body,
@@ -618,6 +621,123 @@ def append_wait(queue, schema: dict, *, previous: dict,
     record["updated_at"] = _committed_timestamp(message)
     return {"item": item, "record": record, "wait": normalized,
             "message": message}
+
+
+def _checked_resolution_evidence(wait: dict, evidence: object) -> dict:
+    """Validate the local evidence shape; the reader verifies the source."""
+    if not isinstance(evidence, dict) or not evidence:
+        raise ConversionError("wait resolution evidence must be a nonempty object")
+    kind = wait.get("kind")
+    if kind == "code_change":
+        if (set(evidence) != {"snapshot_id", "code_digest"}
+                or not all(isinstance(value, str)
+                           and DIGEST.fullmatch(value) is not None
+                           for value in evidence.values())
+                or evidence["code_digest"] == wait.get("digest")):
+            raise ConversionError(
+                "code-change resolution requires changed snapshot evidence")
+        return evidence
+    subject = wait.get("subject")
+    if (set(evidence) != {"event", "digest", "rev", "state"}
+            or not isinstance(subject, dict)
+            or evidence.get("event") != subject.get("id")
+            or not isinstance(evidence.get("event"), str)
+            or ITEM_ID.fullmatch(evidence["event"]) is None
+            or not isinstance(evidence.get("digest"), str)
+            or DIGEST.fullmatch(evidence["digest"]) is None
+            or type(evidence.get("rev")) is not int
+            or not 1 <= evidence["rev"] <= MAX_REVISIONS
+            or evidence.get("state") not in ("done", "dropped")):
+        raise ConversionError(
+            "object resolution requires exact terminal work-item evidence")
+    return evidence
+
+
+def append_resolution(queue, schema: dict, *, previous: dict,
+                      previous_event_id: str, expected_rev: int, actor: str,
+                      evidence: dict, now: str | None = None) -> dict:
+    """Resolve one inline blocked wait as a single open transition.
+
+    Only locally observable code-change and work-item waits are accepted. The
+    caller supplies the exact evidence projection: a changed published snapshot
+    for code_change, or the replayed terminal digest of the queue projection for
+    an object subject. The writer validates shape and wait binding; target
+    history, cycles and snapshot retention stay the store's authority.
+    """
+    if not isinstance(previous, dict):
+        raise ConversionError("invalid previous work item")
+    item = previous.get("item")
+    if not isinstance(item, str):
+        raise ConversionError("previous work item has no identity")
+    if not isinstance(previous.get("title"), str):
+        raise ConversionError("previous work item has no title")
+    if previous.get("kind") not in ("item", "transition"):
+        raise ConversionError("previous work item is not an item or transition view")
+    if previous.get("status") != "blocked":
+        raise ConversionError("wait resolutions require a blocked item")
+    wait = previous.get("wait")
+    if not isinstance(wait, dict) or wait.get("kind") not in ("code_change", "object_resolved"):
+        raise ConversionError("only code-change and object waits can be resolved locally")
+    if type(expected_rev) is not int or expected_rev < 1:
+        raise ConversionError("previous work-item revision is invalid")
+    if previous.get("rev") != expected_rev:
+        raise ConversionError("previous work-item revision does not match")
+    if not isinstance(actor, str) or IDENTIFIER.fullmatch(actor) is None:
+        raise ConversionError("invalid work-item actor")
+    if previous.get("holder") != "role:" + actor:
+        raise ConversionError("wait resolution must be written by the current holder")
+    if previous_event_id != _message_id(item, expected_rev, "transition"):
+        raise ConversionError("previous event does not match the replayed revision")
+    evidence = _checked_resolution_evidence(wait, evidence)
+    stamp = _stamp(now)
+    wait_digest = hashlib.sha256(canonical(wait)).hexdigest()
+    resolution = {
+        "kind": "due", "evidence": evidence,
+        "wait_rev": expected_rev, "wait_digest": wait_digest,
+        "resolved_at": stamp,
+    }
+    record = {
+        "title": previous["title"],
+        "status": "open",
+        "rev": expected_rev + 1,
+        "holder": actor,
+        "reason": WAIT_RESOLUTION_REASON,
+        "updated_at": stamp,
+        "delivery_schema": 1,
+        "delivery": _previous_delivery(previous),
+        "wait_resolution": resolution,
+    }
+    if "body" in previous:
+        record["description"] = previous["body"]
+    if "scope" in previous:
+        record["scope"] = previous["scope"]
+    if "smoke_refs" in previous:
+        record["smoke_refs"] = previous["smoke_refs"]
+    body_previous = dict(previous)
+    if "delivery_schema" in body_previous:
+        body_previous["delivery"] = work_view.delivery_value(body_previous)
+    body = chain_body(record, item, record["rev"], "transition", schema,
+                      previous=body_previous, status="open",
+                      reason=WAIT_RESOLUTION_REASON)
+    work_view.check_immutable_fields(previous, body, has_description=True)
+    work_view.check_event_scope(previous, body, "transition")
+    work_view.check_live_transition(
+        previous, {"author": "role:" + actor}, body, resolution)
+    work_view.check_transition_effect(previous, body)
+    bundle = work_view.checked_wait_resolution(
+        previous, {"author": "role:" + actor}, body,
+        lambda *args: None)
+    if bundle is None or bundle["evidence"] != evidence:
+        raise ConversionError("wait resolution bundle does not match its evidence")
+    message = queue.append(
+        "work", body, "role:" + actor, refs=[previous_event_id],
+        id=_message_id(item, record["rev"], "transition"),
+        now=record["updated_at"],
+    )
+    record["updated_at"] = _committed_timestamp(message)
+    record["wait_resolution"] = {**resolution,
+                                 "resolved_at": record["updated_at"]}
+    return {"item": item, "record": record, "message": message}
 
 
 def append_blocked(queue, schema: dict, *, previous: dict,
