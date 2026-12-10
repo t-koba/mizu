@@ -10,6 +10,8 @@ from mizu.drivers import EVENT_RECORD_BYTES
 from mizu.errors import ConfigError
 from mizu.fs import canonical, digest
 from mizu.engine_run import _fit_queues_to_driver_cap
+from mizu.message_acks import UnitHandoffs
+from mizu.shared_records import MANIFEST_ROWS
 from mizu.kernel import parse_queues
 from mizu.pi_durable import PiDurableDriver
 from mizu.project import Project
@@ -224,12 +226,98 @@ class PromptBudgetTrimTests(QueuePromptBudgetFixture):
             "body": {"title": "wide", "body": "é" * 100}}]}]}
         prompt = json.dumps(decoded, ensure_ascii=False)
         cap = len(prompt.encode("utf-8")) - 50
-        context = SimpleNamespace(message_acks=SimpleNamespace(
-            preview_opening=lambda *_: (set(), {}), commit_opening=lambda *_: set()))
-        fitted, _ = _fit_queues_to_driver_cap(context, CappedDriver(cap=cap), decoded, prompt)
+        handoffs = UnitHandoffs()
+        context = SimpleNamespace(config=self.config,
+                                  role=SimpleNamespace(name="worker"),
+                                  message_acks=handoffs)
+        fitted, tokens = _fit_queues_to_driver_cap(context, CappedDriver(cap=cap),
+                                                    decoded, prompt)
         self.assertLessEqual(len(fitted.encode("utf-8")), cap)
-        self.assertEqual(json.loads(fitted)["queues"][0]["messages"][0]["body_omitted"],
-                         "prompt_budget")
+        message = json.loads(fitted)["queues"][0]["messages"][0]
+        self.assertEqual(message.get("body_omitted"), "prompt_budget")
+        self.assertNotIn("body", message)
+        self.assertNotIn("ack_token", message)
+        self.assertEqual(tokens, set())
+        self.assertEqual(handoffs.offered, {})
+
+    def test_turnover_first_512_survivors_tokenized(self):
+        # Four queues x 256 eligible messages, the first two newer than the
+        # latter two, with short bodies and a cap near the post-preview size.
+        # Trimming newest-first must turnover the 512-row manifest to the
+        # surviving opening order without leaving a readable body untokened
+        # among the first 512 survivors.
+        handoffs = UnitHandoffs()
+        queue_decls = dict(self.config.queues)
+        source_decl = queue_decls["notes"]
+        queue_decls.update({
+            f"q{index}": dataclasses.replace(source_decl, name=f"q{index}")
+            for index in range(4)
+        })
+        config = dataclasses.replace(self.config, queues=queue_decls)
+        context = SimpleNamespace(config=config,
+                                  role=SimpleNamespace(name="worker"),
+                                  message_acks=handoffs)
+        newer_at = "2026-01-02T00:00:00+00:00"
+        older_at = "2026-01-01T00:00:00+00:00"
+
+        def make(queue, seq, at):
+            return {"id": f"{queue[-1]}{seq:031x}", "queue": queue, "seq": seq,
+                    "at": at, "refs": [], "body": {"title": "t", "body": "x" * 20}}
+
+        def fresh_opening():
+            return [
+                {"queue": "q0", "count": 256, "more": False,
+                 "messages": [make("q0", seq, newer_at) for seq in range(1, 257)],
+                 "through": 256},
+                {"queue": "q1", "count": 256, "more": False,
+                 "messages": [make("q1", seq, newer_at) for seq in range(1, 257)],
+                 "through": 256},
+                {"queue": "q2", "count": 256, "more": False,
+                 "messages": [make("q2", seq, older_at) for seq in range(1, 257)],
+                 "through": 256},
+                {"queue": "q3", "count": 256, "more": False,
+                 "messages": [make("q3", seq, older_at) for seq in range(1, 257)],
+                 "through": 256},
+            ]
+
+        preview_opening = fresh_opening()
+        preview_handoffs = UnitHandoffs()
+        preview_context = SimpleNamespace(config=config,
+                                          role=SimpleNamespace(name="worker"),
+                                          message_acks=preview_handoffs)
+        preview_handoffs.preview_opening(preview_context, preview_opening)
+        post_preview = len(json.dumps({"queues": preview_opening},
+                                      ensure_ascii=False).encode("utf-8"))
+        cap = post_preview - 2000
+        opening = fresh_opening()
+        decoded = {"queues": opening}
+        prompt = json.dumps(decoded, ensure_ascii=False)
+        self.assertLess(len(prompt.encode("utf-8")), cap)
+        self.assertLess(cap, post_preview)
+        fitted, tokens = _fit_queues_to_driver_cap(context, CappedDriver(cap=cap),
+                                                    decoded, prompt)
+        self.assertLessEqual(len(fitted.encode("utf-8")), cap)
+        fitted_queues = json.loads(fitted)["queues"]
+        survivors = []
+        for row in fitted_queues:
+            for message in row.get("messages", []):
+                if "body" in message:
+                    survivors.append(message)
+                else:
+                    self.assertNotIn("ack_token", message)
+                    self.assertEqual(message.get("body_omitted"), "prompt_budget")
+        self.assertGreater(len(survivors), MANIFEST_ROWS)
+        self.assertTrue(any(message["queue"] in {"q2", "q3"}
+                            for message in survivors[:MANIFEST_ROWS]))
+        self.assertLessEqual(len(handoffs.offered), MANIFEST_ROWS)
+        self.assertEqual(set(handoffs.offered.keys()), set(tokens))
+        self.assertEqual(set(tokens),
+                         {message["ack_token"] for message in survivors[:MANIFEST_ROWS]})
+        self.assertEqual(len(tokens), MANIFEST_ROWS)
+        for message in survivors[:MANIFEST_ROWS]:
+            self.assertEqual(message.get("ack_token"), token(message))
+        for message in survivors[MANIFEST_ROWS:]:
+            self.assertNotIn("ack_token", message)
 
     def test_durable_limit_is_the_event_record_bound(self):
         self.assertEqual(PiDurableDriver.PROMPT_LIMIT_BYTES, EVENT_RECORD_BYTES)

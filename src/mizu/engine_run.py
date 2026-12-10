@@ -103,6 +103,8 @@ def _fit_queues_to_driver_cap(context, driver, decoded, prompt):
     retain delivery credit, and exact-id stubs remain readable with
     ``message_read``. Non-queue content is never trimmed.
     """
+    from .shared_records import MANIFEST_ROWS
+
     opening_queues = decoded.get("queues", [])
     cap = getattr(driver, "PROMPT_LIMIT_BYTES", None)
     if type(cap) is not int or cap <= 0:
@@ -124,33 +126,93 @@ def _fit_queues_to_driver_cap(context, driver, decoded, prompt):
     def size(value):
         return len(json.dumps(value, ensure_ascii=False).encode("utf-8"))
 
+    handoffs = context.message_acks
+    opening_messages = handoffs._opening_messages
+    pre_existing_keys = set(handoffs.offered.keys())
+    # Preview order is opening order, so copying its candidates preserves
+    # token ordering and the 512-row manifest bound enforced by project.
+    active = dict(ack_candidates)
+    # Newest-first omission order, consumed once overall. Every trim below
+    # advances this iterator, so total trim work is linear.
     slots = iter(queue_facts.prompt_budget_slots(opening_queues))
 
     def trim_until_fit(current):
         for slot in slots:
+            if "body" not in slot:
+                if "ack_token" in slot:
+                    before = size(slot)
+                    stale = slot.pop("ack_token", None)
+                    current += size(slot) - before
+                    if stale in active and stale not in pre_existing_keys:
+                        del active[stale]
+                continue
             before = size(slot)
+            stale_token = slot.get("ack_token")
             if not queue_facts.omit_body_for_prompt_budget(slot):
                 continue
             current += size(slot) - before
+            if stale_token in active and stale_token not in pre_existing_keys:
+                del active[stale_token]
             if current <= cap:
                 break
         return current
 
     current_bytes = trim_until_fit(current_bytes)
+
+    def fill_from_cursor():
+        nonlocal current_bytes
+        for message in opening_messages(opening_queues):
+            if "body" not in message:
+                if "ack_token" in message:
+                    before = size(message)
+                    stale = message.pop("ack_token", None)
+                    current_bytes += size(message) - before
+                    if stale in active and stale not in pre_existing_keys:
+                        del active[stale]
+                continue
+            if message.get("ack_token") in active:
+                continue
+            if "ack_token" in message:
+                before_stale = size(message)
+                message.pop("ack_token", None)
+                current_bytes += size(message) - before_stale
+            before = size(message)
+            handoffs.project(context, message, active)
+            if "ack_token" not in message or message["ack_token"] not in active:
+                # Ineligible bodies stay readable but never occupy manifest.
+                # If every slot is occupied, later candidates cannot be
+                # projected until a trim frees one; stop here to preserve
+                # opening order.
+                if len(active) >= MANIFEST_ROWS:
+                    break
+                continue
+            current_bytes += size(message) - before
+            if current_bytes > cap:
+                current_bytes = trim_until_fit(current_bytes)
+                if current_bytes > cap:
+                    break
+
+    # Single forward pass in opening order: each bodyful survivor is visited
+    # once, each trim slot once. Adding a token that pushes over cap trims
+    # newest-first immediately; the scan then assigns freed slots to the next
+    # unprojected opening candidates without rescanning.
+    fill_from_cursor()
     prompt = json.dumps(decoded, ensure_ascii=False)
     actual_bytes = len(prompt.encode("utf-8"))
-    # The local deltas should be exact; retain a bounded correction path for
-    # any encoder/context discrepancy before asking the driver to refuse.
+    # The local deltas are exact with the encoder above; retain one bounded
+    # correction for any discrepancy. Its final trim uses the same shared
+    # iterator and is refilled in opening order, so it cannot leave a
+    # retained body without its candidate.
     if actual_bytes > cap:
-        trim_until_fit(actual_bytes)
+        current_bytes = trim_until_fit(actual_bytes)
+        fill_from_cursor()
         prompt = json.dumps(decoded, ensure_ascii=False)
     if callable(preflight):
         preflight(prompt)
     elif len(prompt.encode("utf-8")) > cap:
         raise ConfigError("Prompt exceeds the driver's bounded record")
-    tokens = context.message_acks.commit_opening(opening_queues, ack_candidates)
+    tokens = context.message_acks.commit_opening(opening_queues, active)
     return prompt, tokens
-
 
 def _epoch_text(epoch) -> str:
     """Name an epoch second in UTC, so a bound reads as a time."""
