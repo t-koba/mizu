@@ -4,6 +4,7 @@ import dataclasses
 import hashlib
 import io
 import json
+import os
 import sys
 import tempfile
 import tomllib
@@ -280,6 +281,36 @@ class ConvertedChainReceiptTests(DevelopmentWorkFixture):
             summary="Snapshot", verification=verification)
         self.project.snapshots.publish(snapshot)
         return snapshot
+
+    def test_cli_projects_terminal_rows_for_receipts(self):
+        snapshot = self.snapshot()
+        seed = self.store.create(actor="worker", idempotency_key="receipts-cli",
+                                 title="Receipt CLI")["record"]["work_item"]
+        bind_delivery(self.project, seed["id"], snapshot["id"])
+        self.store.transition(seed["id"], expected_rev=3, status="done", actor="worker",
+                              reason="Done", snapshot_id=snapshot["id"])
+        _, messages = convert_work.chain_plan(self.project.root, seed["id"], SCHEMA)
+        for message in messages:
+            self.project.kernel_queues.append(
+                "work", message["body"], "host", id=message["id"],
+                refs=message.get("refs", []))
+        output = io.StringIO()
+        with patch.dict(os.environ, {"MIZU_CONFIG": str(self.file)}):
+            with contextlib.redirect_stdout(output):
+                code = work_view.main([self.project.name, "--terminal-rows"])
+        self.assertEqual(code, 0)
+        rows = [json.loads(line) for line in output.getvalue().splitlines()]
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["creator"], "worker")
+        self.assertEqual(rows[0]["payload"]["status"], "done")
+        receipt = work_receipts.build_receipt("worker", rows[0]["payload"], ACK)
+        result = work_receipts.report(rows, [receipt], {
+            "worker": {"actions": ["done"], "sources": "own"},
+            "reviewer": {"actions": ["done"], "sources": "any"},
+        })
+        self.assertTrue(result["supported"])
+        self.assertEqual(result["roles"]["worker"]["acknowledged_count"], 1)
+        self.assertEqual(result["roles"]["reviewer"]["pending_count"], 1)
 
     def test_reader_matches_a_converted_done_chain(self):
         snapshot = self.snapshot()

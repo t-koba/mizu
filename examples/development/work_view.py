@@ -664,7 +664,7 @@ def parser(*, validate_status: bool = True) -> argparse.ArgumentParser:
     cli_parser = Parser(description="Operator-only proof reader for declared work messages.")
     cli_parser.add_argument("project", help="Managed project name")
     cli_parser.add_argument("--pages", type=int, default=None,
-                            help="History page budget (default: 64; >64 only for default/inventory views; catalog modes stay at 1-64)")
+                            help="History page budget (default: 64; >64 only for default/inventory/terminal-rows views; catalog modes stay at 1-64)")
     cli_parser.add_argument("--catalog", action="store_true",
                             help="Inspect indexed advisory catalog evidence, optionally for one item")
     cli_parser.add_argument("--catalog-summary", action="store_true",
@@ -686,6 +686,8 @@ def parser(*, validate_status: bool = True) -> argparse.ArgumentParser:
                             help="With --global-delivery-audit, show only delivery summary counts")
     cli_parser.add_argument("--inventory-summary", action="store_true",
                             help="With the default full history, show only inventory status counts")
+    cli_parser.add_argument("--terminal-rows", action="store_true",
+                            help="Print one JSONL terminal row per current terminal chain for the receipt CLI")
     cli_parser.add_argument("--object-wait-liveness", action="store_true",
                             help="Requires --item; report only object-wait liveness")
     cli_parser.add_argument("--object-wait-resolution-plan", action="store_true",
@@ -3522,6 +3524,20 @@ def main(argv: list[str] | None = None) -> int:
             raise ConversionError(f"{repeated_item_view} accepts only one --item")
         if not IDENTIFIER.fullmatch(args.project):
             raise ConversionError("invalid project name")
+        if args.terminal_rows:
+            if (args.item is not None or args.catalog or args.catalog_summary
+                    or args.status is not None or args.deliveries
+                    or args.deliveries_for is not None or args.delivery_audit
+                    or args.global_delivery_audit or args.summary_only
+                    or args.inventory_summary or args.thread_audit
+                    or args.object_wait_liveness or args.object_wait_resolution_plan
+                    or args.outside_fact_liveness or args.outside_fact_resolution_plan
+                    or args.code_change_resolution_plan or args.current_snapshot is not None
+                    or args.wait_results or args.open_requests
+                    or args.open_request_result is not None or args.changes
+                    or args.change_cursor is not None or args.limit is not None):
+                raise ConversionError(
+                    "--terminal-rows cannot be combined with another view mode")
         if args.open_requests:
             if args.item is None:
                 raise ConversionError("--open-requests requires --item")
@@ -3798,6 +3814,12 @@ def main(argv: list[str] | None = None) -> int:
                 if queue_declaration is None or not allows(queue_declaration.read, actor):
                     raise ConversionError("open request/result queue read access is unavailable")
 
+        if args.terminal_rows:
+            for row in terminal_rows(read_global_messages(queue_query, pages), schema,
+                                     snapshot_lookup=snapshot_lookup,
+                                     message_lookup=message_lookup):
+                print(json.dumps(row, ensure_ascii=True, sort_keys=True, allow_nan=False))
+            return 0
         if changes_mode:
             report = changes_page(
                 queue_query, schema, cursor=args.change_cursor,
