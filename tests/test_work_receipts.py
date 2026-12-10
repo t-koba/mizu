@@ -122,21 +122,32 @@ class ReceiptSummaryTests(unittest.TestCase):
                 self.assertEqual(result["coverage"], "incomplete")
                 self.assertNotIn("roles", result)
 
-    def test_current_route_drops_stale_receipts(self):
+    def test_current_route_drops_stale_receipts_after_validating_digest(self):
         body = payload()
-        done_receipt = work_receipts.build_receipt("reporter", body, ACK)
-        result = work_receipts.report([terminal(body)], [done_receipt], roles())
-        self.assertTrue(result["supported"])
-        self.assertEqual(result["roles"]["reporter"],
-                         {"pending": [], "pending_count": 0,
-                          "acknowledged": [], "acknowledged_count": 0})
+        cases = (
+            ("action", roles(), "reporter"),
+            ("source", {"reviewer": {"actions": ["done"], "sources": "own"}},
+             "reviewer"),
+        )
+        for route, subscriptions, role in cases:
+            with self.subTest(route=route):
+                receipt = work_receipts.build_receipt(role, body, ACK)
+                reported = work_receipts.report([terminal(body)], [receipt], subscriptions)
+                self.assertTrue(reported["supported"])
+                self.assertEqual(reported["roles"][role]["pending"], [])
+                self.assertEqual(reported["roles"][role]["acknowledged"], [])
+                planned = work_receipts.plan([terminal(body)], [receipt], subscriptions, ACK)
+                self.assertTrue(planned["supported"])
+                self.assertFalse(any(row["role"] == role for row in planned["receipts"]))
 
-        own = {"reviewer": {"actions": ["done"], "sources": "own"}}
-        reviewer_receipt = work_receipts.build_receipt("reviewer", body, ACK)
-        result = work_receipts.report([terminal(body)], [reviewer_receipt], own)
-        self.assertTrue(result["supported"])
-        self.assertEqual(result["roles"]["reviewer"]["pending"], [])
-        self.assertEqual(result["roles"]["reviewer"]["acknowledged"], [])
+                corrupt = receipt | {"digest": "0" * 64}
+                for result in (
+                    work_receipts.report([terminal(body)], [corrupt], subscriptions),
+                    work_receipts.plan([terminal(body)], [corrupt], subscriptions, ACK),
+                ):
+                    self.assertFalse(result["supported"])
+                    self.assertEqual(result["coverage"], "incomplete")
+                    self.assertNotIn("roles", result)
 
     def test_imported_item_without_creator_has_no_own_route(self):
         result = work_receipts.report([terminal(creator=None)], [], roles())

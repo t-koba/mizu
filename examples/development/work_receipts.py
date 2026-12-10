@@ -16,17 +16,16 @@ with exactly ``role``, ``source`` (``work_item``), the exact
 body, and ``acknowledged_at``.  The digest is over compact UTF-8 JSON with
 sorted keys, no trailing newline and no NaN/Infinity.
 
-The reader matches receipts by exact identity and digest, applies each role's
-current subscription and source route, and reports missing receipts as
-pending.  A malformed receipt, a duplicate receipt, a receipt for an event the
-replay cannot establish, or a matching receipt whose digest does not bind the
-terminal body refuses the whole report as unsupported with incomplete coverage;
-it never becomes pending.  The reader reports only the supplied replay
+The reader validates every supplied receipt against its established terminal
+payload before applying each role's current subscription and source route, and
+reports missing receipts as pending. A malformed receipt, a duplicate receipt,
+a receipt for an event the replay cannot establish, or a digest that does not
+bind the terminal body refuses the whole report as unsupported with incomplete
+coverage; it never becomes pending. The reader reports only the supplied replay
 (`coverage="replayed_terminal_events_only"`) and keeps
 `source_coverage_proved=false`; it does not claim source-wide coverage.
-Receipts for events no longer selected by the
-role's current route drop out, so an unsubscribe or source change does not keep
-them in the count.  Queue delivery remains a separate read fact.
+Valid receipts for events no longer selected by the role's current route drop
+out, so an unsubscribe or source change does not keep them in the count.  Queue delivery remains a separate read fact.
 
 The read-only CLI takes ``--terminals`` (JSON lines of ``{payload, creator}``),
 ``--receipts`` (JSON lines of receipt bodies) and ``--roles`` (a JSON object of
@@ -137,7 +136,8 @@ def _terminal_events(terminals: object) -> dict[str, tuple[dict, str | None]]:
     return found
 
 
-def _receipts(receipts: object, established: dict[str, object]) -> dict[tuple[str, str], str]:
+def _receipts(receipts: object,
+              established: dict[str, tuple[dict, str | None]]) -> dict[tuple[str, str], str]:
     if not isinstance(receipts, list):
         raise ReceiptError("receipts are not a list")
     found: dict[tuple[str, str], str] = {}
@@ -157,6 +157,9 @@ def _receipts(receipts: object, established: dict[str, object]) -> dict[tuple[st
         _instant(acknowledged_at)
         if event not in established:
             raise ReceiptError("receipt event cannot be established")
+        payload, _creator = established[event]
+        if receipt_digest != digest(payload):
+            raise ReceiptError("receipt digest does not bind its event")
         key = (role, event)
         if key in found:
             raise ReceiptError("duplicate receipt")
@@ -195,8 +198,6 @@ def _lanes(established, receipt_map, roles):
             if sources == "own" and creator != role:
                 continue
             receipt_digest = receipt_map.get((role, event))
-            if receipt_digest is not None and receipt_digest != digest(payload):
-                raise ReceiptError("receipt digest does not bind its event")
             yield role, event, payload, receipt_digest
 
 
