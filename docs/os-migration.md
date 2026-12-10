@@ -819,7 +819,8 @@ with the store's actor-scoped identity and converter validation, including
 string-only origins and retained-pair checks when smoke refs and a project root
 are supplied; an exact retry returns the committed queue timestamp. It appends
 one nonterminal doing/open transition from an exact replayed predecessor with
-an explicit event reference that preserves any carried delivery binding, one
+an explicit event reference that preserves any carried delivery binding (a
+blocked predecessor may reopen or resume, clearing its wait without proof), one
 doing-to-doing retained-snapshot delivery binding built from a trusted snapshot
 projection, one same-revision deadline,
 code-change or object-resolution wait overlay on a doing item, one

@@ -1,6 +1,7 @@
 """Authoritative queue writer for live work-item events.
 
-It appends the immutable seed, nonterminal doing/open transitions, a
+It appends the immutable seed, nonterminal doing/open transitions (including
+an ordinary reopen or resume from blocked), a
 doing-to-doing retained-snapshot delivery binding, a same-revision deadline,
 code-change or object-resolution wait overlay on a doing item, a
 doing-to-blocked transition whose
@@ -185,8 +186,10 @@ def append_transition(queue, schema: dict, *, previous: dict,
 
     ``previous`` is the current item projected by ``work_view`` and
     ``previous_event_id`` is its live tail. This slice supports ``doing`` and
-    ``open`` transitions without waits or completion; the store remains the
-    authority until the later cutover.
+    ``open`` transitions without waits or completion, including an ordinary
+    reopen or resume from ``blocked`` that clears its wait. A claimed wait
+    resolution needs ``append_resolution`` and its proof bundle; the store
+    remains the authority until the later cutover.
     """
     if not isinstance(previous, dict):
         raise ConversionError("invalid previous work item")
@@ -197,8 +200,8 @@ def append_transition(queue, schema: dict, *, previous: dict,
         raise ConversionError("previous work item has no title")
     if previous.get("kind") not in ("item", "transition"):
         raise ConversionError("previous work item is not an item or transition view")
-    if previous.get("status") not in ("open", "doing"):
-        raise ConversionError("only open or doing items support this transition")
+    if previous.get("status") not in ("open", "doing", "blocked"):
+        raise ConversionError("only open, doing or blocked items support this transition")
     if type(expected_rev) is not int or expected_rev < 1:
         raise ConversionError("previous work-item revision is invalid")
     if previous.get("rev") != expected_rev:
