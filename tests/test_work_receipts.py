@@ -641,6 +641,58 @@ class ConvertedChainReceiptTests(DevelopmentWorkFixture):
         self.assertEqual(result["coverage"], "incomplete")
         self.assertIn("cannot be established", result["error"])
 
+    def test_receipt_pipeline_survives_store_retirement(self):
+        snapshot = self.snapshot()
+        seed = self.store.create(actor="worker", idempotency_key="receipts-retired",
+                                 title="Retired store receipt")["record"]["work_item"]
+        bind_delivery(self.project, seed["id"], snapshot["id"])
+        self.store.transition(seed["id"], expected_rev=3, status="done", actor="worker",
+                              reason="Done", snapshot_id=snapshot["id"])
+        dropped = self.store.create(actor="worker", idempotency_key="receipts-retired-drop",
+                                    title="Retired dropped receipt")["record"]["work_item"]
+        self.store.transition(dropped["id"], expected_rev=1, status="dropped",
+                              actor="worker", reason="Not needed")
+        messages = []
+        for item in (seed["id"], dropped["id"]):
+            messages.extend(convert_work.chain_plan(self.project.root, item, SCHEMA)[1])
+        rows = [{"seq": index + 1, "id": message["id"], "author": "host",
+                 "at": ACK, "queue": "work", "removed": False,
+                 "body": message["body"], "refs": message.get("refs", [])}
+                for index, message in enumerate(messages)]
+        reader_roles = {name: {"actions": list(role.work_item_events),
+                               "sources": role.work_item_sources}
+                        for name, role in self.config.roles.items()}
+
+        def pipeline():
+            produced = work_view.terminal_rows(
+                rows, SCHEMA,
+                snapshot_lookup=lambda snapshot_id: self.project.snapshots.binding(snapshot_id))
+            plan = work_receipts.plan(produced, [], reader_roles, ACK)
+            report = work_receipts.report(produced, plan["receipts"], reader_roles)
+            return produced, plan, report
+
+        before = pipeline()
+        self.assertEqual({row["payload"]["status"] for row in before[0]},
+                         {"done", "dropped"})
+        self.assertEqual(len(before[0]), 2)
+        self.assertTrue(before[1]["supported"])
+        self.assertEqual(len(before[1]["receipts"]), 3)
+        self.assertTrue(before[2]["supported"])
+
+        store_directory = self.project.root / "work-items"
+        retired_directory = self.project.root / "work-items-retired"
+        store_directory.rename(retired_directory)
+        try:
+            after = pipeline()
+        finally:
+            retired_directory.rename(store_directory)
+
+        self.assertEqual(after, before)
+        self.assertEqual(after[2]["roles"]["worker"]["acknowledged_count"], 1)
+        self.assertEqual(after[2]["roles"]["reviewer"]["acknowledged_count"], 1)
+        self.assertEqual(after[2]["roles"]["reporter"]["acknowledged_count"], 1)
+        self.assertEqual(after[2]["roles"]["reporter"]["pending_count"], 0)
+
     def test_reader_matches_a_converted_done_chain(self):
         snapshot = self.snapshot()
         seed = self.store.create(actor="worker", idempotency_key="receipts-done",
