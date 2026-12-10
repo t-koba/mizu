@@ -319,6 +319,115 @@ class PromptBudgetTrimTests(QueuePromptBudgetFixture):
         for message in survivors[MANIFEST_ROWS:]:
             self.assertNotIn("ack_token", message)
 
+    def test_aliased_ref_and_top_level_share_token(self):
+        # Occurrence aliasing: the same source token appears bodyfully as a
+        # top-level message and in ``refers``. Trimming the ``refers`` copy
+        # must not retire the surviving top-level occurrence. 699 top-level
+        # notes messages with 80-character bodies, message 1 referring to
+        # target 601 plus a filler ref, and a handled (non-ack) row whose
+        # bodies sit between the ref and top-level candidates in trim order.
+        import copy
+        handoffs = UnitHandoffs()
+        context = SimpleNamespace(config=self.config,
+                                  role=SimpleNamespace(name="worker"),
+                                  message_acks=handoffs)
+        target_seq = 601
+        total = 699
+
+        def make_body(seq):
+            return {"title": f"t{seq:04d}", "body": "x" * 80}
+
+        def fresh_opening():
+            messages = []
+            for seq in range(1, total + 1):
+                messages.append({
+                    "id": f"{seq:032x}",
+                    "queue": "notes", "seq": seq,
+                    "at": "2026-01-01T00:00:00+00:00",
+                    "refs": [], "body": make_body(seq),
+                })
+            target = messages[target_seq - 1]
+            filler = {"id": f"{9000:032x}", "queue": "notes",
+                      "seq": 9000, "at": "2026-01-01T00:00:00+00:00",
+                      "refs": [], "body": {"title": "filler", "body": "f" * 80}}
+            messages[0]["refs"] = [target["id"], filler["id"]]
+            messages[0]["refers"] = [copy.deepcopy(target), copy.deepcopy(filler)]
+            handled = [{"id": f"{10000 + index:032x}", "queue": "handled", "seq": index,
+                        "at": "2026-01-01T00:00:00+00:00", "refs": [],
+                        "body": {"title": "h", "body": "y" * 80}}
+                       for index in range(1, 4)]
+            return [
+                {"queue": "notes", "count": total, "more": False,
+                 "messages": messages, "through": total},
+                {"queue": "handled", "count": len(handled), "more": False,
+                 "messages": handled, "through": len(handled)},
+            ]
+
+        preview_opening = fresh_opening()
+        preview_handoffs = UnitHandoffs()
+        preview_context = SimpleNamespace(config=self.config,
+                                          role=SimpleNamespace(name="worker"),
+                                          message_acks=preview_handoffs)
+        preview_handoffs.preview_opening(preview_context, preview_opening)
+        post_preview = len(json.dumps({"queues": preview_opening},
+                                      ensure_ascii=False).encode("utf-8"))
+        cap = post_preview - 2000
+        opening = fresh_opening()
+        # Keep the original bodies to name trimmed-only tokens below.
+        filler_body = {"title": "filler", "body": "f" * 80}
+        filler_ref = {"queue": "notes", "id": f"{9000:032x}",
+                      "refs": [], "body": filler_body}
+        filler_token = token(filler_ref)
+        decoded = {"queues": opening}
+        prompt = json.dumps(decoded, ensure_ascii=False)
+        fitted, tokens = _fit_queues_to_driver_cap(context, CappedDriver(cap=cap),
+                                                    decoded, prompt)
+        self.assertLessEqual(len(fitted.encode("utf-8")), cap)
+        fitted_queues = json.loads(fitted)["queues"]
+        # The aliased target survives top-level with its token intact.
+        survivor = None
+        for row in fitted_queues:
+            if row.get("queue") != "notes":
+                continue
+            for message in row.get("messages", []):
+                if message.get("seq") == target_seq and "body" in message:
+                    survivor = message
+        self.assertIsNotNone(survivor)
+        self.assertIn("ack_token", survivor)
+        self.assertEqual(survivor["ack_token"], token(survivor))
+        self.assertIn(survivor["ack_token"], tokens)
+        self.assertIn(survivor["ack_token"], handoffs.offered)
+        # Every bodyful token is returned and offered with exact binding;
+        # bodyless stubs keep no token; trimmed-only tokens are absent.
+        bodyful_tokens = set()
+        for row in fitted_queues:
+            for message in row.get("messages", []):
+                if "body" in message:
+                    if message["queue"] == "handled":
+                        self.assertNotIn("ack_token", message)
+                    elif "ack_token" in message:
+                        self.assertEqual(message["ack_token"], token(message))
+                        self.assertIn(message["ack_token"], tokens)
+                        self.assertIn(message["ack_token"], handoffs.offered)
+                        bodyful_tokens.add(message["ack_token"])
+                else:
+                    self.assertNotIn("ack_token", message)
+                    self.assertEqual(message.get("body_omitted"), "prompt_budget")
+                for referred in message.get("refers", []):
+                    if "body" in referred:
+                        self.assertIn("ack_token", referred)
+                        self.assertEqual(referred["ack_token"], token(referred))
+                        self.assertIn(referred["ack_token"], tokens)
+                        self.assertIn(referred["ack_token"], handoffs.offered)
+                        bodyful_tokens.add(referred["ack_token"])
+                    else:
+                        self.assertNotIn("ack_token", referred)
+        self.assertEqual(bodyful_tokens, set(tokens))
+        self.assertEqual(set(handoffs.offered.keys()), set(tokens))
+        self.assertLessEqual(len(tokens), MANIFEST_ROWS)
+        self.assertNotIn(filler_token, tokens)
+        self.assertNotIn(filler_token, handoffs.offered)
+
     def test_durable_limit_is_the_event_record_bound(self):
         self.assertEqual(PiDurableDriver.PROMPT_LIMIT_BYTES, EVENT_RECORD_BYTES)
         driver = PiDurableDriver(self.config)

@@ -132,6 +132,32 @@ def _fit_queues_to_driver_cap(context, driver, decoded, prompt):
     # Preview order is opening order, so copying its candidates preserves
     # token ordering and the 512-row manifest bound enforced by project.
     active = dict(ack_candidates)
+    # Occurrence aliasing: the same source token can appear bodyfully as a
+    # top-level message and in ``refers``. Keep a bounded per-token count of
+    # bodyful occurrences for newly offered tokens, initialized once from the
+    # preview. Trimming one occurrence retires its token only when the last
+    # bodyful occurrence disappears; projection of another bodyful occurrence
+    # increments the count. Pre-existing offers are never retired here. All
+    # updates are incremental, so no trim rescans the opening.
+    body_counts: dict[str, int] = {}
+    for _message in opening_messages(opening_queues):
+        if "body" in _message:
+            _token = _message.get("ack_token")
+            if _token in active and _token not in pre_existing_keys:
+                body_counts[_token] = body_counts.get(_token, 0) + 1
+
+    def _release_body_token(stale_token):
+        if stale_token is None or stale_token in pre_existing_keys:
+            return
+        if stale_token not in active:
+            return
+        remaining = body_counts.get(stale_token, 0)
+        if remaining <= 1:
+            body_counts.pop(stale_token, None)
+            del active[stale_token]
+        else:
+            body_counts[stale_token] = remaining - 1
+
     # Newest-first omission order, consumed once overall. Every trim below
     # advances this iterator, so total trim work is linear.
     slots = iter(queue_facts.prompt_budget_slots(opening_queues))
@@ -141,18 +167,18 @@ def _fit_queues_to_driver_cap(context, driver, decoded, prompt):
             if "body" not in slot:
                 if "ack_token" in slot:
                     before = size(slot)
-                    stale = slot.pop("ack_token", None)
+                    slot.pop("ack_token", None)
                     current += size(slot) - before
-                    if stale in active and stale not in pre_existing_keys:
-                        del active[stale]
+                    # Bodyless rows keep no delivery credit; their stale field
+                    # is stripped without retiring a candidate that another
+                    # bodyful occurrence still uses.
                 continue
             before = size(slot)
             stale_token = slot.get("ack_token")
             if not queue_facts.omit_body_for_prompt_budget(slot):
                 continue
             current += size(slot) - before
-            if stale_token in active and stale_token not in pre_existing_keys:
-                del active[stale_token]
+            _release_body_token(stale_token)
             if current <= cap:
                 break
         return current
@@ -165,10 +191,10 @@ def _fit_queues_to_driver_cap(context, driver, decoded, prompt):
             if "body" not in message:
                 if "ack_token" in message:
                     before = size(message)
-                    stale = message.pop("ack_token", None)
+                    message.pop("ack_token", None)
                     current_bytes += size(message) - before
-                    if stale in active and stale not in pre_existing_keys:
-                        del active[stale]
+                    # Stale fields on bodyless rows are stripped without
+                    # retiring a candidate still used by a bodyful row.
                 continue
             if message.get("ack_token") in active:
                 continue
@@ -186,6 +212,9 @@ def _fit_queues_to_driver_cap(context, driver, decoded, prompt):
                 if len(active) >= MANIFEST_ROWS:
                     break
                 continue
+            _token = message["ack_token"]
+            if _token not in pre_existing_keys:
+                body_counts[_token] = body_counts.get(_token, 0) + 1
             current_bytes += size(message) - before
             if current_bytes > cap:
                 current_bytes = trim_until_fit(current_bytes)
