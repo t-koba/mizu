@@ -6549,6 +6549,156 @@ class PageRules(unittest.TestCase):
                 declaration.assert_not_called()
                 query.assert_not_called()
 
+    def _broken_predecessor_store(self, root):
+        """Build a work queue with two independently broken threads and one valid thread."""
+        store = QueueStore(Path(root), parse_queues(QUEUES))
+        store.append("work", {"kind": "item", "item": ITEM_A, "rev": 1,
+                              "title": "Broken A", "status": "open"},
+                     "role:worker", id="11" * 16)
+        store.append("work", {"kind": "item", "item": ITEM_B, "rev": 1,
+                              "title": "Broken B", "status": "open"},
+                     "role:worker", id="22" * 16)
+        store.append("work", {"kind": "item", "item": ITEM_C, "rev": 1,
+                              "title": "Valid C", "status": "open"},
+                     "role:worker", id="33" * 16)
+        # Each broken thread points at a different existing-but-wrong predecessor,
+        # so the two replay failures are independent of each other.
+        store.append("work", {"kind": "transition", "item": ITEM_A, "rev": 2,
+                              "title": "Broken A", "status": "doing",
+                              "holder": "role:worker"},
+                     "role:worker", id="44" * 16, refs=["22" * 16])
+        store.append("work", {"kind": "transition", "item": ITEM_B, "rev": 2,
+                              "title": "Broken B", "status": "doing",
+                              "holder": "role:worker"},
+                     "role:worker", id="55" * 16, refs=["33" * 16])
+        store.append("work", {"kind": "transition", "item": ITEM_C, "rev": 2,
+                              "title": "Valid C", "status": "doing",
+                              "holder": "role:worker"},
+                     "role:worker", id="66" * 16, refs=["33" * 16])
+        return store
+
+    def _integrity_queue_query(self, store):
+        return lambda request: query_queue(
+            store, request["queue"], "operator",
+            query=request["query"], cursor=request.get("cursor"))
+
+    def test_changes_integrity_audit_requires_changes(self):
+        for options, message in ((["--integrity-audit"], "requires --changes"),
+                                 (["--changes", "--integrity-audit",
+                                   "--item", ITEM_A], "cannot be combined")):
+            with self.subTest(options=options):
+                output, errors = io.StringIO(), io.StringIO()
+                with (
+                    patch.object(VIEW, "declaration",
+                                 side_effect=AssertionError("queue setup")) as declaration,
+                    patch.object(VIEW, "query_queue",
+                                 side_effect=AssertionError("queue read")) as query,
+                    contextlib.redirect_stdout(output),
+                    contextlib.redirect_stderr(errors),
+                ):
+                    code = VIEW.main(["sample", *options])
+                self.assertEqual(code, 1)
+                self.assertEqual(output.getvalue(), "")
+                self.assertIn(message, errors.getvalue())
+                declaration.assert_not_called()
+                query.assert_not_called()
+
+    def test_changes_integrity_audit_collects_per_item_failures(self):
+        with tempfile.TemporaryDirectory() as root:
+            store = self._broken_predecessor_store(root)
+            queue_query = self._integrity_queue_query(store)
+            # The default view still fails closed on the first broken thread.
+            with self.assertRaisesRegex(VIEW.ConversionError, "refs do not follow"):
+                VIEW.changes_page(queue_query, SCHEMA, limit=25)
+            report = VIEW.changes_integrity_audit(queue_query, SCHEMA, limit=25)
+            self.assertEqual(report["coverage"], "bounded_window_page_only")
+            self.assertFalse(report["source_coverage_proved"])
+            self.assertNotIn("consistent", json.dumps(report))
+            self.assertEqual(sorted(report["checked"]), sorted([ITEM_A, ITEM_B, ITEM_C]))
+            self.assertEqual(report["validated"], [ITEM_C])
+            self.assertEqual(sorted(entry["item"] for entry in report["failed"]),
+                             sorted([ITEM_A, ITEM_B]))
+            for entry in report["failed"]:
+                self.assertIn("thread validation failure", entry["error"])
+                self.assertNotIn("corrupt", json.dumps(entry).lower())
+                self.assertLessEqual(len(entry["error"]), 600 + len("thread validation failure: ..."))
+            self.assertTrue(report["window_complete"])
+            self.assertFalse(report["has_more"])
+            self.assertIsNotNone(report["next_cursor"])
+            self.assertIn("next_cursor", report)
+
+    def test_changes_integrity_audit_resumes_across_small_pages_without_mutation(self):
+        with tempfile.TemporaryDirectory() as root:
+            store = self._broken_predecessor_store(root)
+            queue_query = self._integrity_queue_query(store)
+            head_before = store._stored_head("work")
+            first = VIEW.changes_integrity_audit(queue_query, SCHEMA, limit=2)
+            self.assertFalse(first["window_complete"])
+            self.assertTrue(first["has_more"])
+            self.assertEqual(first["validated"], [ITEM_C])
+            self.assertEqual([entry["item"] for entry in first["failed"]], [ITEM_B])
+            second = VIEW.changes_integrity_audit(
+                queue_query, SCHEMA, cursor=first["next_cursor"], limit=2)
+            self.assertFalse(second["window_complete"])
+            self.assertTrue(second["has_more"])
+            self.assertEqual(second["validated"], [])
+            self.assertEqual([entry["item"] for entry in second["failed"]], [ITEM_A])
+            third = VIEW.changes_integrity_audit(
+                queue_query, SCHEMA, cursor=second["next_cursor"], limit=2)
+            self.assertTrue(third["window_complete"])
+            self.assertFalse(third["has_more"])
+            self.assertEqual(third["checked"], [])
+            self.assertEqual(third["validated"], [])
+            self.assertEqual(third["failed"], [])
+            seen_checked = first["checked"] + second["checked"] + third["checked"]
+            self.assertEqual(sorted(seen_checked), sorted([ITEM_A, ITEM_B, ITEM_C]))
+            seen_failed = [entry["item"] for entry in first["failed"] + second["failed"]]
+            self.assertEqual(sorted(seen_failed), sorted([ITEM_A, ITEM_B]))
+            # Resuming with a different limit fails closed instead of resuming.
+            with self.assertRaisesRegex(VIEW.ConversionError, "limit does not match"):
+                VIEW.changes_integrity_audit(
+                    queue_query, SCHEMA, cursor=first["next_cursor"], limit=3)
+            # The audit is read-only: no operator delivery facts and no queue mutation.
+            self.assertEqual(store._stored_head("work"), head_before)
+            for seq in range(1, head_before + 1):
+                self.assertFalse(store.delivered("work", seq, "operator"))
+
+    def test_changes_integrity_audit_cli_reports_page_local_ids_without_mutation(self):
+        with tempfile.TemporaryDirectory() as root:
+            store = self._broken_predecessor_store(root)
+            project = SimpleNamespace(
+                kernel_queues=store, snapshots=SimpleNamespace(binding=lambda _: None))
+            head_before = store._stored_head("work")
+            output, errors = io.StringIO(), io.StringIO()
+            with (patch.dict(os.environ, {"MIZU_CONFIG": str(Path(root) / "config.toml")}),
+                  patch.object(sys, "path", [str(VIEW_SCRIPT.parent), *sys.path]),
+                  patch("mizu.config.load", return_value=object()),
+                  patch("mizu.project.Project", return_value=project),
+                  patch.object(QueueStore, "read",
+                               side_effect=AssertionError("consuming read")),
+                  patch.object(QueueStore, "append",
+                               side_effect=AssertionError("queue write")),
+                  contextlib.redirect_stdout(output),
+                  contextlib.redirect_stderr(errors)):
+                code = VIEW.main(["sample", "--changes", "--integrity-audit",
+                                  "--limit", "25"])
+            self.assertEqual(code, 0, errors.getvalue())
+            self.assertEqual(errors.getvalue(), "")
+            rendered = json.loads(output.getvalue())
+            self.assertEqual(rendered["project"], "sample")
+            report = rendered["changes_integrity_audit"]
+            self.assertEqual(sorted(report["checked"]), sorted([ITEM_A, ITEM_B, ITEM_C]))
+            self.assertEqual(report["validated"], [ITEM_C])
+            self.assertEqual(sorted(entry["item"] for entry in report["failed"]),
+                             sorted([ITEM_A, ITEM_B]))
+            self.assertFalse(report["source_coverage_proved"])
+            self.assertTrue(report["window_complete"])
+            self.assertIn("next_cursor", report)
+            self.assertNotIn("items", report)
+            self.assertEqual(store._stored_head("work"), head_before)
+            for seq in range(1, head_before + 1):
+                self.assertFalse(store.delivered("work", seq, "operator"))
+
     def test_repeated_item_preflight_recognizes_argparse_long_option_prefixes(self):
         cases = (
             ("--catalog-summary", ["--catalog-s", "--item", ITEM_A, "--item", ITEM_B]),

@@ -370,7 +370,19 @@ Coverage is page-local with `source_coverage_proved=false`; the store-backed sca
 authoritative, and this view claims no parity or cutover. Queue-level work-message
 replacements are not yet projected: any selected `replaces` or `replaced_by`
 fact refuses the whole page, including a fresh window, rather than returning a
-superseded item as current.
+superseded item as current. The explicit read-only
+`work_view.py --changes --integrity-audit [--change-cursor TOKEN] [--limit N]`
+mode reuses that same fixed-fence cursor and bounded page scan but, instead of
+emitting current projections, validates each latest item thread in the page
+independently: a per-item full-replay or query failure is collected as a
+thread validation failure (never labeled proven corruption) while the scan
+continues with the other latest items in the page. Malformed or incomplete
+global pages, cursor or generation changes, and other page-level evidence
+failures still refuse the whole report, as does a stale fence observed inside a
+per-item replay. The report carries only page-local `checked`/`validated`/`failed`
+item ids with bounded error diagnostics, `source_coverage_proved=false`, no
+consistency claim, and the same `next_cursor`/`window_complete` for resumption
+with the same `--limit`. It records no delivery facts and changes no queue state.
 
 A bounded query using the shipped `work` declaration represents a removed row
 only as a tombstone with `seq`, `id`, `removed_by` and `removed_at`, without
