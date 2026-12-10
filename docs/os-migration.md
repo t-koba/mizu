@@ -839,9 +839,11 @@ reference and replay verifies the exact host result row, wait binding and
 delivery time.
 Exact retries return the committed queue timestamp;
 transition or blocked reasons use the store's nonblank 4000-character rule;
-result production/source truth, cross-item target history and cycles, snapshot
-retention and retirement at the revision ceiling remain store-backed; the
-writer refuses an object wait on its own item.
+result production/source truth, cross-item target history and cycles, and
+snapshot retention remain store-backed. The writer emits a revision-ceiling
+retirement as one terminal completion without adding a revision; the store
+sidecar keeps chain-hash and CI-cleanup authority until cutover. The writer
+refuses an object wait on its own item.
 The reader already accepts a terminal transition carrying its proof bundle in
 that same event and replays it as the archive transition plus completion pair;
 it also accepts a worker-authored dropped transition as its own completion,

@@ -6,12 +6,12 @@ doing-to-doing retained-snapshot delivery binding, a same-revision deadline,
 code-change, object-resolution, outside-fact, CI or proposal wait overlay on a
 doing item, a doing-to-blocked transition whose
 wait travels in the same message, a single transition resolving an inline
-blocked wait, a done transition carrying its completion proof inline, and a
-dropped transition that is its own completion. Each append
-validates the converter's body rules and binds the exact predecessor event;
-the store remains authoritative until cutover. Receipt-routed wait
-resolutions, snapshot retention and retirement at the revision ceiling remain
-store-backed.
+blocked wait, a done transition carrying its completion proof inline, a
+dropped transition that is its own completion, and a revision-ceiling
+retirement completion. Each append validates the converter's body rules and
+binds the exact predecessor event; the store remains authoritative until
+cutover. Result production/source truth, cross-item target history and cycles,
+and snapshot retention remain store-backed.
 """
 from __future__ import annotations
 
@@ -590,8 +590,9 @@ def append_drop(queue, schema: dict, *, previous: dict,
     The archive writes a dropped transition followed by a bare completion that
     only repeats the state and reason. A live worker event carries both, so the
     reader treats this one transition as the completion; the store remains the
-    authority until cutover. Retirement at the revision ceiling stays
-    store-backed.
+    authority until cutover. An item already at the revision ceiling needs
+    ``append_retirement``, which adds the terminal completion at that same last
+    revision.
     """
     if not isinstance(previous, dict):
         raise ConversionError("invalid previous work item")
@@ -613,7 +614,7 @@ def append_drop(queue, schema: dict, *, previous: dict,
     if previous.get("rev") != expected_rev:
         raise ConversionError("previous work-item revision does not match")
     if expected_rev >= work_view.MAX_REVISIONS:
-        raise ConversionError("retirement at the revision ceiling is store-backed")
+        raise ConversionError("retirement at the revision ceiling requires append_retirement")
     reason = _checked_reason(reason)
     if reason is None:
         raise ConversionError("dropping a work item requires a reason")
@@ -656,6 +657,70 @@ def append_drop(queue, schema: dict, *, previous: dict,
     message = queue.append(
         "work", body, "role:" + actor, refs=[previous_event_id],
         id=_message_id(item, record["rev"], "transition"),
+        now=record["updated_at"],
+    )
+    record["updated_at"] = _committed_timestamp(message)
+    return {"item": item, "record": record, "message": message}
+
+
+def append_retirement(queue, schema: dict, *, previous: dict,
+                      previous_event_id: str, expected_rev: int, actor: str,
+                      reason: str, now: str | None = None) -> dict:
+    """Append the terminal completion that retires an exhausted item.
+
+    A revision-ceiling retirement is one completion at the last revision; it
+    carries no new revision, holder or proof and clears the wait. The store
+    sidecar keeps the chain hash and CI cleanup until cutover.
+    """
+    if not isinstance(previous, dict):
+        raise ConversionError("invalid previous work item")
+    item = previous.get("item")
+    if not isinstance(item, str):
+        raise ConversionError("previous work item has no identity")
+    if not isinstance(previous.get("title"), str):
+        raise ConversionError("previous work item has no title")
+    if previous.get("kind") not in ("item", "transition"):
+        raise ConversionError("previous work item is not an item or transition view")
+    if previous.get("rev") != work_view.MAX_REVISIONS:
+        raise ConversionError("retirement requires an exhausted item")
+    if previous.get("status") not in ("open", "doing", "blocked"):
+        raise ConversionError("retirement requires a nonterminal item")
+    if not isinstance(actor, str) or IDENTIFIER.fullmatch(actor) is None:
+        raise ConversionError("invalid work-item actor")
+    if (previous.get("status") == "open"
+            and previous.get("holder") not in (None, "role:" + actor)):
+        raise ConversionError("held-open work belongs to its holder")
+    if (type(expected_rev) is not int or expected_rev != work_view.MAX_REVISIONS
+            or previous.get("rev") != expected_rev):
+        raise ConversionError("retirement requires the revision ceiling")
+    if previous_event_id != _message_id(item, expected_rev, "transition"):
+        raise ConversionError("previous event does not match the replayed revision")
+    reason = _checked_reason(reason)
+    if reason is None:
+        raise ConversionError("retirement requires a nonblank reason")
+    reason = reason.strip()
+    record = {
+        "title": previous["title"],
+        "status": "dropped",
+        "rev": expected_rev,
+        "reason": reason,
+        "updated_at": _stamp(now),
+    }
+    if "body" in previous:
+        record["description"] = previous["body"]
+    if "scope" in previous:
+        record["scope"] = previous["scope"]
+    body = chain_body(record, item, expected_rev, "completion", schema,
+                      terminal=True, reason=reason)
+    work_view.checked_body({"body": body}, schema)
+    work_view.check_immutable_fields(previous, body, has_description=True)
+    work_view.check_event_scope(previous, body, "completion")
+    if work_view.checked_completion_bundle(body) is not None:
+        raise ConversionError("retirement completion cannot carry proof")
+    work_view.checked_completion_delivery(previous, None)
+    message = queue.append(
+        "work", body, "role:" + actor, refs=[previous_event_id],
+        id=_message_id(item, expected_rev, "completion"),
         now=record["updated_at"],
     )
     record["updated_at"] = _committed_timestamp(message)

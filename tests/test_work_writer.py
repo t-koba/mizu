@@ -4,6 +4,7 @@ import sys
 import tomllib
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 import support  # noqa: F401
 from support import DevelopmentWorkFixture, bind_delivery
@@ -586,6 +587,55 @@ class WorkWriterTests(DevelopmentWorkFixture):
                 self.project.work_items.transition(
                     item["id"], expected_rev=2, status="open", actor="worker",
                     reason="Release store slot")
+
+    @patch.object(work_view, "MAX_REVISIONS", 4)
+    def test_retirement_is_one_terminal_completion_at_the_ceiling(self):
+        seed = work_writer.append_seed(
+            self.project.kernel_queues, SCHEMA, actor="worker",
+            idempotency_key="retire", title="Retire")
+        view = work_view.project(self.messages(), SCHEMA)[0]
+        doing = work_writer.append_transition(
+            self.project.kernel_queues, SCHEMA, previous=view,
+            previous_event_id=seed["message"]["id"], expected_rev=1,
+            status="doing", actor="worker")
+        view = work_view.project(self.messages(), SCHEMA)[0]
+        opened = work_writer.append_transition(
+            self.project.kernel_queues, SCHEMA, previous=view,
+            previous_event_id=doing["message"]["id"], expected_rev=2,
+            status="open", actor="worker")
+        view = work_view.project(self.messages(), SCHEMA)[0]
+        doing = work_writer.append_transition(
+            self.project.kernel_queues, SCHEMA, previous=view,
+            previous_event_id=opened["message"]["id"], expected_rev=3,
+            status="doing", actor="worker")
+        view = work_view.project(self.messages(), SCHEMA)[0]
+        self.assertEqual((view["rev"], view["status"]), (4, "doing"))
+        earlier = {**view, "rev": 3}
+        with self.assertRaisesRegex(convert_work.ConversionError, "exhausted"):
+            work_writer.append_retirement(
+                self.project.kernel_queues, SCHEMA, previous=earlier,
+                previous_event_id=doing["message"]["id"], expected_rev=3,
+                actor="worker", reason="Retire")
+        retired = work_writer.append_retirement(
+            self.project.kernel_queues, SCHEMA, previous=view,
+            previous_event_id=doing["message"]["id"], expected_rev=4,
+            actor="worker", reason=" Retire ",
+            now="2036-01-02T00:00:00+00:00")
+        final = work_view.project(self.messages(), SCHEMA)[0]
+        self.assertEqual((final["rev"], final["status"], final["reason"]),
+                         (4, "dropped", "Retire"))
+        self.assertNotIn("holder", final)
+        self.assertNotIn("wait", final)
+        retry = work_writer.append_retirement(
+            self.project.kernel_queues, SCHEMA, previous=view,
+            previous_event_id=doing["message"]["id"], expected_rev=4,
+            actor="worker", reason=" Retire ",
+            now="2036-01-02T00:00:00+00:00")
+        self.assertEqual(retry["message"], retired["message"])
+        rows = work_view.terminal_rows(self.messages(), SCHEMA)
+        self.assertEqual([(row["payload"]["item"], row["payload"]["rev"],
+                           row["payload"]["status"]) for row in rows],
+                         [(view["item"], 4, "dropped")])
 
     def test_wait_honors_the_stored_canonical_byte_bound(self):
         observation = "x" * 4000
@@ -1376,7 +1426,7 @@ class WorkWriterTests(DevelopmentWorkFixture):
             ({**previous, "holder": "role:reviewer"}, 1, "held-open"),
             ({**previous, "status": "done"}, 1, "nonterminal"),
             ({**previous, "rev": work_view.MAX_REVISIONS}, work_view.MAX_REVISIONS,
-             "store-backed"),
+             "append_retirement"),
         )
         for changed, expected_rev, error in cases:
             with self.subTest(error=error), self.assertRaisesRegex(
