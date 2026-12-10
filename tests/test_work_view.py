@@ -1354,6 +1354,7 @@ outside_fact_digest = {type = "digest"}
 
     def test_audit_deliveries_reports_granted_target_without_consuming(self):
         queue = self.project.kernel_queues
+        self.make_item("audit-target-retirement", "Store-only item", "No queue events")
         seed = row("item", ITEM_A, 1, 1)
         tail = row("transition", ITEM_A, 2, 2, status="doing", holder="role:worker")
         other = row("item", ITEM_B, 1, 3)
@@ -1391,6 +1392,12 @@ outside_fact_digest = {type = "digest"}
         # Non-consuming: no delivery fact was created and the next real
         # operator read still receives the worker-only event.
         self.assertEqual({path: path.read_bytes() for path in delivery.rglob("*.json")}, before)
+        with retired_store(self.project):
+            retired_default = self.view("--item", ITEM_A, "--deliveries")
+            retired_audited = self.view("--item", ITEM_A, "--deliveries",
+                                        "--deliveries-for", "role:worker")
+        self.assertEqual(json.loads(retired_default.stdout), json.loads(default.stdout))
+        self.assertEqual(json.loads(retired_audited.stdout), rendered)
         next_read = queue.read("work", "operator", limit=1, unit="fixture")
         self.assertEqual([event["id"] for event in next_read["messages"]], [tail["id"]])
 
