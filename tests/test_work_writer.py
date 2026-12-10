@@ -144,6 +144,66 @@ class WorkWriterTests(DevelopmentWorkFixture):
         self.assertEqual(retry["message"], binding["message"])
         self.assertEqual(retry["record"], binding["record"])
 
+    def test_resolution_preserves_delivery_binding(self):
+        baseline = self.make_snapshot("resolution-binding-baseline")
+        waiter = self.project.work_items.create(
+            actor="worker", idempotency_key="resolution-binding",
+            title="Resolution binding", scope="Binding scope",
+        )["record"]["work_item"]
+        doing_store = self.project.work_items.transition(
+            waiter["id"], expected_rev=1, status="doing", actor="worker")
+        binding_store = bind_delivery(self.project, waiter["id"],
+                                      baseline["id"], expected_rev=2)
+        blocked_store = self.project.work_items.transition(
+            waiter["id"], expected_rev=3, status="blocked", actor="worker",
+            reason="Wait for changed code",
+            wait={"kind": "code_change"})
+        (self.project.workspace / "resolution-binding-changed.txt").write_text(
+            "changed\n", encoding="utf-8")
+        changed = self.make_snapshot("resolution-binding-changed")
+        lookup = lambda key: ({"id": baseline["id"],
+                               "code_digest": baseline["code_digest"]}
+                              if key == baseline["id"] else
+                              {"id": changed["id"],
+                               "code_digest": changed["code_digest"]}
+                              if key == changed["id"] else None)
+        seed = work_writer.append_seed(
+            self.project.kernel_queues, SCHEMA, actor="worker",
+            idempotency_key="resolution-binding", title="Resolution binding",
+            scope="Binding scope", now=waiter["created_at"])
+        previous = work_view.project(self.messages(), SCHEMA, snapshot_lookup=lookup)[0]
+        doing = work_writer.append_transition(
+            self.project.kernel_queues, SCHEMA, previous=previous,
+            previous_event_id=seed["message"]["id"], expected_rev=1,
+            status="doing", actor="worker", now=doing_store["updated_at"])
+        previous = work_view.project(self.messages(), SCHEMA, snapshot_lookup=lookup)[0]
+        binding = work_writer.append_binding(
+            self.project.kernel_queues, SCHEMA, previous=previous,
+            previous_event_id=doing["message"]["id"], expected_rev=2,
+            actor="worker",
+            snapshot={"id": baseline["id"], "code_digest": baseline["code_digest"]},
+            now=binding_store["updated_at"])
+        previous = work_view.project(self.messages(), SCHEMA, snapshot_lookup=lookup)[0]
+        blocked = work_writer.append_blocked(
+            self.project.kernel_queues, SCHEMA, previous=previous,
+            previous_event_id=binding["message"]["id"], expected_rev=3,
+            actor="worker", reason="Wait for changed code",
+            wait={"kind": "code_change", "digest": baseline["code_digest"]},
+            now=blocked_store["updated_at"])
+        evidence = {"snapshot_id": changed["id"],
+                    "code_digest": changed["code_digest"]}
+        previous = work_view.project(self.messages(), SCHEMA, snapshot_lookup=lookup)[0]
+        resolved = work_writer.append_resolution(
+            self.project.kernel_queues, SCHEMA, previous=previous,
+            previous_event_id=blocked["message"]["id"], expected_rev=4,
+            actor="worker", evidence=evidence)
+        view = work_view.project(self.messages(), SCHEMA,
+                                 snapshot_lookup=lookup)[0]
+        self.assertEqual((view["rev"], view["status"]), (5, "open"))
+        self.assertEqual(view["wait_resolution"]["evidence"], evidence)
+        self.assertEqual(json.loads(view["delivery"]), binding_store["delivery"])
+        self.assertEqual(resolved["record"]["delivery"], binding_store["delivery"])
+
     def test_wait_resolution_refuses_invalid_requests_before_append(self):
         seed = work_writer.append_seed(
             self.project.kernel_queues, SCHEMA, actor="worker",
