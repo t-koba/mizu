@@ -6,9 +6,12 @@ is complete: the proposal, decision, question, answer, notice and receipt
 machinery was deleted from `src/mizu`, and those flows are declared queues and
 policy text. A stage is complete only when its dedicated code is deleted.
 
-Stage 3 is **not complete**. The queue-backed userland read path—conversion,
-replay, operator views, bounded readiness slices and per-consumer
-store-retirement proofs—is complete and verified. The store-backed runtime
+Stage 3 is **not complete**. Verified pre-cutover slices include queue-backed
+conversion and replay, selected operator views, bounded readiness and
+per-consumer store-retirement proofs; these do not establish operator-read
+parity. The bounded corruption audit is page-local and advisory, and does not
+replace the full-history store audit, complete source-wide
+delivery/acknowledgement summaries, or audit/repair. The store-backed runtime
 projections and `mizu status` diagnostics, the authoritative writer and the
 cutover remain. `Project.work_items` and the `src/mizu/work_items.py`,
 `work_item_*`, and completion modules still own the authoritative lifecycle;
