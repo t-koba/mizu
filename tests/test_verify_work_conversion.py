@@ -433,6 +433,9 @@ class CutoverGate(DevelopmentWorkFixture):
                 state.update(kind="completion", status="dropped", rev=2, reason="Closed",
                              delivery_schema=1, delivery=canonical(None).decode("utf-8"),
                              **proof_fields({"delivery_schema": 1}))
+            else:
+                # The item event carries the creation role; a completion does not.
+                state["creator"] = "worker"
             expected[item] = state
         before = self.fingerprint()
 

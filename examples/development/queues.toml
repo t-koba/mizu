@@ -45,6 +45,8 @@ kind = {type = "string", required = true, values = ["item", "transition", "wait"
 item = {type = "string", max = 35}
 rev = {type = "integer", min = 1, max = 256}
 title = {type = "string", max = 200}
+# Creation role; the store's `own` event source routes by this value.
+creator = {type = "string", max = 64}
 body = {type = "string", max = 32768}
 origin = {type = "string", max = 4096}
 created_at = {type = "instant"}

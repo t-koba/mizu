@@ -1076,9 +1076,10 @@ def validate_retirement(record: object, chain: list[dict], item: str) -> dict:
     return request
 
 
-def load_chain(root: Path, item: str) -> tuple[list[dict], dict | None]:
+def load_chain(root: Path, item: str) -> tuple[list[dict], dict | None, str | None]:
     creation = read_store_file(root, item, "create.json", MAX_FILE_BYTES)
     seed = validate_creation(creation, item)
+    creator = creation["actor"] if creation["kind"] == "direct" else None
     chain = [seed]
     previous = seed
     for rev in revision_numbers(root, item):
@@ -1089,19 +1090,23 @@ def load_chain(root: Path, item: str) -> tuple[list[dict], dict | None]:
     try:
         (pinned_store_directory(root, item) / "retirement.json").lstat()
     except OSError:
-        return chain, None
+        return chain, None, creator
     retirement = read_store_file(root, item, "retirement.json", MAX_FILE_BYTES)
-    return chain, validate_retirement(retirement, chain, item)
+    return chain, validate_retirement(retirement, chain, item), creator
 
 
 def chain_body(record: dict, item: str, rev: int, kind: str, schema: dict,
                *, payload: str | None = None, reason: str | None = None,
                status: str | None = None, terminal: bool = False,
-               previous: dict | None = None) -> dict:
+               previous: dict | None = None, creator: str | None = None) -> dict:
     """Build one declared body from a stored record, without guessing values."""
     body = {"kind": kind, "item": item, "rev": rev, "title": record["title"]}
     body["status"] = status if status is not None else record["status"]
     if kind == "item":
+        if creator is not None:
+            if not isinstance(creator, str) or not IDENTIFIER.fullmatch(creator):
+                raise ConversionError("stored item creator is invalid")
+            body["creator"] = creator
         body["created_at"] = record.get("created_at")
     if payload is not None:
         body["body"] = payload
@@ -1238,7 +1243,7 @@ def chain_plan(root: Path, item: str, schema: dict) -> tuple[str, list[dict]]:
     project = root.name
     if not IDENTIFIER.fullmatch(project):
         raise ConversionError("--project-root name is not a project name")
-    chain, retirement = load_chain(root, item)
+    chain, retirement, creator = load_chain(root, item)
     messages = []
     reopens = []
     previous_id = None
@@ -1261,7 +1266,8 @@ def chain_plan(root: Path, item: str, schema: dict) -> tuple[str, list[dict]]:
 
     for index, record in enumerate(chain):
         previous = chain[index - 1] if index else None
-        append(record, "item" if index == 0 else "transition", previous=previous)
+        append(record, "item" if index == 0 else "transition", previous=previous,
+               creator=creator if index == 0 else None)
         wait = record.get("wait")
         if wait is not None:
             try:

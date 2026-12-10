@@ -422,6 +422,16 @@ class WorkConversion(Fixture):
         self.assertEqual(body["origin"], canonical(structured).decode("utf-8"))
         self.assertEqual(json.loads(body["origin"]), structured)
 
+    def test_chain_conversion_carries_item_creator(self):
+        item = self.make_item("creator", "Creator item", "Described")
+        self.store.transition(item, expected_rev=1, status="doing", actor="worker")
+        result = self.convert_chain(item, "--dry-run")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        rows = [json.loads(line) for line in result.stdout.splitlines()]
+        self.assertEqual(rows[0]["body"]["creator"], "worker")
+        # A later event carries its own ordinary actor, not the creator.
+        self.assertEqual([row["body"].get("creator") for row in rows[1:]], [None] * (len(rows) - 1))
+
     def test_chain_conversion_preserves_smoke_refs_and_upgrades_old_ids(self):
         from mizu import smoke_retention
         from mizu.fs import now
@@ -1079,6 +1089,7 @@ class WorkConversion(Fixture):
                 self.assertEqual([row["body"]["kind"] for row in rows[:-1]], kinds)
                 self.assertEqual(rows[-1]["body"]["reason"], "chain-seal-v1")
                 self.assertEqual(rows[0]["body"]["status"], status)
+                self.assertNotIn("creator", rows[0]["body"])
                 self.assertEqual(self.seed_fingerprint(), before_files)
 
     def test_chain_conversion_ignores_only_recognized_temporary_entries(self):

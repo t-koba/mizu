@@ -720,7 +720,9 @@ messages are projections, not a lossless conversion. Chain mode is a separate
 operator-run mode that reads one item's creation record, whole revision chain
 and optional retirement sidecar directly from the store and emits full-text
 item, transition, wait and completion messages within the declared schema.
-All new chains use v5 ids and preserve the source `created_at` only on the seed.
+All new chains use v5 ids and preserve the source `created_at` only on the seed;
+the seed also carries the direct creation role as `creator`, while an imported
+seed has no creation role and stays without one.
 Earlier v1–v4 chains remain replayable without it. A native worker seed derives
 creation time from authenticated kernel `at` metadata when present; neither
 worker bodies nor later events can supply it. Replay rejects malformed or
