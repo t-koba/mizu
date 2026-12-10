@@ -199,6 +199,20 @@ class CodeChangeReadyProjectionParityTests(Fixture):
         self.assertFalse(projected["runtime_parity"])
         self.assertFalse(projected["source_coverage_proved"])
 
+        store_directory = self.project.root / "work-items"
+        retired_directory = self.project.root / "work-items-retired"
+        store_directory.rename(retired_directory)
+        try:
+            retired = project_ready(
+                catalog, role=f"role:{ROLE}", capacity_limit=1, limit=10,
+                current_snapshot_id=self.SNAPSHOT_ID, snapshot_lookup=snapshot_lookup,
+                writer_roles=frozenset({ROLE, "reviewer"}))
+        finally:
+            if store_directory.exists():
+                shutil.rmtree(store_directory)
+            retired_directory.rename(store_directory)
+        self.assertEqual(retired, projected)
+
     def test_pending_single_writer_wait_is_held_open_like_store(self):
         waiter = self.add_waiter("single-writer", self.CURRENT_DIGEST)
         catalog = {"item_filter": None, "coverage_incomplete": False,
