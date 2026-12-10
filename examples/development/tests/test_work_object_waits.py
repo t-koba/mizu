@@ -79,9 +79,10 @@ class _WorkQueueCase(unittest.TestCase):
         self.append(item, "wait", 2, status, [transition], body=json.dumps(wait))
 
     def close(self, item, status, **completion):
+        # The live writer carries terminal completion in its transition event.
         seed = self.append(item, "item", 1, "open")
-        transition = self.append(item, "transition", 2, status, [seed], reason="Closed")
-        return self.append(item, "completion", 2, status, [transition], reason="Closed", **completion)
+        return self.append(item, "transition", 2, status, [seed],
+                           reason="Closed", **completion)
 
     def continued(self, item, target, *, edge=True):
         seed = self.append(item, "item", 1, "open")
