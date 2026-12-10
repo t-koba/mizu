@@ -839,7 +839,9 @@ The writer validates shape and delivery, not the store's completion-policy,
 snapshot-retention or acceptance authorization; the converter still emits the
 separate archive completion message. The queue catalog and its retirement
 receipt accept that inline terminal event as the completion, in addition to the
-archive completion message.
+archive completion message, only when replay admits it: a done transition
+carries proof, a dropped transition is the live worker's own drop (or carries
+proof), and a marked wait resolution is not a completion.
 
 Store-retirement tests separately run the queue-backed consumers with the
 dedicated `work-items` directory moved aside:

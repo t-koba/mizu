@@ -594,14 +594,23 @@ def _validate_retirement(tombstone_id: str, receipt: dict, thread: dict | None) 
     match = None
     for index, (row, body) in enumerate(events):
         if row["id"] == completion_id:
-            match = (index, body)
+            match = (index, row, body)
             break
     if match is None:
         raise ConversionError("retirement completion is not in the work thread")
-    index, body = match
+    index, row, body = match
     following = events[index + 1][1] if index + 1 < len(events) else {}
+    # Mirror replay's live inline completion: a terminal transition is a
+    # completion only when it carries proof, or is the live worker's own drop.
+    # A marked wait resolution is not a completion even when proof is present.
+    has_proof = "proof" in body or "proof_bundle" in body
+    marked_resolution = body.get("reason") == WAIT_RESOLUTION_REASON
+    inline_drop = (body.get("status") == "dropped"
+                   and row.get("author") == WORKER)
     inline_completion = (body.get("kind") == "transition"
                          and body.get("status") in ("done", "dropped")
+                         and not marked_resolution
+                         and (has_proof or inline_drop)
                          and (following.get("kind"), following.get("item"),
                               following.get("rev")) != ("completion", item_id,
                                                          body.get("rev")))

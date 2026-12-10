@@ -509,6 +509,33 @@ class WorkCatalog(unittest.TestCase):
         self.assertEqual((active["id"], active["view"]["rev"]), (restore["id"], 5))
         self.assertEqual([entry["id"] for entry in self.project()["active"]], [restore["id"]])
 
+    def test_retirement_requires_replay_evidence_for_inline_terminal(self):
+        seed = row("item", ITEM_A, 1, 1, author="role:worker")
+        candidate = catalog.catalog_id(ITEM_A, seed["id"])
+        cases = [
+            ("done", "role:worker", {}, False),
+            ("dropped", "host", {}, False),
+            ("dropped", "role:worker", {}, True),
+            ("done", "role:worker", proof_fields({}), True),
+            ("done", "role:worker",
+             {**proof_fields({}), "reason": catalog.WAIT_RESOLUTION_REASON}, False),
+        ]
+        for status, author, fields, accepted in cases:
+            with self.subTest(status=status, author=author, fields=fields):
+                tail = row("transition", ITEM_A, 2, 2, author=author,
+                           status=status, **fields)
+                thread = {"item": {"item": ITEM_A},
+                          "events": [(seed, seed["body"]), (tail, tail["body"])]}
+                receipt = {"candidate": candidate, "item": ITEM_A,
+                           "seed_event": seed["id"], "completion": tail["id"]}
+                if accepted:
+                    catalog._validate_retirement(candidate, receipt, thread)
+                else:
+                    with self.assertRaisesRegex(
+                            catalog.ConversionError,
+                            "retirement completion does not match"):
+                        catalog._validate_retirement(candidate, receipt, thread)
+
     def test_retirement_retries_reuse_receipt_after_terminal_correction(self):
         self.write(self.catalog)
         self.write(self.seed)

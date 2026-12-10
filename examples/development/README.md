@@ -118,7 +118,10 @@ nothing here specially.
   candidates are listed separately for worker removal.
   A surviving candidate tombstone requires
   exactly one live `work_catalog_retirements` receipt justifying that candidate
-  generation. `retirement_write` freshly
+  generation. An inline terminal transition is a completion only when replay
+  admits it: a done transition carries proof, a dropped transition is the live
+  worker's own drop (or carries proof), and a marked wait resolution is not a
+  completion. `retirement_write` freshly
   validates one stale candidate and plans its stable receipt, which must be
   written exactly before `queue_remove` (retry the exact id, body and refs on
   uncertainty); remove only after the exact live receipt is returned, not a
