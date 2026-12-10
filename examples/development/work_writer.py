@@ -1,8 +1,9 @@
 """Authoritative queue writer for live work-item events.
 
 It appends the immutable seed, nonterminal doing/open transitions, a
-doing-to-doing retained-snapshot delivery binding, a same-revision deadline or
-code-change wait overlay on a doing item, a doing-to-blocked transition whose
+doing-to-doing retained-snapshot delivery binding, a same-revision deadline,
+code-change or object-resolution wait overlay on a doing item, a
+doing-to-blocked transition whose
 wait travels in the same message, a done transition carrying its completion
 proof inline, and a dropped transition that is its own completion. Each append
 validates the converter's body rules and binds the exact predecessor event;
@@ -19,6 +20,7 @@ from pathlib import Path
 from convert_work import (
     DIGEST,
     IDENTIFIER,
+    ITEM_ID,
     ConversionError,
     canonical,
     chain_body,
@@ -77,7 +79,9 @@ def _normalized_wait(wait: object) -> dict:
     """Normalize the locally observable waits this writer supports.
 
     A code-change baseline is a trusted projection of the currently published
-    code digest; the writer validates its shape, not snapshot retention.
+    code digest, and an object subject is an exact work-item identity. The
+    writer validates shape; snapshot retention, target history and cycles stay
+    the store's authority.
     """
     if not isinstance(wait, dict):
         raise ConversionError("a work-item wait must be an object")
@@ -93,7 +97,19 @@ def _normalized_wait(wait: object) -> dict:
                 or DIGEST.fullmatch(digest) is None):
             raise ConversionError("a code-change wait requires exactly kind and a digest")
         return {"kind": "code_change", "digest": digest}
-    raise ConversionError("a work-item wait must be a deadline or code_change wait")
+    if kind == "object_resolved":
+        subject = wait.get("subject")
+        if (set(wait) != {"kind", "subject"} or not isinstance(subject, dict)
+                or set(subject) != {"type", "id"}
+                or subject.get("type") != "work_item"
+                or not isinstance(subject.get("id"), str)
+                or ITEM_ID.fullmatch(subject["id"]) is None):
+            raise ConversionError(
+                "an object resolution wait requires exactly kind and a work-item subject")
+        return {"kind": "object_resolved",
+                "subject": {"type": "work_item", "id": subject["id"]}}
+    raise ConversionError(
+        "a work-item wait must be a deadline, code_change or object_resolved wait")
 
 
 def append_seed(queue, schema: dict, *, actor: str, idempotency_key: str,
@@ -529,12 +545,13 @@ def append_wait(queue, schema: dict, *, previous: dict,
                 previous_event_id: str, expected_rev: int, actor: str,
                 wait: dict, reason: str | None = None,
                 now: str | None = None) -> dict:
-    """Append one same-revision deadline or code-change wait overlay on doing.
+    """Append one same-revision local wait overlay on a doing item.
 
     The item stays ``doing`` and no blocked transition is attempted. Waits are
     accepted only in normalized form; a code-change digest is a trusted
-    projection of the published baseline. The store remains the authority until
-    cutover.
+    projection of the published baseline, and an object subject is an exact
+    work-item identity. Target history, cycles and retention stay the store's
+    authority until cutover.
     """
     if not isinstance(previous, dict):
         raise ConversionError("invalid previous work item")
@@ -597,7 +614,7 @@ def append_blocked(queue, schema: dict, *, previous: dict,
                    previous_event_id: str, expected_rev: int, actor: str,
                    wait: dict, reason: str | None = None,
                    now: str | None = None) -> dict:
-    """Append one blocked transition with a deadline or code-change wait.
+    """Append one blocked transition with a deadline, code-change or object wait.
 
     The transition itself carries the canonical wait payload, so a crash can
     never publish a blocked revision without its wait. Archive conversion keeps

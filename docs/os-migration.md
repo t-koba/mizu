@@ -820,14 +820,14 @@ string-only origins and retained-pair checks when smoke refs and a project root
 are supplied; an exact retry returns the committed queue timestamp. It appends
 one nonterminal doing/open transition from an exact replayed predecessor with
 an explicit event reference, one doing-to-doing retained-snapshot delivery
-binding built from a trusted snapshot projection, one same-revision deadline or
-code-change wait overlay on a doing item, one doing-to-blocked deadline or
-code-change transition whose wait payload is carried in the same message, and
-one dropped transition that is its own completion. Exact retries return the
+binding built from a trusted snapshot projection, one same-revision deadline,
+code-change or object-resolution wait overlay on a doing item, one
+doing-to-blocked transition carrying any of those waits in the same message,
+and one dropped transition that is its own completion. Exact retries return the
 committed queue timestamp;
 transition or blocked reasons use the store's nonblank 4000-character rule;
-other wait kinds, snapshot retention and retirement at the revision ceiling
-remain store-backed.
+receipt-routed waits, target history and cycles, snapshot retention and
+retirement at the revision ceiling remain store-backed.
 The reader already accepts a terminal transition carrying its proof bundle in
 that same event and replays it as the archive transition plus completion pair;
 it also accepts a worker-authored dropped transition as its own completion,

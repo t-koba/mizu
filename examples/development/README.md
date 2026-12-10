@@ -555,14 +555,14 @@ nothing here specially.
   store's authority until cutover.
   Exact retries of every live append return the committed queue timestamp;
   transition and blocked reasons follow the store's nonblank 4000-character
-  rule. `append_wait(..., wait={"kind": "deadline", "at": ...})` or
-  `append_wait(..., wait={"kind": "code_change", "digest": ...})` appends one
-  same-revision locally observable wait overlay on a doing item held by the
-  caller, using the same exact predecessor binding; the code-change digest is
-  a trusted projection of the published baseline. `append_blocked(...)`
-  appends one doing-to-blocked deadline or code-change transition with the wait
-  payload carried in that same message, so the revision and its wait cannot be
-  split.
+  rule. `append_wait(...)` accepts a deadline, a code-change digest trusted as
+  a projection of the published baseline, or an `object_resolved` wait whose
+  subject is an exact work-item identity. It appends one same-revision locally
+  observable wait overlay on a doing item held by the caller, using the same
+  exact predecessor binding. `append_blocked(...)` appends one doing-to-blocked
+  transition carrying any of those waits in that same message, so the revision
+  and its wait cannot be split. Target history, cycles and snapshot retention
+  stay the store's authority until cutover.
   `append_completion(..., evidence=...)` appends one done transition carrying
   a holder-attestation proof bundle; `append_completion(..., snapshot=...)`
   does the same for a verified snapshot, requiring a prior live delivery
