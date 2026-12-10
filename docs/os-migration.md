@@ -809,6 +809,21 @@ acceptance/CI. The [development work policy](../examples/development/policies/me
 defines that contract; a queue-backed writer must enforce the same evidence
 bindings before cutover.
 
+Store-retirement tests separately run the queue-backed consumers with the
+dedicated `work-items` directory moved aside. The covered set is terminal rows
+and the receipt plan/report pipeline (including `work_view.py --terminal-rows`
+and `work_receipts.py --plan`), the default and `--item` views, object-wait
+liveness and resolution planning, code-change resolution planning, attested
+completion projection, and ready selection for `deadline`, `object_resolved`
+and `code_change` waits. Each returns the same supported result from the
+captured queue messages and snapshots. This is consumer independence from the
+store's current state, not source parity, completion authorization or a
+runtime write path; the dedicated store stays authoritative and the host-write
+dependency is unchanged. The authoritative `mizu work-items --changes` feed
+remains store-backed and outside this set. The outside-fact liveness and
+resolution diagnostics are already queue-only and need no store retirement
+step.
+
 ## Stages
 
 Each stage: implement the kernel part, express the affected workflow in the
