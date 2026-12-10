@@ -610,6 +610,48 @@ class WorkView(DevelopmentWorkFixture):
                 self.assertEqual(json.loads(result.stdout), {
                     "project": "sample", "object_wait_liveness": expected})
 
+    def test_store_wait_state_matches_object_wait_resolution_plan(self):
+        target = self.make_item("wait-plan-target", "Plan target", "Plan target")
+        waiter = self.make_item("wait-plan-waiter", "Plan waiter", "Plan waiter")
+        wait = {"kind": "object_resolved",
+                "subject": {"type": "work_item", "id": target}}
+        self.store.transition(waiter, expected_rev=1, status="blocked", actor="worker",
+                              wait=wait, reason="Wait for target")
+        snapshot = self.make_snapshot("wait-plan-run")
+        bind_delivery(self.project, target, snapshot["id"])
+        self.store.transition(target, expected_rev=3, status="done", actor="worker",
+                              reason="Finished", snapshot_id=snapshot["id"])
+        self.convert_chain_in_process(waiter)
+        self.convert_chain_in_process(target)
+        queue = self.project.kernel_queues
+        head_before = queue._stored_head("work")
+        waiter_before = self.store.get(waiter)
+        target_before = self.store.get(target)
+
+        result = self.view("--item", waiter, "--object-wait-resolution-plan")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stderr, "")
+        output = json.loads(result.stdout)
+        self.assertEqual(output["work_item_wait_resolution"], "reopen")
+        plan = output["object_wait_resolution_plan"]
+        bundle = json.loads(plan["body"]["proof_bundle"])
+        self.assertEqual(bundle["wait_rev"], waiter_before["rev"])
+        self.assertEqual(bundle["wait_digest"],
+                         hashlib.sha256(canonical(wait)).hexdigest())
+        self.assertEqual(bundle["evidence"]["event"], target)
+        self.assertEqual(bundle["evidence"]["rev"], target_before["rev"])
+        self.assertEqual(bundle["evidence"]["state"], target_before["status"])
+        self.assertRegex(bundle["evidence"]["digest"], r"^[0-9a-f]{64}$")
+        self.assertEqual(plan["body"]["rev"], waiter_before["rev"] + 1)
+        self.assertEqual(plan["body"]["status"], "open")
+        self.assertEqual(plan["body"]["holder"], "role:worker")
+        self.assertEqual(plan["body"]["proof"],
+                         hashlib.sha256(canonical(bundle)).hexdigest())
+        self.assertEqual(len(plan["refs"]), 1)
+        self.assertEqual(self.store.get(waiter), waiter_before)
+        self.assertEqual(self.store.get(target), target_before)
+        self.assertEqual(queue._stored_head("work"), head_before)
+
     def test_object_wait_replays_prior_outside_fact_through_trusted_lookups(self):
         declarations = parse_queues(QUEUES)
         queue = QueueStore(self.project.root, declarations)
