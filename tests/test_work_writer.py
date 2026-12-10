@@ -1617,6 +1617,293 @@ class WorkWriterTests(DevelopmentWorkFixture):
         self.assertEqual(retry["message"], done["message"])
         self.assertEqual(retry["record"], done["record"])
 
+    def _retained_scope(self):
+        return {
+            "commands": ["echo hi"],
+            "execution": "a" * 64,
+            "environment": "b" * 64,
+            "image": "sha256:" + "c" * 64,
+        }
+
+    def _retained_receipt(self, code_digest, scope, *, schema=1, extra_scope=None):
+        import hashlib
+        scope = dict(scope)
+        if extra_scope:
+            scope.update(extra_scope)
+        if schema == 1:
+            receipt = {
+                "schema": 1,
+                "code_digest": code_digest,
+                "scope": scope,
+                "producer": {"kind": "verify", "id": "d" * 32, "run": "d" * 32},
+                "passed": True,
+                "commands": [{"id": "e" * 32, "exit_code": 0, "reason": "exited"}],
+            }
+        else:
+            receipt = {
+                "schema": 2,
+                "code_digest": code_digest,
+                "scope": scope,
+                "publication_id": "f" * 64,
+                "passed": True,
+                "evidence": {},
+            }
+        receipt_id = hashlib.sha256(convert_work.canonical(receipt)).hexdigest()
+        return receipt, receipt_id
+
+    def _retained_ci_scope(self, snapshot_id):
+        import hashlib
+        local = self._retained_scope()
+        local_digest = hashlib.sha256(convert_work.canonical(local)).hexdigest()
+        policy = {
+            "schema": 1,
+            "version": "v1",
+            "repository": "org/repo",
+            "workflow": "ci.yml",
+            "workflow_digest": "d" * 64,
+            "acceptance_scope": local_digest,
+            "checks": [{
+                "check": "test",
+                "commands": [0],
+                "coverage": ["src"],
+                "environment": {"FOO": "bar"},
+            }],
+        }
+        return {**local, "ci": {
+            "policy": policy, "adapter": "e" * 64, "snapshot_id": snapshot_id}}
+
+    def test_completion_retained_acceptance_valid_and_proof_bundle(self):
+        import hashlib
+        import json
+        stored_seed = self.project.work_items.create(
+            actor="worker", idempotency_key="complete-retained",
+            title="Complete retained", description="Complete retained description",
+            scope="Retained scope",
+        )["record"]["work_item"]
+        stored_doing = self.project.work_items.transition(
+            stored_seed["id"], expected_rev=1, status="doing", actor="worker")
+        snapshot = self.make_snapshot("retained-run")
+        stored_binding = bind_delivery(self.project, stored_seed["id"],
+                                       snapshot["id"], expected_rev=2)
+
+        seed = work_writer.append_seed(
+            self.project.kernel_queues, SCHEMA, actor="worker",
+            idempotency_key="complete-retained", title="Complete retained",
+            description="Complete retained description", scope="Retained scope",
+            now=stored_seed["created_at"])
+        previous = work_view.project(self.messages(), SCHEMA)[0]
+        doing = work_writer.append_transition(
+            self.project.kernel_queues, SCHEMA, previous=previous,
+            previous_event_id=seed["message"]["id"], expected_rev=1,
+            status="doing", actor="worker", now=stored_doing["updated_at"])
+        previous = work_view.project(self.messages(), SCHEMA)[0]
+        binding = work_writer.append_binding(
+            self.project.kernel_queues, SCHEMA, previous=previous,
+            previous_event_id=doing["message"]["id"], expected_rev=2,
+            actor="worker",
+            snapshot={"id": snapshot["id"], "code_digest": snapshot["code_digest"]},
+            now=stored_binding["updated_at"],
+            snapshot_lookup=self.snapshot_lookup)
+        previous = work_view.project(
+            self.messages(), SCHEMA,
+            snapshot_lookup=lambda key: ({"id": snapshot["id"],
+                                          "code_digest": snapshot["code_digest"]}
+                                         if key == snapshot["id"] else None))[0]
+
+        scope = self._retained_scope()
+        receipt, receipt_id = self._retained_receipt(snapshot["code_digest"], scope)
+        verification = {"source": "retained_acceptance", "receipt_id": receipt_id,
+                        "passed": True, "code_digest": snapshot["code_digest"]}
+        expected_scope = hashlib.sha256(
+            convert_work.canonical(scope)).hexdigest()
+        expected_delivery_scope = hashlib.sha256(
+            convert_work.canonical("Retained scope")).hexdigest()
+        lookup = lambda key, _r=receipt, _i=receipt_id: (dict(_r) if key == _i else None)
+        before = len(self.messages())
+        done = work_writer.append_completion(
+            self.project.kernel_queues, SCHEMA, previous=previous,
+            previous_event_id=binding["message"]["id"], expected_rev=3,
+            actor="worker", reason="Finished", now=stored_binding["updated_at"],
+            snapshot={"id": snapshot["id"], "code_digest": snapshot["code_digest"],
+                      "verification": verification},
+            snapshot_lookup=self.snapshot_lookup,
+            acceptance_lookup=lookup)
+        self.assertEqual(len(self.messages()), before + 1)
+        # The writer persists the canonical acceptance-scope digest as
+        # verification_scope and keeps the delivery scope_digest separate.
+        self.assertEqual(done["record"]["verification_scope"], expected_scope)
+        self.assertEqual(done["record"]["verification"], verification)
+        self.assertEqual(done["record"]["delivery"]["scope_digest"],
+                         expected_delivery_scope)
+        self.assertNotEqual(done["record"]["verification_scope"],
+                            done["record"]["delivery"]["scope_digest"])
+        bundle = json.loads(done["message"]["body"]["proof_bundle"])
+        self.assertEqual(bundle["verification_scope"], expected_scope)
+        self.assertEqual(bundle["verification"], verification)
+        self.assertEqual(bundle["delivery"], done["record"]["delivery"])
+        self.assertEqual(bundle["delivery"]["scope_digest"], expected_delivery_scope)
+        self.assertEqual(done["message"]["author"], "role:worker")
+        self.assertEqual(done["message"]["refs"], [binding["message"]["id"]])
+        self.assertFalse(any(row["body"]["kind"] == "completion" for row in self.messages()))
+
+        retry = work_writer.append_completion(
+            self.project.kernel_queues, SCHEMA, previous=previous,
+            previous_event_id=binding["message"]["id"], expected_rev=3,
+            actor="worker", reason="Finished",
+            snapshot={"id": snapshot["id"], "code_digest": snapshot["code_digest"],
+                      "verification": verification},
+            now="2036-01-01T00:00:00+00:00",
+            snapshot_lookup=self.snapshot_lookup,
+            acceptance_lookup=lookup)
+        self.assertEqual(retry["message"], done["message"])
+        self.assertEqual(retry["record"], done["record"])
+
+    def test_completion_retained_acceptance_fail_closed(self):
+        import hashlib
+        stored_seed = self.project.work_items.create(
+            actor="worker", idempotency_key="complete-retained-closed",
+            title="Complete retained closed", description="Complete retained closed",
+            scope="Retained scope",
+        )["record"]["work_item"]
+        stored_doing = self.project.work_items.transition(
+            stored_seed["id"], expected_rev=1, status="doing", actor="worker")
+        snapshot = self.make_snapshot("retained-closed-run")
+        stored_binding = bind_delivery(self.project, stored_seed["id"],
+                                       snapshot["id"], expected_rev=2)
+
+        seed = work_writer.append_seed(
+            self.project.kernel_queues, SCHEMA, actor="worker",
+            idempotency_key="complete-retained-closed",
+            title="Complete retained closed",
+            description="Complete retained closed", scope="Retained scope",
+            now=stored_seed["created_at"])
+        previous = work_view.project(self.messages(), SCHEMA)[0]
+        doing = work_writer.append_transition(
+            self.project.kernel_queues, SCHEMA, previous=previous,
+            previous_event_id=seed["message"]["id"], expected_rev=1,
+            status="doing", actor="worker", now=stored_doing["updated_at"])
+        previous = work_view.project(self.messages(), SCHEMA)[0]
+        binding = work_writer.append_binding(
+            self.project.kernel_queues, SCHEMA, previous=previous,
+            previous_event_id=doing["message"]["id"], expected_rev=2,
+            actor="worker",
+            snapshot={"id": snapshot["id"], "code_digest": snapshot["code_digest"]},
+            now=stored_binding["updated_at"],
+            snapshot_lookup=self.snapshot_lookup)
+        previous = work_view.project(
+            self.messages(), SCHEMA,
+            snapshot_lookup=lambda key: ({"id": snapshot["id"],
+                                          "code_digest": snapshot["code_digest"]}
+                                         if key == snapshot["id"] else None))[0]
+        before = len(self.messages())
+
+        def common(verification):
+            return dict(previous=previous,
+                        previous_event_id=binding["message"]["id"],
+                        expected_rev=3, actor="worker", reason="Finished",
+                        snapshot={"id": snapshot["id"],
+                                  "code_digest": snapshot["code_digest"],
+                                  "verification": verification},
+                        snapshot_lookup=self.snapshot_lookup)
+
+        scope = self._retained_scope()
+        receipt, receipt_id = self._retained_receipt(snapshot["code_digest"], scope)
+        valid = {"source": "retained_acceptance", "receipt_id": receipt_id,
+                 "passed": True, "code_digest": snapshot["code_digest"]}
+        good_lookup = lambda key, _r=receipt, _i=receipt_id: (dict(_r) if key == _i else None)
+
+        # Missing acceptance lookup fails closed.
+        with self.assertRaisesRegex(
+                convert_work.ConversionError,
+                "requires a trusted acceptance lookup"):
+            work_writer.append_completion(
+                self.project.kernel_queues, SCHEMA, **common(valid))
+        # Missing receipt fails closed.
+        with self.assertRaisesRegex(
+                convert_work.ConversionError, "acceptance receipt is missing"):
+            work_writer.append_completion(
+                self.project.kernel_queues, SCHEMA,
+                acceptance_lookup=lambda key: None, **common(valid))
+        # Receipt identity mismatch fails closed.
+        tampered = dict(receipt, passed=False)
+        with self.assertRaisesRegex(
+                convert_work.ConversionError,
+                "acceptance receipt identity mismatch"):
+            work_writer.append_completion(
+                self.project.kernel_queues, SCHEMA,
+                acceptance_lookup=lambda key, _t=tampered: dict(_t),
+                **common(valid))
+        # Boolean schema values are not accepted as integer schema versions.
+        wrong_schema = dict(receipt, schema=True)
+        wrong_schema_id = hashlib.sha256(
+            convert_work.canonical(wrong_schema)).hexdigest()
+        wrong_schema_verification = {
+            "source": "retained_acceptance", "receipt_id": wrong_schema_id,
+            "passed": True, "code_digest": snapshot["code_digest"]}
+        with self.assertRaisesRegex(
+                convert_work.ConversionError,
+                "acceptance receipt is invalid"):
+            work_writer.append_completion(
+                self.project.kernel_queues, SCHEMA,
+                acceptance_lookup=lambda key, _r=wrong_schema, _i=wrong_schema_id: (
+                    dict(_r) if key == _i else None),
+                **common(wrong_schema_verification))
+        # Receipt code digest mismatch fails closed.
+        other_code = "b" * 64 if snapshot["code_digest"] != "b" * 64 else "c" * 64
+        other_receipt, other_id = self._retained_receipt(other_code, scope)
+        other_verification = {"source": "retained_acceptance",
+                              "receipt_id": other_id,
+                              "passed": True, "code_digest": snapshot["code_digest"]}
+        with self.assertRaisesRegex(
+                convert_work.ConversionError, "acceptance receipt code mismatch"):
+            work_writer.append_completion(
+                self.project.kernel_queues, SCHEMA,
+                acceptance_lookup=lambda key, _r=other_receipt, _i=other_id: (
+                    dict(_r) if key == _i else None),
+                **common(other_verification))
+        # Malformed scope fails closed.
+        bad_scope = {"bad": "scope"}
+        bad_receipt, bad_id = self._retained_receipt(
+            snapshot["code_digest"], {"commands": ["echo hi"],
+                                      "execution": "a" * 64,
+                                      "environment": "b" * 64,
+                                      "image": "sha256:" + "c" * 64})
+        # Replace the scope after the identity was computed so the identity
+        # still matches but the scope contract does not.
+        bad_receipt = dict(bad_receipt, scope=bad_scope)
+        import hashlib as _hashlib
+        bad_id = _hashlib.sha256(convert_work.canonical(bad_receipt)).hexdigest()
+        bad_verification = {"source": "retained_acceptance", "receipt_id": bad_id,
+                            "passed": True, "code_digest": snapshot["code_digest"]}
+        with self.assertRaisesRegex(
+                convert_work.ConversionError, "acceptance scope is invalid"):
+            work_writer.append_completion(
+                self.project.kernel_queues, SCHEMA,
+                acceptance_lookup=lambda key, _r=bad_receipt, _i=bad_id: (
+                    dict(_r) if key == _i else None),
+                **common(bad_verification))
+        # Schema-2 CI receipt with the wrong snapshot fails closed.
+        ci_scope = self._retained_ci_scope("a" * 64)
+        ci_receipt, ci_id = self._retained_receipt(
+            snapshot["code_digest"], ci_scope, schema=2)
+        ci_verification = {"source": "retained_acceptance", "receipt_id": ci_id,
+                           "passed": True, "code_digest": snapshot["code_digest"]}
+        with self.assertRaisesRegex(
+                convert_work.ConversionError, "CI snapshot mismatch"):
+            work_writer.append_completion(
+                self.project.kernel_queues, SCHEMA,
+                acceptance_lookup=lambda key, _r=ci_receipt, _i=ci_id: (
+                    dict(_r) if key == _i else None),
+                **common(ci_verification))
+        self.assertEqual(len(self.messages()), before)
+        # The valid receipt still appends after the closed failures.
+        done = work_writer.append_completion(
+            self.project.kernel_queues, SCHEMA,
+            acceptance_lookup=good_lookup, **common(valid))
+        self.assertEqual(len(self.messages()), before + 1)
+        self.assertEqual(done["record"]["verification_scope"],
+                         hashlib.sha256(convert_work.canonical(scope)).hexdigest())
+
     def test_inline_completion_refuses_invalid_requests_before_append(self):
         self.configure_holder_attestation()
         stored_seed = self.project.work_items.create(

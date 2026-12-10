@@ -14,7 +14,13 @@ cutover. The writer validates cross-item target history and cycles through a
 caller-supplied trusted exact work-history query; without it object waits fail
 closed. Result production/source truth and retained acceptance/publication
 remain store-backed; the caller's snapshot lookup confirms existence and code
-digest, and embedded verification is matched exactly.
+digest, embedded verification is matched exactly, and a retained-acceptance
+verification is checked through a caller-supplied trusted exact-acceptance
+lookup that returns the immutable receipt for the requested receipt id. The
+writer validates the receipt's canonical identity, passing verdict and
+code digest, computes the canonical acceptance-scope digest as
+verification_scope in the completion proof bundle, and keeps that acceptance
+scope distinct from the item's delivery scope_digest.
 """
 from __future__ import annotations
 
@@ -468,7 +474,7 @@ def append_completion(queue, schema: dict, *, previous: dict,
                       snapshot: dict | None = None,
                       reason: str | None = None,
                       now: str | None = None,
-                      snapshot_lookup=None) -> dict:
+                      snapshot_lookup=None, acceptance_lookup=None) -> dict:
     """Append one done transition carrying its completion proof inline.
 
     Exactly one completion source selects the policy: ``evidence`` for holder
@@ -476,8 +482,16 @@ def append_completion(queue, schema: dict, *, previous: dict,
     carries ``id``, ``code_digest`` and ``verification`` from a trusted retained
     snapshot; a caller-supplied trusted exact snapshot lookup must confirm that
     snapshot and code digest, and any embedded verification must match exactly,
-    or the completion fails closed. The prior delivery binding must already name
-    that snapshot and code digest. The queue event is
+    or the completion fails closed. When the verification uses
+    ``source="retained_acceptance"`` a caller-supplied trusted exact-acceptance
+    lookup must return the exact immutable receipt for the requested
+    ``receipt_id``; the writer validates the receipt's canonical identity,
+    passing verdict and code digest, validates the receipt scope, computes the
+    canonical acceptance-scope digest as ``verification_scope`` in the
+    completion proof bundle, and keeps that acceptance scope distinct from the
+    item's delivery ``scope_digest``. For schema-2 CI receipts the receipt
+    scope's snapshot id must name the bound snapshot. The prior delivery
+    binding must already name that snapshot and code digest. The queue event is
     the only completion message; retained acceptance receipts and publication
     stay the store's authority.
     """
@@ -533,6 +547,8 @@ def append_completion(queue, schema: dict, *, previous: dict,
         record["checks"] = previous["checks"]
     snapshot_id = None
     code_digest = None
+    verification = None
+    verification_scope = None
     if evidence is not None:
         try:
             validate_attestation(evidence)
@@ -542,6 +558,7 @@ def append_completion(queue, schema: dict, *, previous: dict,
             "snapshot_id": None,
             "verification": None,
             "delivered_tree": None,
+            "verification_scope": None,
             "completion_policy": HOLDER_ATTESTATION,
             "completion_evidence": evidence,
         })
@@ -565,10 +582,28 @@ def append_completion(queue, schema: dict, *, previous: dict,
         if (delivery.get("snapshot_id") != snapshot_id
                 or delivery.get("code_digest") != code_digest):
             raise ConversionError("completion snapshot does not match the delivery binding")
+        if isinstance(verification, dict) and verification.get("source") == "retained_acceptance":
+            if (set(verification) != {"source", "receipt_id", "passed", "code_digest"}
+                    or verification.get("source") != "retained_acceptance"
+                    or verification.get("passed") is not True
+                    or verification.get("code_digest") != code_digest
+                    or not work_view.is_digest(verification.get("receipt_id"))):
+                raise ConversionError(
+                    "verified completion retained verification is invalid")
+            # Validate the retained snapshot binding and the immutable
+            # acceptance receipt before the proof bundle is built, so the
+            # bundle can carry the canonical acceptance-scope digest. No
+            # append happens after a failed acceptance check.
+            _trusted_snapshot(snapshot_lookup, snapshot_id, code_digest,
+                              "verified completion")
+            _, verification_scope = _trusted_acceptance(
+                acceptance_lookup, verification["receipt_id"], code_digest,
+                snapshot_id)
         record.update({
             "snapshot_id": snapshot_id,
             "verification": verification,
             "delivered_tree": code_digest,
+            "verification_scope": verification_scope,
             "completion_policy": VERIFIED_SNAPSHOT,
             "completion_evidence": None,
         })
@@ -587,17 +622,18 @@ def append_completion(queue, schema: dict, *, previous: dict,
     checked_bundle = work_view.checked_completion_bundle(body)
     work_view.checked_completion_delivery(previous, checked_bundle)
     if (snapshot_id is not None
+            and verification is not None
+            and verification.get("source") != "retained_acceptance"
             and _existing_live_event(queue, item, record["rev"], "transition", actor) is None):
         fact = _trusted_snapshot(snapshot_lookup, snapshot_id, code_digest,
                                  "verified completion")
-        if verification.get("source") != "retained_acceptance":
-            try:
-                matches = canonical(fact.get("verification")) == canonical(verification)
-            except (TypeError, ValueError, RecursionError, UnicodeError):
-                matches = False
-            if not matches:
-                raise ConversionError(
-                    "verified completion snapshot verification mismatch")
+        try:
+            matches = canonical(fact.get("verification")) == canonical(verification)
+        except (TypeError, ValueError, RecursionError, UnicodeError):
+            matches = False
+        if not matches:
+            raise ConversionError(
+                "verified completion snapshot verification mismatch")
     message = queue.append(
         "work", body, "role:" + actor, refs=[previous_event_id],
         id=_message_id(item, record["rev"], "transition"),
@@ -789,6 +825,70 @@ def _trusted_snapshot(snapshot_lookup, snapshot_id: str, code_digest: str,
     if fact.get("id") != snapshot_id or fact.get("code_digest") != code_digest:
         raise ConversionError(f"{action} snapshot binding mismatch")
     return fact
+
+
+def _trusted_acceptance(acceptance_lookup, receipt_id: str, code_digest: str,
+                        snapshot_id: str) -> tuple[dict, str]:
+    """Return the exact immutable acceptance receipt and its scope digest.
+
+    Mirrors ``WorkItems._retained_verification``: the lookup must return the
+    exact immutable receipt for ``receipt_id``. The returned receipt's
+    canonical identity, passing verdict and code digest are validated, its
+    scope is validated with the store's acceptance-scope contract, and the
+    canonical acceptance-scope digest is returned as ``verification_scope``.
+    For schema-2 CI receipts the receipt scope's snapshot id must name the
+    bound snapshot. Anything else fails closed before any append.
+    """
+    if not callable(acceptance_lookup):
+        raise ConversionError(
+            "verified completion requires a trusted acceptance lookup")
+    try:
+        receipt = acceptance_lookup(receipt_id)
+    except Exception:
+        raise ConversionError(
+            "verified completion acceptance receipt is unavailable") from None
+    if not isinstance(receipt, dict):
+        raise ConversionError(
+            "verified completion acceptance receipt is missing")
+    try:
+        encoded = canonical(receipt)
+    except (TypeError, ValueError, RecursionError, UnicodeError):
+        raise ConversionError(
+            "verified completion acceptance receipt is invalid") from None
+    if hashlib.sha256(encoded).hexdigest() != receipt_id:
+        raise ConversionError(
+            "verified completion acceptance receipt identity mismatch")
+    if receipt.get("passed") is not True:
+        raise ConversionError(
+            "verified completion acceptance receipt is not passing")
+    if receipt.get("code_digest") != code_digest:
+        raise ConversionError(
+            "verified completion acceptance receipt code mismatch")
+    schema = receipt.get("schema")
+    if type(schema) is not int or schema not in (1, 2):
+        raise ConversionError(
+            "verified completion acceptance receipt is invalid")
+    scope = receipt.get("scope")
+    if not isinstance(scope, dict):
+        raise ConversionError(
+            "verified completion acceptance scope is invalid")
+    try:
+        from mizu.acceptance import _scope as _check_acceptance_scope
+        _check_acceptance_scope(scope)
+    except Exception:
+        raise ConversionError(
+            "verified completion acceptance scope is invalid") from None
+    try:
+        verification_scope = hashlib.sha256(canonical(scope)).hexdigest()
+    except (TypeError, ValueError, RecursionError, UnicodeError):
+        raise ConversionError(
+            "verified completion acceptance scope is invalid") from None
+    if receipt.get("schema") == 2:
+        ci = scope.get("ci")
+        if not isinstance(ci, dict) or ci.get("snapshot_id") != snapshot_id:
+            raise ConversionError(
+                "verified completion acceptance CI snapshot mismatch")
+    return receipt, verification_scope
 
 
 def _check_object_wait_history(item: str, wait: dict, schema: dict, *,

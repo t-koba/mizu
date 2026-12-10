@@ -857,10 +857,18 @@ The live writer now emits inline proof for done: holder attestation validates
 its evidence, and verified snapshot requires a prior live delivery binding, a
 trusted snapshot projection carrying the id, code digest and verification, and a
 caller-supplied trusted exact snapshot lookup confirming that id and code digest;
-an embedded verification must equal the retained one exactly. The writer
-validates shape, delivery, snapshot existence/code digest and embedded
-verification, not the store's completion-policy, retained-acceptance or
-publication authorization;
+an embedded verification must equal the retained one exactly. When the verification
+uses `source="retained_acceptance"` the writer additionally requires a
+caller-supplied trusted exact-acceptance lookup returning the exact immutable receipt
+for the requested receipt id, validates the receipt's canonical identity, passing
+verdict and code digest against the bound snapshot, validates the receipt scope,
+computes the canonical acceptance-scope digest as `verification_scope` in the
+completion proof bundle while keeping that acceptance scope distinct from the item's
+delivery `scope_digest`, and for schema-2 CI receipts enforces that the receipt
+scope's snapshot id names the bound snapshot; any failure closes before any append.
+The writer validates shape, delivery, snapshot existence/code digest, embedded
+verification equality and retained-acceptance receipt/scope/binding, not the store's
+completion-policy selection or publication authorization;
 the converter still emits the separate archive completion message. The queue
 catalog and its retirement
 receipt accept that inline terminal event as the completion, in addition to the
