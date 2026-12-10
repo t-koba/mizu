@@ -2422,6 +2422,7 @@ outside_fact_digest = {type = "digest"}
 
     def test_wait_results_reports_live_receipt_and_refuses_removed_receipt(self):
         queue = self.configure_wait_results_queue()
+        self.make_item("wait-results-retirement", "Store-only item", "No queue events")
 
         wait = {"kind": "ci"}
         events = [
@@ -2506,6 +2507,10 @@ outside_fact_digest = {type = "digest"}
             self.assertTrue(all(row["removed"] is False for row in page["rows"]))
         self.assertEqual(delivery_facts(), delivered_before)
         self.assertEqual(self.seed_fingerprint(), store_before)
+        with retired_store(self.project):
+            retired = self.view("--item", ITEM_A, "--wait-results")
+        self.assertEqual(retired.returncode, 0, retired.stderr)
+        self.assertEqual(json.loads(retired.stdout), report)
 
         queue.remove(token[:32], "operator")
         heads_after_removal = {name: queue._stored_head(name) for name in queues}
