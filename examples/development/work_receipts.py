@@ -256,7 +256,9 @@ def _input_text(path: Path, label: str) -> str:
         info = path.stat()
         if info.st_size > MAX_INPUT_BYTES:
             raise ReceiptError(f"{label} exceeds its byte bound")
-        raw = path.read_bytes()
+        # The opened file may have grown since stat; enforce the limit on read.
+        with path.open("rb") as stream:
+            raw = stream.read(MAX_INPUT_BYTES + 1)
     except OSError as exc:
         raise ReceiptError(f"{label} is unreadable: {_bounded(exc)}") from None
     if len(raw) > MAX_INPUT_BYTES:

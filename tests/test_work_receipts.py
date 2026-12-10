@@ -10,6 +10,7 @@ import tempfile
 import tomllib
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import support  # noqa: F401  (puts src on the path)
@@ -300,11 +301,46 @@ class ReceiptCliTests(unittest.TestCase):
         self.assertFalse(result["supported"])
         self.assertIn("byte bound", result["error"])
 
+        output = io.StringIO()
+        with patch.object(work_receipts, "MAX_INPUT_BYTES", 10), \
+                contextlib.redirect_stdout(output):
+            plan_code = work_receipts.main([
+                "--terminals", str(self.terminal),
+                "--receipts", str(self.receipts),
+                "--roles", str(self.roles), "--plan", "--acknowledged-at", ACK])
+        plan_result = json.loads(output.getvalue())
+        self.assertEqual(plan_code, 1)
+        self.assertFalse(plan_result["supported"])
+        self.assertIn("byte bound", plan_result["error"])
+
         self.terminal.write_text("not json\n", encoding="utf-8")
         code, result = self.run_main()
         self.assertEqual(code, 1)
         self.assertFalse(result["supported"])
         self.assertIn("JSON lines", result["error"])
+
+    def test_input_read_is_bounded_when_file_grows_after_stat(self):
+        class _RecordingReader(io.BytesIO):
+            def __init__(self, contents):
+                super().__init__(contents)
+                self.read_sizes = []
+                self.bytes_read = 0
+
+            def read(self, size=-1):
+                self.read_sizes.append(size)
+                result = super().read(size)
+                self.bytes_read += len(result)
+                return result
+
+        reader = _RecordingReader(b"x" * 100)
+        with (patch.object(work_receipts, "MAX_INPUT_BYTES", 10),
+              patch.object(work_receipts.Path, "stat",
+                           return_value=SimpleNamespace(st_size=1)),
+              patch.object(work_receipts.Path, "open", return_value=reader)):
+            with self.assertRaises(work_receipts.ReceiptError):
+                work_receipts._input_text(self.receipts, "receipts")
+        self.assertEqual(reader.read_sizes, [11])
+        self.assertEqual(reader.bytes_read, 11)
 
     def test_cli_plan_outputs_missing_receipts(self):
         self.receipts.write_text("", encoding="utf-8")
