@@ -3031,10 +3031,13 @@ class QueueStore:
         A delayed record is read only when its complete file fits the
         remaining allowance; its bytes are charged, but its body is not
         returned or credited. Readable due records return their view
-        (including replaced_by when replaced). Missing, unreadable,
-        removed or corrupt targets raise Denied without loading record
-        bytes, matching the opening unavailable path. Recovery completes
-        a committed operation before the lookup, as other reads do.
+        (including replaced_by when replaced). Missing, unreadable or
+        removed targets raise Denied without loading record bytes,
+        matching the opening unavailable path. A record that was read
+        but fails decoded validation reports an unavailable result that
+        still charges its file bytes, without exposing its content.
+        Recovery completes a committed operation before the lookup, as
+        other reads do.
         """
         actor = self._actor(actor)
         if type(max_bytes) is not int or max_bytes < 0:
@@ -3061,15 +3064,20 @@ class QueueStore:
                     raise Denied("Queue message exceeds its intrinsic record bound") from exc
                 return {"record": None, "record_bytes": 0,
                         "size_refused": True, "due": None}
-            message = loads_finite(raw, object_pairs_hook=_unique_retention_keys)
-            if (not isinstance(message, Mapping) or message.get("queue") != queue
-                    or type(message.get("seq")) is not int or message["seq"] != seq):
-                raise Denied("Corrupt queue message")
-            record = dict(message)
-            if record.get("id") != message_id:
-                raise Denied("Message id index does not match its body")
-            due = self._due(record, stamp)
-            return {"record": self._view(record) if due else None,
+            try:
+                message = loads_finite(raw, object_pairs_hook=_unique_retention_keys)
+                if (not isinstance(message, Mapping) or message.get("queue") != queue
+                        or type(message.get("seq")) is not int or message["seq"] != seq):
+                    raise Denied("Corrupt queue message")
+                record = dict(message)
+                if record.get("id") != message_id:
+                    raise Denied("Message id index does not match its body")
+                due = self._due(record, stamp)
+                view = self._view(record) if due else None
+            except (Denied, ValueError, RecursionError, OSError, LimitExceeded):
+                return {"record": None, "record_bytes": len(raw),
+                        "size_refused": False, "due": None}
+            return {"record": view,
                     "record_bytes": len(raw), "size_refused": False, "due": due}
 
     def refs(self, id: str, direction: str, actor: str, *, cursor=None, limit=PAGE_DEFAULT,

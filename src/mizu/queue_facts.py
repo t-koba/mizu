@@ -168,7 +168,9 @@ def _with_thread(store, message: dict, actor: str, state: dict) -> dict:
     bytes against the read budget, even when delayed, and each embedded body
     by its JSON bytes against the separate embedded budget. An oversized
     record is refused without reading; that refusal does not consume read
-    bytes, so later refs may still fit. Once either budget is actually spent,
+    bytes, so later refs may still fit. A lookup failure that cannot report
+    its actual read size exhausts the read allowance, preventing later refs
+    from reusing an unknown amount of I/O. Once either budget is spent,
     later refs stay unexamined and the parent is marked ``refers_truncated``.
     """
     refers = []
@@ -187,7 +189,11 @@ def _with_thread(store, message: dict, actor: str, state: dict) -> dict:
             return truncated
         try:
             info = store.peek_ref(ref, actor, max_bytes=state["read_remaining"])
-        except (Denied, OSError, ValueError):
+        except OSError:
+            state["shown"][ref] = "unavailable"
+            state["read_remaining"] = 0
+            continue
+        except (Denied, ValueError):
             state["shown"][ref] = "unavailable"
             continue
         if not isinstance(info, dict) or type(info.get("size_refused")) is not bool:

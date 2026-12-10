@@ -615,6 +615,101 @@ class QueueFactsTests(QueueFixture):
         self.assertEqual(store.message(big["id"], "role:worker", unit="exact-read")["body"],
                          {"x": "a" * 200})
 
+    def test_corrupt_ref_charges_read_budget_and_withholds_second_ref(self):
+        """A post-read validation failure consumes its record bytes."""
+
+        from mizu.fs import safe_read_info
+        import mizu.kernel.queues as queue_kernel
+        roles = dict(self.config.roles)
+        roles["worker"] = dataclasses.replace(
+            roles["worker"], capabilities=(*roles["worker"].capabilities, "queues"))
+        config = dataclasses.replace(self.config, roles=roles)
+        self.project = Project(config, self.project.name)
+        store = self.project.kernel_queues
+        bad = store.append("answers", {"title": "A" * 19}, "operator")
+        good = store.append("answers", {"title": "s"}, "operator")
+        bad_raw, _ = safe_read_info(
+            store.root, f"queues/answers/messages/{bad['seq']:020d}.json", 1024 * 1024)
+        good_raw, _ = safe_read_info(
+            store.root, f"queues/answers/messages/{good['seq']:020d}.json", 1024 * 1024)
+        self.assertEqual(len(bad_raw), 188)
+        budget = 188
+        self.assertLessEqual(len(good_raw), budget)
+        store.append("notes", {"title": "parent"}, "operator",
+                     refs=[bad["id"], good["id"]])
+        # Corrupt the queue field after the id index is established,
+        # keeping the file size identical so the bounded read still loads it.
+        corrupted = bad_raw.replace(b'"queue":"answers"', b'"queue":"notesxx"')
+        self.assertEqual(len(corrupted), budget)
+        self.assertNotEqual(corrupted, bad_raw)
+        (store.root / f"queues/answers/messages/{bad['seq']:020d}.json").write_bytes(corrupted)
+        # The post-read mismatch reports an unavailable result that still
+        # charges the loaded bytes, without exposing the malformed body.
+        info = store.peek_ref(bad["id"], "role:worker", max_bytes=budget)
+        self.assertIsNone(info["record"])
+        self.assertFalse(info["size_refused"])
+        self.assertIsNone(info["due"])
+        self.assertEqual(info["record_bytes"], budget)
+        config = dataclasses.replace(
+            config, limits=dataclasses.replace(
+                config.limits, queue_opening_messages=1,
+                queue_opening_ref_bytes=budget))
+        self.project.config = config
+        read_limits = []
+        read_lengths = []
+        real_safe_read_info = queue_kernel.safe_read_info
+
+        def measured_read(root, name, maximum, *args, **kwargs):
+            read_limits.append(maximum)
+            data, info = real_safe_read_info(root, name, maximum, *args, **kwargs)
+            if "/messages/" in name:
+                read_lengths.append(len(data))
+            return data, info
+
+        with patch.object(queue_kernel, "safe_read_info", side_effect=measured_read):
+            rows = queue_facts.opening(self.project, "worker")
+        note = next(row for row in rows if row["queue"] == "notes")["messages"][0]
+        # Exact parent refs stay visible even though neither body is embedded.
+        self.assertEqual(note["refs"], [bad["id"], good["id"]])
+        self.assertTrue(note.get("refers_truncated"))
+        for ref in note.get("refers", []):
+            self.assertNotIn("body", ref)
+        # Only the corrupt record was loaded; the cumulative bytes never
+        # exceed the single 188-byte read budget, so the second valid ref
+        # stays truncated/unexamined instead of being read.
+        self.assertEqual(read_lengths, [budget])
+        self.assertLessEqual(sum(read_lengths), budget)
+        self.assertTrue(all(maximum <= budget for maximum in read_limits))
+        self.assertNotIn("A" * 19, json.dumps(rows))
+        queue_facts.deliver_opening(self.project, "worker", rows, "unit")
+        self.assertTrue(store.delivered("notes", note["seq"], "role:worker"))
+        self.assertFalse(store.delivered("answers", bad["seq"], "role:worker"))
+        self.assertFalse(store.delivered("answers", good["seq"], "role:worker"))
+        self.assertEqual(store.message(good["id"], "role:worker", unit="exact-read")["body"],
+                         {"title": "s"})
+
+    def test_unknown_ref_read_size_stops_later_lookups(self):
+        """An I/O error with unknown byte cost cannot reuse the allowance."""
+        first, second = "1" * 32, "2" * 32
+        calls = []
+
+        class BrokenStore:
+            def peek_ref(self, ref, actor, *, max_bytes):
+                calls.append((ref, actor, max_bytes))
+                raise OSError("read byte count is unavailable")
+
+        message = {"queue": "notes", "seq": 1, "refs": [first, second]}
+        state = {"embedded_remaining": 188, "read_remaining": 188, "shown": {}}
+        projected = queue_facts._with_thread(
+            BrokenStore(), message, "role:worker", state)
+
+        self.assertEqual(calls, [(first, "role:worker", 188)])
+        self.assertEqual(projected["refs"], [first, second])
+        self.assertTrue(projected["refers_truncated"])
+        self.assertEqual(state["read_remaining"], 0)
+        self.assertEqual(state["shown"][first], "unavailable")
+        self.assertNotIn(second, state["shown"])
+
     def test_future_dated_referred_body_is_withheld_until_due(self):
         """A future referred body stays out of openings and is credited once due."""
         limits = dataclasses.replace(self.config.limits, queue_opening_messages=1)
