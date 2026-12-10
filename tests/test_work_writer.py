@@ -291,6 +291,58 @@ class WorkWriterTests(DevelopmentWorkFixture):
         self.assertEqual(json.loads(view["delivery"]), binding_store["delivery"])
         self.assertEqual(resolved["record"]["delivery"], binding_store["delivery"])
 
+    def test_proposal_wait_carries_exact_endpoints(self):
+        waiter = self.project.work_items.create(
+            actor="worker", idempotency_key="proposal-wait",
+            title="Proposal wait")["record"]["work_item"]
+        self.project.work_items.transition(
+            waiter["id"], expected_rev=1, status="doing", actor="worker")
+        seed = work_writer.append_seed(
+            self.project.kernel_queues, SCHEMA, actor="worker",
+            idempotency_key="proposal-wait", title="Proposal wait",
+            now=waiter["created_at"])
+        view = work_view.project(self.messages(), SCHEMA)[0]
+        doing = work_writer.append_transition(
+            self.project.kernel_queues, SCHEMA, previous=view,
+            previous_event_id=seed["message"]["id"], expected_rev=1,
+            status="doing", actor="worker")
+        wait = {
+            "kind": "proposal_merged", "publication_id": "a" * 40,
+            "proposal_id": "forge:owner/repo#1",
+            "head": {"repo": "owner/repo", "ref": "refs/pull/1/head",
+                     "sha": "b" * 40},
+            "base": {"repo": "owner/repo", "ref": "main", "sha": "c" * 40},
+        }
+        view = work_view.project(self.messages(), SCHEMA)[0]
+        doing_view = view
+        blocked = work_writer.append_blocked(
+            self.project.kernel_queues, SCHEMA, previous=view,
+            previous_event_id=doing["message"]["id"], expected_rev=2,
+            actor="worker", reason="Wait for merge", wait=wait)
+        self.assertEqual(blocked["wait"], wait)
+        view = work_view.project(self.messages(), SCHEMA)[0]
+        self.assertEqual(view["wait"], wait)
+        retry = work_writer.append_blocked(
+            self.project.kernel_queues, SCHEMA, previous=doing_view,
+            previous_event_id=doing["message"]["id"], expected_rev=2,
+            actor="worker", reason="Wait for merge", wait=wait,
+            now="2036-01-02T00:00:00+00:00")
+        self.assertEqual(retry["message"], blocked["message"])
+
+        for bad in (
+            {**wait, "publication_id": "bad"},
+            {**wait, "proposal_id": ""},
+            {**wait, "head": {**wait["head"], "sha": "bad"}},
+            {**wait, "base": {**wait["base"], "ref": "/bad"}},
+            {**wait, "head": {**wait["head"], "extra": True}},
+        ):
+            with self.subTest(bad=bad), self.assertRaises(
+                    convert_work.ConversionError):
+                work_writer.append_blocked(
+                    self.project.kernel_queues, SCHEMA, previous=doing_view,
+                    previous_event_id=doing["message"]["id"], expected_rev=2,
+                    actor="worker", reason="Bad wait", wait=bad)
+
     def test_ci_waits_carry_their_normalized_projection(self):
         from mizu.ci_waits import normalize_publication
         snapshot = self.make_snapshot("ci-wait-projection")

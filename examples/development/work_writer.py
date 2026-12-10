@@ -3,15 +3,15 @@
 It appends the immutable seed, nonterminal doing/open transitions (including
 an ordinary reopen or resume from blocked), a
 doing-to-doing retained-snapshot delivery binding, a same-revision deadline,
-code-change, object-resolution, outside-fact or CI wait overlay on a doing item,
-a doing-to-blocked transition whose
+code-change, object-resolution, outside-fact, CI or proposal wait overlay on a
+doing item, a doing-to-blocked transition whose
 wait travels in the same message, a single transition resolving an inline
 blocked wait, a done transition carrying its completion proof inline, and a
 dropped transition that is its own completion. Each append
 validates the converter's body rules and binds the exact predecessor event;
 the store remains authoritative until cutover. Receipt-routed wait
-resolutions, proposal waits, snapshot retention and retirement at the revision
-ceiling remain store-backed.
+resolutions, snapshot retention and retirement at the revision ceiling remain
+store-backed.
 """
 from __future__ import annotations
 
@@ -56,6 +56,26 @@ def _checked_branch(branch: object) -> str:
             or any(ord(char) < 32 or ord(char) == 127 for char in branch)):
         raise ConversionError("invalid CI wait branch")
     return branch
+
+
+def _checked_endpoint(value: object) -> dict:
+    if (not isinstance(value, dict) or set(value) != {"repo", "ref", "sha"}
+            or not isinstance(value.get("repo"), str)
+            or not 1 <= len(value["repo"]) <= 256
+            or any(ord(char) < 32 or ord(char) == 127 for char in value["repo"])):
+        raise ConversionError("invalid proposal wait endpoint")
+    _checked_branch(value.get("ref"))
+    sha = value.get("sha")
+    if not isinstance(sha, str) or SHA.fullmatch(sha) is None:
+        raise ConversionError("invalid proposal wait endpoint")
+    return {"repo": value["repo"], "ref": value["ref"], "sha": sha}
+
+
+def _checked_proposal_id(value: object) -> str:
+    if (not isinstance(value, str) or not 1 <= len(value) <= 128
+            or any(ord(char) < 32 or ord(char) == 127 for char in value)):
+        raise ConversionError("invalid VCS proposal id for a merge wait")
+    return value
 
 
 def _checked_checks(checks: object) -> list:
@@ -168,6 +188,17 @@ def _normalized_wait(wait: object) -> dict:
                 "a publication_ci wait requires kind, snapshot, code digest, branch and checks")
         return {"kind": "publication_ci", "snapshot_id": snapshot_id,
                 "code_digest": code_digest, "branch": branch, "checks": checks}
+    if kind == "proposal_merged":
+        publication_id = wait.get("publication_id")
+        if (set(wait) != {"kind", "publication_id", "proposal_id", "head", "base"}
+                or not isinstance(publication_id, str)
+                or SHA.fullmatch(publication_id) is None):
+            raise ConversionError(
+                "a proposal_merged wait requires kind, publication, proposal, head and base")
+        return {"kind": "proposal_merged", "publication_id": publication_id,
+                "proposal_id": _checked_proposal_id(wait.get("proposal_id")),
+                "head": _checked_endpoint(wait.get("head")),
+                "base": _checked_endpoint(wait.get("base"))}
     if kind == "outside_fact":
         queue = wait.get("queue")
         observation = wait.get("observation")
@@ -180,7 +211,7 @@ def _normalized_wait(wait: object) -> dict:
         return {"kind": "outside_fact", "queue": queue,
                 "observation": observation}
     raise ConversionError(
-        "a work-item wait must be a deadline, code_change, object_resolved, outside_fact, ci or publication_ci wait")
+        "a work-item wait must be a deadline, code_change, object_resolved, outside_fact, ci, publication_ci or proposal_merged wait")
 
 
 def _previous_delivery(previous: dict):
@@ -631,9 +662,10 @@ def append_wait(queue, schema: dict, *, previous: dict,
     accepted only in normalized form; a code-change digest is a trusted
     projection of the published baseline, an object subject is an exact
     work-item identity, an outside-fact wait names its queue and the exact
-    observation text, and a CI wait carries its trusted receipt/snapshot
-    projection and normalized check set. Target history, cycles, receipt
-    selection and retention stay the store's authority until cutover.
+    observation text, a CI wait carries its trusted receipt/snapshot
+    projection and normalized check set, and a proposal wait carries its
+    trusted publication and exact endpoint projection. Target history, cycles,
+    receipt selection and retention stay the store's authority until cutover.
     """
     if not isinstance(previous, dict):
         raise ConversionError("invalid previous work item")
