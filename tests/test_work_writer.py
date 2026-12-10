@@ -1640,13 +1640,31 @@ class WorkWriterTests(DevelopmentWorkFixture):
                 "commands": [{"id": "e" * 32, "exit_code": 0, "reason": "exited"}],
             }
         else:
+            policy = scope["ci"]["policy"]
+            evidence = {
+                "schema": 1,
+                "repository": policy["repository"],
+                "workflow": policy["workflow"],
+                "workflow_digest": policy["workflow_digest"],
+                "sha": "c" * 40,
+                "code_digest": code_digest,
+                "run": "123",
+                "attempt": 1,
+                "current_attempt": True,
+                "complete": True,
+                "checks": [
+                    {**check, "check_id": str(456 + index),
+                     "conclusion": "success"}
+                    for index, check in enumerate(policy["checks"])
+                ],
+            }
             receipt = {
                 "schema": 2,
                 "code_digest": code_digest,
                 "scope": scope,
                 "publication_id": "f" * 64,
                 "passed": True,
-                "evidence": {},
+                "evidence": evidence,
             }
         receipt_id = hashlib.sha256(convert_work.canonical(receipt)).hexdigest()
         return receipt, receipt_id
@@ -1712,6 +1730,8 @@ class WorkWriterTests(DevelopmentWorkFixture):
 
         scope = self._retained_scope()
         receipt, receipt_id = self._retained_receipt(snapshot["code_digest"], scope)
+        from mizu.acceptance import _validate as _store_validate
+        _store_validate(receipt, receipt_id)
         verification = {"source": "retained_acceptance", "receipt_id": receipt_id,
                         "passed": True, "code_digest": snapshot["code_digest"]}
         expected_scope = hashlib.sha256(
@@ -1882,10 +1902,46 @@ class WorkWriterTests(DevelopmentWorkFixture):
                 acceptance_lookup=lambda key, _r=bad_receipt, _i=bad_id: (
                     dict(_r) if key == _i else None),
                 **common(bad_verification))
-        # Schema-2 CI receipt with the wrong snapshot fails closed.
+        # Empty producer/command evidence with a recomputed digest is refused.
+        empty_receipt = dict(receipt, producer={}, commands=[])
+        empty_id = hashlib.sha256(
+            convert_work.canonical(empty_receipt)).hexdigest()
+        empty_verification = {"source": "retained_acceptance",
+                              "receipt_id": empty_id,
+                              "passed": True,
+                              "code_digest": snapshot["code_digest"]}
+        with self.assertRaisesRegex(
+                convert_work.ConversionError, "acceptance receipt is invalid"):
+            work_writer.append_completion(
+                self.project.kernel_queues, SCHEMA,
+                acceptance_lookup=lambda key, _r=empty_receipt, _i=empty_id: (
+                    dict(_r) if key == _i else None),
+                **common(empty_verification))
+        # Schema-2 malformed evidence is refused.
+        bound_ci_scope = self._retained_ci_scope(snapshot["id"])
+        malformed_receipt, _ = self._retained_receipt(
+            snapshot["code_digest"], bound_ci_scope, schema=2)
+        malformed_receipt = dict(malformed_receipt, evidence={})
+        malformed_id = hashlib.sha256(
+            convert_work.canonical(malformed_receipt)).hexdigest()
+        malformed_verification = {"source": "retained_acceptance",
+                                  "receipt_id": malformed_id,
+                                  "passed": True,
+                                  "code_digest": snapshot["code_digest"]}
+        with self.assertRaisesRegex(
+                convert_work.ConversionError, "acceptance receipt is invalid"):
+            work_writer.append_completion(
+                self.project.kernel_queues, SCHEMA,
+                acceptance_lookup=lambda key, _r=malformed_receipt,
+                _i=malformed_id: (dict(_r) if key == _i else None),
+                **common(malformed_verification))
+        # Schema-2 CI receipt with the wrong snapshot is otherwise valid
+        # under the store validator but still fails the writer binding.
         ci_scope = self._retained_ci_scope("a" * 64)
         ci_receipt, ci_id = self._retained_receipt(
             snapshot["code_digest"], ci_scope, schema=2)
+        from mizu.acceptance import _validate as _store_validate
+        _store_validate(ci_receipt, ci_id)
         ci_verification = {"source": "retained_acceptance", "receipt_id": ci_id,
                            "passed": True, "code_digest": snapshot["code_digest"]}
         with self.assertRaisesRegex(

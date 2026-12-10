@@ -17,10 +17,10 @@ remain store-backed; the caller's snapshot lookup confirms existence and code
 digest, embedded verification is matched exactly, and a retained-acceptance
 verification is checked through a caller-supplied trusted exact-acceptance
 lookup that returns the immutable receipt for the requested receipt id. The
-writer validates the receipt's canonical identity, passing verdict and
-code digest, computes the canonical acceptance-scope digest as
-verification_scope in the completion proof bundle, and keeps that acceptance
-scope distinct from the item's delivery scope_digest.
+writer validates the complete retained receipt schema with the store's
+receipt validator, checks the delivered code digest, computes the canonical
+acceptance-scope digest as verification_scope in the completion proof bundle,
+and keeps that acceptance scope distinct from the item's delivery scope_digest.
 """
 from __future__ import annotations
 
@@ -485,12 +485,12 @@ def append_completion(queue, schema: dict, *, previous: dict,
     or the completion fails closed. When the verification uses
     ``source="retained_acceptance"`` a caller-supplied trusted exact-acceptance
     lookup must return the exact immutable receipt for the requested
-    ``receipt_id``; the writer validates the receipt's canonical identity,
-    passing verdict and code digest, validates the receipt scope, computes the
-    canonical acceptance-scope digest as ``verification_scope`` in the
-    completion proof bundle, and keeps that acceptance scope distinct from the
-    item's delivery ``scope_digest``. For schema-2 CI receipts the receipt
-    scope's snapshot id must name the bound snapshot. The prior delivery
+    ``receipt_id``; the writer validates the complete retained receipt schema
+    with the store's receipt validator, checks the delivered code digest,
+    computes the canonical acceptance-scope digest as ``verification_scope``
+    in the completion proof bundle, and keeps that acceptance scope distinct
+    from the item's delivery ``scope_digest``. For schema-2 CI receipts the
+    receipt scope's snapshot id must name the bound snapshot. The prior delivery
     binding must already name that snapshot and code digest. The queue event is
     the only completion message; retained acceptance receipts and publication
     stay the store's authority.
@@ -832,12 +832,14 @@ def _trusted_acceptance(acceptance_lookup, receipt_id: str, code_digest: str,
     """Return the exact immutable acceptance receipt and its scope digest.
 
     Mirrors ``WorkItems._retained_verification``: the lookup must return the
-    exact immutable receipt for ``receipt_id``. The returned receipt's
-    canonical identity, passing verdict and code digest are validated, its
-    scope is validated with the store's acceptance-scope contract, and the
-    canonical acceptance-scope digest is returned as ``verification_scope``.
-    For schema-2 CI receipts the receipt scope's snapshot id must name the
-    bound snapshot. Anything else fails closed before any append.
+    exact immutable receipt for ``receipt_id``. The complete versioned receipt
+    structure is validated with the store's receipt validator
+    (``mizu.acceptance._validate``), covering identity, schema version, scope,
+    producer/commands for schema 1 and CI evidence for schema 2. The delivered
+    code digest, the canonical acceptance-scope digest returned as
+    ``verification_scope``, and for schema-2 CI receipts the receipt scope's
+    snapshot id naming the bound snapshot are checked separately. Anything
+    else fails closed before any append.
     """
     if not callable(acceptance_lookup):
         raise ConversionError(
@@ -878,6 +880,12 @@ def _trusted_acceptance(acceptance_lookup, receipt_id: str, code_digest: str,
     except Exception:
         raise ConversionError(
             "verified completion acceptance scope is invalid") from None
+    try:
+        from mizu.acceptance import _validate as _check_receipt
+        _check_receipt(receipt, receipt_id)
+    except Exception:
+        raise ConversionError(
+            "verified completion acceptance receipt is invalid") from None
     try:
         verification_scope = hashlib.sha256(canonical(scope)).hexdigest()
     except (TypeError, ValueError, RecursionError, UnicodeError):

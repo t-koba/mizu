@@ -602,8 +602,9 @@ nothing here specially.
   follows a doing wait overlay when one is present, since that overlay is the
   last event. The store sidecar keeps chain-hash and CI-cleanup authority until
   cutover. The
-  writer validates evidence, delivery shape, snapshot existence/code digest and
-  embedded snapshot verification but does not replace the store's
+  writer validates evidence, delivery shape, snapshot existence/code digest,
+  embedded snapshot verification and the complete retained receipt schema
+  but does not replace the store's
   completion-policy, retained-acceptance or publication authorization; other
   wait kinds remain store-backed. The reader
   applies inline proof, a live

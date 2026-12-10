@@ -860,14 +860,15 @@ caller-supplied trusted exact snapshot lookup confirming that id and code digest
 an embedded verification must equal the retained one exactly. When the verification
 uses `source="retained_acceptance"` the writer additionally requires a
 caller-supplied trusted exact-acceptance lookup returning the exact immutable receipt
-for the requested receipt id, validates the receipt's canonical identity, passing
-verdict and code digest against the bound snapshot, validates the receipt scope,
+for the requested receipt id, validates the complete retained receipt schema with the
+store's receipt validator, checks the delivered code digest against the bound snapshot,
 computes the canonical acceptance-scope digest as `verification_scope` in the
 completion proof bundle while keeping that acceptance scope distinct from the item's
 delivery `scope_digest`, and for schema-2 CI receipts enforces that the receipt
 scope's snapshot id names the bound snapshot; any failure closes before any append.
 The writer validates shape, delivery, snapshot existence/code digest, embedded
-verification equality and retained-acceptance receipt/scope/binding, not the store's
+verification equality and the complete retained-acceptance receipt schema/scope/binding,
+not the store's
 completion-policy selection or publication authorization;
 the converter still emits the separate archive completion message. The queue
 catalog and its retirement
