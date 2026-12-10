@@ -2058,6 +2058,13 @@ outside_fact_digest = {type = "digest"}
         self.assertEqual({path: path.read_bytes() for path in delivery.rglob("*.json")}, before)
         self.assertEqual({name: queue._stored_head(name) for name in heads}, heads)
         self.assertEqual(self.store.current_items(), records)
+        with retired_store(self.project):
+            retired_detailed = self.view("--catalog")
+            retired_summary = self.view("--catalog-summary")
+        self.assertEqual((retired_detailed.returncode, retired_summary.returncode), (0, 0),
+                         retired_detailed.stderr + retired_summary.stderr)
+        self.assertEqual(retired_detailed.stdout, detailed.stdout)
+        self.assertEqual(retired_summary.stdout, result.stdout)
         next_read = queue.read("work", "operator", limit=1, unit="fixture")
         self.assertEqual([event["id"] for event in next_read["messages"]],
                          [unindexed_seed])
