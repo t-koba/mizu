@@ -2927,24 +2927,31 @@ class QueueStore:
             return {"messages": rows, "next": seq, "head": head,
                     "more": seq < head, "delayed": delayed}
 
-    def pending(self, queue: str, actor: str, *, newest: int = PAGE_DEFAULT, now=None) -> dict:
-        """Count the due messages a read would deliver to ``actor``.
+    def pending(self, queue: str, actor: str, *, newest: int = PAGE_DEFAULT, now=None,
+                prefer_unnoticed: bool = False) -> dict:
+        """Count due undelivered messages and select a bounded opening view.
 
         The scan starts at the retained prefix, skips gaps and messages already
         delivered to ``actor``, and ends at a not-yet-due message (head-of-line)
         or the queue head. A delivered prefix is skipped, not counted, so it
-        cannot hide a later undelivered message. ``messages`` holds the oldest
-        ``newest`` (0..PAGE_MAX) of the counted messages. Read-only: no lock,
-        no delivery, no body or index write.
+        cannot hide a later undelivered message. By default, ``messages`` holds
+        the oldest ``newest`` (0..PAGE_MAX) counted messages. With
+        ``prefer_unnoticed``, messages without a valid prompt notice are selected
+        whenever any exist; noticed messages fill the view only when none do.
+        The result stays in sequence order and the count still includes every
+        pending message.
+        Read-only: no lock, delivery, body or index write.
         """
         declaration = self._grant(queue, actor, write=False)
         if type(newest) is not int or not 0 <= newest <= PAGE_MAX:
             raise Denied(f"newest must be from 0 to {PAGE_MAX}")
+        if type(prefer_unnoticed) is not bool:
+            raise Denied("prefer_unnoticed must be a boolean")
         stamp = _instant(now, "now") if now is not None else _instant(clock(), "now")
         head = self._head(declaration.name)
         seq = max(self._retained(declaration.name), 0)
         index = self._skip_index(declaration.name, actor, head, stamp=stamp)
-        count, rows = 0, []
+        count, rows, noticed = 0, [], []
         # Count undelivered messages, not examined positions: a delivered
         # run of any length cannot hide the next undelivered message.
         # A not-yet-due message still ends the contiguous run (head-of-line).
@@ -2963,8 +2970,21 @@ class QueueStore:
             if message is None or not self._awaits(declaration.name, candidate, actor):
                 continue
             count += 1
-            if newest and len(rows) < newest:
+            if not newest:
+                continue
+            if not prefer_unnoticed:
+                if len(rows) < newest:
+                    rows.append(message)
+                continue
+            if len(rows) >= newest:
+                continue
+            if self._has_valid_prompt_notice(declaration.name, candidate, actor, message):
+                if len(noticed) < newest:
+                    noticed.append(message)
+            else:
                 rows.append(message)
+        if prefer_unnoticed and not rows:
+            rows = noticed[:newest]
         more = count > len(rows) or seq < head
         return {"queue": declaration.name, "count": count, "more": more, "messages": rows,
                 "through": seq}

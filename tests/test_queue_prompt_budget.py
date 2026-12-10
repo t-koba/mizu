@@ -1,6 +1,7 @@
 """Queue opening prompt-budget trimming: fit, drain, exact read and preflight."""
 import dataclasses
 import json
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -246,6 +247,68 @@ class PromptBudgetTrimTests(QueuePromptBudgetFixture):
                             for message in written))
         self.assertFalse(queue_facts.due(self.project, "worker"))
 
+    def test_new_message_passes_full_opening_of_noticed_stubs(self):
+        older = [self.store.append("notes", {"title": f"n{i}", "body": "x" * 900},
+                                   "operator") for i in range(4)]
+        prompts = []
+
+        def reader(ctx, prompt, profile=None):
+            prompts.append(prompt)
+            ctx.handle("finish", dict(FINISH))
+
+        cap = 6000
+        first = self.dispatch(CappedDriver(reader, cap=cap), event_trigger=True)
+        self.assertNotIn("skipped", first)
+        stubs = json.loads(prompts[-1])["queues"][0]["messages"]
+        self.assertEqual([message["id"] for message in stubs],
+                         [message["id"] for message in older])
+        self.assertTrue(all(message.get("body_omitted") == "prompt_budget"
+                            and "ack_token" not in message for message in stubs))
+        self.assertFalse(queue_facts.due(self.project, "worker"))
+        self.assertEqual(self.store.pending("notes", "role:worker")["count"], 4)
+
+        fresh = self.store.append("notes", {"title": "fresh", "body": "small"}, "operator")
+        self.assertTrue(queue_facts.due(self.project, "worker"))
+        second = self.dispatch(CappedDriver(reader, cap=cap), event_trigger=True)
+        self.assertNotIn("skipped", second)
+        row = json.loads(prompts[-1])["queues"][0]
+        self.assertEqual(row["count"], 5)
+        self.assertEqual([message["id"] for message in row["messages"]], [fresh["id"]])
+        self.assertIn("body", row["messages"][0])
+        self.assertTrue(self.store.delivered("notes", fresh["seq"], "role:worker"))
+        self.assertTrue(all(not self.store.delivered("notes", message["seq"], "role:worker")
+                            for message in older))
+        self.assertEqual(self.store.pending("notes", "role:worker")["count"], 4)
+        self.assertFalse(queue_facts.due(self.project, "worker"))
+
+        retrieved = self.context().handle("message_read", {"id": older[0]["id"]})
+        self.assertEqual(retrieved["body"], {"title": "n0", "body": "x" * 900})
+        self.assertTrue(self.store.delivered("notes", older[0]["seq"], "role:worker"))
+
+    def test_prefer_unnoticed_pending_does_not_cross_delayed_head(self):
+        instant = datetime(2026, 1, 1, tzinfo=timezone.utc)
+        now = instant.isoformat()
+        older = self.store.append("notes", {"title": "old", "body": "large"},
+                                  "operator", now=now)
+        stored = self.store._message("notes", older["seq"])
+        self.store.record_prompt_notice(
+            "notes", older["seq"], "role:worker", "notice-unit", id=older["id"],
+            body_digest=digest(canonical(stored["body"])),
+            refs_digest=digest(canonical(stored["refs"])), now=now)
+        delayed_at = (instant + timedelta(days=1)).isoformat()
+        delayed = self.store.append("notes", {"title": "delayed"}, "operator",
+                                    deliver_at=delayed_at, now=now)
+        newer = self.store.append("notes", {"title": "new"}, "operator", now=now)
+
+        view = self.store.pending("notes", "role:worker", newest=4, now=now,
+                                  prefer_unnoticed=True)
+        self.assertEqual(view["count"], 1)
+        self.assertEqual([message["id"] for message in view["messages"]], [older["id"]])
+        self.assertNotIn(delayed["id"], [message["id"] for message in view["messages"]])
+        self.assertNotIn(newer["id"], [message["id"] for message in view["messages"]])
+        self.assertTrue(view["more"])
+        self.assertFalse(self.store.due("notes", "role:worker", now=now))
+
     def test_event_trigger_stub_notice_suppresses_repeat_wake(self):
         # Reproduction: 5,000-byte cap, one large body, three consecutive
         # event-triggered runs once all launched the identical seq-1 stub.
@@ -286,8 +349,8 @@ class PromptBudgetTrimTests(QueuePromptBudgetFixture):
             self.assertEqual(calls, [])
             self.assertFalse(self.store.delivered("notes", written["seq"], "role:worker"))
             self.assertFalse(queue_facts.due(self.project, "worker"))
-        # A later message still wakes the reader; the old stub notice does not
-        # hide a new due message in the same queue.
+        # A later message still wakes the reader and takes the opening ahead
+        # of the noticed stub, which remains pending without delivery credit.
         later = self.store.append("notes", {"title": "later", "body": "small"}, "operator")
         self.assertTrue(queue_facts.due(self.project, "worker"))
         prompts.clear()
@@ -295,11 +358,18 @@ class PromptBudgetTrimTests(QueuePromptBudgetFixture):
             self.project, "worker", event_trigger=True)
         self.assertNotIn("skipped", result)
         queued = json.loads(prompts[-1])["queues"][0]["messages"]
-        later_row = next(row for row in queued if row["id"] == later["id"])
-        self.assertIn("body", later_row)
+        self.assertEqual([row["id"] for row in queued], [later["id"]])
+        self.assertIn("body", queued[0])
         self.assertTrue(self.store.delivered("notes", later["seq"], "role:worker"))
-        # The later event admits a fresh opening where the old stub's body can
-        # now fit, upgrading that notice to ordinary body delivery.
+        self.assertFalse(self.store.delivered("notes", written["seq"], "role:worker"))
+        self.assertEqual(self.store.pending("notes", "role:worker")["count"], 1)
+        self.assertFalse(queue_facts.due(self.project, "worker"))
+        # A later opening with room can still deliver the noticed body.
+        prompts.clear()
+        self.dispatch(CappedDriver(reader, cap=65536))
+        queued = json.loads(prompts[-1])["queues"][0]["messages"]
+        self.assertEqual([row["id"] for row in queued], [written["id"]])
+        self.assertIn("body", queued[0])
         self.assertTrue(self.store.delivered("notes", written["seq"], "role:worker"))
         self.assertFalse(queue_facts.due(self.project, "worker"))
 

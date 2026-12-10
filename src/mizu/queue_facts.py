@@ -192,7 +192,9 @@ def opening(project, role_name: str) -> list[dict]:
     budget stub without spending read bytes; only due, readable bodies are
     embedded, each once and never one already delivered to the reader. Exact
     ``refs`` ids stay visible; ``message_read`` retrieves any omitted body. A
-    queue that cannot be read is listed with its error instead of a count.
+    queue that cannot be read is listed with its error instead of a count. An
+    opening prioritizes messages without valid retrieval notices; noticed
+    messages remain pending and appear when no unnoticed message takes the view.
     """
     store = project.kernel_queues
     message_limit = project.config.limits.queue_opening_messages
@@ -203,7 +205,8 @@ def opening(project, role_name: str) -> list[dict]:
     actor = principal(role_name)
     for name in readable(project.config, role_name):
         try:
-            facts = store.pending(name, actor, newest=message_limit)
+            facts = store.pending(name, actor, newest=message_limit,
+                                  prefer_unnoticed=True)
         except (Denied, OSError, ValueError) as exc:
             rows.append({"queue": name, "error": str(exc)[:512]})
             continue
