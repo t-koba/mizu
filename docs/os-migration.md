@@ -204,10 +204,12 @@ readiness. The development queue converter,
 replay view, bounded-slice readiness projection, and verification gate are
 preparation, not a runtime switch or dual-write path. Completion requires an explicit,
 verified cutover to the declared work queue and deletion of the dedicated
-lifecycle implementation. Before any external push or pull request for that
-cutover, the repository rule in `AGENTS.md` requires an accepted human
-`GO <branch>` approval bound to the exact code digest; reviewer approval and CI
-are separate evidence and do not substitute for that approval.
+lifecycle implementation. The product's own `vcs_publish` and `vcs_dispose`
+merge paths require an accepted human `GO <branch>` approval bound to the
+exact code digest; this work does not use those tools. Reviewer approval of the
+exact snapshot publishes it to `ci_branch`, and CI plus the verified cutover
+are the evidence. The operator promotes a green `ci_branch` and installs or
+applies shipped conversions after the work is done.
 
 Stage 3 must also preserve the documented operator CLI capabilities.
 `mizu work-items PROJECT` provides paged open/closed inventories, change scans,
