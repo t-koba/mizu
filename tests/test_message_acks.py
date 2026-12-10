@@ -110,7 +110,7 @@ class MessageAckTests(Fixture):
         self.assertTrue(ctx.handle("finish", dict(FINISH, ack_events=[token(large)]))["sealed"])
         self.assertEqual(self.acks(), [])  # finish intent alone is not success
 
-    def test_opening_embedded_source_and_selection_settle_with_other_family(self):
+    def test_opening_omits_delivered_source_and_exact_read_settles_with_other_family(self):
         refs = [self.seed(id=n * 32)["id"] for n in ("2", "1")]
         src = self.seed(refs=refs)
         for message_id in (*refs, src["id"]):
@@ -125,13 +125,15 @@ class MessageAckTests(Fixture):
             rows = {row["queue"]: row["messages"] for row in prompt["queues"]}
             self.assertNotIn("source", rows)
             nested = rows["thread"][0]["refers"][0]
-            self.assertEqual(nested["ack_token"], token(src))
+            self.assertEqual(nested, {"id": src["id"], "body_omitted": "previously_delivered"})
             unselected = self.seed("Not handled")
             self.assertEqual(ctx.handle("message_read", {"id": unselected["id"]})["ack_token"], token(unselected))
+            read = ctx.handle("message_read", {"id": src["id"]})
+            self.assertEqual(read["ack_token"], token(src))
             self.assertEqual(self.acks(), [])
             events = prompt["work_item_events"]
             self.assertEqual(len(events), 1)
-            ctx.handle("finish", dict(FINISH, ack_events=[nested["ack_token"], events[0]["ack_token"]]))
+            ctx.handle("finish", dict(FINISH, ack_events=[read["ack_token"], events[0]["ack_token"]]))
             self.assertEqual(self.acks(), [])
 
         result = self.run_role(act)
