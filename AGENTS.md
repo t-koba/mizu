@@ -26,13 +26,14 @@ and failure behavior. New policy is Markdown/TOML; new mechanism belongs behind
 explicit grants. Work in the current development source; do not stage, promote,
 or deploy a release from a contributor change.
 
-No external publication without recorded human approval: the product's own
-`vcs_publish` and `vcs_dispose` merge paths require an accepted `GO <branch>`
-approval bound to the exact code digest (see `docs/configuration.md`).
-Contributor commits and reviewer-approved snapshots do not call those tools;
-this host's external publisher moves them to `ci_branch` under its own rules.
-Within the product, reviewer approval alone publishes nothing: the GO gate on
-`vcs_publish`/`vcs_dispose` remains the only publication path.
+The product's own `vcs_publish` and `vcs_dispose` merge paths require an
+accepted `GO <branch>` approval bound to the exact code digest (see
+`docs/configuration.md`). These product operations are distinct from the host's
+external publisher: contributor commits and reviewer-approved snapshots do not
+call them, and the host moves approved snapshots to `ci_branch` under its own
+rules. Within the product, reviewer approval alone publishes nothing; the
+product's `vcs_publish`/`vcs_dispose` paths remain subject to their configured
+grants and exact-digest GO gate.
 
 Operator tasks — deployment, credentials, scheduling, promotion — are out of
 scope for this file. See `docs/setup.md`, `docs/operations.md`,

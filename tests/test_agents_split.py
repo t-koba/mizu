@@ -34,6 +34,12 @@ class AgentsSplitTests(unittest.TestCase):
         text = AGENTS.read_text(encoding="utf-8")
         self.assertIn("contributors working on Mizu itself", text)
         self.assertIn(
+            "The product's own `vcs_publish` and `vcs_dispose` merge paths require",
+            text)
+        self.assertIn("approval bound to the exact code digest", text)
+        self.assertIn("host moves approved snapshots to `ci_branch` under its own",
+                      text)
+        self.assertNotIn(
             "No external publication without recorded human approval", text)
         self.assertIn("GO <branch>", text)
 
