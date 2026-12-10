@@ -2919,6 +2919,25 @@ outside_fact_digest = {type = "digest"}
         self.assertEqual(conflict.stdout, "")
         self.assertIn("cannot be combined", conflict.stderr)
 
+        views = (("--open-request-result", opened_id),
+                 ("--item", opened_item, "--open-requests"))
+        before_retirement = [self.view(*args) for args in views]
+        with retired_store(self.project):
+            retired = [self.view(*args) for args in views]
+        def stable(output):
+            def strip(value):
+                if isinstance(value, dict):
+                    return {key: strip(item) for key, item in value.items() if key != "request_view_at"}
+                if isinstance(value, list):
+                    return [strip(item) for item in value]
+                return value
+            return strip(json.loads(output))
+
+        for args, current, after in zip(views, before_retirement, retired):
+            with self.subTest(args=args):
+                self.assertEqual(after.returncode, current.returncode, after.stderr)
+                self.assertEqual(stable(after.stdout), stable(current.stdout))
+
     def test_open_request_views_scope_refusal_checks_to_found_thread(self):
         queue = self.configure_open_request_queues()
         requests = VIEW.work_open_requests

@@ -813,8 +813,9 @@ Store-retirement tests separately run the queue-backed consumers with the
 dedicated `work-items` directory moved aside. The covered set is terminal rows
 and the receipt plan/report pipeline (including `work_view.py --terminal-rows`
 and `work_receipts.py --plan`), the default, `--item`, advisory `--changes`,
-`--catalog` and `--catalog-summary` views, object-wait liveness and resolution
-planning, code-change resolution planning, attested
+`--catalog` and `--catalog-summary` views, exact open-request result and item
+request views, object-wait liveness and resolution planning, code-change
+resolution planning, attested
 completion projection, and ready selection for `deadline`, `object_resolved`
 and `code_change` waits. Each returns the same supported result from the
 captured queue messages and snapshots. This is consumer independence from the
