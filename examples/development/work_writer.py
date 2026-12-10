@@ -112,6 +112,13 @@ def _normalized_wait(wait: object) -> dict:
         "a work-item wait must be a deadline, code_change or object_resolved wait")
 
 
+def _previous_delivery(previous: dict):
+    """Decode the carried binding, if the view represents one."""
+    if "delivery_schema" not in previous:
+        return None
+    return work_view.delivery_value(previous)
+
+
 def append_seed(queue, schema: dict, *, actor: str, idempotency_key: str,
                 title: str, origin: str | None = None,
                 description: str | None = None, scope: str | None = None,
@@ -213,7 +220,7 @@ def append_transition(queue, schema: dict, *, previous: dict,
         "updated_at": _stamp(now),
         "reason": reason,
         "delivery_schema": 1,
-        "delivery": None,
+        "delivery": _previous_delivery(previous),
     }
     if "body" in previous:
         record["description"] = previous["body"]
@@ -592,6 +599,9 @@ def append_wait(queue, schema: dict, *, previous: dict,
         record["description"] = previous["body"]
     if "scope" in previous:
         record["scope"] = previous["scope"]
+    if "delivery_schema" in previous:
+        record["delivery_schema"] = 1
+        record["delivery"] = _previous_delivery(previous)
     payload = json.dumps(normalized, ensure_ascii=False, sort_keys=True,
                          separators=(",", ":"), allow_nan=False)
     body = chain_body(record, item, expected_rev, "wait", schema,
@@ -655,7 +665,7 @@ def append_blocked(queue, schema: dict, *, previous: dict,
         "reason": reason,
         "updated_at": _stamp(now),
         "delivery_schema": 1,
-        "delivery": None,
+        "delivery": _previous_delivery(previous),
     }
     if "body" in previous:
         record["description"] = previous["body"]

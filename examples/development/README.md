@@ -548,7 +548,8 @@ nothing here specially.
   `root=` and retained pairs. `append_transition(...,
   previous=..., previous_event_id=..., expected_rev=..., status=..., ...)`
   appends one nonterminal doing/open transition from the replayed predecessor,
-  references that exact live event, and uses the converter's body rules.
+  references that exact live event, uses the converter's body rules, and
+  preserves any delivery binding the item already carries.
   `append_binding(...)` appends one doing-to-doing retained-snapshot delivery
   from a trusted `{id, code_digest}` projection, with the store's delivery
   object and scope digest; retaining and publishing the snapshot stays the

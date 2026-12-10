@@ -144,6 +144,101 @@ class WorkWriterTests(DevelopmentWorkFixture):
         self.assertEqual(retry["message"], binding["message"])
         self.assertEqual(retry["record"], binding["record"])
 
+    def test_nonterminal_transitions_preserve_delivery_binding(self):
+        stored_seed = self.project.work_items.create(
+            actor="worker", idempotency_key="delivery-carry",
+            title="Delivery carry", description="Delivery carry description",
+            scope="Delivery carry scope",
+        )["record"]["work_item"]
+        stored_doing = self.project.work_items.transition(
+            stored_seed["id"], expected_rev=1, status="doing", actor="worker")
+        snapshot = self.make_snapshot("delivery-carry-run")
+        stored_binding = bind_delivery(self.project, stored_seed["id"],
+                                       snapshot["id"], expected_rev=2)
+
+        seed = work_writer.append_seed(
+            self.project.kernel_queues, SCHEMA, actor="worker",
+            idempotency_key="delivery-carry", title="Delivery carry",
+            description="Delivery carry description",
+            scope="Delivery carry scope", now=stored_seed["created_at"])
+        previous = work_view.project(self.messages(), SCHEMA)[0]
+        doing = work_writer.append_transition(
+            self.project.kernel_queues, SCHEMA, previous=previous,
+            previous_event_id=seed["message"]["id"], expected_rev=1,
+            status="doing", actor="worker", now=stored_doing["updated_at"])
+        previous = work_view.project(self.messages(), SCHEMA)[0]
+        binding = work_writer.append_binding(
+            self.project.kernel_queues, SCHEMA, previous=previous,
+            previous_event_id=doing["message"]["id"], expected_rev=2,
+            actor="worker",
+            snapshot={"id": snapshot["id"],
+                      "code_digest": snapshot["code_digest"]},
+            now=stored_binding["updated_at"])
+
+        lookup = lambda key: ({"id": snapshot["id"], "code_digest": snapshot["code_digest"]}
+                              if key == snapshot["id"] else None)
+        stored_open = self.project.work_items.transition(
+            stored_seed["id"], expected_rev=3, status="open",
+            actor="worker", reason="Release held work")
+        previous = work_view.project(self.messages(), SCHEMA,
+                                     snapshot_lookup=lookup)[0]
+        opened = work_writer.append_transition(
+            self.project.kernel_queues, SCHEMA, previous=previous,
+            previous_event_id=binding["message"]["id"], expected_rev=3,
+            status="open", actor="worker", reason="Release held work",
+            now=stored_open["updated_at"])
+        expected = next(message["body"] for message in convert_work.chain_plan(
+            self.project.root, stored_seed["id"], SCHEMA)[1]
+            if message["body"]["kind"] == "transition"
+            and message["body"]["rev"] == 4)
+        self.assertEqual(opened["message"]["body"], expected)
+
+        stored_resume = self.project.work_items.transition(
+            stored_seed["id"], expected_rev=4, status="doing", actor="worker",
+            reason="Resume held work")
+        previous = work_view.project(self.messages(), SCHEMA,
+                                     snapshot_lookup=lookup)[0]
+        resumed = work_writer.append_transition(
+            self.project.kernel_queues, SCHEMA, previous=previous,
+            previous_event_id=opened["message"]["id"], expected_rev=4,
+            status="doing", actor="worker", reason="Resume held work",
+            now=stored_resume["updated_at"])
+        expected = next(message["body"] for message in convert_work.chain_plan(
+            self.project.root, stored_seed["id"], SCHEMA)[1]
+            if message["body"]["kind"] == "transition"
+            and message["body"]["rev"] == 5)
+        self.assertEqual(resumed["message"]["body"], expected)
+
+        deadline = "2036-01-01T00:00:00+00:00"
+        stored_blocked = self.project.work_items.transition(
+            stored_seed["id"], expected_rev=5, status="blocked",
+            actor="worker", reason="Blocked held work",
+            wait={"kind": "deadline", "at": deadline})
+        previous = work_view.project(self.messages(), SCHEMA,
+                                     snapshot_lookup=lookup)[0]
+        blocked = work_writer.append_blocked(
+            self.project.kernel_queues, SCHEMA, previous=previous,
+            previous_event_id=resumed["message"]["id"], expected_rev=5,
+            actor="worker", reason="Blocked held work",
+            wait={"kind": "deadline", "at": deadline},
+            now=stored_blocked["updated_at"])
+        _, messages = convert_work.chain_plan(
+            self.project.root, stored_seed["id"], SCHEMA)
+        expected = next(message["body"] for message in messages
+                        if message["body"]["kind"] == "transition"
+                        and message["body"]["rev"] == 6)
+        expected_wait = next(message["body"] for message in messages
+                             if message["body"]["kind"] == "wait"
+                             and message["body"]["rev"] == 6)
+        body = dict(blocked["message"]["body"])
+        self.assertEqual(body.pop("wait"), expected_wait["body"])
+        self.assertEqual(body, expected)
+
+        view = work_view.project(self.messages(), SCHEMA,
+                                 snapshot_lookup=lookup)[0]
+        self.assertEqual((view["rev"], view["status"]), (6, "blocked"))
+        self.assertEqual(json.loads(view["delivery"]), stored_binding["delivery"])
+
     def test_delivery_binding_refuses_invalid_requests_before_append(self):
         stored_seed = self.project.work_items.create(
             actor="worker", idempotency_key="binding-invalid", title="Binding invalid",
