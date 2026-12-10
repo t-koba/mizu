@@ -5,7 +5,6 @@ import hashlib
 import io
 import json
 import os
-import shutil
 import sys
 import tempfile
 import tomllib
@@ -14,7 +13,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import support  # noqa: F401  (puts src on the path)
-from support import DevelopmentWorkFixture, bind_delivery
+from support import DevelopmentWorkFixture, bind_delivery, retired_store
 from mizu import work_item_events
 from mizu.project import Project
 
@@ -440,16 +439,9 @@ class ConvertedChainReceiptTests(DevelopmentWorkFixture):
 
             before_code, before_rows = terminal_rows()
             before_plan_code, before_plan = plan(before_rows)
-            store_directory = self.project.root / "work-items"
-            retired_directory = self.project.root / "work-items-retired"
-            store_directory.rename(retired_directory)
-            try:
+            with retired_store(self.project):
                 after_code, after_rows = terminal_rows()
                 after_plan_code, after_plan = plan(after_rows)
-            finally:
-                if store_directory.exists():
-                    shutil.rmtree(store_directory)
-                retired_directory.rename(store_directory)
 
         self.assertEqual((before_code, after_code), (0, 0))
         self.assertEqual(after_rows, before_rows)
@@ -748,13 +740,8 @@ class ConvertedChainReceiptTests(DevelopmentWorkFixture):
         self.assertEqual(len(before[1]["receipts"]), 3)
         self.assertTrue(before[2]["supported"])
 
-        store_directory = self.project.root / "work-items"
-        retired_directory = self.project.root / "work-items-retired"
-        store_directory.rename(retired_directory)
-        try:
+        with retired_store(self.project):
             after = pipeline()
-        finally:
-            retired_directory.rename(store_directory)
 
         self.assertEqual(after, before)
         self.assertEqual(after[2]["roles"]["worker"]["acknowledged_count"], 1)

@@ -11,7 +11,6 @@ import importlib.util
 import io
 import json
 import os
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -23,7 +22,7 @@ from types import SimpleNamespace
 from unittest.mock import call, patch
 
 import support  # noqa: F401  (puts src on the path)
-from support import DevelopmentWorkFixture, bind_delivery, capture_main
+from support import DevelopmentWorkFixture, bind_delivery, capture_main, retired_store
 from mizu.cli import main as cli_main
 from mizu.config import load
 from mizu.errors import Denied
@@ -384,13 +383,8 @@ class WorkView(DevelopmentWorkFixture):
         self.assertEqual(result.returncode, 0, result.stderr)
         rows = self.messages()
 
-        store_directory = self.project.root / "work-items"
-        retired_directory = self.project.root / "work-items-retired"
-        store_directory.rename(retired_directory)
-        try:
+        with retired_store(self.project):
             views = VIEW.project(rows, SCHEMA)
-        finally:
-            retired_directory.rename(store_directory)
 
         self.assertEqual(len(views), 1)
         view = views[0]
@@ -710,15 +704,8 @@ class WorkView(DevelopmentWorkFixture):
                 "--current-snapshot", snapshot["id"])
         before = self.view(*args)
         self.assertEqual(before.returncode, 0, before.stderr)
-        store_directory = self.project.root / "work-items"
-        retired_directory = self.project.root / "work-items-retired"
-        store_directory.rename(retired_directory)
-        try:
+        with retired_store(self.project):
             after = self.view(*args)
-        finally:
-            if store_directory.exists():
-                shutil.rmtree(store_directory)
-            retired_directory.rename(store_directory)
 
         self.assertEqual(after.returncode, 0, after.stderr)
         self.assertEqual(after.stderr, "")
@@ -750,16 +737,9 @@ class WorkView(DevelopmentWorkFixture):
         self.assertEqual((before_liveness.returncode, before_planning.returncode), (0, 0),
                          before_liveness.stderr + before_planning.stderr)
 
-        store_directory = self.project.root / "work-items"
-        retired_directory = self.project.root / "work-items-retired"
-        store_directory.rename(retired_directory)
-        try:
+        with retired_store(self.project):
             after_liveness = self.view(*liveness)
             after_planning = self.view(*planning)
-        finally:
-            if store_directory.exists():
-                shutil.rmtree(store_directory)
-            retired_directory.rename(store_directory)
 
         for before, after in ((before_liveness, after_liveness),
                               (before_planning, after_planning)):

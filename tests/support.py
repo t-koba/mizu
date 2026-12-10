@@ -199,6 +199,22 @@ def seed_terminal_delegation_fixture(store, job_id, token, result):
         store._save(state)
 
 
+@contextlib.contextmanager
+def retired_store(project):
+    """Move the dedicated work-item store aside and restore it afterwards."""
+    directory = project.root / "work-items"
+    retired = project.root / "work-items-retired"
+    if retired.exists():
+        raise AssertionError("a previous retired work-item store was not restored")
+    directory.rename(retired)
+    try:
+        yield
+    finally:
+        if directory.exists():
+            shutil.rmtree(directory)
+        retired.rename(directory)
+
+
 def bind_delivery(project, item_id, snapshot_id, *, expected_rev=1):
     """Record the two explicit lifecycle revisions needed by completion fixtures."""
     store = project.work_items

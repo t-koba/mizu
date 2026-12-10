@@ -3,14 +3,13 @@ import copy
 import datetime as dt
 import hashlib
 import os
-import shutil
 import subprocess
 import sys
 import tomllib
 from pathlib import Path
 from unittest.mock import patch
 
-from support import DevelopmentWorkFixture, Fixture, bind_delivery
+from support import DevelopmentWorkFixture, Fixture, bind_delivery, retired_store
 from mizu.kernel.queue_query import query_queue
 
 DEVELOPMENT = Path(__file__).resolve().parents[1] / "examples" / "development"
@@ -129,16 +128,9 @@ class DeadlineReadyProjectionParityTests(Fixture):
         self.assertFalse(projected["runtime_parity"])
         self.assertFalse(projected["source_coverage_proved"])
 
-        store_directory = self.project.root / "work-items"
-        retired_directory = self.project.root / "work-items-retired"
-        store_directory.rename(retired_directory)
-        try:
+        with retired_store(self.project):
             retired = project_ready(catalog, role=f"role:{ROLE}", capacity_limit=1,
                                     limit=10, current_time=current_time)
-        finally:
-            if store_directory.exists():
-                shutil.rmtree(store_directory)
-            retired_directory.rename(store_directory)
         self.assertEqual(retired, projected)
 
 
@@ -199,18 +191,11 @@ class CodeChangeReadyProjectionParityTests(Fixture):
         self.assertFalse(projected["runtime_parity"])
         self.assertFalse(projected["source_coverage_proved"])
 
-        store_directory = self.project.root / "work-items"
-        retired_directory = self.project.root / "work-items-retired"
-        store_directory.rename(retired_directory)
-        try:
+        with retired_store(self.project):
             retired = project_ready(
                 catalog, role=f"role:{ROLE}", capacity_limit=1, limit=10,
                 current_snapshot_id=self.SNAPSHOT_ID, snapshot_lookup=snapshot_lookup,
                 writer_roles=frozenset({ROLE, "reviewer"}))
-        finally:
-            if store_directory.exists():
-                shutil.rmtree(store_directory)
-            retired_directory.rename(store_directory)
         self.assertEqual(retired, projected)
 
     def test_pending_single_writer_wait_is_held_open_like_store(self):
@@ -383,15 +368,8 @@ class ObjectReadyProjectionParityTests(DevelopmentWorkFixture):
                 writer_roles=frozenset({ROLE}))
 
         before = projected()
-        store_directory = self.project.root / "work-items"
-        retired_directory = self.project.root / "work-items-retired"
-        store_directory.rename(retired_directory)
-        try:
+        with retired_store(self.project):
             after = projected()
-        finally:
-            if store_directory.exists():
-                shutil.rmtree(store_directory)
-            retired_directory.rename(store_directory)
 
         self.assertEqual(after, before)
         self.assertEqual([(row["id"], row["status"]) for row in after["items"]],
