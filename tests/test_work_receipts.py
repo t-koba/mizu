@@ -143,6 +143,23 @@ class ReceiptSummaryTests(unittest.TestCase):
         self.assertEqual(result["roles"]["reviewer"]["pending"],
                          [f"work_item:{ITEM}:4"])
 
+    def test_non_terminal_kinds_refuse_the_report(self):
+        for body in (
+            {key: value for key, value in payload().items() if key != "kind"},
+            payload() | {"kind": "item"},
+            payload() | {"kind": "wait"},
+        ):
+            with self.subTest(kind=body.get("kind")):
+                with self.assertRaises(work_receipts.ReceiptError):
+                    work_receipts.identity(body)
+                result = work_receipts.report([terminal(body)], [], roles())
+                self.assertFalse(result["supported"])
+                self.assertEqual(result["coverage"], "incomplete")
+
+    def test_completion_kind_is_a_terminal_event(self):
+        body = payload() | {"kind": "completion"}
+        self.assertEqual(work_receipts.identity(body), f"work_item:{ITEM}:4")
+
     def test_invalid_payload_and_subscription_refuse(self):
         with self.assertRaises(work_receipts.ReceiptError):
             work_receipts.build_receipt("worker", payload(status="doing"), ACK)

@@ -72,6 +72,8 @@ def identity(payload: object) -> str:
         raise ReceiptError("terminal payload has an invalid revision")
     if status not in ACTIONS:
         raise ReceiptError("terminal payload is not done or dropped")
+    if payload.get("kind") not in ("transition", "completion"):
+        raise ReceiptError("terminal payload is not a terminal event")
     return f"{SOURCE}:{item}:{rev}"
 
 
