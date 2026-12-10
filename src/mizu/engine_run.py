@@ -107,6 +107,11 @@ def _fit_queues_to_driver_cap(context, driver, decoded, prompt):
 
     opening_queues = decoded.get("queues", [])
     cap = getattr(driver, "PROMPT_LIMIT_BYTES", None)
+    # Retrieval-notice bindings for exact prompt-budget stubs in the handed
+    # prompt. Captured before trimming so no omitted body is reread; only the
+    # handoff settlement records them, never preview or preflight.
+    notice_bindings: dict = {}
+    context._prompt_budget_notice_bindings = notice_bindings
     if type(cap) is not int or cap <= 0:
         tokens = context.message_acks.opening(context, opening_queues)
         return (json.dumps(decoded, ensure_ascii=False) if tokens else prompt), tokens
@@ -175,8 +180,24 @@ def _fit_queues_to_driver_cap(context, driver, decoded, prompt):
                 continue
             before = size(slot)
             stale_token = slot.get("ack_token")
+            # Capture the exact binding before the body is dropped, so the
+            # handoff can record a retrieval notice without rereading it.
+            notice_binding = None
+            message_id = slot.get("id")
+            queue = slot.get("queue")
+            seq = slot.get("seq")
+            if (isinstance(message_id, str) and isinstance(queue, str)
+                    and type(seq) is int):
+                refs = slot.get("refs") if isinstance(slot.get("refs"), list) else []
+                notice_binding = {
+                    "queue": queue, "seq": seq, "id": message_id,
+                    "body_digest": digest(canonical(slot["body"])),
+                    "refs_digest": digest(canonical(refs)),
+                }
             if not queue_facts.omit_body_for_prompt_budget(slot):
                 continue
+            if notice_binding is not None:
+                notice_bindings[message_id] = notice_binding
             current += size(slot) - before
             _release_body_token(stale_token)
             if current <= cap:
@@ -608,6 +629,13 @@ class EngineRunMixin:
                     try:
                         queue_facts.deliver_opening(project, role_name, opening_queues,
                                                     context.run_dir.name)
+                    except (Denied, OSError, ValueError):
+                        pass
+                    try:
+                        queue_facts.record_prompt_notices(
+                            project, role_name, opening_queues,
+                            getattr(context, "_prompt_budget_notice_bindings", {}),
+                            context.run_dir.name)
                     except (Denied, OSError, ValueError):
                         pass
                     try:

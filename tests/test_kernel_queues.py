@@ -1801,12 +1801,19 @@ class QueueStoreTests(unittest.TestCase):
 
     def test_retirement_buckets_avoid_queue_names_and_replay_legacy_intents(self):
         root = self.root / "retire-queue-name"
-        declarations = {**DECLARATIONS, "retire": {"write": ["host"], "read": ["host"]}}
+        declarations = {**DECLARATIONS, "retire": {"write": ["host"], "read": ["host", "role:alpha"]}}
         store = QueueStore(root, parse_queues(declarations))
         for bucket in queue_module._RETIRE_BUCKETS:
             with self.subTest(bucket=bucket), self.assertRaises(ConfigError):
                 parse_queues({bucket: {"write": ["host"], "read": ["host"]}})
         retire_message = store.append("retire", {}, "host", now=NOW)
+        store.record_prompt_notice(
+            "retire", retire_message["seq"], "role:alpha", "unit-retire",
+            id=retire_message["id"],
+            body_digest=digest(canonical(retire_message["body"])),
+            refs_digest=digest(canonical(retire_message["refs"])), now=NOW)
+        retire_notice = store._notice_path("retire", retire_message["seq"], "role:alpha")
+        self.assertTrue(retire_notice.exists())
         note = store.append("notes", {}, "host", now=NOW)
         unrelated = store.append("notes", {}, "host", now=NOW)
         self.assertEqual(store.message(retire_message["id"], "host"), retire_message)
@@ -1826,6 +1833,7 @@ class QueueStoreTests(unittest.TestCase):
         self.assertEqual(store._reconcile_retirements(limit=1), 1)
         self.assertFalse(store._retire_pending(note["id"]))
         self.assertEqual(store.message(retire_message["id"], "host"), retire_message)
+        self.assertTrue(retire_notice.exists())
         self.assertEqual(store.message(unrelated["id"], "role:alpha"), unrelated)
         self.assertFalse((root / "queues" / "notes" / "messages"
                           / f"{note['seq']:020d}.json").exists())

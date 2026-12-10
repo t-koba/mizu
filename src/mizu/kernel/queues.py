@@ -4,6 +4,7 @@ Layout under the project root:
   queues/<queue>/messages/<seq:020d>.json  immutable messages, create-only
   queues/<queue>/head.json                 last assigned sequence (derived)
   queues/<queue>/delivery/<seq:020d>/<principal>.json  create-only delivery facts
+  queues/<queue>/prompt_notice/<seq:020d>/<principal>.json  retrieval notice for a handed prompt-budget stub
   queues/<queue>/skip/<principal>.json     derived delivered runs and deadline gates
   queues/<queue>/{cursors,woken}/          legacy reader state converted on first use
   queues/delivery-migration.json           one-time cursor/woken conversion marker
@@ -80,6 +81,8 @@ PAGE_DEFAULT = 64
 MAX_REFS = 512
 #: Fits MAX_REFS exact (id, queue, seq) retired-ref pins plus pointer fields.
 MAX_ID_POINTER_BYTES = MAX_REFS * 128 + 512
+#: Fixed identity and digest fields bound each prompt-budget retrieval notice.
+MAX_PROMPT_NOTICE_BYTES = 512
 MAX_RETENTION_SCAN = 256
 #: Sequence positions backfilled per scoped query while holding the queue lock.
 MAX_QUERY_INDEX_SCAN = 64
@@ -102,6 +105,7 @@ AUTHORITY = re.compile(r"(?:author|role:(?:\*|[a-z][a-z0-9_-]{0,62})|host|operat
 _ID = re.compile(r"[0-9a-f]{32}\Z")
 _DIGEST = re.compile(r"[0-9a-f]{64}\Z")
 _DELIVERY_KEYS = frozenset({"unit", "at"})
+_NOTICE_KEYS = frozenset({"id", "body_digest", "refs_digest", "at", "unit"})
 _REMOVED_KEYS = frozenset({"by", "at", "id"})
 _BOUND_REMOVED_KEYS = _REMOVED_KEYS | {"binding"}
 _LEGACY_REMOVAL_BINDING_KEYS = frozenset({"author", "body_digest", "refs_digest"})
@@ -121,7 +125,7 @@ _LEGACY_RETIRE_BUCKET = "retire"
 # documented root entries in place while draining only its other entries.
 _QUEUE_ROOT_ENTRIES = frozenset({
     "cursors", "dead-0", "dead-1", "dead.json", "delivery", "head.json",
-    "messages", "operation.json", "operations", "pruned", "query-key.json",
+    "messages", "operation.json", "operations", "prompt_notice", "pruned", "query-key.json",
     "query-generation.json", "query-fence-key.json",
     "query-index.sqlite3", "query-index.sqlite3-journal",
     "removed", "replaced", "retain.json", "skip", "woken",
@@ -2505,7 +2509,192 @@ class QueueStore:
         # Every fact write extends the derived runs; callers hold the queue
         # lock, so the index and the facts it summarizes move together.
         self._extend_skip(queue, seq, actor)
+        # A body delivery supersedes any prompt-budget retrieval notice for
+        # the same message and reader: the notice never counts as delivery.
+        try:
+            self._notice_path(queue, seq, actor).unlink(missing_ok=True)
+            _parent = self._notice_path(queue, seq, actor).parent
+            try:
+                _parent.rmdir()
+            except OSError:
+                pass
+            else:
+                try:
+                    sync_dir(_parent.parent)
+                except Exception:
+                    pass
+        except (Denied, ValueError, RecursionError, OSError):
+            pass
         return record
+
+    def _notice_dir(self, queue: str, seq: int) -> Path:
+        if type(seq) is not int or seq < 1:
+            raise Denied("delivery sequence must be positive")
+        return self.root / self._relative(queue, "prompt_notice", f"{seq:020d}")
+
+    def _notice_path(self, queue: str, seq: int, actor: str) -> Path:
+        return self._notice_dir(queue, seq) / (self._actor(actor).replace(":", "_") + ".json")
+
+    def _notice(self, queue: str, seq: int, actor: str) -> dict | None:
+        """One retrieval-notice fact, or None when absent; corrupt never suppresses."""
+        actor = self._actor(actor)
+        name = self._relative(queue, "prompt_notice", f"{seq:020d}",
+                              actor.replace(":", "_") + ".json")
+        try:
+            stored = self._retention_json(name, "Corrupt prompt-budget notice",
+                                          MAX_PROMPT_NOTICE_BYTES)
+        except (Denied, LimitExceeded, ValueError, RecursionError):
+            return None
+        if stored is None:
+            return None
+        try:
+            if (not isinstance(stored, Mapping) or set(stored) != _NOTICE_KEYS):
+                return None
+            _id(stored["id"], "notice message id")
+            for key in ("body_digest", "refs_digest"):
+                value = stored[key]
+                if not isinstance(value, str) or not _DIGEST.fullmatch(value):
+                    return None
+            _instant(stored["at"], "notice time")
+            unit = stored["unit"]
+            if (not isinstance(unit, str) or len(unit) > _DELIVERY_UNIT_MAX
+                    or "\x00" in unit):
+                return None
+        except (Denied, ValueError, RecursionError):
+            return None
+        return dict(stored)
+
+    def _has_valid_prompt_notice(self, queue: str, seq: int, actor: str, message: Mapping) -> bool:
+        """Whether a stored notice names this exact live body and suppresses its wake."""
+        try:
+            stored = self._notice(queue, seq, actor)
+        except (Denied, ValueError, RecursionError, OSError):
+            return False
+        if stored is None:
+            return False
+        try:
+            if stored["id"] != message.get("id"):
+                return False
+            body = message.get("body")
+            refs = message.get("refs")
+            if not isinstance(body, dict) or not isinstance(refs, list):
+                return False
+            if stored["body_digest"] != digest(canonical(body)):
+                return False
+            if stored["refs_digest"] != digest(canonical(refs)):
+                return False
+        except (Denied, ValueError, RecursionError):
+            return False
+        return True
+
+    def record_prompt_notice(self, queue: str, seq: int, actor: str, unit: str, *,
+                             id: str, body_digest: str, refs_digest: str, now=None) -> dict | None:
+        """Record that a prompt-budget stub for ``seq`` was handed to ``actor``.
+
+        The notice suppresses only the repeat wake for that exact unchanged
+        stub; it never counts as delivery and carries no acknowledgement.
+        The opening already supplied the exact digests, so this records
+        without rereading the omitted body: ``due`` validates the stored
+        digests against the live message, so stale or corrupt bindings fail
+        open. A later body handoff or read supersedes it via ``_write_delivery``.
+        """
+        declaration = self._grant(queue, actor, write=False)
+        if type(seq) is not int or seq < 1:
+            raise Denied("delivery sequence must be positive")
+        _id(id, "notice message id")
+        for value in (body_digest, refs_digest):
+            if not isinstance(value, str) or not _DIGEST.fullmatch(value):
+                raise Denied("Invalid notice digest")
+        if (not isinstance(unit, str) or len(unit) > _DELIVERY_UNIT_MAX
+                or "\x00" in unit):
+            raise Denied("delivery unit must be a bounded string")
+        stamp = _instant(now, "now") if now is not None else _instant(clock(), "now")
+        with self._locked():
+            if seq > self._head(declaration.name):
+                raise Denied("notice sequence is beyond the queue head")
+            # No second body read: the handed opening already supplied the
+            # exact digests. Only pin that the stored body still exists so no
+            # notice sidecar can be created after concurrent retirement;
+            # ``due`` validates the stored digests against the live message,
+            # so a changed or corrupt binding simply never suppresses the wake.
+            body_path = self._body_path(declaration.name, seq)
+            try:
+                entry = body_path.lstat()
+            except FileNotFoundError:
+                raise Denied("No message for retrieval notice") from None
+            except OSError as exc:
+                raise Denied("Unsafe or unavailable message path") from exc
+            if not stat.S_ISREG(entry.st_mode) or entry.st_nlink != 1:
+                raise Denied("Corrupt queue message")
+            if body_path.parent.is_symlink() or body_path.parent.parent.is_symlink():
+                raise Denied("Unsafe queue message path")
+            if self._delivery(declaration.name, seq, actor) is not None:
+                # Already delivered: the body fact supersedes any notice.
+                try:
+                    self._notice_path(declaration.name, seq, actor).unlink(missing_ok=True)
+                except OSError:
+                    pass
+                return None
+            at = stamp.isoformat(timespec="seconds")
+            record = {"id": id, "body_digest": body_digest, "refs_digest": refs_digest,
+                      "at": at, "unit": unit}
+            if len(canonical(record)) > MAX_PROMPT_NOTICE_BYTES:
+                raise Denied("Retrieval notice exceeds its format bound")
+            path = self._notice_path(declaration.name, seq, actor)
+            try:
+                existing = self._notice(declaration.name, seq, actor)
+            except (Denied, ValueError, RecursionError, OSError):
+                existing = None
+            if existing is not None and dict({k: existing[k] for k in ("id", "body_digest", "refs_digest")}) == {"id": id, "body_digest": body_digest, "refs_digest": refs_digest}:
+                return existing
+            # Bound principals per message like delivery facts; a corrupt
+            # directory fails closed without writing.
+            try:
+                parent = path.parent
+                if self._present(parent):
+                    if parent.is_symlink() or not parent.is_dir():
+                        raise Denied("Corrupt notice directory")
+                    entries = []
+                    for entry in parent.iterdir():
+                        if len(entries) >= DELIVERY_MAX_PRINCIPALS:
+                            raise Denied("Notice directory exceeds its bound")
+                        if (entry.is_symlink() or not entry.is_file()
+                                or not entry.name.endswith(".json")):
+                            raise Denied("Corrupt notice record")
+                        entries.append(entry)
+                    if len(entries) >= DELIVERY_MAX_PRINCIPALS and not self._present(path):
+                        raise Denied("Notice directory exceeds its bound")
+                else:
+                    mkdir(parent)
+            except Denied:
+                raise
+            except OSError as exc:
+                raise Denied("Cannot record retrieval notice") from exc
+            if existing is not None:
+                atomic_write(path, canonical(record))
+                sync_dir(path.parent.parent)
+            else:
+                self._write_once(path, record)
+            return record
+
+    def _remove_prompt_notices(self, queue: str, seq: int) -> None:
+        """Remove one message's bounded notice directory with its message."""
+        directory = self._notice_dir(queue, seq)
+        if not self._present(directory):
+            return
+        if directory.is_symlink() or not directory.is_dir():
+            raise Denied("Corrupt notice directory")
+        entries = []
+        for entry in directory.iterdir():
+            if len(entries) >= DELIVERY_MAX_PRINCIPALS:
+                raise Denied("Notice directory exceeds its bound")
+            if entry.is_symlink() or not entry.is_file() or not entry.name.endswith(".json"):
+                raise Denied("Corrupt notice record")
+            entries.append(entry)
+        for entry in entries:
+            entry.unlink()
+        directory.rmdir()
+        sync_dir(directory.parent)
 
     def _skip_path(self, queue: str, actor: str) -> Path:
         return (self.root / self._relative(queue, "skip")
@@ -2783,12 +2972,14 @@ class QueueStore:
     def due(self, queue: str, actor: str, *, now=None) -> bool:
         """Whether a due, wake-eligible message awaiting delivery wakes ``actor``.
 
-        Delivery facts are the only reader state: a message wakes a reader once,
-        when it is delivered. Besides the queue's ``wake`` list, a reply wakes
-        the author of the message it refers to (see ``_wakes``), so a thread
-        reaches whoever started it. An undelivered message stays read-pending;
-        it just does not wake again. Read-only: no lock, no delivery, no body
-        or index write.
+        Delivery facts are the reader state that ends a wake; a handed
+        prompt-budget stub additionally records a retrieval notice bound to
+        the exact body so the same unchanged stub does not wake again. The
+        notice never counts as delivery. Besides the queue's ``wake`` list,
+        a reply wakes the author of the message it refers to (see ``_wakes``),
+        so a thread reaches whoever started it. An undelivered message stays
+        read-pending; it just does not wake again. Read-only: no lock, no
+        delivery, no body or index write.
         """
         declaration = self._grant(queue, actor, write=False)
         stamp = _instant(now, "now") if now is not None else _instant(clock(), "now")
@@ -2808,6 +2999,14 @@ class QueueStore:
                 return False  # head-of-line: a read stops here too
             if (self._wakes(declaration, message, actor)
                     and self._awaits(declaration.name, seq, actor)):
+                # A handed prompt-budget stub suppresses only its own repeat
+                # wake while the exact body is unchanged; it never counts as
+                # delivery and never hides a changed or corrupt body.
+                try:
+                    if self._has_valid_prompt_notice(declaration.name, seq, actor, message):
+                        continue
+                except (Denied, ValueError, RecursionError, OSError):
+                    pass
                 return True
         return False
 
@@ -3590,6 +3789,7 @@ class QueueStore:
         if intent.get("pruned", False):
             self._expire_query_keys(queue, seq, seq)
         self._remove_delivery(queue, seq)
+        self._remove_prompt_notices(queue, seq)
         self._remove_skip(queue, seq)
         by = self._replaced_by(queue, seq)
         if by is not None:

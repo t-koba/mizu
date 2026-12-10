@@ -2,9 +2,11 @@
 
 The facts are counts and selected due messages of each declared queue the role
 may read; nothing here interprets a message or names a queue. Delivery facts
-are the only reader state: a due message wakes a role until it is delivered,
-and a dispatched unit records delivery for every message its serialized
-opening actually showed.
+are the reader state that ends a wake: a due message wakes a role until it
+is delivered, and a dispatched unit records delivery for every message its
+serialized opening actually showed. A handed prompt-budget stub additionally
+records a retrieval notice bound to the exact body and references so the same
+stub does not wake again; the notice never counts as delivery.
 Readiness admits a role when a queue that wakes it has a due message that has
 not been delivered to it yet.
 """
@@ -115,6 +117,59 @@ def deliver_opening(project, role_name: str, rows: list[dict], unit: str) -> Non
         for message in row["messages"]:
             credit(message, row["queue"])
 
+
+def record_prompt_notices(project, role_name: str, rows: list[dict], bindings: dict, unit: str) -> None:
+    """Record retrieval notices for exact prompt-budget stubs in a handed opening.
+
+    Only stubs actually serialized into the dispatched prompt are recorded;
+    preview and preflight work never reaches here. Each notice is bound to the
+    exact stub id/body digest/refs digest captured before trimming, so a
+    changed or corrupt body never stays wake-suppressed. The notice never
+    counts as delivery and carries no acknowledgement; a later body handoff
+    or read supersedes it via delivery. Failures never fail dispatch.
+    """
+    if not isinstance(bindings, dict) or not bindings:
+        return
+    store = project.kernel_queues
+    actor = principal(role_name)
+
+    def notice(message: dict, default_queue) -> None:
+        if not isinstance(message, dict):
+            return
+        queue = message.get("queue", default_queue)
+        if not isinstance(queue, str):
+            queue = default_queue
+        if message.get("body_omitted") == PROMPT_BUDGET_OMISSION:
+            binding = bindings.get(message.get("id")) if isinstance(message.get("id"), str) else None
+            if isinstance(binding, dict):
+                bound_queue = binding.get("queue", message.get("queue", default_queue))
+                seq = binding.get("seq", message.get("seq"))
+                message_id = binding.get("id", message.get("id"))
+                body_digest = binding.get("body_digest")
+                refs_digest = binding.get("refs_digest")
+                if (isinstance(bound_queue, str) and type(seq) is int
+                        and isinstance(message_id, str) and isinstance(body_digest, str)
+                        and isinstance(refs_digest, str)
+                        and message.get("queue", bound_queue) == bound_queue
+                        and message.get("seq", seq) == seq
+                        and message.get("id") == message_id):
+                    try:
+                        store.record_prompt_notice(bound_queue, seq, actor, unit, id=message_id,
+                                                   body_digest=body_digest, refs_digest=refs_digest)
+                    except (Denied, OSError, ValueError):
+                        pass
+        refers = message.get("refers")
+        if isinstance(refers, list):
+            for referred in refers:
+                notice(referred, queue)
+
+    for row in rows:
+        if not isinstance(row.get("queue"), str) or not isinstance(row.get("messages"), list):
+            continue
+        for message in row["messages"]:
+            if not isinstance(message, dict):
+                continue
+            notice(message, row["queue"])
 
 def opening(project, role_name: str) -> list[dict]:
     """Project due queue messages for one role's unit opening.

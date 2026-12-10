@@ -2,6 +2,7 @@
 import dataclasses
 import json
 from types import SimpleNamespace
+from unittest.mock import patch
 
 import support  # noqa: F401
 from support import Fixture, ScriptDriver
@@ -104,7 +105,12 @@ class PromptBudgetTrimTests(QueuePromptBudgetFixture):
         units = 0
         seen_bodyful = []
         saw_stub = False
-        while queue_facts.due(self.project, "worker"):
+        def _pending_total():
+            return sum(self.store.pending(name, "role:worker")["count"]
+                       for name in ("answers", "notes"))
+        # Explicit (non-event) units still drain after prompt-budget notices
+        # suppress the repeat event wake: notices never hide pending bodies.
+        while _pending_total() > 0:
             expected = {name: self.store.pending(name, "role:worker")["count"]
                         for name in ("answers", "notes")}
             prompts.clear()
@@ -197,6 +203,183 @@ class PromptBudgetTrimTests(QueuePromptBudgetFixture):
         self.assertEqual(read["body"], {"title": "only", "body": "z" * 900})
         self.assertTrue(self.store.delivered("notes", written["seq"], "role:worker"))
         # The consumed wake does not continue.
+        self.assertFalse(queue_facts.due(self.project, "worker"))
+
+    def test_event_trigger_stub_notice_suppresses_repeat_wake(self):
+        # Reproduction: 5,000-byte cap, one large body, three consecutive
+        # event-triggered runs once all launched the identical seq-1 stub.
+        written = self.store.append("notes", {"title": "only", "body": "z" * 900}, "operator")
+        prompts = []
+
+        def reader(ctx, prompt, profile=None):
+            prompts.append(prompt)
+            ctx.handle("finish", dict(FINISH))
+
+        cap = 5000
+        first = Engine(self.config, driver=CappedDriver(reader, cap=cap)).run(
+            self.project, "worker", event_trigger=True)
+        self.assertNotIn("skipped", first)
+        self.assertEqual(len(prompts), 1)
+        self.assertLessEqual(len(prompts[0].encode("utf-8")), cap)
+        stub = json.loads(prompts[0])["queues"][0]["messages"][0]
+        self.assertEqual(stub["id"], written["id"])
+        self.assertEqual(stub["queue"], "notes")
+        self.assertEqual(stub["seq"], written["seq"])
+        self.assertEqual(stub.get("body_omitted"), "prompt_budget")
+        self.assertNotIn("body", stub)
+        # A stub carries no acknowledgement and no delivery credit.
+        self.assertNotIn("ack_token", stub)
+        self.assertFalse(self.store.delivered("notes", written["seq"], "role:worker"))
+        # The handed stub suppresses only its own repeat event wake.
+        self.assertFalse(queue_facts.due(self.project, "worker"))
+        self.assertEqual(self.store.pending("notes", "role:worker")["count"], 1)
+        # Two further event triggers must not launch: same unchanged stub.
+        for _ in range(2):
+            calls = []
+            def _reader(ctx, prompt, profile=None, _calls=calls):
+                _calls.append(prompt)
+                ctx.handle("finish", dict(FINISH))
+            result = Engine(self.config, driver=CappedDriver(_reader, cap=cap)).run(
+                self.project, "worker", event_trigger=True)
+            self.assertEqual(result.get("skipped"), "no-event")
+            self.assertEqual(calls, [])
+            self.assertFalse(self.store.delivered("notes", written["seq"], "role:worker"))
+            self.assertFalse(queue_facts.due(self.project, "worker"))
+        # A later message still wakes the reader; the old stub notice does not
+        # hide a new due message in the same queue.
+        later = self.store.append("notes", {"title": "later", "body": "small"}, "operator")
+        self.assertTrue(queue_facts.due(self.project, "worker"))
+        prompts.clear()
+        result = Engine(self.config, driver=CappedDriver(reader, cap=65536)).run(
+            self.project, "worker", event_trigger=True)
+        self.assertNotIn("skipped", result)
+        queued = json.loads(prompts[-1])["queues"][0]["messages"]
+        later_row = next(row for row in queued if row["id"] == later["id"])
+        self.assertIn("body", later_row)
+        self.assertTrue(self.store.delivered("notes", later["seq"], "role:worker"))
+        # The later event admits a fresh opening where the old stub's body can
+        # now fit, upgrading that notice to ordinary body delivery.
+        self.assertTrue(self.store.delivered("notes", written["seq"], "role:worker"))
+        self.assertFalse(queue_facts.due(self.project, "worker"))
+
+    def test_notice_upgrades_to_body_delivery_on_read_and_handoff(self):
+        # A notice is not delivery; an exact read retrieves and credits it.
+        written = self.store.append("notes", {"title": "only", "body": "z" * 900}, "operator")
+        prompts = []
+        offered = []
+
+        def reader(ctx, prompt, profile=None):
+            prompts.append(prompt)
+            offered.append({source.id for source in ctx.message_acks.offered.values()})
+            ctx.handle("finish", dict(FINISH))
+
+        self.dispatch(CappedDriver(reader, cap=5000))
+        self.assertEqual(len(prompts), 1)
+        stub = json.loads(prompts[0])["queues"][0]["messages"][0]
+        self.assertEqual(stub.get("body_omitted"), "prompt_budget")
+        self.assertNotIn("ack_token", stub)
+        self.assertEqual(offered[-1], set())
+        self.assertFalse(self.store.delivered("notes", written["seq"], "role:worker"))
+        self.assertFalse(queue_facts.due(self.project, "worker"))
+        # Exact retrieval still works and records real body delivery.
+        read = self.context().handle("message_read", {"id": written["id"]})
+        self.assertEqual(read["body"], {"title": "only", "body": "z" * 900})
+        self.assertTrue(self.store.delivered("notes", written["seq"], "role:worker"))
+        self.assertFalse(queue_facts.due(self.project, "worker"))
+        # A corrupt binding never suppresses the wake again.
+        second = self.store.append("notes", {"title": "two", "body": "q" * 900}, "operator")
+        prompts.clear()
+        self.dispatch(CappedDriver(reader, cap=5000))
+        self.assertEqual(json.loads(prompts[-1])["queues"][0]["messages"][0].get("body_omitted"),
+                         "prompt_budget")
+        self.assertFalse(queue_facts.due(self.project, "worker"))
+        notice_path = self.store._notice_path("notes", second["seq"], "role:worker")
+        raw = json.loads(notice_path.read_text())
+        raw["body_digest"] = "0" * 64
+        notice_path.write_text(json.dumps(raw))
+        self.assertTrue(queue_facts.due(self.project, "worker"))
+        # A later bodyful handoff supersedes the notice as real delivery.
+        prompts.clear()
+        self.dispatch(CappedDriver(reader, cap=65536))
+        handed = json.loads(prompts[-1])["queues"][0]["messages"][0]
+        self.assertIn("body", handed)
+        self.assertEqual(handed["body"], {"title": "two", "body": "q" * 900})
+        self.assertTrue(self.store.delivered("notes", second["seq"], "role:worker"))
+        self.assertFalse(notice_path.exists())
+        self.assertFalse(queue_facts.due(self.project, "worker"))
+
+    def test_bodyful_threaded_message_with_stub_records_notice(self):
+        # Regression: notice() recursed through ``refers`` using a ``queue``
+        # variable only assigned in the stub/binding branch. A handed opening
+        # with a bodyful threaded message plus any bindings raised
+        # UnboundLocalError before the stub was recorded.
+        first = self.store.append("notes", {"title": "a", "body": "x"}, "operator")
+        second = self.store.append("notes", {"title": "b", "body": "y"}, "operator")
+        stored_second = self.store._message("notes", second["seq"])
+        bindings = {second["id"]: {
+            "queue": "notes", "seq": second["seq"], "id": second["id"],
+            "body_digest": digest(canonical(stored_second["body"])),
+            "refs_digest": digest(canonical(stored_second["refs"])),
+        }}
+        rows = [{"queue": "notes", "count": 2, "more": False, "through": 2, "messages": [
+            {"id": first["id"], "queue": "notes", "seq": first["seq"],
+             "refs": [second["id"]], "body": {"title": "a", "body": "x"},
+             "refers": [{"id": second["id"], "queue": "notes",
+                         "seq": second["seq"],
+                         "body": {"title": "b", "body": "y"}}]},
+            {"id": second["id"], "queue": "notes", "seq": second["seq"],
+             "refs": [], "body_omitted": "prompt_budget"},
+        ]}]
+        # Must not raise UnboundLocalError; the stub notice is recorded.
+        queue_facts.record_prompt_notices(self.project, "worker", rows, bindings,
+                                          "unit-threaded")
+        notice_path = self.store._notice_path("notes", second["seq"], "role:worker")
+        self.assertTrue(notice_path.exists())
+        stored = self.store._notice("notes", second["seq"], "role:worker")
+        self.assertIsNotNone(stored)
+        self.assertEqual(stored["id"], second["id"])
+        # A notice never counts as delivery.
+        self.assertFalse(self.store.delivered("notes", second["seq"], "role:worker"))
+
+    def test_removal_retires_prompt_notice_directory(self):
+        # Retention/removal must retire the bounded notice directory with the
+        # message: absent is fine, but no orphan sidecar may survive.
+        written = self.store.append("notes", {"title": "only", "body": "z" * 900},
+                                    "operator")
+        stored = self.store._message("notes", written["seq"])
+        self.store.record_prompt_notice(
+            "notes", written["seq"], "role:worker", "unit-retire",
+            id=written["id"],
+            body_digest=digest(canonical(stored["body"])),
+            refs_digest=digest(canonical(stored["refs"])))
+        notice_dir = self.store._notice_dir("notes", written["seq"])
+        notice_path = self.store._notice_path("notes", written["seq"], "role:worker")
+        self.assertTrue(notice_path.exists())
+        self.assertTrue(notice_dir.is_dir())
+        # Same shared cleanup as explicit removal: retention pruning retires
+        # delivery facts, notices and skip runs with the body.
+        message = self.store._message("notes", written["seq"])
+        self.store._remove_message("notes", written["seq"], message)
+        self.assertFalse(notice_path.exists())
+        self.assertFalse(notice_dir.exists())
+
+    def test_record_notice_does_not_reread_omitted_body(self):
+        # The handed opening already supplied exact digests; recording must
+        # not reread the omitted body. ``due`` still validates against the
+        # live message so stale bindings fail open.
+        written = self.store.append("notes", {"title": "only", "body": "z" * 900},
+                                    "operator")
+        stored = self.store._message("notes", written["seq"])
+        body_digest = digest(canonical(stored["body"]))
+        refs_digest = digest(canonical(stored["refs"]))
+        with patch.object(self.store, "_message",
+                          side_effect=AssertionError("must not reread omitted body")):
+            record = self.store.record_prompt_notice(
+                "notes", written["seq"], "role:worker", "unit-no-reread",
+                id=written["id"], body_digest=body_digest, refs_digest=refs_digest)
+        self.assertIsNotNone(record)
+        self.assertEqual(record["id"], written["id"])
+        self.assertFalse(self.store.delivered("notes", written["seq"], "role:worker"))
         self.assertFalse(queue_facts.due(self.project, "worker"))
 
     def test_preflight_rejection_before_handoff_credits_nothing(self):
