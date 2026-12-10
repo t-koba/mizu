@@ -114,8 +114,8 @@ class WorkSmokeReferenceProjection(unittest.TestCase):
         }).decode("utf-8"))
         dropped = "wi_" + "c" * 32
         self.seed(dropped, [self.ids["e"]])
+        # A worker-authored live drop is terminal; no duplicate completion follows.
         self.append("transition", dropped, status="dropped", reason="No longer needed")
-        self.append("completion", dropped, status="dropped", reason="No longer needed")
 
         catalog = self.queue_catalog()
         self.assertIsNone(catalog["item_filter"])
