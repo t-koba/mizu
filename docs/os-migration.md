@@ -825,19 +825,22 @@ doing-to-doing retained-snapshot delivery binding built from a trusted snapshot
 projection, one same-revision deadline,
 code-change, object-resolution, outside-fact, CI or proposal wait overlay on a
 doing item, one doing-to-blocked transition carrying any of those waits in the same
-message, one transition resolving an inline blocked code-change, object or
-outside-fact wait with its exact proof bundle, and one dropped transition that
-is its own completion. Object resolution evidence is the replayed terminal
-digest of the queue's target projection; the store's record digest does not
-transfer to the queue. Outside-fact resolution evidence names the exact
-host/operator message in the waited queue; the reader verifies its author,
-body and availability. CI waits carry trusted receipt/snapshot projections and
-normalized check sets; proposal waits carry a trusted publication and exact
-head/base endpoints. Receipt-routed wait resolution remains store-backed.
+message, one transition resolving an inline blocked code-change, object,
+outside-fact or receipt-routed wait with its exact proof bundle, and one
+dropped transition that is its own completion. Object resolution evidence is
+the replayed terminal digest of the queue's target projection; the store's
+record digest does not transfer to the queue. Outside-fact resolution evidence
+names the exact host/operator message in the waited queue; the reader verifies
+its author, body and availability. CI waits carry trusted receipt/snapshot
+projections and normalized check sets; proposal waits carry a trusted
+publication and exact head/base endpoints. Receipt-routed resolution evidence
+is {result_id, observed_at, detail}; the result id is appended as the second
+reference and replay verifies the exact host result row, wait binding and
+delivery time.
 Exact retries return the committed queue timestamp;
 transition or blocked reasons use the store's nonblank 4000-character rule;
-receipt-routed waits, target history and cycles, snapshot retention and
-retirement at the revision ceiling remain store-backed.
+result production/source truth, target history and cycles, snapshot retention
+and retirement at the revision ceiling remain store-backed.
 The reader already accepts a terminal transition carrying its proof bundle in
 that same event and replays it as the archive transition plus completion pair;
 it also accepts a worker-authored dropped transition as its own completion,

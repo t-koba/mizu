@@ -298,10 +298,12 @@ class DevelopmentWorkFixture(Fixture):
         from mizu.project import Project
         policy = (ROOT / "examples/development/queues.toml").read_text(encoding="utf-8")
         work = policy[policy.index("[queues.work]"):policy.index("[queues.work_open_requests]")]
+        results = policy[policy.index("[queues.work_wait_results]"):
+                         policy.index("[queues.work_catalog]")]
         config = self.file.read_text(encoding="utf-8")
         start = config.index("[queues.work]")
         end = config.index("[queues.notices]", start)
-        self.file.write_text(config[:start] + work + config[end:], encoding="utf-8")
+        self.file.write_text(config[:start] + work + results + config[end:], encoding="utf-8")
         self.config = load(self.file)
         self.project = Project(self.config, self.project.name)
 

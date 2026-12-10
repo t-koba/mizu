@@ -761,6 +761,29 @@ def _checked_resolution_evidence(wait: dict, evidence: object) -> dict:
             raise ConversionError(
                 "outside-fact resolution requires its exact queue and message")
         return evidence
+    if kind in ("ci", "publication_ci", "proposal_merged"):
+        result_id = evidence.get("result_id")
+        if (set(evidence) != {"result_id", "observed_at", "detail"}
+                or not isinstance(result_id, str)
+                or MESSAGE_ID.fullmatch(result_id) is None):
+            raise ConversionError(
+                "wait-result resolution requires exactly result_id, observed_at and detail")
+        try:
+            timestamp(evidence.get("observed_at"), "wait-result observation")
+            detail = evidence.get("detail")
+            if (not isinstance(detail, dict)
+                    or any(not isinstance(key, str) for key in detail)):
+                raise ConversionError(
+                    "wait-result detail must be a JSON object with string keys")
+            encoded = canonical(detail)
+        except ConversionError:
+            raise
+        except (TypeError, ValueError, RecursionError, UnicodeError) as exc:
+            raise ConversionError(
+                "wait-result detail is not canonical JSON: " + str(exc)) from None
+        if len(encoded) > 131072:
+            raise ConversionError("wait-result detail exceeds its declared bound")
+        return evidence
     subject = wait.get("subject")
     if (set(evidence) != {"event", "digest", "rev", "state"}
             or not isinstance(subject, dict)
@@ -782,13 +805,14 @@ def append_resolution(queue, schema: dict, *, previous: dict,
                       evidence: dict, now: str | None = None) -> dict:
     """Resolve one inline blocked wait as a single open transition.
 
-    Only locally observable code-change, object and outside-fact waits are
-    accepted. The caller supplies the exact evidence projection: a changed
-    published snapshot for code_change, the replayed terminal digest of the
-    queue projection for an object subject, or the exact queue and message id
-    of the outside-fact observation. The writer validates shape and wait
-    binding; target history, cycles and snapshot retention stay the store's
-    authority.
+    Code-change, object, outside-fact and receipt-routed waits are accepted.
+    The caller supplies the exact evidence projection: a changed published
+    snapshot for code_change, the replayed terminal digest of the queue
+    projection for an object subject, the exact queue and message id of the
+    outside-fact observation, or {result_id, observed_at, detail} for a
+    ci/publication_ci/proposal_merged result. The writer validates shape and
+    wait binding; result truth, target history, cycles and snapshot retention
+    stay the store's authority.
     """
     if not isinstance(previous, dict):
         raise ConversionError("invalid previous work item")
@@ -803,9 +827,10 @@ def append_resolution(queue, schema: dict, *, previous: dict,
         raise ConversionError("wait resolutions require a blocked item")
     wait = previous.get("wait")
     if not isinstance(wait, dict) or wait.get("kind") not in (
-            "code_change", "object_resolved", "outside_fact"):
+            "code_change", "object_resolved", "outside_fact",
+            "ci", "publication_ci", "proposal_merged"):
         raise ConversionError(
-            "only code-change, object or outside-fact waits can be resolved locally")
+            "only code-change, object, outside-fact or receipt waits can be resolved locally")
     if type(expected_rev) is not int or expected_rev < 1:
         raise ConversionError("previous work-item revision is invalid")
     if previous.get("rev") != expected_rev:
@@ -864,6 +889,8 @@ def append_resolution(queue, schema: dict, *, previous: dict,
     refs = [previous_event_id]
     if wait["kind"] == "outside_fact":
         refs.append(evidence["message_id"])
+    elif wait["kind"] in ("ci", "publication_ci", "proposal_merged"):
+        refs.append(evidence["result_id"])
     message = queue.append(
         "work", body, "role:" + actor, refs=refs,
         id=_message_id(item, record["rev"], "transition"),

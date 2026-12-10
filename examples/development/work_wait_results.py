@@ -38,8 +38,16 @@ _MESSAGE_FIELDS = {"queue", "seq", "id", "author", "at", "deliver_at", "refs", "
 def _wait_binding(event: object, holder: str) -> tuple[dict, dict]:
     body = event.get("body") if isinstance(event, dict) else None
     if (not isinstance(body, dict) or event.get("queue") != "work"
-            or event.get("removed", False) is not False or body.get("kind") != "wait"
-            or not isinstance(body.get("body"), str)):
+            or event.get("removed", False) is not False):
+        raise ValueError("result requires an exact work wait event")
+    if body.get("kind") == "wait":
+        if not isinstance(body.get("body"), str):
+            raise ValueError("result requires an exact work wait event")
+        encoded_wait = body["body"]
+    elif (body.get("kind") == "transition" and body.get("status") == "blocked"
+          and isinstance(body.get("wait"), str)):
+        encoded_wait = body["wait"]
+    else:
         raise ValueError("result requires an exact work wait event")
     item, event_id, rev = body.get("item"), event.get("id"), body.get("rev")
     if (not isinstance(item, str) or not _ITEM.fullmatch(item)
@@ -49,7 +57,7 @@ def _wait_binding(event: object, holder: str) -> tuple[dict, dict]:
             or holder != _HOLDER or body.get("holder", holder) != holder):
         raise ValueError("invalid work wait binding")
     try:
-        wait = loads_finite(body["body"])
+        wait = loads_finite(encoded_wait)
         wait_digest = digest(canonical(wait))
     except (ValueError, RecursionError):
         raise ValueError("invalid work wait JSON") from None

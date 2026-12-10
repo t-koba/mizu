@@ -51,7 +51,8 @@ nothing here specially.
   neither is a worker acknowledgement of a declared result. Superseded sources
   produce no result or wake, and neither helper changes work state. The
   preparation-only replay proof accepts a terminal result on the exact current
-  wait when a worker writes a resolution transition referencing that result.
+  wait when a worker writes a resolution transition referencing that result;
+  the live writer now emits that same transition for an inline blocked wait.
   A worker that resolves a wait writes its transition first, with compact
   `{result_id, observed_at, detail}` evidence and refs to the exact wait and
   result, then includes the result's ack token in finish. The host helper
