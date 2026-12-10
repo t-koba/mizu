@@ -13,7 +13,9 @@ from mizu.kernel import QueueStore, parse_queues
 from mizu.kernel.queue_query import query_queue
 
 DEVELOPMENT = Path(__file__).resolve().parents[1]
-with patch.object(sys, "path", [str(DEVELOPMENT), *sys.path]):
+with patch.object(sys, "path", [str(DEVELOPMENT),
+                                str(Path(__file__).resolve().parent),
+                                *sys.path]):
     import convert_work
     from work_completion_evidence import VERIFIED_SNAPSHOT
     from work_object_liveness import observe_object_wait
