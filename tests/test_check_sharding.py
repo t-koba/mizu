@@ -57,11 +57,20 @@ def write_fixture(root):
 class TestIdShardTests(unittest.TestCase):
     def test_all_discovered_ids_partition_exactly_once_in_discovery_order(self):
         # Discovery only: running these thousands of cases would be a full gate.
-        loader = unittest.TestLoader()
+        loader = CHILD.ShardLoader()
         suite = loader.discover(str(ROOT / 'tests'))
         self.assertEqual(loader.errors, [])
         cases = list(CHILD.test_cases(suite))
         ids = [CHILD.stable_test_id(test) for test in cases]
+        change_view_ids = [identifier for identifier in ids
+                           if identifier.startswith('test_work_view_changes.')]
+        expected_change_view_ids = [
+            CHILD.stable_test_id(test) for test in CHILD.test_cases(
+                unittest.TestLoader().discover(
+                    str(ROOT / 'examples' / 'development' / 'tests'),
+                    pattern='test_work_view_changes.py'))]
+        self.assertGreater(len(expected_change_view_ids), 0)
+        self.assertEqual(change_view_ids, expected_change_view_ids)
         self.assertGreater(len(ids), 3800)
         self.assertNotIn('unknown_test', ids)
         self.assertEqual(len(ids), len(set(ids)))

@@ -20,8 +20,10 @@ parent bounds/validates them and fails generically when failures cannot be
 read. Timings are evidence only and never change the gate outcome. A killed
 child leaves its last start without a stop, which the parent reports as an
 unfinished entry with elapsed duration at child exit/timeout. Unittest's own
-progress/error display is sanitized too; arbitrary output from tests still streams normally. Discovery and verbosity
-match `unittest discover -s tests -v`. Repeated `--test-id` runs an explicit
+progress/error display is sanitized too; arbitrary output from tests still
+streams normally. The gate discovers `tests/` plus the maintained development
+change-view suite, with verbosity matching `unittest discover -s tests -v`.
+Repeated `--test-id` runs an explicit
 stable-ID set instead of discovery; `--test-shard INDEX [--test-shard-count COUNT]`
 partitions either set by SHA-256, preserving order and fixtures.
 `--test-timings PATH` records bounded timing evidence with a local monotonic origin.
@@ -119,15 +121,30 @@ def select_shard(suite, shard, shard_count=DEFAULT_SHARD_COUNT):
 
 
 class ShardLoader(unittest.TestLoader):
-    def __init__(self, shard, shard_count=DEFAULT_SHARD_COUNT):
+    def __init__(self, shard=None, shard_count=DEFAULT_SHARD_COUNT):
         super().__init__()
-        self._select = partial(select_shard, shard=shard, shard_count=shard_count)
+        self._select = (None if shard is None else
+                        partial(select_shard, shard=shard, shard_count=shard_count))
 
     def discover(self, *args, **kwargs):
-        return self._select(super().discover(*args, **kwargs))
+        suite = super().discover(*args, **kwargs)
+        start_dir = kwargs.get('start_dir', args[0] if args else None)
+        pattern = kwargs.get('pattern', args[1] if len(args) > 1 else None)
+        if (start_dir is not None and pattern in (None, 'test*.py')
+                and Path(start_dir).resolve() == (ROOT / 'tests').resolve()):
+            # Include the maintained development change-view suite once, under
+            # its existing module name so stable IDs remain unchanged.
+            extra_loader = unittest.TestLoader()
+            extra = extra_loader.discover(
+                str(ROOT / 'examples' / 'development' / 'tests'),
+                pattern='test_work_view_changes.py')
+            suite.addTests(extra)
+            self.errors.extend(extra_loader.errors)
+        return suite if self._select is None else self._select(suite)
 
     def loadTestsFromNames(self, names, module=None):
-        return self._select(super().loadTestsFromNames(names, module))
+        suite = super().loadTestsFromNames(names, module)
+        return suite if self._select is None else self._select(suite)
 
 
 WRAPPER_TRACE_TEST = ('test_install_ci.InstallWrapperCITests.'
@@ -351,14 +368,16 @@ def main():
 
         if args.test_id:
             sys.path.insert(0, str(Path.cwd() / 'tests'))
+            if any(name.partition('.')[0] == 'test_work_view_changes'
+                   for name in args.test_id):
+                sys.path.insert(0, str(ROOT / 'examples' / 'development' / 'tests'))
             unittest_args = [sys.argv[0], *args.test_id, '-v']
         else:
             unittest_args = [sys.argv[0], 'discover', '-s', 'tests', '-v']
         if args.fail_fast:
             unittest_args.append('-f')
         unittest.main(module=None, argv=unittest_args, testRunner=Runner,
-                      testLoader=(unittest.defaultTestLoader if args.test_shard is None
-                                  else ShardLoader(args.test_shard, args.test_shard_count)))
+                      testLoader=ShardLoader(args.test_shard, args.test_shard_count))
 
 
 if __name__ == '__main__':
