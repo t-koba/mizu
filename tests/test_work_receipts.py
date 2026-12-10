@@ -22,6 +22,7 @@ SCHEMA = tomllib.loads(
 sys.path.insert(0, str(ROOT / "examples" / "development"))
 import convert_work
 import work_receipts
+import work_view
 
 ITEM = "wi_" + "a" * 32
 ACK = "2026-12-10T00:00:00+00:00"
@@ -264,15 +265,22 @@ class ConvertedChainReceiptTests(DevelopmentWorkFixture):
             and row["body"]["status"] == "done"
             and row["body"]["rev"] == record["rev"])
         self.assertEqual(item_event["creator"], "worker")
-        receipt = work_receipts.build_receipt("worker", terminal_body, ACK)
+        queue_rows = [
+            {"seq": index + 1, "id": message["id"], "author": "host", "at": ACK,
+             "queue": "work", "removed": False, "body": message["body"],
+             "refs": message.get("refs", [])}
+            for index, message in enumerate(messages)]
+        produced = work_view.terminal_rows(
+            queue_rows, SCHEMA,
+            snapshot_lookup=lambda snapshot_id: self.project.snapshots.binding(snapshot_id))
+        self.assertEqual(produced, [{"payload": terminal_body, "creator": "worker"}])
+        receipt = work_receipts.build_receipt("worker", produced[0]["payload"], ACK)
         subscriptions = {
             "worker": {"actions": ["done"], "sources": "own"},
             "reviewer": {"actions": ["done"], "sources": "any"},
             "reporter": {"actions": ["dropped"], "sources": "any"},
         }
-        result = work_receipts.report(
-            [{"payload": terminal_body, "creator": item_event["creator"]}],
-            [receipt], subscriptions)
+        result = work_receipts.report(produced, [receipt], subscriptions)
         self.assertTrue(result["supported"])
         event = f"work_item:{seed['id']}:{record['rev']}"
         self.assertEqual(result["roles"]["worker"]["acknowledged"], [event])

@@ -246,7 +246,10 @@ delivery stays a separate read fact. The schema and reader are defined in userla
 compact UTF-8 JSON terminal body, labels its result
 `replayed_terminal_events_only` with `source_coverage_proved=false`, and
 writes nothing. Its read-only CLI takes bounded terminal, receipt and role
-JSON/JSONL inputs and exits nonzero when the report is unsupported. The host write point
+JSON/JSONL inputs and exits nonzero when the report is unsupported. The same replay
+exposes `work_view.terminal_rows`, which yields the exact terminal payload and seed
+creator for a sealed or legacy chain; an inventory-only closed projection has no exact
+terminal event and yields no row. The host write point
 belongs to the finish path and is not part of this evidence slice. The
 queue-backed
 `examples/development/work_view.py` is a read-only proof reader, not a

@@ -1785,6 +1785,43 @@ def project(messages, schema=None, *, snapshot_lookup: FactLookup | None = None,
     return views
 
 
+def terminal_rows(messages, schema=None, *, snapshot_lookup: FactLookup | None = None,
+                  message_lookup: FactLookup | None = None) -> list[dict]:
+    """Return exact terminal payloads and seed creators for receipt matching.
+
+    Only a selected lifecycle chain yields a row: an inventory-only closed
+    projection has no exact terminal transition or retirement completion and
+    is omitted. A terminal transition is preferred over its same-revision
+    completion proof; a retirement completion is the terminal event when the
+    last stored revision is not itself terminal. Reopened items are open and
+    contribute no row. The seed ``creator`` is carried unchanged, or null when
+    the chain predates that field.
+    """
+    views, _, selected_events, _ = _replay(
+        messages, declaration() if schema is None else schema,
+        snapshot_lookup=snapshot_lookup, message_lookup=message_lookup,
+        include_selected_events=True)
+    rows = []
+    for view in views:
+        if view.get("status") not in TERMINAL:
+            continue
+        chain = selected_events.get(view.get("item"))
+        if not chain:
+            continue
+        seed = chain[0][1] if chain[0][1].get("kind") == "item" else {}
+        candidates = [
+            body for _, body in chain
+            if body.get("rev") == view["rev"]
+            and body.get("kind") in ("transition", "completion")
+            and body.get("status") == view["status"]]
+        if not candidates:
+            continue
+        body = next((candidate for candidate in candidates
+                     if candidate.get("kind") == "transition"), candidates[-1])
+        rows.append({"payload": dict(body), "creator": seed.get("creator")})
+    return rows
+
+
 def _replay(messages, schema: dict, *, snapshot_lookup: FactLookup | None,
             message_lookup: FactLookup | None,
             include_selected_events: bool = False) -> tuple[list[dict], StateEvents, dict, dict[str, str]]:
