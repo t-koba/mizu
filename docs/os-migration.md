@@ -822,7 +822,8 @@ one nonterminal doing/open transition from an exact replayed predecessor with
 an explicit event reference that preserves any carried delivery binding (a
 blocked predecessor may reopen or resume, clearing its wait without proof), one
 doing-to-doing retained-snapshot delivery binding built from a trusted snapshot
-projection, one same-revision deadline,
+projection and a caller-supplied trusted exact snapshot lookup that confirms its
+id and code digest, one same-revision deadline,
 code-change, object-resolution, outside-fact, CI or proposal wait overlay on a
 doing item, one doing-to-blocked transition carrying any of those waits in the same
 message, one transition resolving an inline blocked code-change, object,
@@ -839,23 +840,26 @@ reference and replay verifies the exact host result row, wait binding and
 delivery time.
 Exact retries return the committed queue timestamp;
 transition or blocked reasons use the store's nonblank 4000-character rule;
-result production/source truth and snapshot retention remain store-backed.
-The writer validates cross-item target history and cycles through a
-caller-supplied trusted exact work-history query; without it object waits fail
-closed. It emits a revision-ceiling retirement as one terminal completion
-without adding a revision; it follows a doing wait overlay when one is present,
-since that overlay is the last event. The store sidecar keeps chain-hash and
+result production/source truth and retained acceptance/publication remain
+store-backed; snapshot existence and code digest are checked through the
+caller-supplied lookup. The writer validates cross-item target history and
+cycles through a caller-supplied trusted exact work-history query; without it
+object waits fail closed. It emits a revision-ceiling retirement as one terminal
+completion without adding a revision; it follows a doing wait overlay when one
+is present, since that overlay is the last event. The store sidecar keeps chain-hash and
 CI-cleanup authority until cutover. An object wait cannot target its own item.
 The reader already accepts a terminal transition carrying its proof bundle in
 that same event and replays it as the archive transition plus completion pair;
 it also accepts a worker-authored dropped transition as its own completion,
 while an archived host chain still requires the separate completion message.
 The live writer now emits inline proof for done: holder attestation validates
-its evidence, and verified snapshot requires a prior live delivery binding plus
-a trusted snapshot projection carrying the id, code digest and verification.
-The writer validates shape and delivery, not the store's completion-policy,
-snapshot-retention or acceptance authorization; the converter still emits the
-separate archive completion message. The queue catalog and its retirement
+its evidence, and verified snapshot requires a prior live delivery binding, a
+trusted snapshot projection carrying the id, code digest and verification, and a
+caller-supplied trusted exact snapshot lookup confirming that id and code digest.
+The writer validates shape, delivery and snapshot existence/code digest, not the
+store's completion-policy, retained-acceptance or publication authorization;
+the converter still emits the separate archive completion message. The queue
+catalog and its retirement
 receipt accept that inline terminal event as the completion, in addition to the
 archive completion message, only when replay admits it: a done transition
 carries proof, a dropped transition is the live worker's own drop (or carries

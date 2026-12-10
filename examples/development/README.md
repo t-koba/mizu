@@ -556,8 +556,10 @@ nothing here specially.
   `append_resolution` instead.
   `append_binding(...)` appends one doing-to-doing retained-snapshot delivery
   from a trusted `{id, code_digest}` projection, with the store's delivery
-  object and scope digest; retaining and publishing the snapshot stays the
-  store's authority until cutover.
+  object and scope digest. It requires a caller-supplied trusted exact snapshot
+  lookup that confirms that id and code digest; without it the binding fails
+  closed, and retaining and publishing the snapshot stays the store's authority
+  until cutover.
   Exact retries of every live append return the committed queue timestamp;
   transition and blocked reasons follow the store's nonblank 4000-character
   rule. `append_wait(...)` accepts a deadline, a code-change digest trusted as
@@ -578,14 +580,17 @@ nothing here specially.
   evidence names the exact message in the waited queue and is appended as the
   second reference; receipt evidence is `{result_id, observed_at, detail}`,
   with the result id appended as the second reference. The reader verifies
-  the source; result production/source truth and snapshot retention stay the
-  store's authority. The writer validates cross-item target history and cycles
+  the source; result production/source truth and retained acceptance/publication
+  stay the store's authority. The writer validates cross-item target history and cycles
   through a caller-supplied trusted exact work-history query; without it object
   waits fail closed, and an object wait cannot target its own item.
   `append_completion(..., evidence=...)` appends one done transition carrying
   a holder-attestation proof bundle; `append_completion(..., snapshot=...)`
   does the same for a verified snapshot, requiring a prior live delivery
-  binding and a trusted `{id, code_digest, verification}` projection. The
+  binding, a trusted `{id, code_digest, verification}` projection and a
+  caller-supplied trusted exact snapshot lookup that confirms the snapshot id
+  and code digest. Retained acceptance receipts and publication stay the
+  store's authority. The
   canonical proof bundle travels in that one message, so no separate completion
   can be lost. `append_drop(...)` appends one dropped transition whose reason is
   the whole retirement; the reader treats a worker-authored dropped transition
@@ -595,9 +600,10 @@ nothing here specially.
   follows a doing wait overlay when one is present, since that overlay is the
   last event. The store sidecar keeps chain-hash and CI-cleanup authority until
   cutover. The
-  writer validates evidence and delivery shape but does not replace the
-  store's completion-policy or snapshot-retention authorization; other wait
-  kinds remain store-backed. The reader applies inline proof, a live
+  writer validates evidence, delivery shape and snapshot existence/code digest
+  but does not replace the store's completion-policy, retained-acceptance or
+  publication authorization; other wait kinds remain store-backed. The reader
+  applies inline proof, a live
   dropped transition, and the archive's transition plus separate completion
   message; the converter still writes the archive pair. It is not wired into
   runtime.

@@ -12,8 +12,9 @@ retirement completion. Each append validates the converter's body rules and
 binds the exact predecessor event; the store remains authoritative until
 cutover. The writer validates cross-item target history and cycles through a
 caller-supplied trusted exact work-history query; without it object waits fail
-closed. Result production/source truth and snapshot retention remain
-store-backed.
+closed. Result production/source truth and retained acceptance/publication
+remain store-backed; the caller's snapshot lookup confirms existence and code
+digest.
 """
 from __future__ import annotations
 
@@ -368,13 +369,14 @@ def append_transition(queue, schema: dict, *, previous: dict,
 def append_binding(queue, schema: dict, *, previous: dict,
                    previous_event_id: str, expected_rev: int, actor: str,
                    snapshot: dict, reason: str | None = None,
-                   now: str | None = None) -> dict:
+                   now: str | None = None, snapshot_lookup=None) -> dict:
     """Bind one retained snapshot to a doing item in the next revision.
 
     ``snapshot`` is a trusted projection carrying exactly ``id`` and
-    ``code_digest``. The delivery object and its scope digest match the store's
-    doing-to-doing binding; retaining and publishing the snapshot stays the
-    store's authority until cutover.
+    ``code_digest``. The caller supplies a trusted exact snapshot lookup; without
+    it the binding fails closed. The delivery object and its scope digest match
+    the store's doing-to-doing binding; retaining and publishing the snapshot
+    stays the store's authority until cutover.
     """
     if not isinstance(previous, dict):
         raise ConversionError("invalid previous work item")
@@ -444,11 +446,13 @@ def append_binding(queue, schema: dict, *, previous: dict,
     work_view.check_live_transition(
         previous, {"author": "role:" + actor}, body)
     work_view.check_transition_effect(previous, body)
-    work_view.checked_delivery_binding(
-        previous, body,
-        snapshot_lookup=lambda key: ({"id": snapshot_id, "code_digest": code_digest}
-                                     if key == snapshot_id else None),
-        author="role:" + actor)
+    if _existing_live_event(queue, item, record["rev"], "transition", actor) is None:
+        fact = _trusted_snapshot(
+            snapshot_lookup, snapshot_id, code_digest, "delivery binding")
+        work_view.checked_delivery_binding(
+            previous, body,
+            snapshot_lookup=lambda key: fact if key == snapshot_id else None,
+            author="role:" + actor)
     message = queue.append(
         "work", body, "role:" + actor, refs=[previous_event_id],
         id=_message_id(item, record["rev"], "transition"),
@@ -463,14 +467,18 @@ def append_completion(queue, schema: dict, *, previous: dict,
                       evidence: dict | None = None,
                       snapshot: dict | None = None,
                       reason: str | None = None,
-                      now: str | None = None) -> dict:
+                      now: str | None = None,
+                      snapshot_lookup=None) -> dict:
     """Append one done transition carrying its completion proof inline.
 
     Exactly one completion source selects the policy: ``evidence`` for holder
     attestation, or ``snapshot`` for verified snapshot. The snapshot projection
     carries ``id``, ``code_digest`` and ``verification`` from a trusted retained
-    snapshot; the prior delivery binding must already name that snapshot and
-    code digest. The queue event is the only completion message.
+    snapshot; a caller-supplied trusted exact snapshot lookup must confirm that
+    snapshot and code digest, or the completion fails closed. The prior delivery
+    binding must already name that snapshot and code digest. The queue event is
+    the only completion message; retained acceptance receipts and publication
+    stay the store's authority.
     """
     if not isinstance(previous, dict):
         raise ConversionError("invalid previous work item")
@@ -522,6 +530,8 @@ def append_completion(queue, schema: dict, *, previous: dict,
         record["smoke_refs"] = previous["smoke_refs"]
     if "checks" in previous:
         record["checks"] = previous["checks"]
+    snapshot_id = None
+    code_digest = None
     if evidence is not None:
         try:
             validate_attestation(evidence)
@@ -575,6 +585,10 @@ def append_completion(queue, schema: dict, *, previous: dict,
     work_view.check_transition_effect(previous, body)
     checked_bundle = work_view.checked_completion_bundle(body)
     work_view.checked_completion_delivery(previous, checked_bundle)
+    if (snapshot_id is not None
+            and _existing_live_event(queue, item, record["rev"], "transition", actor) is None):
+        _trusted_snapshot(snapshot_lookup, snapshot_id, code_digest,
+                          "verified completion")
     message = queue.append(
         "work", body, "role:" + actor, refs=[previous_event_id],
         id=_message_id(item, record["rev"], "transition"),
@@ -750,6 +764,22 @@ def _existing_live_event(queue, item: str, rev: int, kind: str, actor: str):
     except (Denied, OSError, ValueError):
         return None
     return message if isinstance(message, dict) and "body" in message else None
+
+
+def _trusted_snapshot(snapshot_lookup, snapshot_id: str, code_digest: str,
+                      action: str) -> dict:
+    """Return the exact retained snapshot fact, or fail closed."""
+    if not callable(snapshot_lookup):
+        raise ConversionError(f"a {action} requires a trusted snapshot lookup")
+    try:
+        fact = snapshot_lookup(snapshot_id)
+    except Exception:
+        raise ConversionError(f"{action} snapshot is unavailable") from None
+    if not isinstance(fact, dict):
+        raise ConversionError(f"{action} snapshot is missing")
+    if fact.get("id") != snapshot_id or fact.get("code_digest") != code_digest:
+        raise ConversionError(f"{action} snapshot binding mismatch")
+    return fact
 
 
 def _check_object_wait_history(item: str, wait: dict, schema: dict, *,

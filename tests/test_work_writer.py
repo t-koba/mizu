@@ -77,6 +77,12 @@ class WorkWriterTests(DevelopmentWorkFixture):
         self.assertEqual(view["scope"], stored["scope"])
         self.assertEqual(view["created_at"], stored["created_at"])
 
+    def snapshot_lookup(self, key):
+        try:
+            return self.project.snapshots.binding(key)
+        except Exception:
+            return None
+
     def make_snapshot(self, run):
         captured = self.project.snapshots.capture_files(self.project.workspace)
         verification = {"passed": True, "code_digest": captured["code_digest"], "run": run}
@@ -118,12 +124,34 @@ class WorkWriterTests(DevelopmentWorkFixture):
             previous_event_id=seed["message"]["id"], expected_rev=1,
             status="doing", actor="worker", now=stored_doing["updated_at"])
         previous = work_view.project(self.messages(), SCHEMA)[0]
+        before = len(self.messages())
+        common = dict(previous=previous, previous_event_id=doing["message"]["id"],
+                      expected_rev=2, actor="worker",
+                      now=stored_binding["updated_at"],
+                      snapshot={"id": snapshot["id"],
+                                "code_digest": snapshot["code_digest"]})
+        with self.assertRaisesRegex(
+                convert_work.ConversionError,
+                "delivery binding requires a trusted snapshot lookup"):
+            work_writer.append_binding(self.project.kernel_queues, SCHEMA, **common)
+        with self.assertRaisesRegex(
+                convert_work.ConversionError,
+                "delivery binding snapshot is missing"):
+            work_writer.append_binding(
+                self.project.kernel_queues, SCHEMA,
+                snapshot_lookup=lambda key: None, **common)
+        with self.assertRaisesRegex(
+                convert_work.ConversionError,
+                "delivery binding snapshot binding mismatch"):
+            work_writer.append_binding(
+                self.project.kernel_queues, SCHEMA,
+                snapshot_lookup=lambda key: {"id": snapshot["id"],
+                                             "code_digest": "b" * 64},
+                **common)
+        self.assertEqual(len(self.messages()), before)
         binding = work_writer.append_binding(
-            self.project.kernel_queues, SCHEMA, previous=previous,
-            previous_event_id=doing["message"]["id"], expected_rev=2,
-            actor="worker",
-            snapshot={"id": snapshot["id"], "code_digest": snapshot["code_digest"]},
-            now=stored_binding["updated_at"])
+            self.project.kernel_queues, SCHEMA,
+            snapshot_lookup=self.snapshot_lookup, **common)
 
         expected_body = convert_work.chain_body(
             stored_binding, stored_seed["id"], 3, "transition", SCHEMA,
@@ -142,6 +170,7 @@ class WorkWriterTests(DevelopmentWorkFixture):
         self.assertEqual(view["delivery_schema"], 1)
         self.assertEqual(json.loads(view["delivery"]), stored_binding["delivery"])
 
+        (self.project.snapshots.root / "snapshots" / (snapshot["id"] + ".json")).unlink()
         retry = work_writer.append_binding(
             self.project.kernel_queues, SCHEMA, previous=previous,
             previous_event_id=doing["message"]["id"], expected_rev=2,
@@ -276,7 +305,8 @@ class WorkWriterTests(DevelopmentWorkFixture):
             previous_event_id=doing["message"]["id"], expected_rev=2,
             actor="worker",
             snapshot={"id": baseline["id"], "code_digest": baseline["code_digest"]},
-            now=binding_store["updated_at"])
+            now=binding_store["updated_at"],
+            snapshot_lookup=self.snapshot_lookup)
         previous = work_view.project(self.messages(), SCHEMA, snapshot_lookup=lookup)[0]
         blocked = work_writer.append_blocked(
             self.project.kernel_queues, SCHEMA, previous=previous,
@@ -1275,7 +1305,8 @@ class WorkWriterTests(DevelopmentWorkFixture):
             actor="worker",
             snapshot={"id": snapshot["id"],
                       "code_digest": snapshot["code_digest"]},
-            now=stored_binding["updated_at"])
+            now=stored_binding["updated_at"],
+            snapshot_lookup=self.snapshot_lookup)
 
         lookup = lambda key: ({"id": snapshot["id"], "code_digest": snapshot["code_digest"]}
                               if key == snapshot["id"] else None)
@@ -1377,6 +1408,7 @@ class WorkWriterTests(DevelopmentWorkFixture):
         binding = work_writer.append_binding(
             self.project.kernel_queues, SCHEMA, actor="worker",
             snapshot={"id": snapshot["id"], "code_digest": snapshot["code_digest"]},
+            snapshot_lookup=self.snapshot_lookup,
             **common)
         previous = work_view.project(self.messages(), SCHEMA, snapshot_lookup=lambda key: (
             {"id": snapshot["id"], "code_digest": snapshot["code_digest"]}
@@ -1484,19 +1516,42 @@ class WorkWriterTests(DevelopmentWorkFixture):
             previous_event_id=doing["message"]["id"], expected_rev=2,
             actor="worker",
             snapshot={"id": snapshot["id"], "code_digest": snapshot["code_digest"]},
-            now=stored_binding["updated_at"])
+            now=stored_binding["updated_at"],
+            snapshot_lookup=self.snapshot_lookup)
         previous = work_view.project(
             self.messages(), SCHEMA,
             snapshot_lookup=lambda key: ({"id": snapshot["id"],
                                           "code_digest": snapshot["code_digest"]}
                                          if key == snapshot["id"] else None))[0]
-        done = work_writer.append_completion(
-            self.project.kernel_queues, SCHEMA, previous=previous,
-            previous_event_id=binding["message"]["id"], expected_rev=3,
-            actor="worker", reason="Finished",
+        before = len(self.messages())
+        common = dict(
+            previous=previous, previous_event_id=binding["message"]["id"],
+            expected_rev=3, actor="worker", reason="Finished",
+            now=stored_done["updated_at"],
             snapshot={"id": snapshot["id"], "code_digest": snapshot["code_digest"],
-                      "verification": stored_done["verification"]},
-            now=stored_done["updated_at"])
+                      "verification": stored_done["verification"]})
+        with self.assertRaisesRegex(
+                convert_work.ConversionError,
+                "verified completion requires a trusted snapshot lookup"):
+            work_writer.append_completion(self.project.kernel_queues, SCHEMA, **common)
+        with self.assertRaisesRegex(
+                convert_work.ConversionError,
+                "verified completion snapshot is missing"):
+            work_writer.append_completion(
+                self.project.kernel_queues, SCHEMA,
+                snapshot_lookup=lambda key: None, **common)
+        with self.assertRaisesRegex(
+                convert_work.ConversionError,
+                "verified completion snapshot binding mismatch"):
+            work_writer.append_completion(
+                self.project.kernel_queues, SCHEMA,
+                snapshot_lookup=lambda key: {"id": snapshot["id"],
+                                             "code_digest": "b" * 64},
+                **common)
+        self.assertEqual(len(self.messages()), before)
+        done = work_writer.append_completion(
+            self.project.kernel_queues, SCHEMA,
+            snapshot_lookup=self.snapshot_lookup, **common)
 
         expected_transition = convert_work.chain_body(
             stored_done, stored_seed["id"], 4, "transition", SCHEMA,
@@ -1519,6 +1574,7 @@ class WorkWriterTests(DevelopmentWorkFixture):
         self.assertIn("proof_bundle", view)
         self.assertFalse(any(row["body"]["kind"] == "completion" for row in self.messages()))
 
+        (self.project.snapshots.root / "snapshots" / (snapshot["id"] + ".json")).unlink()
         retry = work_writer.append_completion(
             self.project.kernel_queues, SCHEMA, previous=previous,
             previous_event_id=binding["message"]["id"], expected_rev=3,
