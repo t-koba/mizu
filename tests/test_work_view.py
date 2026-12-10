@@ -166,6 +166,36 @@ def result_tombstone(result):
         }}}
 
 
+def replay_converted(messages, *, snapshot_lookup=None):
+    """Replay converter output rows without a queue store."""
+    events = []
+    for seq, message in enumerate(messages, start=1):
+        record = {"seq": seq, "id": message["id"], "author": "host",
+                  "refs": message.get("refs", []), "body": message["body"]}
+        events.append((record, message["body"]))
+    return VIEW.replay_item(events, SCHEMA, set(), snapshot_lookup=snapshot_lookup)
+
+
+def inline_terminal_messages(messages):
+    """Return the archive prefix with a terminal proof inside its transition."""
+    terminal_at = next(index for index, message in enumerate(messages)
+                       if message["body"]["kind"] == "transition"
+                       and message["body"]["status"] in ("done", "dropped"))
+    completion_at = next(index for index, message in enumerate(messages)
+                         if message["body"]["kind"] == "completion")
+    if completion_at != terminal_at + 1:
+        raise AssertionError("terminal transition and completion are not adjacent")
+    rows = messages[:completion_at + 1]
+    transition = dict(rows[terminal_at])
+    body = dict(transition["body"])
+    completion = rows[completion_at]["body"]
+    for name in ("snapshot", "checks", "proof", "proof_bundle"):
+        if name in completion:
+            body[name] = completion[name]
+    transition["body"] = body
+    return [*rows[:terminal_at], transition]
+
+
 class WorkView(DevelopmentWorkFixture):
     def setUp(self):
         super().setUp()
@@ -422,6 +452,51 @@ class WorkView(DevelopmentWorkFixture):
         self.assertEqual(bundle["completion_evidence"]["statement"], evidence["statement"])
         self.assertEqual(bundle["completion_evidence"]["attachment"], evidence["attachment"])
         self.assertNotIn("verification", bundle)
+
+    def test_inline_terminal_attestation_replays_like_archive_completion(self):
+        self.configure_holder_attestation()
+        evidence = {"statement": "Checked the inline terminal proof"}
+        item = self.make_item("inline-attestation", "Inline attestation",
+                              "Inline attestation description")
+        self.store.transition(item, expected_rev=1, status="doing", actor="worker")
+        done = self.store.transition(item, expected_rev=2, status="done", actor="worker",
+                                     evidence=evidence)
+        self.assertEqual(done["completion_policy"], HOLDER_ATTESTATION)
+        _, messages = CONVERTER.chain_plan(self.project.root, item, SCHEMA)
+        completion_at = next(index for index, message in enumerate(messages)
+                             if message["body"]["kind"] == "completion")
+        archive = replay_converted(messages[:completion_at + 1])
+        inline_rows = inline_terminal_messages(messages)
+        inline = replay_converted(inline_rows)
+        self.assertEqual(inline, archive)
+        self.assertEqual((inline["kind"], inline["status"], inline["rev"]),
+                         ("completion", "done", 3))
+        self.assertIn("proof_bundle", inline)
+        self.assertEqual(hashlib.sha256(inline["proof_bundle"].encode("utf-8")).hexdigest(),
+                         inline["proof"])
+        with self.assertRaisesRegex(VIEW.ConversionError, "duplicate work completion"):
+            replay_converted([*inline_rows, messages[completion_at]])
+
+    def test_inline_terminal_verified_snapshot_replays_like_archive_completion(self):
+        item = self.make_item("inline-snapshot", "Inline snapshot",
+                              "Inline snapshot description", scope="Inline scope")
+        self.store.transition(item, expected_rev=1, status="doing", actor="worker")
+        snapshot = self.make_snapshot("inline-run")
+        bind_delivery(self.project, item, snapshot["id"], expected_rev=2)
+        self.store.transition(item, expected_rev=3, status="done", actor="worker",
+                              reason="Finished", snapshot_id=snapshot["id"])
+        _, messages = CONVERTER.chain_plan(self.project.root, item, SCHEMA)
+        lookup = lambda key: {"id": snapshot["id"], "code_digest": snapshot["code_digest"]}
+        archive = replay_converted(messages[:next(
+            index + 1 for index, message in enumerate(messages)
+            if message["body"]["kind"] == "completion")], snapshot_lookup=lookup)
+        inline = replay_converted(inline_terminal_messages(messages),
+                                  snapshot_lookup=lookup)
+        self.assertEqual(inline, archive)
+        self.assertEqual((inline["kind"], inline["status"], inline["rev"]),
+                         ("completion", "done", 4))
+        self.assertEqual(inline["snapshot"], snapshot["id"])
+        self.assertNotIn("checks", inline)
 
     def test_maximum_size_holder_attestation_converts_and_replays(self):
         # A valid evidence object at the durable 65536-byte ceiling makes the

@@ -553,8 +553,11 @@ nothing here specially.
   same exact predecessor binding. `append_blocked(...)` appends one
   doing-to-blocked deadline transition with the wait payload carried in that
   same message, so the revision and its wait cannot be split. It is not wired
-  into runtime; other wait kinds, completion and the cutover remain
-  store-backed.
+  into runtime; other wait kinds and completion writes remain store-backed.
+  The reader already applies a terminal transition that carries its proof
+  bundle in one event, identically to the archive's transition plus separate
+  completion message; the converter still writes the archive pair, and the
+  writer does not yet emit inline terminal proof.
 - `work_view.py` is the operator-run proof reader for those messages:
   `python3 examples/development/work_view.py PROJECT [--pages N] [--status STATE]`,
   `python3 examples/development/work_view.py PROJECT --catalog [--pages N] [--item wi_<32hex>]`,

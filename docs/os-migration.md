@@ -824,7 +824,9 @@ doing item, and one doing-to-blocked deadline transition whose wait payload is
 carried in the same message. Exact retries return the committed queue
 timestamp, and transition or blocked reasons use the store's nonblank
 4000-character rule; other wait kinds and completion writes remain
-store-backed.
+store-backed. The reader already accepts a terminal transition carrying its
+proof bundle in that same event and replays it as the archive transition plus
+completion pair; the converter still emits the separate completion message.
 
 Store-retirement tests separately run the queue-backed consumers with the
 dedicated `work-items` directory moved aside:

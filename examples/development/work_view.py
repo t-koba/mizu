@@ -1384,6 +1384,76 @@ def check_open_request(current: dict, row: dict, body: dict, previous: str,
             raise ConversionError("open request was not due at the transition")
 
 
+def apply_completion(current: dict | None, row: dict, body: dict,
+                     legacy_done_scope_pending: bool) -> tuple[dict, bool]:
+    """Validate one terminal proof against its transition and apply it.
+
+    The archive carries this proof as a separate completion message; a live
+    terminal transition may carry the same proof fields in one event. Both
+    paths share this validation, so the resulting state is identical.
+    """
+    if current is None:
+        raise ConversionError("work completion has no state")
+    check_immutable_fields(current, body, has_description=True)
+    check_event_scope(current, body, "completion")
+    if row.get("author") == "role:worker" and body.get("holder") is not None:
+        raise ConversionError("live work completion cannot claim a holder")
+    if body["rev"] != current["rev"]:
+        raise ConversionError("work completion revision mismatch")
+    if body["status"] not in CLOSED:
+        raise ConversionError("work completion status is not terminal")
+    if current.get("kind") == "completion":
+        raise ConversionError("duplicate work completion")
+    if current["status"] in CLOSED:
+        if body["status"] != current["status"]:
+            raise ConversionError("work completion disagrees with terminal state")
+        for name in ("title", "body", "scope", "reason", "holder"):
+            if name in body and body[name] != current.get(name):
+                raise ConversionError("work completion rewrites terminal transition state")
+        for name in ("snapshot", "checks"):
+            if name in current:
+                if name not in body:
+                    raise ConversionError("work completion omits terminal transition field")
+                if body[name] != current[name]:
+                    raise ConversionError("work completion rewrites terminal transition state")
+    else:
+        retirement_fields = {"holder", "snapshot", "checks", "proof", "proof_bundle"}
+        reason = body.get("reason")
+        retirement = (
+            current["status"] in {"open", "doing", "blocked"}
+            and current["rev"] == MAX_REVISIONS
+            and body["status"] == "dropped"
+            and isinstance(reason, str) and bool(reason.strip())
+            and reason.strip() == reason
+            and not retirement_fields.intersection(body)
+        )
+        if not retirement:
+            raise ConversionError("work completion has no terminal state transition")
+    proof_bundle = checked_completion_bundle(body)
+    checked_completion_delivery(current, proof_bundle)
+    if legacy_done_scope_pending:
+        if row.get("author") != "host":
+            raise ConversionError("first scope at done requires an authenticated host completion")
+        if proof_bundle is None:
+            raise ConversionError("legacy done scope introduction lacks completion metadata")
+        if "delivery_schema" in proof_bundle:
+            raise ConversionError("delivery-schema completion cannot introduce accepted scope")
+        legacy_done_scope_pending = False
+    updated = dict(current)
+    updated["kind"] = "completion"
+    updated["status"] = body["status"]
+    for name in ("title", "body", "scope", "reason"):
+        if name in body:
+            updated[name] = body[name]
+    for name in ("holder", "snapshot", "checks", "proof", "proof_bundle"):
+        if name in body:
+            updated[name] = body[name]
+        else:
+            updated.pop(name, None)
+    updated.pop("wait", None)
+    return updated, legacy_done_scope_pending
+
+
 def replay_item(events: list[tuple[dict, dict]], schema: dict,
                 inventory_ids: set[str],
                 reopen_markers: dict[str, dict] | None = None, *,
@@ -1464,7 +1534,10 @@ def replay_item(events: list[tuple[dict, dict]], schema: dict,
             else:
                 resolution = checked_wait_resolution(current, row, body, verify_resolution,
                                                      wait_event=wait_event)
-            if (("proof" in body or "proof_bundle" in body) and resolution is None):
+            has_proof = "proof" in body or "proof_bundle" in body
+            inline_completion = (resolution is None and body["status"] in TERMINAL
+                                 and has_proof)
+            if has_proof and resolution is None and not inline_completion:
                 raise ConversionError("work transition carries completion proof fields")
             previous_status = current["status"]
             reopening = previous_status == "done" and body["status"] == "open"
@@ -1554,17 +1627,29 @@ def replay_item(events: list[tuple[dict, dict]], schema: dict,
             if legacy_done_scope_pending and row.get("author") != "host":
                 raise ConversionError("first scope at done requires an authenticated host transition")
             current = replacement
-            if inline_wait is not None:
-                check_live_wait_holder(current, row, body)
-                current = {**current, "wait": inline_wait}
-                wait_event = row
-            else:
-                wait_event = None
-            if current["status"] != CONTINUED:  # Record closure only after the receipt.
+            if inline_completion:
+                current, legacy_done_scope_pending = apply_completion(
+                    current, row, body, legacy_done_scope_pending)
+                digest = (record_terminal(terminal_proofs, current["rev"],
+                                          current["status"], current, row["seq"])
+                          if current["status"] in TERMINAL else None)
                 record_state(state_timeline, current["rev"], current["status"],
-                             None, row["seq"])
-            blocked_wait_pending = current["status"] == "blocked" and inline_wait is None
-            closing_receipt_pending = current["status"] in CLOSED
+                             digest, row["seq"])
+                blocked_wait_pending = False
+                closing_receipt_pending = False
+                wait_event = None
+            else:
+                if inline_wait is not None:
+                    check_live_wait_holder(current, row, body)
+                    current = {**current, "wait": inline_wait}
+                    wait_event = row
+                else:
+                    wait_event = None
+                if current["status"] != CONTINUED:  # Record closure only after the receipt.
+                    record_state(state_timeline, current["rev"], current["status"],
+                                 None, row["seq"])
+                blocked_wait_pending = current["status"] == "blocked" and inline_wait is None
+                closing_receipt_pending = current["status"] in CLOSED
         elif kind == "wait":
             if current is None:
                 raise ConversionError("work wait has no state")
@@ -1585,72 +1670,15 @@ def replay_item(events: list[tuple[dict, dict]], schema: dict,
             blocked_wait_pending = False
             wait_event = row
         else:
-            if current is None:
-                raise ConversionError("work completion has no state")
-            check_immutable_fields(current, body, has_description=True)
-            check_event_scope(current, body, "completion")
-            if row.get("author") == "role:worker" and body.get("holder") is not None:
-                raise ConversionError("live work completion cannot claim a holder")
-            if rev != current["rev"]:
-                raise ConversionError("work completion revision mismatch")
-            if body["status"] not in CLOSED:
-                raise ConversionError("work completion status is not terminal")
-            if current.get("kind") == "completion":
-                raise ConversionError("duplicate work completion")
-            if current["status"] in CLOSED:
-                if body["status"] != current["status"]:
-                    raise ConversionError("work completion disagrees with terminal state")
-                for name in ("title", "body", "scope", "reason", "holder"):
-                    if name in body and body[name] != current.get(name):
-                        raise ConversionError("work completion rewrites terminal transition state")
-                for name in ("snapshot", "checks"):
-                    if name in current:
-                        if name not in body:
-                            raise ConversionError("work completion omits terminal transition field")
-                        if body[name] != current[name]:
-                            raise ConversionError("work completion rewrites terminal transition state")
-            else:
-                retirement_fields = {"holder", "snapshot", "checks", "proof", "proof_bundle"}
-                reason = body.get("reason")
-                retirement = (
-                    current["status"] in {"open", "doing", "blocked"}
-                    and current["rev"] == MAX_REVISIONS
-                    and body["status"] == "dropped"
-                    and isinstance(reason, str) and bool(reason.strip())
-                    and reason.strip() == reason
-                    and not retirement_fields.intersection(body)
-                )
-                if not retirement:
-                    raise ConversionError("work completion has no terminal state transition")
-            proof_bundle = checked_completion_bundle(body)
-            checked_completion_delivery(current, proof_bundle)
-            if legacy_done_scope_pending:
-                if row.get("author") != "host":
-                    raise ConversionError("first scope at done requires an authenticated host completion")
-                if proof_bundle is None:
-                    raise ConversionError("legacy done scope introduction lacks completion metadata")
-                if "delivery_schema" in proof_bundle:
-                    raise ConversionError("delivery-schema completion cannot introduce accepted scope")
-                legacy_done_scope_pending = False
-            updated = dict(current)
-            updated["kind"] = kind
-            updated["status"] = body["status"]
-            for name in ("title", "body", "scope", "reason"):
-                if name in body:
-                    updated[name] = body[name]
-            for name in ("holder", "snapshot", "checks", "proof", "proof_bundle"):
-                if name in body:
-                    updated[name] = body[name]
-                else:
-                    updated.pop(name, None)
-            updated.pop("wait", None)
-            current = updated
+            current, legacy_done_scope_pending = apply_completion(
+                current, row, body, legacy_done_scope_pending)
             digest = (record_terminal(terminal_proofs, current["rev"], current["status"],
                                       current, row["seq"])
                       if current["status"] in TERMINAL else None)
             record_state(state_timeline, current["rev"], current["status"],
                          digest, row["seq"])
             closing_receipt_pending = False
+
     if legacy_done_scope_pending:
         raise ConversionError("legacy done scope introduction requires completion metadata")
     if blocked_wait_pending:
