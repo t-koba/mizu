@@ -13,7 +13,7 @@ import unittest
 from pathlib import Path
 
 import support  # noqa: F401  (puts src on the path)
-from support import DevelopmentWorkFixture
+from support import DevelopmentWorkFixture, retired_store
 from mizu.kernel.queue_query import query_queue
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -95,6 +95,21 @@ class ChangesFieldParityTests(DevelopmentWorkFixture):
         self.assertIsNone(open_row["doing_since"])
         self.assertNotIn("holder", entries[beta["id"]]["current"])
         self.assertNotIn("delivery", entries[beta["id"]]["current"])
+
+        with retired_store(self.project):
+            retired_page = work_view.changes_page(
+                lambda query: query_queue(self.project.kernel_queues, query["queue"],
+                                          "operator", query=query["query"],
+                                          cursor=query.get("cursor")),
+                SCHEMA, limit=64,
+                snapshot_lookup=lambda key: self.project.snapshots.binding(key),
+                message_lookup=lambda key: self.project.kernel_queues.message(
+                    key, "operator", no_recovery=True))
+        self.assertEqual(retired_page["items"], queue_page["items"])
+        for key in ("coverage", "source_coverage_proved", "advisory", "pre_cutover",
+                    "store_authoritative", "window_complete", "limit", "after",
+                    "fence", "high_water", "generation", "has_more"):
+            self.assertEqual(retired_page[key], queue_page[key])
 
 
 if __name__ == "__main__":
