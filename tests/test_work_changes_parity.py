@@ -111,6 +111,26 @@ class ChangesFieldParityTests(DevelopmentWorkFixture):
                     "fence", "high_water", "generation", "has_more"):
             self.assertEqual(retired_page[key], queue_page[key])
 
+        def changes(**kwargs):
+            return work_view.changes_page(
+                lambda query: query_queue(self.project.kernel_queues, query["queue"],
+                                          "operator", query=query["query"],
+                                          cursor=query.get("cursor")),
+                SCHEMA, snapshot_lookup=lambda key: self.project.snapshots.binding(key),
+                message_lookup=lambda key: self.project.kernel_queues.message(
+                    key, "operator", no_recovery=True), **kwargs)
+
+        first = changes(limit=1)
+        self.assertIsNotNone(first["next_cursor"])
+        continuation = changes(cursor=first["next_cursor"], limit=1)
+        with retired_store(self.project):
+            retired_continuation = changes(cursor=first["next_cursor"], limit=1)
+        self.assertEqual(retired_continuation["items"], continuation["items"])
+        for key in ("coverage", "source_coverage_proved", "advisory", "pre_cutover",
+                    "store_authoritative", "window_complete", "limit", "after",
+                    "fence", "high_water", "generation", "has_more"):
+            self.assertEqual(retired_continuation[key], continuation[key])
+
 
 if __name__ == "__main__":
     unittest.main()
