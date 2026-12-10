@@ -312,6 +312,52 @@ class ConvertedChainReceiptTests(DevelopmentWorkFixture):
         self.assertEqual(result["roles"]["worker"]["acknowledged_count"], 1)
         self.assertEqual(result["roles"]["reviewer"]["pending_count"], 1)
 
+    def test_inventory_only_projection_emits_no_terminal_row(self):
+        snapshot = self.snapshot()
+        seed = self.store.create(actor="worker", idempotency_key="receipts-inventory",
+                                 title="Inventory only")["record"]["work_item"]
+        bind_delivery(self.project, seed["id"], snapshot["id"])
+        self.store.transition(seed["id"], expected_rev=3, status="done", actor="worker",
+                              reason="Done", snapshot_id=snapshot["id"])
+        record = self.store.get(seed["id"])
+        body = convert_work.inventory_body(record, SCHEMA)
+        plan = convert_work.inventory_plan(self.project.kernel_queues, body)
+        self.project.kernel_queues.append("work", plan["body"], "host",
+                                          id=plan["id"], refs=plan["refs"])
+        output = io.StringIO()
+        with patch.dict(os.environ, {"MIZU_CONFIG": str(self.file)}):
+            with contextlib.redirect_stdout(output):
+                code = work_view.main([self.project.name, "--terminal-rows"])
+        self.assertEqual(code, 0)
+        self.assertEqual(output.getvalue(), "")
+        forged = {
+            "role": "worker", "source": "work_item",
+            "event": f"work_item:{seed['id']}:{record['rev']}",
+            "digest": work_receipts.digest(body), "acknowledged_at": ACK,
+        }
+        result = work_receipts.report(
+            [], [forged], {"worker": {"actions": ["done"], "sources": "own"}})
+        self.assertFalse(result["supported"])
+        self.assertEqual(result["coverage"], "incomplete")
+        self.assertIn("cannot be established", result["error"])
+
+    def test_terminal_rows_rejects_other_view_modes(self):
+        cases = (
+            ["--item", "wi_" + "a" * 32],
+            ["--catalog"],
+            ["--inventory-summary"],
+            ["--changes"],
+        )
+        for extra in cases:
+            with self.subTest(extra=extra):
+                error = io.StringIO()
+                with patch.dict(os.environ, {"MIZU_CONFIG": str(self.file)}):
+                    with contextlib.redirect_stderr(error):
+                        code = work_view.main(
+                            [self.project.name, "--terminal-rows", *extra])
+                self.assertEqual(code, 1)
+                self.assertIn("cannot be combined", error.getvalue())
+
     def test_reader_matches_a_converted_done_chain(self):
         snapshot = self.snapshot()
         seed = self.store.create(actor="worker", idempotency_key="receipts-done",
