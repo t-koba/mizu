@@ -694,6 +694,41 @@ class WorkView(DevelopmentWorkFixture):
         self.assertEqual(self.store.get(waiter), waiter_before)
         self.assertEqual(queue._stored_head("work"), head_before)
 
+    def test_code_change_wait_plan_survives_store_retirement(self):
+        waiter = self.make_item("code-retire-waiter", "Code retire waiter",
+                                "Code retire waiter")
+        baseline = self.make_snapshot("code-retire-baseline")["code_digest"]
+        self.store.transition(waiter, expected_rev=1, status="blocked", actor="worker",
+                              wait={"kind": "code_change"}, reason="Wait for new code")
+        (self.project.workspace / "code-retire-change.py").write_text(
+            "VALUE = 9\n", encoding="utf-8")
+        snapshot = self.make_snapshot("code-retire-current")
+        self.assertNotEqual(snapshot["code_digest"], baseline)
+        self.convert_chain_in_process(waiter)
+
+        args = ("--item", waiter, "--code-change-resolution-plan",
+                "--current-snapshot", snapshot["id"])
+        before = self.view(*args)
+        self.assertEqual(before.returncode, 0, before.stderr)
+        store_directory = self.project.root / "work-items"
+        retired_directory = self.project.root / "work-items-retired"
+        store_directory.rename(retired_directory)
+        try:
+            after = self.view(*args)
+        finally:
+            if store_directory.exists():
+                shutil.rmtree(store_directory)
+            retired_directory.rename(store_directory)
+
+        self.assertEqual(after.returncode, 0, after.stderr)
+        self.assertEqual(after.stderr, "")
+        self.assertEqual((after.stdout, after.stderr),
+                         (before.stdout, before.stderr))
+        plan = json.loads(after.stdout)["code_change_resolution_plan"]
+        bundle = json.loads(plan["body"]["proof_bundle"])
+        self.assertEqual(bundle["evidence"], {
+            "snapshot_id": snapshot["id"], "code_digest": snapshot["code_digest"]})
+
     def test_object_wait_userland_survives_store_retirement(self):
         target = self.make_item("wait-retire-target", "Retire target", "Retire target")
         waiter = self.make_item("wait-retire-waiter", "Retire waiter", "Retire waiter")
