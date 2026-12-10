@@ -6297,7 +6297,11 @@ class ContinuationRules(unittest.TestCase):
 class LifecycleCompanionRecovery(unittest.TestCase):
     def test_lifecycle_companions_recover_after_partial_publication(self):
         seed_id, blocked_id, wait_id, transition_id, completion_id = (
-            "a" * 32, "b" * 32, "c" * 32, "d" * 32, "e" * 32)
+            CONVERTER.legacy_chain_message_id(ITEM_A, 1, "item"),
+            CONVERTER.legacy_chain_message_id(ITEM_A, 2, "transition"),
+            CONVERTER.legacy_chain_message_id(ITEM_A, 2, "wait"),
+            CONVERTER.legacy_chain_message_id(ITEM_A, 3, "transition"),
+            CONVERTER.legacy_chain_message_id(ITEM_A, 3, "completion"))
         seed = {"kind": "item", "item": ITEM_A, "rev": 1, "title": "Title",
                 "status": "open", "body": "Description", "scope": "Accepted scope"}
         blocked = {"kind": "transition", "item": ITEM_A, "rev": 2, "title": "Title",
@@ -6315,8 +6319,10 @@ class LifecycleCompanionRecovery(unittest.TestCase):
         with tempfile.TemporaryDirectory() as root:
             store = QueueStore(Path(root), parse_queues(QUEUES))
 
+            # A converted archival chain uses deterministic v1 ids and host authorship;
+            # unlike a live worker drop, its transition and completion are separate.
             def append(identifier, body, refs):
-                return store.append("work", body, "role:worker", id=identifier, refs=refs)
+                return store.append("work", body, "host", id=identifier, refs=refs)
 
             def query(args):
                 return query_queue(store, args["queue"], "role:worker",
