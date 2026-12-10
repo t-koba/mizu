@@ -545,9 +545,11 @@ nothing here specially.
   `root=` and retained pairs. `append_transition(...,
   previous=..., previous_event_id=..., expected_rev=..., status=..., ...)`
   appends one nonterminal doing/open transition from the replayed predecessor,
-  references that exact live event, and uses the converter's body rules. It is
-  not wired into runtime; waits, completion and the cutover remain
-  store-backed.
+  references that exact live event, and uses the converter's body rules.
+  `append_wait(..., wait={"kind": "deadline", "at": ...})` appends one
+  same-revision deadline overlay on a doing item held by the caller, using the
+  same exact predecessor binding. It is not wired into runtime; blocked waits,
+  other wait kinds, completion and the cutover remain store-backed.
 - `work_view.py` is the operator-run proof reader for those messages:
   `python3 examples/development/work_view.py PROJECT [--pages N] [--status STATE]`,
   `python3 examples/development/work_view.py PROJECT --catalog [--pages N] [--item wi_<32hex>]`,

@@ -819,7 +819,9 @@ with the store's actor-scoped identity and converter validation, including
 string-only origins and retained-pair checks when smoke refs and a project root
 are supplied; an exact retry returns the committed queue timestamp. It appends
 one nonterminal doing/open transition from an exact replayed predecessor with
-an explicit event reference; wait and completion writes remain store-backed.
+an explicit event reference, and one same-revision deadline wait overlay on a
+doing item; blocked waits, other wait kinds and completion writes remain
+store-backed.
 
 Store-retirement tests separately run the queue-backed consumers with the
 dedicated `work-items` directory moved aside:

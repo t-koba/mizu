@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import datetime as dt
 import hashlib
+import json
 from pathlib import Path
 
 from convert_work import (
@@ -177,3 +178,70 @@ def append_transition(queue, schema: dict, *, previous: dict,
         now=record["updated_at"],
     )
     return {"item": item, "record": record, "message": message}
+
+
+def append_wait(queue, schema: dict, *, previous: dict,
+                previous_event_id: str, expected_rev: int, actor: str,
+                wait: dict, now: str | None = None) -> dict:
+    """Append one same-revision deadline wait overlay on a doing item.
+
+    This is intentionally the single-message wait slice: the item stays
+    ``doing`` and no blocked transition is attempted. Only an exact normalized
+    deadline is accepted; the store remains the authority until cutover.
+    """
+    if not isinstance(previous, dict):
+        raise ConversionError("invalid previous work item")
+    item = previous.get("item")
+    if not isinstance(item, str):
+        raise ConversionError("previous work item has no identity")
+    if not isinstance(previous.get("title"), str):
+        raise ConversionError("previous work item has no title")
+    if previous.get("kind") not in ("item", "transition"):
+        raise ConversionError("previous work item is not an item or transition view")
+    if previous.get("status") != "doing":
+        raise ConversionError("deadline waits require a doing item")
+    if previous.get("wait") is not None:
+        raise ConversionError("doing item already has a wait")
+    if type(expected_rev) is not int or expected_rev < 1:
+        raise ConversionError("previous work-item revision is invalid")
+    if previous.get("rev") != expected_rev:
+        raise ConversionError("previous work-item revision does not match")
+    if not isinstance(actor, str) or IDENTIFIER.fullmatch(actor) is None:
+        raise ConversionError("invalid work-item actor")
+    if previous.get("holder") != "role:" + actor:
+        raise ConversionError("deadline wait must be written by the current holder")
+    if not isinstance(wait, dict) or wait.get("kind") != "deadline":
+        raise ConversionError("only deadline waits are supported")
+    if set(wait) - {"kind", "at"}:
+        raise ConversionError("a deadline wait takes only at")
+    moment = timestamp(wait["at"], "deadline wait")
+    normalized = {"kind": "deadline", "at": moment.isoformat(timespec="seconds")}
+    previous_kind = "item" if expected_rev == 1 else "transition"
+    if previous_event_id != _message_id(item, expected_rev, previous_kind):
+        raise ConversionError("previous event does not match the replayed revision")
+
+    record = {
+        "title": previous["title"],
+        "status": "doing",
+        "rev": expected_rev,
+        "holder": actor,
+        "reason": previous.get("reason"),
+        "updated_at": _stamp(now),
+    }
+    if "scope" in previous:
+        record["scope"] = previous["scope"]
+    payload = json.dumps(normalized, ensure_ascii=False, sort_keys=True,
+                         separators=(",", ":"), allow_nan=False)
+    body = chain_body(record, item, expected_rev, "wait", schema,
+                      payload=payload)
+    work_view.check_immutable_fields(previous, body, has_description=False)
+    work_view.check_event_scope(previous, body, "wait")
+    work_view.check_live_wait_holder(
+        previous, {"author": "role:" + actor}, body)
+    message = queue.append(
+        "work", body, "role:" + actor, refs=[previous_event_id],
+        id=_message_id(item, expected_rev, "wait"),
+        now=record["updated_at"],
+    )
+    return {"item": item, "record": record, "wait": normalized,
+            "message": message}

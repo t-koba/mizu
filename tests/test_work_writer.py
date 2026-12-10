@@ -174,6 +174,76 @@ class WorkWriterTests(DevelopmentWorkFixture):
                 status="doing", actor="worker", scope="Changed scope")
         self.assertEqual(self.project.kernel_queues._stored_head("work"), before)
 
+    def test_deadline_wait_matches_store_and_replays(self):
+        at = "2035-01-01T00:00:00+00:00"
+        stored_seed = self.project.work_items.create(
+            actor="worker", idempotency_key="wait-key", title="Wait title",
+            scope="Wait scope",
+        )["record"]["work_item"]
+        stored_doing = self.project.work_items.transition(
+            stored_seed["id"], expected_rev=1, status="doing",
+            actor="worker", reason="start", wait={"kind": "deadline", "at": at},
+        )
+        seed = work_writer.append_seed(
+            self.project.kernel_queues, SCHEMA, actor="worker",
+            idempotency_key="wait-key", title="Wait title",
+            scope="Wait scope", now=stored_seed["created_at"],
+        )
+        doing_view = work_view.project(self.messages(), SCHEMA)[0]
+        doing = work_writer.append_transition(
+            self.project.kernel_queues, SCHEMA, previous=doing_view,
+            previous_event_id=seed["message"]["id"], expected_rev=1,
+            status="doing", actor="worker", reason="start",
+            now=stored_doing["updated_at"],
+        )
+        current = work_view.project(self.messages(), SCHEMA)[0]
+        written = work_writer.append_wait(
+            self.project.kernel_queues, SCHEMA, previous=current,
+            previous_event_id=doing["message"]["id"], expected_rev=2,
+            actor="worker", wait={"kind": "deadline", "at": at},
+            now=stored_doing["updated_at"],
+        )
+        _, messages = convert_work.chain_plan(
+            self.project.root, stored_seed["id"], SCHEMA)
+        expected = next(message["body"] for message in messages
+                        if message["body"]["kind"] == "wait")
+        self.assertEqual(written["message"]["body"], expected)
+        self.assertEqual(written["message"]["refs"], [doing["message"]["id"]])
+
+        waited = work_view.project(self.messages(), SCHEMA)[0]
+        self.assertEqual(waited["rev"], 2)
+        self.assertEqual(waited["status"], "doing")
+        self.assertEqual(waited["holder"], "role:worker")
+        self.assertEqual(waited["wait"], {"kind": "deadline", "at": at})
+
+        retry = work_writer.append_wait(
+            self.project.kernel_queues, SCHEMA, previous=current,
+            previous_event_id=doing["message"]["id"], expected_rev=2,
+            actor="worker", wait={"kind": "deadline", "at": at},
+            now=stored_doing["updated_at"],
+        )
+        self.assertEqual(retry["message"], written["message"])
+        self.assertEqual(len(self.messages()), 3)
+
+    def test_wait_rejects_wrong_kind_and_holder_before_append(self):
+        at = "2035-01-01T00:00:00+00:00"
+        seed = work_writer.append_seed(
+            self.project.kernel_queues, SCHEMA, actor="worker",
+            idempotency_key="wait-bad", title="Wait bad")
+        previous = work_view.project(self.messages(), SCHEMA)[0]
+        before = self.project.kernel_queues._stored_head("work")
+        with self.assertRaises(convert_work.ConversionError):
+            work_writer.append_wait(
+                self.project.kernel_queues, SCHEMA, previous=previous,
+                previous_event_id=seed["message"]["id"], expected_rev=1,
+                actor="worker", wait={"kind": "code_change"})
+        with self.assertRaises(convert_work.ConversionError):
+            work_writer.append_wait(
+                self.project.kernel_queues, SCHEMA, previous=previous,
+                previous_event_id=seed["message"]["id"], expected_rev=1,
+                actor="other", wait={"kind": "deadline", "at": at})
+        self.assertEqual(self.project.kernel_queues._stored_head("work"), before)
+
     def test_transition_rejects_stale_revision_before_append(self):
         seed = work_writer.append_seed(
             self.project.kernel_queues, SCHEMA, actor="worker",
