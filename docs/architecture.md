@@ -11,6 +11,9 @@ behavioral constraints, heuristics, or assumptions into code. Ask whether a
 change provides a capability or enforces a behavior; behavioral rules belong in
 operator policy, not mechanism.
 
+A read-only baseline of the static bytes each role unit carries before task
+content is in [harness-overhead.md](harness-overhead.md).
+
 Mizu is an operating system for model roles. The kernel ([kernel.md](kernel.md))
 provides units, scheduling, declared message queues, accounting, drivers and
 tools; it names no role, queue, message kind, state or workflow and keeps no
