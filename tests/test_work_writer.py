@@ -83,9 +83,11 @@ class WorkWriterTests(DevelopmentWorkFixture):
         except Exception:
             return None
 
-    def make_snapshot(self, run):
+    def make_snapshot(self, run, extra_verification=None):
         captured = self.project.snapshots.capture_files(self.project.workspace)
         verification = {"passed": True, "code_digest": captured["code_digest"], "run": run}
+        if extra_verification is not None:
+            verification.update(extra_verification)
         snapshot = self.project.snapshots.create(
             captured, goal="Goal", state="State", run=run, outcome="done",
             summary="Snapshot", verification=verification)
@@ -1492,7 +1494,9 @@ class WorkWriterTests(DevelopmentWorkFixture):
         )["record"]["work_item"]
         stored_doing = self.project.work_items.transition(
             stored_seed["id"], expected_rev=1, status="doing", actor="worker")
-        snapshot = self.make_snapshot("complete-run")
+        snapshot = self.make_snapshot(
+            "complete-run",
+            extra_verification={"dependencies": {"unchanged": True, "checks": [True]}})
         stored_binding = bind_delivery(self.project, stored_seed["id"],
                                        snapshot["id"], expected_rev=2)
         stored_done = self.project.work_items.transition(
@@ -1566,6 +1570,16 @@ class WorkWriterTests(DevelopmentWorkFixture):
                 snapshot_lookup=lambda key: {"id": snapshot["id"],
                                              "code_digest": snapshot["code_digest"]},
                 **common)
+        boolean_confusion = json.loads(json.dumps(stored_done["verification"]))
+        boolean_confusion["dependencies"]["checks"][0] = 1
+        changed = {**common, "snapshot": {
+            **common["snapshot"], "verification": boolean_confusion}}
+        with self.assertRaisesRegex(
+                convert_work.ConversionError,
+                "verified completion snapshot verification mismatch"):
+            work_writer.append_completion(
+                self.project.kernel_queues, SCHEMA,
+                snapshot_lookup=self.snapshot_lookup, **changed)
         self.assertEqual(len(self.messages()), before)
         done = work_writer.append_completion(
             self.project.kernel_queues, SCHEMA,

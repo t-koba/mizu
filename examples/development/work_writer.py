@@ -590,10 +590,14 @@ def append_completion(queue, schema: dict, *, previous: dict,
             and _existing_live_event(queue, item, record["rev"], "transition", actor) is None):
         fact = _trusted_snapshot(snapshot_lookup, snapshot_id, code_digest,
                                  "verified completion")
-        if (verification.get("source") != "retained_acceptance"
-                and fact.get("verification") != verification):
-            raise ConversionError(
-                "verified completion snapshot verification mismatch")
+        if verification.get("source") != "retained_acceptance":
+            try:
+                matches = canonical(fact.get("verification")) == canonical(verification)
+            except (TypeError, ValueError, RecursionError, UnicodeError):
+                matches = False
+            if not matches:
+                raise ConversionError(
+                    "verified completion snapshot verification mismatch")
     message = queue.append(
         "work", body, "role:" + actor, refs=[previous_event_id],
         id=_message_id(item, record["rev"], "transition"),
