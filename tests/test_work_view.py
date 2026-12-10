@@ -594,7 +594,6 @@ class WorkView(DevelopmentWorkFixture):
             ("pending", "target_active", (seed,)),
             ("due", "target_terminal", (
                 row("transition", ITEM_B, 2, 5, status="dropped", reason="Closed"),
-                row("completion", ITEM_B, 2, 6, status="dropped", reason="Closed"),
             )),
         )
         args = ["--item", ITEM_A, "--object-wait-liveness"]
@@ -930,8 +929,6 @@ class WorkView(DevelopmentWorkFixture):
             terminal_transition = append_work(
                 transition_body(target_current, status="dropped", reason="Closed"),
                 [target_resolution["id"]])
-            target_completion = work(target_id, "Terminal target", "completion", 4, "dropped",
-                                     refs=[terminal_transition["id"]], reason="Closed")
 
             object_wait = {"kind": "object_resolved",
                            "subject": {"type": "work_item", "id": target_id}}
@@ -939,7 +936,7 @@ class WorkView(DevelopmentWorkFixture):
                             refs=[blocked["id"]], body=json.dumps(object_wait))
             work_rows = (seed, first, outside_wait_row, resolved, doing, blocked,
                          target_seed, target_blocked, target_wait_row, target_resolution,
-                         terminal_transition, target_completion, wait_row)
+                         terminal_transition, wait_row)
             watched = {("work", row["seq"], actor)
                        for row in work_rows for actor in ("operator", "role:worker")}
             watched.update({("notices", notice["seq"], actor)
@@ -1077,7 +1074,6 @@ class WorkView(DevelopmentWorkFixture):
             ("target is not terminal", (target,), (ITEM_A, ITEM_B)),
             (None, (
                 row("transition", ITEM_B, 2, 5, status="dropped", reason="Closed"),
-                row("completion", ITEM_B, 2, 6, status="dropped", reason="Closed"),
             ), (ITEM_A, ITEM_B)),
         )
 
@@ -2063,8 +2059,7 @@ outside_fact_digest = {type = "digest"}
                          id=write["id"], refs=write["refs"])
         closed_seed = row("item", ITEM_C, 1, 2, title="Closed")
         closed_events = (closed_seed,
-                         row("transition", ITEM_C, 2, 3, title="Closed", status="dropped", reason="Closed"),
-                         row("completion", ITEM_C, 2, 4, title="Closed", status="dropped", reason="Closed"))
+                         row("transition", ITEM_C, 2, 3, title="Closed", status="dropped", reason="Closed"))
         for event in closed_events:
             queue.append("work", event["body"], "role:worker", id=event["id"], refs=event["refs"])
         closed_request = {key: closed_seed[key] for key in ("queue", "id", "refs", "body")}
@@ -4054,8 +4049,6 @@ outside_fact_digest = {type = "digest"}
         closed = events + [
             row("transition", ITEM_A, 4, 4, author="role:worker", status="dropped",
                 title="Final", reason="No longer needed"),
-            row("completion", ITEM_A, 4, 5, author="role:worker", status="dropped",
-                title="Final", reason="No longer needed"),
         ]
         closed_view = VIEW.project(closed, SCHEMA)[0]
         self.assertEqual((closed_view["status"], closed_view["title"]), ("dropped", "Final"))
@@ -4090,11 +4083,10 @@ outside_fact_digest = {type = "digest"}
                     title="Original", body="Changed", reason="No longer needed")],
              "immutable description"),
             ("completion title", [
-                row("item", ITEM_A, 1, 1, author="role:worker", title="Original",
-                    body=description),
-                row("transition", ITEM_A, 2, 2, author="role:worker", status="dropped",
+                row("item", ITEM_A, 1, 1, title="Original", body=description),
+                row("transition", ITEM_A, 2, 2, status="dropped",
                     title="Original", body=description, reason="No longer needed"),
-                row("completion", ITEM_A, 2, 3, author="role:worker", status="dropped",
+                row("completion", ITEM_A, 2, 3, status="dropped",
                     title="Changed", body=description, reason="No longer needed")],
              "immutable title"),
         ]
@@ -4268,8 +4260,6 @@ outside_fact_digest = {type = "digest"}
                     **seed_fields),
                 row("transition", ITEM_A, 2, 2, author="role:worker", status="dropped",
                     title="Title", reason="No longer needed", **closing_fields),
-                row("completion", ITEM_A, 2, 3, author="role:worker", status="dropped",
-                    title="Title", reason="No longer needed", **closing_fields),
             ]
             with self.subTest(initial_scope=initial_scope), self.assertRaisesRegex(
                     VIEW.ConversionError, "worker dropped transition changes accepted scope"):
@@ -4281,8 +4271,6 @@ outside_fact_digest = {type = "digest"}
                 holder="role:worker", title="Title", scope=new_scope,
                 reason="Revise scope while active"),
             row("transition", ITEM_A, 3, 3, author="role:worker", status="dropped",
-                title="Title", scope=new_scope, reason="No longer needed"),
-            row("completion", ITEM_A, 3, 4, author="role:worker", status="dropped",
                 title="Title", scope=new_scope, reason="No longer needed"),
         ]
         view = VIEW.project(events, SCHEMA)[0]
@@ -4350,18 +4338,16 @@ outside_fact_digest = {type = "digest"}
         seed = row("item", ITEM_A, 1, 1, author="role:worker", status="open")
         dropped = row("transition", ITEM_A, 2, 2, author="role:worker", status="dropped",
                       reason="Superseded")
-        dropped_proof = row("completion", ITEM_A, 2, 3, author="role:worker",
-                            status="dropped", **proof_fields({}))
-        invalid = row("transition", ITEM_A, 3, 4, author="role:worker", status="open")
+        invalid = row("transition", ITEM_A, 3, 3, author="role:worker", status="open")
         with self.assertRaisesRegex(
                 VIEW.ConversionError, "dropped work can only be corrected to done"):
-            VIEW.project([seed, dropped, dropped_proof, invalid], SCHEMA)
+            VIEW.project([seed, dropped, invalid], SCHEMA)
 
-        corrected = row("transition", ITEM_A, 3, 4, author="role:worker", status="done",
+        corrected = row("transition", ITEM_A, 3, 3, author="role:worker", status="done",
                         reason="Correct the disposition")
-        correction_proof = row("completion", ITEM_A, 3, 5, author="role:worker",
+        correction_proof = row("completion", ITEM_A, 3, 4, author="role:worker",
                                status="done", **proof_fields({}))
-        view = VIEW.project([seed, dropped, dropped_proof, corrected, correction_proof], SCHEMA)[0]
+        view = VIEW.project([seed, dropped, corrected, correction_proof], SCHEMA)[0]
         self.assertEqual(view["status"], "done")
         self.assertEqual(view["reason"], "Correct the disposition")
 
@@ -4924,8 +4910,7 @@ class ReplayRules(unittest.TestCase):
 
     def test_object_resolution_requires_an_earlier_fully_replayed_terminal_target(self):
         target = [row("item", ITEM_B, 1, 1, author="role:worker"),
-                  row("transition", ITEM_B, 2, 2, author="role:worker", status="dropped"),
-                  row("completion", ITEM_B, 2, 3, author="role:worker", status="dropped")]
+                  row("transition", ITEM_B, 2, 2, author="role:worker", status="dropped")]
         wait = {"kind": "object_resolved", "subject": {"type": "work_item", "id": ITEM_B}}
         projection = VIEW.project(target, SCHEMA)[0]
         proof = {"event": ITEM_B, "rev": 2, "state": "dropped",
@@ -4952,8 +4937,10 @@ class ReplayRules(unittest.TestCase):
             VIEW.project([legacy] + inventory_waiter, SCHEMA)
         self.assertEqual(VIEW.project([inventory] + inventory_waiter, SCHEMA)[0]["wait_resolution"]["evidence"],
                          inventory_proof)
+        partial = [row("item", ITEM_B, 1, 1),
+                   row("transition", ITEM_B, 2, 2, status="dropped")]
         with self.assertRaisesRegex(VIEW.ConversionError, "missing its immediate completion"):
-            VIEW.project(target[:2] + waiter, SCHEMA)
+            VIEW.project(partial, SCHEMA)
         for bad in ({"digest": "0" * 64}, {"state": "done"}, {"rev": 3}):
             with self.subTest(bad=bad), self.assertRaisesRegex(VIEW.ConversionError, "terminal work evidence"):
                 VIEW.project(target + resolution_thread(wait, {**proof, **bad}, seq=4), SCHEMA)
@@ -5049,8 +5036,7 @@ class ReplayRules(unittest.TestCase):
 
     def test_object_resolution_cannot_use_mutually_dependent_terminal_evidence(self):
         def end(item, seq):
-            return [row(kind, item, 4, at, author="role:worker", status="dropped")
-                    for kind, at in (("transition", seq), ("completion", seq + 1))]
+            return [row("transition", item, 4, seq, author="role:worker", status="dropped")]
 
         def waiting(item, target, seq, completion):
             wait = {"kind": "object_resolved", "subject": {"type": "work_item", "id": target}}
@@ -5517,6 +5503,21 @@ class ReplayRules(unittest.TestCase):
         self.assertEqual((state[0]["rev"], state[0]["status"], state[0]["body"]),
                          (3, "blocked", "current view"))
 
+    def test_live_worker_drop_is_one_event_completion(self):
+        seed = row("item", ITEM_A, 1, 1, author="role:worker", status="open")
+        dropped = row("transition", ITEM_A, 2, 2, author="role:worker",
+                      status="dropped", reason="Abandoned")
+        view, = VIEW.project([seed, dropped], SCHEMA)
+        self.assertEqual((view["kind"], view["status"], view["rev"]),
+                         ("completion", "dropped", 2))
+        self.assertEqual(view["reason"], "Abandoned")
+        host_seed = row("item", ITEM_B, 1, 1, status="open")
+        host_drop = row("transition", ITEM_B, 2, 2,
+                        status="dropped", reason="Abandoned")
+        with self.assertRaisesRegex(VIEW.ConversionError,
+                                    "missing its immediate completion"):
+            VIEW.project([host_seed, host_drop], SCHEMA)
+
     def test_terminal_transition_requires_an_immediate_nonmutating_receipt(self):
         seed = row("item", ITEM_A, 1, 1)
         done = row("transition", ITEM_A, 2, 2, status="done", reason="Accepted",
@@ -5740,10 +5741,10 @@ class ReplayRules(unittest.TestCase):
         self.assertEqual(VIEW.project([seed, done, receipt], SCHEMA)[0]["status"], "done")
 
     def test_dropped_completion_rejects_either_completion_field_even_if_null(self):
-        seed = row("item", ITEM_A, 1, 1, author="role:worker")
-        dropped = row("transition", ITEM_A, 2, 2, status="dropped", author="role:worker",
+        seed = row("item", ITEM_A, 1, 1)
+        dropped = row("transition", ITEM_A, 2, 2, status="dropped",
                       reason="Superseded")
-        receipt = row("completion", ITEM_A, 2, 3, status="dropped", author="role:worker",
+        receipt = row("completion", ITEM_A, 2, 3, status="dropped",
                       reason="Superseded")
         self.assertEqual(VIEW.project([seed, dropped, receipt], SCHEMA)[0]["status"], "dropped")
         for field in ("completion_policy", "completion_evidence"):
@@ -6078,17 +6079,14 @@ class ContinuationRules(unittest.TestCase):
         item_c, item_d, item_e = ("wi_" + letter * 32 for letter in "cde")
         inherited_message = "a" * 32
         dependency = [row("item", item_d, 1, 1, author="role:worker"),
-                      row("transition", item_d, 2, 2, author="role:worker", status="dropped"),
-                      row("completion", item_d, 2, 3, author="role:worker", status="dropped",
-                          **proof_fields({}))]
+                      row("transition", item_d, 2, 2, author="role:worker", status="dropped")]
         dependency_view = VIEW.project(dependency, SCHEMA)[0]
         wait = {"kind": "object_resolved", "subject": {"type": "work_item", "id": item_d}}
         evidence = {"event": item_d, "rev": 2, "state": "dropped",
                     "digest": hashlib.sha256(canonical(dependency_view)).hexdigest()}
         target = resolution_thread(wait, evidence, item=ITEM_B, seq=4)
-        target.extend((row("transition", ITEM_B, 4, 8, author="role:worker", status="dropped"),
-                       row("completion", ITEM_B, 4, 9, author="role:worker", status="dropped",
-                           **proof_fields({}))))
+        target.append(row("transition", ITEM_B, 4, 8, author="role:worker",
+                          status="dropped"))
         target_view = next(view for view in VIEW.project([*dependency, *target], SCHEMA)
                            if view["item"] == ITEM_B)
         source_wait = {"kind": "object_resolved", "subject": {"type": "work_item", "id": ITEM_B}}

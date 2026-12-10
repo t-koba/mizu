@@ -374,6 +374,146 @@ class WorkWriterTests(DevelopmentWorkFixture):
                                               **kwargs, **common)
         self.assertEqual(len(self.messages()), before)
 
+    def test_drop_matches_store_and_replays_as_one_completion(self):
+        for suffix, state in (("open", None), ("doing", "doing"), ("blocked", "blocked")):
+            with self.subTest(state=state):
+                key = "drop-" + suffix
+                stored_seed = self.project.work_items.create(
+                    actor="worker", idempotency_key=key, title="Drop title",
+                    description="Drop description", scope="Drop scope",
+                )["record"]["work_item"]
+                stored_previous = stored_seed
+                stored_doing = None
+                if state in ("doing", "blocked"):
+                    stored_doing = self.project.work_items.transition(
+                        stored_seed["id"], expected_rev=1, status="doing",
+                        actor="worker", reason="Claimed")
+                    stored_previous = stored_doing
+                at = "2035-01-01T00:00:00+00:00"
+                if state == "blocked":
+                    stored_previous = self.project.work_items.transition(
+                        stored_seed["id"], expected_rev=stored_previous["rev"],
+                        status="blocked", actor="worker", reason="blocked",
+                        wait={"kind": "deadline", "at": at})
+                reason = "No longer needed"
+                stored_drop = self.project.work_items.transition(
+                    stored_seed["id"], expected_rev=stored_previous["rev"],
+                    status="dropped", actor="worker", reason=reason)
+
+                seed = work_writer.append_seed(
+                    self.project.kernel_queues, SCHEMA, actor="worker",
+                    idempotency_key=key, title="Drop title",
+                    description="Drop description", scope="Drop scope",
+                    now=stored_seed["created_at"])
+                previous = next(view for view in work_view.project(
+                    self.messages(), SCHEMA)
+                    if view["item"] == stored_seed["id"])
+                event_id = seed["message"]["id"]
+                if state in ("doing", "blocked"):
+                    doing = work_writer.append_transition(
+                        self.project.kernel_queues, SCHEMA, previous=previous,
+                        previous_event_id=event_id, expected_rev=1,
+                        status="doing", actor="worker", reason="Claimed",
+                        now=stored_doing["updated_at"])
+                    previous = next(view for view in work_view.project(
+                        self.messages(), SCHEMA)
+                        if view["item"] == stored_seed["id"])
+                    event_id = doing["message"]["id"]
+                if state == "blocked":
+                    blocked = work_writer.append_blocked(
+                        self.project.kernel_queues, SCHEMA, previous=previous,
+                        previous_event_id=event_id, expected_rev=2,
+                        actor="worker", reason="blocked",
+                        wait={"kind": "deadline", "at": at},
+                        now=stored_previous["updated_at"])
+                    previous = next(view for view in work_view.project(
+                        self.messages(), SCHEMA)
+                        if view["item"] == stored_seed["id"])
+                    event_id = blocked["message"]["id"]
+                dropped = work_writer.append_drop(
+                    self.project.kernel_queues, SCHEMA, previous=previous,
+                    previous_event_id=event_id,
+                    expected_rev=stored_previous["rev"], actor="worker",
+                    reason=reason, now=stored_drop["updated_at"])
+
+                expected_body = convert_work.chain_body(
+                    stored_drop, stored_seed["id"], stored_drop["rev"],
+                    "transition", SCHEMA, previous=stored_previous,
+                    status="dropped", reason=reason)
+                self.assertEqual(dropped["message"]["body"], expected_body)
+                self.assertEqual(dropped["message"]["author"], "role:worker")
+                self.assertEqual(dropped["message"]["refs"], [event_id])
+                self.assertNotIn("proof", dropped["message"]["body"])
+                self.assertNotIn("proof_bundle", dropped["message"]["body"])
+
+                rows = [row for row in self.messages()
+                        if row["body"].get("item") == stored_seed["id"]]
+                view = work_view.project(rows, SCHEMA)[0]
+                self.assertEqual((view["kind"], view["status"]),
+                                 ("completion", "dropped"))
+                self.assertEqual(view["reason"], reason)
+                self.assertIsNone(view.get("wait"))
+                self.assertFalse(any(row["body"]["kind"] == "completion"
+                                     for row in rows))
+                self.assertEqual(len(rows), {"open": 2, "doing": 3, "blocked": 4}[suffix])
+
+                retry = work_writer.append_drop(
+                    self.project.kernel_queues, SCHEMA, previous=previous,
+                    previous_event_id=event_id,
+                    expected_rev=stored_previous["rev"], actor="worker",
+                    reason=reason, now="2036-01-01T00:00:00+00:00")
+                self.assertEqual(retry["message"], dropped["message"])
+                self.assertEqual(retry["record"], dropped["record"])
+
+    def test_drop_refuses_invalid_requests_before_append(self):
+        stored_seed = self.project.work_items.create(
+            actor="worker", idempotency_key="drop-invalid", title="Drop invalid",
+            description="Drop invalid",
+        )["record"]["work_item"]
+        seed = work_writer.append_seed(
+            self.project.kernel_queues, SCHEMA, actor="worker",
+            idempotency_key="drop-invalid", title="Drop invalid",
+            description="Drop invalid", now=stored_seed["created_at"])
+        previous = work_view.project(self.messages(), SCHEMA)[0]
+        before = len(self.messages())
+        for kwargs, error in (
+            (dict(reason=None), "requires a reason"),
+            (dict(reason="   "), "reason"),
+        ):
+            with self.subTest(error=error), self.assertRaisesRegex(
+                    convert_work.ConversionError, error):
+                work_writer.append_drop(
+                    self.project.kernel_queues, SCHEMA, previous=previous,
+                    previous_event_id=seed["message"]["id"], expected_rev=1,
+                    actor="worker", **kwargs)
+        self.assertEqual(len(self.messages()), before)
+
+    def test_drop_refuses_wrong_state_and_ceiling_before_append(self):
+        stored_seed = self.project.work_items.create(
+            actor="worker", idempotency_key="drop-state", title="Drop state",
+        )["record"]["work_item"]
+        seed = work_writer.append_seed(
+            self.project.kernel_queues, SCHEMA, actor="worker",
+            idempotency_key="drop-state", title="Drop state",
+            now=stored_seed["created_at"])
+        previous = work_view.project(self.messages(), SCHEMA)[0]
+        before = len(self.messages())
+        cases = (
+            ({**previous, "holder": "role:reviewer"}, 1, "held-open"),
+            ({**previous, "status": "done"}, 1, "nonterminal"),
+            ({**previous, "rev": work_view.MAX_REVISIONS}, work_view.MAX_REVISIONS,
+             "store-backed"),
+        )
+        for changed, expected_rev, error in cases:
+            with self.subTest(error=error), self.assertRaisesRegex(
+                    convert_work.ConversionError, error):
+                work_writer.append_drop(
+                    self.project.kernel_queues, SCHEMA, previous=changed,
+                    previous_event_id=seed["message"]["id"],
+                    expected_rev=expected_rev, actor="worker",
+                    reason="Not needed")
+        self.assertEqual(len(self.messages()), before)
+
     def test_transition_matches_store_and_replays(self):
         stored_seed = self.project.work_items.create(
             actor="worker", idempotency_key="transition-key",

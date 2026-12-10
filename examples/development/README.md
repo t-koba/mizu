@@ -562,12 +562,16 @@ nothing here specially.
   does the same for a verified snapshot, requiring a prior live delivery
   binding and a trusted `{id, code_digest, verification}` projection. The
   canonical proof bundle travels in that one message, so no separate completion
-  can be lost. The writer validates evidence and delivery shape but does not
-  replace the store's completion-policy or snapshot-retention authorization;
-  dropped completion and other wait kinds remain store-backed. The reader
-  applies both the inline proof and the archive's transition plus separate
-  completion message; the converter still writes the archive pair. It is not
-  wired into runtime.
+  can be lost. `append_drop(...)` appends one dropped transition whose reason is
+  the whole retirement; the reader treats a worker-authored dropped transition
+  as its own completion, while an archived host chain still requires the
+  archive's separate completion message. The writer validates evidence and
+  delivery shape but does not replace the store's completion-policy or
+  snapshot-retention authorization; other wait kinds and retirement at the
+  revision ceiling remain store-backed. The reader applies inline proof, a live
+  dropped transition, and the archive's transition plus separate completion
+  message; the converter still writes the archive pair. It is not wired into
+  runtime.
 - `work_view.py` is the operator-run proof reader for those messages:
   `python3 examples/development/work_view.py PROJECT [--pages N] [--status STATE]`,
   `python3 examples/development/work_view.py PROJECT --catalog [--pages N] [--item wi_<32hex>]`,

@@ -592,14 +592,21 @@ def _validate_retirement(tombstone_id: str, receipt: dict, thread: dict | None) 
     if thread["item"]["item"] != item_id or replayed_seed != seed:
         raise ConversionError("retirement seed does not match the selected work thread")
     match = None
-    for row, body in events:
+    for index, (row, body) in enumerate(events):
         if row["id"] == completion_id:
-            match = (row, body)
+            match = (index, body)
             break
     if match is None:
         raise ConversionError("retirement completion is not in the work thread")
-    _, body = match
-    if body.get("item") != item_id or body.get("kind") != "completion":
+    index, body = match
+    following = events[index + 1][1] if index + 1 < len(events) else {}
+    inline_completion = (body.get("kind") == "transition"
+                         and body.get("status") in ("done", "dropped")
+                         and (following.get("kind"), following.get("item"),
+                              following.get("rev")) != ("completion", item_id,
+                                                         body.get("rev")))
+    if body.get("item") != item_id or (
+            body.get("kind") != "completion" and not inline_completion):
         raise ConversionError("retirement completion does not match its work thread")
     if body.get("status") not in CLOSED:
         raise ConversionError("retirement completion is not terminal")
@@ -1097,7 +1104,13 @@ def project_catalog(queue_query: QueueQuery, schema: dict, *, item: str | None =
         bucket = "active"
         if status in CLOSED:
             tail_row, tail = events[-1]
-            if (tail["kind"], tail["rev"], tail["status"]) != ("completion", view["rev"], status):
+            inline_completion = (tail["kind"] == "transition"
+                                 and tail["rev"] == view["rev"]
+                                 and tail["status"] == status
+                                 and view.get("kind") == "completion")
+            if (not inline_completion
+                    and (tail["kind"], tail["rev"], tail["status"])
+                    != ("completion", view["rev"], status)):
                 raise ConversionError("terminal catalog candidate requires a validated completion")
             entry["completion_event"] = tail_row["id"]
             bucket = "stale"

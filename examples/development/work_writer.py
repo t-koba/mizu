@@ -3,10 +3,11 @@
 It appends the immutable seed, nonterminal doing/open transitions, a
 doing-to-doing retained-snapshot delivery binding, a same-revision deadline
 wait overlay on a doing item, a doing-to-blocked deadline transition whose wait
-travels in the same message, and a done transition carrying its completion
-proof inline. Each append validates the converter's body rules and binds the
-exact predecessor event; the store remains authoritative until cutover. Other
-wait kinds and dropped completion remain store-backed.
+travels in the same message, a done transition carrying its completion proof
+inline, and a dropped transition that is its own completion. Each append
+validates the converter's body rules and binds the exact predecessor event;
+the store remains authoritative until cutover. Other wait kinds and retirement
+at the revision ceiling remain store-backed.
 """
 from __future__ import annotations
 
@@ -426,6 +427,86 @@ def append_completion(queue, schema: dict, *, previous: dict,
     record["updated_at"] = _committed_timestamp(message)
     return {"item": item, "record": record, "proof": body["proof"],
             "message": message}
+
+
+def append_drop(queue, schema: dict, *, previous: dict,
+                previous_event_id: str, expected_rev: int, actor: str,
+                reason: str, now: str | None = None) -> dict:
+    """Append one dropped transition that is its own completion.
+
+    The archive writes a dropped transition followed by a bare completion that
+    only repeats the state and reason. A live worker event carries both, so the
+    reader treats this one transition as the completion; the store remains the
+    authority until cutover. Retirement at the revision ceiling stays
+    store-backed.
+    """
+    if not isinstance(previous, dict):
+        raise ConversionError("invalid previous work item")
+    item = previous.get("item")
+    if not isinstance(item, str):
+        raise ConversionError("previous work item has no identity")
+    if not isinstance(previous.get("title"), str):
+        raise ConversionError("previous work item has no title")
+    if previous.get("kind") not in ("item", "transition"):
+        raise ConversionError("previous work item is not an item or transition view")
+    if previous.get("status") not in ("open", "doing", "blocked"):
+        raise ConversionError("dropped transitions require a nonterminal item")
+    if not isinstance(actor, str) or IDENTIFIER.fullmatch(actor) is None:
+        raise ConversionError("invalid work-item actor")
+    if previous.get("status") == "open" and previous.get("holder") not in (None, "role:" + actor):
+        raise ConversionError("held-open work belongs to its holder")
+    if type(expected_rev) is not int or expected_rev < 1:
+        raise ConversionError("previous work-item revision is invalid")
+    if previous.get("rev") != expected_rev:
+        raise ConversionError("previous work-item revision does not match")
+    if expected_rev >= work_view.MAX_REVISIONS:
+        raise ConversionError("retirement at the revision ceiling is store-backed")
+    reason = _checked_reason(reason)
+    if reason is None:
+        raise ConversionError("dropping a work item requires a reason")
+    previous_kind = "item" if expected_rev == 1 else "transition"
+    if previous_event_id != _message_id(item, expected_rev, previous_kind):
+        raise ConversionError("previous event does not match the replayed revision")
+
+    body_previous = dict(previous)
+    if "delivery_schema" in body_previous:
+        body_previous["delivery"] = work_view.delivery_value(body_previous)
+    record = {
+        "title": previous["title"],
+        "status": "dropped",
+        "rev": expected_rev + 1,
+        "holder": None,
+        "reason": reason,
+        "updated_at": _stamp(now),
+        "delivery_schema": 1,
+        "delivery": body_previous.get("delivery"),
+    }
+    if "body" in previous:
+        record["description"] = previous["body"]
+    if "scope" in previous:
+        record["scope"] = previous["scope"]
+    if "smoke_refs" in previous:
+        record["smoke_refs"] = previous["smoke_refs"]
+    if "checks" in previous:
+        record["checks"] = previous["checks"]
+    body = chain_body(record, item, record["rev"], "transition", schema,
+                      previous=body_previous, status="dropped", reason=reason)
+    work_view.checked_body({"body": body}, schema)
+    work_view.check_immutable_fields(previous, body, has_description=True)
+    work_view.check_event_scope(previous, body, "transition")
+    work_view.check_live_transition(
+        previous, {"author": "role:" + actor}, body)
+    work_view.check_transition_effect(previous, body)
+    if work_view.checked_completion_bundle(body) is not None:
+        raise ConversionError("dropped completion cannot carry proof")
+    work_view.checked_completion_delivery(previous, None)
+    message = queue.append(
+        "work", body, "role:" + actor, refs=[previous_event_id],
+        id=_message_id(item, record["rev"], "transition"),
+        now=record["updated_at"],
+    )
+    record["updated_at"] = _committed_timestamp(message)
+    return {"item": item, "record": record, "message": message}
 
 
 def append_wait(queue, schema: dict, *, previous: dict,

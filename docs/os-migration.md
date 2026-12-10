@@ -821,18 +821,23 @@ are supplied; an exact retry returns the committed queue timestamp. It appends
 one nonterminal doing/open transition from an exact replayed predecessor with
 an explicit event reference, one doing-to-doing retained-snapshot delivery
 binding built from a trusted snapshot projection, one same-revision deadline
-wait overlay on a doing item, and one doing-to-blocked deadline transition
-whose wait payload is carried in the same message. Exact retries return the
-committed queue timestamp; transition or blocked reasons use the store's
-nonblank 4000-character rule; other wait kinds and dropped completion writes remain
-store-backed. The reader already accepts a terminal transition carrying its
-proof bundle in that same event and replays it as the archive transition plus
-completion pair. The live writer now emits that inline proof for done: holder
-attestation validates its evidence, and verified snapshot requires a prior live
-delivery binding plus a trusted snapshot projection carrying the id, code
-digest and verification. The writer validates shape and delivery, not the
-store's completion-policy, snapshot-retention or acceptance authorization; the
-converter still emits the separate archive completion message.
+wait overlay on a doing item, one doing-to-blocked deadline transition
+whose wait payload is carried in the same message, and one dropped transition
+that is its own completion. Exact retries return the committed queue timestamp;
+transition or blocked reasons use the store's nonblank 4000-character rule;
+other wait kinds and retirement at the revision ceiling remain store-backed.
+The reader already accepts a terminal transition carrying its proof bundle in
+that same event and replays it as the archive transition plus completion pair;
+it also accepts a worker-authored dropped transition as its own completion,
+while an archived host chain still requires the separate completion message.
+The live writer now emits inline proof for done: holder attestation validates
+its evidence, and verified snapshot requires a prior live delivery binding plus
+a trusted snapshot projection carrying the id, code digest and verification.
+The writer validates shape and delivery, not the store's completion-policy,
+snapshot-retention or acceptance authorization; the converter still emits the
+separate archive completion message. The queue catalog and its retirement
+receipt accept that inline terminal event as the completion, in addition to the
+archive completion message.
 
 Store-retirement tests separately run the queue-backed consumers with the
 dedicated `work-items` directory moved aside:

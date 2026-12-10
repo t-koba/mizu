@@ -1535,8 +1535,12 @@ def replay_item(events: list[tuple[dict, dict]], schema: dict,
                 resolution = checked_wait_resolution(current, row, body, verify_resolution,
                                                      wait_event=wait_event)
             has_proof = "proof" in body or "proof_bundle" in body
+            # A live worker drop carries its whole retirement in one event:
+            # the archive completion only repeats the dropped state and reason.
+            inline_drop = (resolution is None and body["status"] == "dropped"
+                           and row.get("author") == "role:worker")
             inline_completion = (resolution is None and body["status"] in TERMINAL
-                                 and has_proof)
+                                 and (has_proof or inline_drop))
             if has_proof and resolution is None and not inline_completion:
                 raise ConversionError("work transition carries completion proof fields")
             previous_status = current["status"]

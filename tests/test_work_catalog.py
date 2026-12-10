@@ -512,13 +512,13 @@ class WorkCatalog(unittest.TestCase):
     def test_retirement_retries_reuse_receipt_after_terminal_correction(self):
         self.write(self.catalog)
         self.write(self.seed)
-        self.write(event("transition", ITEM_A, 2, 2, status="dropped", reason="Initially dropped"))
-        dropped = self.write(event("completion", ITEM_A, 2, 3, status="dropped", reason="Initially dropped"))
+        dropped = self.write(event("transition", ITEM_A, 2, 2, status="dropped",
+                                   reason="Initially dropped"))
         receipt = catalog.retirement_write(self.query, SCHEMA, ITEM_A, message_lookup=self.message)
         self.assertEqual(receipt["body"]["completion"], dropped["id"])
         stored = self.write(receipt)
-        self.write(event("transition", ITEM_A, 3, 4, status="done", reason="Corrected outcome"))
-        self.write(event("completion", ITEM_A, 3, 5, status="done", **proof_fields({})))
+        self.write(event("transition", ITEM_A, 3, 3, status="done", reason="Corrected outcome"))
+        self.write(event("completion", ITEM_A, 3, 4, status="done", **proof_fields({})))
         self.assertEqual(catalog.retirement_write(self.query, SCHEMA, ITEM_A, message_lookup=self.message), receipt)
         self.assertEqual(self.write(receipt), stored)
         self.store.remove(self.catalog["id"], "role:worker")

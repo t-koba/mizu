@@ -1264,8 +1264,8 @@ duplicate, malformed or incomplete evidence is always an error.
 The result includes `item_filter`, equal to the requested item or `None` for a
 global query; a complete per-item result is not a complete global inventory and
 must not be used for global retention. `active` and `stale` contain only verified
-candidates and their replayed `view`; `stale` also carries `completion_event`.
-With `include_tail_event=True`,
+candidates and their replayed `view`; `stale` also carries `completion_event`,
+which may be the inline terminal transition that completes the item. With `include_tail_event=True`,
 both include `tail_event`, the ID of the exact replayed tail. Pending
 activations appear in `incomplete` as `missing_work` or `missing_candidate`,
 with a `recoverable` metadata hint for exact retry or verified work cleanup. An abandoned attempt
