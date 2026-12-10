@@ -29,8 +29,10 @@ or deploy a release from a contributor change.
 No external publication without recorded human approval: the product's own
 `vcs_publish` and `vcs_dispose` merge paths require an accepted `GO <branch>`
 approval bound to the exact code digest (see `docs/configuration.md`).
-Contributor commits and reviewer-published snapshots do not use those tools;
-the reviewer's approval of the exact snapshot publishes it to `ci_branch`.
+Contributor commits and reviewer-approved snapshots do not call those tools;
+this host's external publisher moves them to `ci_branch` under its own rules.
+Within the product, reviewer approval alone publishes nothing: the GO gate on
+`vcs_publish`/`vcs_dispose` remains the only publication path.
 
 Operator tasks — deployment, credentials, scheduling, promotion — are out of
 scope for this file. See `docs/setup.md`, `docs/operations.md`,
