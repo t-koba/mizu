@@ -626,16 +626,19 @@ class EngineRunMixin:
 
                 def credit_opening_handoff():
                     context.message_acks.delivered.update(opening_message_tokens)
+                    body_progress = False
                     try:
-                        queue_facts.deliver_opening(project, role_name, opening_queues,
-                                                    context.run_dir.name)
+                        body_progress = queue_facts.deliver_opening(
+                            project, role_name, opening_queues, context.run_dir.name)
                     except (Denied, OSError, ValueError):
-                        pass
+                        # Settlement failed partway through; preserve wake
+                        # eligibility rather than infer that the handoff made no progress.
+                        body_progress = True
                     try:
                         queue_facts.record_prompt_notices(
                             project, role_name, opening_queues,
                             getattr(context, "_prompt_budget_notice_bindings", {}),
-                            context.run_dir.name)
+                            context.run_dir.name, body_progress=body_progress)
                     except (Denied, OSError, ValueError):
                         pass
                     try:

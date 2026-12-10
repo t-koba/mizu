@@ -5,8 +5,8 @@ may read; nothing here interprets a message or names a queue. Delivery facts
 are the reader state that ends a wake: a due message wakes a role until it
 is delivered, and a dispatched unit records delivery for every message its
 serialized opening actually showed. A handed prompt-budget stub additionally
-records a retrieval notice bound to the exact body and references so the same
-stub does not wake again; the notice never counts as delivery.
+records a retrieval notice bound to the exact body and references when the
+handoff made no new body-delivery progress; the notice never counts as delivery.
 Readiness admits a role when a queue that wakes it has a due message that has
 not been delivered to it yet.
 """
@@ -80,8 +80,8 @@ def next_delivery_at(project, role_name: str) -> float | None:
     return min(deadlines) if deadlines else None
 
 
-def deliver_opening(project, role_name: str, rows: list[dict], unit: str) -> None:
-    """Record delivery for every message the dispatched unit opening showed.
+def deliver_opening(project, role_name: str, rows: list[dict], unit: str) -> bool:
+    """Record deliveries for shown bodies and report new body-delivery progress.
 
     ``rows`` is the queues projection actually serialized into the dispatched
     opening, including referred bodies embedded by ``_with_thread``. Only
@@ -91,8 +91,10 @@ def deliver_opening(project, role_name: str, rows: list[dict], unit: str) -> Non
     """
     store = project.kernel_queues
     actor = principal(role_name)
+    body_progress = False
 
     def credit(message: dict, default_queue) -> None:
+        nonlocal body_progress
         # A serialized body is credited by its own queue and sequence.
         # Referred bodies are included only when due, readable and within the
         # opening budget. Stubs and other bodyless rows remain undelivered.
@@ -103,9 +105,13 @@ def deliver_opening(project, role_name: str, rows: list[dict], unit: str) -> Non
             try:
                 # The handoff establishes the fact: this body was serialized
                 # into the opening, so a deadline crossing cannot make it unseen.
-                store.record_delivery(queue, message["seq"], actor, unit, handed=True)
+                fact = store.record_delivery(queue, message["seq"], actor, unit, handed=True)
+                if isinstance(fact, dict) and fact.get("unit") == unit:
+                    body_progress = True
             except (Denied, OSError, ValueError):
-                pass
+                # A handed body with an unsettled fact leaves progress uncertain;
+                # do not suppress another pending stub's wake on that basis.
+                body_progress = True
         refers = message.get("refers")
         if isinstance(refers, list):
             for referred in refers:
@@ -116,19 +122,23 @@ def deliver_opening(project, role_name: str, rows: list[dict], unit: str) -> Non
             continue
         for message in row["messages"]:
             credit(message, row["queue"])
+    return body_progress
 
 
-def record_prompt_notices(project, role_name: str, rows: list[dict], bindings: dict, unit: str) -> None:
+def record_prompt_notices(project, role_name: str, rows: list[dict], bindings: dict,
+                          unit: str, *, body_progress: bool) -> None:
     """Record retrieval notices for exact prompt-budget stubs in a handed opening.
 
     Only stubs actually serialized into the dispatched prompt are recorded;
-    preview and preflight work never reaches here. Each notice is bound to the
-    exact stub id/body digest/refs digest captured before trimming, so a
-    changed or corrupt body never stays wake-suppressed. The notice never
-    counts as delivery and carries no acknowledgement; a later body handoff
-    or read supersedes it via delivery. Failures never fail dispatch.
+    preview and preflight work never reaches here. A new body-delivery fact in
+    the same handoff keeps remaining stubs eligible to wake for ordinary
+    draining. Each notice is bound to the exact stub id/body digest/refs digest
+    captured before trimming, so a changed or corrupt body never stays
+    wake-suppressed. The notice never counts as delivery and carries no
+    acknowledgement; a later body handoff or read supersedes it via delivery.
+    Failures never fail dispatch.
     """
-    if not isinstance(bindings, dict) or not bindings:
+    if body_progress or not isinstance(bindings, dict) or not bindings:
         return
     store = project.kernel_queues
     actor = principal(role_name)

@@ -175,11 +175,13 @@ explicitly with a cursor.
   the oldest due messages fit first -- replacing each body with
   `body_omitted: "prompt_budget"` while keeping its exact `id`/`queue`/`seq`/`refs`
   metadata and no `ack_token`; `message_read(id)` retrieves any omitted body,
-  and only serialized bodies are credited as delivered. A handed stub also
-  records a per-reader retrieval notice bound to the exact body and reference
-  digests, so the same unchanged stub does not wake again; the notice never
-  counts as delivery, is retired with its message, and a later body handoff or
-  read supersedes it. A question needs no
+  and only serialized bodies are credited as delivered. When a dispatched
+  handoff makes no new body-delivery progress, each handed stub records a
+  per-reader retrieval notice bound to the exact body and reference digests, so
+  the same unchanged stub does not wake repeatedly. A handoff that records
+  other body deliveries leaves remaining stubs eligible for ordinary draining.
+  A notice never counts as delivery, is retired with its message, and a later
+  body handoff or read supersedes it. A question needs no
   waking queue for its answer to reach whoever asked.
 - `deliver_at` delays delivery: the message is stored at once but is neither
   delivered nor wakes anyone before that instant. Delayed messages are the only
