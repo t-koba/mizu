@@ -431,6 +431,71 @@ class WorkWriterTests(DevelopmentWorkFixture):
                     previous_event_id=doing["message"]["id"], expected_rev=2,
                     actor="worker", reason="Bad wait", wait=bad)
 
+    def test_wait_honors_the_stored_canonical_byte_bound(self):
+        observation = "x" * 4000
+        waiter = self.project.work_items.create(
+            actor="worker", idempotency_key="bounded-wait",
+            title="Bounded wait")["record"]["work_item"]
+        self.project.work_items.transition(
+            waiter["id"], expected_rev=1, status="doing", actor="worker")
+        seed = work_writer.append_seed(
+            self.project.kernel_queues, SCHEMA, actor="worker",
+            idempotency_key="bounded-wait", title="Bounded wait",
+            now=waiter["created_at"])
+        view = work_view.project(self.messages(), SCHEMA)[0]
+        doing = work_writer.append_transition(
+            self.project.kernel_queues, SCHEMA, previous=view,
+            previous_event_id=seed["message"]["id"], expected_rev=1,
+            status="doing", actor="worker")
+        doing_view = work_view.project(self.messages(), SCHEMA)[0]
+        accepted = work_writer.append_wait(
+            self.project.kernel_queues, SCHEMA, previous=doing_view,
+            previous_event_id=doing["message"]["id"], expected_rev=2,
+            actor="worker",
+            wait={"kind": "outside_fact", "queue": "notices",
+                  "observation": observation})
+        self.assertLessEqual(len(convert_work.canonical(accepted["wait"])), 4096)
+
+        before = len(self.messages())
+        with self.assertRaises(convert_work.ConversionError):
+            work_writer.append_wait(
+                self.project.kernel_queues, SCHEMA, previous=doing_view,
+                previous_event_id=doing["message"]["id"], expected_rev=2,
+                actor="worker",
+                wait={"kind": "outside_fact", "queue": "notices",
+                      "observation": "x" * 5000})
+        self.assertEqual(len(self.messages()), before)
+        self.project.work_items.transition(
+            waiter["id"], expected_rev=2, status="open", actor="worker",
+            reason="Release store slot")
+
+        other = self.project.work_items.create(
+            actor="worker", idempotency_key="bounded-blocked",
+            title="Bounded blocked")["record"]["work_item"]
+        self.project.work_items.transition(
+            other["id"], expected_rev=1, status="doing", actor="worker")
+        other_seed = work_writer.append_seed(
+            self.project.kernel_queues, SCHEMA, actor="worker",
+            idempotency_key="bounded-blocked", title="Bounded blocked",
+            now=other["created_at"])
+        other_view = next(view for view in work_view.project(
+            self.messages(), SCHEMA) if view["item"] == other["id"])
+        other_doing = work_writer.append_transition(
+            self.project.kernel_queues, SCHEMA, previous=other_view,
+            previous_event_id=other_seed["message"]["id"], expected_rev=1,
+            status="doing", actor="worker")
+        other_view = next(view for view in work_view.project(
+            self.messages(), SCHEMA) if view["item"] == other["id"])
+        before = len(self.messages())
+        with self.assertRaises(convert_work.ConversionError):
+            work_writer.append_blocked(
+                self.project.kernel_queues, SCHEMA, previous=other_view,
+                previous_event_id=other_doing["message"]["id"], expected_rev=2,
+                actor="worker", reason="Wait for release",
+                wait={"kind": "outside_fact", "queue": "notices",
+                      "observation": "x" * 5000})
+        self.assertEqual(len(self.messages()), before)
+
     def test_outside_fact_resolution_binds_its_notice(self):
         observation = "Release installed"
         notice = self.project.kernel_queues.append(

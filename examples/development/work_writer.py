@@ -26,6 +26,7 @@ from convert_work import (
     IDENTIFIER,
     ITEM_ID,
     MAX_REVISIONS,
+    MAX_WAIT_BYTES,
     MESSAGE_ID,
     WAIT_RESOLUTION_REASON,
     ConversionError,
@@ -133,7 +134,19 @@ def _checked_reason(reason: str | None) -> str | None:
 
 
 def _normalized_wait(wait: object) -> dict:
-    """Normalize the locally observable waits this writer supports.
+    """Normalize a wait and enforce the stored canonical byte bound."""
+    normalized = _normalized_wait_shape(wait)
+    try:
+        size = len(canonical(normalized))
+    except (TypeError, ValueError, RecursionError, UnicodeError) as exc:
+        raise ConversionError("work-item wait cannot be encoded: " + str(exc)) from None
+    if size > MAX_WAIT_BYTES:
+        raise ConversionError("Stored work-item wait exceeds its bound")
+    return normalized
+
+
+def _normalized_wait_shape(wait: object) -> dict:
+    """Normalize the waits this writer supports before byte-bound validation.
 
     A code-change baseline is a trusted projection of the currently published
     code digest, and an object subject is an exact work-item identity. The
@@ -656,10 +669,11 @@ def append_wait(queue, schema: dict, *, previous: dict,
                 previous_event_id: str, expected_rev: int, actor: str,
                 wait: dict, reason: str | None = None,
                 now: str | None = None) -> dict:
-    """Append one same-revision local wait overlay on a doing item.
+    """Append one same-revision wait overlay on a doing item.
 
     The item stays ``doing`` and no blocked transition is attempted. Waits are
-    accepted only in normalized form; a code-change digest is a trusted
+    accepted only in normalized form and within the stored canonical byte
+    bound; a code-change digest is a trusted
     projection of the published baseline, an object subject is an exact
     work-item identity, an outside-fact wait names its queue and the exact
     observation text, a CI wait carries its trusted receipt/snapshot
@@ -771,11 +785,13 @@ def append_resolution(queue, schema: dict, *, previous: dict,
                       evidence: dict, now: str | None = None) -> dict:
     """Resolve one inline blocked wait as a single open transition.
 
-    Only locally observable code-change and work-item waits are accepted. The
-    caller supplies the exact evidence projection: a changed published snapshot
-    for code_change, or the replayed terminal digest of the queue projection for
-    an object subject. The writer validates shape and wait binding; target
-    history, cycles and snapshot retention stay the store's authority.
+    Only locally observable code-change, object and outside-fact waits are
+    accepted. The caller supplies the exact evidence projection: a changed
+    published snapshot for code_change, the replayed terminal digest of the
+    queue projection for an object subject, or the exact queue and message id
+    of the outside-fact observation. The writer validates shape and wait
+    binding; target history, cycles and snapshot retention stay the store's
+    authority.
     """
     if not isinstance(previous, dict):
         raise ConversionError("invalid previous work item")
