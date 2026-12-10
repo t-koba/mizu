@@ -475,7 +475,11 @@ class CutoverGate(DevelopmentWorkFixture):
         view = self.run_script(VIEW_SCRIPT, "sample")
         self.assertEqual(view.returncode, 0, view.stderr)
         self.assertEqual(json.loads(view.stdout),
-                         {"project": "sample", "items": [expected[item] for item in sorted(expected)]})
+                         {"project": "sample",
+                          "items": [expected[item] for item in sorted(expected)],
+                          "coverage": "replayed_work_items_only",
+                          "source_coverage_proved": False,
+                          "replay_page_budget": 64})
         self.assertEqual(self.fingerprint(), before)
 
     def test_gate_covers_510_rows_with_long_seed_bodies(self):
