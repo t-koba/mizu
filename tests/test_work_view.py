@@ -366,6 +366,27 @@ class WorkView(DevelopmentWorkFixture):
         self.assertEqual(self.seed_fingerprint(), before_files)
         self.assertEqual(self.store.current_items(), before_records)
 
+    def test_item_and_default_views_survive_store_retirement(self):
+        item = self.make_item("view-retire", "View retire", "View retire")
+        self.store.transition(item, expected_rev=1, status="blocked", actor="worker",
+                              wait={"kind": "deadline",
+                                    "at": "2099-01-01T00:00:00+00:00"},
+                              reason="Wait for deadline")
+        self.convert_chain_in_process(item)
+        modes = (("--item", item), ())
+        before = [self.view(*args) for args in modes]
+        self.assertEqual([result.returncode for result in before], [0, 0],
+                         "".join(result.stderr for result in before))
+
+        with retired_store(self.project):
+            after = [self.view(*args) for args in modes]
+
+        for previous, current in zip(before, after):
+            self.assertEqual(current.returncode, 0, current.stderr)
+            self.assertEqual(current.stderr, "")
+            self.assertEqual((current.stdout, current.stderr),
+                             (previous.stdout, previous.stderr))
+
     def test_attested_completion_survives_store_retirement_in_replay(self):
         self.configure_holder_attestation()
         evidence = {"statement": "Reviewed the attached record",
