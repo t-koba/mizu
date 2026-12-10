@@ -717,7 +717,9 @@ def prompt_for(context: Context) -> str:
     # due undelivered messages, the count and selected pending
     # `[limits] queue_opening_messages` messages per queue; unique referenced
     # message-body JSON bytes examined and embedded follow
-    # `[limits] queue_opening_ref_bytes`.
+    # `[limits] queue_opening_ref_bytes`. Bodies beyond the driver's local
+    # prompt cap trim to exact-id `body_omitted: "prompt_budget"` stubs
+    # (referenced first, then newest); only serialized bodies are credited.
     # `recent_snapshots` follow `[limits] prompt_snapshots`; exact snapshot
     # references are always pinned.
     # `admission` is the exact normalized

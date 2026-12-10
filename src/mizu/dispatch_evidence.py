@@ -400,6 +400,11 @@ def execute(context, driver, prompt, **kwargs):
     counter lock is attempted after session attestation; no retries, execution locks,
     prompt mutations or provider calls are introduced by evidence writes.
     """
+    # A local prompt refusal is not a physical driver call and must happen
+    # before this attempt's evidence record or opening handoff is created.
+    preflight = getattr(driver, "preflight_prompt", None)
+    if callable(preflight):
+        preflight(prompt)
     record = None
     origin = time.monotonic()
     try:

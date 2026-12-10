@@ -93,6 +93,65 @@ def _bound_started_evidence(record, queue, maximum=MAX_STARTED_EVIDENCE_BYTES):
         return record
 
 
+def _fit_queues_to_driver_cap(context, driver, decoded, prompt):
+    """Trim queue bodies to the selected driver's exact serialized prompt cap.
+
+    UTF-8 bytes are counted on the actual serialized JSON representation. Each
+    candidate's serialized-size delta is measured locally, so the full prompt
+    is serialized only a constant number of times even when many bodies are
+    omitted. Refs go first, followed by newest top-level bodies; only bodies
+    retain delivery credit, and exact-id stubs remain readable with
+    ``message_read``. Non-queue content is never trimmed.
+    """
+    opening_queues = decoded.get("queues", [])
+    cap = getattr(driver, "PROMPT_LIMIT_BYTES", None)
+    if type(cap) is not int or cap <= 0:
+        tokens = context.message_acks.opening(context, opening_queues)
+        return (json.dumps(decoded, ensure_ascii=False) if tokens else prompt), tokens
+
+    tokens, ack_candidates = context.message_acks.preview_opening(context, opening_queues)
+    # Re-serialize once after ack-token projection, using the same JSON encoder
+    # for the full prompt and each candidate delta below.
+    prompt = json.dumps(decoded, ensure_ascii=False)
+    current_bytes = len(prompt.encode("utf-8"))
+    preflight = getattr(driver, "preflight_prompt", None)
+    if current_bytes <= cap:
+        if callable(preflight):
+            preflight(prompt)
+        tokens = context.message_acks.commit_opening(opening_queues, ack_candidates)
+        return prompt, tokens
+
+    def size(value):
+        return len(json.dumps(value, ensure_ascii=False).encode("utf-8"))
+
+    slots = iter(queue_facts.prompt_budget_slots(opening_queues))
+
+    def trim_until_fit(current):
+        for slot in slots:
+            before = size(slot)
+            if not queue_facts.omit_body_for_prompt_budget(slot):
+                continue
+            current += size(slot) - before
+            if current <= cap:
+                break
+        return current
+
+    current_bytes = trim_until_fit(current_bytes)
+    prompt = json.dumps(decoded, ensure_ascii=False)
+    actual_bytes = len(prompt.encode("utf-8"))
+    # The local deltas should be exact; retain a bounded correction path for
+    # any encoder/context discrepancy before asking the driver to refuse.
+    if actual_bytes > cap:
+        trim_until_fit(actual_bytes)
+        prompt = json.dumps(decoded, ensure_ascii=False)
+    if callable(preflight):
+        preflight(prompt)
+    elif len(prompt.encode("utf-8")) > cap:
+        raise ConfigError("Prompt exceeds the driver's bounded record")
+    tokens = context.message_acks.commit_opening(opening_queues, ack_candidates)
+    return prompt, tokens
+
+
 def _epoch_text(epoch) -> str:
     """Name an epoch second in UTC, so a bound reads as a time."""
     try:
@@ -443,9 +502,8 @@ class EngineRunMixin:
                 # is credited. Deferring to the handoff keeps a setup failure
                 # before the driver call from consuming an unseen wake.
                 opening_queues = decoded.get("queues", [])
-                opening_message_tokens = context.message_acks.opening(context, opening_queues)
-                if opening_message_tokens:
-                    prompt = json.dumps(decoded, ensure_ascii=False)
+                prompt, opening_message_tokens = _fit_queues_to_driver_cap(
+                    context, driver, decoded, prompt)
                 opening_failures = decoded.get("failure_events", [])
                 opening_held_facts = decoded.get("held_fact_events", [])
                 # Only terminal results actually present in this bounded prompt

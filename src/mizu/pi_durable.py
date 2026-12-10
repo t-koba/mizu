@@ -160,15 +160,27 @@ def grant_for(settings: dict, role, model: dict, goal: str) -> str:
 
 class PiDurableDriver:
     requires_sandbox = True
+    #: Local hard prompt cap: one bounded engine record (EVENT_RECORD_BYTES).
+    PROMPT_LIMIT_BYTES = EVENT_RECORD_BYTES
 
     def __init__(self, config):
         self.config = config
+
+    def preflight_prompt(self, prompt: str) -> bytes:
+        """Refuse an invalid prompt before any opening handoff credit."""
+        prompt_bytes = prompt.encode("utf-8")
+        if not prompt_bytes:
+            raise ConfigError("Durable prompt must be nonempty")
+        if len(prompt_bytes) > self.PROMPT_LIMIT_BYTES:
+            raise ConfigError("Durable prompt exceeds the bounded record")
+        return prompt_bytes
 
     def argv(self, role, run_dir: Path, profile: str, goal_digest: str) -> list[str]:
         return [*self.config.command(ENGINE), str(ROOT / "adapters/pi-durable/launcher.mjs"),
                 str(run_dir / "pi-durable-effective.json")]
 
     def execute(self, context, prompt: str, *, profile: str | None = None) -> dict:
+        prompt_bytes = self.preflight_prompt(prompt)
         context.begin_driver('pi-durable', 'model_request')
         profile = profile or context.role.profile
         authority = getattr(context, "turn_authority_role", None) or context.role
@@ -187,11 +199,6 @@ class PiDurableDriver:
             raise ConfigError("MCP servers are unsupported on pi-durable")
         if settings.get("resources"):
             raise ConfigError("Resource kinds are unsupported on pi-durable")
-        prompt_bytes = prompt.encode()
-        if not prompt_bytes:
-            raise ConfigError("Durable prompt must be nonempty")
-        if len(prompt_bytes) > EVENT_RECORD_BYTES:
-            raise ConfigError("Durable prompt exceeds the bounded record")
         run_key = context.run_dir.name
         attempt_ordinal = getattr(context, "attempt_ordinal", 0)
         if type(attempt_ordinal) is not int or not 0 <= attempt_ordinal <= MAX_ATTEMPT_ORDINAL:

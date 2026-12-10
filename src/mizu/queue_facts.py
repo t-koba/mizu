@@ -207,3 +207,69 @@ def _with_thread(store, message: dict, actor: str, state: dict) -> dict:
         state["shown"][ref] = "already_in_opening"
         refers.append(referred)
     return {**message, "refers": refers} if refers else message
+
+
+#: Omission marker when a queued body is cut to fit the driver's prompt cap.
+PROMPT_BUDGET_OMISSION = "prompt_budget"
+
+
+def prompt_budget_slots(rows) -> list:
+    """Omission order for prompt-budget trimming of one dispatched opening.
+
+    Referenced bodies are optional context and go first. Top-level bodies then
+    go newest-first by stored timestamp, with opening row/sequence order as a
+    deterministic tie-breaker, so older due messages fit first. The returned
+    dicts are live opening rows, mutated in place by
+    ``omit_body_for_prompt_budget``. The count is bounded by the finite queue
+    body count; fitters measure local candidates rather than repeatedly
+    serializing the entire prompt.
+    """
+    slots = []
+    if not isinstance(rows, list):
+        return slots
+    for row in reversed(rows):
+        messages = row.get("messages") if isinstance(row, dict) else None
+        if not isinstance(messages, list):
+            continue
+        for message in reversed(messages):
+            refers = message.get("refers") if isinstance(message, dict) else None
+            if not isinstance(refers, list):
+                continue
+            for referred in reversed(refers):
+                if isinstance(referred, dict) and "body" in referred:
+                    slots.append(referred)
+    top_level = []
+    for row_index, row in enumerate(rows):
+        messages = row.get("messages") if isinstance(row, dict) else None
+        if not isinstance(messages, list):
+            continue
+        for message_index, message in enumerate(messages):
+            if not isinstance(message, dict) or "body" not in message:
+                continue
+            at = message.get("at")
+            seq = message.get("seq")
+            if type(seq) is not int:
+                seq = message_index
+            top_level.append((isinstance(at, str), at if isinstance(at, str) else "",
+                              row_index, seq, message_index, message))
+    top_level.sort(key=lambda item: item[:-1], reverse=True)
+    slots.extend(item[-1] for item in top_level)
+    return slots
+
+
+def omit_body_for_prompt_budget(message) -> bool:
+    """Replace one queued body with its exact-id prompt-budget stub.
+
+    The stub keeps every metadata field (id/queue/seq/refs) and drops the
+    body plus any ack token, so the stub stays undelivered and ``message_read``
+    remains its exact retrieval path. Returns whether a body was omitted.
+    """
+    if not isinstance(message, dict):
+        return False
+    if "body" not in message:
+        message.pop("ack_token", None)
+        return False
+    message.pop("body")
+    message.pop("ack_token", None)
+    message["body_omitted"] = PROMPT_BUDGET_OMISSION
+    return True

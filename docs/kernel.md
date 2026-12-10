@@ -161,8 +161,14 @@ explicitly with a cursor.
   the bodies examined, so once it is spent later refs stay unexamined and the
   parent is marked `refers_truncated`. Exact `refs` ids remain visible, and
   `message_read(id)` retrieves an omitted body. Future or
-  unreadable refs remain withheld. A question needs no waking queue for its
-  answer to reach whoever asked.
+  unreadable refs remain withheld. When the final serialized opening would
+  exceed the selected driver's local prompt cap, the dispatch trims only
+  queued bodies -- referenced bodies first, then newest top-level bodies so
+  the oldest due messages fit first -- replacing each body with
+  `body_omitted: "prompt_budget"` while keeping its exact `id`/`queue`/`seq`/`refs`
+  metadata and no `ack_token`; `message_read(id)` retrieves any omitted body,
+  and only serialized bodies are credited as delivered. A question needs no
+  waking queue for its answer to reach whoever asked.
 - `deliver_at` delays delivery: the message is stored at once but is neither
   delivered nor wakes anyone before that instant. Delayed messages are the only
   timers: a deferral, a revisit or a deadline is a message to oneself or to

@@ -68,9 +68,10 @@ class UnitHandoffs:
         self.delivered = set()
         self.pages = {}
 
-    def project(self, context, message):
+    def project(self, context, message, offered=None):
         if "body" not in message:
             return
+        offered = self.offered if offered is None else offered
         queues = context.config.queues
         try:
             source_decl = queues[message["queue"]]
@@ -94,20 +95,37 @@ class UnitHandoffs:
         source = Source(message["queue"], message["id"], digest(canonical(message["body"])),
                         digest(canonical(message["refs"])), queue)
         token = source.token(role)
-        if token not in self.offered and len(self.offered) == MANIFEST_ROWS:
+        if token not in offered and len(offered) == MANIFEST_ROWS:
             return
-        self.offered[token] = source
+        offered[token] = source
         message["ack_token"] = token
 
-    def opening(self, context, queues):
-        tokens = set()
+    @staticmethod
+    def _opening_messages(queues):
         for queue in queues:
             for row in queue.get("messages", ()):
-                for message in (row, *row.get("refers", ())):
-                    self.project(context, message)
-                    if "ack_token" in message:
-                        tokens.add(message["ack_token"])
+                yield from (row, *row.get("refers", ()))
+
+    def preview_opening(self, context, queues):
+        """Project exact tokens without retaining sources before prompt fitting."""
+        offered = dict(self.offered)
+        tokens = set()
+        for message in self._opening_messages(queues):
+            self.project(context, message, offered)
+            if "body" in message and "ack_token" in message:
+                tokens.add(message["ack_token"])
+        return tokens, offered
+
+    def commit_opening(self, queues, candidates):
+        """Retain only acknowledgements whose bodies remain in the opening."""
+        tokens = {message["ack_token"] for message in self._opening_messages(queues)
+                  if "body" in message and message.get("ack_token") in candidates}
+        self.offered.update({token: candidates[token] for token in tokens})
         return tokens
+
+    def opening(self, context, queues):
+        tokens, candidates = self.preview_opening(context, queues)
+        return self.commit_opening(queues, candidates)
 
     def result(self, context, op, result):
         rows = [result] if op == "message_read" else result["messages"]
