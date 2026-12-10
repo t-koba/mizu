@@ -1,13 +1,13 @@
 """Authoritative queue writer for live work-item events.
 
 It appends the immutable seed, nonterminal doing/open transitions, a
-doing-to-doing retained-snapshot delivery binding, a same-revision deadline
-wait overlay on a doing item, a doing-to-blocked deadline transition whose wait
-travels in the same message, a done transition carrying its completion proof
-inline, and a dropped transition that is its own completion. Each append
+doing-to-doing retained-snapshot delivery binding, a same-revision deadline or
+code-change wait overlay on a doing item, a doing-to-blocked transition whose
+wait travels in the same message, a done transition carrying its completion
+proof inline, and a dropped transition that is its own completion. Each append
 validates the converter's body rules and binds the exact predecessor event;
-the store remains authoritative until cutover. Other wait kinds and retirement
-at the revision ceiling remain store-backed.
+the store remains authoritative until cutover. Other wait kinds, snapshot
+retention and retirement at the revision ceiling remain store-backed.
 """
 from __future__ import annotations
 
@@ -17,6 +17,7 @@ import json
 from pathlib import Path
 
 from convert_work import (
+    DIGEST,
     IDENTIFIER,
     ConversionError,
     canonical,
@@ -72,12 +73,27 @@ def _checked_reason(reason: str | None) -> str | None:
     return text_field(reason, "work-item reason")
 
 
-def _deadline_wait(wait: object) -> dict:
-    if (not isinstance(wait, dict) or set(wait) != {"kind", "at"}
-            or wait.get("kind") != "deadline"):
-        raise ConversionError("a deadline wait requires exactly kind and at")
-    moment = timestamp(wait["at"], "deadline wait")
-    return {"kind": "deadline", "at": moment.isoformat(timespec="seconds")}
+def _normalized_wait(wait: object) -> dict:
+    """Normalize the locally observable waits this writer supports.
+
+    A code-change baseline is a trusted projection of the currently published
+    code digest; the writer validates its shape, not snapshot retention.
+    """
+    if not isinstance(wait, dict):
+        raise ConversionError("a work-item wait must be an object")
+    kind = wait.get("kind")
+    if kind == "deadline":
+        if set(wait) != {"kind", "at"}:
+            raise ConversionError("a deadline wait requires exactly kind and at")
+        moment = timestamp(wait["at"], "deadline wait")
+        return {"kind": "deadline", "at": moment.isoformat(timespec="seconds")}
+    if kind == "code_change":
+        digest = wait.get("digest")
+        if (set(wait) != {"kind", "digest"} or not isinstance(digest, str)
+                or DIGEST.fullmatch(digest) is None):
+            raise ConversionError("a code-change wait requires exactly kind and a digest")
+        return {"kind": "code_change", "digest": digest}
+    raise ConversionError("a work-item wait must be a deadline or code_change wait")
 
 
 def append_seed(queue, schema: dict, *, actor: str, idempotency_key: str,
@@ -511,12 +527,14 @@ def append_drop(queue, schema: dict, *, previous: dict,
 
 def append_wait(queue, schema: dict, *, previous: dict,
                 previous_event_id: str, expected_rev: int, actor: str,
-                wait: dict, now: str | None = None) -> dict:
-    """Append one same-revision deadline wait overlay on a doing item.
+                wait: dict, reason: str | None = None,
+                now: str | None = None) -> dict:
+    """Append one same-revision deadline or code-change wait overlay on doing.
 
-    This is intentionally the single-message wait slice: the item stays
-    ``doing`` and no blocked transition is attempted. Only an exact normalized
-    deadline is accepted; the store remains the authority until cutover.
+    The item stays ``doing`` and no blocked transition is attempted. Waits are
+    accepted only in normalized form; a code-change digest is a trusted
+    projection of the published baseline. The store remains the authority until
+    cutover.
     """
     if not isinstance(previous, dict):
         raise ConversionError("invalid previous work item")
@@ -528,7 +546,7 @@ def append_wait(queue, schema: dict, *, previous: dict,
     if previous.get("kind") not in ("item", "transition"):
         raise ConversionError("previous work item is not an item or transition view")
     if previous.get("status") != "doing":
-        raise ConversionError("deadline waits require a doing item")
+        raise ConversionError("wait overlays require a doing item")
     if previous.get("wait") is not None:
         raise ConversionError("doing item already has a wait")
     if type(expected_rev) is not int or expected_rev < 1:
@@ -538,8 +556,9 @@ def append_wait(queue, schema: dict, *, previous: dict,
     if not isinstance(actor, str) or IDENTIFIER.fullmatch(actor) is None:
         raise ConversionError("invalid work-item actor")
     if previous.get("holder") != "role:" + actor:
-        raise ConversionError("deadline wait must be written by the current holder")
-    normalized = _deadline_wait(wait)
+        raise ConversionError("wait overlay must be written by the current holder")
+    normalized = _normalized_wait(wait)
+    reason = _checked_reason(reason) if reason is not None else previous.get("reason")
     previous_kind = "item" if expected_rev == 1 else "transition"
     if previous_event_id != _message_id(item, expected_rev, previous_kind):
         raise ConversionError("previous event does not match the replayed revision")
@@ -549,9 +568,11 @@ def append_wait(queue, schema: dict, *, previous: dict,
         "status": "doing",
         "rev": expected_rev,
         "holder": actor,
-        "reason": previous.get("reason"),
+        "reason": reason,
         "updated_at": _stamp(now),
     }
+    if "body" in previous:
+        record["description"] = previous["body"]
     if "scope" in previous:
         record["scope"] = previous["scope"]
     payload = json.dumps(normalized, ensure_ascii=False, sort_keys=True,
@@ -576,7 +597,7 @@ def append_blocked(queue, schema: dict, *, previous: dict,
                    previous_event_id: str, expected_rev: int, actor: str,
                    wait: dict, reason: str | None = None,
                    now: str | None = None) -> dict:
-    """Append one blocked deadline transition as a single queue message.
+    """Append one blocked transition with a deadline or code-change wait.
 
     The transition itself carries the canonical wait payload, so a crash can
     never publish a blocked revision without its wait. Archive conversion keeps
@@ -604,7 +625,7 @@ def append_blocked(queue, schema: dict, *, previous: dict,
     if previous.get("holder") != "role:" + actor:
         raise ConversionError("blocked transition must be written by the current holder")
     reason = _checked_reason(reason)
-    normalized = _deadline_wait(wait)
+    normalized = _normalized_wait(wait)
     previous_kind = "item" if expected_rev == 1 else "transition"
     if previous_event_id != _message_id(item, expected_rev, previous_kind):
         raise ConversionError("previous event does not match the replayed revision")
