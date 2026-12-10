@@ -241,9 +241,12 @@ never acknowledged. Malformed or ambiguous receipts—a matching identity with a
 wrong or stale binding, duplicate receipts, or an event the replay cannot
 establish—refuse the report as unsupported with incomplete coverage, never as
 pending; queue
-delivery stays a separate read fact. The schema and reader can be defined in
-userland; the host write point belongs to the finish path and is not part of
-this evidence slice. The
+delivery stays a separate read fact. The schema and reader are defined in userland
+(`examples/development/work_receipts.py`); the reader digests the exact
+compact UTF-8 JSON terminal body, labels its result
+`replayed_terminal_events_only` with `source_coverage_proved=false`, and
+writes nothing. The host write point
+belongs to the finish path and is not part of this evidence slice. The
 queue-backed
 `examples/development/work_view.py` is a read-only proof reader, not a
 replacement for the complete interface. Its `--item` mode replays one exact

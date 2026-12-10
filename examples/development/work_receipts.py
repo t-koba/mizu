@@ -1,0 +1,213 @@
+"""Userland terminal-receipt reader for queue-backed work events.
+
+The store's ``event_delivery`` summary is built from exact per-role receipts
+written after a successful finish.  A queue-backed summary needs the same
+separate fact: reading a terminal event from the ``work`` queue records
+delivery, not acknowledgement, and cannot say which role subscribed to that
+status or source route.  This module defines and validates that fact without
+writing anything or touching the store.
+
+A terminal event is the exact ``kind=transition`` body, or the retirement
+completion body, whose ``status`` is ``done`` or ``dropped``; the item-seed
+``creator`` supplies the ``own`` route
+that the converted chain now carries.  A receipt is a host-authored message
+with exactly ``role``, ``source`` (``work_item``), the exact
+``work_item:<id>:<rev>`` identity, the SHA-256 digest of the canonical terminal
+body, and ``acknowledged_at``.  The digest is over compact UTF-8 JSON with
+sorted keys, no trailing newline and no NaN/Infinity.
+
+The reader matches receipts by exact identity and digest, applies each role's
+current subscription and source route, and reports missing receipts as
+pending.  A malformed receipt, a duplicate receipt, a receipt for an event the
+replay cannot establish, or a matching receipt whose digest does not bind the
+terminal body refuses the whole report as unsupported with incomplete coverage;
+it never becomes pending.  The reader reports only the supplied replay
+(`coverage="replayed_terminal_events_only"`) and keeps
+`source_coverage_proved=false`; it does not claim source-wide coverage.
+Receipts for events no longer selected by the
+role's current route drop out, so an unsubscribe or source change does not keep
+them in the count.  Queue delivery remains a separate read fact.
+"""
+from __future__ import annotations
+
+import datetime
+import hashlib
+import json
+import re
+
+SOURCE = "work_item"
+ACTIONS = ("done", "dropped")
+IDENTIFIER = re.compile(r"[a-z0-9][a-z0-9_-]{0,62}\Z")
+ITEM = re.compile(r"wi_[0-9a-f]{32}\Z")
+EVENT = re.compile(r"work_item:(wi_[0-9a-f]{32}):([1-9][0-9]{0,2})\Z")
+DIGEST = re.compile(r"[0-9a-f]{64}\Z")
+RECEIPT_FIELDS = frozenset({"role", "source", "event", "digest", "acknowledged_at"})
+
+
+class ReceiptError(ValueError):
+    """A receipt, terminal event or subscription cannot be established."""
+
+
+def _bounded(exc: BaseException) -> str:
+    text = str(exc).strip() or exc.__class__.__name__
+    return text[:512]
+
+
+def identity(payload: object) -> str:
+    """Return the exact ``work_item:<id>:<rev>`` identity of a terminal body."""
+    if not isinstance(payload, dict):
+        raise ReceiptError("terminal payload is not an object")
+    item, rev, status = payload.get("item"), payload.get("rev"), payload.get("status")
+    if not isinstance(item, str) or ITEM.fullmatch(item) is None:
+        raise ReceiptError("terminal payload has an invalid item id")
+    if type(rev) is not int or not 1 <= rev <= 256:
+        raise ReceiptError("terminal payload has an invalid revision")
+    if status not in ACTIONS:
+        raise ReceiptError("terminal payload is not done or dropped")
+    return f"{SOURCE}:{item}:{rev}"
+
+
+def canonical(payload: object) -> bytes:
+    """Encode the exact terminal body as the digest input."""
+    try:
+        encoded = json.dumps(payload, ensure_ascii=False, sort_keys=True,
+                             separators=(",", ":"), allow_nan=False)
+    except (ValueError, TypeError, RecursionError, UnicodeError) as exc:
+        raise ReceiptError("terminal payload cannot be encoded: " + _bounded(exc))
+    return encoded.encode("utf-8")
+
+
+def digest(payload: object) -> str:
+    """Digest the exact terminal body, not a preview or a projection."""
+    return hashlib.sha256(canonical(payload)).hexdigest()
+
+
+def _instant(value: object) -> None:
+    if not isinstance(value, str) or not 1 <= len(value) <= 64:
+        raise ReceiptError("receipt acknowledgement time is invalid")
+    try:
+        parsed = datetime.datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        raise ReceiptError("receipt acknowledgement time is invalid") from None
+    if parsed.tzinfo is None:
+        raise ReceiptError("receipt acknowledgement time has no timezone")
+
+
+def _creator(value: object) -> str | None:
+    if value is None:
+        return None
+    if not isinstance(value, str) or IDENTIFIER.fullmatch(value) is None:
+        raise ReceiptError("terminal creator is invalid")
+    return value
+
+
+def build_receipt(role: str, payload: object, acknowledged_at: str) -> dict:
+    """Build one exact receipt body for a host to author after a finish."""
+    if not isinstance(role, str) or IDENTIFIER.fullmatch(role) is None:
+        raise ReceiptError("receipt role is invalid")
+    event = identity(payload)
+    _instant(acknowledged_at)
+    return {"role": role, "source": SOURCE, "event": event,
+            "digest": digest(payload), "acknowledged_at": acknowledged_at}
+
+
+def _terminal_events(terminals: object) -> dict[str, tuple[dict, str | None]]:
+    if not isinstance(terminals, list):
+        raise ReceiptError("terminals are not a list")
+    found: dict[str, tuple[dict, str | None]] = {}
+    for row in terminals:
+        if not isinstance(row, dict) or set(row) != {"payload", "creator"}:
+            raise ReceiptError("terminal row has an unexpected shape")
+        payload = row["payload"]
+        event = identity(payload)
+        creator = _creator(row["creator"])
+        if event in found:
+            raise ReceiptError("duplicate terminal event")
+        found[event] = (payload, creator)
+    return found
+
+
+def _receipts(receipts: object, established: dict[str, object]) -> dict[tuple[str, str], str]:
+    if not isinstance(receipts, list):
+        raise ReceiptError("receipts are not a list")
+    found: dict[tuple[str, str], str] = {}
+    for row in receipts:
+        if not isinstance(row, dict) or set(row) != RECEIPT_FIELDS:
+            raise ReceiptError("receipt has an unexpected shape")
+        role, source, event, receipt_digest, acknowledged_at = (
+            row["role"], row["source"], row["event"], row["digest"], row["acknowledged_at"])
+        if not isinstance(role, str) or IDENTIFIER.fullmatch(role) is None:
+            raise ReceiptError("receipt role is invalid")
+        if source != SOURCE:
+            raise ReceiptError("receipt source is invalid")
+        if not isinstance(event, str) or EVENT.fullmatch(event) is None:
+            raise ReceiptError("receipt event identity is invalid")
+        if not isinstance(receipt_digest, str) or DIGEST.fullmatch(receipt_digest) is None:
+            raise ReceiptError("receipt digest is invalid")
+        _instant(acknowledged_at)
+        if event not in established:
+            raise ReceiptError("receipt event cannot be established")
+        key = (role, event)
+        if key in found:
+            raise ReceiptError("duplicate receipt")
+        found[key] = receipt_digest
+    return found
+
+
+def _roles(subscriptions: object) -> dict[str, tuple[tuple[str, ...], str]]:
+    if not isinstance(subscriptions, dict):
+        raise ReceiptError("subscriptions are not an object")
+    result = {}
+    for role, config in subscriptions.items():
+        if not isinstance(role, str) or IDENTIFIER.fullmatch(role) is None:
+            raise ReceiptError("subscription role is invalid")
+        if not isinstance(config, dict) or set(config) != {"actions", "sources"}:
+            raise ReceiptError("subscription has an unexpected shape")
+        actions, sources = config["actions"], config["sources"]
+        if (not isinstance(actions, (list, tuple))
+                or len(set(actions)) != len(actions)
+                or any(action not in ACTIONS for action in actions)):
+            raise ReceiptError("subscription actions are invalid")
+        if sources not in ("own", "any"):
+            raise ReceiptError("subscription source is invalid")
+        result[role] = (tuple(actions), sources)
+    return result
+
+
+def summarize(terminals: object, receipts: object, subscriptions: object) -> dict:
+    """Match receipts to replayed terminals; raise on any unsupported fact."""
+    established = _terminal_events(terminals)
+    receipt_map = _receipts(receipts, established)
+    roles = _roles(subscriptions)
+    ordered = sorted(established)
+    result = {}
+    for role, (actions, sources) in sorted(roles.items()):
+        pending = []
+        acknowledged = []
+        for event in ordered:
+            payload, creator = established[event]
+            if payload["status"] not in actions:
+                continue
+            if sources == "own" and creator != role:
+                continue
+            receipt_digest = receipt_map.get((role, event))
+            if receipt_digest is None:
+                pending.append(event)
+            elif receipt_digest != digest(payload):
+                raise ReceiptError("receipt digest does not bind its event")
+            else:
+                acknowledged.append(event)
+        result[role] = {"pending": pending, "pending_count": len(pending),
+                        "acknowledged": acknowledged,
+                        "acknowledged_count": len(acknowledged)}
+    return {"supported": True, "coverage": "replayed_terminal_events_only",
+            "source_coverage_proved": False, "roles": result}
+
+
+def report(terminals: object, receipts: object, subscriptions: object) -> dict:
+    """Fail closed: malformed or ambiguous facts are never reported as pending."""
+    try:
+        return summarize(terminals, receipts, subscriptions)
+    except ReceiptError as exc:
+        return {"supported": False, "coverage": "incomplete",
+                "source_coverage_proved": False, "error": _bounded(exc)}
