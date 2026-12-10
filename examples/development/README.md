@@ -571,14 +571,16 @@ nothing here specially.
   exact predecessor binding. `append_blocked(...)` appends one doing-to-blocked
   transition carrying any of those waits in that same message, so the revision
   and its wait cannot be split. `append_resolution(...)` turns one inline
-  blocked code-change, object or outside-fact wait into a single open
-  transition carrying the exact proof bundle. Code-change evidence is a
-  changed snapshot fact; object evidence is the replayed terminal digest of
-  the queue's target projection, not the store record digest; outside-fact
+  blocked code-change, object, outside-fact or receipt-routed wait into a
+  single open transition carrying the exact proof bundle. Code-change evidence
+  is a changed snapshot fact; object evidence is the replayed terminal digest
+  of the queue's target projection, not the store record digest; outside-fact
   evidence names the exact message in the waited queue and is appended as the
-  second reference. The reader verifies the source; receipt selection, target
-  history, cycles and snapshot retention stay the store's authority. Resolving
-  a receipt-routed wait remains store-backed.
+  second reference; receipt evidence is `{result_id, observed_at, detail}`,
+  with the result id appended as the second reference. The reader verifies
+  the source; result truth, cross-item target history and cycles, and snapshot
+  retention stay the store's authority, and an object wait cannot target its
+  own item.
   `append_completion(..., evidence=...)` appends one done transition carrying
   a holder-attestation proof bundle; `append_completion(..., snapshot=...)`
   does the same for a verified snapshot, requiring a prior live delivery
