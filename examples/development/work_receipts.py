@@ -81,9 +81,9 @@ def canonical(payload: object) -> bytes:
     try:
         encoded = json.dumps(payload, ensure_ascii=False, sort_keys=True,
                              separators=(",", ":"), allow_nan=False)
+        return encoded.encode("utf-8")
     except (ValueError, TypeError, RecursionError, UnicodeError) as exc:
-        raise ReceiptError("terminal payload cannot be encoded: " + _bounded(exc))
-    return encoded.encode("utf-8")
+        raise ReceiptError("terminal payload cannot be encoded: " + _bounded(exc)) from None
 
 
 def digest(payload: object) -> str:

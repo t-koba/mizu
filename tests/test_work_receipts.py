@@ -356,6 +356,28 @@ class ReceiptCliTests(unittest.TestCase):
         self.assertEqual(results[0][0], 0)
         self.assertTrue(results[0][1]["supported"])
 
+    def test_cli_reports_surrogate_payloads_as_unsupported_without_traceback(self):
+        body = payload(title="Terminal\ud800")
+        self.terminal.write_text(
+            json.dumps(terminal(body), ensure_ascii=True) + "\n", encoding="utf-8")
+        receipt = work_receipts.build_receipt("worker", payload(), ACK)
+        self.receipts.write_text(json.dumps(receipt) + "\n", encoding="utf-8")
+        cases = (("report", []), ("plan", ["--plan", "--acknowledged-at", ACK]))
+        for mode, extra in cases:
+            with self.subTest(mode=mode):
+                output = io.StringIO()
+                errors = io.StringIO()
+                with contextlib.redirect_stdout(output), contextlib.redirect_stderr(errors):
+                    code = work_receipts.main([
+                        "--terminals", str(self.terminal),
+                        "--receipts", str(self.receipts),
+                        "--roles", str(self.roles), *extra])
+                result = json.loads(output.getvalue())
+                self.assertEqual(code, 1)
+                self.assertFalse(result["supported"])
+                self.assertEqual(result["coverage"], "incomplete")
+                self.assertEqual(errors.getvalue(), "")
+
     def test_cli_plan_outputs_missing_receipts(self):
         self.receipts.write_text("", encoding="utf-8")
         output = io.StringIO()
