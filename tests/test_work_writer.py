@@ -1549,6 +1549,24 @@ class WorkWriterTests(DevelopmentWorkFixture):
                                              "code_digest": "b" * 64},
                 **common)
         self.assertEqual(len(self.messages()), before)
+        changed = {**common, "snapshot": {
+            "id": snapshot["id"], "code_digest": snapshot["code_digest"],
+            "verification": {**stored_done["verification"], "run": "other-run"}}}
+        with self.assertRaisesRegex(
+                convert_work.ConversionError,
+                "verified completion snapshot verification mismatch"):
+            work_writer.append_completion(
+                self.project.kernel_queues, SCHEMA,
+                snapshot_lookup=self.snapshot_lookup, **changed)
+        with self.assertRaisesRegex(
+                convert_work.ConversionError,
+                "verified completion snapshot verification mismatch"):
+            work_writer.append_completion(
+                self.project.kernel_queues, SCHEMA,
+                snapshot_lookup=lambda key: {"id": snapshot["id"],
+                                             "code_digest": snapshot["code_digest"]},
+                **common)
+        self.assertEqual(len(self.messages()), before)
         done = work_writer.append_completion(
             self.project.kernel_queues, SCHEMA,
             snapshot_lookup=self.snapshot_lookup, **common)

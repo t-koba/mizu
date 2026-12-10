@@ -589,8 +589,10 @@ nothing here specially.
   does the same for a verified snapshot, requiring a prior live delivery
   binding, a trusted `{id, code_digest, verification}` projection and a
   caller-supplied trusted exact snapshot lookup that confirms the snapshot id
-  and code digest. Retained acceptance receipts and publication stay the
-  store's authority. The
+  and code digest. For an embedded snapshot verification, the completion must
+  match that retained verification exactly; a differing or absent verification
+  fails closed. Retained acceptance receipts and publication stay the store's
+  authority. The
   canonical proof bundle travels in that one message, so no separate completion
   can be lost. `append_drop(...)` appends one dropped transition whose reason is
   the whole retirement; the reader treats a worker-authored dropped transition
@@ -600,9 +602,10 @@ nothing here specially.
   follows a doing wait overlay when one is present, since that overlay is the
   last event. The store sidecar keeps chain-hash and CI-cleanup authority until
   cutover. The
-  writer validates evidence, delivery shape and snapshot existence/code digest
-  but does not replace the store's completion-policy, retained-acceptance or
-  publication authorization; other wait kinds remain store-backed. The reader
+  writer validates evidence, delivery shape, snapshot existence/code digest and
+  embedded snapshot verification but does not replace the store's
+  completion-policy, retained-acceptance or publication authorization; other
+  wait kinds remain store-backed. The reader
   applies inline proof, a live
   dropped transition, and the archive's transition plus separate completion
   message; the converter still writes the archive pair. It is not wired into

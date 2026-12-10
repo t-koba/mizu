@@ -841,9 +841,10 @@ delivery time.
 Exact retries return the committed queue timestamp;
 transition or blocked reasons use the store's nonblank 4000-character rule;
 result production/source truth and retained acceptance/publication remain
-store-backed; snapshot existence and code digest are checked through the
-caller-supplied lookup. The writer validates cross-item target history and
-cycles through a caller-supplied trusted exact work-history query; without it
+store-backed; snapshot existence, code digest and embedded verification are
+checked through the caller-supplied lookup. The writer validates cross-item
+target history and cycles through a caller-supplied trusted exact work-history
+query; without it
 object waits fail closed. It emits a revision-ceiling retirement as one terminal
 completion without adding a revision; it follows a doing wait overlay when one
 is present, since that overlay is the last event. The store sidecar keeps chain-hash and
@@ -855,9 +856,11 @@ while an archived host chain still requires the separate completion message.
 The live writer now emits inline proof for done: holder attestation validates
 its evidence, and verified snapshot requires a prior live delivery binding, a
 trusted snapshot projection carrying the id, code digest and verification, and a
-caller-supplied trusted exact snapshot lookup confirming that id and code digest.
-The writer validates shape, delivery and snapshot existence/code digest, not the
-store's completion-policy, retained-acceptance or publication authorization;
+caller-supplied trusted exact snapshot lookup confirming that id and code digest;
+an embedded verification must equal the retained one exactly. The writer
+validates shape, delivery, snapshot existence/code digest and embedded
+verification, not the store's completion-policy, retained-acceptance or
+publication authorization;
 the converter still emits the separate archive completion message. The queue
 catalog and its retirement
 receipt accept that inline terminal event as the completion, in addition to the

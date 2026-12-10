@@ -14,7 +14,7 @@ cutover. The writer validates cross-item target history and cycles through a
 caller-supplied trusted exact work-history query; without it object waits fail
 closed. Result production/source truth and retained acceptance/publication
 remain store-backed; the caller's snapshot lookup confirms existence and code
-digest.
+digest, and embedded verification is matched exactly.
 """
 from __future__ import annotations
 
@@ -475,8 +475,9 @@ def append_completion(queue, schema: dict, *, previous: dict,
     attestation, or ``snapshot`` for verified snapshot. The snapshot projection
     carries ``id``, ``code_digest`` and ``verification`` from a trusted retained
     snapshot; a caller-supplied trusted exact snapshot lookup must confirm that
-    snapshot and code digest, or the completion fails closed. The prior delivery
-    binding must already name that snapshot and code digest. The queue event is
+    snapshot and code digest, and any embedded verification must match exactly,
+    or the completion fails closed. The prior delivery binding must already name
+    that snapshot and code digest. The queue event is
     the only completion message; retained acceptance receipts and publication
     stay the store's authority.
     """
@@ -587,8 +588,12 @@ def append_completion(queue, schema: dict, *, previous: dict,
     work_view.checked_completion_delivery(previous, checked_bundle)
     if (snapshot_id is not None
             and _existing_live_event(queue, item, record["rev"], "transition", actor) is None):
-        _trusted_snapshot(snapshot_lookup, snapshot_id, code_digest,
-                          "verified completion")
+        fact = _trusted_snapshot(snapshot_lookup, snapshot_id, code_digest,
+                                 "verified completion")
+        if (verification.get("source") != "retained_acceptance"
+                and fact.get("verification") != verification):
+            raise ConversionError(
+                "verified completion snapshot verification mismatch")
     message = queue.append(
         "work", body, "role:" + actor, refs=[previous_event_id],
         id=_message_id(item, record["rev"], "transition"),
