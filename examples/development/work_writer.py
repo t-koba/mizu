@@ -21,6 +21,9 @@ import json
 import re
 from pathlib import Path
 
+from mizu import ci_waits as _ci_waits, vcs as _vcs
+from mizu.errors import Denied
+
 from convert_work import (
     DIGEST,
     IDENTIFIER,
@@ -51,48 +54,42 @@ SHA = re.compile(r"[0-9a-f]{40}(?:[0-9a-f]{24})?\Z")
 
 
 def _checked_branch(branch: object) -> str:
-    if (not isinstance(branch, str) or not 1 <= len(branch) <= 256
-            or "\\" in branch or ":" in branch or branch.startswith("/")
-            or any(part in ("", ".", "..") for part in branch.split("/"))
-            or any(ord(char) < 32 or ord(char) == 127 for char in branch)):
-        raise ConversionError("invalid CI wait branch")
+    try:
+        _vcs.check_branch(branch)
+    except Denied:
+        raise ConversionError("invalid CI wait branch") from None
     return branch
 
 
 def _checked_endpoint(value: object) -> dict:
-    if (not isinstance(value, dict) or set(value) != {"repo", "ref", "sha"}
-            or not isinstance(value.get("repo"), str)
-            or not 1 <= len(value["repo"]) <= 256
-            or any(ord(char) < 32 or ord(char) == 127 for char in value["repo"])):
+    if not isinstance(value, dict) or set(value) != {"repo", "ref", "sha"}:
         raise ConversionError("invalid proposal wait endpoint")
-    _checked_branch(value.get("ref"))
+    try:
+        repo = _vcs._check_repo(value.get("repo"))
+        _vcs.check_branch(value.get("ref"))
+    except Denied:
+        raise ConversionError("invalid proposal wait endpoint") from None
     sha = value.get("sha")
     if not isinstance(sha, str) or SHA.fullmatch(sha) is None:
         raise ConversionError("invalid proposal wait endpoint")
-    return {"repo": value["repo"], "ref": value["ref"], "sha": sha}
+    return {"repo": repo, "ref": value["ref"], "sha": sha}
 
 
 def _checked_proposal_id(value: object) -> str:
-    if (not isinstance(value, str) or not 1 <= len(value) <= 128
-            or any(ord(char) < 32 or ord(char) == 127 for char in value)):
+    if not isinstance(value, str) or not 1 <= len(value) <= 128:
         raise ConversionError("invalid VCS proposal id for a merge wait")
+    try:
+        _vcs._reject_terminal_controls(value, "Invalid VCS proposal id")
+    except Denied:
+        raise ConversionError("invalid VCS proposal id for a merge wait") from None
     return value
 
 
 def _checked_checks(checks: object) -> list:
-    if (not isinstance(checks, list) or not 1 <= len(checks) <= 64
-            or any(not isinstance(check, str) or not 1 <= len(check) <= 256
-                   or any(ord(char) < 32 or ord(char) == 127 for char in check)
-                   for check in checks)
-            or len(set(checks)) != len(checks)):
-        raise ConversionError(
-            "CI waits require 1-64 unique nonempty check names of at most 256 characters")
     try:
-        encoded = canonical(sorted(checks))
-    except (ValueError, TypeError, RecursionError, UnicodeError):
-        raise ConversionError("CI wait checks cannot be encoded") from None
-    if len(encoded) > 2048:
-        raise ConversionError("CI wait check set exceeds its declared bound")
+        _ci_waits._check_names(checks)
+    except Denied as exc:
+        raise ConversionError(str(exc)) from None
     return sorted(checks)
 
 

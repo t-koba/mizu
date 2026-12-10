@@ -335,9 +335,12 @@ class WorkWriterTests(DevelopmentWorkFixture):
             {**wait, "head": {**wait["head"], "sha": "bad"}},
             {**wait, "base": {**wait["base"], "ref": "/bad"}},
             {**wait, "head": {**wait["head"], "extra": True}},
+            {**wait, "proposal_id": "bad\x85id"},
+            {**wait, "head": {**wait["head"], "repo": "   "}},
+            {**wait, "head": {**wait["head"], "repo": "a\x85b"}},
         ):
-            with self.subTest(bad=bad), self.assertRaises(
-                    convert_work.ConversionError):
+            with self.subTest(bad=bad), self.assertRaisesRegex(
+                    convert_work.ConversionError, "proposal"):
                 work_writer.append_blocked(
                     self.project.kernel_queues, SCHEMA, previous=doing_view,
                     previous_event_id=doing["message"]["id"], expected_rev=2,
@@ -406,6 +409,7 @@ class WorkWriterTests(DevelopmentWorkFixture):
             status="doing", actor="worker")
         second_view = next(view for view in work_view.project(
             self.messages(), SCHEMA) if view["item"] == second["id"])
+        second_doing_view = second_view
         receipt_wait = {"kind": "ci", "publication_id": "a" * 40,
                         "branch": "mizu", "sha": "b" * 40,
                         "checks": ["unit", "lint"]}
@@ -419,17 +423,27 @@ class WorkWriterTests(DevelopmentWorkFixture):
         self.assertEqual(view["wait"]["checks"], ["lint", "unit"])
 
         for bad in ({**publication, "checks": ["unit", "unit"]},
-                    {**publication, "checks": ["unit", ""]},
-                    {**publication, "branch": "bad branch"},
-                    {**receipt_wait, "publication_id": "bad"},
-                    {**receipt_wait, "sha": "bad"}):
-            with self.subTest(bad=bad), self.assertRaises(
-                    convert_work.ConversionError):
+                    {**publication, "checks": ["unit", "bad\x85"]},
+                    {**publication, "branch": "bad\x85branch"},
+                    {**publication, "branch": "bad\u202ebranch"}):
+            with self.subTest(bad=bad), self.assertRaisesRegex(
+                    convert_work.ConversionError,
+                    "CI wait|CI check|invalid CI wait branch"):
                 work_writer.append_blocked(
-                    self.project.kernel_queues, SCHEMA,
-                    previous=work_view.project(self.messages(), SCHEMA)[0],
+                    self.project.kernel_queues, SCHEMA, previous=doing_view,
                     previous_event_id=doing["message"]["id"], expected_rev=2,
                     actor="worker", reason="Bad wait", wait=bad)
+        for bad in ({**receipt_wait, "publication_id": "bad"},
+                    {**receipt_wait, "sha": "bad"},
+                    {**receipt_wait, "checks": ["unit", "bad\x85"]}):
+            with self.subTest(bad=bad), self.assertRaisesRegex(
+                    convert_work.ConversionError,
+                    "ci wait requires|CI wait check"):
+                work_writer.append_blocked(
+                    self.project.kernel_queues, SCHEMA,
+                    previous=second_doing_view,
+                    previous_event_id=second_doing["message"]["id"],
+                    expected_rev=2, actor="worker", reason="Bad wait", wait=bad)
 
     def test_wait_honors_the_stored_canonical_byte_bound(self):
         observation = "x" * 4000
