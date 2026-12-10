@@ -80,6 +80,10 @@ class ReadyQueueCase(unittest.TestCase):
     def close(self, item, status, **completion):
         seed = self.append(item, "item", 1, "open")
         transition = self.append(item, "transition", 2, status, [seed], reason="Closed")
+        # A live worker drop is its own terminal event; a separate completion
+        # would be a duplicate. Other terminal states keep their separate proof.
+        if status == "dropped":
+            return transition
         return self.append(item, "completion", 2, status, [transition], reason="Closed", **completion)
 
     def continued(self, item, target):
