@@ -762,6 +762,31 @@ class WorkWriterTests(DevelopmentWorkFixture):
                     self.project.kernel_queues, SCHEMA, **common, evidence=evidence)
         self.assertEqual(len(self.messages()), before)
 
+    def test_object_waits_refuse_their_own_item(self):
+        seed = work_writer.append_seed(
+            self.project.kernel_queues, SCHEMA, actor="worker",
+            idempotency_key="self-object-wait", title="Self object wait")
+        open_view = work_view.project(self.messages(), SCHEMA)[0]
+        doing = work_writer.append_transition(
+            self.project.kernel_queues, SCHEMA, previous=open_view,
+            previous_event_id=seed["message"]["id"], expected_rev=1,
+            status="doing", actor="worker")
+        view = work_view.project(self.messages(), SCHEMA)[0]
+        wait = {"kind": "object_resolved",
+                "subject": {"type": "work_item", "id": view["item"]}}
+        before = len(self.messages())
+        with self.assertRaisesRegex(convert_work.ConversionError, "own item"):
+            work_writer.append_wait(
+                self.project.kernel_queues, SCHEMA, previous=view,
+                previous_event_id=doing["message"]["id"], expected_rev=2,
+                actor="worker", wait=wait)
+        with self.assertRaisesRegex(convert_work.ConversionError, "own item"):
+            work_writer.append_blocked(
+                self.project.kernel_queues, SCHEMA, previous=view,
+                previous_event_id=doing["message"]["id"], expected_rev=2,
+                actor="worker", reason="Wait", wait=wait)
+        self.assertEqual(len(self.messages()), before)
+
     def test_inline_object_resolution_replays_from_queue_evidence(self):
         target = self.project.work_items.create(
             actor="worker", idempotency_key="resolve-target",

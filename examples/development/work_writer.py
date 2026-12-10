@@ -662,6 +662,13 @@ def append_drop(queue, schema: dict, *, previous: dict,
     return {"item": item, "record": record, "message": message}
 
 
+def _refuse_self_object_wait(item: str, wait: dict) -> None:
+    """Refuse the one cycle an append can establish on its own."""
+    subject = wait.get("subject") if wait.get("kind") == "object_resolved" else None
+    if isinstance(subject, dict) and subject.get("id") == item:
+        raise ConversionError("an object wait cannot target its own item")
+
+
 def append_wait(queue, schema: dict, *, previous: dict,
                 previous_event_id: str, expected_rev: int, actor: str,
                 wait: dict, reason: str | None = None,
@@ -675,8 +682,9 @@ def append_wait(queue, schema: dict, *, previous: dict,
     work-item identity, an outside-fact wait names its queue and the exact
     observation text, a CI wait carries its trusted receipt/snapshot
     projection and normalized check set, and a proposal wait carries its
-    trusted publication and exact endpoint projection. Target history, cycles,
-    receipt selection and retention stay the store's authority until cutover.
+    trusted publication and exact endpoint projection. Cross-item target
+    history and cycles, receipt selection and retention stay the store's
+    authority until cutover; an object wait cannot target its own item.
     """
     if not isinstance(previous, dict):
         raise ConversionError("invalid previous work item")
@@ -700,6 +708,7 @@ def append_wait(queue, schema: dict, *, previous: dict,
     if previous.get("holder") != "role:" + actor:
         raise ConversionError("wait overlay must be written by the current holder")
     normalized = _normalized_wait(wait)
+    _refuse_self_object_wait(item, normalized)
     reason = _checked_reason(reason) if reason is not None else previous.get("reason")
     previous_kind = "item" if expected_rev == 1 else "transition"
     if previous_event_id != _message_id(item, expected_rev, previous_kind):
@@ -811,8 +820,9 @@ def append_resolution(queue, schema: dict, *, previous: dict,
     projection for an object subject, the exact queue and message id of the
     outside-fact observation, or {result_id, observed_at, detail} for a
     ci/publication_ci/proposal_merged result. The writer validates shape and
-    wait binding; result truth, target history, cycles and snapshot retention
-    stay the store's authority.
+    wait binding; result truth, cross-item target history and cycles, and
+    snapshot retention stay the store's authority. An object wait cannot
+    target its own item.
     """
     if not isinstance(previous, dict):
         raise ConversionError("invalid previous work item")
@@ -842,6 +852,7 @@ def append_resolution(queue, schema: dict, *, previous: dict,
     if previous_event_id != _message_id(item, expected_rev, "transition"):
         raise ConversionError("previous event does not match the replayed revision")
     normalized = _normalized_wait(wait)
+    _refuse_self_object_wait(item, normalized)
     if normalized != wait:
         raise ConversionError("wait resolution does not match an exact local wait")
     wait = normalized
@@ -935,6 +946,7 @@ def append_blocked(queue, schema: dict, *, previous: dict,
         raise ConversionError("blocked transition must be written by the current holder")
     reason = _checked_reason(reason)
     normalized = _normalized_wait(wait)
+    _refuse_self_object_wait(item, normalized)
     previous_kind = "item" if expected_rev == 1 else "transition"
     if previous_event_id != _message_id(item, expected_rev, previous_kind):
         raise ConversionError("previous event does not match the replayed revision")
