@@ -23,6 +23,7 @@ from unittest.mock import call, patch
 
 import support  # noqa: F401  (puts src on the path)
 from support import DevelopmentWorkFixture, bind_delivery, capture_main, retired_store
+from test_kernel_queues import seed_messages
 from mizu.cli import main as cli_main
 from mizu.config import load
 from mizu.errors import Denied
@@ -2387,12 +2388,12 @@ outside_fact_digest = {type = "digest"}
         # cap; the page bound is set by examined rows.
         queue = self.project.kernel_queues
         total = 4097
-        for seq in range(1, total + 1):
-            item = f"wi_{seq - 1:032x}"
-            # Message ids must be distinct 32-hex; seq-based ids are short.
-            body = {"kind": "item", "item": item, "rev": 1, "title": "T",
-                    "status": "open"}
-            queue.append("work", body, "role:worker", id=f"{seq:032x}", refs=[])
+        # The query test needs immutable real queue rows, not 4,097 individually
+        # durable appends; seed the exact message/index shape in one fixture step.
+        seed_messages(
+            self.project.root, "work", 1, total, author="role:worker",
+            body=lambda seq: {"kind": "item", "item": f"wi_{seq - 1:032x}",
+                              "rev": 1, "title": "T", "status": "open"})
         delivery_root = self.project.root / "queues" / "work" / "delivery"
         before_heads = {name: queue._stored_head(name) for name in ("work",)}
         # Credit one endpoint so both relation partitions contain real evidence.
