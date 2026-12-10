@@ -129,6 +129,18 @@ class DeadlineReadyProjectionParityTests(Fixture):
         self.assertFalse(projected["runtime_parity"])
         self.assertFalse(projected["source_coverage_proved"])
 
+        store_directory = self.project.root / "work-items"
+        retired_directory = self.project.root / "work-items-retired"
+        store_directory.rename(retired_directory)
+        try:
+            retired = project_ready(catalog, role=f"role:{ROLE}", capacity_limit=1,
+                                    limit=10, current_time=current_time)
+        finally:
+            if store_directory.exists():
+                shutil.rmtree(store_directory)
+            retired_directory.rename(store_directory)
+        self.assertEqual(retired, projected)
+
 
 class CodeChangeReadyProjectionParityTests(Fixture):
     OLD_DIGEST = "a" * 64
