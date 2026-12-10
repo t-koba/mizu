@@ -972,8 +972,7 @@ class QueueOnlyReceiptWaitTests(DeclaredWorkQueues, Fixture):
         stale, thread = self.declare(wait, catalog=True, key="stale")
         tail = thread["events"][-1][0]["id"]
         closed = {"item": stale["id"], "title": stale["title"], "rev": 3, "status": "dropped", "reason": "Obsolete"}
-        transition = self.queues.append("work", {**closed, "kind": "transition"}, WORKER, refs=[tail])
-        self.queues.append("work", {**closed, "kind": "completion"}, WORKER, refs=[transition["id"]])
+        self.queues.append("work", {**closed, "kind": "transition"}, WORKER, refs=[tail])
         read = []
 
         def observe(item_id, current_wait):
