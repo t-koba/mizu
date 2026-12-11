@@ -115,7 +115,7 @@ class ToolDescriptionTests(unittest.TestCase):
     def test_description_byte_budget(self):
         # The rewritten manual plus the declared queue tools must stay at or
         # below this measured size.
-        self.assertLessEqual(sum(len(d.encode("utf-8")) for d, _ in DEFINITIONS.values()), 27_582)
+        self.assertLessEqual(sum(len(d.encode("utf-8")) for d, _ in DEFINITIONS.values()), 27_830)
 
 
 class GrantAwareDescriptionTests(unittest.TestCase):

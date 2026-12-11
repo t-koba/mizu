@@ -75,10 +75,21 @@ Discovery: newest-first by stable monotonic ``seq`` (insertion order).
 ``list_page`` pages with a validated cursor ``{watermark, before_seq}`` and
 ``limit`` (1-100, default 32) using indexed sequence bounds and
 SQLite's monotonic sequence watermark for the total; only the requested
-page's metadata is read, never all retained state, and there is no
-total-record cutoff. The first call omits the cursor and pins the current
-watermark; continuations reuse the pinned watermark so rows appended after
-the first page are excluded while older rows stay reachable. ``read_page`` pages one body by
+page's metadata plus one small bounded preview per row is read, never all
+retained state, and there is no total-record cutoff. Each row carries its
+stable ``id`` with a UTF-8 byte-bounded ``preview`` (first ``PREVIEW_BYTES``
+bytes trimmed to a character boundary) and ``preview_truncated`` so a
+specific record can be identified without opening unrelated bodies. Only
+the first integrity block per listed row is read and its block digest is
+verified before projecting preview text; a corrupt first block skips that
+row like malformed metadata. The first call omits the cursor and pins the
+current watermark; continuations reuse the pinned watermark so rows appended
+after the first page are excluded while older rows stay reachable. When the
+active unit prompt holds a stored address, ``list_page``/``op_list`` also
+return optional ``current_prompt_id`` (the exact id from ``capture_prompt``
+retained on the Context, cleared when no capture succeeds) under the same
+grant and response bound; row ids support targeted ``read_page`` lookup even
+when that field is absent. ``read_page`` pages one body by
 opaque id with byte ``offset``/``limit`` (``limit`` 1-8192 bytes). Offsets are UTF-8 byte
 offsets; a mid-character offset is refused and a limit too small for one
 character is refused, so paging always advances. Both list and read
@@ -121,11 +132,16 @@ DEFAULT_LIST_LIMIT = 32
 #: is the exclusive sequence boundary returned by the previous page.
 MAX_CURSOR_SEQ = 9223372036854775807
 # Worst-case summary bytes used to choose a bounded query size before reading.
-MAX_SUMMARY_BYTES = 2048
+MAX_SUMMARY_BYTES = 3072
 #: Fixed storage-integrity block size; reads verify only blocks they touch.
 BLOCK_BYTES = 4096
 #: Body paging bound: maximum UTF-8 bytes per read page.
 MAX_PAGE_BYTES = 8192
+#: List preview bound: UTF-8 bytes kept per row for targeted identification.
+#: Small and fixed so list pages stay under the tool-response bound while
+#: remaining usable after compaction; always below one integrity block so
+#: only the first block is read per listed row.
+PREVIEW_BYTES = 256
 #: Record kinds stored by this mechanism.
 KINDS = frozenset({"prompt", "context", "tool"})
 #: Tool operations never captured (self to avoid recursion). Hidden host
@@ -342,8 +358,37 @@ def _check_cursor(value) -> tuple[int, int] | None:
     return watermark, before_seq
 
 
+def _preview_text(first_block: bytes, total: int, block_digest: str) -> tuple[str, bool]:
+    """Verify and project a byte-bounded UTF-8 preview from the first block."""
+    if not isinstance(first_block, (bytes, bytearray)) or type(total) is not int:
+        raise Denied("Unknown input-history record")
+    if total < 1 or not first_block or len(first_block) != min(total, BLOCK_BYTES):
+        raise Denied("Unknown input-history record")
+    if not isinstance(block_digest, str) or _DIGEST_RE.fullmatch(block_digest) is None:
+        raise Denied("Unknown input-history record")
+    first_block = bytes(first_block)
+    if digest(first_block) != block_digest:
+        raise Denied("Unknown input-history record")
+    window = first_block[:min(PREVIEW_BYTES, total)]
+    try:
+        preview = window.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        # A byte bound can split a valid multibyte character at its end. Do
+        # not turn interior invalid bytes into a shorter, misleading preview.
+        if (exc.reason != "unexpected end of data" or exc.end != len(window)
+                or len(window) == total):
+            raise Denied("Unknown input-history record")
+        window = window[:exc.start]
+        try:
+            preview = window.decode("utf-8")
+        except UnicodeDecodeError:
+            raise Denied("Unknown input-history record")
+    return preview, total > len(window)
+
+
 def list_page(project, role_name: str, *, cursor: dict | None = None,
-              limit: int = DEFAULT_LIST_LIMIT, bound: int | None = None) -> dict:
+              limit: int = DEFAULT_LIST_LIMIT, bound: int | None = None,
+              current_prompt_id: str | None = None) -> dict:
     """Newest-first indexed summaries; cost follows the requested page/cursor.
 
     The first call omits ``cursor`` and pins the current monotonic SQLite
@@ -360,13 +405,19 @@ def list_page(project, role_name: str, *, cursor: dict | None = None,
     if bound is not None and (type(bound) is not int or bound <= 0):
         raise Denied("Invalid input-history page")
     parsed = _check_cursor(cursor)
+    if current_prompt_id is not None:
+        if not isinstance(current_prompt_id, str) or ID_RE.fullmatch(current_prompt_id) is None:
+            current_prompt_id = None
     active_bound = bound if bound is not None else MAX_FRAME - 1024
     path = _index_path(project, role_name)
     if not path.exists():
         if parsed is not None and parsed[0] != 0:
             raise Denied("Invalid input-history cursor")
-        return {"records": [], "total": 0, "next_cursor": None, "historical": True,
+        empty: dict = {"records": [], "total": 0, "next_cursor": None, "historical": True,
                 "trust": "historical-untrusted: prior records of the same role only"}
+        if _response_size(empty) > active_bound:
+            raise Denied("Input history summary exceeds the configured response bound")
+        return empty
     # Provenance is itself bounded; reserve ample space per summary so the
     # requested page is selected small enough before any row is read.
     query_limit = min(limit, max(1, active_bound // MAX_SUMMARY_BYTES))
@@ -381,6 +432,9 @@ def list_page(project, role_name: str, *, cursor: dict | None = None,
             current = int(total_row["seq"]) if total_row is not None else 0
             if not 0 <= current <= MAX_CURSOR_SEQ:
                 raise Denied("Input history is unavailable")
+            if current_prompt_id is not None and db.execute(
+                    "SELECT 1 FROM records WHERE id = ?", (current_prompt_id,)).fetchone() is None:
+                current_prompt_id = None
             if parsed is None:
                 watermark, before_seq = current, None
             else:
@@ -388,15 +442,18 @@ def list_page(project, role_name: str, *, cursor: dict | None = None,
                 if watermark > current:
                     raise Denied("Invalid input-history cursor")
             query = (
-                "SELECT seq, id, kind, operation, digest, bytes, created_at, provenance"
-                " FROM records WHERE seq <= ?"
+                "SELECT r.seq, r.id, r.kind, r.operation, r.digest, r.bytes,"
+                " r.created_at, r.provenance, substr(r.body, 1, ?) AS preview_block,"
+                " b.digest AS preview_digest FROM records AS r"
+                " LEFT JOIN record_blocks AS b ON b.id = r.id AND b.block = 0"
+                " WHERE r.seq <= ?"
             )
-            params: tuple[int, ...] = (watermark,)
+            params: tuple[int, ...] = (BLOCK_BYTES, watermark)
             if before_seq is not None:
-                query += " AND seq < ?"
+                query += " AND r.seq < ?"
                 params += (before_seq,)
             fetched = db.execute(
-                query + " ORDER BY seq DESC LIMIT ?",
+                query + " ORDER BY r.seq DESC LIMIT ?",
                 (*params, query_limit),
             ).fetchall()
             fetched_seqs = []
@@ -408,6 +465,7 @@ def list_page(project, role_name: str, *, cursor: dict | None = None,
             page: list[dict] = []
             last_consumed_seq: int | None = None
             truncated = False
+            include_current_prompt_id = current_prompt_id is not None
             for item, seq_value in zip(fetched, fetched_seqs):
                 try:
                     record_id = item["id"]
@@ -415,15 +473,24 @@ def list_page(project, role_name: str, *, cursor: dict | None = None,
                     provenance = _check_metadata(
                         item["kind"], item["operation"], item["created_at"],
                         item["digest"], item["bytes"], item["provenance"])
+                    size_value = item["bytes"]
+                    if type(size_value) is not int or size_value < 1:
+                        raise Denied("Unknown input-history record")
+                    preview_text, preview_truncated = _preview_text(
+                        item["preview_block"], size_value, item["preview_digest"])
                     summary = {"id": record_id, "kind": item["kind"],
                                "operation": item["operation"],
                                "digest": item["digest"], "bytes": item["bytes"],
                                "created_at": item["created_at"],
-                               "provenance": provenance}
+                               "provenance": provenance,
+                               "preview": preview_text,
+                               "preview_truncated": preview_truncated}
+                except sqlite3.DatabaseError:
+                    raise
                 except Exception:
-                    # Skip malformed rows, but advance the cursor over their
-                    # indexed slot so they cannot cause duplicate pages or a
-                    # stuck listing.
+                    # Skip malformed rows (including a corrupt first block),
+                    # but advance the cursor over their indexed slot so they
+                    # cannot cause duplicate pages or a stuck listing.
                     last_consumed_seq = seq_value
                     continue
                 candidate = [*page, summary]
@@ -432,6 +499,14 @@ def list_page(project, role_name: str, *, cursor: dict | None = None,
                                          "before_seq": seq_value},
                          "historical": True,
                          "trust": "historical-untrusted: prior records of the same role only"}
+                if include_current_prompt_id:
+                    probe["current_prompt_id"] = current_prompt_id
+                if _response_size(probe) > active_bound and include_current_prompt_id:
+                    # The address is helpful but optional. Never let it make a
+                    # bounded list unusable when the rows themselves fit.
+                    probe.pop("current_prompt_id")
+                    if _response_size(probe) <= active_bound:
+                        include_current_prompt_id = False
                 if _response_size(probe) > active_bound:
                     if not page:
                         raise Denied("Input history summary exceeds the configured response bound")
@@ -460,9 +535,16 @@ def list_page(project, role_name: str, *, cursor: dict | None = None,
     except Exception:
         raise Denied("Input history is unavailable")
 
-    return {"records": page, "total": watermark, "next_cursor": next_cursor,
+    result: dict = {"records": page, "total": watermark, "next_cursor": next_cursor,
             "historical": True,
             "trust": "historical-untrusted: prior records of the same role only"}
+    if include_current_prompt_id:
+        result["current_prompt_id"] = current_prompt_id
+        if _response_size(result) > active_bound:
+            result.pop("current_prompt_id")
+    if _response_size(result) > active_bound:
+        raise Denied("Input history summary exceeds the configured response bound")
+    return result
 
 
 def _slice_page(window: bytes, local_offset: int, offset: int, total: int,
@@ -618,8 +700,11 @@ def op_list(context, args: dict) -> dict:
         active_bound = context.config.limits.tool_response_bytes
     except Exception:
         active_bound = None
+    current_prompt_id = getattr(context, "_input_history_prompt_id", None)
+    if not isinstance(current_prompt_id, str) or ID_RE.fullmatch(current_prompt_id) is None:
+        current_prompt_id = None
     return list_page(context.project, context.role.name, cursor=cursor, limit=limit,
-                     bound=active_bound)
+                     bound=active_bound, current_prompt_id=current_prompt_id)
 
 
 def op_read(context, args: dict) -> dict:

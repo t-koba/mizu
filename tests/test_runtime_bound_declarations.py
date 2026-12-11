@@ -412,7 +412,7 @@ DECLARATIONS = {
             '9223372036854775807', 'format',
             'input history / SQLite AUTOINCREMENT sequence fits signed 64-bit integers'),
         'MAX_SUMMARY_BYTES': (
-            '2048', 'safety',
+            '3072', 'safety',
             'input history / reserve per-row response budget when sizing the indexed summary query'),
         'BLOCK_BYTES': (
             '4096', 'mechanism',
@@ -420,6 +420,9 @@ DECLARATIONS = {
         'MAX_PAGE_BYTES': (
             '8192', 'safety',
             'input history / maximum UTF-8 body bytes returned in one read page'),
+        'PREVIEW_BYTES': (
+            '256', 'safety',
+            'input history / fixed UTF-8 preview bytes per list row for targeted identification'),
     },
     'daemon_runtime.py': {
         'QUEUE_IDENTITY_MIGRATION_RETRY_SECONDS': (

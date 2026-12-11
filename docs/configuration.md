@@ -1774,7 +1774,17 @@ monotonic insertion order with a validated cursor object
 `{watermark, before_seq}` (`limit` 1-100, default 32), returning `total` and
 `next_cursor` (`null` at the end), using indexed sequence bounds and SQLite's
 monotonic sequence watermark for `total`; only the requested page's metadata
-is read and there is no total-record cutoff. Omit the cursor on the first page
+plus one small bounded preview per row is read and there is no total-record
+cutoff. Each row carries its stable `id` with a UTF-8 byte-bounded `preview`
+(first 256 bytes trimmed to a character boundary) and `preview_truncated`
+so a specific record can be identified without opening unrelated bodies.
+Only the first 4 KiB integrity block per listed row is read and its block
+digest is verified before projecting preview text; a corrupt first block
+skips that row like malformed metadata. When the active unit prompt holds a
+stored address, the page also carries optional `current_prompt_id` (the exact
+id retained by the shared dispatch boundary, cleared when no capture
+succeeds) under the same grant and response bound; row ids support targeted
+lookup even when that field is absent. Omit the cursor on the first page
 to pin the current watermark; continuations filter below `before_seq` while
 reusing that watermark, so rows appended after the first page are excluded
 while older rows stay reachable. The watermark is exact because individual rows are never

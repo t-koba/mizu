@@ -459,17 +459,23 @@ def execute(context, driver, prompt, **kwargs):
     # Mizu prompt is stored best-effort; adapters capture their Mizu-owned
     # stable context where its actual configuration is assembled.
     # Capture failures never fail dispatch; without the grant nothing is kept.
+    # The exact id returned by capture_prompt is retained on the Context for
+    # the model-facing list address (cleared when no capture succeeds).
+    context._input_history_prompt_id = None
     if "input_history" in getattr(context.role, "capabilities", ()):
         try:
             from . import input_history as _input_history
             _projection = getattr(context, "_dispatch_projection", None) or {}
-            _input_history.capture_prompt(
+            captured = _input_history.capture_prompt(
                 context, prompt,
                 provenance={"prompt_mode": _projection.get("mode"),
                             "session_key": _projection.get("key"),
                             "engine": getattr(driver, "__class__", type(driver)).__name__})
+            if isinstance(captured, str) and _input_history.ID_RE.fullmatch(captured) is not None:
+                context._input_history_prompt_id = captured
         except Exception:
-            pass
+            # Capture is best-effort; never keep a stale address after failure.
+            context._input_history_prompt_id = None
     try:
         result = driver.execute(context, prompt, **kwargs)
         status = "returned"

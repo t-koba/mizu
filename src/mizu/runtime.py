@@ -305,6 +305,9 @@ class Context(ContextFinishMixin, ContextDriverMixin, ContextLifecycleMixin,
         # Provider adapters restart their local sequence for each execute;
         # scope it to the reused Context's engine invocation.
         self.execution_attempt = 0
+        # Stable address of the active unit prompt in private input-history;
+        # set by the shared dispatch boundary, cleared when no capture succeeds.
+        self._input_history_prompt_id: str | None = None
         self.driver_checkpoint: DriverCheckpoint | None = None
         self.completed_driver_units = 0
         self.safe_point_yield_requested = False
