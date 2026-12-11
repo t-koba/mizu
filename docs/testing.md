@@ -210,10 +210,12 @@ Writer and parser share bounds of 1,000,000 bytes, 20,000 lines/tests and
 the worst-case stop offset, before admitting a start, and stops collecting at
 the bound rather than growing past the parser's cap. Malformed lines are
 skipped; missing, empty or oversized
-sidecars yield no timing entries. When the reported unittest run count differs
-from recorded timing rows, the final summary is marked partial and the diagnostic
-line names the recorded/expected counts; a timeout before a run count is known
-is also partial. Collection, parsing and artifact writing are best-effort
+sidecars yield no timing entries. When the reported unittest run count is
+unknown or differs from recorded timing rows, the final summary is marked
+partial and never treats recorded rows as the expected suite size. When the
+count is known, the diagnostic line names the recorded/expected counts; when
+it is unknown, the line names only the recorded rows and says the run count is
+unavailable. Collection, parsing and artifact writing are best-effort
 diagnostics only, never a test pass/failure signal. There is no retry protocol;
 temporary sidecars are removed after use.
 
@@ -224,9 +226,12 @@ the `source_sha256` calculated by the gate's source-manifest implementation,
 child timeout, elapsed time, status, and nullable exit code. A killed child has
 `unittest_reason: "timeout"` and `unittest_exit_code: null`, not a fabricated
 process exit code. `collection_state` is `partial` for the early write after
-unittest collection or a final coverage mismatch, and `complete` only after all
-gate phases return with the reported tests represented; this is not a claim that
-the suite passed or that every test finished.
+unittest collection, for a final coverage mismatch, or whenever the unittest
+run count is unknown, and `complete` only after all gate phases return with the
+reported run count matching the retained rows (for example, a fail-fast run
+whose reported count matches its retained rows); this is not a claim that
+the suite passed or that every test finished. Recorded rows alone never
+establish the expected suite size.
 
 The summary contains recorded/completed counts, completed-duration totals and
 percentiles, up to 20 slowest test records and 20 unfinished IDs, and sanitized
@@ -238,10 +243,15 @@ tails or diagnostics. Do not substitute the general `offline.json` receipt.
 
 Whenever the timing payload is built, the gate also writes one bounded diagnostic line
 to stderr, for example `test timings (partial): 3746/6596 tests completed; 3746/6596
-tests recorded in 963.209s; p50=0.031s p95=0.402s; slowest: <id> <seconds>s, ...`.
-It repeats the sanitized counts, elapsed/percentile seconds and at most five slowest
-test IDs, capped at 2,000 characters with an explicit truncation marker, and appears
-once for the early partial write and once for the final artifact. The log line exists
+tests recorded in 963.209s; p50=0.031s p95=0.402s; slowest: <id> <seconds>s, ...`
+when the run count is known, or `test timings (partial): 1 test completed; 2 tests recorded;
+run count unavailable in 8.000s; ...` when it is unknown.
+With a known count it repeats the sanitized completed/recorded counts; without
+one it never uses the recorded count as a denominator and instead states that
+the run count is unavailable. It also repeats elapsed/percentile seconds and at
+most five slowest test IDs, capped at 2,000 characters with an explicit
+truncation marker, and appears once for the early partial write and once for
+the final artifact. The log line exists
 because job logs are the channel that survives when artifact retrieval is unavailable;
 it is diagnostic only and never changes the gate outcome.
 

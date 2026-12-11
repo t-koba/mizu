@@ -1625,16 +1625,20 @@ class UnittestTimingEvidenceTests(unittest.TestCase):
                   'completed': True} for index in range(40)]
         tests.append({'test': 'sample.Suite.test_unfinished', 'duration_seconds': 2.5,
                       'completed': False})
+        phases = [{'name': 'python-unit-and-contract-tests', 'status': 'pass',
+                   'tests': {'run': 41}}]
         with tempfile.TemporaryDirectory() as temporary:
             artifact = Path(temporary) / 'test-timings.json'
             stderr = io.StringIO()
             with redirect_stderr(stderr):
                 CHECK.write_timings_artifact(artifact, tests=tests, status='pass',
-                                             exit_code=0, elapsed_seconds=7.5, phases=[])
+                                             exit_code=0, elapsed_seconds=7.5, phases=phases)
+            payload = json.loads(artifact.read_text(encoding='utf-8'))
+        self.assertEqual(payload['collection_state'], 'complete')
         lines = stderr.getvalue().splitlines()
         self.assertEqual(len(lines), 1)
         line = lines[0]
-        self.assertIn('test timings (complete): 40/41 tests completed in 7.500s', line)
+        self.assertIn('test timings (complete): 40/41 tests completed; 41/41 tests recorded in 7.500s', line)
         self.assertIn('in 7.500s; p50=1.900s p95=3.700s', line)
         self.assertIn('sample.Suite.test_0039 3.900s', line)
         self.assertIn('sample.Suite.test_0035 3.500s', line)
@@ -1659,9 +1663,51 @@ class UnittestTimingEvidenceTests(unittest.TestCase):
         self.assertIn('test timings (partial): 1/2 tests completed; 1/2 tests recorded',
                       stderr.getvalue())
 
+    def test_interrupted_child_without_run_count_is_partial_with_unambiguous_log(self):
+        # Bounded synthetic interrupted child: one completed test and one
+        # start without a stop, with no `Ran N tests` run-count report.
+        # Recorded rows never establish the expected suite size.
+        with tempfile.TemporaryDirectory() as temporary:
+            sidecar = Path(temporary) / 'timings.jsonl'
+            sidecar.write_text(
+                json.dumps({'test': 'sample.Suite.test_done', 't': 0.0}) + '\n'
+                + json.dumps({'t': 0.5}) + '\n'
+                + json.dumps({'test': 'sample.Suite.test_hung', 't': 0.6}) + '\n',
+                encoding='utf-8')
+            parsed = CHECK.parse_unittest_timings(sidecar, elapsed_seconds=8.0)
+        self.assertEqual(len(parsed), 2)
+        by_test = {entry['test']: entry for entry in parsed}
+        self.assertEqual(by_test['sample.Suite.test_done']['completed'], True)
+        self.assertEqual(by_test['sample.Suite.test_done']['duration_seconds'], 0.5)
+        self.assertEqual(by_test['sample.Suite.test_hung']['completed'], False)
+        self.assertEqual(by_test['sample.Suite.test_hung']['duration_seconds'], 7.4)
+        with tempfile.TemporaryDirectory() as temporary:
+            artifact = Path(temporary) / 'test-timings.json'
+            stderr = io.StringIO()
+            with redirect_stderr(stderr):
+                # Default final collection state: no reported run count.
+                CHECK.write_timings_artifact(artifact, tests=parsed, status='fail',
+                                             exit_code=130, elapsed_seconds=8.0,
+                                             phases=[], reason=None, stopped_early=True)
+            payload = json.loads(artifact.read_text(encoding='utf-8'))
+            self.assertEqual(payload['collection_state'], 'partial')
+            self.assertEqual(payload['artifact_status'], 'complete')
+            self.assertEqual(payload['unittest_status'], 'fail')
+            self.assertEqual(payload['unittest_exit_code'], 130)
+            self.assertIsNone(payload['unittest_reason'])
+            self.assertEqual(self.detail_tests(artifact, payload), parsed)
+            line = stderr.getvalue().splitlines()[0]
+        self.assertIn('test timings (partial): ', line)
+        self.assertIn('1 test completed; 2 tests recorded; run count unavailable in 8.000s', line)
+        self.assertNotIn('1/2 tests completed', line)
+        self.assertIn('run count unavailable', line)
+
     def test_log_summary_marks_a_fail_fast_stop(self):
         tests = [{'test': 'sample.Suite.test_fail', 'duration_seconds': 1.5,
                   'completed': True}]
+
+        phases = [{'name': 'python-unit-and-contract-tests', 'status': 'fail',
+                   'tests': {'run': 1, 'failed': 1}}]
 
         def line_for(stopped_early):
             with tempfile.TemporaryDirectory() as temporary:
@@ -1670,14 +1716,15 @@ class UnittestTimingEvidenceTests(unittest.TestCase):
                 with redirect_stderr(stderr):
                     CHECK.write_timings_artifact(
                         artifact, tests=tests, status='fail', exit_code=1,
-                        elapsed_seconds=2.0, phases=[], stopped_early=stopped_early)
+                        elapsed_seconds=2.0, phases=phases, stopped_early=stopped_early)
             return stderr.getvalue().splitlines()[0]
 
         marked = line_for(True)
         self.assertTrue(marked.startswith(
-            'test timings (stopped after failure): 1/1 tests completed in 2.000s'))
+            'test timings (stopped after failure): 1/1 tests completed; 1/1 tests recorded in 2.000s'))
         self.assertLessEqual(len(marked), CHECK.TIMING_LOG_MAX_CHARS)
-        self.assertTrue(line_for(False).startswith('test timings (complete): '))
+        self.assertTrue(line_for(False).startswith(
+            'test timings (complete): 1/1 tests completed; 1/1 tests recorded in 2.000s'))
 
     def test_log_summary_truncates_at_the_character_bound(self):
         tests = [{'test': 'sample.Suite.test_slow_' + 'x' * 470 + str(index),

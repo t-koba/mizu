@@ -866,10 +866,17 @@ def _timing_log_summary(payload: dict, *, stopped_early: bool = False) -> str:
     if not isinstance(percentiles, dict):
         percentiles = {}
     expected = _unittest_timing_expected_count(payload.get('phases'))
-    denominator = expected if expected is not None else recorded
-    headline = f'test timings ({state}): {completed}/{denominator} tests completed'
     if expected is not None:
-        headline += f'; {recorded}/{expected} tests recorded'
+        headline = (f'test timings ({state}): {completed}/{expected} tests completed'
+                    f'; {recorded}/{expected} tests recorded')
+    else:
+        # No reported run count: recorded rows never establish the expected
+        # suite size, so they are not used as a denominator.
+        def test_count(count):
+            return f"{count} test" + ("s" if count != 1 else "")
+
+        headline = (f'test timings ({state}): {test_count(completed)} completed'
+                    f'; {test_count(recorded)} recorded; run count unavailable')
     headline += f" in {seconds(payload.get('unittest_elapsed_seconds'))}"
     parts = [headline,
              f"p50={seconds(percentiles.get('p50'))} p95={seconds(percentiles.get('p95'))}"]
@@ -1024,9 +1031,13 @@ def write_timings_artifact(path: Path, *, tests: list, status: str, exit_code: i
                  and type(entry.get('completed')) is bool]
         sanitized_phases, phases_expected = _sanitize_timing_phases(phases)
         expected_tests = _unittest_timing_expected_count(sanitized_phases)
+        # Observed rows never establish the expected suite size: without a
+        # reported run count the final evidence stays partial, as does any
+        # mismatch between the reported count and the retained rows. A
+        # fail-fast run that reports a count matching its retained rows
+        # stays complete and is labelled via stopped_early in the log line.
         if (collection_state == 'complete'
-                and ((expected_tests is not None and len(valid) != expected_tests)
-                     or (reason == 'timeout' and expected_tests is None))):
+                and (expected_tests is None or len(valid) != expected_tests)):
             collection_state = 'partial'
         payload = {'suite': 'test-timings', 'schema_version': 2,
                    'source_sha256': source_sha,
