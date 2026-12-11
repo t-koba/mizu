@@ -48,6 +48,7 @@ parent_denied = [
   "input_history_list", "input_history_read",
   "exec", "experiment", "verify", "check_job", "sync", "vcs_publish",
   "vcs_request", "vcs_retire", "vcs_dispose", "materialize", "delegate",
+  "driver_call",
   "report", "feed_updates", "ready_work_read", "work_order_read", "report_read",
   # Queue and message tools are not proven safe for a reserved parent yet; fail closed.
   "queue_read", "queue_write", "queue_query", "queue_remove",
