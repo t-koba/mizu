@@ -501,7 +501,8 @@ class DeliveryBindingWriterTests(unittest.TestCase):
         self.snapshots = {
             SNAP_A: {"id": SNAP_A, "code_digest": CODE_A,
                      "verification": {"passed": True, "code_digest": CODE_A}},
-            self.SNAP_B: {"id": self.SNAP_B, "code_digest": self.CODE_B,
+            self.SNAP_B: {"id": self.SNAP_B, "parent": SNAP_A,
+                          "code_digest": self.CODE_B,
                           "verification": self.verification_b},
         }
         self.snapshot_lookup = lookup(self.snapshots)
@@ -570,16 +571,52 @@ class DeliveryBindingWriterTests(unittest.TestCase):
         self.assertEqual(completed["scope"], "team-b")
         self.assertEqual(json.loads(completed["delivery"]), expected)
 
-    def test_current_scope_binding_cannot_be_replaced(self):
+    def test_same_scope_binding_rebinds_to_new_snapshot_and_completes(self):
+        previous, event_id = self.bind_original_scope()
+        rebound = work_writer.append_binding(
+            self.queue, SCHEMA, previous=previous, previous_event_id=event_id,
+            expected_rev=previous["rev"], actor="worker",
+            snapshot={"id": self.SNAP_B, "code_digest": self.CODE_B},
+            now=self.NOW, snapshot_lookup=self.snapshot_lookup)
+        current = self.view()
+        expected = delivery_object(4, snapshot=self.SNAP_B, code=self.CODE_B)
+        self.assertEqual(json.loads(current["delivery"]), expected)
+        self.assertEqual(rebound["message"]["refs"], [event_id])
+
+        work_writer.append_completion(
+            self.queue, SCHEMA, previous=current,
+            previous_event_id=rebound["message"]["id"],
+            expected_rev=current["rev"], actor="worker",
+            snapshot={"id": self.SNAP_B, "code_digest": self.CODE_B,
+                      "verification": self.verification_b},
+            now=self.NOW, snapshot_lookup=self.snapshot_lookup)
+        completed = self.view()
+        self.assertEqual(completed["status"], "done")
+        self.assertEqual(completed["scope"], SCOPE)
+        self.assertEqual(json.loads(completed["delivery"]), expected)
+
+    def test_same_scope_binding_cannot_reuse_the_existing_snapshot(self):
         previous, event_id = self.bind_original_scope()
         with self.assertRaisesRegex(
                 ConversionError, "binding for its current scope"):
             work_writer.append_binding(
                 self.queue, SCHEMA, previous=previous,
                 previous_event_id=event_id, expected_rev=previous["rev"],
-                actor="worker", snapshot={"id": self.SNAP_B,
-                                           "code_digest": self.CODE_B},
+                actor="worker", snapshot={"id": SNAP_A,
+                                           "code_digest": CODE_A},
                 now=self.NOW, snapshot_lookup=self.snapshot_lookup)
+
+    def test_same_scope_rebind_rejects_mismatched_snapshot_facts(self):
+        previous, event_id = self.bind_original_scope()
+        before = self.queue.events()
+        with self.assertRaisesRegex(ConversionError, "snapshot binding mismatch"):
+            work_writer.append_binding(
+                self.queue, SCHEMA, previous=previous,
+                previous_event_id=event_id, expected_rev=previous["rev"],
+                actor="worker", snapshot={"id": self.SNAP_B,
+                                           "code_digest": "e" * 64},
+                now=self.NOW, snapshot_lookup=self.snapshot_lookup)
+        self.assertEqual(self.queue.events(), before)
 
     def test_refresh_requires_holder_snapshot_and_exact_predecessor(self):
         previous, event_id = self.correct_scope()

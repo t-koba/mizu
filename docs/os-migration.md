@@ -839,7 +839,12 @@ an explicit event reference that preserves any carried delivery binding (a
 blocked predecessor may reopen or resume, clearing its wait without proof), one
 doing-to-doing retained-snapshot delivery binding built from a trusted snapshot
 projection and a caller-supplied trusted exact snapshot lookup that confirms its
-id and code digest, one same-revision deadline,
+id and code digest. A current-scope binding may be explicitly rebound to a
+different retained snapshot without changing scope; repeating the same snapshot
+is refused, and the new exact snapshot remains the completion target. This
+verifies identity and code digest, not snapshot ancestry or CI acceptance. The
+writer also allows a stale carried binding to be replaced after a scope
+correction. It then appends one same-revision deadline,
 code-change, object-resolution, outside-fact, CI or proposal wait overlay on a
 doing item, one doing-to-blocked transition carrying any of those waits in the same
 message, one transition resolving an inline blocked code-change, object,

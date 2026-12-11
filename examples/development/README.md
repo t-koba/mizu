@@ -556,11 +556,12 @@ nothing here specially.
   `append_resolution` instead.
   `append_binding(...)` appends one doing-to-doing retained-snapshot delivery
   from a trusted `{id, code_digest}` projection, with the store's delivery
-  object and current scope digest. It can refresh an older binding only after a
-  scope correction made that binding stale; it rejects replacement when the
-  existing binding still names the current scope. The exact holder, trusted
-  snapshot lookup and live predecessor are required; retaining and publishing
-  the snapshot stays the store's authority until cutover.
+  object and current scope digest. It may explicitly replace a current-scope
+  binding by naming a different snapshot, and may replace a carried binding
+  made stale by a scope correction; it rejects reusing the same snapshot. The
+  exact holder, trusted snapshot lookup and live predecessor are required;
+  retaining and publishing the snapshot stays the store's authority until
+  cutover.
   Exact retries of every live append return the committed queue timestamp;
   transition and blocked reasons follow the store's nonblank 4000-character
   rule. `append_wait(...)` accepts a deadline, a code-change digest trusted as

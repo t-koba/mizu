@@ -385,13 +385,14 @@ def append_binding(queue, schema: dict, *, previous: dict,
                    previous_event_id: str, expected_rev: int, actor: str,
                    snapshot: dict, reason: str | None = None,
                    now: str | None = None, snapshot_lookup=None) -> dict:
-    """Bind a retained snapshot, refreshing only a binding stale for current scope.
+    """Bind a retained snapshot, allowing an explicit same-scope refresh.
 
     ``snapshot`` is a trusted projection carrying exactly ``id`` and
     ``code_digest``. The caller supplies a trusted exact snapshot lookup; without
     it the binding fails closed. A carried binding remains history across scope
-    corrections, but may be replaced only when its scope digest no longer names
-    the current scope. Queue append guards the exact live predecessor; retaining
+    corrections. For the current scope it may be replaced only by naming a
+    different snapshot explicitly; repeating the existing snapshot is a no-op
+    and is refused. Queue append guards the exact live predecessor; retaining
     and publishing the snapshot stays the store's authority until cutover.
     """
     if not isinstance(previous, dict):
@@ -414,10 +415,10 @@ def append_binding(queue, schema: dict, *, previous: dict,
     previous_delivery = _previous_delivery(previous)
     scope_digest = (hashlib.sha256(canonical(previous["scope"])).hexdigest()
                     if previous.get("scope") is not None else None)
-    if (previous_delivery is not None
-            and previous_delivery["scope_digest"] == scope_digest):
-        raise ConversionError(
-            "doing item already has a delivery binding for its current scope")
+    same_scope_binding = (
+        previous_delivery is not None
+        and previous_delivery["scope_digest"] == scope_digest
+    )
     if type(expected_rev) is not int or expected_rev < 1:
         raise ConversionError("previous work-item revision is invalid")
     if previous.get("rev") != expected_rev:
@@ -429,6 +430,10 @@ def append_binding(queue, schema: dict, *, previous: dict,
     code_digest = snapshot.get("code_digest")
     if not work_view.is_digest(snapshot_id) or not work_view.is_digest(code_digest):
         raise ConversionError("delivery snapshot projection is invalid")
+    if (same_scope_binding
+            and snapshot_id == previous_delivery["snapshot_id"]):
+        raise ConversionError(
+            "doing item already has a delivery binding for its current scope")
     reason = _checked_reason(reason)
     previous_kind = "item" if expected_rev == 1 else "transition"
     if previous_event_id != _message_id(item, expected_rev, previous_kind):
