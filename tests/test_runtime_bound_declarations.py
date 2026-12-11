@@ -32,6 +32,8 @@ CI observation total-row/prompt caps and wake-branch ceiling, the `ci_requests.p
 exact request-ID display cap, and `ci_waits.py` diagnostic page caps are fixed
 safety bounds. `input_history.py` bounds indexed page work, cursor format,
 touched-block integrity reads, and SQLite lock waits; role opt-in remains in grants.
+`queue_facts.py` caps each operator preview at 2048 UTF-8 bytes, a fixed
+per-record safety bound separate from the configured aggregate opening budget.
 The scope cap reserves half the receipt
 envelope for proof metadata; the complete receipt still uses the full ceiling. The acceptance
 sample is capped at 32 rows while total/omitted report coverage and the complete
@@ -1166,6 +1168,11 @@ DECLARATIONS = {
         'MAX_PAYLOAD_BYTES': (
             '262144', 'safety',
             'pi-durable store / bounded payload column'),
+    },
+    'queue_facts.py': {
+        'OPERATOR_PREVIEW_BYTES': (
+            '2048', 'safety',
+            'queue facts / fixed per-message UTF-8 preview cap separate from the configured aggregate opening budget'),
     },
     'process.py': {
         'ADAPTER_DIAGNOSTIC_BYTES_DEFAULT': (
