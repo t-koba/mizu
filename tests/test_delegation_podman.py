@@ -191,16 +191,18 @@ class PodmanIdentityTests(unittest.TestCase):
 
     def test_bare_executable_uses_only_safe_path_and_pins_resolution(self):
         self.config.sandbox = replace(self.config.sandbox, executable='podman')
-        # runtime_env normally inserts '.', which is intentionally ambiguous.
-        with mock.patch('mizu.process.run') as run:
-            with self.assertRaises(Denied):
-                podman.capture(self.config)
-            run.assert_not_called()
-        env = {'PATH': str(self.root / 'bin')}
+        self.assertEqual(runtime_env(self.config)['PATH'], str(self.root / 'bin'))
+        pin, _ = self.capture()
+        self.assertEqual(pin['runtime']['path'], str(self.executable))
+        self.assertEqual(pin['argv'][0], 'podman')
+        # A relative PATH entry remains ambiguous and is rejected before any
+        # Podman call; the runtime_env fix does not weaken identity validation.
+        env = {'PATH': str(self.root / 'bin') + os.pathsep + '.'}
         with mock.patch('mizu.delegation_podman.runtime_env', return_value=env):
-            pin, _ = self.capture()
-            self.assertEqual(pin['runtime']['path'], str(self.executable))
-            self.assertEqual(pin['argv'][0], 'podman')
+            with mock.patch('mizu.process.run') as run:
+                with self.assertRaises(Denied):
+                    podman.capture(self.config)
+                run.assert_not_called()
 
     def test_unsafe_and_missing_paths_refuse_without_following_links(self):
         link = self.root / 'linked-graph'

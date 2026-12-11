@@ -181,7 +181,10 @@ def runtime_env(config: Config) -> dict[str, str]:
     env = environment()
     bindir = str(Path(config.sandbox.executable).parent)
     path = env.get("PATH", os.defpath)
-    first = [p for p in (bindir, *[str(Path(h).parent) for h in config.sandbox.namespace_helper]) if p]
+    # A bare executable has "." as its parent. Never turn that into a PATH
+    # entry: it changes lookup to include the process working directory.
+    first = [p for p in (bindir, *[str(Path(h).parent) for h in config.sandbox.namespace_helper])
+             if p and p != "."]
     env["PATH"] = os.pathsep.join([*first, path]) if path else os.pathsep.join(first)
     return env
 
