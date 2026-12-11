@@ -235,8 +235,12 @@ class TestIdShardTests(unittest.TestCase):
         records = [json.loads(line) for line in timing.read_text().splitlines()]
         expected = expected_ids(ids, shard, count)
         self.assertTrue(expected)
-        self.assertEqual([(row['test'], row['event']) for row in records],
-                         [(identifier, event) for identifier in expected for event in ('start', 'stop')])
+        self.assertEqual([set(row) for row in records],
+                         [{'test', 't'}, {'t'}] * len(expected))
+        self.assertEqual([row['test'] for row in records if 'test' in row], expected)
+        parsed = CHECK.parse_unittest_timings(timing, elapsed_seconds=100.0)
+        self.assertEqual([record['test'] for record in parsed], expected)
+        self.assertTrue(all(record['completed'] for record in parsed))
         offsets = [row['t'] for row in records]
         self.assertEqual(offsets, sorted(offsets))
         self.assertTrue(all(0 <= t <= CHILD.TIMING_MAX_SECONDS for t in offsets))
