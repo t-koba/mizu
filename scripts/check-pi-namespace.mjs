@@ -73,11 +73,11 @@ try {
   const mcpOptions = { createTransport, logPath: join(directory, 'mcp.log') };
   const factories = extensionFactories(cfg, bridge, sdk, mcpOptions);
   const selection = sessionToolSelection(cfg, bridge);
-  assert.deepEqual(factories.map(f => f.name), ['mizu', 'codemode', 'tool-search', 'mcp']);
+  assert.deepEqual(factories.map(f => f.name), ['mizu', 'codemode', 'tool-search', 'mcp', 'mizu-compaction-summary']);
   assert.equal(selection.noTools, 'builtin');
   assert.deepEqual(selection.tools, ['find_reference', 'codemode', 'tool_search']);
   const minimalCfg = { ...cfg, options: { ...cfg.options, codemode: false, toolSearch: false }, mcp_servers: {} };
-  assert.deepEqual(extensionFactories(minimalCfg, bridge, sdk).map(f => f.name), ['mizu']);
+  assert.deepEqual(extensionFactories(minimalCfg, bridge, sdk).map(f => f.name), ['mizu', 'mizu-compaction-summary']);
 
   const settingsManager = SettingsManager.inMemory({ retry: { enabled: false }, compaction: { enabled: false },
     defaultTools: ['codemode', 'tool_search'] });

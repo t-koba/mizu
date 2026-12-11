@@ -314,12 +314,12 @@ class CheckTimeoutTests(unittest.TestCase):
         # JavaScript file, and one per shell wrapper on a POSIX host. The
         # account of the product's own CI is these counts, so they are
         # pinned here: a changed file set must change this account.
-        self.assertEqual(CHECK.later_phase_child_count(platform='posix'), 19)
-        self.assertEqual(CHECK.later_phase_child_count(platform='nt'), 12)
+        self.assertEqual(CHECK.later_phase_child_count(platform='posix'), 21)
+        self.assertEqual(CHECK.later_phase_child_count(platform='nt'), 14)
         self.assertEqual(len(CHECK.SDK_GATE_NAMES), 4)
         self.assertEqual(CHECK.later_phase_child_count(
-            platform='posix', sdk_suites=len(CHECK.SDK_GATE_NAMES)), 23)
-        self.assertEqual(len(CHECK.javascript_sources()), 11)
+            platform='posix', sdk_suites=len(CHECK.SDK_GATE_NAMES)), 25)
+        self.assertEqual(len(CHECK.javascript_sources()), 13)
         self.assertEqual(len(CHECK.shell_sources()), 7)
 
     def test_later_phase_is_bounded_as_a_whole_not_per_child(self):

@@ -133,20 +133,15 @@ SDK_GATE_NAMES = tuple(SDK_GATE_ADAPTERS)
 #: The wall-clock budget the gate may spend on the checks that follow the
 #: Python suite. The later phase runs one child per check: the transport
 #: and SDK contract suites, one syntax check per JavaScript file, one per
-#: shell wrapper -- nineteen children in a POSIX matrix cell, twelve on
-#: Windows, twenty-three in the durable job. `later_phase_child_count` derives
+#: shell wrapper -- twenty-one children in a POSIX matrix cell, fourteen on
+#: Windows, twenty-five in the durable job. `later_phase_child_count` derives
 #: these from the checked file set. A budget per child would make the gate's
 #: own path grow with the number of checked files, so the phase is
 #: bounded as a whole and every enclosing scope holds one phase budget.
-#: The budget covers the measured healthy phase with wide margin: about 4 s
-#: for the earlier sixteen-child POSIX cell, and about 103 s for the earlier
-#: nineteen-child durable job (its three SDK contract suites measured 5.6 s,
-#: 75.5 s and 18.1 s on the development host). Those measurements predate the
-#: current nineteen- and twenty-three-child phases, so they are lower bounds. The
-#: budget is sized for two children's full bounds, so one hung child still
-#: leaves a run for the next child when no install is charged; a
-#: pinned-adapter install draws from the same budget and reduces the next
-#: child's bound. This value is the default for --later-phase-budget.
+#: The 1200-second budget is shared across later-phase children and pinned
+#: installs. It can cover two default 600-second child bounds; if one child
+#: consumes its full bound, another still has a full bound when no install
+#: has used the phase budget. An install reduces the remaining child budget.
 LATER_PHASE_BUDGET_SECONDS = 1200
 
 
