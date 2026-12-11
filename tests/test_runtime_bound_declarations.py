@@ -108,8 +108,9 @@ safety bounds. Restore's fixed member-read chunk bounds transient memory; the
 default archive-member count and separate `max_bytes` limits are explicit
 per-restore policy (`--max-members` and `--max-bytes`), independently overridable
 for a reviewed archive. The `engine_config.py` reviewed-resource byte and
-tree-entry ceilings are
-fixed safety bounds; the 4096-entry traversal budget also bounds file count.
+tree-entry ceilings are fixed safety bounds; the 4096-entry traversal budget
+also bounds file count, and the compaction-instruction maximum bounds
+operator-supplied summary focus text.
 The `drivers.py` event-stream default is the configured
 `[limits] event_stream_bytes` policy default; its per-record transport ceiling,
 stderr diagnostics tail and error-evidence tail are fixed safety bounds. The
@@ -1083,6 +1084,9 @@ DECLARATIONS = {
             'editor bundle / bounded changed-text read'),
     },
     'engine_config.py': {
+        'MAX_COMPACTION_SUMMARY_INSTRUCTIONS_CHARS': (
+            '4000', 'safety',
+            'engine config / bound for configurable compaction summary text'),
         'PROMPT_STATE_BYTES': (
             '65536', 'safety',
             'engine config / bounded session cursor envelope for row hashes and broker grant'),
