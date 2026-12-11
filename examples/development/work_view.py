@@ -401,13 +401,17 @@ the CLI's ``--item`` mode exposes this proof without scanning global history.
 and replaces the declared field set. A host v2 inventory projection whose id
 binds its body and refs is a separate fallback. Legacy v1 inventory rows are
 archival only; re-run inventory conversion once to make those items replayable
-as inventory. A ``wait`` is valid only for ``blocked`` or
-``doing`` state and appears at most once per revision; each blocked seed or
-transition must be followed by its same-revision wait before any later event or
-end of thread, while a doing wait is optional. A same-status blocked transition
-is effective only when that companion wait differs from the current parsed wait;
-the following wait event is validated before the replay is accepted. A valid
-wait adds its parsed object under ``wait``. For live ``role:worker`` events,
+as inventory. An archival ``wait`` companion is valid only for ``blocked``
+or ``doing`` state and appears at most once per revision. Archival blocked seeds
+and transitions require a same-revision wait companion before any later event
+or end of thread; a doing wait is optional. Live blocked transitions carry the
+normalized wait inline in the transition body, and live doing waits remain
+optional same-revision overlays. A same-status blocked transition in an
+archival chain is effective only when its companion wait differs from the
+current parsed wait; replay validates that companion before accepting the
+transition. A validated inline or companion wait is exposed as ``wait``. Replay
+refuses missing, duplicate or out-of-state archival companions and malformed
+live inline waits. For live ``role:worker`` events,
 completion is event-specific: ``done`` carries its digest-bound proof bundle
 inline on the transition and has no companion receipt; ``dropped`` is its own
 proof-free completion. A live ``continued`` split instead has an authenticated

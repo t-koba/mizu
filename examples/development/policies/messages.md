@@ -86,20 +86,23 @@ may revise them only when both states are active (`open`, `doing`, `blocked`).
 Its optional `body` description is cleared when omitted. Terminal transitions,
 reopens and
 completions preserve the latest content, and any repeated origin must match
-the seed. A wait message's `body` is its wait object, not a new item
-description. It is
-valid only while the current status is `blocked` or `doing`, at most once per
-revision. Every blocked seed or transition must be followed by its same-revision
-wait before another event in that thread or its end; a doing wait is optional.
-The reader refuses missing, duplicate or out-of-state waits. In an archival
-chain, every closing transition must be followed immediately by a same-revision
-`completion` receipt. Each archival completion is a separate queue write with
-its own stable 32-hex caller id and exact predecessor `refs`. If a completion
-write is uncertain, retry the same id, body and refs; the queue accepts an exact
-retry and refuses changed content or refs under that id. An incomplete archival
-terminal state is not a complete view, so do not append a later event until its
-required companion is confirmed. This is idempotent append recovery, not a
-multi-message transaction. Live event-specific completion forms are described
+the seed. An archival `wait` message's `body` is its wait object, not a new
+item description. It is valid only while the current status is `blocked` or
+`doing`, at most once per revision. In archival chains, every blocked seed or
+transition must be followed by its same-revision `wait` before another event or
+the end of the thread; a doing wait is optional. A live blocked transition
+instead carries its normalized wait in the same message, so it never needs a
+companion `wait`. A live `doing` wait remains an optional same-revision overlay.
+Replay refuses missing, duplicate or out-of-state archival wait companions
+and malformed live inline waits. In an archival chain, every closing transition
+must be followed immediately by a same-revision `completion` receipt. Each
+archival wait or completion companion is a separate queue write with its own
+stable 32-hex caller id and exact predecessor `refs`. If either write is
+uncertain, retry its exact id, body and refs; the queue accepts an exact retry
+and refuses changed content or refs under that id. An incomplete archival
+blocked or terminal state is not a complete view, so do not append a later
+event until its required companion is confirmed. This is idempotent append
+recovery, not a multi-message transaction. Live event-specific completion forms are described
 below. An archival `done` receipt must carry a canonical digest-bound proof
 bundle; no completion receipt can rewrite the transition's status, reason,
 scope, holder, title or description. A receipt must repeat every snapshot/checks
@@ -164,7 +167,9 @@ thread: write an `item` seed at rev 1 with a new `wi_<32hex>` item id,
 `status="open"` and no holder, **after** writing its [activation intent and catalog candidate](#work_catalog).
 Each work event gets its own caller-supplied 32-hex message id. For each
 update, append one `transition` at rev+1 with a ref to the current thread tail.
-A live `done` transition carries its digest-bound completion proof inline and
+When the live status becomes `blocked`, include its normalized wait in that same
+transition; a separate `wait` companion is archive-only. A `doing` wait is an
+optional separate same-revision overlay. A live `done` transition carries its digest-bound completion proof inline and
 has no separate `completion` receipt; a live `dropped` transition is itself
 the proof-free completion and requires a reason. A `continued` split is distinct: its authenticated worker transition has an
 immediate same-revision proof-free completion receipt.
