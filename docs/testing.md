@@ -31,7 +31,9 @@ for the changed test's execution.
 `scripts/check.py`. This is the required full offline validation; neither target
 is a shortened test subset. `make test-quick` runs only the historical Python unittest discovery and bridge
 Node test (`python3 -m unittest discover -s tests -q` and `node --test
-tests/bridge.test.mjs`). It is a quick subset for development feedback, not
+tests/bridge.test.mjs`). The root `tests/test_stage3_wait_result_integration.py` and
+`tests/test_work_object_waits.py` wrappers keep that raw discovery useful for fast feedback.
+It is a quick subset for development feedback, not
 acceptance, and passing it does not establish that the offline gate passed.
 
 ```sh
@@ -296,6 +298,14 @@ branches and their oldest-interpreter interactions without paying for tests
 whose behavior cannot vary along that combination. Linux still supplies full
 oldest-version coverage, and all existing validation gates and timeouts remain
 on the complete `core` cells.
+
+The required Python gate discovers `tests/` plus every maintained `test*.py` module under
+`examples/development/tests` through one explicit policy in `scripts/check_unittest.py`.
+Example modules run as `examples.development.tests.*`; the legacy `test_work_view_changes.*`
+suite keeps its existing top-level IDs. Root wrappers that re-export example cases do not
+double-run them: the gate merges by canonical source-file/class/method identity so each case
+executes exactly once, while a shared stable ID covering distinct cases fails closed
+instead of silently dropping one. Raw `unittest discover -s tests` remains a quick subset.
 
 Both check scripts accept `--test-shard INDEX [--test-shard-count COUNT]`.
 The count defaults to two and must be positive; the index must be at least

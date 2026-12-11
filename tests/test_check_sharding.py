@@ -62,6 +62,7 @@ class TestIdShardTests(unittest.TestCase):
         self.assertEqual(loader.errors, [])
         cases = list(CHILD.test_cases(suite))
         ids = [CHILD.stable_test_id(test) for test in cases]
+        canons = [CHILD.canonical_case_identity(test) for test in cases]
         change_view_ids = [identifier for identifier in ids
                            if identifier.startswith('test_work_view_changes.')]
         expected_change_view_ids = [
@@ -71,9 +72,30 @@ class TestIdShardTests(unittest.TestCase):
                     pattern='test_work_view_changes.py'))]
         self.assertGreater(len(expected_change_view_ids), 0)
         self.assertEqual(change_view_ids, expected_change_view_ids)
+        # Independently enumerate the maintained files and require every
+        # source-file/class/method case in the gate exactly once.
+        example_dir = ROOT / 'examples' / 'development' / 'tests'
+        example_loader = unittest.TestLoader()
+        expected_examples = unittest.TestSuite()
+        example_modules = sorted(example_dir.glob('test*.py'))
+        for path in example_modules:
+            expected_examples.addTests(example_loader.loadTestsFromName(
+                f'examples.development.tests.{path.stem}'))
+        self.assertEqual(example_loader.errors, [])
+        example_cases = list(CHILD.test_cases(expected_examples))
+        self.assertTrue(example_cases)
+        example_canons = [CHILD.canonical_case_identity(test) for test in example_cases]
+        self.assertEqual(len(example_canons), len(set(example_canons)))
+        self.assertFalse(set(example_canons) - set(canons))
+        # Packaged change-view copies collapse onto the preserved top-level IDs.
+        self.assertEqual(
+            [identifier for identifier in ids
+             if identifier.startswith('examples.development.tests.test_work_view_changes.')],
+            [])
         self.assertGreater(len(ids), 3800)
         self.assertNotIn('unknown_test', ids)
         self.assertEqual(len(ids), len(set(ids)))
+        self.assertEqual(len(canons), len(set(canons)))
         reversed_suite = unittest.TestSuite(reversed(cases))
         for count in (2, 3, 4):
             seen = set()
@@ -88,6 +110,44 @@ class TestIdShardTests(unittest.TestCase):
                     self.assertEqual([test.id() for test in
                                       CHILD.select_shard(reversed_suite, shard, count)], actual[::-1])
             self.assertEqual(seen, set(ids))
+
+    def test_duplicate_ids_and_canons_fail_closed(self):
+        # Same canonical case under two IDs merges; the same stable ID for
+        # distinct canonical cases fails closed instead of dropping one.
+        first = mock.Mock(spec=unittest.TestCase)
+        first.id.return_value = 'pkg.Case.test_same'
+        first._testMethodName = 'test_same'
+        second = mock.Mock(spec=unittest.TestCase)
+        second.id.return_value = 'other.Case.test_same'
+        second._testMethodName = 'test_same'
+        with mock.patch.object(CHILD, 'canonical_case_identity',
+                               side_effect=[('f.py', 'Case', 'test_same'),
+                                            ('f.py', 'Case', 'test_same')]):
+            merged = CHILD.deduplicate_exact_once(
+                unittest.TestSuite([first, second]))
+        self.assertEqual(list(CHILD.test_cases(merged)), [first])
+        other = mock.Mock(spec=unittest.TestCase)
+        other.id.return_value = 'pkg.Case.test_same'
+        other._testMethodName = 'test_same'
+        with mock.patch.object(CHILD, 'canonical_case_identity',
+                               side_effect=[('a.py', 'Case', 'test_x'),
+                                            ('b.py', 'Case', 'test_x')]):
+            with self.assertRaises(ValueError):
+                CHILD.deduplicate_exact_once(
+                    unittest.TestSuite([first, other]))
+        alias = mock.Mock(spec=unittest.TestCase)
+        alias.id.return_value = 'other.Case.test_same'
+        alias._testMethodName = 'test_same'
+        collision = mock.Mock(spec=unittest.TestCase)
+        collision.id.return_value = 'other.Case.test_same'
+        collision._testMethodName = 'test_same'
+        with mock.patch.object(CHILD, 'canonical_case_identity',
+                               side_effect=[('a.py', 'Case', 'test_x'),
+                                            ('a.py', 'Case', 'test_x'),
+                                            ('b.py', 'Case', 'test_x')]):
+            with self.assertRaises(ValueError):
+                CHILD.deduplicate_exact_once(
+                    unittest.TestSuite([first, alias, collision]))
 
     def test_duplicate_unknown_ids_and_invalid_shard_fail_closed(self):
         case = unittest.FunctionTestCase(lambda: None)

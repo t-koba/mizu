@@ -21,8 +21,14 @@ read. Timings are evidence only and never change the gate outcome. A killed
 child leaves its last start without a stop, which the parent reports as an
 unfinished entry with elapsed duration at child exit/timeout. Unittest's own
 progress/error display is sanitized too; arbitrary output from tests still
-streams normally. The gate discovers `tests/` plus the maintained development
-change-view suite, with verbosity matching `unittest discover -s tests -v`.
+streams normally. The gate discovers `tests/` plus every maintained `test*.py` module under
+`examples/development/tests` as `examples.development.tests.*` (one explicit
+policy), plus the legacy top-level `test_work_view_changes.*` suite whose
+stable IDs are preserved. The same canonical case (source file, class,
+method) runs exactly once: wrapper re-exports duplicate the complete
+example suite by canonical identity and keep a single copy, while a shared
+stable ID covering distinct cases fails closed. Verbosity matches
+`unittest discover -s tests -v`.
 Repeated `--test-id` runs an explicit
 stable-ID set instead of discovery; `--test-shard INDEX [--test-shard-count COUNT]`
 partitions either set by SHA-256, preserving order and fixtures.
@@ -34,6 +40,7 @@ import argparse
 from contextlib import ExitStack
 from functools import partial
 import hashlib
+import inspect
 import json
 import os
 from pathlib import Path
@@ -44,6 +51,15 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_SHARD_COUNT = 2
+
+# One explicit policy for the maintained development example suite: every
+# `test*.py` module under this directory is part of the required gate.
+EXAMPLE_TESTS_DIR = ROOT / 'examples' / 'development' / 'tests'
+EXAMPLE_TEST_PACKAGE = 'examples.development.tests'
+EXAMPLE_TEST_PATTERN = 'test*.py'
+# Legacy top-level suite whose stable IDs predate the packaged example
+# discovery and must remain unchanged.
+LEGACY_CHANGE_VIEW_PATTERN = 'test_work_view_changes.py'
 
 # Kept in sync with the parent parser by a contract test. Stop admitting tests
 # before these limits, preserving a parseable prefix even as the suite grows.
@@ -120,6 +136,93 @@ def select_shard(suite, shard, shard_count=DEFAULT_SHARD_COUNT):
     return unittest.TestSuite(selected)
 
 
+def _add_example_import_paths() -> None:
+    """Keep maintained example helpers importable during their test methods."""
+    for path in (EXAMPLE_TESTS_DIR.parent, EXAMPLE_TESTS_DIR):
+        value = str(path)
+        if value not in sys.path:
+            sys.path.insert(0, value)
+
+
+def canonical_case_identity(test) -> tuple:
+    """Canonical source-file/class/method identity for exact-once merging."""
+    while isinstance(test, unittest.case._SubTest):
+        test = test.test_case
+    cls = test.__class__
+    try:
+        path = Path(inspect.getfile(cls)).resolve()
+    except (OSError, TypeError, ValueError, RuntimeError):
+        raise ValueError('cannot establish canonical test identity') from None
+    try:
+        source = path.relative_to(ROOT).as_posix()
+    except ValueError:
+        source = path.as_posix()
+    method = getattr(test, '_testMethodName', None)
+    name = getattr(cls, '__qualname__', None)
+    if not isinstance(method, str) or not isinstance(name, str):
+        raise ValueError('cannot establish canonical test identity')
+    identity = (source, name, method)
+    # Import failures use one stdlib TestCase class; retain each failed module
+    # as its own case rather than merging its generic runTest method.
+    if cls.__module__ == 'unittest.loader':
+        return (*identity, stable_test_id(test))
+    return identity
+
+
+def discover_example_prefixed_suite():
+    """Load every maintained example ``test*.py`` module under its package name."""
+    if not EXAMPLE_TESTS_DIR.is_dir():
+        raise RuntimeError('maintained example test directory is unavailable')
+    try:
+        paths = sorted(EXAMPLE_TESTS_DIR.glob(EXAMPLE_TEST_PATTERN))
+    except OSError:
+        raise RuntimeError('maintained example test inventory is unavailable') from None
+    if not paths or any(not path.is_file()
+                        or re.fullmatch(r'[A-Za-z_]\w*', path.stem, re.ASCII) is None
+                        for path in paths):
+        raise RuntimeError('maintained example test inventory is invalid')
+
+    _add_example_import_paths()
+    loader = unittest.TestLoader()
+    suite = unittest.TestSuite()
+    for path in paths:
+        suite.addTests(loader.loadTestsFromName(
+            f'{EXAMPLE_TEST_PACKAGE}.{path.stem}'))
+    return suite, loader.errors
+
+
+def deduplicate_exact_once(suite):
+    """Merge wrapper re-exports with the complete example suite exactly once.
+
+    Keeps the first occurrence of each canonical
+    source-file/class/method identity and drops later copies of the same
+    case (wrapper-prefixed duplicates and the packaged copy of the legacy
+    top-level change-view suite). A shared stable ID covering distinct
+    canonical cases raises `ValueError` instead of silently dropping one.
+    Preserves discovery order for sharding.
+    """
+    seen_id_to_canon: dict = {}
+    seen_canon: set = set()
+    ordered = []
+    for test in test_cases(suite):
+        identifier = stable_test_id(test)
+        if identifier == 'unknown_test':
+            raise ValueError('discovery requires stable test IDs')
+        canon = canonical_case_identity(test)
+        known = seen_id_to_canon.get(identifier)
+        if known is not None:
+            if known != canon:
+                raise ValueError(
+                    f'duplicate stable test ID with distinct cases: {identifier}')
+            continue
+        seen_id_to_canon[identifier] = canon
+        if canon in seen_canon:
+            continue
+        seen_canon.add(canon)
+        ordered.append(test)
+    return unittest.TestSuite(ordered)
+
+
 class ShardLoader(unittest.TestLoader):
     def __init__(self, shard=None, shard_count=DEFAULT_SHARD_COUNT):
         super().__init__()
@@ -132,17 +235,27 @@ class ShardLoader(unittest.TestLoader):
         pattern = kwargs.get('pattern', args[1] if len(args) > 1 else None)
         if (start_dir is not None and pattern in (None, 'test*.py')
                 and Path(start_dir).resolve() == (ROOT / 'tests').resolve()):
-            # Include the maintained development change-view suite once, under
-            # its existing module name so stable IDs remain unchanged.
+            # Preserve the legacy top-level change-view IDs, then add the
+            # complete maintained example suite as packaged modules and
+            # merge wrapper re-exports exactly once by canonical identity.
             extra_loader = unittest.TestLoader()
             extra = extra_loader.discover(
-                str(ROOT / 'examples' / 'development' / 'tests'),
-                pattern='test_work_view_changes.py')
+                str(EXAMPLE_TESTS_DIR),
+                pattern=LEGACY_CHANGE_VIEW_PATTERN)
             suite.addTests(extra)
             self.errors.extend(extra_loader.errors)
+            example_suite, example_errors = discover_example_prefixed_suite()
+            suite.addTests(example_suite)
+            self.errors.extend(example_errors)
+            suite = deduplicate_exact_once(suite)
         return suite if self._select is None else self._select(suite)
 
     def loadTestsFromNames(self, names, module=None):
+        names = [names] if isinstance(names, str) else list(names)
+        if any(name.startswith(EXAMPLE_TEST_PACKAGE + '.')
+               or name.partition('.')[0] == 'test_work_view_changes'
+               for name in names):
+            _add_example_import_paths()
         suite = super().loadTestsFromNames(names, module)
         return suite if self._select is None else self._select(suite)
 
@@ -368,9 +481,6 @@ def main():
 
         if args.test_id:
             sys.path.insert(0, str(Path.cwd() / 'tests'))
-            if any(name.partition('.')[0] == 'test_work_view_changes'
-                   for name in args.test_id):
-                sys.path.insert(0, str(ROOT / 'examples' / 'development' / 'tests'))
             unittest_args = [sys.argv[0], *args.test_id, '-v']
         else:
             unittest_args = [sys.argv[0], 'discover', '-s', 'tests', '-v']
