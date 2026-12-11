@@ -2120,6 +2120,9 @@ class WorkWriterTests(DevelopmentWorkFixture):
         self.assertEqual(done["message"]["refs"], [binding["message"]["id"]])
         self.assertFalse(any(row["body"]["kind"] == "completion" for row in self.messages()))
 
+        def unavailable(_):
+            raise OSError("retained evidence is unavailable")
+
         retry = work_writer.append_completion(
             self.project.kernel_queues, SCHEMA, previous=previous,
             previous_event_id=binding["message"]["id"], expected_rev=3,
@@ -2127,10 +2130,23 @@ class WorkWriterTests(DevelopmentWorkFixture):
             snapshot={"id": snapshot["id"], "code_digest": snapshot["code_digest"],
                       "verification": verification},
             now="2036-01-01T00:00:00+00:00",
-            snapshot_lookup=self.snapshot_lookup,
-            acceptance_lookup=lookup)
+            snapshot_lookup=unavailable,
+            acceptance_lookup=unavailable)
         self.assertEqual(retry["message"], done["message"])
         self.assertEqual(retry["record"], done["record"])
+
+        # The committed candidate is only a retry receipt for the exact event;
+        # changed input reaches queue.append and is refused without evidence IO.
+        with self.assertRaises(Denied):
+            work_writer.append_completion(
+                self.project.kernel_queues, SCHEMA, previous=previous,
+                previous_event_id=binding["message"]["id"], expected_rev=3,
+                actor="worker", reason="Changed",
+                snapshot={"id": snapshot["id"], "code_digest": snapshot["code_digest"],
+                          "verification": verification},
+                snapshot_lookup=unavailable,
+                acceptance_lookup=unavailable)
+        self.assertEqual(len(self.messages()), before + 1)
 
     def test_completion_retained_acceptance_fail_closed(self):
         import hashlib

@@ -500,12 +500,16 @@ def append_completion(queue, schema: dict, *, previous: dict,
     publication binding. The writer checks its own completion bindings (code
     digest, passing verdict and snapshot), computes the canonical
     acceptance-scope digest as ``verification_scope`` in the completion proof
-    bundle, and keeps that acceptance scope distinct
-    from the item's delivery ``scope_digest``. For schema-2 CI receipts the
-    receipt scope's snapshot id must name the bound snapshot. The prior delivery
-    binding must already name that snapshot and code digest. The queue event is
-    the only completion message; retained acceptance receipts and publication
-    stay the store's authority.
+    bundle, and keeps that acceptance scope distinct from the item's delivery
+    ``scope_digest``. For schema-2 CI receipts the receipt scope's snapshot id
+    must name the bound snapshot. The prior delivery binding must already name
+    that snapshot and code digest. An exact retry of a retained-acceptance
+    completion reconstructs the proof from the committed candidate's canonical
+    scope digest and lets ``queue.append`` verify author, body and refs; it does
+    not need the original snapshot or receipt lookup again. Changed input still
+    conflicts with that committed message. New writes require both trusted
+    lookups. The queue event is the only completion message; retained acceptance
+    receipts and publication stay the store's authority.
     """
     if not isinstance(previous, dict):
         raise ConversionError("invalid previous work item")
@@ -602,15 +606,32 @@ def append_completion(queue, schema: dict, *, previous: dict,
                     or not work_view.is_digest(verification.get("receipt_id"))):
                 raise ConversionError(
                     "verified completion retained verification is invalid")
-            # Validate the retained snapshot binding and the immutable
-            # acceptance receipt before the proof bundle is built, so the
-            # bundle can carry the canonical acceptance-scope digest. No
-            # append happens after a failed acceptance check.
-            _trusted_snapshot(snapshot_lookup, snapshot_id, code_digest,
-                              "verified completion")
-            _, verification_scope = _trusted_acceptance(
-                acceptance_lookup, verification["receipt_id"], code_digest,
-                snapshot_id)
+            # The committed candidate is the receipt for an ambiguous prior
+            # append. Reconstruct its proof using the already-committed
+            # acceptance-scope digest, then let queue.append enforce exact
+            # author/body/refs identity. New writes still validate both
+            # authoritative facts before any append.
+            candidate = _existing_live_event(
+                queue, item, record["rev"], "transition", actor)
+            if candidate is None:
+                _trusted_snapshot(snapshot_lookup, snapshot_id, code_digest,
+                                  "verified completion")
+                _, verification_scope = _trusted_acceptance(
+                    acceptance_lookup, verification["receipt_id"], code_digest,
+                    snapshot_id)
+            else:
+                candidate_body = candidate.get("body")
+                if not isinstance(candidate_body, dict):
+                    raise ConversionError(
+                        "existing completion candidate is invalid")
+                work_view.checked_body(candidate, schema)
+                candidate_bundle = work_view.checked_completion_bundle(candidate_body)
+                if (not isinstance(candidate_bundle, dict)
+                        or not work_view.is_digest(
+                            candidate_bundle.get("verification_scope"))):
+                    raise ConversionError(
+                        "existing retained completion scope is invalid")
+                verification_scope = candidate_bundle["verification_scope"]
         record.update({
             "snapshot_id": snapshot_id,
             "verification": verification,
