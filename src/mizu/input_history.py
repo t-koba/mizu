@@ -17,12 +17,14 @@ Coverage boundary (exact, Mizu-owned only):
   transcripts/summaries, credentials, environment, bridge tokens/config and
   adapter-private paths are never captured.
 - ``tool``: the final model-facing result object of a declared Mizu tool
-  (``protocol.DEFINITIONS``) handled on the common Bridge
-  (``Context._handle``), after ``tool_results.bounded`` paging, serialized
-  as canonical JSON. Hidden host protocol operations (``_hello``,
-  ``_request_done``, ``_model_usage``, ``_check_steer*``, ``_engine_tool``,
-  ``_budget``, which are not in ``DEFINITIONS``) are never captured. The
-  history list/read tools themselves are excluded to avoid recursion.
+  (``protocol.DEFINITIONS`` plus the static ``driver_call`` operation, which
+  is model-visible only as per-driver ``mizu_driver_<name>`` tools) handled
+  on the common Bridge (``Context._handle``), after ``tool_results.bounded``
+  paging, serialized as canonical JSON. Hidden host protocol operations
+  (``_hello``, ``_request_done``, ``_model_usage``, ``_check_steer*``,
+  ``_engine_tool``, ``_budget``, which are neither in ``DEFINITIONS`` nor the
+  static driver operation) are never captured. The history list/read tools
+  themselves are excluded to avoid recursion.
 - ``check_steer`` (stored as ``context`` with ``part`` ``check_steer``):
   the bounded exact Mizu-produced check-steering notice handed to the
   running unit at the real Mizu handoff boundary. The body is only the
@@ -802,14 +804,20 @@ def capture_prompt(context, prompt: str, *, provenance=None) -> str | None:
 
 
 def capture_tool(context, operation: str, result) -> str | None:
-    """Persist one final model-facing declared-tool result best-effort."""
+    """Persist one final model-facing declared-tool result best-effort.
+
+    The static ``driver_call`` operation is model-visible only through its
+    per-driver ``mizu_driver_<name>`` tools; it is intentionally absent from
+    ``DEFINITIONS`` so no unscoped ``mizu_driver_call`` tool is listed, yet an
+    opted-in ``input_history`` role still captures its bounded final result.
+    """
     try:
         if not enabled(getattr(context.role, "capabilities", ())):
             return None
         if not isinstance(operation, str) or operation in SKIP_OPS:
             return None
-        from .protocol import DEFINITIONS
-        if operation not in DEFINITIONS:
+        from .protocol import DEFINITIONS, DRIVER_CALL_OPERATION
+        if operation != DRIVER_CALL_OPERATION and operation not in DEFINITIONS:
             return None
         body = canonical(result).decode("utf-8")
         if not body:

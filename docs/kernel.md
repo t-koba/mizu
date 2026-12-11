@@ -806,7 +806,11 @@ A driver is an operator-configured command speaking a JSON request/response
 protocol. The kernel passes requests and returns responses without
 interpreting provider concepts. A driver that observes an external system
 returns observations, which the kernel appends to the driver's configured
-queue. Version control, CI, pull requests, publication and review are driver
+queue; a driver with a `tool` table is instead callable by explicitly granted
+roles through the single `driver_call` bridge operation. Host-only
+observations stay host-only by default: no action tool exists without both an
+explicit `[drivers.<name>.tool]` declaration and the `driver_tools` role grant.
+Version control, CI, pull requests, publication and review are driver
 operations plus deployment policy; none of them is a kernel concept. The
 development deployment projects its fixed `ci_head_state` rows and its opt-in
 `ci_summary` aggregates this way: the trusted host gathers bounded raw
@@ -822,11 +826,42 @@ the whole configuration with a `ConfigError`.
 
 | Key | Meaning | Default | Bound |
 |---|---|---|---|
-| `command` | argv array of the operator-owned program | required | nonempty array of nonempty strings without newline or NUL |
+| `command` | argv array of the operator-owned program | required | nonempty array of nonempty strings without newline or NUL; action drivers require an absolute `command[0]` and run with the host-owned run directory as cwd |
 | `timeout_seconds` | wall deadline of one call | `20` | finite number in [1, 86400] |
 | `max_bytes` | canonical request and combined output byte cap | `524288` | integer in [1024, 16777216] |
-| `observation_queue` | queue that receives observations | required | a declared queue whose `write` principals include `host` |
+| `observation_queue` | queue that receives observations | optional | a declared queue whose `write` principals include `host` |
 | `diagnostic_bytes` | stderr tail attached to a nonzero-exit failure | `0` (disabled) | integer in [0, 8192] |
+
+A declaration holds `observation_queue`, `[drivers.<name>.tool]`, or both;
+without either it is refused. Existing observation-only declarations keep
+their exact behavior.
+
+An action driver adds `[drivers.<name>.tool]`:
+
+| Key | Meaning | Bound |
+|---|---|---|
+| `roles` | concrete configured role names allowed to call it | nonempty array of existing role names, no wildcards or defaults |
+| `description` | model-visible description | 1-2000 chars, no NUL or control characters |
+| `request_schema` / `response_schema` | typed object schemas | object, string, integer, boolean, array and bounded scalar enum; no `pattern`; schema at most 8192 bytes, 64 nodes and depth 8 |
+
+Action schemas make the protocol bounds explicit for model providers: omitted
+`additionalProperties` is false; objects default to at most 64 properties,
+strings to 8192 characters, arrays to 1024 items and integers to signed
+64-bit bounds. Enum values must match their scalar type (`True` is not `1`),
+`min*`/`max*` pairs require `min <= max`, and the top-level request object
+must be closed and cannot declare host fields (`command`, `argv`, `cwd`, `env`,
+`path`, `project_root`, `config_file`, `project`, `role`, `run_id`, `actor`,
+`code`, `context`, `driver`).
+
+`tool.roles` holds exact configured role IDs (`fs.ID`, so a digit-leading name
+such as `0lead` is valid when configured) and is validated against the roles in
+the loaded project config. Callable driver names are limited to 52 characters
+so `mizu_driver_<name>` remains within the 64-character limit supported by the
+model tool transports; observation-only driver names retain their existing
+limit.
+The `driver_tools` role capability gates all action calls; it is strict config
+validation and is never granted by default. No wildcard or default role grant
+exists.
 
 ### Protocol and records
 
@@ -838,26 +873,64 @@ response; the kernel returns it verbatim as an external-untrusted dict and
 assigns no meaning to its keys. An observing driver returns an `observations`
 key holding a list of at most 1024 plain objects. `record_observations(store,
 driver, response)` appends each object to the declared queue as `host` and
-returns only `{"appended": n}`. Observation bodies stay opaque: the queue's own
+returns only `{"appended": n}`; it refuses drivers without an observation
+queue, so action-only drivers can never enter observation append logic.
+Observation bodies stay opaque: the queue's own
 declared schema and its 1 MiB body bound still apply, so a body the queue
 refuses fails closed. Appends are sequential, not transactional: a refusal
 raises `Denied` after any earlier appends remain in the queue.
 
+A role-callable driver is exposed as one per-driver model tool
+`mizu_driver_<name>` sharing the static `driver_call` bridge operation; the
+generic operation never appears as an unscoped model tool. The tool appears
+only when `driver_tools` is granted, a role is supplied, and that role is in
+the driver's `tool.roles`. Its input schema is `{"driver": <name>, "request":
+<declared request_schema>}`. Dispatch checks the capability, the exact driver
+grant, and the request schema before invoking, then validates the response
+schema before returning. The subprocess stdin is `{"request": <model request>,
+"context": {"project_root", "config_file", "project", "role", "run_id"}}`;
+context values are host-injected and never part of the model schema or
+overridable by model args. The bridge does not let model input replace the
+configured executable/argv, cwd, environment or host identity. Model input is
+the declared typed request; its semantics belong to the trusted driver, which
+must not execute request data as code or treat it as an unrestricted path.
+Each call records a per-driver attempt in the run activity counts without
+persisting raw arguments or trusted paths, and the returned JSON runs through
+the existing tool-result bounds. State-changing drivers return their own queue or receipt
+evidence.
+
 ### Trust, retry, evidence and failure
 
 The command is operator configuration, never model-provided argv, and never
-runs in the sandbox. Requests, responses and the bounded stderr tail attached
-to a nonzero-exit failure are external-untrusted; the tail is labelled as
-such. Each call invokes the program once under `timeout_seconds`, polling an
-optional `cancel` callback; there is no shell retry and no automatic
-replay after cancellation. The returned dict and the append receipt carry no
+runs in the sandbox. For action calls the host also pins cwd to the host-owned
+run directory, so the process does not inherit the model workspace as cwd.
+Direct argv paths resolving inside the active model workspace are refused;
+workspace PATH entries are removed. The program must be operator-trusted and
+outside mutable workspace code. The host does not sandbox it, prove its
+transitive import graph, or interpret its typed request as code; a configured
+driver could choose to do so or load project files. Operators must audit the
+program and its request handling/imports. It runs with the Mizu account's OS
+permissions, so sanitized environment is not a sandbox and grants must stay
+minimal.
+Requests, responses and the bounded stderr tail attached to a nonzero-exit
+failure are external-untrusted; the tail is labelled as such. Each call
+invokes the program once under `timeout_seconds`, polling an optional `cancel`
+callback (`Context.tools_cancelled` for model calls); there is no shell retry
+or automatic replay after cancellation. The returned dict and the append receipt carry no
 provider meaning: callers bind them to their own records and digests, and the
 kernel records no driver-specific evidence.
 
-Failures are fail-closed `Denied`: a non-dict request, NUL or oversize
-request, timeout, output-limit, cancellation, any nonzero exit or reason other
-than a clean exit, and malformed, duplicate-key, non-finite, over-deep or
-non-object JSON on stdout. `record_observations` refuses a non-dict response,
+Callable action-driver request/response values additionally pass an iterative
+shape check (at most 32 container levels and 4096 nodes, string keys, no NUL,
+finite JSON-compatible scalars) before recursive schema validation. Deeper or
+larger action values are denied without invoking the program and without
+raising outside `Denied`; observation-only driver limits are unchanged.
+
+Failures are fail-closed `Denied`: a non-dict request, NUL or oversize request,
+timeout, output-limit, cancellation, any nonzero exit or reason other than a
+clean exit, malformed/duplicate-key/non-finite/over-deep/non-object JSON on
+stdout, plus any action request/response schema or shape violation.
+`record_observations` refuses a non-dict response,
 a missing, non-list or over-long `observations` value, a non-object body, and
 any append the destination queue's schema or grants reject.
 

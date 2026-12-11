@@ -20,6 +20,7 @@ from .platform import LOCK_RETRY_INTERVAL_MS, LOCK_TIMEOUT, PIPE_POLL_INTERVAL_M
 from .process import ADAPTER_DIAGNOSTIC_BYTES_DEFAULT, ADAPTER_DIAGNOSTIC_BYTES_MAX
 from .vcs_poll_policy import DEFAULT_VCS_POLL_INTERVAL_SECONDS
 CAPABILITIES = frozenset({"diff", "files", "read", "exec", "experiment", "verify", "check_job", "fetch", "probe",
+                          "driver_tools",
                           "search", "feed_updates", "consult", "delegate", "delegate_join",
                           "report", "finish", "review_verdict", "sync", "vcs_read", "vcs_publish",
                           "vcs_retire", "vcs_dispose", "vcs_request", "research_read", "research", "input_history",
@@ -1376,9 +1377,9 @@ def _kernel_persistent(raw):
     return parse_persistent(raw)
 
 
-def _kernel_drivers(raw, queues):
+def _kernel_drivers(raw, queues, role_names=None):
     from .kernel import parse_drivers
-    return parse_drivers(raw, queues)
+    return parse_drivers(raw, queues, role_names)
 
 
 def publication_review_requirement(policy: PublicationPolicy) -> tuple[tuple[str, ...], int]:
@@ -2321,7 +2322,7 @@ def load(file: Path) -> Config:
     vcs["poll_proposals_enabled"] = boolean(vcs["poll_proposals_enabled"], "vcs.poll_proposals_enabled")
     queues = _kernel_queues(data.get("queues", {}))
     persistent = _kernel_persistent(data.get("persistent", {}))
-    drivers = _kernel_drivers(data.get("drivers", {}), queues)
+    drivers = _kernel_drivers(data.get("drivers", {}), queues, set(roles))
     from .kernel.queues import allows as _queue_allows
     for key, writer in (("observation_queue", "host"), ("approval_queue", "operator")):
         vcs[key] = string(vcs[key], f"vcs.{key}")

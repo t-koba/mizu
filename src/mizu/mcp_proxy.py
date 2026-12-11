@@ -141,7 +141,10 @@ def serve(*, input_stream=None, output_stream=None, bridge=None) -> None:
     def call_tool(name, arguments: dict) -> dict:
         if name not in tools:
             raise Denied("Unknown tool")
-        operation = name[5:] if name.startswith("mizu_") else name
+        entry = tools[name] if isinstance(tools[name], dict) else {}
+        operation = entry.get("operation") if isinstance(entry.get("operation"), str) else None
+        if operation is None:
+            operation = name[5:] if name.startswith("mizu_") else name
         return forward(config, operation, arguments)
 
     serve_stdio(input_stream=input_stream, output_stream=output_stream,

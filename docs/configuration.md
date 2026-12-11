@@ -35,15 +35,40 @@ targets and the requested page. See
 [kernel.md](kernel.md) for queue mechanics and the commented
 `config/config.example.toml` for the shipped declarations.
 
-## Observation drivers
+## Observation and action drivers
 
 Drivers are declared `[drivers.<name>]` tables: an operator-owned `command`
-argv, one `observation_queue` that `host` may write, and bounded
-`timeout_seconds`, `max_bytes` and `diagnostic_bytes`. The kernel invokes the
-command once with a bounded JSON request and appends any returned observations
-to the declared queue; it attaches no meaning to them. The development example
-declares `ci_costs`, `ci_head_state` and `ci_summary` drivers in
-`examples/development/observation_drivers.toml`.
+argv, bounded `timeout_seconds`, `max_bytes` and `diagnostic_bytes`, plus at
+least one of `observation_queue` (that `host` may write) or
+`[drivers.<name>.tool]`. Action-driver `command[0]` must be an absolute
+executable path, and the host sets its working directory to the host-owned run
+directory. The kernel invokes the command once with a bounded JSON request; an observing driver appends any returned observations to the
+declared queue, while an action driver validates the typed request/response
+against its declared schemas. The kernel attaches no meaning to either. The
+development example declares `ci_costs`, `ci_head_state` and `ci_summary`
+observation-only drivers in `examples/development/observation_drivers.toml`;
+no example grants action calls.
+
+An action driver adds `[drivers.<name>.tool]` with explicit `roles`
+(concrete configured role IDs, no wildcards), a driver name of at most 52
+characters (so `mizu_driver_<name>` remains within the supported 64-character
+tool-name limit), a bounded model-visible `description`, and typed `request_schema`/`response_schema` objects in the
+`protocol.py` subset with bounded size, node count and depth and no `pattern`
+(string patterns are refused; built-in `protocol.py` patterns are unaffected).
+`enum` values must exactly match the declared scalar type and `min*`/`max*`
+pairs must be internally consistent. Omitted `additionalProperties` is false;
+objects default to 64 properties, strings to 8192 characters, arrays to 1024
+items, and integers to signed 64-bit bounds. The top-level request object must
+be closed. Request/response values are additionally bounded by an iterative
+shape check (maximum depth 32, 4096 nodes) before schema traversal. The role also needs the
+strict `driver_tools` capability, which is never granted by default. Each
+granted role sees one `mizu_driver_<name>` tool sharing the
+static `driver_call` operation; the generic operation is never listed alone.
+Model input carries only `driver` plus the typed `request`; the host injects
+`project_root`, `config_file`, project, role and run id as separate context
+fields, and the driver output stays external-untrusted under the existing
+tool-result bounds. A declaration with neither `observation_queue` nor `tool`
+is refused.
 `mizu configure` writes equivalent working declarations with their bounded
 `[queues.ci_observations]`, `[queues.ci_head_state_observations]` and
 `[queues.ci_summary_observations]` queues into the private config it

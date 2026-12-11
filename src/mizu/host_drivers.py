@@ -29,6 +29,8 @@ def observe(config, project, driver_name, request: dict) -> dict:
     driver = config.drivers.get(driver_name)
     if driver is None:
         raise Denied(f"Unknown observation driver: {driver_name}")
+    if getattr(driver, "observation_queue", None) is None:
+        raise Denied(f"Unknown observation driver: {driver_name}")
     if not isinstance(request, dict):
         raise Denied("Observation driver request must be a dict")
     response = invoke(driver, request)

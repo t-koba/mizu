@@ -815,6 +815,22 @@ DEFINITIONS = {
 }
 
 
+#: Function-name length accepted by every supported model-tool transport.
+MAX_MODEL_TOOL_NAME_CHARS = 64
+#: Prefix used by every per-driver callable tool.
+DRIVER_TOOL_NAME_PREFIX = "mizu_driver_"
+
+#: Static bridge operation shared by every callable action driver. It is not
+#: a member of DEFINITIONS and never appears as an unscoped model tool; each
+#: granted driver is listed as its own ``mizu_driver_<name>`` tool sharing
+#: this operation. The host binds the program, fixed argv and trusted
+#: context; the model supplies only the driver name and its typed request.
+DRIVER_CALL_OPERATION = "driver_call"
+DRIVER_CALL_SCHEMA = obj({"driver": KERNEL_NAME_SCHEMA,
+                          "request": {"type": "object", "additionalProperties": True}},
+                         ("driver", "request"))
+
+
 # Read tools inherit only these existing grants; they are not configurable
 # capabilities. Prompt inclusion/exclusion never participates in authorization.
 # The note read is a fixed kernel read: every role sees it, with no grant.
@@ -866,6 +882,8 @@ def grant_aware_definition(name: str, capabilities) -> tuple[str, dict]:
 
 
 def operation_allowed(operation: str, capabilities) -> bool:
+    if operation == DRIVER_CALL_OPERATION:
+        return "driver_tools" in set(capabilities or ())
     if operation not in DEFINITIONS:
         return False
     if operation in UNGATED_READ_OPS:
@@ -896,4 +914,48 @@ def tool_definitions(capabilities: tuple[str, ...], *, role: Role | None = None,
             description += "\n\n" + statement
         tools.append({"name": "mizu_" + name, "operation": name,
                       "description": description, "inputSchema": schema})
+    tools.extend(driver_tool_definitions(granted, role=role, config=config))
     return tools
+
+
+def driver_tool_definitions(capabilities, *, role=None, config=None) -> list[dict]:
+    """One model tool per callable driver granted to this role.
+
+    A tool appears only when the ``driver_tools`` capability is granted, a
+    role is supplied, and that role is listed in the driver's configured
+    ``tool.roles``. The generic ``driver_call`` operation never appears as an
+    unscoped tool. Each entry shares the static ``driver_call`` operation and
+    carries the driver's declared request schema under ``request`` plus a
+    single-value ``driver`` selector.
+    """
+    if config is None or role is None:
+        return []
+    if "driver_tools" not in set(capabilities or ()):
+        return []
+    try:
+        drivers = config.drivers
+    except AttributeError:
+        return []
+    if not drivers:
+        return []
+    role_name = getattr(role, "name", None)
+    out: list[dict] = []
+    for name in sorted(drivers):
+        try:
+            driver = drivers[name]
+        except KeyError:
+            continue
+        tool = getattr(driver, "tool", None)
+        if tool is None:
+            continue
+        if role_name not in set(getattr(tool, "roles", ())):
+            continue
+        import copy as _copy
+        request_schema = _copy.deepcopy(getattr(tool, "request_schema", None) or {"type": "object"})
+        schema = obj({"driver": {"type": "string", "enum": [name]},
+                      "request": request_schema}, ("driver", "request"))
+        description = getattr(tool, "description", "") or f"Call the {name} driver."
+        out.append({"name": DRIVER_TOOL_NAME_PREFIX + name, "operation": "driver_call",
+                    "description": description, "inputSchema": schema,
+                    "driver": name})
+    return out

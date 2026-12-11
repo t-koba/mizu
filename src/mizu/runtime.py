@@ -46,6 +46,7 @@ from .config import (DAEMON_POLICIES, MAX_NO_PROGRESS_BACKOFF_SECONDS,
                      role_wrap_up_tools)
 from .doctor import container_runtime
 from .drivers import DriverCheckpoint, driver_for
+from . import driver_tools as _driver_tools
 from .context_driver import ContextDriverMixin
 from . import context_protocol
 from .context_host_tools import ContextHostToolsMixin
@@ -84,7 +85,8 @@ from .snapshot import (MAX_MISSING_FINISH_STREAK, missing_finish_streak,
                        no_progress_recovery_due)
 from .run_health import (_capture_cause, _clear_missing_finish_streak,
                          _record_health_failure, _record_missing_finish_only)
-from .protocol import DEFINITIONS, operation_allowed, tool_definitions, validate
+from .protocol import (DEFINITIONS, DRIVER_CALL_OPERATION, DRIVER_CALL_SCHEMA,
+                      operation_allowed, tool_definitions, validate)
 from .report import publish
 from .sandbox import Sandbox, cleanup
 from . import vcs as _vcs
@@ -564,7 +566,10 @@ class Context(ContextFinishMixin, ContextDriverMixin, ContextLifecycleMixin,
                         self.delegated_wrap_up_tools += 1
                     else:
                         self.wrap_up_tools += 1
-            validate(arguments, DEFINITIONS[operation][1])
+            if operation == DRIVER_CALL_OPERATION:
+                validate(arguments, DRIVER_CALL_SCHEMA)
+            else:
+                validate(arguments, DEFINITIONS[operation][1])
             self.operation_active.set()
             self._activity_change(lambda: setattr(self, "_activity_operation", operation),
                                   count="tool_call:" + operation)
@@ -670,6 +675,7 @@ class Context(ContextFinishMixin, ContextDriverMixin, ContextLifecycleMixin,
         "vcs_retire": ContextVcsRetireMixin._op_vcs_retire,
         "vcs_dispose": ContextVcsDisposeMixin._op_vcs_dispose,
         "materialize": ContextRoleToolsMixin._op_materialize,
+        "driver_call": _driver_tools.op_driver_call,
         "consult": ContextJoinToolsMixin._op_consult, "delegate": ContextJoinToolsMixin._op_delegate,
         "delegate_join": ContextJoinToolsMixin._op_delegate_join, "report": ContextHostToolsMixin._op_report,
         "research_read": ContextRoleToolsMixin._op_research_read, "research": ContextRoleToolsMixin._op_research,

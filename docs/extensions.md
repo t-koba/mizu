@@ -121,6 +121,16 @@ config validation, its tool definition, a dispatch branch in `Context.handle`,
 and tests proving unauthorized and post-finish calls are denied. Add a fake-RPC
 contract test and a real integration test where the new boundary needs one.
 
+Configured action drivers need no new kernel tool: declare
+`[drivers.<name>.tool]` with `roles` (exact configured role IDs), `description`
+and bounded `request_schema`/`response_schema` without `pattern`, grant
+`driver_tools` to the calling role, and the existing `driver_call` bridge
+operation exposes one `mizu_driver_<name>` tool per granted driver. The host
+still owns the fixed argv, injects project, role and run context outside the
+model schema, runs once under the driver's byte/time/cancellation/shape
+bounds with no retry, and validates both schemas; output stays
+external-untrusted.
+
 Both Pi adapters deliberately preserve an object that explicitly declares
 `additionalProperties: true`: it translates with an empty `properties` map and
 an open flag, so versioned inline completion evidence can keep undeclared
