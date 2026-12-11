@@ -201,6 +201,21 @@ def _is_podman(executable: str) -> bool:
     return Path(executable).name == "podman"
 
 
+def _rootless_user_args(executable: str) -> list[str]:
+    """Shared rootless container identity floor for run and prepared create."""
+    args = ["--user", _platform.container_user()]
+    if _is_podman(executable):
+        args.append("--userns=keep-id")
+    return args
+
+
+def _resource_floor(memory_mb: int, cpus: int, pids: int) -> list[str]:
+    """Shared read-only/capability/resource flags; lifecycle options stay local."""
+    return ["--read-only", "--cap-drop=ALL", "--security-opt=no-new-privileges",
+            "--memory", f"{memory_mb}m", "--memory-swap", f"{memory_mb}m",
+            "--cpus", str(cpus), "--pids-limit", str(pids)]
+
+
 def remove_argv(config: Config, name: str) -> list[str] | None:
     """Portable leftover removal. Podman accepts `--ignore` for the common
     already-removed case; without it (Docker) removal needs an existence
@@ -328,19 +343,14 @@ class Sandbox:
                         "--security-opt", "seccomp=" + seccomp,
                         "--uidmap", "0:0:1", "--gidmap", "0:0:1", "--user", "0:0"]
         else:
-            command += ["--user", _platform.container_user()]
             # Rootless Podman without an explicit userns maps `--user <host uid>`
             # to a subordinate container id, leaving the bind-mounted workspace
             # unreadable. `--userns=keep-id` keeps the host uid inside the
             # container so the mount stays readable. Docker has no `keep-id`
             # mode, so the flag is Podman-only (see docs/setup.md).
-            if _is_podman(cfg.executable):
-                command += ["--userns=keep-id"]
-        command += ["--read-only", "--cap-drop=ALL",
-                    "--security-opt=no-new-privileges",
-                    "--memory", f"{cfg.memory_mb}m", "--memory-swap", f"{cfg.memory_mb}m",
-                    "--cpus", str(cfg.cpus), "--pids-limit", str(cfg.pids),
-                    "--ulimit", f"fsize={cfg.file_mb * MEBIBYTE_BYTES}:{cfg.file_mb * MEBIBYTE_BYTES}",
+            command += _rootless_user_args(cfg.executable)
+        command += _resource_floor(cfg.memory_mb, cfg.cpus, cfg.pids)
+        command += ["--ulimit", f"fsize={cfg.file_mb * MEBIBYTE_BYTES}:{cfg.file_mb * MEBIBYTE_BYTES}",
                     "--ulimit", "core=0:0", "--log-driver=none", "--init",
                     "--tmpfs", f"/tmp:rw,nosuid,nodev,size={cfg.temporary_mb}m,mode=1777",
                     "--env", "HOME=/tmp/home", "--env", "TMPDIR=/tmp",

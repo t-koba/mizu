@@ -24,9 +24,15 @@ the exact run-directory path/device/inode, systemd unit/cgroup and full rootless
 name/64-hex-ID/UID inventory. A provisioning intent pins one synthetic fixture
 container's expected bounded safe name/UID/run-id marker/image/config before
 creation; the marker must equal run_id while the name is any bounded safe name,
-and only the persisted intent is recovery authority. Intent
-and binding, including submit/create/start attempts, share the 8 KiB inventory
-allowance and clear at terminal handback.
+and only the persisted intent is recovery authority. It also durably binds the
+exact trusted rootless-Podman runtime/store identity pin (``podman_pin``) before
+any create is admitted: ``None`` means not yet pinned and unable to create, while
+a pinned dict is revalidated immediately before and after the single create with
+no external create on a missing/invalid pin. Intent, pin and binding, including
+submit/create/start attempts, share the 8 KiB inventory allowance and clear at
+terminal handback. The pin is a few KiB of file-identity and info facts, so the
+combined intent plus binding still fits the existing allowance with no numeric
+cap change.
 Recovery fences bind/claim/finish before inspection and persists a validated ID
 before removal in the test-only fixture. Even independent unstarted-scope and
 name/ID/marker absence observations never authorize product handback. A durable claim bit survives cancellation: uncertain binds can be
@@ -100,7 +106,9 @@ from .fs import (DIGEST, canonical, digest, held, identifier, loads_finite, lock
                  safe_read, safe_write, sync_dir, write_json)
 
 MAX_JOBS = 1024
-# One active job has one bounded intent/binding inventory; handback clears it.
+# One active job has one bounded intent/binding inventory, including the durably
+# persisted Podman identity pin; handback clears it. The pin shares this allowance:
+# a few KiB of file-identity/info facts plus the sub-KiB fixture intent still fits.
 MAX_BINDING_BYTES = 8192
 # Every job carries an explicit `"intent":null` (14 serialized bytes: comma +
 # `"intent":null`) even in terminal tombstones, so the 1024-tombstone ceiling
@@ -222,16 +230,44 @@ def _binding(value, run_id):
         ids.add(container['id'])
 
 
+def _podman_pin(value, container_uid):
+    """Validate the durably persisted Podman identity pin shape, if any.
+
+    ``None`` means not yet pinned and unable to create. A pinned value must be
+    the exact dict captured from trusted Config: schema 1, non-releasing, and
+    bound to the same host uid as the fixture container. Full store/runtime
+    equality is enforced later by ``delegation_podman.revalidate`` against the
+    persisted value; this only rejects malformed or namespace-mismatched pins
+    before they can authorize a create. Extra pin fields are allowed so private
+    pin evolution does not invalidate the ledger format.
+    """
+    if value is None:
+        return
+    if (type(value) is not dict or type(value.get('schema')) is not int
+            or value.get('schema') != 1 or value.get('release_authority') is not False
+            or type(value.get('uid')) is not int or value['uid'] < 0
+            or value['uid'] != container_uid):
+        raise Denied('Invalid delegation Podman identity pin')
+
+
 def _intent(value, run_id):
     """Private, single-container provisioning format; no launch authority.
 
     config is a nonempty bounded JSON inspection projection owned by the trusted
     supervisor. It must include every fixture launch option, not model input.
     Only the persisted intent is recovery authority: the bounded safe name is
-    never derived post hoc, while the marker must equal run_id.
+    never derived post hoc, while the marker must equal run_id. ``podman_pin``
+    is the exact trusted rootless-Podman identity persisted before any create
+    is admitted (``None`` when not yet pinned and unable to create). Legacy
+    intents without the field are treated as unpinned, never as authority to
+    create.
     """
-    if (type(value) is not dict or set(value) != {
-            'run_id', 'directory', 'scope', 'container', 'recovering', 'claimed', 'id', 'attempts'}
+    if (type(value) is not dict
+            or set(value) not in (
+                {'run_id', 'directory', 'scope', 'container', 'podman_pin',
+                 'recovering', 'claimed', 'id', 'attempts'},
+                {'run_id', 'directory', 'scope', 'container',
+                 'recovering', 'claimed', 'id', 'attempts'})
             or type(value['recovering']) is not bool or type(value['claimed']) is not bool
             or (value['recovering'] and value['claimed'])
             or (value['id'] is not None and (not value['recovering'] or not _sha(value['id'])))
@@ -259,7 +295,9 @@ def _intent(value, run_id):
     container = value['container']
     _binding({k: value[k] for k in ('run_id', 'directory', 'scope')} | {
         'containers': [{'name': container['name'], 'uid': container['uid'], 'id': '0' * 64}]}, run_id)
+    _podman_pin(value.get('podman_pin'), container['uid'])
     # Safe bounded name is validated by _binding above; only the marker pins run_id.
+    # The pin shares the same inventory allowance: intent plus binding must fit.
     if (container['marker'] != run_id
             or not _sha(container['image']) or type(container['config']) is not dict
             or not container['config'] or len(canonical(value)) > MAX_BINDING_BYTES):
@@ -645,14 +683,17 @@ class DelegationJobs:
         interpreted as permission to create again. The marker pins run_id and the
         persisted intent alone is recovery authority; the bounded safe name is
         never derived post hoc. Only the trusted supervisor defines the
-        expected image/config projection.
+        expected image/config projection. The new intent starts unpinned
+        (``podman_pin`` ``None``) and is unable to create until the exact
+        trusted Podman identity is durably bound via ``runner_podman_pin``.
         """
         with self._locked():
             state = self._load()
             job = self._runner(state, job_id, token)
             intent = loads_finite(canonical({
                 'run_id': job['run_id'], 'directory': _directory_identity(run_directory),
-                'scope': scope, 'container': container, 'recovering': False, 'claimed': False, 'id': None,
+                'scope': scope, 'container': container, 'podman_pin': None,
+                'recovering': False, 'claimed': False, 'id': None,
                 'attempts': {phase: {'state': 'not-issued', 'result': None}
                              for phase in ('submit', 'create', 'start')}}))
             _intent(intent, job['run_id'])
@@ -664,6 +705,44 @@ class DelegationJobs:
             job['intent'] = intent
             self._save(state)
             return intent
+
+    def runner_podman_pin(self, job_id, token, pin, *, authority_digest=None):
+        """Durably bind the exact trusted Podman identity before create admission.
+
+        Captured from trusted Config via ``delegation_podman.capture`` by the
+        Mizu-owned create adapter, never from caller input or ledger output.
+        Persists the exact pin into the Mizu-owned intent before ``issued`` so a
+        crash leaves the namespace pin for recovery. Exact retry with the same
+        pin returns the original; a conflicting pin, missing intent, claimed or
+        recovering intent, bound job, execution, non-queued status or an already
+        issued/completed create is denied without mutation. Unpinned intents
+        (``None`` or legacy missing) remain unable to create. The pin shares the
+        8 KiB intent/binding allowance enforced by ``_intent``.
+        """
+        pin = loads_finite(canonical(pin))
+        with self._locked():
+            state = self._load()
+            job = self._runner(state, job_id, token)
+            self._authority(job, authority_digest)
+            saved = job['intent']
+            if (saved is None or saved.get('recovering') or saved.get('claimed')
+                    or job['binding'] is not None or job['execution'] is not None
+                    or job['status'] != 'queued'
+                    or saved.get('attempts', {}).get('create', {}).get('state') != 'not-issued'):
+                raise Denied('Delegation Podman pin cannot be bound here')
+            existing = saved.get('podman_pin')
+            if existing is not None:
+                if canonical(existing) != canonical(pin):
+                    raise Denied('Conflicting delegation Podman identity pin')
+                return saved
+            container = saved.get('container')
+            if not isinstance(container, dict) or type(container.get('uid')) is not int:
+                raise Denied('Invalid delegation provisioning intent')
+            _podman_pin(pin, container['uid'])
+            saved['podman_pin'] = pin
+            _intent(saved, job['run_id'])
+            self._save(state)
+            return saved
 
     def runner_effect(self, job_id, token, intent, phase, operation, *, authority_digest=None):
         """Admit one trusted external operation, NOT a model/runner grant.

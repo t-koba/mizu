@@ -28,6 +28,7 @@ if str(ROOT / 'src') not in sys.path:
     sys.path.insert(0, str(ROOT / 'src'))
 from mizu.delegation_jobs import DelegationJobs, user_cgroup
 from support import seed_terminal_delegation_fixture
+from mizu.delegation_create import CREATE_LABEL, create_argv
 from mizu.delegation_recovery import _recover_quiescent
 from mizu.delegation_scope import _scope_empty
 from mizu.errors import Denied
@@ -35,6 +36,49 @@ from mizu.fs import canonical, loads_finite
 CGROOT = Path('/sys/fs/cgroup')
 IMAGE = 'docker.io/library/busybox:1.37.0'
 MARKER = 'io.mizu.recovery.run'
+assert MARKER == CREATE_LABEL, 'recovery label is Mizu-owned, not fixture-owned'
+
+
+def trusted_config():
+    """Trusted operator-policy defaults for the synthetic create, no literals."""
+    from types import SimpleNamespace
+    from mizu.config import Limits, Sandbox
+    return SimpleNamespace(sandbox=Sandbox(), limits=Limits())
+
+
+def create_spec(container):
+    """Minimal Mizu-owned projection; stored config/CreateCommand has no authority."""
+    return {key: container[key] for key in ('name', 'image', 'marker', 'uid')}
+
+
+def mock_pin(nonce='smoke'):
+    """Valid mocked Podman pin shape for the prelaunch create tests."""
+    return {'schema': 1, 'release_authority': False, 'uid': os.getuid(), 'nonce': nonce}
+
+
+def production_create(store, reservation, scope, container):
+    """Run the production-owned create through runner_effect phase create.
+
+    Submit stays test-owned and explicitly non-authoritative (it only satisfies
+    the durable ordering fence); the create operation itself is Mizu-owned:
+    no caller callback, no caller argv, and the stored CreateCommand decoy is
+    never executed. The adapter captures the trusted Podman identity and
+    durably persists that exact pin before any create is admitted, then
+    consumes the persisted pin with revalidation before/after the single
+    create. Returns (cid, config, spec).
+    """
+    from mizu import delegation_create as prod
+    credentials = reservation['id'], reservation['token']
+    config = trusted_config()
+    intent = store.reservation()['intent']
+    if intent['attempts']['submit']['state'] == 'not-issued':
+        store.runner_effect(*credentials, intent, 'submit', lambda: scope['unit'],
+                            authority_digest='b' * 64)
+        intent = store.reservation()['intent']
+    spec = create_spec(container)
+    cid = prod.runner_create(store, config, *credentials, intent, spec,
+                             authority_digest='b' * 64)
+    return cid, config, spec
 COMMAND_DIAGNOSTIC_BYTES_MAX = 1024
 
 
@@ -190,7 +234,14 @@ def clean_container(container):
 
 
 def fixture_container(reservation, image):
-    """Expected inspection projection, persisted before create, not learned after."""
+    """Synthetic intent with a decoy CreateCommand that production never executes.
+
+    The persisted intent (name/uid/marker/image) is recovery authority for
+    identity; the stored CreateCommand/Cmd config is a bounded decoy with no
+    authority. Production builds its own Mizu-owned argv from trusted Config
+    plus the minimal spec, and inspection must match that argv, never this
+    decoy.
+    """
     name, marker = 'mizu-delegation-' + reservation['run_id'], reservation['run_id']
     argv = ['podman', 'create', '--pull=never', '--name', name, '--label', MARKER + '=' + marker,
             '--network=none', '--read-only', '--read-only-tmpfs=false', '--cap-drop=ALL',
@@ -232,31 +283,57 @@ def inspection_object(pairs):
     return value
 
 
-def inspect_prepared(container, cid):
-    """Validate both exact selectors before removal; never remove a substitute."""
+def inspect_prepared(container, config, spec, cid):
+    """Validate the Mizu-owned create result; the stored decoy has no authority.
+
+    Both exact selectors must resolve to a prelaunch container whose identity
+    (Id/Name/Image/Labels) matches the persisted intent spec, whose safety
+    and resource fields match trusted Config policy, and whose CreateCommand
+    equals the Mizu-owned argv -- never the stored decoy.
+    """
+    from mizu.platform import container_user
+    expected_argv = create_argv(config, spec)
+    decoy = container['config']['CreateCommand']
+    if canonical(expected_argv) == canonical(decoy):
+        raise RuntimeError('stored decoy must differ from the Mizu-owned argv')
     for selector in (container['name'], cid):
         observed = loads_finite(command('podman', 'inspect', '--format', '{{json .}}', selector,
                                         maximum=32768).stdout, object_pairs_hook=inspection_object)
-        config, host, state = observed['Config'], observed['HostConfig'], observed['State']
-        projection = {k: config[k] for k in ('CreateCommand', 'Cmd', 'User', 'Labels')}
-        projection.update({k: host[k] for k in ('NetworkMode', 'ReadonlyRootfs', 'Privileged',
-                          'SecurityOpt', 'PidsLimit', 'Memory', 'CpuPeriod', 'CpuQuota')})
-        # Podman versions encode empty optional lists as either null or [].
-        projection.update({k: [] if host[k] is None else host[k] for k in ('Binds', 'CapAdd')})
-        entrypoint = config['Entrypoint']
-        projection.update(Entrypoint=[] if entrypoint in (None, '', []) else entrypoint,
-                          LogDriver=host['LogConfig']['Type'])
-        for field in ('EffectiveCaps', 'BoundingCaps', 'Mounts'):
-            projection[field] = [] if observed[field] is None else observed[field]
+        cfg, host, state = observed['Config'], observed['HostConfig'], observed['State']
+        if list(cfg['CreateCommand']) != expected_argv:
+            raise RuntimeError('container was not created with the Mizu-owned argv')
+        if list(cfg['CreateCommand']) == list(decoy):
+            raise RuntimeError('stored decoy CreateCommand has no authority and was executed')
         if (observed['Id'] != cid or observed['Name'] not in (container['name'], '/' + container['name'])
                 or observed['Image'].removeprefix('sha256:') != container['image']
-                or canonical(projection) != canonical(container['config'])
-                or state['Status'] not in {'configured', 'created'}
+                or cfg['User'] != container_user()
+                or cfg['Labels'] != {MARKER: container['marker']}
+                or host['NetworkMode'] != config.sandbox.network
+                or host['ReadonlyRootfs'] is not True or host['Privileged'] is not False
+                or host['SecurityOpt'] != ['no-new-privileges']
+                or host['PidsLimit'] != config.sandbox.pids
+                or host['Memory'] != config.sandbox.memory_mb * 1024 * 1024
+                or host['CpuPeriod'] != 100000
+                or host['CpuQuota'] != config.sandbox.cpus * 100000
+                or host['LogConfig']['Type'] != 'none'):
+            raise RuntimeError('provisioning identity, configuration or prelaunch state mismatch')
+        # Podman versions encode empty optional lists as either null or [].
+        for field, holder in (('Binds', host), ('CapAdd', host), ('Mounts', observed),
+                              ('EffectiveCaps', observed), ('BoundingCaps', observed)):
+            value = holder[field]
+            if value not in (None, [], ''):
+                raise RuntimeError('unexpected provisioning mount/capability state')
+        entrypoint = cfg['Entrypoint']
+        if entrypoint not in (None, '', []):
+            raise RuntimeError('unexpected provisioning entrypoint')
+        if cfg['Cmd'] == ['/bin/sleep', '90']:
+            raise RuntimeError('stored decoy Cmd has no authority and was executed')
+        if (state['Status'] not in {'configured', 'created'}
                 or state['Running'] is not False or type(state['Pid']) is not int or state['Pid'] != 0
                 or state['StartedAt'] != '0001-01-01T00:00:00Z'
                 or state['FinishedAt'] != '0001-01-01T00:00:00Z'
                 or type(observed['RestartCount']) is not int or observed['RestartCount'] != 0):
-            raise RuntimeError('provisioning identity, configuration or prelaunch state mismatch')
+            raise RuntimeError('provisioning prelaunch state mismatch')
 
 
 def recover_prepared(store, credentials):
@@ -282,7 +359,10 @@ def recover_prepared(store, credentials):
         candidate = candidates[0]
         if cid is not None and candidate != cid:
             raise RuntimeError('provisioning container ID mismatch')
-        inspect_prepared(container, candidate)
+        # Recovery inspection uses the live trusted Config to rebuild the
+        # Mizu-owned expectation; the stored decoy config has no authority.
+        _rec_config, _rec_spec = trusted_config(), create_spec(container)
+        inspect_prepared(container, _rec_config, _rec_spec, candidate)
         # Write uncertainty MUST abort before rm; retry inspects the persisted ID.
         intent = store.runner_recover_prepared(*credentials, container_id=candidate)
         cid = intent['id']
@@ -393,12 +473,18 @@ def supervise(path):
 
 
 def provision(store, reservation, directory, scope):
-    """The fixture's create/bind boundary; every external create has an intent."""
+    """Create via the production adapter; every external create has an intent.
+
+    The stored CreateCommand decoy is never executed: production builds its
+    own Mizu-owned argv from trusted Config plus the minimal spec through
+    runner_effect phase create. Physical cleanup below stays test-owned and
+    explicitly non-authoritative; terminal TEST seeding is test-only state.
+    """
     credentials = reservation['id'], reservation['token']
     image = command('podman', 'image', 'inspect', '--format', '{{.Id}}', IMAGE).stdout.strip()
     container = fixture_container(reservation, image.removeprefix('sha256:'))
     store.runner_prepare(*credentials, str(directory), scope, container)
-    cid = command(*container['config']['CreateCommand']).stdout.strip()
+    cid, _config, _spec = production_create(store, reservation, scope, container)
     if not re.fullmatch(r'[0-9a-f]{64}', cid):
         raise RuntimeError('missing container ID')
     # Never claim the stdout ID post hoc: the durable intent alone selects the
@@ -408,7 +494,7 @@ def provision(store, reservation, directory, scope):
     candidates = intent_candidates(container)
     if candidates != [cid]:
         raise RuntimeError('provisioning container identity mismatch')
-    inspect_prepared(container, cid)
+    inspect_prepared(container, _config, _spec, cid)
     store.runner_bind(*credentials, str(directory), scope,
                       [{'name': container['name'], 'id': cid, 'uid': container['uid']}], authority_digest='b' * 64)
     return cid
@@ -431,7 +517,7 @@ def live(path):
     image = command('podman', 'image', 'inspect', '--format', '{{.Id}}', IMAGE).stdout.strip()
     container = fixture_container(reservation, image.removeprefix('sha256:'))
     store.runner_prepare(*credentials, str(directory), scope, container)
-    cid_prepared = command(*container['config']['CreateCommand']).stdout.strip()
+    cid_prepared, _, _ = production_create(store, reservation, scope, container)
     if not re.fullmatch(r'[0-9a-f]{64}', cid_prepared):
         raise RuntimeError('missing prepared container ID')
     # Simulated crash before runner_bind/runner_started: no binding or claim.
@@ -1013,12 +1099,20 @@ class RecoveryReservationTests(unittest.TestCase):
         if prepared:
             store.runner_prepare(*credentials, str(directory), scope, container)
         cid = 'b' * 64
-        config = copy.deepcopy(container['config'])
+        # Mocked inspection reflects the Mizu-owned argv, never the decoy.
+        _cfg, _spec = trusted_config(), create_spec(container)
+        _argv = create_argv(_cfg, _spec) if uid_offset == 0 else None
+        from mizu.platform import container_user
         observed = {'Id': cid, 'Name': name, 'Image': container['image'], 'RestartCount': 0,
-                    'Config': {k: config[k] for k in ('CreateCommand', 'Cmd', 'Entrypoint', 'User', 'Labels')},
+                    'Config': {'CreateCommand': _argv if _argv is not None else container['config']['CreateCommand'],
+                               'Cmd': ['sh'], 'Entrypoint': [],
+                               'User': container_user(), 'Labels': {MARKER: container['marker']}},
                     'EffectiveCaps': [], 'BoundingCaps': [],
-                    'HostConfig': {k: config[k] for k in ('NetworkMode', 'ReadonlyRootfs', 'Privileged',
-                        'Binds', 'CapAdd', 'SecurityOpt', 'PidsLimit', 'Memory', 'CpuPeriod', 'CpuQuota')},
+                    'HostConfig': {'NetworkMode': _cfg.sandbox.network, 'ReadonlyRootfs': True,
+                        'Privileged': False, 'Binds': [], 'CapAdd': [],
+                        'SecurityOpt': ['no-new-privileges'], 'PidsLimit': _cfg.sandbox.pids,
+                        'Memory': _cfg.sandbox.memory_mb * 1024 * 1024,
+                        'CpuPeriod': 100000, 'CpuQuota': _cfg.sandbox.cpus * 100000},
                     'Mounts': [], 'State': {'Status': 'configured', 'Running': False, 'Pid': 0,
                         'StartedAt': '0001-01-01T00:00:00Z', 'FinishedAt': '0001-01-01T00:00:00Z'}}
         observed['HostConfig']['LogConfig'] = {'Type': 'none'}
@@ -1027,12 +1121,7 @@ class RecoveryReservationTests(unittest.TestCase):
             if argv[:3] == ('podman', 'image', 'inspect'):
                 return mock.Mock(stdout=container['image'])
             if argv[:2] == ('podman', 'create'):
-                current = ledger(path).reservation()
-                self.assertEqual(current['intent']['container'], container)
-                self.assertIsNone(current['binding'])
-                self.assertFalse(current['intent']['claimed'])
-                self.assertEqual(list(argv), container['config']['CreateCommand'])
-                return mock.Mock(stdout=cid)
+                raise AssertionError('production create must not use the test command helper')
             if argv[:2] == ('podman', 'ps'):
                 selector = argv[argv.index('--filter') + 1]
                 expected = ('name=^/?' + name + '$' if selector.startswith('name=')
@@ -1097,15 +1186,41 @@ class RecoveryReservationTests(unittest.TestCase):
                             save(state)
                         raise OSError('injected bind acknowledgement loss')
                     save(state)
-                def interrupted(*argv, **kwargs):
-                    result = invoke(*argv, **kwargs)
-                    if failure == 'interrupted' and argv[:2] == ('podman', 'create'):
+                from mizu.process import Result as _Result
+                from mizu.fs import canonical as _canonical
+                _pin = mock_pin()
+                def fake_run(argv, *, timeout, maximum, env):
+                    # Production argv only: the decoy CreateCommand never runs.
+                    # Read the ledger file directly: runner_effect holds store.lock.
+                    # The exact pin is already durably persisted before this call.
+                    from mizu.fs import loads_finite as _loads
+                    from mizu.delegation_create import create_argv as _argv
+                    _state = _loads((store.root / 'state.json').read_bytes())
+                    _intent = _state['jobs'][credentials[0]]['intent']
+                    self.assertIsNotNone(_intent.get('podman_pin'))
+                    self.assertEqual(_canonical(_intent['podman_pin']), _canonical(_pin))
+                    self.assertEqual(_intent['attempts']['create'], {'state': 'issued', 'result': None})
+                    _spec = {k: _intent['container'][k]
+                             for k in ('name', 'image', 'marker', 'uid')}
+                    self.assertEqual(list(argv), _argv(trusted_config(), _spec))
+                    self.assertNotEqual(list(argv), _intent['container']['config']['CreateCommand'])
+                    if failure == 'interrupted':
                         raise OSError('injected interruption after external create')
-                    return result
+                    return _Result(0, 'b' * 64 + '\n', '', 'exited', 0)
+                def interrupted(*argv, **kwargs):
+                    return invoke(*argv, **kwargs)
                 with (mock.patch.object(store, '_save', side_effect=uncertain),
-                      mock.patch.object(module, 'command', side_effect=interrupted)):
+                      mock.patch.object(module, 'command', side_effect=interrupted),
+                      mock.patch('mizu.delegation_podman.capture', return_value=_pin),
+                      mock.patch('mizu.delegation_podman.revalidate', return_value=_pin),
+                      mock.patch('mizu.process.run', side_effect=fake_run)):
                     with self.assertRaises(OSError):
                         provision(store, reservation, directory, scope)
+                # The exact pin is preserved after the uncertain create/bind.
+                from mizu.fs import canonical as _canonical2
+                _current = store.reservation()['intent']
+                self.assertIsNotNone(_current.get('podman_pin'))
+                self.assertEqual(_canonical2(_current['podman_pin']), _canonical2(_pin))
                 self.assertEqual(store.reservation()['binding'] is not None, failure == 'after')
                 with (mock.patch.object(module, 'require_host'),
                       mock.patch.object(module, 'unit_state', return_value={
@@ -1139,10 +1254,25 @@ class RecoveryReservationTests(unittest.TestCase):
                 elif failure == 'wrong-image':
                     observed['Image'] = 'c' * 64
                 elif failure == 'wrong-command':
-                    observed['Config']['Cmd'] = ['substitute']
+                    observed['Config']['CreateCommand'] = ['podman', 'create', '--evil']
                 elif failure == 'running':
                     observed['State']['Running'] = True
-                with mock.patch.object(module, 'command', side_effect=invoke):
+                from mizu.process import Result as _Result2
+                from mizu.fs import canonical as _canonical3
+                _pin2 = mock_pin()
+                def fake_create(argv, *, timeout, maximum, env):
+                    # The exact pin is already durably persisted before this call.
+                    from mizu.fs import loads_finite as _loads2
+                    _state2 = _loads2((store.root / 'state.json').read_bytes())
+                    _intent2 = _state2['jobs'][credentials[0]]['intent']
+                    assert _intent2.get('podman_pin') is not None
+                    assert _canonical3(_intent2['podman_pin']) == _canonical3(_pin2)
+                    assert _intent2['attempts']['create'] == {'state': 'issued', 'result': None}
+                    return _Result2(0, 'b' * 64 + '\n', '', 'exited', 0)
+                with (mock.patch.object(module, 'command', side_effect=invoke),
+                      mock.patch('mizu.delegation_podman.capture', return_value=_pin2),
+                      mock.patch('mizu.delegation_podman.revalidate', return_value=_pin2),
+                      mock.patch('mizu.process.run', side_effect=fake_create)):
                     with self.assertRaises(RuntimeError):
                         provision(store, reservation, directory, scope)
                 current = store.reservation()
@@ -1150,6 +1280,67 @@ class RecoveryReservationTests(unittest.TestCase):
                 self.assertIsNotNone(current['intent'])
                 self.assertIsNone(current['binding'])
                 self.assertEqual(current['intent']['container']['marker'], reservation['run_id'])
+                # The exact pin is preserved after the failed singleton check.
+                self.assertIsNotNone(current['intent'].get('podman_pin'))
+                from mizu.fs import canonical as _canonical4
+                self.assertEqual(_canonical4(current['intent']['podman_pin']), _canonical4(_pin2))
+
+    @unittest.skipUnless(os.name == 'posix', 'private POSIX job ledger')
+    def test_production_pin_mismatch_and_refusal_prevent_create(self):
+        # The production adapter never creates with a missing/invalid pin:
+        # a conflicting persisted pin or a refusing capture fails closed with
+        # no external create. Cleanup stays test-owned; no handback is granted.
+        from mizu.errors import Denied
+        from mizu.fs import canonical as _canonical5
+        for failure in ('mismatch', 'refusal', 'invalid'):
+            with self.subTest(failure=failure), tempfile.TemporaryDirectory() as tmp:
+                path = Path(tmp).resolve() / 'state.json'
+                store, credentials, runtime, invoke = self.prepared_fixture(path, prepared=False)
+                reservation = store.reservation()
+                directory = path.parent / reservation['run_id']
+                name = runtime['observed']['Name']
+                scope = {'unit': name + '.service', 'cgroup': user_cgroup(name + '.service')}
+                module = sys.modules[__name__]
+                from mizu.process import Result as _Result3
+                def _fake(argv, *, timeout, maximum, env):
+                    raise AssertionError('no external create with missing/invalid pin')
+                if failure == 'mismatch':
+                    # Prepare then durably pin the first identity; the
+                    # production create capturing a different identity must
+                    # fail closed before any external create.
+                    container = fixture_container(reservation, 'a' * 64)
+                    store.runner_prepare(*credentials, str(directory), scope, container)
+                    first = mock_pin('first')
+                    store.runner_podman_pin(*credentials, first, authority_digest='b' * 64)
+                    capture_pin = mock_pin('second')
+                    assert _canonical5(first) != _canonical5(capture_pin)
+                    with (mock.patch.object(module, 'command', side_effect=invoke),
+                          mock.patch('mizu.delegation_podman.capture', return_value=capture_pin),
+                          mock.patch('mizu.delegation_podman.revalidate', return_value=capture_pin),
+                          mock.patch('mizu.process.run', side_effect=_fake)):
+                        with self.assertRaises(Denied):
+                            production_create(store, reservation, scope, container)
+                    current = store.reservation()
+                    self.assertEqual(current['intent']['attempts']['create']['state'], 'not-issued')
+                    self.assertIsNone(current['binding'])
+                    self.assertEqual(_canonical5(current['intent']['podman_pin']), _canonical5(first))
+                else:
+                    if failure == 'refusal':
+                        capture_patch = mock.patch('mizu.delegation_podman.capture',
+                                                   side_effect=Denied('no pin'))
+                    else:
+                        capture_patch = mock.patch('mizu.delegation_podman.capture',
+                                                   return_value={'pin': 'fixture'})
+                    with (mock.patch.object(module, 'command', side_effect=invoke),
+                          capture_patch,
+                          mock.patch('mizu.delegation_podman.revalidate', return_value=mock_pin()),
+                          mock.patch('mizu.process.run', side_effect=_fake)):
+                        with self.assertRaises(Denied):
+                            provision(store, reservation, directory, scope)
+                    current = store.reservation()
+                    self.assertEqual(current['intent']['attempts']['create']['state'], 'not-issued')
+                    self.assertIsNone(current['binding'])
+                    self.assertIsNone(current['intent'].get('podman_pin'))
 
     @unittest.skipUnless(os.name == 'posix', 'private POSIX job ledger')
     def test_prepared_unknown_candidates_never_remove_or_release(self):
@@ -1190,7 +1381,7 @@ class RecoveryReservationTests(unittest.TestCase):
                 elif failure == 'wrong-image':
                     observed['Image'] = 'c' * 64
                 elif failure == 'wrong-command':
-                    observed['Config']['Cmd'] = ['substitute']
+                    observed['Config']['CreateCommand'] = ['podman', 'create', '--evil']
                 elif failure == 'wrong-entrypoint':
                     observed['Config']['Entrypoint'] = '/bin/sh'
                 elif failure == 'wrong-caps':
