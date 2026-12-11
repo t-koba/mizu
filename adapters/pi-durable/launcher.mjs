@@ -371,8 +371,9 @@ export async function submitWithCurrentAgent(harness, agent, input, context, onR
  *
  * `seen` is run-local: each id is submitted at most once in this unit. The
  * host keeps the automatic wake ready until _check_steer_delivered confirms a
- * durable submission; this helper never acknowledges job output. Malformed or
- * oversized responses are refused before any submission.
+ * durable submission; a partial batch acknowledges only successful submissions.
+ * This helper never acknowledges job output. Malformed or oversized responses
+ * are refused before any submission.
  */
 export async function deliverCheckSteer(bridge, root, context, seen = new Set(), { request: call = request } = {}) {
   const response = await call(bridge, '_check_steer', {});
@@ -391,19 +392,22 @@ export async function deliverCheckSteer(bridge, root, context, seen = new Set(),
   });
   const submitted = [];
   const submittedIds = [];
-  for (const { id, message } of notifications) {
-    if (seen.has(id)) continue;
-    const input = { type: 'input', content: message,
-      requestId: 'steer-' + id.slice(0, STEER_REQUEST_ID_CHARS), whenBusy: 'steer' };
-    await root.submit(input, context);
-    seen.add(id);
-    submitted.push(input);
-    submittedIds.push(id);
-  }
-  // Only a confirmed submission consumes the automatic wake. A failure here
-  // leaves the wake available; no acknowledgement is sent for unsubmitted IDs.
-  if (submittedIds.length) {
-    await call(bridge, '_check_steer_delivered', { ids: submittedIds });
+  try {
+    for (const { id, message } of notifications) {
+      if (seen.has(id)) continue;
+      const input = { type: 'input', content: message,
+        requestId: 'steer-' + id.slice(0, STEER_REQUEST_ID_CHARS), whenBusy: 'steer' };
+      await root.submit(input, context);
+      seen.add(id);
+      submitted.push(input);
+      submittedIds.push(id);
+    }
+  } finally {
+    // A later failure must not hide an earlier durable submission. Acknowledge
+    // only the ids whose own root.submit resolved; unsubmitted wakes stay ready.
+    if (submittedIds.length) {
+      await call(bridge, '_check_steer_delivered', { ids: submittedIds });
+    }
   }
   return submitted;
 }

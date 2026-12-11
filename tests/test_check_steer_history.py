@@ -169,6 +169,30 @@ class DurableSteerHistoryTests(SteerHistoryFixture):
             self.project, 'worker', limit=100)['records']
             if r['provenance'].get('part') == 'check_steer']), 1)
 
+    def test_durable_partial_batch_captures_only_confirmed_submission(self):
+        self.job()
+        self.job('printf second')
+        ctx = self.context('worker')
+        ctx.check_steer_seen = frozenset()
+        messages = ctx.handle('_check_steer', {})['messages']
+        self.assertEqual(len(messages), 2)
+        confirmed, unsubmitted = messages
+        # The adapter's finally path acknowledges the successful root.submit
+        # when a later notice fails; the unsubmitted wake remains pending.
+        self.assertEqual(ctx.handle('_check_steer_delivered', {'ids': [confirmed['id']]}),
+                         {'recorded': True})
+        self.assertEqual(ctx._check_steer_pending, {unsubmitted['id']})
+        self.assertEqual(ctx._check_steer_messages, {unsubmitted['id']: unsubmitted['message']})
+        rows = [row for row in input_history.list_page(
+            self.project, 'worker', limit=100)['records']
+            if row['provenance'].get('part') == 'check_steer']
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]['provenance'].get('job'), confirmed['id'])
+        self.assertEqual(input_history.read_page(
+            self.project, 'worker', rows[0]['id'])['page'], confirmed['message'])
+        unsubmitted_wake = check_jobs.root(self.project) / unsubmitted['id'] / 'wake.json'
+        self.assertFalse(unsubmitted_wake.exists())
+
     def test_durable_capture_obeys_the_current_context_grant(self):
         job = self.job()
         ctx = self.context('worker')

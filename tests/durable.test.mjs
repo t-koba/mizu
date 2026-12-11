@@ -1258,7 +1258,7 @@ test('submitWithCurrentAgent passes the live root to onRoot before any read or s
   assert.deepEqual(fake.inputs, [currentInput]);
 });
 
-function steerResponder(messages, { failSubmit = false } = {}) {
+function steerResponder(messages, { failSubmit = false, failSubmitAt = null } = {}) {
   const calls = [];
   const acks = [];
   const events = [];
@@ -1269,7 +1269,7 @@ function steerResponder(messages, { failSubmit = false } = {}) {
       assert.equal(ctx, context);
       submissions.push(input);
       events.push('submit:' + input.requestId);
-      if (failSubmit) throw new Error('durable submit failed');
+      if (failSubmit || submissions.length === failSubmitAt) throw new Error('durable submit failed');
       return { id: 'steer-submission' };
     },
   };
@@ -1336,6 +1336,22 @@ test('check steer does not acknowledge wake delivery when a durable submit fails
   assert.equal(fixture.submissions.length, 1);
   assert.deepEqual(fixture.acks, []);
   assert.deepEqual(fixture.events, ['_check_steer', 'submit:steer-first']);
+});
+
+test('check steer acknowledges successful submissions before a later submit fails', async () => {
+  const fixture = steerResponder([
+    { id: 'first', message: 'first notification' },
+    { id: 'second', message: 'second notification' },
+  ], { failSubmitAt: 2 });
+  const seen = new Set();
+  await assert.rejects(
+    deliverCheckSteer(fixture.bridge, fixture.root, context, seen, { request: fixture.call }),
+    /durable submit failed/);
+  assert.equal(fixture.submissions.length, 2);
+  assert.deepEqual([...seen], ['first']);
+  assert.deepEqual(fixture.acks, [{ ids: ['first'] }]);
+  assert.deepEqual(fixture.events,
+    ['_check_steer', 'submit:steer-first', 'submit:steer-second', '_check_steer_delivered']);
 });
 
 test('check steer refuses malformed or oversized responses before submitting anything', async () => {
