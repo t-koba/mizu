@@ -971,9 +971,10 @@ set are revalidated for each new delivery.
 For acknowledgement, SharedRecords and the integrated `finish` path validate
 the unit's frozen role/token/record-digest manifest and exact retained envelope;
 they do not recheck mutable waiter or source eligibility. A waiter revision,
-holder or wait change after delivery therefore does not invalidate that event's
-acknowledgement. Current source eligibility still gates every new delivery, and
-acknowledgement never changes work status or revives an obsolete wait. This is
+holder change or wait replacement
+does not invalidate acknowledgement of an event already delivered.
+The current source eligibility is required for every new delivery.
+Acknowledgement never changes work status or revives an obsolete wait. This is
 repository behavior, not an installed-host guarantee. Until deployed-host
 behavior is independently established, preserve the safe order: acknowledge
 the handled token in a successful finish before changing the waiter; if a
