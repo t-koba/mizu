@@ -385,13 +385,14 @@ def append_binding(queue, schema: dict, *, previous: dict,
                    previous_event_id: str, expected_rev: int, actor: str,
                    snapshot: dict, reason: str | None = None,
                    now: str | None = None, snapshot_lookup=None) -> dict:
-    """Bind one retained snapshot to a doing item in the next revision.
+    """Bind a retained snapshot, refreshing only a binding stale for current scope.
 
     ``snapshot`` is a trusted projection carrying exactly ``id`` and
     ``code_digest``. The caller supplies a trusted exact snapshot lookup; without
-    it the binding fails closed. The delivery object and its scope digest match
-    the store's doing-to-doing binding; retaining and publishing the snapshot
-    stays the store's authority until cutover.
+    it the binding fails closed. A carried binding remains history across scope
+    corrections, but may be replaced only when its scope digest no longer names
+    the current scope. Queue append guards the exact live predecessor; retaining
+    and publishing the snapshot stays the store's authority until cutover.
     """
     if not isinstance(previous, dict):
         raise ConversionError("invalid previous work item")
@@ -410,8 +411,13 @@ def append_binding(queue, schema: dict, *, previous: dict,
         raise ConversionError("delivery binding must be written by the current holder")
     if previous.get("wait") is not None:
         raise ConversionError("doing item already has a wait")
-    if "delivery_schema" in previous and work_view.delivery_value(previous) is not None:
-        raise ConversionError("doing item already has a delivery binding")
+    previous_delivery = _previous_delivery(previous)
+    scope_digest = (hashlib.sha256(canonical(previous["scope"])).hexdigest()
+                    if previous.get("scope") is not None else None)
+    if (previous_delivery is not None
+            and previous_delivery["scope_digest"] == scope_digest):
+        raise ConversionError(
+            "doing item already has a delivery binding for its current scope")
     if type(expected_rev) is not int or expected_rev < 1:
         raise ConversionError("previous work-item revision is invalid")
     if previous.get("rev") != expected_rev:
@@ -431,8 +437,7 @@ def append_binding(queue, schema: dict, *, previous: dict,
     delivery = {
         "snapshot_id": snapshot_id,
         "code_digest": code_digest,
-        "scope_digest": (hashlib.sha256(canonical(previous["scope"])).hexdigest()
-                         if previous.get("scope") is not None else None),
+        "scope_digest": scope_digest,
         "binding_rev": expected_rev + 1,
     }
     record = {
@@ -453,7 +458,7 @@ def append_binding(queue, schema: dict, *, previous: dict,
         record["smoke_refs"] = previous["smoke_refs"]
     body_previous = dict(previous)
     if "delivery_schema" in body_previous:
-        body_previous["delivery"] = work_view.delivery_value(body_previous)
+        body_previous["delivery"] = previous_delivery
     body = chain_body(record, item, record["rev"], "transition", schema,
                       previous=body_previous, status="doing", reason=reason)
     work_view.check_immutable_fields(previous, body, has_description=True)
@@ -468,10 +473,10 @@ def append_binding(queue, schema: dict, *, previous: dict,
             previous, body,
             snapshot_lookup=lambda key: fact if key == snapshot_id else None,
             author="role:" + actor)
-    message = queue.append(
-        "work", body, "role:" + actor, refs=[previous_event_id],
-        id=_message_id(item, record["rev"], "transition"),
-        now=record["updated_at"],
+    message = _append_after_tail(
+        queue, item=item, rev=record["rev"], kind="transition", actor=actor,
+        previous_event_id=previous_event_id, body=body,
+        refs=[previous_event_id], now=record["updated_at"],
     )
     record["updated_at"] = _committed_timestamp(message)
     return {"item": item, "record": record, "message": message}

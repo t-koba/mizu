@@ -8,9 +8,12 @@ from pathlib import Path
 from unittest.mock import patch
 
 DEVELOPMENT = Path(__file__).resolve().parents[1]
-with patch.object(sys, "path", [str(DEVELOPMENT), *sys.path]):
+SOURCE = DEVELOPMENT.parents[1] / "src"
+with patch.object(sys, "path", [str(SOURCE), str(DEVELOPMENT), *sys.path]):
     import work_view
+    import work_writer
     from convert_work import ConversionError, canonical, chain_body
+    from mizu.kernel.queues import ExpectedReferenceUnavailable
 
 SCHEMA = tomllib.loads((DEVELOPMENT / "queues.toml").read_text(encoding="utf-8"))["queues"]["work"]["schema"]
 
@@ -56,6 +59,55 @@ def lookup(mapping):
             raise value
         return value
     return _lookup
+
+
+class WriterQueue:
+    """Small append fixture that enforces the queue's live-tail guard."""
+
+    def __init__(self):
+        self.messages = []
+        self.by_id = {}
+
+    def message(self, ident, principal):
+        return self.by_id.get(ident)
+
+    def append(self, queue, body, author, *, refs=None, id=None, now=None,
+               **guards):
+        if id in self.by_id:
+            return self.by_id[id]
+        expected_tail = guards.get("_expected_tail")
+        if expected_tail is not None:
+            tail_queue, tail_id = expected_tail
+            previous = self.by_id.get(tail_id)
+            if (not self.messages or self.messages[-1] is not previous
+                    or tail_queue != queue
+                    or any(message["queue"] == queue and tail_id in message["refs"]
+                           for message in self.messages)):
+                raise ExpectedReferenceUnavailable()
+            expected_ref = guards.get("_expected_ref")
+            actual_ref = (
+                queue,
+                hashlib.sha256(canonical(previous["body"])).hexdigest(),
+                hashlib.sha256(canonical(previous["refs"])).hexdigest(),
+            )
+            if expected_ref != actual_ref:
+                raise ExpectedReferenceUnavailable()
+        message = {
+            "id": id,
+            "seq": len(self.messages) + 1,
+            "queue": queue,
+            "author": author,
+            "body": body,
+            "refs": list(refs or []),
+            "removed": False,
+            "at": now,
+        }
+        self.messages.append(message)
+        self.by_id[id] = message
+        return message
+
+    def events(self):
+        return [(message, message["body"]) for message in self.messages]
 
 
 def item_body(rev=1, status="open", scope=None):
@@ -437,6 +489,131 @@ class ReplayBindingTests(unittest.TestCase):
                      "delivery_schema": 1, "delivery": delivery_string(carried)}
         with self.assertRaises(ConversionError):
             work_view.checked_body(row(9, wait_body), SCHEMA)
+
+
+class DeliveryBindingWriterTests(unittest.TestCase):
+    SNAP_B = "c" * 64
+    CODE_B = "d" * 64
+    NOW = "2026-12-10T00:00:00+00:00"
+
+    def setUp(self):
+        self.verification_b = {"passed": True, "code_digest": self.CODE_B}
+        self.snapshots = {
+            SNAP_A: {"id": SNAP_A, "code_digest": CODE_A,
+                     "verification": {"passed": True, "code_digest": CODE_A}},
+            self.SNAP_B: {"id": self.SNAP_B, "code_digest": self.CODE_B,
+                          "verification": self.verification_b},
+        }
+        self.snapshot_lookup = lookup(self.snapshots)
+        self.queue = WriterQueue()
+        seed = item_body(1, "open", scope=SCOPE)
+        self.seed_id = work_writer._message_id(ITEM)
+        self.queue.append("work", seed, "role:worker", refs=[], id=self.seed_id,
+                          now=self.NOW)
+
+    def view(self, snapshot_lookup=None):
+        if snapshot_lookup is None:
+            snapshot_lookup = self.snapshot_lookup
+        return work_view.replay_item(
+            self.queue.events(), SCHEMA, set(), snapshot_lookup=snapshot_lookup)
+
+    def begin_doing(self):
+        previous = self.view()
+        result = work_writer.append_transition(
+            self.queue, SCHEMA, previous=previous,
+            previous_event_id=self.seed_id, expected_rev=1,
+            status="doing", actor="worker", now=self.NOW)
+        return self.view(), result["message"]["id"]
+
+    def bind_original_scope(self):
+        previous, event_id = self.begin_doing()
+        result = work_writer.append_binding(
+            self.queue, SCHEMA, previous=previous,
+            previous_event_id=event_id, expected_rev=previous["rev"],
+            actor="worker", snapshot={"id": SNAP_A, "code_digest": CODE_A},
+            now=self.NOW, snapshot_lookup=self.snapshot_lookup)
+        return self.view(), result["message"]["id"]
+
+    def correct_scope(self):
+        previous, event_id = self.bind_original_scope()
+        result = work_writer.append_transition(
+            self.queue, SCHEMA, previous=previous, previous_event_id=event_id,
+            expected_rev=previous["rev"], status="doing", actor="worker",
+            scope="team-b", reason="Correct the accepted scope", now=self.NOW)
+        return self.view(), result["message"]["id"]
+
+    def test_rebind_after_scope_correction_replays_through_verified_completion(self):
+        previous, event_id = self.correct_scope()
+        historical = delivery_object(3)
+        self.assertEqual(json.loads(previous["delivery"]), historical)
+
+        rebound = work_writer.append_binding(
+            self.queue, SCHEMA, previous=previous, previous_event_id=event_id,
+            expected_rev=previous["rev"], actor="worker",
+            snapshot={"id": self.SNAP_B, "code_digest": self.CODE_B},
+            now=self.NOW, snapshot_lookup=self.snapshot_lookup)
+        current = self.view()
+        expected = delivery_object(5, snapshot=self.SNAP_B, code=self.CODE_B,
+                                   scope="team-b")
+        self.assertEqual(json.loads(current["delivery"]), expected)
+        self.assertEqual(rebound["message"]["refs"], [event_id])
+
+        work_writer.append_completion(
+            self.queue, SCHEMA, previous=current,
+            previous_event_id=rebound["message"]["id"],
+            expected_rev=current["rev"], actor="worker",
+            snapshot={"id": self.SNAP_B, "code_digest": self.CODE_B,
+                      "verification": self.verification_b},
+            now=self.NOW, snapshot_lookup=self.snapshot_lookup)
+        completed = self.view()
+        self.assertEqual(completed["status"], "done")
+        self.assertEqual(completed["scope"], "team-b")
+        self.assertEqual(json.loads(completed["delivery"]), expected)
+
+    def test_current_scope_binding_cannot_be_replaced(self):
+        previous, event_id = self.bind_original_scope()
+        with self.assertRaisesRegex(
+                ConversionError, "binding for its current scope"):
+            work_writer.append_binding(
+                self.queue, SCHEMA, previous=previous,
+                previous_event_id=event_id, expected_rev=previous["rev"],
+                actor="worker", snapshot={"id": self.SNAP_B,
+                                           "code_digest": self.CODE_B},
+                now=self.NOW, snapshot_lookup=self.snapshot_lookup)
+
+    def test_refresh_requires_holder_snapshot_and_exact_predecessor(self):
+        previous, event_id = self.correct_scope()
+        snapshot = {"id": self.SNAP_B, "code_digest": self.CODE_B}
+        with self.assertRaisesRegex(ConversionError, "current holder"):
+            work_writer.append_binding(
+                self.queue, SCHEMA, previous=previous,
+                previous_event_id=event_id, expected_rev=previous["rev"],
+                actor="other", snapshot=snapshot, now=self.NOW,
+                snapshot_lookup=self.snapshot_lookup)
+        with self.assertRaisesRegex(ConversionError, "snapshot is missing"):
+            work_writer.append_binding(
+                self.queue, SCHEMA, previous=previous,
+                previous_event_id=event_id, expected_rev=previous["rev"],
+                actor="worker", snapshot=snapshot, now=self.NOW,
+                snapshot_lookup=lookup({}))
+        with self.assertRaisesRegex(ConversionError, "previous event does not match"):
+            work_writer.append_binding(
+                self.queue, SCHEMA, previous=previous,
+                previous_event_id="f" * 32, expected_rev=previous["rev"],
+                actor="worker", snapshot=snapshot, now=self.NOW,
+                snapshot_lookup=self.snapshot_lookup)
+
+    def test_refresh_rejects_predecessor_that_is_no_longer_live_tail(self):
+        previous, event_id = self.correct_scope()
+        self.queue.append("work", {"kind": "unrelated"}, "role:other",
+                          refs=[event_id], id="e" * 32, now=self.NOW)
+        with self.assertRaisesRegex(ConversionError, "no longer the live tail"):
+            work_writer.append_binding(
+                self.queue, SCHEMA, previous=previous,
+                previous_event_id=event_id, expected_rev=previous["rev"],
+                actor="worker", snapshot={"id": self.SNAP_B,
+                                           "code_digest": self.CODE_B},
+                now=self.NOW, snapshot_lookup=self.snapshot_lookup)
 
 
 class CompletionAgreementTests(unittest.TestCase):
