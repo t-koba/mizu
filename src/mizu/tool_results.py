@@ -12,7 +12,8 @@ at configuration load; no other tool schema carries continuation fields.
 The page is served from the copy retained under the run, never by executing
 the producing tool again, so a continuation has no side effect and a mutating
 tool is not repeated. Bounds: every response, including its wrapper, is at
-most the configured bytes (minimum 4096); the retained copy is one file per
+most the configured bytes (minimum 4096) and always small enough that the
+bridge success envelope still fits MAX_FRAME; the retained copy is one file per
 oversized result under ``<run>/tool-results``, removed with the run directory
 by run retention. Trust: local run state; the cursor is a content digest valid
 only in the run and for the role that received the first page. Failure:
@@ -65,12 +66,13 @@ def bounded(context, operation: str, arguments: dict, result):
     """Return ``result`` unchanged when within the bound, else its first page."""
     if operation in UNPAGED or _self_bounded(operation, arguments):
         return result
-    bound = context.config.limits.tool_response_bytes
+    # The bridge wraps every result in its success envelope, so reserve room
+    # for that envelope even when the deployment chooses the maximum
+    # tool-response size.
+    bound = min(context.config.limits.tool_response_bytes, MAX_FRAME - _OVERHEAD)
     rows = (context.message_acks.result(context, operation, result)
             if operation in message_acks.READS else ())
     tracked = any("ack_token" in row for row in rows)
-    if tracked:
-        bound = min(bound, MAX_FRAME - _OVERHEAD)
     try:
         text = canonical(result)
     except (TypeError, ValueError):
@@ -111,10 +113,8 @@ def read(context, arguments: dict) -> dict:
     except UnicodeError:
         raise Denied("Unknown result cursor")
     operation = record["operation"]
-    bound = context.config.limits.tool_response_bytes
+    bound = min(context.config.limits.tool_response_bytes, MAX_FRAME - _OVERHEAD)
     tracked = record.get("ack_handoff") is True and operation in message_acks.READS
-    if tracked:
-        bound = min(bound, MAX_FRAME - _OVERHEAD)
     response = _page(operation, cursor, text, arguments["offset"], bound)
     if tracked:
         context.message_acks.page(response)

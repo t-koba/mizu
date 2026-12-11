@@ -200,9 +200,14 @@ class ClaudeDriver:
                                   'requests': 0, 'request_unit': 'query', 'usage': [], 'usage_known': False}
         cwd = (path.parent if settings['session'] == 'persistent' and not context.ephemeral else context.run_dir)/'controller'
         _skill_stage_directory(cwd)
-        with Bridge(context.handle,
-                    tool_definitions(context.driver_capabilities, role=context.role, config=self.config),
+        tools = tool_definitions(context.driver_capabilities, role=context.role, config=self.config)
+        system_text = system_context_text(context.role, context.goal)
+        with Bridge(context.handle, tools,
                     timeout=self.config.limits.model_request_seconds, on_close=context.cancel_operations) as bridge:
+            if "input_history" in context.role.capabilities:
+                from . import input_history
+                input_history.capture_context(context, system_text, part="system", provenance={"engine": "claude"})
+                input_history.capture_context(context, tools, part="tools", provenance={"engine": "claude"})
             servers = connected_servers(context, settings)
             servers['mizu'] = mizu_server(bridge.config_file)
             options = dict(settings['options'])
@@ -231,7 +236,7 @@ class ClaudeDriver:
                 options['extra_args'] = {**options.get('extra_args', {}), 'no-session-persistence': None}
             file = context.run_dir/'claude-effective.json'
             write_json(file, {**settings, 'options': options, 'mcp_servers': servers, 'cwd': str(cwd),
-                             'systemPrompt': system_context_text(context.role, context.goal),
+                             'systemPrompt': system_text,
                              'resume': saved['id'] if saved else None})
             bound = startup_bound(self.config, 'claude')
             spawned = time.monotonic()

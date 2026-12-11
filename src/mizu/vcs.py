@@ -35,7 +35,7 @@ import re
 import stat
 from pathlib import Path
 
-from .config import DEFAULT_ARTIFACT_FULL_READ_CHARS, artifact_page_bytes
+from .config import DEFAULT_ARTIFACT_FULL_READ_CHARS, MAX_ARTIFACT_PAGE_BYTES, artifact_page_bytes
 from .errors import Denied
 from . import lineage
 from .fs import DIGEST, atomic_write, canonical, digest, safe_read
@@ -707,14 +707,20 @@ def parse_artifacts(data: dict, *, branch: str, sha=None,
 
 
 def check_artifact_range(params: dict, settings: dict | None = None) -> dict:
-    """Validate opt-in byte paging; omitted pairs preserve whole-file reads."""
+    """Validate opt-in byte paging; omitted pairs preserve whole-file reads.
+
+    Paged limits are additionally capped by the protocol-safe intrinsic page
+    ceiling (MAX_ARTIFACT_PAGE_BYTES), so a valid page always fits the Bridge
+    frame even though tool_results bypasses generic paging for artifact pages.
+    """
     if "offset" not in params and "limit" not in params:
         return {}
     if "offset" not in params or "limit" not in params:
         raise Denied("Artifact paging requires both offset and limit")
     offset, limit = params["offset"], params["limit"]
+    effective = min(MAX_ARTIFACT_PAGE_BYTES, artifact_page_bytes(settings or {}))
     if (type(offset) is not int or not 0 <= offset <= MAX_ARTIFACT_BYTES
-            or type(limit) is not int or not 1 <= limit <= artifact_page_bytes(settings or {})):
+            or type(limit) is not int or not 1 <= limit <= effective):
         raise Denied("Invalid VCS artifact byte range")
     return {"offset": offset, "limit": limit}
 

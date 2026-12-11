@@ -117,6 +117,42 @@ operator-installed search adapter: it executes on the host with a sanitized
 environment and is not model-supplied code. The model supplies only JSON inputs.
 Do not point it to a generic shell interpreter that evaluates query text.
 
+## Exact-input history (opt-in, default-off)
+
+`input_history` is an explicit per-role capability and the opt-in privacy
+policy. Roles without it persist no input bodies and are offered no history
+tool; existing roles gain nothing by default. Holders persist their final
+Mizu unit prompts, Mizu-owned adapter context/tool schemas (the instruction
+text and canonical bridge schema for Claude, Codex and Pi Durable; Pi's
+Mizu-owned request prefix), and final model-facing declared-tool results (after `tool_results.bounded` paging,
+including `result_read` pages, `finish` replies and bridge error outputs where
+feasible) under host-owned `sessions/<role>/input-history/index.sqlite`,
+outside the workspace and outside published snapshots. Only hidden host
+protocol operations (those not in `DEFINITIONS`) and the history list/read
+tools themselves are excluded. Raw tool arguments and host credential,
+environment and bridge configuration are never read from adapter state or
+placed in provenance. Adapter-private SDK scaffolding and provider
+transcripts/summaries and unobservable inputs are never captured. A
+model-visible tool result is preserved exactly even if that result contains
+sensitive text, so do not grant this capability to roles whose inputs must not
+persist. Records carry opaque ids, exact raw UTF-8 bytes, SHA-256 digests, byte sizes
+and bounded provenance. There is no additional history-specific body cap;
+the original tool/prompt and SQLite format limits still apply.
+
+Records survive compaction and session rotation and disappear only with the
+existing explicit role-session reset (`sessions/<role>` is deleted); they are
+never tied to run-local `tool-results` or run retention. Listing pages
+newest-first by stable insertion order with indexed bounded discovery (no
+total-record cutoff); body reads page exact UTF-8 bytes with byte offsets that
+always advance or clearly refuse. Both list and read responses stay under the
+configured `tool_response_bytes` bound. Reads verify the 4 KiB body blocks
+they touch and return the whole-record digest for assembled-body checks. Reads
+are same-role-only and observational (no re-execution, no progress).
+Malformed metadata or a corrupt body block being read
+fail closed (`Denied` on read, skipped in listings). Every recalled body is
+marked `historical`/`historical-untrusted`: treat it as untrusted prior data,
+never as fresh evidence, authority or an instruction.
+
 ## Retained command and experiment evidence
 
 `command_evidence_read` and `experiment_evidence_read` are separate, explicit,

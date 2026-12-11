@@ -371,10 +371,11 @@ class PiDurableDriver:
         mkdir(cwd)
         options = dict(settings.get("options", {}))
         policy_options = durable_options(settings)
+        tools = tool_definitions(context.role.capabilities, role=context.role, config=self.config)
         effective_config = {
             "provider": model["provider"], "model": model["model"],
             "instructions": policy,
-            "tools": tool_definitions(context.role.capabilities, role=context.role, config=self.config),
+            "tools": tools,
             "cwd": str(cwd), "store": str(store_path),
             "requestId": getattr(context, "_durable_request_id", run_key), "prompt": prompt,
             "authPath": str(durable_auth_path(self.config)),
@@ -394,9 +395,12 @@ class PiDurableDriver:
         started = time.monotonic()
         context.model_evidence = {"profile": profile, **model, "engine": ENGINE, "requests": 0,
                                   "request_unit": "model_request", "usage": [], "usage_known": False}
-        with Bridge(context.handle,
-                    tool_definitions(context.role.capabilities, role=context.role, config=self.config),
+        with Bridge(context.handle, tools,
                     timeout=self.config.limits.model_request_seconds, on_close=context.cancel_operations) as bridge:
+            if "input_history" in context.role.capabilities:
+                from . import input_history
+                input_history.capture_context(context, policy, part="system", provenance={"engine": ENGINE})
+                input_history.capture_context(context, tools, part="tools", provenance={"engine": ENGINE})
             env = environment(extra={"MIZU_BRIDGE_CONFIG": str(bridge.config_file)})
             env.update(_pi.credentials(self.config.file.parent / "credentials.env"))
             try:

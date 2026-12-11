@@ -4229,10 +4229,19 @@ def no_defaults(limit, /, count, *, size):
         tree = ast.parse((ROOT / 'config.py').read_text(encoding='utf-8'))
         function = next(node for node in tree.body
                         if isinstance(node, ast.FunctionDef) and node.name == 'artifact_page_bytes')
-        expression, category, rationale = (
-            "settings.get('artifact_page_bytes', min(524288, max(1, settings.get('max_bytes', 524288) // 8)))",
-            'configured policy', 'VCS artifacts / per-page byte budget scaled to invocation cap')
-        self.assertEqual(ast.unparse(function.body[-1].value), expression)
+        statements = [ast.unparse(node) for node in function.body[1:]]
+        self.assertEqual(statements, [
+            "default = min(524288, max(1, settings.get('max_bytes', 524288) // 8))",
+            "default = min(MAX_ARTIFACT_PAGE_BYTES, default)",
+            "return settings.get('artifact_page_bytes', default)",
+        ])
+        ceiling = next(node for node in tree.body
+                       if isinstance(node, ast.Assign)
+                       and any(isinstance(target, ast.Name)
+                               and target.id == 'MAX_ARTIFACT_PAGE_BYTES'
+                               for target in node.targets))
+        self.assertEqual(ast.unparse(ceiling.value), 'MAX_FRAME // 8')
+        category, rationale = ('configured policy', 'VCS artifacts / per-page byte budget scaled to invocation cap and Bridge frame')
         self.assertEqual(category, 'configured policy')
         self.assertTrue(rationale.strip())
 

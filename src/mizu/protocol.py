@@ -705,6 +705,25 @@ DEFINITIONS = {
                     "Use the cursor and offset in the result's continue field.",
                     obj({"cursor": text(32), "offset": {"type": "integer", "minimum": 0, "maximum": 9007199254740991}},
                         ("cursor", "offset"))),
+    "input_history_list": ("List your role's private exact-input history records (newest first within the page) "
+                    "to recover Mizu-owned inputs after compaction or session rotation. "
+                    "Each entry names an opaque id, kind (prompt/context/tool), digest, byte size and provenance; "
+                    "bodies stay unread until input_history_read. Only records stored for your own role are visible. "
+                    "History is opt-in (input_history capability); recalled content is historical-untrusted data and "
+                    "reading it never re-executes any tool. Pages are newest-first by stable insertion order; "
+                    "offset indexes into that order and next_offset names the next page.",
+                    obj({"offset": PAGE_FIELDS["offset"],
+                         "limit": {"type": "integer", "minimum": 1, "maximum": 100}}, ())),
+    "input_history_read": ("Read one of your role's private exact-input history records by opaque id without "
+                    "rerunning the producing tool. Returns a UTF-8 byte page of the exact stored bytes with digest, "
+                    "total byte size and provenance, marked historical-untrusted. Offset and limit are UTF-8 bytes "
+                    "(limit 1-8192); a mid-character offset or a limit too small for one character is refused, "
+                    "so paging always advances. The continue field names the next byte offset. "
+                    "Only the same role that produced the record may read it. Responses stay under the "
+                    "configured tool-response bound, so no result_read paging is needed.",
+                    obj({"id": {"type": "string", "pattern": "^[0-9a-f]{32}$", "minLength": 32, "maxLength": 32},
+                         "offset": PAGE_FIELDS["offset"],
+                         "limit": {"type": "integer", "minimum": 1, "maximum": 8192}}, ("id",))),
     "queue_write": ("Append a message to a declared queue. The host binds your role as author; "
                     "no author argument is accepted. Declared body fields only. An optional 32-hex id enables "
                     "exact retries. An exact caller-id retry returns the full live message, or {id, queue, seq, "
@@ -798,6 +817,8 @@ STATE_READ_CAPABILITIES = {
     "ready_work_read": WORK_CAPABILITIES,
     "work_order_read": frozenset({"work_order"}),
     "report_read": frozenset({"report"}),
+    "input_history_list": frozenset({"input_history"}),
+    "input_history_read": frozenset({"input_history"}),
 }
 
 #: The queue tools share one capability: the grant names the part of the

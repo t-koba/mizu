@@ -147,20 +147,26 @@ class PiDriver:
         mkdir(cwd)
         agent_dir = self.config.agent_dir("pi")
         mkdir(agent_dir)
-        write_json(context.run_dir / "pi-effective.json", {**settings, "mcp_servers": connected_servers(context, settings),
-                   "agentDir": str(agent_dir), "cwd": str(cwd), "promptCwd": PROMPT_CWD, "sessionDir": str(path.parent),
-                   "resume": saved["id"] if saved else None, "systemPrompt": BASE_SYSTEM_PROMPT,
-                   "cacheKey": cache_key(context.project.name, context.role.name, profile, model),
-                   "authority_sections": list(sections.items()),  # JSON object key sorting must not reorder sources.
-                   **({"reselection": True} if reselection.enabled else {})})
+        effective_config = {**settings, "mcp_servers": connected_servers(context, settings),
+                            "agentDir": str(agent_dir), "cwd": str(cwd), "promptCwd": PROMPT_CWD,
+                            "sessionDir": str(path.parent), "resume": saved["id"] if saved else None,
+                            "systemPrompt": BASE_SYSTEM_PROMPT,
+                            "cacheKey": cache_key(context.project.name, context.role.name, profile, model),
+                            "authority_sections": list(sections.items()),
+                            **({"reselection": True} if reselection.enabled else {})}
+        write_json(context.run_dir / "pi-effective.json", effective_config)
         session_file = None
         observed = []
         started = time.monotonic()
         context.model_evidence = {"profile": profile, **model, "engine": "pi", "requests": 0,
                                   "request_unit": "model_request", "usage": [], "usage_known": False}
-        with Bridge(reselection.handle,
-                    tool_definitions(context.role.capabilities, role=context.role, config=self.config),
+        tools = tool_definitions(context.role.capabilities, role=context.role, config=self.config)
+        with Bridge(reselection.handle, tools,
                     timeout=self.config.limits.model_request_seconds, on_close=context.cancel_operations) as bridge:
+            if "input_history" in context.role.capabilities:
+                from . import input_history
+                input_history.capture_context(context, request_prefix(effective_config, tools),
+                                             part="request_prefix", provenance={"engine": "pi"})
             env = environment(extra={"MIZU_BRIDGE_CONFIG": str(bridge.config_file)})
             env.update(credentials(self.config.file.parent / "credentials.env"))
             bound = startup_bound(self.config, 'pi')

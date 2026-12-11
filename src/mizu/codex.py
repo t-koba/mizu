@@ -90,9 +90,14 @@ class CodexDriver:
         # expands into several concrete tools. Derive the enabled/required tool
         # names from that same expansion so they never name a non-existent tool.
         tools = tool_definitions(context.driver_capabilities, role=context.role, config=self.config)
+        system_text = system_context_text(context.role, context.goal)
         tool_names = [tool['name'] for tool in tools]
         with Bridge(context.handle, tools,
                     timeout=self.config.limits.model_request_seconds, on_close=context.cancel_operations) as bridge:
+            if "input_history" in context.role.capabilities:
+                from . import input_history
+                input_history.capture_context(context, system_text, part="system", provenance={"engine": "codex"})
+                input_history.capture_context(context, tools, part="tools", provenance={"engine": "codex"})
             options = dict(settings['options'])
             turn_options = options.pop('turn', {})
             if not isinstance(turn_options, dict) or set(turn_options) & {'threadId', 'input', 'model', 'cwd', 'sandboxPolicy', 'approvalPolicy', 'approvalsReviewer'}:
@@ -206,7 +211,7 @@ class CodexDriver:
                                        'capabilities': {'experimentalApi': bool(options.pop('experimentalApi', False))}})
                 channel.send({'method': 'initialized'})
                 params = {'model': settings['model'], 'modelProvider': settings['provider'], 'cwd': str(cwd),
-                          'baseInstructions': system_context_text(context.role, context.goal), 'config': options}
+                          'baseInstructions': system_text, 'config': options}
                 if saved:
                     params['threadId'] = saved['id']
                     params['excludeTurns'] = True

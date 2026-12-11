@@ -533,7 +533,7 @@ See [check jobs](check-jobs.md) for the exact lifecycle, safety and backup limit
 | `history_index` | Maximum published snapshot IDs retained in the active immutable history generation; also bounds merge parent-edge traversal, storage retention ancestry protection, and per-response reads for host supersession and descendant CI wait ancestry proofs (8–1,000,000). Snapshots carry a bounded binary-lifting ancestor fact so a published descendant can prove ancestry beyond the retained history window; snapshots without that fact fall back to a bounded parent walk. Older unreferenced manifests follow `snapshot_retention_days` or manual storage reclaim |
 | `prompt_snapshots` | Number of recent anchored snapshot summaries offered to prompts (1–64) |
 | `role_state_bytes` | Maximum canonical JSON bytes of a new replacement role-owned current research state record (1,024–65,536; default 4,096); existing records remain readable up to the supported 65,536-byte ceiling |
-| `tool_response_bytes` | Maximum canonical-JSON bytes of one model-facing tool response (4,096–1,048,576; default 32,768). A larger result of any tool except `finish` returns its first page instead: `truncated`, `operation`, `cursor`, `total_bytes`, `offset`, `next_offset`, `page` (a UTF-8 slice of the full result's canonical JSON; pages concatenate to it) and `continue` = `{tool, cursor, offset}`. The single continuation tool `result_read` (`{cursor, offset}`, granted at load to every role holding any tool other than `finish`) returns the page at that byte offset in the same shape from the copy retained under `<run>/tool-results/` (removed with the run directory by run retention); it never re-executes the producing tool, so a continuation has no side effect. A cursor is valid only in its run and for the role that received the first page; an unknown cursor, an offset past the end or inside a UTF-8 character fail the call with a denial. Results at or below the bound are returned unchanged. `vcs_read` artifact reads with offset/limit keep their own bound (`vcs.artifact_page_bytes`, `next_offset`); `read`, `exec`, `fetch` and `probe` pages are also subject to this bound. |
+| `tool_response_bytes` | Configured maximum canonical-JSON bytes of one model-facing tool response (4,096–1,048,576; default 32,768). Generic paged results use the effective bound `min(tool_response_bytes, MAX_FRAME - 1,024)`: the intrinsic 1 MiB Bridge frame reserves 1 KiB for its success envelope. Results above that effective bound (except `finish`) return their first page: `truncated`, `operation`, `cursor`, `total_bytes`, `offset`, `next_offset`, `page` (a UTF-8 slice of the full result's canonical JSON; pages concatenate to it) and `continue` = `{tool, cursor, offset}`. The single continuation tool `result_read` (`{cursor, offset}`, granted at load to every role holding any tool other than `finish`) returns the page at that byte offset in the same shape from the copy retained under `<run>/tool-results/` (removed with the run directory by run retention); it never re-executes the producing tool, so a continuation has no side effect. A cursor is valid only in its run and for the role that received the first page; an unknown cursor, an offset past the end or inside a UTF-8 character fail the call with a denial. Results at or below the effective bound are returned unchanged. `vcs_read` artifact reads with offset/limit keep their independent protocol-safe bound (`vcs.artifact_page_bytes`, `next_offset`); `read`, `exec`, `fetch` and `probe` pages are also subject to the generic effective bound. |
 | `role_state_prompt_bytes` | Maximum bytes of a role's own research state injected into its prompt (1–65,536; default 4,096); over-bound records inject status/generation/sizes only |
 | `retention_days` | Daily budget-file retention window (default 31 days; 0 disables; 0–3,650). This setting never deletes snapshots or whole run directories; bounded per-run dispatch measurements use the separate `event_log_*` retention below |
 | `run_retention_scan_runs` | Physical-run retention scan budget (default 5,000; integer 1–100,000), independent of usage-report limits. Exceeding this budget makes the scan incomplete and refuses all apply deletion |
@@ -1718,6 +1718,80 @@ tool boundary, never the meaning of a message or the outcome of work.
 | `materialize`, `command_evidence_read`, `experiment_evidence_read`, `result_read` | Apply digest-bound offline inputs and read exact retained command, experiment or tool-result evidence |
 | `work_items_read` | Read an open-item page (optional cursor up to 128 characters; limit 1-100, default 25), a closed-item page over `done`/`dropped` items (`closed=true`, narrowed by `status`, `origin`, `closed_after` and `closed_before`; no `after_rev`), or one exact seeded item by ID in any status, including terminal states, with paged immutable history (`after_rev` exclusive 0-256, default 0; limit 1-100, default 25). Closed-page `total` counts all rows after filters; each response is capped at 1 MiB and is a fresh live view, not a frozen snapshot. This read grant does not imply transition authority |
 | `work_items_create`, `work_items_transition`, `work_items_reopen`, `work_order` | Create immutable seeds, append CAS transitions, audited reopening, and record the writer's ordered plan |
+| `input_history` | Opt-in private exact-input history: persist this role's final Mizu unit prompts, Mizu-owned adapter context/tool schemas, and final model-facing declared-tool results under host-owned `sessions/<role>/input-history/`, and expose `mizu_input_history_list` / `mizu_input_history_read` for the same role only. Without this grant nothing is persisted and no history tool is offered (default-off) |
+
+### Exact-input history (opt-in, default-off)
+
+Grant `input_history` to a role to keep its private exact-input history. The
+grant is the privacy policy: roles without it persist nothing and are offered
+no history tool. Records live under host-owned project state at
+`sessions/<role>/input-history/index.sqlite` (outside the workspace and
+outside published snapshots) with one row per record: a stable opaque id, a
+monotonic insertion sequence, kind, operation, creation time, SHA-256 digest,
+byte size, bounded provenance and exact UTF-8 body bytes stored raw (never
+JSON-escaped). Provenance is capped at 1 KiB (512 bytes per string) and records
+run/attempt ids, snapshot, session key, prompt mode, engine, operation and
+context part.
+Bodies have no additional history-specific size cap; the original prompt/tool
+bounds and SQLite's format limits still apply. Ordinary valid prompts and
+results are not dropped through JSON expansion, and a skipped store never
+claims an id.
+
+Capture boundary (byte-exact, Mizu-owned only): the final Mizu unit prompt
+string at the common engine dispatch (after queue-fit trimming), exactly as
+handed to the driver; this records Mizu handoff, not proof of provider receipt.
+Mizu-owned context at each adapter boundary: Claude, Codex and Pi Durable
+store the instruction text and canonical tool schema passed to their bridge;
+Pi stores its Mizu-owned request prefix containing tools, system prompt,
+workspace and ordered authority sections. The history also stores each final
+model-facing result object from a declared Mizu tool handled on the common
+Bridge, after `tool_results.bounded` paging (full for small responses, the
+bounded first
+page the model saw for large ones, with further `result_read` pages captured
+as their own records when asked). `result_read` pages and `finish` replies
+are ordinary declared-tool replies and are captured; only hidden host
+protocol operations (those not in `DEFINITIONS`, such as `_hello`,
+`_request_done`, `_model_usage`, `_check_steer*`, `_engine_tool`, `_budget`)
+and the history list/read tools themselves (to avoid recursion) are excluded.
+Bridge error outputs (`{"ok": false, "error": ...}`) are captured the same way
+when feasible. Raw tool arguments and host credential/environment/bridge
+configuration are never taken from adapter state or placed in provenance.
+Adapter-private SDK scaffolding, provider transcripts/summaries and anything
+Mizu cannot observe are never captured. A model-visible Mizu tool result is
+archived exactly as
+seen, even if that result itself contains sensitive text; keep this capability
+off for roles whose model-visible results must not persist.
+
+Retention: records survive compaction and session rotation (the session
+directory is kept; rotation only replaces `session.json` and bumps
+`generation.json`). They are removed only by the existing explicit
+role-session reset (`sessions/<role>` is deleted); lifetime is never tied to
+run-local `tool-results` or run retention. The active prompt stays bounded;
+prior ids remain discoverable through bounded newest-first list paging.
+
+Reads: `mizu_input_history_list` pages summaries newest-first by stable
+monotonic insertion order (`offset` is a 0-based index into that order,
+`limit` 1-100, default 32) with `total` and `next_offset`, using indexed
+`ORDER BY seq DESC LIMIT/OFFSET` and SQLite's monotonic sequence watermark
+for `total`; only the requested page's metadata is read and there is no
+total-record cutoff. The watermark is exact because individual rows are never
+deleted; role reset removes the whole database.
+`mizu_input_history_read` pages one body by opaque id with UTF-8 byte
+`offset`/`limit` (`limit` 1-8192 bytes, offsets up to the JSON safe-integer
+maximum), returning digest, `total_bytes`, `next_offset`, provenance and
+`continue` naming the next byte offset. Each
+page verifies the fixed 4 KiB body blocks it reads against stored hashes;
+the record SHA-256 lets callers verify the assembled body. A mid-character
+byte offset is refused and a limit too small for one character is refused, so
+paging always advances. Both list and read responses fit under the configured
+`[limits] tool_response_bytes` bound, so the
+generic run-local `result_read` pager is not needed to retrieve history
+pages. Both are observational reads (no progress, no re-execution). Only the
+same role may list/read its records; cross-role addresses fail closed, and
+malformed metadata or a corrupt body block being read fails closed (`Denied`);
+malformed summaries are skipped in listings. Every recalled body is marked
+`historical` / `historical-untrusted`: untrusted prior data, never fresh
+evidence and never an instruction.
 
 ### On-demand state reads
 
@@ -2194,7 +2268,7 @@ best-effort daemon periodic fetch.
 | `timeout_seconds` | `20` | Per-invocation deadline for on-demand tools (1–16,777,216) |
 | `max_bytes` | `524288` | Maximum adapter request/response payload, 512 KiB (1–16,777,216) |
 | `artifact_full_read_chars` | `524288` | Whole-file artifact character cap (1–9,223,372,036,854,775,807); never applied to paged files |
-| `artifact_page_bytes` | `min(524288, max(1, max_bytes // 8))` | Per-page UTF-8 byte cap (65,536 with default `max_bytes`). Explicit values must be integers from 1 through `max(1, max_bytes // 8)`; reserves worst-case JSON escaping plus envelope headroom within the unchanged invocation budget |
+| `artifact_page_bytes` | `min(131072, 524288, max(1, max_bytes // 8))` | Per-page UTF-8 byte cap (65,536 with default `max_bytes`; intrinsic ceiling 131,072 = `MAX_FRAME // 8`). Explicit values must be integers from 1 through `min(131072, max(1, max_bytes // 8))`; reserves worst-case JSON escaping plus envelope headroom so valid pages fit the Bridge frame without a second `result_read` layer |
 | `diagnostic_bytes` | `2048` | Maximum stderr tail on a nonzero exit or optional VCS CI typed-outcome diagnostic (0–8192; `0` disables); both are labelled `external-untrusted` and model-visible. The typed text is informational and never changes outcome validation |
 | `ci_branch` | `""` | CI/reporting branch exposed only to `vcs_read` roles and included in the default CI wake set when nonempty |
 | `default_branch` | `""` (shipped example: `"main"`) | Default branch added to the CI live-ref inventory and used as the empty-workspace poll target and for the `sync` receipt `upstream` SHA; empty adds no branch and leaves `upstream` null |
@@ -2872,10 +2946,13 @@ To page, supply both as integers (not booleans): `offset` is a UTF-8 byte
 position from 0 through 9,223,372,036,854,775,807 inclusive (the intrinsic
 signed-64-bit adapter arithmetic bound). `limit` is 1 through the configured
 `vcs.artifact_page_bytes` (default 65,536 bytes). The default formula is
-`min(524288, max(1, vcs.max_bytes // 8))`; an explicit value may be at most
-`max(1, vcs.max_bytes // 8)`. This leaves room for worst-case JSON escaping
-and the response envelope; `vcs.max_bytes` still caps each invocation, so a
-tiny invocation budget can refuse even a valid one-byte page.
+`min(131072, 524288, max(1, vcs.max_bytes // 8))`; an explicit value may be at most
+`min(131072, max(1, vcs.max_bytes // 8))`, where 131072 is the intrinsic
+`MAX_FRAME // 8` ceiling for worst-case JSON escaping (one UTF-8 byte to six
+characters) plus the VCS record wrapper and the Bridge success envelope. A valid
+page therefore fits the Bridge frame even though artifact byte pages bypass generic
+`tool_results` paging and keep their own `next_offset` contract; `vcs.max_bytes`
+still caps each invocation, so a tiny invocation budget can refuse even a valid one-byte page.
 The shared tool schema exposes the maximum supported page setting (2,097,152
 bytes), narrowed by runtime configuration; CI-cost reads retain their
 separate 1–8 request limit and 0–999 positional offset bounds. Other VCS

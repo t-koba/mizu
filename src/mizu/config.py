@@ -15,14 +15,14 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from . import reaction_rules
 from .errors import ConfigError, Denied
-from .fs import ID, READ_PAGE_CHARS, canonical, relative_parts, lock_policy
+from .fs import ID, MAX_FRAME, READ_PAGE_CHARS, canonical, relative_parts, lock_policy
 from .platform import LOCK_RETRY_INTERVAL_MS, LOCK_TIMEOUT, PIPE_POLL_INTERVAL_MS, pipe_poll_policy
 from .process import ADAPTER_DIAGNOSTIC_BYTES_DEFAULT, ADAPTER_DIAGNOSTIC_BYTES_MAX
 from .vcs_poll_policy import DEFAULT_VCS_POLL_INTERVAL_SECONDS
 CAPABILITIES = frozenset({"diff", "files", "read", "exec", "experiment", "verify", "check_job", "fetch", "probe",
                           "search", "feed_updates", "consult", "delegate", "delegate_join",
                           "report", "finish", "review_verdict", "sync", "vcs_read", "vcs_publish",
-                          "vcs_retire", "vcs_dispose", "vcs_request", "research_read", "research",
+                          "vcs_retire", "vcs_dispose", "vcs_request", "research_read", "research", "input_history",
                           "materialize", "command_evidence_read", "experiment_evidence_read",
                           "work_items_read", "work_items_create", "work_items_transition", "work_items_reopen", "work_order", "result_read",
                           "queues"})
@@ -33,6 +33,12 @@ MEBIBYTE_BYTES = 1024 * 1024
 DEFAULT_WEB_CACHE_SECONDS = 1800
 #: Whole-artifact character budget; paged mode uses its own byte budget.
 DEFAULT_ARTIFACT_FULL_READ_CHARS = 524288
+#: Protocol-safe intrinsic ceiling for one artifact page (MAX_FRAME // 8).
+#: Worst-case JSON escaping expands one UTF-8 byte to six characters, plus the
+#: VCS record wrapper and the Bridge success envelope; valid pages therefore
+#: always fit the Bridge frame even though tool_results bypasses generic paging
+#: for artifact byte pages. Mechanism, never operator policy.
+MAX_ARTIFACT_PAGE_BYTES = MAX_FRAME // 8
 #: Recovery-probe identity hashing uses this maximum executable size by default.
 #: The operator may adjust the host I/O budget; values use the TOML integer range.
 DEFAULT_PROBE_EXECUTABLE_BYTES = 256 * 1024 * 1024
@@ -195,9 +201,11 @@ def _independent_wait_roles(config: Config, names):
 
 
 def artifact_page_bytes(settings: dict) -> int:
-    """Configured page budget, defaulting below the adapter JSON envelope cap."""
-    return settings.get("artifact_page_bytes",
-                        min(524288, max(1, settings.get("max_bytes", 524288) // 8)))
+    """Configured page budget, defaulting below the adapter JSON envelope cap
+    and the protocol-safe intrinsic page ceiling."""
+    default = min(524288, max(1, settings.get("max_bytes", 524288) // 8))
+    default = min(MAX_ARTIFACT_PAGE_BYTES, default)
+    return settings.get("artifact_page_bytes", default)
 
 
 def _tz_database_missing() -> bool:
@@ -2264,7 +2272,7 @@ def load(file: Path) -> Config:
     number(vcs["artifact_full_read_chars"], "vcs.artifact_full_read_chars", 1, TOML_INTEGER_MAX)
     vcs["artifact_page_bytes"] = artifact_page_bytes(vcs)
     number(vcs["artifact_page_bytes"], "vcs.artifact_page_bytes", 1,
-           max(1, vcs["max_bytes"] // 8))
+           min(MAX_ARTIFACT_PAGE_BYTES, max(1, vcs["max_bytes"] // 8)))
     number(vcs["diagnostic_bytes"], "vcs.diagnostic_bytes", 0, ADAPTER_DIAGNOSTIC_BYTES_MAX)
     vcs["ci_branch"] = string(vcs["ci_branch"], "vcs.ci_branch")
     if vcs["ci_branch"] and (len(vcs["ci_branch"]) > 256 or any(c.isspace() for c in vcs["ci_branch"])):

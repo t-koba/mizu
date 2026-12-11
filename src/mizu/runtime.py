@@ -158,7 +158,8 @@ WRAP_UP_REQUESTS = 3
 WRAP_UP_TOOLS = 5
 #: Reads of existing state are useful observation, not harness-observable progress.
 OBSERVATIONAL_OPS = frozenset({
-    "files", "read", "diff", "research_read", "vcs_read",
+    "files", "read", "diff", "research_read", "input_history_list",
+    "input_history_read", "vcs_read",
     "command_evidence_read", "experiment_evidence_read", "work_items_read",
     "queue_read", "queue_query", "message_read", "message_refs",
     "result_read", "ready_work_read", "work_order_read", "report_read",
@@ -559,7 +560,32 @@ class Context(ContextFinishMixin, ContextDriverMixin, ContextLifecycleMixin,
                 if operation in ("queue_write", "queue_remove"):
                     self.progress_message = True
                 self.tool_admission_exception = None
-                return tool_results.bounded(self, operation, arguments, result)
+                bounded_result = tool_results.bounded(self, operation, arguments, result)
+                if "input_history" in self.role.capabilities:
+                    try:
+                        from . import input_history as _input_history
+                        _input_history.capture_tool(self, operation, bounded_result)
+                    except Exception:
+                        pass
+                return bounded_result
+            except (MizuError, ValueError, TypeError, KeyError, OSError) as exc:
+                if "input_history" in self.role.capabilities:
+                    try:
+                        from . import input_history as _input_history
+                        _input_history.capture_tool(self, operation, {"ok": False, "error": str(exc)})
+                    except Exception:
+                        pass
+                raise
+            except Exception:
+                if "input_history" in self.role.capabilities:
+                    try:
+                        from . import input_history as _input_history
+                        _input_history.capture_tool(
+                            self, operation,
+                            {"ok": False, "error": "Internal tool failure; inspect the run record"})
+                    except Exception:
+                        pass
+                raise
             finally:
                 # Completion of actual admitted work is not a heartbeat and
                 # never resets an active request (Claude query / Codex turn).
@@ -597,6 +623,8 @@ class Context(ContextFinishMixin, ContextDriverMixin, ContextLifecycleMixin,
 
     _DISPATCH = {
         "diff": ContextReadToolsMixin._op_diff, "files": ContextReadToolsMixin._op_files, "read": _op_read, "result_read": ContextReadToolsMixin._op_result_read,
+        "input_history_list": ContextReadToolsMixin._op_input_history_list,
+        "input_history_read": ContextReadToolsMixin._op_input_history_read,
         "command_evidence_read": ContextEvidenceMixin._op_command_evidence_read,
         "experiment_evidence_read": ContextEvidenceMixin._op_experiment_evidence_read,
         "exec": ContextReadToolsMixin._op_exec, "experiment": ContextReadToolsMixin._op_experiment,

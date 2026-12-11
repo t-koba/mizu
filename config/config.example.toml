@@ -480,7 +480,8 @@ command = []                 # Trusted argv executable for upstream sync; JSON s
 timeout_seconds = 20         # Per-invocation deadline for the adapter.
 max_bytes = 524288           # Maximum adapter request/response payload (512 KiB).
 artifact_full_read_chars = 524288 # Whole-file artifact character cap (positive signed-64-bit integer); not a paged-file cap.
-# artifact_page_bytes = 65536 # Omit to derive min(524288, max(1, max_bytes // 8)); explicit 1..max(1, max_bytes // 8).
+# artifact_page_bytes = 65536 # Omit to derive min(131072, 524288, max(1, max_bytes // 8)).
+# Explicit values: 1..min(131072, max(1, max_bytes // 8)); 131072 is MAX_FRAME // 8.
 diagnostic_bytes = 2048      # Model-visible stderr tail or typed CI outcome diagnostic; 0 disables, maximum 8192.
 change_stream_enabled = false # Opt-in read-only adapter-wide changes; no polling, consumer or grant changes.
 # Request: {op: "changes", limit: 1..256, cursor?: opaque string} (cursor 1..256 chars, no controls).
@@ -553,6 +554,10 @@ workspace = "write"
 # persistent_exec = true
 # Grant "check_job" to run acceptance checks asynchronously, so a long check does not block the unit (docs/check-jobs.md).
 capabilities = ["files", "read", "diff", "exec", "experiment", "verify", "fetch", "search", "queues", "consult", "work_items_read", "work_items_create", "work_items_transition", "work_order", "finish"]
+# Opt-in private exact-input history (default-off): add "input_history" to a
+# role's capabilities to persist its Mizu prompts/context/tool results under
+# sessions/<role>/input-history/ with same-role-only list/read tools. Without
+# the grant nothing is persisted. See docs/configuration.md#exact-input-history-opt-in-default-off.
 daemon = true
 # Per-role per-run spend override (optional, same range as [limits]; unset keeps the project value).
 # requests_per_run = 24

@@ -455,6 +455,21 @@ def execute(context, driver, prompt, **kwargs):
             handoff()
         except Exception:
             pass
+    # Exact-input recall capture at the shared dispatch boundary: the final
+    # Mizu prompt is stored best-effort; adapters capture their Mizu-owned
+    # stable context where its actual configuration is assembled.
+    # Capture failures never fail dispatch; without the grant nothing is kept.
+    if "input_history" in getattr(context.role, "capabilities", ()):
+        try:
+            from . import input_history as _input_history
+            _projection = getattr(context, "_dispatch_projection", None) or {}
+            _input_history.capture_prompt(
+                context, prompt,
+                provenance={"prompt_mode": _projection.get("mode"),
+                            "session_key": _projection.get("key"),
+                            "engine": getattr(driver, "__class__", type(driver)).__name__})
+        except Exception:
+            pass
     try:
         result = driver.execute(context, prompt, **kwargs)
         status = "returned"

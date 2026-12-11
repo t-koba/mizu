@@ -246,8 +246,8 @@ class ArtifactConfigTests(Fixture):
             with self.subTest(maximum=maximum):
                 configured(max_bytes=maximum)
                 self.assertEqual(load(self.file).vcs["artifact_page_bytes"],
-                                 min(524288, max(1, maximum // 8)))
-                page_max = max(1, maximum // 8)
+                                 min(131072, 524288, max(1, maximum // 8)))
+                page_max = min(131072, max(1, maximum // 8))
                 for value in (1, page_max, page_max + 1, 0, -1, 'true', '"1"', '1.5'):
                     with self.subTest(value=value):
                         configured(max_bytes=maximum, artifact_page_bytes=value)
@@ -299,6 +299,7 @@ class ArtifactTests(Fixture):
         self.assertEqual(eof["content"], "")
 
     def test_configured_page_full_read_and_adapter_response_bounds(self):
+        from mizu.config import MAX_ARTIFACT_PAGE_BYTES
         params = {"branch": "mizu", "artifact": NAME}
         for content in ("é😀", "x" * 524289):
             payload = artifact(content)
@@ -309,12 +310,22 @@ class ArtifactTests(Fixture):
                 self.assertEqual(vcs.read_via(settings, "artifact", params)["content"], content)
                 with self.assertRaises(Denied):
                     vcs.read_via({"artifact_full_read_chars": len(content) - 1}, "artifact", params)
-                # A whole-read cap never narrows an explicitly paged read.
-                self.assertEqual(vcs.read_via({"artifact_full_read_chars": 1,
-                                 "max_bytes": 8 * len(content.encode("utf-8")),
-                                 "artifact_page_bytes": len(content.encode("utf-8"))},
-                                 "artifact", {**params, "offset": 0,
-                                 "limit": len(content.encode("utf-8"))})["content"], content)
+                # A whole-read cap never narrows an explicitly paged read, but
+                # the intrinsic page ceiling still bounds any single page.
+                width = len(content.encode("utf-8"))
+                if width <= MAX_ARTIFACT_PAGE_BYTES:
+                    self.assertEqual(vcs.read_via({"artifact_full_read_chars": 1,
+                                     "max_bytes": 8 * width,
+                                     "artifact_page_bytes": width},
+                                     "artifact", {**params, "offset": 0,
+                                     "limit": width})["content"], content)
+                else:
+                    with self.assertRaises(Denied):
+                        vcs.read_via({"artifact_full_read_chars": 1,
+                                      "max_bytes": 8 * width,
+                                      "artifact_page_bytes": width},
+                                     "artifact", {**params, "offset": 0,
+                                                  "limit": width})
         settings = adapter_settings(serving_code(artifact("é😀")))
         settings["artifact_page_bytes"] = 6
         self.assertEqual(vcs.read_via(settings, "artifact", {**params, "offset": 0,
@@ -520,6 +531,66 @@ class ArtifactTests(Fixture):
             with self.subTest(change=change), self.assertRaises(Denied):
                 vcs.read_via(adapter_settings(serving_code(payload)), "artifact",
                              {"branch": "mizu", "artifact": NAME})
+
+    def test_largest_accepted_page_fits_bridge_frame(self):
+        from mizu import tool_results
+        from mizu.config import MAX_ARTIFACT_PAGE_BYTES
+        from mizu.fs import MAX_FRAME, canonical
+        self.assertEqual(MAX_ARTIFACT_PAGE_BYTES, MAX_FRAME // 8)
+        self.assertEqual(MAX_ARTIFACT_PAGE_BYTES, 131072)
+        # The largest configured page is the intrinsic ceiling, even at the
+        # maximum invocation budget where the old max_bytes // 8 rule allowed
+        # 2 MiB.
+        self.assertEqual(artifact_page_bytes({"max_bytes": 16777216}),
+                         MAX_ARTIFACT_PAGE_BYTES)
+        self.assertEqual(artifact_page_bytes({}), 65536)
+        # Anything larger is not a valid page, even with a generous budget:
+        # the 1.2 MB repro page is now refused before it can reach the Bridge.
+        with self.assertRaises(Denied):
+            vcs.check_artifact_range({"offset": 0, "limit": MAX_ARTIFACT_PAGE_BYTES + 1},
+                                     {"max_bytes": 16777216})
+        with self.assertRaises(Denied):
+            vcs.check_artifact_range({"offset": 0, "limit": 1258291},
+                                     {"max_bytes": 16777216,
+                                      "artifact_page_bytes": 2097152})
+        # Worst-case JSON escaping: every content byte is a control needing a
+        # six-character \\uXXXX escape, plus the VCS record wrapper and the
+        # Bridge success envelope.
+        content = "\x01" * MAX_ARTIFACT_PAGE_BYTES
+        self.assertEqual(len(content.encode("utf-8")), MAX_ARTIFACT_PAGE_BYTES)
+        payload = artifact(content, whole=content, offset=0)
+        # Exercise the actual Context VCS record shape, including its
+        # invocation-evidence locator, inside the Bridge success envelope.
+        from mizu.fs import mkdir
+        from mizu.runtime import Context
+        long_name = "a" * 512
+        long_payload = dict(payload, artifact=long_name)
+        long_parsed = vcs.parse_artifact(long_payload, name=long_name, offset=0,
+                                         limit=MAX_ARTIFACT_PAGE_BYTES,
+                                         settings={"max_bytes": 16777216,
+                                                   "artifact_page_bytes": MAX_ARTIFACT_PAGE_BYTES})
+        vcs.check_artifact_name(long_name)
+        branch = "b" * 256
+        run = self.project.root / "runs" / "max-artifact-frame-test"
+        mkdir(run)
+        config = dataclasses.replace(self.config, vcs={"max_bytes": 16777216,
+                                                       "artifact_page_bytes": MAX_ARTIFACT_PAGE_BYTES})
+        role = dataclasses.replace(config.roles["worker"], capabilities=("vcs_read",))
+        ctx = Context(config, self.project, role, run,
+                      self.project.snapshots.get(), self.project.workspace)
+        args = {"op": "artifact", "branch": branch, "artifact": long_name,
+                "offset": 0, "limit": MAX_ARTIFACT_PAGE_BYTES}
+        with patch.object(vcs, "read_via", return_value=long_parsed):
+            record = ctx.handle("vcs_read", args)
+        self.assertEqual(record["result"], long_parsed)
+        self.assertIn("evidence_id", record)
+        self.assertIn("evidence", record)
+        self.assertLessEqual(len(canonical(record)), MAX_FRAME)
+        self.assertLessEqual(len(canonical({"ok": True, "result": record})), MAX_FRAME)
+        # Artifact byte pages keep their own bound and paging contract: the
+        # generic result_read layer still bypasses them, without a second layer.
+        self.assertTrue(tool_results._self_bounded("vcs_read", args))
+        self.assertIs(tool_results.bounded(ctx, "vcs_read", args, record), record)
 
 
 if __name__ == "__main__":

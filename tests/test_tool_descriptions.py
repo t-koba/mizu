@@ -66,6 +66,9 @@ PURPOSE_PREFIXES = {
         "Record your ordered work-item plan without changing any item's priority, status or "
         "scheduling."),
     "result_read": "Retrieve the next page of a truncated tool result without rerunning the tool.",
+    "input_history_list": ("List your role's private exact-input history records (newest first within the page) "
+                            "to recover Mizu-owned inputs after compaction or session rotation."),
+    "input_history_read": "Read one of your role's private exact-input history records by opaque id without",
     "queue_write": "Append a message to a declared queue.",
     "queue_read": "Read undelivered due messages from a declared queue, recording what you read",
     "queue_query": "Query one readable queue's retained message facts in descending sequence order without recording delivery.",
@@ -84,7 +87,7 @@ HISTORY_WORDING = re.compile(
 
 class ToolDescriptionTests(unittest.TestCase):
     def test_definition_inventory(self):
-        self.assertEqual(len(DEFINITIONS), 43)
+        self.assertEqual(len(DEFINITIONS), 45)
         for retired in ("work_items_legacy_read", "work_items_reconcile"):
             self.assertNotIn(retired, DEFINITIONS)
         for tool, (description, _) in DEFINITIONS.items():
