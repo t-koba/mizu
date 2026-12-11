@@ -564,8 +564,11 @@ def live(path):
                 or unit_state(scope)['ControlGroup'] != scope['cgroup']):
             raise RuntimeError('supervisor/setsid cgroup evidence missing')
         command('podman', 'start', cid)
-        if command('podman', 'inspect', '--format', '{{.State.Running}}', cid).stdout.strip() != 'true':
-            raise RuntimeError('container not running')
+        # Production create intentionally supplies no command, so the image's
+        # default process may exit immediately. This fixture needs a retained
+        # container object for its cleanup probe, not a running payload.
+        if not container_exists(cid):
+            raise RuntimeError('container did not persist after test-owned start')
         command('systemctl', '--user', 'kill', '--kill-whom=main',
                 '--signal=SIGKILL', scope['unit'])
         deadline = time.monotonic() + 5
