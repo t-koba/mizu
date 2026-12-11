@@ -7,9 +7,13 @@ sanitized runtime_env, Version.Version, uid/gid maps, store paths/driver/options
 and the selected OCI runtime/conmon paths and versions. No environment values or
 unselected info fields are retained. The schema is private, not a ledger format.
 
-All paths must be absolute, lexically canonical and present, with no symlink in
-any component. Bare runtime names are looked up only through unambiguous absolute
-PATH entries. Each path walk is linear in its spelling, uses no-follow dirfds and
+Runtime, helper and store-root paths must be absolute, lexically canonical and
+present, with no symlink in any component. Podman's reported store config path is
+also pinned, but may be absent when the default per-user config has never been
+created: in that case the pin records the identities of its existing ancestors
+and the first missing component, so creating or replacing that path changes the
+pin. Bare runtime names are looked up only through unambiguous absolute PATH
+entries. Each path walk is linear in its spelling, uses no-follow dirfds and
 stats only (no file reads or directory enumeration). File identities include
 size/mtime/ctime; directory identities deliberately omit those mutable fields so
 ordinary store activity does not invalidate a pin. Graph options support the
@@ -58,7 +62,7 @@ def _path(value):
     return value
 
 
-def _identity(path, *, directory=False, executable=False):
+def _identity(path, *, directory=False, executable=False, allow_missing=False):
     """Walk from / with no-follow opens, retaining stable ancestor identities."""
     path = _path(path)
     fd = os.open('/', os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
@@ -66,7 +70,12 @@ def _identity(path, *, directory=False, executable=False):
     try:
         parts = path[1:].split('/')
         for index, part in enumerate(parts):
-            child = os.open(part, os.O_PATH | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=fd)
+            try:
+                child = os.open(part, os.O_PATH | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=fd)
+            except FileNotFoundError:
+                if allow_missing:
+                    return {'path': path, 'chain': chain, 'missing_at': index}
+                raise
             os.close(fd)
             fd = child
             entry = os.fstat(fd)
@@ -198,7 +207,7 @@ def _capture(config):
            'version': version, 'local': True, 'rootless': True,
            'cgroup_manager': 'systemd', 'cgroup_version': 'v2',
            'id_mappings': _mappings(host['idMappings']),
-           'store': {'config_file': _identity(store['configFile']),
+           'store': {'config_file': _identity(store['configFile'], allow_missing=True),
                      'graph_root': _identity(store['graphRoot'], directory=True),
                      'run_root': _identity(store['runRoot'], directory=True),
                      'driver': _text(store['graphDriverName']), 'options': _options(store['graphOptions'])},

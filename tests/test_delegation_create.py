@@ -257,6 +257,7 @@ class CreateAdapterTests(unittest.TestCase):
 
     def test_invalid_result_leaves_issued_and_pin_preserved(self):
         self.submit()
+        stale_intent = self.store.reservation()['intent']
         pin = valid_pin('result')
         for stdout in ('short-id\n', ''):
             with self.subTest(stdout=stdout):
@@ -270,10 +271,15 @@ class CreateAdapterTests(unittest.TestCase):
                 current = self.store.reservation()['intent']
                 self.assertEqual(current['attempts']['create']['state'], 'issued')
                 self.assertEqual(canonical(current['podman_pin']), canonical(pin))
-                with mock.patch('mizu.process.run') as run:
-                    with self.assertRaises(Denied):
-                        self.run_create()
-                    run.assert_not_called()
+                # Current issued and stale pre-pin intents both refuse before
+                # Podman info or create; neither can replay the uncertain call.
+                for retry_intent in (current, stale_intent):
+                    with (mock.patch('mizu.delegation_podman.capture') as capture,
+                          mock.patch('mizu.process.run') as run):
+                        with self.assertRaises(Denied):
+                            self.run_create(intent=retry_intent)
+                        capture.assert_not_called()
+                        run.assert_not_called()
                 # Reset for next subtest via fresh store.
                 self.setUp()
                 self.submit()

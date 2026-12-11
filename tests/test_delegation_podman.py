@@ -108,6 +108,22 @@ class PodmanIdentityTests(unittest.TestCase):
         with self.assertRaises(Denied):
             self.revalidate(pin)
 
+    def test_absent_default_store_config_is_pinned_and_appearance_changes_identity(self):
+        config_path = self.root / 'not-created' / 'containers' / 'storage.conf'
+        info = deepcopy(self.info)
+        info['store']['configFile'] = str(config_path)
+        pin, _ = self.capture(info)
+        identity = pin['store']['config_file']
+        self.assertEqual(identity['path'], str(config_path))
+        self.assertEqual(identity['missing_at'], len(self.root.parts) - 1)
+        self.assertEqual(len(identity['chain']), identity['missing_at'])
+        self.assertEqual(self.revalidate(pin, info)[0], pin)
+
+        config_path.parent.mkdir(parents=True)
+        config_path.write_text('new storage configuration\n')
+        with self.assertRaises(Denied):
+            self.revalidate(pin, info)
+
     def test_every_selected_wire_fact_change_refuses_revalidation(self):
         pin, _ = self.capture()
         changes = [(('version', 'Version'), '5.8.5'),

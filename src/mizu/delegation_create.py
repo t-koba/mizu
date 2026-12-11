@@ -149,9 +149,11 @@ def create_argv(config, spec):
 def runner_create(store, config, job_id, token, intent, spec, *, authority_digest=None):
     """Execute one Mizu-owned create through ``runner_effect`` phase ``create``.
 
-    Validates the minimal spec, requires its identity to equal the persisted
-    intent container (name/image/marker/uid) and the marker to equal the job
-    run id, then captures the trusted Podman identity and durably persists
+    Validates the minimal spec and exact current reservation before any Podman
+    observation, refusing stale or already-issued create attempts without a
+    process call. It requires the spec identity to equal the persisted intent
+    container (name/image/marker/uid) and the marker to equal the job run id,
+    then captures the trusted Podman identity and durably persists
     that exact pin before any create is admitted. Consumes the persisted pin
     (never a caller value or local-only variable), revalidating it immediately
     before and after the single bounded create. The stored
@@ -164,6 +166,20 @@ def runner_create(store, config, job_id, token, intent, spec, *, authority_diges
     """
     validated = _spec(loads_finite(canonical(spec)))
     intent = loads_finite(canonical(intent))
+    # Do not run even the bounded, read-only Podman info query for a stale or
+    # already-issued attempt. The durable mutations below re-check these
+    # facts under the store lock; this read is an early fence, not authority.
+    current = store.reservation()
+    if (not isinstance(current, dict) or current.get("id") != job_id
+            or current.get("token") != token or current.get("intent") != intent):
+        raise Denied("Stale or ambiguous delegation create intent")
+    try:
+        create_attempt = intent["attempts"]["create"]
+    except (TypeError, KeyError) as exc:
+        raise Denied("Invalid delegation create intent") from exc
+    if (not isinstance(create_attempt, dict)
+            or create_attempt.get("state") != "not-issued"):
+        raise Denied("Fenced, stale or ambiguous delegation create; do not replay")
     try:
         container = intent["container"]
         run_id = intent["run_id"]
