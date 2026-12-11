@@ -519,6 +519,34 @@ class PromptBudgetTrimTests(QueuePromptBudgetFixture):
         self.assertFalse(getattr(context, "_dispatch_in_progress", False))
         self.assertFalse(getattr(context, "_dispatch_evidence", {}).get("attempts", []))
 
+    def test_operator_previews_trim_before_queue_bodies(self):
+        opening = [{"queue": "notes", "count": 1, "messages": [{
+            "id": "a" * 32, "queue": "notes", "seq": 1, "refs": [],
+            "body": {"title": "pending", "body": "still delivered"}}]}]
+        operator = [{"queue": "notes", "author": "operator", "messages": [{
+            "id": "b" * 32, "seq": 2, "body_preview": "operator" * 250,
+            "preview_truncated": True}]}]
+        decoded = {"queues": opening, "operator_messages": operator}
+        prompt = json.dumps(decoded, ensure_ascii=False)
+        # Leave room for the pending message's acknowledgement token and
+        # operator exact-ID stub, but not its preview.
+        cap = len(prompt.encode("utf-8")) - 500
+        context = SimpleNamespace(config=self.config,
+                                  role=SimpleNamespace(name="worker"),
+                                  message_acks=UnitHandoffs())
+        fitted, tokens = _fit_queues_to_driver_cap(context, CappedDriver(cap=cap),
+                                                    decoded, prompt)
+        self.assertLessEqual(len(fitted.encode("utf-8")), cap)
+        result = json.loads(fitted)
+        pending = result["queues"][0]["messages"][0]
+        self.assertIn("body", pending)
+        self.assertIn("ack_token", pending)
+        self.assertEqual(result["operator_messages"][0]["messages"][0].get("body_omitted"),
+                         "prompt_budget")
+        self.assertNotIn("body_preview", result["operator_messages"][0]["messages"][0])
+        self.assertEqual(tokens, {pending["ack_token"]})
+        self.assertEqual(set(context.message_acks.offered), tokens)
+
     def test_prompt_budget_uses_utf8_bytes(self):
         decoded = {"queues": [{"queue": "notes", "count": 1, "messages": [{
             "id": "a" * 32, "queue": "notes", "seq": 1, "refs": [],

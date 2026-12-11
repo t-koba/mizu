@@ -15,7 +15,7 @@ from __future__ import annotations
 import json
 
 from . import prompt_sections
-from .errors import Denied
+from .errors import Denied, LimitExceeded
 from .kernel.queues import allows
 
 
@@ -372,4 +372,228 @@ def omit_body_for_prompt_budget(message) -> bool:
     message.pop("body")
     message.pop("ack_token", None)
     message["body_omitted"] = PROMPT_BUDGET_OMISSION
+    return True
+
+
+#: Author principal for operator-authored queue messages shown in the
+#: unit-opening ``operator_messages`` projection.
+OPERATOR_AUTHOR = "operator"
+#: Per-message UTF-8 bound for the operator preview text. The total preview
+#: bytes across one opening is additionally capped by
+#: ``queue_opening_ref_bytes``; record bytes loaded via ``peek_ref`` follow a
+#: separate ``queue_opening_ref_bytes`` aggregate.
+OPERATOR_PREVIEW_BYTES = 2048
+
+
+def _truncate_utf8(text: str, limit: int) -> tuple[str, bool]:
+    """Truncate ``text`` to at most ``limit`` UTF-8 bytes on a code-point boundary."""
+    if type(text) is not str or type(limit) is not int or limit < 0:
+        raise Denied("Invalid operator preview bound")
+    raw = text.encode("utf-8")
+    if len(raw) <= limit:
+        return text, False
+    cut = raw[:limit].decode("utf-8", "ignore")
+    # ``ignore`` can drop a trailing partial sequence; it never grows.
+    return cut, True
+
+
+def operator_message_query(limit: int) -> dict:
+    """Metadata-only query for live operator-authored rows."""
+    if type(limit) is not int or not 1 <= limit <= 64:
+        raise Denied("operator message limit must be from 1 to 64")
+    return {
+        "where": {"op": "and", "args": [
+            {"op": "eq", "field": "author", "value": OPERATOR_AUTHOR},
+            {"op": "eq", "field": "removed", "value": False},
+            {"op": "eq", "field": "replaced_by", "value": None},
+        ]},
+        "select": ["id", "seq", "queue", "author"],
+        "limit": limit,
+        "count": True,
+    }
+
+
+def _preview_text(body) -> tuple[str | None, bool]:
+    """Canonical JSON preview of one due body, UTF-8 bounded."""
+    try:
+        text = json.dumps(body, ensure_ascii=False, sort_keys=True)
+        return _truncate_utf8(text, OPERATOR_PREVIEW_BYTES)
+    except (TypeError, ValueError, UnicodeError, OSError, RecursionError) as exc:
+        raise Denied("Unserializable operator message body") from exc
+
+
+def operator_messages(project, role_name: str, *, exclude_ids=()) -> list[dict]:
+    """Project current operator messages not already stated in pending queues.
+
+    Metadata pages are bounded and body-free. Due bodies are fetched through
+    authorized, non-consuming ``peek_ref`` calls with separate aggregate read
+    and preview-byte bounds. Every message carries its stable ID; exact query
+    continuations appear only when a page is incomplete. Messages already in
+    the pending ``queues`` opening are omitted here because that source already
+    states their ID, author, queue and body (or an exact read stub).
+    """
+    try:
+        role = project.config.roles.get(role_name) if hasattr(project.config, "roles") else None
+        caps = set(getattr(role, "capabilities", ()) or ())
+    except Exception:
+        role = None
+        caps = set()
+    if "queues" not in caps:
+        return []
+    try:
+        if role is not None and "queues" not in prompt_sections.included(role):
+            return []
+    except Exception:
+        return []
+    from .kernel.queue_query import query_queue
+    store = project.kernel_queues
+    actor = principal(role_name)
+    per_queue = project.config.limits.queue_opening_messages
+    read_remaining = project.config.limits.queue_opening_ref_bytes
+    if (type(per_queue) is not int or not 0 <= per_queue <= 64
+            or type(read_remaining) is not int or not 0 <= read_remaining <= 16777216):
+        raise Denied("Invalid queue opening bounds")
+    preview_remaining = read_remaining
+    try:
+        excluded = set(exclude_ids)
+    except TypeError:
+        excluded = set()
+    effective = max(per_queue, 1)
+    out: list[dict] = []
+    for name in readable(project.config, role_name):
+        query = operator_message_query(effective)
+        try:
+            page = query_queue(store, name, actor, query=query)
+        except (Denied, LimitExceeded, OSError, ValueError) as exc:
+            out.append({"queue": name, "messages": [], "query": query,
+                        "next": None, "pending": False, "more": False, "count": None,
+                        "error": str(exc)[:512]})
+            continue
+        rows = page.get("rows") if isinstance(page, dict) else None
+        if not isinstance(rows, list):
+            raise Denied("Corrupt operator message page")
+        messages: list[dict] = []
+        for row in rows[:per_queue]:
+            if not isinstance(row, dict):
+                continue
+            message_id = row.get("id")
+            seq = row.get("seq")
+            queue = row.get("queue", name)
+            if (not isinstance(message_id, str) or type(seq) is not int
+                    or queue != name or row.get("author") != OPERATOR_AUTHOR):
+                continue
+            if message_id in excluded:
+                continue
+            entry: dict = {"id": message_id, "seq": seq}
+            try:
+                info = store.peek_ref(message_id, actor, max_bytes=read_remaining)
+            except Denied:
+                # The metadata row is no longer readable/current (for example,
+                # it was withdrawn between the query and bounded peek).
+                continue
+            except (LimitExceeded, OSError, ValueError, RecursionError):
+                # Unknown bytes may have been consumed; fail closed for this
+                # opening's remaining body reads.
+                read_remaining = 0
+                entry["body_omitted"] = "unreadable"
+                messages.append(entry)
+                continue
+            if not isinstance(info, dict) or type(info.get("size_refused")) is not bool:
+                read_remaining = 0
+                entry["body_omitted"] = "unreadable"
+                messages.append(entry)
+                continue
+            if info["size_refused"]:
+                entry["body_omitted"] = "budget"
+                messages.append(entry)
+                continue
+            charged = info.get("record_bytes")
+            if type(charged) is not int or charged < 0 or charged > read_remaining:
+                read_remaining = 0
+                entry["body_omitted"] = "unreadable"
+                messages.append(entry)
+                continue
+            read_remaining -= charged
+            record, due = info.get("record"), info.get("due")
+            if due is False:
+                entry["body_omitted"] = "not_yet_due"
+                messages.append(entry)
+                continue
+            if record is None or due is not True:
+                entry["body_omitted"] = "unreadable"
+                messages.append(entry)
+                continue
+            if not isinstance(record, dict):
+                entry["body_omitted"] = "unreadable"
+                messages.append(entry)
+                continue
+            # A race with withdrawal/replacement or an inconsistent pointer
+            # makes this no longer the queried current operator message.
+            if (record.get("replaced_by") is not None
+                    or record.get("id") != message_id or record.get("queue") != name
+                    or record.get("seq") != seq or record.get("author") != OPERATOR_AUTHOR):
+                continue
+            if "body" not in record:
+                entry["body_omitted"] = "unreadable"
+                messages.append(entry)
+                continue
+            try:
+                preview, truncated = _preview_text(record["body"])
+                preview_bytes = len(preview.encode("utf-8"))
+            except (Denied, ValueError, UnicodeError, TypeError, RecursionError, OSError):
+                entry["body_omitted"] = "unreadable"
+                messages.append(entry)
+                continue
+            if preview_bytes > preview_remaining:
+                entry["body_omitted"] = "budget"
+                messages.append(entry)
+                continue
+            preview_remaining -= preview_bytes
+            entry["body_preview"] = preview
+            entry["preview_truncated"] = truncated
+            messages.append(entry)
+
+        pending = bool(page.get("pending"))
+        more = bool(page.get("more"))
+        next_cursor = page.get("next")
+        # A zero count means no previews, but the query remains available from
+        # its beginning so the setting cannot make a message unreachable.
+        if per_queue == 0 and rows:
+            pending = more = True
+            next_cursor = None
+        has_more = pending or more or next_cursor is not None
+        if not messages and not has_more:
+            continue
+        entry = {"queue": name, "author": OPERATOR_AUTHOR, "messages": messages}
+        if has_more:
+            entry.update({"query": query, "next": next_cursor, "pending": pending,
+                          "more": more, "count": page.get("count")})
+        out.append(entry)
+    return out
+
+def operator_preview_slots(rows) -> list:
+    """Live preview dicts in oldest-first omission order, preserving newer messages."""
+    slots: list = []
+    if not isinstance(rows, list):
+        return slots
+    for row in reversed(rows):
+        messages = row.get("messages") if isinstance(row, dict) else None
+        if not isinstance(messages, list):
+            continue
+        for message in reversed(messages):
+            if isinstance(message, dict) and "body_preview" in message:
+                slots.append(message)
+    return slots
+
+
+def omit_operator_preview_for_prompt_budget(message) -> bool:
+    """Replace one operator preview with its exact-id budget stub for the driver cap."""
+    if not isinstance(message, dict):
+        return False
+    if "body_preview" not in message:
+        return False
+    message.pop("body_preview", None)
+    message.pop("preview_truncated", None)
+    message.pop("preview_bytes", None)
+    message["body_omitted"] = "prompt_budget"
     return True

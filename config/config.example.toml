@@ -427,6 +427,7 @@ session = "persistent"
 [profiles.primary.options]
 thinkingLevel = "off"
 # cacheRetention = "long"  # Provider prompt-cache retention: none|short|long; unset keeps the Pi default (short). long via the Pi env channel; none degrades to Pi default on pi.
+# compaction_summary_instructions = "..."  # Additional focus for model-written compaction summaries (1-4000 characters); unset uses the shared structured checkpoint format and generic source-provenance rules.
 
 [profiles.alternate]
 engine = "pi"
@@ -436,6 +437,7 @@ session = "ephemeral"
 [profiles.alternate.options]
 thinkingLevel = "off"
 # cacheRetention = "long"  # Provider prompt-cache retention: none|short|long; unset keeps the Pi default (short). long via the Pi env channel; none degrades to Pi default on pi.
+# compaction_summary_instructions = "..."  # Additional focus for model-written compaction summaries (1-4000 characters); unset uses the shared structured checkpoint format and generic source-provenance rules.
 
 # Durable execution: selectable via engine = "pi-durable" (no live switch here).
 # pi-durable reads Pi's login store (auth.json) from its own engine directory plus
@@ -455,6 +457,7 @@ thinkingLevel = "off"
 # durable_compaction_reserve_tokens = 16384      # Live-context bound: Harness compacts above contextWindow minus this (0-1073741824; omit to keep the engine default).
 # durable_compaction_keep_recent_tokens = 20000  # Verbatim recent context a summary keeps (0-1073741824; omit to keep the engine default).
 # durable_compaction_background_tokens = 32768   # Early background compaction starts this far below the blocking threshold; 0 disables background (0-1073741824; omit to keep the engine default).
+# compaction_summary_instructions = "..."  # Additional focus for model-written compaction summaries (1-4000 characters); unset uses the same generic structured checkpoint format as pi.
 
 # Native options belong to the selected engine; Mizu has no effort enum.
 # [profiles.codex]

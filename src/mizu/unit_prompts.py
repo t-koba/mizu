@@ -118,6 +118,34 @@ def _ci_summary_prompt_facts(context: Context):
     return rows
 
 
+def _operator_messages_projection(context: Context) -> list:
+    """Current operator-authored previews not already stated in pending queues."""
+    ready = getattr(context, "_operator_messages_ready", False)
+    if ready is True:
+        cached = getattr(context, "operator_messages", [])
+        return list(cached) if isinstance(cached, list) else []
+    from . import queue_facts
+    shown = set()
+    for queue in getattr(context, "queues", []):
+        if not isinstance(queue, dict):
+            continue
+        for message in queue.get("messages", []):
+            if not isinstance(message, dict):
+                continue
+            if isinstance(message.get("id"), str):
+                shown.add(message["id"])
+            for referred in message.get("refers", []):
+                if isinstance(referred, dict) and isinstance(referred.get("id"), str):
+                    shown.add(referred["id"])
+    # Store and authorization errors are display-critical: fail closed rather
+    # than synthesizing an empty operator view.
+    rows = queue_facts.operator_messages(context.project, context.role.name,
+                                         exclude_ids=shown)
+    context.operator_messages = list(rows)
+    context._operator_messages_ready = True
+    return context.operator_messages
+
+
 def _ci_wait_contract(context: Context) -> dict:
     if not getattr(context, "ci_wait_manifest", ()):
         return {}
@@ -724,6 +752,14 @@ def prompt_for(context: Context) -> str:
     # read bytes but their bodies stay withheld. Bodies beyond the driver's
     # local prompt cap trim to exact-id `body_omitted: "prompt_budget"` stubs
     # (referenced first, then newest); only serialized bodies are credited.
+    # `operator_messages` supplements pending `queues` rows with current
+    # operator-authored messages not already stated there. It carries stable
+    # IDs, queue/author provenance and bounded `body_preview` text; metadata
+    # `query`/`next` continuations appear only for incomplete pages. Record
+    # bytes read via `peek_ref` and preview UTF-8 bytes each follow
+    # `[limits] queue_opening_ref_bytes` in separate aggregates. Operator
+    # previews earn no delivery credit and trim to `prompt_budget` stubs before
+    # queue bodies when over the driver cap.
     # `recent_snapshots` follow `[limits] prompt_snapshots`; exact snapshot
     # references are always pinned.
     # `admission` is the exact normalized
@@ -755,6 +791,7 @@ def prompt_for(context: Context) -> str:
                        **reviews.prompt(context),
                        "publication_state": reviews.publication_state(context),
                        "queues": list(getattr(context, "queues", [])),
+                       "operator_messages": _operator_messages_projection(context),
                        "open_work_items": open_work_items,
                        **({"work_item_events": opening["work_item_events"]}
                           if opening["work_item_events"] else {}),
@@ -812,7 +849,13 @@ def prompt_delta_for(context: Context, *, grant_transition: dict | None = None,
     Bounds: selected pending queue messages follow
     ``[limits] queue_opening_messages``; referenced-message record bytes read
     (including metadata) and JSON body bytes embedded each follow
-    ``[limits] queue_opening_ref_bytes``;
+    ``[limits] queue_opening_ref_bytes``; ``operator_messages`` supplements
+    these rows with current operator-authored messages not already stated in
+    the pending queues view. Preview record reads and UTF-8 bytes each follow
+    the same limit in separate aggregates (each preview at most 2048 bytes);
+    incomplete pages carry metadata-only ``query``/``next`` continuations, and
+    previews trim to ``prompt_budget`` stubs before queue bodies when over the
+    driver cap;
     the work-item page follows ``[limits] work_items_prompt`` and includes its
     overflow count, cursor and truncation.
     ``session_delta_details=elide`` replaces bulky previews with exact read
@@ -857,6 +900,7 @@ def prompt_delta_for(context: Context, *, grant_transition: dict | None = None,
                        "snapshot_delta": {"id": context.snapshot["id"],
                                           "code_digest": context.snapshot["code_digest"]},
                        "queues": list(getattr(context, "queues", [])),
+                       "operator_messages": _operator_messages_projection(context),
                        "open_work_items": open_work_items,
                        **({"work_item_events": opening["work_item_events"]}
                           if opening["work_item_events"] else {}),

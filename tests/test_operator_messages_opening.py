@@ -1,0 +1,516 @@
+"""Unit-opening projection of current operator-authored queue messages."""
+import dataclasses
+import json
+from unittest.mock import patch
+
+import support  # noqa: F401
+from support import Fixture, ScriptDriver
+from mizu import queue_facts, unit_prompts
+from mizu.errors import Denied, LimitExceeded
+from mizu.kernel import parse_queues
+from mizu.kernel.queue_query import query_queue
+from mizu.project import Project
+from mizu.engine_config import effective, rotate_session, save_session, session_record
+from mizu.runtime import Engine, session_prompt
+
+
+QUEUES = {
+    "notes": {
+        "write": ["role:*", "operator", "host"],
+        "read": ["role:worker", "operator"],
+        "wake": ["role:worker"],
+        "remove": ["operator"],
+        "schema": {"title": {"type": "string", "max": 80, "required": True}},
+    },
+    "answers": {"write": ["operator"], "read": ["role:*", "operator"]},
+}
+
+
+class OperatorMessagesFixture(Fixture):
+    def setUp(self):
+        super().setUp()
+        self.config = dataclasses.replace(self.config, queues=parse_queues(QUEUES))
+        self.project = Project(self.config, self.project.name)
+        # Worker/searcher/reporter already hold the queues capability in the
+        # default tree; consult does not.
+        assert "queues" in self.config.roles["worker"].capabilities
+        assert "queues" not in self.config.roles["consult"].capabilities
+
+
+class OperatorMessagesTests(OperatorMessagesFixture):
+    def write(self, queue, title, actor="operator", **options):
+        body = {"title": title} if queue == "notes" else {"body": title}
+        return self.project.kernel_queues.append(queue, body, actor, **options)
+
+    def ids(self, rows, queue):
+        for row in rows:
+            if row.get("queue") == queue and "error" not in row:
+                return [m["id"] for m in row["messages"]]
+        return []
+
+    def test_delivered_operator_message_remains_visible(self):
+        first = self.write("notes", "hello")
+        worker = "role:worker"
+        store = self.project.kernel_queues
+        # First opening shows it as pending too.
+        pending = queue_facts.opening(self.project, "worker")
+        self.assertTrue(any(m["id"] == first["id"] for r in pending for m in r.get("messages", [])))
+        # Deliver via recording (simulates a prior unit handoff).
+        store.record_delivery("notes", first["seq"], worker, "unit-a", handed=True)
+        self.assertTrue(store.delivered("notes", first["seq"], worker))
+        # Pending opening is now empty, but operator projection still shows it.
+        self.assertEqual(queue_facts.opening(self.project, "worker"), [])
+        rows = queue_facts.operator_messages(self.project, "worker")
+        self.assertEqual(self.ids(rows, "notes"), [first["id"]])
+        per_queue = next(r for r in rows if r["queue"] == "notes")
+        entry = next(m for m in per_queue["messages"])
+        self.assertEqual((per_queue["queue"], per_queue["author"], entry["seq"]),
+                         ("notes", "operator", first["seq"]))
+        self.assertIn("hello", entry["body_preview"])
+        self.assertIn("preview_truncated", entry)
+        # A complete page needs only stable ID + message_read; continuations
+        # are included only when another bounded page remains.
+        per_queue = next(r for r in rows if r["queue"] == "notes")
+        self.assertNotIn("query", per_queue)
+        self.assertNotIn("next", per_queue)
+        self.assertEqual(store.message(first["id"], worker)["body"], {"title": "hello"})
+
+    def test_replaced_and_removed_stop_appearing(self):
+        first = self.write("notes", "v1")
+        second = self.write("notes", "v2", replaces=first["id"])
+        rows = queue_facts.operator_messages(self.project, "worker")
+        self.assertEqual(self.ids(rows, "notes"), [second["id"]])
+        self.assertNotIn(first["id"], self.ids(rows, "notes"))
+        self.project.kernel_queues.remove(second["id"], "operator")
+        rows = queue_facts.operator_messages(self.project, "worker")
+        self.assertEqual(self.ids(rows, "notes"), [])
+
+    def test_withdrawal_during_preview_does_not_reappear(self):
+        first = self.write("notes", "hello")
+        store = self.project.kernel_queues
+        real_peek = store.peek_ref
+
+        def remove_before_peek(message_id, actor, *, max_bytes, now=None):
+            store.remove(message_id, "operator")
+            return real_peek(message_id, actor, max_bytes=max_bytes, now=now)
+
+        with patch.object(store, "peek_ref", side_effect=remove_before_peek):
+            rows = queue_facts.operator_messages(self.project, "worker")
+        self.assertNotIn(first["id"], [m["id"] for row in rows for m in row["messages"]])
+        self.assertEqual(rows, [])
+
+    def test_replacement_during_preview_does_not_reappear(self):
+        first = self.write("notes", "v1")
+        store = self.project.kernel_queues
+        real_peek = store.peek_ref
+        replacement = {}
+
+        def replace_before_peek(message_id, actor, *, max_bytes, now=None):
+            if not replacement:
+                replacement.update(self.write("notes", "v2", replaces=message_id))
+            return real_peek(message_id, actor, max_bytes=max_bytes, now=now)
+
+        with patch.object(store, "peek_ref", side_effect=replace_before_peek):
+            rows = queue_facts.operator_messages(self.project, "worker")
+        ids = [m["id"] for row in rows for m in row["messages"]]
+        self.assertNotIn(first["id"], ids)
+        self.assertNotIn(replacement["id"], ids)  # It arrived after the metadata page.
+        rows = queue_facts.operator_messages(self.project, "worker")
+        self.assertIn(replacement["id"], [m["id"] for row in rows for m in row["messages"]])
+
+    def test_role_without_read_sees_no_message_data(self):
+        self.write("notes", "secret")
+        self.write("answers", "public")
+        # consult has no queues capability at all.
+        self.assertEqual(queue_facts.operator_messages(self.project, "consult"), [])
+        ctx = self.context("consult")
+        prompt = json.loads(unit_prompts.prompt_for(ctx))
+        self.assertNotIn("operator_messages", prompt)
+        self.assertNotIn("queues", prompt)
+        # searcher can read answers but not notes.
+        rows = queue_facts.operator_messages(self.project, "searcher")
+        queues = [r["queue"] for r in rows]
+        self.assertIn("answers", queues)
+        self.assertNotIn("notes", queues)
+        for row in rows:
+            self.assertNotEqual(row.get("queue"), "notes")
+
+
+    def test_operator_provenance_survives_repeated_compaction_and_rotation(self):
+        message = self.write("notes", "Operator statement: preserve the public API.")
+        store = self.project.kernel_queues
+        store.record_delivery("notes", message["seq"], "role:worker", "unit-before", handed=True)
+        role_decision = "Role decision: defer refactoring until the compatibility test exists."
+
+        def finish(ctx, *_):
+            ctx.handle("finish", {"outcome": "wait", "summary": "A temporary role decision",
+                                   "state": role_decision})
+
+        Engine(self.config, driver=ScriptDriver(finish)).run(self.project, "worker")
+        ctx = self.context("worker")
+        settings = effective(self.config, ctx.role, ctx.role.profile)
+        path, _ = session_record(ctx, ctx.role.profile, settings)
+        save_session(path, "test-session", {"tokens": 0})
+
+        # Reopening the same transcript repeatedly (including a compacted
+        # prior-state note) keeps operator source metadata separate from the
+        # role's own historical decision. The summary hook contract is tested
+        # independently with deterministic provider mocks.
+        for _ in range(5):
+            opening_context = self.context("worker")
+            prompt_text, _, *_ = session_prompt(opening_context, opening_context.role,
+                                                 opening_context.run_dir)
+            prompt = json.loads(prompt_text)
+            self.assertEqual(prompt["previous_state"]["state"], role_decision)
+            rows = [row for row in prompt["operator_messages"] if row["queue"] == "notes"]
+            entry = next(m for row in rows for m in row["messages"] if m["id"] == message["id"])
+            self.assertEqual((rows[0]["author"], entry["seq"], entry["id"]),
+                             ("operator", message["seq"], message["id"]))
+            self.assertIn("preserve the public API", entry["body_preview"])
+            self.assertNotIn(role_decision, json.dumps(rows))
+            self.assertEqual(store.message(message["id"], "role:worker")["body"],
+                             {"title": "Operator statement: preserve the public API."})
+
+        # Rotation starts a fresh provider transcript but still projects the
+        # current operator message independently of transcript history.
+        rotate_session(path, self.context("worker").run_dir, "test compaction rotation")
+        fresh_context = self.context("worker")
+        prompt_text, mode, *_ = session_prompt(fresh_context, fresh_context.role,
+                                                fresh_context.run_dir)
+        fresh = json.loads(prompt_text)
+        self.assertEqual(mode, "full")
+        self.assertIsNone(fresh["previous_state"])
+        self.assertIn(message["id"], [m["id"] for row in fresh["operator_messages"]
+                                     for m in row["messages"]])
+
+        # A current withdrawal removes the record from the next projection;
+        # neither the rotated transcript nor a stale summary can revive it.
+        store.remove(message["id"], "operator")
+        next_context = self.context("worker")
+        prompt_text, _, *_ = session_prompt(next_context, next_context.role, next_context.run_dir)
+        next_prompt = json.loads(prompt_text)
+        self.assertNotIn(message["id"], [m["id"] for row in next_prompt["operator_messages"]
+                                         for m in row["messages"]])
+        self.assertNotIn("preserve the public API", json.dumps(next_prompt["operator_messages"]))
+
+    def test_projection_does_not_alter_delivery_facts(self):
+        first = self.write("notes", "hello")
+        worker = "role:worker"
+        store = self.project.kernel_queues
+        self.assertFalse(store.delivered("notes", first["seq"], worker))
+        rows = queue_facts.operator_messages(self.project, "worker")
+        self.assertEqual(self.ids(rows, "notes"), [first["id"]])
+        # Non-consuming: no delivery fact was created.
+        self.assertFalse(store.delivered("notes", first["seq"], worker))
+        # And handing these rows to the pending-handoff settlement credits nothing.
+        self.assertFalse(queue_facts.deliver_opening(self.project, "worker", [], "unit-x"))
+        self.assertFalse(store.delivered("notes", first["seq"], worker))
+        # Explicitly passing operator rows (which use body_preview, never body)
+        # must also credit nothing.
+        as_pending_shape = [{"queue": r["queue"], "messages": r["messages"]} for r in rows]
+        self.assertFalse(queue_facts.deliver_opening(self.project, "worker", as_pending_shape, "unit-x"))
+        self.assertFalse(store.delivered("notes", first["seq"], worker))
+
+    def test_prompt_carries_delivered_operator_messages_without_delivery_credit(self):
+        first = self.write("notes", "hello")
+        store = self.project.kernel_queues
+        store.record_delivery("notes", first["seq"], "role:worker", "unit-a", handed=True)
+        ctx = self.context("worker")
+        ctx.queues = queue_facts.opening(self.project, "worker")
+        self.assertEqual(ctx.queues, [])
+        prompt = json.loads(unit_prompts.prompt_for(ctx))
+        per_queue = next(r for r in prompt["operator_messages"] if r["queue"] == "notes")
+        self.assertEqual([m["id"] for m in per_queue["messages"]], [first["id"]])
+        self.assertEqual(per_queue["author"], "operator")
+        for message in per_queue["messages"]:
+            self.assertNotIn("body", message)
+            self.assertIn("body_preview", message)
+        self.assertTrue(store.delivered("notes", first["seq"], "role:worker"))
+        ctx2 = self.context("worker")
+        ctx2.queues = queue_facts.opening(self.project, "worker")
+        delta = json.loads(unit_prompts.prompt_delta_for(ctx2))
+        self.assertIn(first["id"], [m["id"] for row in delta["operator_messages"]
+                                   for m in row["messages"]])
+        self.assertTrue(store.delivered("notes", first["seq"], "role:worker"))
+
+    def test_pagination_reaches_every_entry(self):
+        for i in range(5):
+            self.write("notes", f"m{i}")
+        # Force a small per-queue bound.
+        limits = dataclasses.replace(self.config.limits, queue_opening_messages=2)
+        self.project.config = dataclasses.replace(self.config, limits=limits)
+        rows = queue_facts.operator_messages(self.project, "worker")
+        per_queue = next(r for r in rows if r["queue"] == "notes")
+        self.assertEqual(len(per_queue["messages"]), 2)
+        self.assertTrue(per_queue["pending"])
+        self.assertIsNotNone(per_queue["next"])
+        seen = [m["id"] for m in per_queue["messages"]]
+        cursor = per_queue["next"]
+        query = per_queue["query"]
+        store = self.project.kernel_queues
+        while cursor is not None:
+            page = query_queue(store, "notes", "role:worker", query=dict(query), cursor=cursor)
+            for row in page["rows"]:
+                # Same filter shape guarantees only live operator rows.
+                if row.get("author") == "operator":
+                    if row["id"] not in seen:
+                        seen.append(row["id"])
+            cursor = page["next"]
+            if not page["pending"]:
+                break
+        self.assertEqual(len(seen), 5)
+
+    def test_large_operator_body_stays_bounded_and_reachable(self):
+        big = "x" * 300000
+        made = self.project.kernel_queues.append("answers", {"body": big}, "operator")
+        store = self.project.kernel_queues
+        worker = "role:worker"
+        self.assertFalse(store.delivered("answers", made["seq"], worker))
+        rows = queue_facts.operator_messages(self.project, "worker")
+        per_queue = next(r for r in rows if r["queue"] == "answers")
+        ids = [m["id"] for m in per_queue["messages"]]
+        self.assertIn(made["id"], ids)
+        entry = next(m for m in per_queue["messages"] if m["id"] == made["id"])
+        # Stable provenance, never the whole body.
+        self.assertEqual((per_queue["queue"], per_queue["author"], entry["seq"]),
+                         ("answers", "operator", made["seq"]))
+        self.assertNotIn("body", entry)
+        dumped = json.dumps(rows, ensure_ascii=False)
+        self.assertNotIn(big, dumped)
+        self.assertNotIn(big[:10000], dumped)
+        # Either a truncated preview or an explicit budget stub, both with exact ID.
+        if "body_preview" in entry:
+            self.assertLessEqual(len(entry["body_preview"].encode("utf-8")), 2048)
+            self.assertNotIn(big, entry["body_preview"])
+        else:
+            self.assertEqual(entry.get("body_omitted"), "budget")
+        # No delivery fact was created by the projection.
+        self.assertFalse(store.delivered("answers", made["seq"], worker))
+        as_pending = [{"queue": r["queue"], "messages": r["messages"]} for r in rows]
+        self.assertFalse(queue_facts.deliver_opening(self.project, "worker", as_pending, "unit-big"))
+        self.assertFalse(store.delivered("answers", made["seq"], worker))
+        # The original remains reachable through the existing read path.
+        full = store.message(made["id"], worker)
+        self.assertEqual(full["body"], {"body": big})
+        self.assertEqual(full["id"], made["id"])
+        # Full and delta prompts carry the ID in operator_messages without the whole
+        # body there and without crash. The pending queues view may still carry
+        # the due body; operator previews never do.
+        ctx = self.context("worker")
+        ctx.queues = queue_facts.opening(self.project, "worker")
+        prompt = json.loads(unit_prompts.prompt_for(ctx))
+        # The pending queue section already carries this ID and source; the
+        # supplemental view avoids duplicating it before delivery.
+        self.assertIn(made["id"], [m["id"] for row in prompt["queues"]
+                                   for m in row["messages"]])
+        self.assertNotIn(made["id"], [m["id"] for row in prompt["operator_messages"]
+                                      for m in row["messages"]])
+        self.assertNotIn(big, json.dumps(prompt["operator_messages"], ensure_ascii=False))
+        ctx2 = self.context("worker")
+        ctx2.queues = queue_facts.opening(self.project, "worker")
+        delta = json.loads(unit_prompts.prompt_delta_for(ctx2))
+        self.assertNotIn(made["id"], [m["id"] for row in delta["operator_messages"]
+                                      for m in row["messages"]])
+        # Once delivered, the pending view is empty yet the operator ID stays
+        # visible without the whole body anywhere in the prompt.
+        store.record_delivery("answers", made["seq"], worker, "unit-big", handed=True)
+        ctx3 = self.context("worker")
+        ctx3.queues = queue_facts.opening(self.project, "worker")
+        prompt3 = json.loads(unit_prompts.prompt_for(ctx3))
+        self.assertEqual(ctx3.queues, [])
+        self.assertIn(made["id"], [m["id"] for row in prompt3["operator_messages"]
+                                   for m in row["messages"]])
+        self.assertNotIn(big, json.dumps(prompt3, ensure_ascii=False))
+
+    def test_delayed_operator_message_withheld_without_delivery(self):
+        future = "2099-01-01T00:00:00+00:00"
+        made = self.project.kernel_queues.append("answers", {"body": "future"}, "operator",
+                                                 deliver_at=future)
+        store = self.project.kernel_queues
+        rows = queue_facts.operator_messages(self.project, "worker")
+        per_queue = next(r for r in rows if r["queue"] == "answers")
+        entry = next(m for m in per_queue["messages"] if m["id"] == made["id"])
+        self.assertEqual(entry.get("body_omitted"), "not_yet_due")
+        self.assertNotIn("body", entry)
+        self.assertNotIn("body_preview", entry)
+        self.assertEqual(entry["id"], made["id"])
+        self.assertFalse(store.delivered("answers", made["seq"], "role:worker"))
+        # Withheld bodies are not readable yet and earn no delivery.
+        with self.assertRaises(Denied):
+            store.message(made["id"], "role:worker")
+
+    def test_section_excluded_skips_queue_reads(self):
+        self.write("notes", "hello")
+        role = self.config.roles["worker"]
+        excluded = dataclasses.replace(role, context_exclude=("queues",))
+        config = dataclasses.replace(self.config, roles={**self.config.roles, "worker": excluded})
+        self.config = config
+        self.project.config = config
+        with patch("mizu.kernel.queue_query.query_queue",
+                   side_effect=AssertionError("operator query must be skipped")) as queried:
+            rows = queue_facts.operator_messages(self.project, "worker")
+            self.assertEqual(rows, [])
+            self.assertFalse(queried.called)
+        with patch.object(self.project.kernel_queues, "peek_ref",
+                          side_effect=AssertionError("peek must be skipped")):
+            rows = queue_facts.operator_messages(self.project, "worker")
+            self.assertEqual(rows, [])
+        ctx = self.context("worker")
+        prompt = json.loads(unit_prompts.prompt_for(ctx))
+        self.assertNotIn("operator_messages", prompt)
+        self.assertNotIn("queues", prompt)
+
+    def test_limit_exceeded_becomes_bounded_error_stub(self):
+        self.write("notes", "hello")
+        with patch("mizu.kernel.queue_query.query_queue",
+                   side_effect=LimitExceeded("Query byte bound cannot hold one row")):
+            rows = queue_facts.operator_messages(self.project, "worker")
+        per_queue = next(r for r in rows if r["queue"] == "notes")
+        self.assertEqual(per_queue["messages"], [])
+        self.assertIn("error", per_queue)
+        self.assertIn("Query byte bound", per_queue["error"])
+        self.assertIsNone(per_queue["next"])
+        self.assertFalse(per_queue["pending"])
+
+    def test_malformed_preview_becomes_unreadable_stub(self):
+        first = self.write("notes", "hello")
+        store = self.project.kernel_queues
+        real_peek = store.peek_ref
+
+        def bad_peek(message_id, actor, *, max_bytes, now=None):
+            info = real_peek(message_id, actor, max_bytes=max_bytes)
+            if info.get("record") is not None and info.get("due") is True:
+                bad = dict(info["record"])
+                bad["body"] = {"title": "\ud800"}
+                return {"record": bad, "record_bytes": info["record_bytes"],
+                        "size_refused": False, "due": True}
+            return info
+
+        with patch.object(store, "peek_ref", side_effect=bad_peek):
+            rows = queue_facts.operator_messages(self.project, "worker")
+        entry = next(m for r in rows if r["queue"] == "notes" for m in r["messages"]
+                     if m["id"] == first["id"])
+        self.assertEqual(entry.get("body_omitted"), "unreadable")
+        self.assertNotIn("body", entry)
+        self.assertNotIn("body_preview", entry)
+        self.assertEqual(entry["id"], first["id"])
+        # The opening still builds without crash.
+        store.record_delivery("notes", first["seq"], "role:worker", "unit-m", handed=True)
+        with patch.object(store, "peek_ref", side_effect=bad_peek):
+            ctx = self.context("worker")
+            ctx.queues = queue_facts.opening(self.project, "worker")
+            prompt = json.loads(unit_prompts.prompt_for(ctx))
+        per_prompt = next(r for r in prompt["operator_messages"] if r["queue"] == "notes")
+        stub = next(m for m in per_prompt["messages"] if m["id"] == first["id"])
+        self.assertEqual(stub.get("body_omitted"), "unreadable")
+
+    def test_metadata_query_shape_and_pagination(self):
+        for i in range(5):
+            self.write("notes", f"m{i}")
+        limits = dataclasses.replace(self.config.limits, queue_opening_messages=2)
+        self.project.config = dataclasses.replace(self.config, limits=limits)
+        rows = queue_facts.operator_messages(self.project, "worker")
+        per_queue = next(r for r in rows if r["queue"] == "notes")
+        # Metadata-only: no body is selected, so one large body cannot trip the byte bound.
+        self.assertNotIn("message", per_queue["query"].get("select", []))
+        self.assertEqual(per_queue["query"]["select"], ["id", "seq", "queue", "author"])
+        self.assertEqual(len(per_queue["messages"]), 2)
+        self.assertTrue(per_queue["pending"])
+        self.assertIsNotNone(per_queue["next"])
+        for message in per_queue["messages"]:
+            self.assertNotIn("body", message)
+        seen = [m["id"] for m in per_queue["messages"]]
+        cursor = per_queue["next"]
+        query = per_queue["query"]
+        store = self.project.kernel_queues
+        while cursor is not None:
+            page = query_queue(store, "notes", "role:worker", query=dict(query), cursor=cursor)
+            for row in page["rows"]:
+                if row.get("author") == "operator" and row["id"] not in seen:
+                    seen.append(row["id"])
+            cursor = page["next"]
+            if not page["pending"]:
+                break
+        self.assertEqual(len(seen), 5)
+        self.assertIn("count", per_queue)
+        self.assertIn("more", per_queue)
+
+    def test_pending_messages_are_not_duplicated_and_all_remain_reachable(self):
+        for i in range(5):
+            self.write("notes", f"pending-{i}")
+        ctx = self.context("worker")
+        ctx.queues = queue_facts.opening(self.project, "worker")
+        pending_ids = {m["id"] for row in ctx.queues for m in row.get("messages", [])}
+        prompt = json.loads(unit_prompts.prompt_for(ctx))
+        operator_rows = [r for r in prompt["operator_messages"] if r["queue"] == "notes"]
+        operator_ids = {m["id"] for row in operator_rows for m in row["messages"]}
+        self.assertTrue(pending_ids)
+        self.assertFalse(pending_ids & operator_ids)
+        row = next(r for r in operator_rows if r.get("next") is not None)
+        seen = pending_ids | operator_ids
+        cursor = row["next"]
+        while cursor is not None:
+            page = query_queue(self.project.kernel_queues, "notes", "role:worker",
+                               query=dict(row["query"]), cursor=cursor)
+            seen.update(m["id"] for m in page["rows"] if m.get("author") == "operator")
+            cursor = page["next"]
+            if not page["pending"]:
+                break
+        self.assertEqual(len(seen), 5)
+
+    def test_zero_preview_count_keeps_exact_query_reachable(self):
+        made = self.write("answers", "one")
+        limits = dataclasses.replace(self.config.limits, queue_opening_messages=0)
+        self.project.config = dataclasses.replace(self.config, limits=limits)
+        rows = queue_facts.operator_messages(self.project, "worker")
+        entry = next(r for r in rows if r["queue"] == "answers")
+        self.assertEqual(entry["messages"], [])
+        self.assertIsNone(entry["next"])
+        self.assertTrue(entry["more"])
+        page = query_queue(self.project.kernel_queues, "answers", "role:worker",
+                           query=dict(entry["query"]))
+        self.assertIn(made["id"], [row["id"] for row in page["rows"]])
+
+    def test_budgets_keep_exact_id_stubs(self):
+        self.write("answers", "one")
+        self.write("answers", "two")
+        self.write("answers", "three")
+        limits = dataclasses.replace(self.config.limits, queue_opening_messages=2,
+                                     queue_opening_ref_bytes=0)
+        self.project.config = dataclasses.replace(self.config, limits=limits)
+        rows = queue_facts.operator_messages(self.project, "worker")
+        per_queue = next(r for r in rows if r["queue"] == "answers")
+        self.assertEqual(len(per_queue["messages"]), 2)
+        for message in per_queue["messages"]:
+            self.assertNotIn("body", message)
+            self.assertNotIn("body_preview", message)
+            self.assertEqual(message.get("body_omitted"), "budget")
+            self.assertIn("id", message)
+        # Zero-budget previews still page with the same continuation.
+        self.assertIn("query", per_queue)
+        self.assertIn("next", per_queue)
+
+    def test_driver_trim_order_preserves_newest_operator_previews(self):
+        made = [self.write("notes", f"message-{index}") for index in range(3)]
+        rows = queue_facts.operator_messages(self.project, "worker")
+        per_queue = next(row for row in rows if row["queue"] == "notes")
+        # Metadata query pages are newest-first; prompt-budget omission runs
+        # oldest-first so the newest operator statements remain visible.
+        slots = queue_facts.operator_preview_slots(rows)
+        self.assertEqual([slot["id"] for slot in slots],
+                         [made[0]["id"], made[1]["id"], made[2]["id"]])
+        self.assertEqual([message["id"] for message in per_queue["messages"]],
+                         [made[2]["id"], made[1]["id"], made[0]["id"]])
+
+    def test_prompt_trims_operator_previews_before_queue_bodies(self):
+        first = self.write("notes", "hello")
+        rows = queue_facts.operator_messages(self.project, "worker")
+        per_queue = next(r for r in rows if r["queue"] == "notes")
+        self.assertIn("body_preview", per_queue["messages"][0])
+        slots = queue_facts.operator_preview_slots(rows)
+        self.assertEqual([s["id"] for s in slots], [first["id"]])
+        message = dict(per_queue["messages"][0])
+        self.assertTrue(queue_facts.omit_operator_preview_for_prompt_budget(message))
+        self.assertNotIn("body_preview", message)
+        self.assertEqual(message.get("body_omitted"), "prompt_budget")
+        self.assertEqual(message["id"], first["id"])

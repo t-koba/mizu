@@ -3,7 +3,9 @@
   "exports": [
     "createAgentSession",
     "ModelRuntime",
-    "runRpcMode"
+    "runRpcMode",
+    "convertToLlm",
+    "serializeConversation"
   ],
   "completion": "agent_settled + mizu seal",
   "request_unit": "model_request",

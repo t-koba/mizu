@@ -380,6 +380,9 @@ class Context(ContextFinishMixin, ContextDriverMixin, ContextLifecycleMixin,
         self.message_acks = message_acks.UnitHandoffs()
         #: Queue facts stated in this unit's opening (queue_facts.opening).
         self.queues: list = []
+        #: Current operator-authored previews for this unit opening (queue_facts.operator_messages).
+        self.operator_messages: list = []
+        self._operator_messages_ready: bool = False
         self.work_item_events: list = []
         self.failure_events: list = []
         self.held_fact_events: list = []

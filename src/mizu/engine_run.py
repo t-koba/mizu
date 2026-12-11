@@ -101,7 +101,10 @@ def _fit_queues_to_driver_cap(context, driver, decoded, prompt):
     is serialized only a constant number of times even when many bodies are
     omitted. Refs go first, followed by newest top-level bodies; only bodies
     retain delivery credit, and exact-id stubs remain readable with
-    ``message_read``. Non-queue content is never trimmed.
+    ``message_read``. Operator previews (``operator_messages``) carry no
+    delivery credit and trim before queue bodies, oldest-first (preserving newer previews), to exact-id
+    ``prompt_budget`` stubs retrievable with ``message_read``. Non-queue
+    content is never trimmed.
     """
     from .shared_records import MANIFEST_ROWS
 
@@ -166,6 +169,8 @@ def _fit_queues_to_driver_cap(context, driver, decoded, prompt):
     # Newest-first omission order, consumed once overall. Every trim below
     # advances this iterator, so total trim work is linear.
     slots = iter(queue_facts.prompt_budget_slots(opening_queues))
+    operator_slots = iter(queue_facts.operator_preview_slots(
+        decoded.get("operator_messages", [])))
 
     def trim_until_fit(current):
         for slot in slots:
@@ -204,7 +209,21 @@ def _fit_queues_to_driver_cap(context, driver, decoded, prompt):
                 break
         return current
 
-    current_bytes = trim_until_fit(current_bytes)
+    def trim_operator_previews(current):
+        # Pending queue bodies carry delivery credit; preserve them by trimming
+        # supplemental, non-consuming operator previews first.
+        for preview in operator_slots:
+            before = size(preview)
+            if not queue_facts.omit_operator_preview_for_prompt_budget(preview):
+                continue
+            current += size(preview) - before
+            if current <= cap:
+                break
+        return current
+
+    current_bytes = trim_operator_previews(current_bytes)
+    if current_bytes > cap:
+        current_bytes = trim_until_fit(current_bytes)
 
     def fill_from_cursor():
         nonlocal current_bytes
@@ -238,7 +257,9 @@ def _fit_queues_to_driver_cap(context, driver, decoded, prompt):
                 body_counts[_token] = body_counts.get(_token, 0) + 1
             current_bytes += size(message) - before
             if current_bytes > cap:
-                current_bytes = trim_until_fit(current_bytes)
+                current_bytes = trim_operator_previews(current_bytes)
+                if current_bytes > cap:
+                    current_bytes = trim_until_fit(current_bytes)
                 if current_bytes > cap:
                     break
 
@@ -254,7 +275,9 @@ def _fit_queues_to_driver_cap(context, driver, decoded, prompt):
     # iterator and is refilled in opening order, so it cannot leave a
     # retained body without its candidate.
     if actual_bytes > cap:
-        current_bytes = trim_until_fit(actual_bytes)
+        current_bytes = trim_operator_previews(actual_bytes)
+        if current_bytes > cap:
+            current_bytes = trim_until_fit(current_bytes)
         fill_from_cursor()
         prompt = json.dumps(decoded, ensure_ascii=False)
     if callable(preflight):

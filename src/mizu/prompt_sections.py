@@ -45,7 +45,7 @@ SECTIONS: dict[str, Section] = {
     "work_order": Section(("work_order",), frozenset({"work_order"}), True),
     "check_jobs": Section(("check_jobs", "check_continuation", "shared_checks", "check_discovery"),
                           frozenset({"check_job"}), True),
-    "queues": Section(("queues",), frozenset({"queues"}), False),
+    "queues": Section(("queues", "operator_messages"), frozenset({"queues"}), False),
     "research": Section(("research_state",), frozenset({"research_read", "research"}), True),
     "ci": Section(("ci_summary",), frozenset(), False),
     "acceptance": Section(("acceptance_commands",), frozenset({"verify"}), True),

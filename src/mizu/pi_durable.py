@@ -23,7 +23,7 @@ from .config import system_context_text
 from .drivers import EVENT_RECORD_BYTES
 from .engine_config import (MAX_SESSION_TOKENS, adapter_digest, effective,
                              save_session, session_generation, session_record,
-                             session_token_total)
+                             session_token_total, validate_compaction_summary_instructions)
 from .errors import RequestYieldExceeded
 from .errors import Cancelled, ConfigError, LimitExceeded, ProtocolError, ModelFailure, RunDeadlineExceeded, DeadlineWrapUp, DrainYieldExceeded
 from .fs import atomic_write, canonical, digest, mkdir, write_json
@@ -91,8 +91,12 @@ def durable_options(settings: dict) -> dict:
         if type(value) is not int or not 0 <= value <= COMPACTION_TOKEN_MAX:
             raise ConfigError(f"{option_key} must be an integer in [0, 1073741824]")
         compaction[policy_key] = value
+    summary_instructions = options.get("compaction_summary_instructions", None)
+    if "compaction_summary_instructions" in options:
+        validate_compaction_summary_instructions(summary_instructions)
     return {"backend": backend, "resume": resume, "retention_days": retention,
-            "compaction": compaction or None}
+            "compaction": compaction or None,
+            "summary_instructions": summary_instructions}
 
 
 def durable_auth_path(config) -> Path:
@@ -144,6 +148,7 @@ GRANT_BOUND_OPTIONS = frozenset((
     "durable_compaction_reserve_tokens",
     "durable_compaction_keep_recent_tokens",
     "durable_compaction_background_tokens",
+    "compaction_summary_instructions",
 ))
 
 
@@ -387,6 +392,8 @@ class PiDurableDriver:
         # defaults. Retuning keeps the same store (live keys).
         if policy_options["compaction"] is not None:
             effective_config["compaction"] = dict(policy_options["compaction"])
+        if policy_options.get("summary_instructions") is not None:
+            effective_config["compactionSummaryInstructions"] = policy_options["summary_instructions"]
         if options.get("thinkingLevel") is not None:
             effective_config["thinkingLevel"] = options["thinkingLevel"]
         if options.get("cacheRetention") is not None:

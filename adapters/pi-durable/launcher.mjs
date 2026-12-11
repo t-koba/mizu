@@ -32,13 +32,14 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { ModelRuntime } from '@earendil-works/pi-coding-agent';
+import { ModelRuntime, serializeConversation } from '@earendil-works/pi-coding-agent';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
-import { AssistantEntry, createRegistry, defineExtension, defineTool, Harness } from '@earendil-works/pi-durable';
+import { AssistantEntry, CompactionTask, createRegistry, defineExtension, defineTool, DEFAULT_COMPACTION_POLICY, Harness, hook } from '@earendil-works/pi-durable';
 import { openNodeSqliteStorage } from '@earendil-works/pi-durable/storage/sqlite/node';
 import { request, typeSchema } from './bridge-client.mjs';
+import { createBeforeCompactHook, resolveCompactionSummaryInstructions } from './compaction-summary.mjs';
 
-const CONTRACT_EXPORTS = ['Harness', 'createRegistry', 'defineExtension', 'defineTool', 'openNodeSqliteStorage', 'ModelRuntime'];
+const CONTRACT_EXPORTS = ['Harness', 'createRegistry', 'defineExtension', 'defineTool', 'openNodeSqliteStorage', 'ModelRuntime', 'serializeConversation', 'hook', 'CompactionTask', 'DEFAULT_COMPACTION_POLICY'];
 const MAX_SETTLEMENT_DETAIL_CHARS = 4000;
 // Mirrors the host's MAX_CHECK_STEER_* bounds. The launcher revalidates the
 // bridge response before turning any notification into a durable input, so a
@@ -182,7 +183,12 @@ if (process.argv.includes('--check-contract') && invokedAsMain) {
     ['Harness', Harness?.open], ['createRegistry', createRegistry],
     ['defineExtension', defineExtension], ['defineTool', defineTool],
     ['openNodeSqliteStorage', openNodeSqliteStorage], ['ModelRuntime', ModelRuntime?.create],
+    ['hook', hook], ['serializeConversation', serializeConversation],
   ]) if (typeof fn !== 'function') missing.push(name);
+  if (!Number.isSafeInteger(DEFAULT_COMPACTION_POLICY?.reserveTokens) || DEFAULT_COMPACTION_POLICY.reserveTokens < 0) {
+    missing.push('DEFAULT_COMPACTION_POLICY');
+  }
+  if (!CompactionTask || CompactionTask?.definition?.name !== 'pi.compaction') missing.push('CompactionTask');
   if (missing.length) fail(`Required durable capability missing: ${missing.join(', ')}`);
   process.stdout.write(JSON.stringify({ contract: 'managed-pi-durable-sdk', backend: 'pi-durable',
     exports: CONTRACT_EXPORTS, inference: 'not_run' }) + '\n');
@@ -452,6 +458,13 @@ async function runOnce(cfg) {
       && cfg.cacheRetention !== 'long') {
     throw new Error('Effective configuration carries an invalid cacheRetention');
   }
+  // Operator compaction summary focus: bounded plain text, absent keeps the
+  // generic host-driven default. Invalid fails closed before any bridge or
+  // auth work. The beforeCompact hook below supplies the custom
+  // model-written summary through the metered models and falls back to the
+  // built-in summarizer on any doubt.
+  const compactionSummaryInstructions =
+    resolveCompactionSummaryInstructions(cfg.compactionSummaryInstructions);
   if (cfg.engine_tools?.length) throw new Error('Native host tools bypass the OCI bridge');
   const extensionResourcesConfigured = hasExtensionResources(cfg);
   if (cfg.resources?.length && !extensionResourcesConfigured) {
@@ -545,6 +558,10 @@ async function runOnce(cfg) {
   } });
   const registry = createRegistry();
   registry.install(defineExtension({ name: 'mizu', tools }));
+  registry.install(defineExtension({ name: 'mizu-compaction-summary',
+    hooks: [hook(CompactionTask, { beforeCompact: createBeforeCompactHook({
+      model, thinkingLevel: cfg.thinkingLevel, instructions: compactionSummaryInstructions,
+      reserveTokens: cfg.compaction?.reserveTokens ?? DEFAULT_COMPACTION_POLICY.reserveTokens }) })] }));
 
   const storage = await openNodeSqliteStorage(cfg.store);
   const context = BACKGROUND_CONTEXT;

@@ -6,7 +6,11 @@
     "defineExtension",
     "defineTool",
     "openNodeSqliteStorage",
-    "ModelRuntime"
+    "ModelRuntime",
+    "hook",
+    "CompactionTask",
+    "DEFAULT_COMPACTION_POLICY",
+    "serializeConversation"
   ],
   "completion": "settled submission + mizu seal",
   "settlement_detail": "unanswered textual detail is preserved up to 4000 Unicode characters alongside the unchanged reason",

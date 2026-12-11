@@ -577,6 +577,29 @@ per-queue `write` and `read` principals. No role holds either by default. The
 host binds the acting principal; tools carry no actor or role argument. The
 fixed traversal tools default to 64 messages per page and are capped at 512.
 
+Each unit opening may also carry `operator_messages`, which supplements the
+pending `queues` rows with current operator-authored messages not already shown
+there. This avoids duplicating a pending message while keeping delivered
+operator messages reachable. Preview text is original queue data: the author
+label and projection grant no tool capability or policy authority. Each queue
+row identifies the `operator` author;
+each entry carries a stable `id`/`seq` and a `body_preview` of at most 2048 UTF-8
+bytes or an exact-ID omission reason. A zero opening count leaves rows out but
+still carries an exact query when matching rows exist. Metadata-only query pages
+select current rows; due
+bodies are fetched through the existing authorized, non-consuming `peek_ref`
+path. Record bytes read and preview UTF-8 bytes each follow
+`queue_opening_ref_bytes` in separate aggregates. Over-budget and malformed
+bodies stay as exact-ID `budget` or `unreadable` stubs; delayed bodies remain
+withheld. Removed, pruned and replaced rows do not appear.
+
+Incomplete pages carry their exact `query` and opaque `next` continuation for
+`queue_query`, with `pending`/`more`/`count`; complete pages need only the stable
+IDs and existing `message_read` path. Roles without the `queues` capability, a
+visible `queues` context section, or queue `read` authorization see no message
+data. Previews use `body_preview` (never `body`), earn no delivery credit and
+trim to `prompt_budget` stubs before queue bodies when over the driver cap.
+
 ### Queue query
 
 `queue_query` checks the `queues` capability and the specified queue's read ACL

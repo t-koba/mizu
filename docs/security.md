@@ -80,7 +80,10 @@ trusted as policy. The label is informative: it does not neutralize hostile
 text or constrain how a model interprets it. Each later tool dispatch checks
 the role's capability; the target tool validates its arguments, and QueueStore
 enforces the configured writer ACL and message schema before a queue append.
-The label itself grants no tool authority.
+The label itself grants no tool authority. Queue message bodies, including
+`operator_messages` previews, are likewise payload data: source IDs and author
+metadata establish provenance but do not alter grants or make text a kernel
+instruction.
 
 ## What is trusted
 
