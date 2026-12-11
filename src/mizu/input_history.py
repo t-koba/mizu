@@ -23,6 +23,23 @@ Coverage boundary (exact, Mizu-owned only):
   ``_request_done``, ``_model_usage``, ``_check_steer*``, ``_engine_tool``,
   ``_budget``, which are not in ``DEFINITIONS``) are never captured. The
   history list/read tools themselves are excluded to avoid recursion.
+- ``check_steer`` (stored as ``context`` with ``part`` ``check_steer``):
+  the bounded exact Mizu-produced check-steering notice handed to the
+  running unit at the real Mizu handoff boundary. The body is only the
+  host-generated ``check_jobs.steer_message`` text (never adapter-supplied
+  text and never job output or provider receipt), bounded by the existing
+  ``MAX_CHECK_STEER_MESSAGE_BYTES`` framing bound and at most
+  ``MAX_CHECK_STEER_NOTIFICATIONS`` notices per batch. Pi captures the
+  message only after its channel ``send`` returns; pi-durable preserves the
+  host text returned by ``_check_steer`` and captures that exact stored text
+  at the valid ``_check_steer_delivered`` boundary (when the adapter confirms
+  durable submission after ``root.submit`` resolves), before and independent
+  of provider receipt, then keeps the existing wake acknowledgement. Without
+  the ``input_history`` capability nothing is kept. Provenance carries the
+  source engine and job id (``source``/``job``) beside the usual run/attempt
+  identity; it makes no provider acceptance or receipt claim. The transient
+  host copy is bounded to the current notification batch, while retained rows
+  use the same stable ids and survive session rotation like any history.
   ``result_read`` pages and ``finish`` replies are ordinary declared-tool
   replies and are captured like any other. Small responses are stored in
   full; large responses store the bounded first page the model actually saw
@@ -694,5 +711,37 @@ def capture_tool(context, operation: str, result) -> str | None:
         return append(context.project, context.role.name, "tool", body,
                       _capture_provenance(context, {"operation": operation}),
                       operation=operation)
+    except Exception:
+        return None
+
+
+
+def capture_check_steer(context, message: str, job_id: str, *, source=None) -> str | None:
+    """Persist one exact host-generated check-steer notice best-effort.
+
+    Schema: ``message`` is the exact ``check_jobs.steer_message`` text already
+    handed to the unit; ``job_id`` is its untrusted job identifier kept only as
+    provenance; ``source`` names the handing engine (``pi``/``pi-durable``).
+    Stored as ``context`` with ``part`` ``check_steer`` so hidden bridge
+    operations stay non-model-visible. Bounds: the existing check-job message
+    and id bounds; oversized host text is skipped, never truncated. Trust: only
+    the caller's host-generated text is stored, never adapter-supplied text.
+    Failure: returns None without the capability or on any storage problem.
+    """
+    try:
+        if not enabled(getattr(context.role, "capabilities", ())):
+            return None
+        if not isinstance(message, str) or not message:
+            return None
+        if not isinstance(job_id, str) or not job_id:
+            return None
+        from . import check_jobs as _check_jobs
+        if (len(message.encode("utf-8")) > _check_jobs.MAX_CHECK_STEER_MESSAGE_BYTES
+                or len(job_id) > _check_jobs.MAX_CHECK_STEER_JOB_ID_CHARS):
+            return None
+        extra: dict = {"job": job_id}
+        if isinstance(source, str) and source:
+            extra["source"] = source
+        return capture_context(context, message, part="check_steer", provenance=extra)
     except Exception:
         return None

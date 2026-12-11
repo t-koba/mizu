@@ -107,6 +107,7 @@ class Fields:
     request_failure_pending: Field
     check_steer_seen: Field
     check_steer_pending: Field
+    check_steer_messages: Field
     bound_hit: Field
     wrap_up_attempted: Field
     tool_admission_exception: Field
@@ -123,7 +124,9 @@ class Hooks:
     """Narrow Context transitions and host services used by protocol ops.
 
     ``model_evidence`` returns ``None`` when the run has no model evidence;
-    ``write_json`` is the composing module's seam for retained evidence.
+    ``capture_check_steer`` records exact host text at the durable adapter's
+    confirmed submission boundary; ``write_json`` is the composing module's
+    seam for retained evidence.
     """
     end_request: Callable[[int], None]
     enter_drain_wrap_up: Callable[[], None]
@@ -136,6 +139,7 @@ class Hooks:
     add_tool_count: Callable[[int], int]
     add_request_count: Callable[[int], int]
     add_wrap_up_requests: Callable[[bool], None]
+    capture_check_steer: Callable[[str, str], object]
 
 
 @dataclasses.dataclass(frozen=True)
@@ -267,7 +271,9 @@ def _check_steer(inputs: ProtocolInputs) -> dict:
     # running unit. The automatic wake stays available until the
     # adapter confirms durable submission with the separate
     # acknowledgement; unread output still needs action=result and
-    # the normal successful-finish acknowledgement.
+    # the normal successful-finish acknowledgement. No history is
+    # captured here: the exact host texts are only preserved transiently
+    # (bounded to this batch) until the delivered boundary confirms them.
     arguments, state = inputs.arguments, inputs.state
     if arguments != {}:
         raise Denied("Unsupported check steer request")
@@ -278,22 +284,49 @@ def _check_steer(inputs: ProtocolInputs) -> dict:
     ids = [message['id'] for message in messages]
     state.fields.check_steer_seen.set(frozenset(set(seen) | set(ids)))
     state.fields.check_steer_pending.set(set(ids))
+    state.fields.check_steer_messages.set(
+        {message['id']: message['message'] for message in messages})
     return {'messages': messages}
 
 
 def _check_steer_delivered(inputs: ProtocolInputs) -> dict:
     # Host-owned second phase: consume a wake only after the
     # adapter has durably submitted the notification. Never reads
-    # job output or touches result/usage retrieval.
+    # job output or touches result/usage retrieval. The exact stored
+    # host texts for the confirmed ids are retained in same-role input
+    # history at this boundary, before and independent of provider
+    # receipt, then the existing wake acknowledgement runs. Only stored
+    # host text is captured, never adapter-supplied text.
     arguments, state = inputs.arguments, inputs.state
     ids = arguments.get("ids")
+    pending = state.fields.check_steer_pending.get()
+    stored = state.fields.check_steer_messages.get()
     if (set(arguments) != {"ids"} or not isinstance(ids, list) or not ids
             or len(ids) > check_jobs.MAX_CHECK_STEER_NOTIFICATIONS
-            or any(not isinstance(item, str) or item not in state.fields.check_steer_pending.get()
-                   for item in ids)):
+            or not isinstance(pending, set)
+            or not isinstance(stored, dict)
+            or any(not isinstance(item, str) or item not in pending
+                   for item in ids)
+            or len(set(ids)) != len(ids)):
         raise Denied("Invalid check steer delivery")
+    for item in ids:
+        text = stored.get(item)
+        if not isinstance(text, str) or not text:
+            raise Denied("Invalid check steer delivery")
+    # The adapter calls this operation only after root.submit resolves. Store
+    # the exact host text best-effort; the hook applies the current role's
+    # input-history grant and provenance. This is a Mizu handoff observation,
+    # not a provider receipt. It never blocks the existing wake acknowledgement.
+    for item in dict.fromkeys(ids):
+        try:
+            state.hooks.capture_check_steer(stored[item], item)
+        except Exception:
+            pass
     check_jobs.mark_wake_delivered(state.project, state.role_name, ids, state.run_name)
-    state.fields.check_steer_pending.get().difference_update(ids)
+    pending.difference_update(ids)
+    delivered = set(ids)
+    state.fields.check_steer_messages.set(
+        {key: value for key, value in stored.items() if key not in delivered})
     return {"recorded": True}
 
 

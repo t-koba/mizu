@@ -120,8 +120,19 @@ class CheckSteer:
             if job['id'] in self.presented:
                 continue
             self.presented.add(job['id'])
+            text = check_jobs.steer_message(job)
             self.channel.send({'id': 'steer-' + job['id'][:32], 'type': 'steer',
-                               'message': check_jobs.steer_message(job)})
+                               'message': text})
+            # Retain the exact host-generated notice only after the real
+            # handoff boundary (the channel send returned). Best-effort and
+            # capability-gated; without ``input_history`` nothing is kept.
+            # The stored body is the host text, never adapter-supplied text,
+            # with source/job provenance and no receipt claim.
+            try:
+                from . import input_history
+                input_history.capture_check_steer(self.context, text, job['id'], source='pi')
+            except Exception:
+                pass
 
 
 class PiDriver:

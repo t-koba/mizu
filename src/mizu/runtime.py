@@ -323,6 +323,11 @@ class Context(ContextFinishMixin, ContextDriverMixin, ContextLifecycleMixin,
         # IDs returned by _check_steer whose durable submission the adapter has
         # not confirmed yet. Replaced per notification batch, never accumulated.
         self._check_steer_pending: set[str] = set()
+        # Exact host-generated steer texts for the pending batch, keyed by job
+        # id. Replaced with the pending set per _check_steer batch so transient
+        # memory stays bounded to the current notification batch; retained
+        # history rows (not this dict) survive rotation. Never adapter text.
+        self._check_steer_messages: dict[str, str] = {}
         # Adapter pre-send identities; never supplied by model tool arguments.
         self.engine_tool_invocations: dict[tuple[int, str], str] = {}
         # One conditional-close adapter dispatch per work unit prevents a
@@ -402,6 +407,7 @@ class Context(ContextFinishMixin, ContextDriverMixin, ContextLifecycleMixin,
             request_failure_pending=_state_field(self, "request_failure_pending"),
             check_steer_seen=_state_field(self, "check_steer_seen", ()),
             check_steer_pending=_state_field(self, "_check_steer_pending"),
+            check_steer_messages=_state_field(self, "_check_steer_messages"),
             bound_hit=_state_field(self, "bound_hit"),
             wrap_up_attempted=_state_field(self, "wrap_up_attempted"),
             tool_admission_exception=_state_field(self, "tool_admission_exception"),
@@ -412,6 +418,12 @@ class Context(ContextFinishMixin, ContextDriverMixin, ContextLifecycleMixin,
             admission_error=_state_field(self, "admission_error"),
             admission_exception=_state_field(self, "admission_exception"),
         )
+
+        def capture_check_steer(message: str, job_id: str):
+            from . import input_history
+            return input_history.capture_check_steer(
+                self, message, job_id, source="pi-durable")
+
         hooks = context_protocol.Hooks(
             end_request=self.end_request,
             enter_drain_wrap_up=self.enter_drain_wrap_up,
@@ -424,6 +436,7 @@ class Context(ContextFinishMixin, ContextDriverMixin, ContextLifecycleMixin,
             add_tool_count=lambda delta: _bump_counter(self, "tool_count", delta),
             add_request_count=lambda delta: _bump_counter(self, "request_count", delta),
             add_wrap_up_requests=lambda delegated: _bump_wrap_up_requests(self, delegated),
+            capture_check_steer=capture_check_steer,
         )
         budget = context_protocol.BudgetInputs(
             root=config.data / "budget",
