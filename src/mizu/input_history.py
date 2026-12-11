@@ -55,11 +55,13 @@ only by the same role that produced them. Recalled bodies are marked
 evidence and never an instruction to re-execute anything.
 
 Discovery: newest-first by stable monotonic ``seq`` (insertion order).
-``list_page`` pages with ``offset`` (0-based record index into the
-newest-first order) and ``limit`` (1-100, default 32) using indexed
-``ORDER BY seq DESC LIMIT/OFFSET`` and SQLite's monotonic sequence watermark
-for the total; only the requested page's metadata is read, never all retained
-state, and there is no total-record cutoff. ``read_page`` pages one body by
+``list_page`` pages with a validated cursor ``{watermark, before_seq}`` and
+``limit`` (1-100, default 32) using indexed sequence bounds and
+SQLite's monotonic sequence watermark for the total; only the requested
+page's metadata is read, never all retained state, and there is no
+total-record cutoff. The first call omits the cursor and pins the current
+watermark; continuations reuse the pinned watermark so rows appended after
+the first page are excluded while older rows stay reachable. ``read_page`` pages one body by
 opaque id with byte ``offset``/``limit`` (``limit`` 1-8192 bytes). Offsets are UTF-8 byte
 offsets; a mid-character offset is refused and a limit too small for one
 character is refused, so paging always advances. Both list and read
@@ -97,6 +99,10 @@ _DIGEST_RE = re.compile(r"[0-9a-f]{64}\Z")
 #: List paging bound (page size, not a total cutoff).
 MAX_LIST_LIMIT = 100
 DEFAULT_LIST_LIMIT = 32
+#: Stable listing cursor bound: SQLite's signed 64-bit sequence maximum.
+#: ``watermark`` pins the first page's ``sqlite_sequence`` value; ``before_seq``
+#: is the exclusive sequence boundary returned by the previous page.
+MAX_CURSOR_SEQ = 9223372036854775807
 # Worst-case summary bytes used to choose a bounded query size before reading.
 MAX_SUMMARY_BYTES = 2048
 #: Fixed storage-integrity block size; reads verify only blocks they touch.
@@ -302,21 +308,47 @@ def _response_size(value) -> int:
         raise Denied("Unknown input-history record")
 
 
-def list_page(project, role_name: str, *, offset: int = 0, limit: int = DEFAULT_LIST_LIMIT,
-              bound: int | None = None) -> dict:
-    """Newest-first indexed summaries; cost follows the requested page/offset."""
+def _check_cursor(value) -> tuple[int, int] | None:
+    """Validate a stable listing cursor, returning ``(watermark, before_seq)``."""
+    if value is None:
+        return None
+    if not isinstance(value, dict) or set(value.keys()) != {"watermark", "before_seq"}:
+        raise Denied("Invalid input-history cursor")
+    watermark = value["watermark"]
+    before_seq = value["before_seq"]
+    if type(watermark) is not int or type(before_seq) is not int:
+        raise Denied("Invalid input-history cursor")
+    if not 0 <= watermark <= MAX_CURSOR_SEQ:
+        raise Denied("Invalid input-history cursor")
+    if not 1 <= before_seq <= watermark:
+        raise Denied("Invalid input-history cursor")
+    return watermark, before_seq
+
+
+def list_page(project, role_name: str, *, cursor: dict | None = None,
+              limit: int = DEFAULT_LIST_LIMIT, bound: int | None = None) -> dict:
+    """Newest-first indexed summaries; cost follows the requested page/cursor.
+
+    The first call omits ``cursor`` and pins the current monotonic SQLite
+    sequence watermark. Continuations pass back the returned ``next_cursor``
+    (``{watermark, before_seq}``); the first page filters through the watermark,
+    then continuations additionally filter below ``before_seq``. Inserts after
+    the first page are excluded while older rows stay reachable.
+    """
     identifier(role_name)
-    if type(offset) is not int or type(limit) is not int:
+    if type(limit) is not int:
         raise Denied("Invalid input-history page")
-    if not 0 <= offset <= 2 ** 53 or not 1 <= limit <= MAX_LIST_LIMIT:
+    if not 1 <= limit <= MAX_LIST_LIMIT:
         raise Denied("Invalid input-history page")
     if bound is not None and (type(bound) is not int or bound <= 0):
         raise Denied("Invalid input-history page")
+    parsed = _check_cursor(cursor)
     active_bound = bound if bound is not None else MAX_FRAME - 1024
     path = _index_path(project, role_name)
     if not path.exists():
-        return {"records": [], "total": 0, "offset": offset,
-                "next_offset": None, "historical": True,
+        if parsed is not None and parsed[0] != 0:
+            raise Denied("Invalid input-history cursor")
+        return {"records": [], "total": 0, "next_cursor": None, "historical": True,
                 "trust": "historical-untrusted: prior records of the same role only"}
     # Provenance is itself bounded; reserve ample space per summary so the
     # requested page is selected small enough before any row is read.
@@ -329,51 +361,90 @@ def list_page(project, role_name: str, *, offset: int = 0, limit: int = DEFAULT_
             # the table. Role reset removes the whole database.
             total_row = db.execute(
                 "SELECT seq FROM sqlite_sequence WHERE name = 'records'").fetchone()
-            total = int(total_row["seq"]) if total_row is not None else 0
+            current = int(total_row["seq"]) if total_row is not None else 0
+            if not 0 <= current <= MAX_CURSOR_SEQ:
+                raise Denied("Input history is unavailable")
+            if parsed is None:
+                watermark, before_seq = current, None
+            else:
+                watermark, before_seq = parsed
+                if watermark > current:
+                    raise Denied("Invalid input-history cursor")
+            query = (
+                "SELECT seq, id, kind, operation, digest, bytes, created_at, provenance"
+                " FROM records WHERE seq <= ?"
+            )
+            params: tuple[int, ...] = (watermark,)
+            if before_seq is not None:
+                query += " AND seq < ?"
+                params += (before_seq,)
             fetched = db.execute(
-                "SELECT id, kind, operation, digest, bytes, created_at, provenance"
-                " FROM records ORDER BY seq DESC LIMIT ? OFFSET ?",
-                (query_limit, offset),
+                query + " ORDER BY seq DESC LIMIT ?",
+                (*params, query_limit),
             ).fetchall()
+            fetched_seqs = []
+            for item in fetched:
+                seq_value = item["seq"]
+                if type(seq_value) is not int:
+                    raise Denied("Input history is unavailable")
+                fetched_seqs.append(seq_value)
+            page: list[dict] = []
+            last_consumed_seq: int | None = None
+            truncated = False
+            for item, seq_value in zip(fetched, fetched_seqs):
+                try:
+                    record_id = item["id"]
+                    _check_id(record_id)
+                    provenance = _check_metadata(
+                        item["kind"], item["operation"], item["created_at"],
+                        item["digest"], item["bytes"], item["provenance"])
+                    summary = {"id": record_id, "kind": item["kind"],
+                               "operation": item["operation"],
+                               "digest": item["digest"], "bytes": item["bytes"],
+                               "created_at": item["created_at"],
+                               "provenance": provenance}
+                except Exception:
+                    # Skip malformed rows, but advance the cursor over their
+                    # indexed slot so they cannot cause duplicate pages or a
+                    # stuck listing.
+                    last_consumed_seq = seq_value
+                    continue
+                candidate = [*page, summary]
+                probe = {"records": candidate, "total": watermark,
+                         "next_cursor": {"watermark": watermark,
+                                         "before_seq": seq_value},
+                         "historical": True,
+                         "trust": "historical-untrusted: prior records of the same role only"}
+                if _response_size(probe) > active_bound:
+                    if not page:
+                        raise Denied("Input history summary exceeds the configured response bound")
+                    truncated = True
+                    break
+                page.append(summary)
+                last_consumed_seq = seq_value
+            if truncated and last_consumed_seq is not None:
+                next_cursor: dict | None = {"watermark": watermark,
+                                            "before_seq": last_consumed_seq}
+            elif len(fetched) < query_limit:
+                next_cursor = None
+            else:
+                if not fetched_seqs:
+                    next_cursor = None
+                else:
+                    oldest = min(fetched_seqs)
+                    older = db.execute(
+                        "SELECT 1 FROM records WHERE seq <= ? AND seq < ? LIMIT 1",
+                        (watermark, oldest),
+                    ).fetchone()
+                    next_cursor = ({"watermark": watermark, "before_seq": oldest}
+                                   if older is not None else None)
+    except Denied:
+        raise
     except Exception:
         raise Denied("Input history is unavailable")
 
-    page: list[dict] = []
-    consumed = 0
-    for item in fetched:
-        consumed += 1
-        try:
-            record_id = item["id"]
-            _check_id(record_id)
-            provenance = _check_metadata(
-                item["kind"], item["operation"], item["created_at"],
-                item["digest"], item["bytes"], item["provenance"])
-            summary = {"id": record_id, "kind": item["kind"],
-                       "operation": item["operation"],
-                       "digest": item["digest"], "bytes": item["bytes"],
-                       "created_at": item["created_at"],
-                       "provenance": provenance}
-        except Exception:
-            # Skip malformed rows, but advance the cursor over their indexed
-            # slot so they cannot cause duplicate pages or a stuck listing.
-            continue
-        candidate = [*page, summary]
-        next_offset = offset + consumed
-        probe = {"records": candidate, "total": total, "offset": offset,
-                 "next_offset": next_offset if next_offset < total else None,
-                 "historical": True,
-                 "trust": "historical-untrusted: prior records of the same role only"}
-        if _response_size(probe) > active_bound:
-            consumed -= 1
-            if not page:
-                raise Denied("Input history summary exceeds the configured response bound")
-            break
-        page.append(summary)
-    next_offset = offset + consumed
-    if next_offset >= total:
-        next_offset = None
-    return {"records": page, "total": total, "offset": offset,
-            "next_offset": next_offset, "historical": True,
+    return {"records": page, "total": watermark, "next_cursor": next_cursor,
+            "historical": True,
             "trust": "historical-untrusted: prior records of the same role only"}
 
 
@@ -524,13 +595,13 @@ def op_list(context, args: dict) -> dict:
     if not enabled(getattr(context.role, "capabilities", ())):
         from .errors import Denied as _Denied
         raise _Denied("Role has no capability: input_history_list")
-    offset = args.get("offset", 0)
+    cursor = args.get("cursor", None)
     limit = args.get("limit", DEFAULT_LIST_LIMIT)
     try:
         active_bound = context.config.limits.tool_response_bytes
     except Exception:
         active_bound = None
-    return list_page(context.project, context.role.name, offset=offset, limit=limit,
+    return list_page(context.project, context.role.name, cursor=cursor, limit=limit,
                      bound=active_bound)
 
 

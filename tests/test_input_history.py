@@ -136,12 +136,15 @@ class InputHistoryTests(Fixture):
             rid = input_history.append(self.project, "worker", "tool", canonical({"i": i}).decode(),
                                        {"operation": "files", "n": i}, operation="files")
             self.assertIsNotNone(rid)
-        first = input_history.list_page(self.project, "worker", offset=0, limit=2)
+        first = input_history.list_page(self.project, "worker", limit=2)
         self.assertEqual(len(first["records"]), 2)
-        self.assertEqual(first["next_offset"], 2)
-        second = input_history.list_page(self.project, "worker", offset=2, limit=2)
-        self.assertEqual(second["offset"], 2)
+        self.assertIsNotNone(first["next_cursor"])
+        self.assertEqual(set(first["next_cursor"].keys()), {"watermark", "before_seq"})
+        self.assertEqual(first["total"], 5)
+        second = input_history.list_page(self.project, "worker", cursor=first["next_cursor"], limit=2)
         self.assertEqual(second["total"], first["total"])
+        self.assertNotIn("offset", second)
+        self.assertNotIn("next_offset", second)
         # Newest-first by stable insertion order: later inserts come first.
         self.assertEqual(first["records"][0]["provenance"]["n"], 4)
         self.assertEqual(first["records"][1]["provenance"]["n"], 3)
@@ -167,10 +170,10 @@ class InputHistoryTests(Fixture):
             input_history.read_page(self.project, "worker", target["id"])
         corrupt_page = input_history.list_page(self.project, "worker", limit=2, bound=4096)
         self.assertNotIn(target["id"], {r["id"] for r in corrupt_page["records"]})
-        self.assertEqual(corrupt_page["next_offset"], 2)
-        following = input_history.list_page(self.project, "worker", offset=corrupt_page["next_offset"],
+        self.assertIsNotNone(corrupt_page["next_cursor"])
+        self.assertNotIn("next_offset", corrupt_page)
+        following = input_history.list_page(self.project, "worker", cursor=corrupt_page["next_cursor"],
                                             limit=2, bound=4096)
-        self.assertGreater(following["offset"], corrupt_page["offset"])
         self.assertFalse({r["id"] for r in corrupt_page["records"]} &
                          {r["id"] for r in following["records"]})
         remaining = input_history.list_page(self.project, "worker", limit=100)
@@ -178,6 +181,80 @@ class InputHistoryTests(Fixture):
         for bad in ("zz", "0" * 31, "0" * 33, ""):
             with self.assertRaises(Denied):
                 input_history.read_page(self.project, "worker", bad)
+
+    def test_stable_cursor_excludes_appends_between_pages(self):
+        for i in range(4):
+            rid = input_history.append(self.project, "worker", "tool", canonical({"i": i}).decode(),
+                                       {"operation": "files", "n": i}, operation="files")
+            self.assertIsNotNone(rid)
+        first = input_history.list_page(self.project, "worker", limit=2)
+        self.assertEqual([r["provenance"]["n"] for r in first["records"]], [3, 2])
+        self.assertEqual(first["total"], 4)
+        pinned = dict(first["next_cursor"])
+        self.assertEqual(set(pinned.keys()), {"watermark", "before_seq"})
+        # New rows appended after the first page pins must not shift the
+        # continuation: no duplicates and no late arrivals.
+        for i in (4, 5):
+            rid = input_history.append(self.project, "worker", "tool", canonical({"i": i}).decode(),
+                                       {"operation": "files", "n": i}, operation="files")
+            self.assertIsNotNone(rid)
+        second = input_history.list_page(self.project, "worker", cursor=pinned, limit=2)
+        self.assertEqual(second["total"], 4)
+        self.assertEqual([r["provenance"]["n"] for r in second["records"]], [1, 0])
+        self.assertIsNone(second["next_cursor"])
+        # A fresh first page pins the new watermark and sees the appends.
+        fresh = input_history.list_page(self.project, "worker", limit=100)
+        self.assertEqual(fresh["total"], 6)
+        self.assertEqual([r["provenance"]["n"] for r in fresh["records"]],
+                         [5, 4, 3, 2, 1, 0])
+        # Walking via the tool stays within the pinned snapshot too.
+        ctx = self.ctx()
+        seen = [r["provenance"]["n"] for r in first["records"]]
+        cursor = pinned
+        while True:
+            page = input_history.list_page(self.project, "worker", cursor=cursor, limit=2)
+            seen.extend(r["provenance"]["n"] for r in page["records"])
+            if page["next_cursor"] is None:
+                break
+            cursor = page["next_cursor"]
+        self.assertEqual(seen, [3, 2, 1, 0])
+        self.assertEqual(len(set(seen)), len(seen))
+        # Invalid cursors fail closed and never leak rows.
+        for bad in ({"watermark": 4}, {"before_seq": 4}, {"watermark": "4", "before_seq": 4},
+                    {"watermark": 4, "before_seq": "4"}, {"watermark": -1, "before_seq": 1},
+                    {"watermark": 4, "before_seq": 0}, {"watermark": 4, "before_seq": 6},
+                    {"watermark": 9999, "before_seq": 9999}, [], "cursor"):
+            with self.assertRaises(Denied):
+                input_history.list_page(self.project, "worker", cursor=bad, limit=2)
+            with self.assertRaises(Denied):
+                ctx.handle("input_history_list", {"cursor": bad, "limit": 2})
+        with self.assertRaises(Denied):
+            ctx.handle("input_history_list", {"offset": 0, "limit": 2})
+
+    def test_cursor_at_sqlite_sequence_limit_does_not_overflow(self):
+        low = input_history.append(self.project, "worker", "tool", "low",
+                                   {"operation": "files", "n": 1}, operation="files")
+        high = input_history.append(self.project, "worker", "tool", "high",
+                                    {"operation": "files", "n": 2}, operation="files")
+        self.assertIsNotNone(low)
+        self.assertIsNotNone(high)
+        db_path = self.project.root / "sessions" / "worker" / "input-history" / "index.sqlite"
+        import contextlib as _contextlib
+        with _contextlib.closing(sqlite3.connect(str(db_path))) as db:
+            db.execute("UPDATE records SET seq = ? WHERE id = ?",
+                       (input_history.MAX_CURSOR_SEQ, high))
+            db.execute("UPDATE sqlite_sequence SET seq = ? WHERE name = 'records'",
+                       (input_history.MAX_CURSOR_SEQ,))
+            db.commit()
+        first = input_history.list_page(self.project, "worker", limit=1)
+        self.assertEqual(first["records"][0]["id"], high)
+        self.assertEqual(first["next_cursor"], {
+            "watermark": input_history.MAX_CURSOR_SEQ,
+            "before_seq": input_history.MAX_CURSOR_SEQ,
+        })
+        second = input_history.list_page(self.project, "worker", cursor=first["next_cursor"], limit=1)
+        self.assertEqual([r["id"] for r in second["records"]], [low])
+        self.assertIsNone(second["next_cursor"])
 
     def test_atomic_id_retry_preserves_the_exact_sequence_watermark(self):
         first = input_history.append(self.project, "worker", "tool", "first",
@@ -238,27 +315,27 @@ class InputHistoryTests(Fixture):
         ctx2 = self.ctx()
         listing = ctx2.handle("input_history_list", {})
         self.assertGreaterEqual(listing["total"], 2)
-        # Newest-first: offset pages stay newest-first across the rotation.
+        # Newest-first: cursor pages stay newest-first across the rotation.
         if listing["total"] > 1:
             self.assertGreaterEqual(len(listing["records"]), 1)
         # Find the exact prior prompt containing the delivered answer.
         found_prompt = None
         found_prompt_id = None
         # Page through all records newest-first to find the prompt.
-        offset = 0
+        cursor = None
         while True:
-            page = ctx2.handle("input_history_list", {"offset": offset, "limit": 32})
+            args = {"limit": 32} if cursor is None else {"cursor": cursor, "limit": 32}
+            page = ctx2.handle("input_history_list", args)
             for row in page["records"]:
                 if row["kind"] == "prompt":
                     body = ctx2.handle("input_history_read", {"id": row["id"]})
                     if "app.py" in body["page"]:
                         found_prompt = body
                         found_prompt_id = row["id"]
-            nxt = page.get("next_offset")
+            nxt = page.get("next_cursor")
             if nxt is None:
                 break
-            self.assertGreater(nxt, offset)
-            offset = nxt
+            cursor = nxt
         self.assertIsNotNone(found_prompt)
         self.assertEqual(found_prompt["page"], prompt_text)
         self.assertEqual(found_prompt["digest"], digest(prompt_text.encode()))
@@ -351,19 +428,19 @@ class InputHistoryTests(Fixture):
         self.assertEqual(total, count)
         # Walk the whole history newest-first with bounded pages.
         collected = []
-        offset = 0
+        cursor = None
         while True:
-            page = ctx.handle("input_history_list", {"offset": offset, "limit": 32})
+            args = {"limit": 32} if cursor is None else {"cursor": cursor, "limit": 32}
+            page = ctx.handle("input_history_list", args)
             self.assertLessEqual(len(page["records"]), 32)
             # History responses stay under the configured bound.
             from mizu.fs import canonical as _canonical
             self.assertLessEqual(len(_canonical(page)), ctx.config.limits.tool_response_bytes)
             collected.extend(page["records"])
-            nxt = page.get("next_offset")
+            nxt = page.get("next_cursor")
             if nxt is None:
                 break
-            self.assertGreater(nxt, offset)
-            offset = nxt
+            cursor = nxt
         self.assertEqual(len(collected), count)
         # Stable monotonic newest-first order: n descends.
         self.assertEqual([r["provenance"]["n"] for r in collected],

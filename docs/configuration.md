@@ -1770,11 +1770,14 @@ run-local `tool-results` or run retention. The active prompt stays bounded;
 prior ids remain discoverable through bounded newest-first list paging.
 
 Reads: `mizu_input_history_list` pages summaries newest-first by stable
-monotonic insertion order (`offset` is a 0-based index into that order,
-`limit` 1-100, default 32) with `total` and `next_offset`, using indexed
-`ORDER BY seq DESC LIMIT/OFFSET` and SQLite's monotonic sequence watermark
-for `total`; only the requested page's metadata is read and there is no
-total-record cutoff. The watermark is exact because individual rows are never
+monotonic insertion order with a validated cursor object
+`{watermark, before_seq}` (`limit` 1-100, default 32), returning `total` and
+`next_cursor` (`null` at the end), using indexed sequence bounds and SQLite's
+monotonic sequence watermark for `total`; only the requested page's metadata
+is read and there is no total-record cutoff. Omit the cursor on the first page
+to pin the current watermark; continuations filter below `before_seq` while
+reusing that watermark, so rows appended after the first page are excluded
+while older rows stay reachable. The watermark is exact because individual rows are never
 deleted; role reset removes the whole database.
 `mizu_input_history_read` pages one body by opaque id with UTF-8 byte
 `offset`/`limit` (`limit` 1-8192 bytes, offsets up to the JSON safe-integer
