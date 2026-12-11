@@ -91,24 +91,25 @@ description. It is
 valid only while the current status is `blocked` or `doing`, at most once per
 revision. Every blocked seed or transition must be followed by its same-revision
 wait before another event in that thread or its end; a doing wait is optional.
-The reader refuses missing, duplicate or out-of-state waits. Every closing
-transition must be followed immediately by one `completion` receipt at the same
-revision. These required companion messages are separate queue writes:
-live authors supply a stable 32-hex caller id for every event and its
-exact predecessor `refs`. If a wait or completion write is uncertain, retry the
-same id, body and refs; the queue accepts an exact retry and refuses changed
-content or refs under that id. An incomplete blocked or terminal state is not a
-complete view, so do not append a later event for that item until its required
-companion is confirmed. This is idempotent append recovery, not a multi-message
-transaction. A done receipt must carry a canonical digest-bound proof bundle;
-no receipt can rewrite the transition's status, reason, scope, holder, title or
-description. A receipt must repeat every snapshot/checks field present on the
-transition unchanged; it may add these fields only when the transition omitted
-them. Dropped receipts need no proof bundle and must not carry either completion
-policy or evidence field, even if null. Outside exhausted retirement, a
-completion cannot create or change terminal state. Retirement is the sole
-exception: a dropped completion with a normalized reason at the exhausted
-revision bound clears those fields. Scope is optional for legacy seeds
+The reader refuses missing, duplicate or out-of-state waits. In an archival
+chain, every closing transition must be followed immediately by a same-revision
+`completion` receipt. Each archival completion is a separate queue write with
+its own stable 32-hex caller id and exact predecessor `refs`. If a completion
+write is uncertain, retry the same id, body and refs; the queue accepts an exact
+retry and refuses changed content or refs under that id. An incomplete archival
+terminal state is not a complete view, so do not append a later event until its
+required companion is confirmed. This is idempotent append recovery, not a
+multi-message transaction. Live event-specific completion forms are described
+below. An archival `done` receipt must carry a canonical digest-bound proof
+bundle; no completion receipt can rewrite the transition's status, reason,
+scope, holder, title or description. A receipt must repeat every snapshot/checks
+field present on the transition unchanged; it may add these fields only when
+the transition omitted them. Archival `dropped` receipts need no proof bundle
+and must not carry either completion policy or evidence field, even if null.
+Outside exhausted archival retirement, a completion receipt cannot create or
+change terminal state. Retirement is the sole exception: a dropped completion
+with a normalized reason at the exhausted revision bound clears those fields.
+Scope is optional for legacy seeds
 and, when present, is nonblank UTF-8 text of at most 4,000 characters.
 Transitions carry the scope in force after each change; clearing it is invalid,
 and a scope change requires a nonempty reason. A live worker may revise scope
@@ -129,9 +130,10 @@ outgoing [continuation edge](#work_lineage) naming that exact transition, not
 its receipt. `continued` is neither `done` nor `dropped` and cannot satisfy
 `object_resolved`.
 
-Replay validates the completion format in digest-bound proof bundles for both
-worker and host-authored receipts. A `done` bundle with no `completion_policy`
-uses `verified_snapshot_v1`, including legacy archives without inline evidence.
+Replay validates the completion format in digest-bound proof bundles on live
+`done` transitions and archival `done` receipts. A `done` bundle with no
+`completion_policy` uses `verified_snapshot_v1`, including legacy archives
+without inline evidence.
 This format rejects non-null `completion_evidence`. The only other supported
 format, `holder_attestation_v1`, requires a finite JSON evidence object with a
 nonblank `statement`, maximum depth 32 and canonical size at most 65,536 bytes
@@ -161,12 +163,16 @@ the existing host/operator grants; other roles report findings through
 thread: write an `item` seed at rev 1 with a new `wi_<32hex>` item id,
 `status="open"` and no holder, **after** writing its [activation intent and catalog candidate](#work_catalog).
 Each work event gets its own caller-supplied 32-hex message id. For each
-update, append one `transition` at rev+1 with a ref
-to the current thread tail; immediately follow a blocked state with its required
-same-revision `wait`, or a terminal closure with its same-revision `completion`,
-before any later event. For a `continued` split, append the edge only after its
-exact source transition and completion and target state exist. On an uncertain
-write, use the exact retry rules above. Role policy chooses statuses, wait
+update, append one `transition` at rev+1 with a ref to the current thread tail.
+A live `done` transition carries its digest-bound completion proof inline and
+has no separate `completion` receipt; a live `dropped` transition is itself
+the proof-free completion and requires a reason. A `continued` split is distinct: its authenticated worker transition has an
+immediate same-revision proof-free completion receipt.
+Append its exact outgoing lineage edge only after that transition, receipt and
+target state exist. Revision-ceiling retirement remains its distinct final
+completion event. The archival companion receipts described above apply only
+to archival chain records. On an uncertain write, use the exact retry rules
+above. Role policy chooses statuses, wait
 criteria and completion procedure; replay establishes authenticated record
 evidence and checks its format. The schema stays generic, and replay refuses a
 native live event not authored by the worker. Each live transition's holder
@@ -189,9 +195,11 @@ to the digest-bound manifest; version 1 stays valid for histories without
 reopen markers. The reader projects a reopened item only when the challenge
 marker and its reason digest match the done-to-open event and the prior done
 revision carries a proof-bearing completion, and exposes the verified marker
-as `reopen`. Transitions cannot carry completion `proof`/`proof_bundle`
-fields except for `reason="mizu:wait-resolution-v1"` on a blocked-to-open
-resolution. Its canonical `proof_bundle` contains the current `wait_rev`,
+as `reopen`. Archival transitions cannot carry completion
+`proof`/`proof_bundle` fields except for
+`reason="mizu:wait-resolution-v1"` on a blocked-to-open resolution; live
+`done` transitions are the event-specific inline-proof exception. Its canonical
+`proof_bundle` contains the current `wait_rev`,
 a `wait_digest` computed as SHA-256 over the canonical wait JSON, and a nonempty
 evidence object; `proof` is SHA-256 over the canonical bundle bytes. The bundle
 binds the claim to the wait; it does not establish the fact. Only the current

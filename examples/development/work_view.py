@@ -407,18 +407,23 @@ transition must be followed by its same-revision wait before any later event or
 end of thread, while a doing wait is optional. A same-status blocked transition
 is effective only when that companion wait differs from the current parsed wait;
 the following wait event is validated before the replay is accepted. A valid
-wait adds its parsed object under ``wait``. A closed transition requires an immediate
-same-revision ``completion`` receipt. Done receipts require a digest-bound proof
-bundle with a supported completion format; dropped receipts may be reason-only
-and cannot carry completion policy or evidence fields. Continued requires
-an authenticated worker transition and receipt, unchanged scope and content,
-no proof fields, and an exact outgoing lineage edge. It cannot transition again
-or prove ``object_resolved``. A receipt cannot rewrite existing closed state
-and must repeat any snapshot/check fields already present. The sole state-changing exception is exhausted retirement: a dropped
-completion with a reason at ``MAX_REVISIONS`` and no proof fields.
-A done item reopens only through an audited challenge; that transition cannot
-retain holder/snapshot state, while transitions omit completion proof
-fields except for an evidenced ``mizu:wait-resolution-v1`` event. Dropped work can
+wait adds its parsed object under ``wait``. For live ``role:worker`` events,
+completion is event-specific: ``done`` carries its digest-bound proof bundle
+inline on the transition and has no companion receipt; ``dropped`` is its own
+proof-free completion. A live ``continued`` split instead has an authenticated
+worker transition and an immediate same-revision proof-free completion
+receipt, plus an exact outgoing lineage edge. Archival chains keep their
+same-revision completion receipts: archival ``done`` receipts require a
+digest-bound proof bundle with a supported completion format, while archival
+``dropped`` receipts may be reason-only and cannot carry completion policy or
+evidence fields. A receipt cannot rewrite existing closed state and must repeat
+any snapshot/check fields already present. At ``MAX_REVISIONS``, the distinct
+retirement completion clears exhausted state with a normalized reason and no
+proof fields. A done item reopens only through an
+audited challenge; that transition cannot retain holder/snapshot state.
+Archival transitions omit completion proof fields except for an evidenced
+``mizu:wait-resolution-v1`` event; live ``done`` transitions carry proof inline.
+Dropped work can
 only be corrected to done. A seed's ``origin`` and ``created_at`` are immutable.
 Only host-authored item projections can carry an explicit ``created_at``;
 converted chains put it on the seed only. For a native ``role:worker`` seed,

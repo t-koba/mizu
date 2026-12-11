@@ -1036,9 +1036,9 @@ nothing here specially.
   Continued work cannot reopen or satisfy `object_resolved`.
   The userland `project_by_id` helper returns the item and one validated
   incoming or outgoing page using only indexed queries. See the
-  [work lineage protocol](policies/messages.md#work_lineage). For live and
-  archived `done` receipts, replay checks the recorded
-  completion format: `verified_snapshot_v1` is the default when policy is
+  [work lineage protocol](policies/messages.md#work_lineage). Replay checks the
+  completion format on inline live `done` transitions and on archival `done`
+  receipts: `verified_snapshot_v1` is the default when policy is
   omitted and forbids non-null inline evidence; `holder_attestation_v1`
   requires a finite JSON object with a nonblank `statement`, depth at most 32
   and canonical size at most 65,536 bytes for the evidence object alone.
