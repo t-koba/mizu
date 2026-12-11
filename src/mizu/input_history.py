@@ -79,13 +79,16 @@ page's metadata plus one small bounded preview per row is read, never all
 retained state, and there is no total-record cutoff. Each row carries its
 stable ``id`` with a UTF-8 byte-bounded ``preview`` (first ``PREVIEW_BYTES``
 bytes trimmed to a character boundary) and ``preview_truncated`` so a
-specific record can be identified without opening unrelated bodies. Only
-the first integrity block per listed row is read and its block digest is
-verified before projecting preview text; a corrupt first block skips that
-row like malformed metadata. The first call omits the cursor and pins the
-current watermark; continuations reuse the pinned watermark so rows appended
-after the first page are excluded while older rows stay reachable. When the
-active unit prompt holds a stored address, ``list_page``/``op_list`` also
+specific record can be identified without opening unrelated bodies. The first
+integrity block per listed row is read with SQLite incremental BLOB I/O and
+its digest is verified before projecting preview text; a corrupt first block
+skips that row like malformed metadata. The first call omits the cursor and
+pins the current watermark; continuations reuse the pinned watermark so rows
+appended after the first page are excluded while older rows stay reachable.
+``read_page`` uses incremental BLOB I/O for only the integrity blocks touched
+by its requested page. List and read never materialize an uncapped whole body
+merely to take a substring. When the active
+unit prompt holds a stored address, ``list_page``/``op_list`` also
 return optional ``current_prompt_id`` (the exact id from ``capture_prompt``
 retained on the Context, cleared when no capture succeeds) under the same
 grant and response bound; row ids support targeted ``read_page`` lookup even
@@ -386,6 +389,26 @@ def _preview_text(first_block: bytes, total: int, block_digest: str) -> tuple[st
     return preview, total > len(window)
 
 
+def _read_blob(db, rowid: int, offset: int, size: int) -> bytes:
+    """Read only one bounded range from a stored body BLOB."""
+    if (type(rowid) is not int or type(offset) is not int or type(size) is not int
+            or offset < 0 or size < 1):
+        raise Denied("Unknown input-history record")
+    # `seq` is the records table's INTEGER PRIMARY KEY and therefore its rowid.
+    # SQLite's incremental BLOB API avoids materializing uncapped body bytes.
+    with db.blobopen("records", "body", rowid, readonly=True) as body:
+        body.seek(offset)
+        return body.read(size)
+
+
+def _read_preview(db, rowid: int, total: int, block_digest: str) -> tuple[str, bool]:
+    """Read at most one integrity block and project a bounded preview."""
+    if type(total) is not int or total < 1:
+        raise Denied("Unknown input-history record")
+    first_block = _read_blob(db, rowid, 0, min(total, BLOCK_BYTES))
+    return _preview_text(first_block, total, block_digest)
+
+
 def list_page(project, role_name: str, *, cursor: dict | None = None,
               limit: int = DEFAULT_LIST_LIMIT, bound: int | None = None,
               current_prompt_id: str | None = None) -> dict:
@@ -443,12 +466,11 @@ def list_page(project, role_name: str, *, cursor: dict | None = None,
                     raise Denied("Invalid input-history cursor")
             query = (
                 "SELECT r.seq, r.id, r.kind, r.operation, r.digest, r.bytes,"
-                " r.created_at, r.provenance, substr(r.body, 1, ?) AS preview_block,"
-                " b.digest AS preview_digest FROM records AS r"
+                " r.created_at, r.provenance, b.digest AS preview_digest FROM records AS r"
                 " LEFT JOIN record_blocks AS b ON b.id = r.id AND b.block = 0"
                 " WHERE r.seq <= ?"
             )
-            params: tuple[int, ...] = (BLOCK_BYTES, watermark)
+            params: tuple[int, ...] = (watermark,)
             if before_seq is not None:
                 query += " AND r.seq < ?"
                 params += (before_seq,)
@@ -476,8 +498,8 @@ def list_page(project, role_name: str, *, cursor: dict | None = None,
                     size_value = item["bytes"]
                     if type(size_value) is not int or size_value < 1:
                         raise Denied("Unknown input-history record")
-                    preview_text, preview_truncated = _preview_text(
-                        item["preview_block"], size_value, item["preview_digest"])
+                    preview_text, preview_truncated = _read_preview(
+                        db, seq_value, size_value, item["preview_digest"])
                     summary = {"id": record_id, "kind": item["kind"],
                                "operation": item["operation"],
                                "digest": item["digest"], "bytes": item["bytes"],
@@ -596,7 +618,7 @@ def read_page(project, role_name: str, record_id: str, *, offset: int = 0,
         with contextlib.closing(sqlite3.connect(str(path), timeout=5.0)) as db:
             db.row_factory = sqlite3.Row
             row = db.execute(
-                "SELECT kind, operation, created_at, digest, bytes, provenance"
+                "SELECT seq, kind, operation, created_at, digest, bytes, provenance"
                 " FROM records WHERE id = ?",
                 (record_id,),
             ).fetchone()
@@ -625,23 +647,22 @@ def read_page(project, role_name: str, record_id: str, *, offset: int = 0,
                     expected = list(range(first_block, last_block + 1))
                     if [item["block"] for item in block_rows] != expected:
                         raise Denied("Unknown input-history record")
-                    chunks = []
+                    window_start = first_block * BLOCK_BYTES
+                    integrity_end = min(total, (last_block + 1) * BLOCK_BYTES)
+                    window = _read_blob(db, row["seq"], window_start,
+                                        integrity_end - window_start)
+                    if len(window) != integrity_end - window_start:
+                        raise Denied("Unknown input-history record")
                     for item in block_rows:
                         block_start = item["block"] * BLOCK_BYTES
                         block_size = min(BLOCK_BYTES, total - block_start)
-                        chunk_row = db.execute(
-                            "SELECT substr(body, ?, ?) AS chunk FROM records WHERE id = ?",
-                            (block_start + 1, block_size, record_id),
-                        ).fetchone()
-                        chunk = chunk_row["chunk"] if chunk_row is not None else None
-                        if (not isinstance(chunk, (bytes, bytearray)) or len(chunk) != block_size
+                        local_start = block_start - window_start
+                        chunk = window[local_start:local_start + block_size]
+                        if (len(chunk) != block_size
                                 or not isinstance(item["digest"], str)
                                 or _DIGEST_RE.fullmatch(item["digest"]) is None
-                                or digest(bytes(chunk)) != item["digest"]):
+                                or digest(chunk) != item["digest"]):
                             raise Denied("Unknown input-history record")
-                        chunks.append(bytes(chunk))
-                    window = b"".join(chunks)
-                    window_start = first_block * BLOCK_BYTES
                     try:
                         page, end = _slice_page(window, offset - window_start,
                                                 offset, total, budget)

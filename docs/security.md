@@ -147,10 +147,13 @@ total-record cutoff); each row carries a stable `id` with a small UTF-8
 byte-bounded `preview` (first 256 bytes) and `preview_truncated` for targeted
 identification without opening unrelated bodies, and the active prompt address
 appears as optional `current_prompt_id` when the shared dispatch boundary
-retained one. List previews read only the first 4 KiB integrity block per row
-and verify its digest before projecting text. Body reads page exact UTF-8 bytes
-with byte offsets that always advance or clearly refuse. Both list and read
-responses stay under the configured `tool_response_bytes` bound. Reads verify
+retained one. SQLite incremental BLOB reads fetch only the first 4 KiB
+integrity block per listed row, or the touched integrity blocks for one
+requested body page; they never materialize an uncapped whole body merely to
+take a substring. List previews verify the first-block digest before
+projecting text. Body reads page exact UTF-8 bytes with byte offsets that
+always advance or clearly refuse. Both list and read responses stay under the
+configured `tool_response_bytes` bound. Reads verify
 the 4 KiB body blocks they touch and return the whole-record digest for
 assembled-body checks. Reads are same-role-only and observational
 (no re-execution, no progress). Malformed metadata or a corrupt body block

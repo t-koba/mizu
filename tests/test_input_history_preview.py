@@ -3,7 +3,7 @@
 Fake-driver scope: drives Context.handle, shared capture helpers and the
 role-history store directly (no provider inference, no OCI). Rotation uses the
 real forced session rotation; compaction is simulated by intervening summary
-records. SQL tracing proves previews fetch only the first integrity block.
+records. SQLite incremental-blob tracing proves previews and body pages read only the needed blocks.
 """
 import contextlib
 import dataclasses
@@ -174,8 +174,27 @@ class InputHistoryPreviewTests(Fixture):
         cursor = None
         pages = 0
         queries = []
+        blob_reads = []
         real_connect = input_history.sqlite3.connect
+        class TracedBlob:
+            def __init__(self, blob, rowid):
+                self.blob = blob
+                self.rowid = rowid
+            def read(self, size=-1):
+                blob_reads.append((self.rowid, size))
+                return self.blob.read(size)
+            def seek(self, offset, origin=0):
+                return self.blob.seek(offset, origin)
+            def __enter__(self):
+                return self
+            def __exit__(self, *_):
+                self.blob.close()
+        class TracingConnection(sqlite3.Connection):
+            def blobopen(self, table, column, rowid, /, *, readonly=False, name="main"):
+                blob = super().blobopen(table, column, rowid, readonly=readonly, name=name)
+                return TracedBlob(blob, rowid)
         def traced_connect(*args, **kwargs):
+            kwargs["factory"] = TracingConnection
             db = real_connect(*args, **kwargs)
             db.set_trace_callback(queries.append)
             return db
@@ -198,11 +217,10 @@ class InputHistoryPreviewTests(Fixture):
                 cursor = nxt
                 if pages > 20:
                     self.fail("paging did not terminate")
-        body_queries = [query.lower() for query in queries
-                        if "records" in query.lower() and "body" in query.lower()]
-        self.assertTrue(body_queries)
-        self.assertTrue(all("substr(r.body, 1, 4096)" in query for query in body_queries))
-        self.assertFalse(any("select body " in query for query in body_queries))
+        self.assertFalse(any("body" in query.lower() for query in queries))
+        self.assertTrue(blob_reads)
+        self.assertTrue(all(0 < size <= input_history.BLOCK_BYTES for _, size in blob_reads))
+        self.assertIn(input_history.BLOCK_BYTES, [size for _, size in blob_reads])
         self.assertIsNotNone(found_id)
         self.assertEqual(found_id, tid)
         # Targeted read by stable id returns the exact older body.
@@ -217,6 +235,44 @@ class InputHistoryPreviewTests(Fixture):
         # First-block reads of the same row still work (preview path).
         first = input_history.read_page(self.project, "worker", bad, offset=0, limit=100)
         self.assertTrue(first["page"])
+
+    def test_large_body_page_reads_only_touched_integrity_blocks(self):
+        body = "PAGE-TARGET-" + "x" * (1024 * 1024)
+        rid = input_history.append(self.project, "worker", "tool", body,
+                                   {"operation": "files"}, operation="files")
+        reads = []
+        real_connect = input_history.sqlite3.connect
+
+        class TracedBlob:
+            def __init__(self, blob, rowid):
+                self.blob = blob
+                self.rowid = rowid
+            def read(self, size=-1):
+                reads.append((self.rowid, size))
+                return self.blob.read(size)
+            def seek(self, offset, origin=0):
+                return self.blob.seek(offset, origin)
+            def __enter__(self):
+                return self
+            def __exit__(self, *_):
+                self.blob.close()
+
+        class TracingConnection(sqlite3.Connection):
+            def blobopen(self, table, column, rowid, /, *, readonly=False, name="main"):
+                blob = super().blobopen(table, column, rowid, readonly=readonly, name=name)
+                return TracedBlob(blob, rowid)
+
+        def traced_connect(*args, **kwargs):
+            kwargs["factory"] = TracingConnection
+            return real_connect(*args, **kwargs)
+
+        offset = 10_000
+        with patch.object(input_history.sqlite3, "connect", side_effect=traced_connect):
+            page = input_history.read_page(self.project, "worker", rid, offset=offset, limit=128)
+        self.assertEqual(page["page"], body[offset:offset + 128])
+        self.assertEqual(page["total_bytes"], len(body.encode("utf-8")))
+        self.assertEqual(len(reads), 1)
+        self.assertTrue(0 < reads[0][1] <= input_history.BLOCK_BYTES)
 
     def test_corrupt_first_block_skips_in_listing_and_role_isolation(self):
         ctx = self.ctx()
