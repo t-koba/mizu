@@ -506,7 +506,8 @@ class SharedCiWaitTests(CiWaitFixture):
             self.assertIn("hand it off to a resumed unit", contract)
             self.assertIn("snapshot_relation", contract)
             self.assertIn("strict_descendant", contract)
-        policy = (_Path(__file__).resolve().parents[1] / "policies/shared.md").read_text()
+        policy = (_Path(__file__).resolve().parents[1] / "policies/shared.md").read_text(
+            encoding="utf-8")
         self.assertIn("always carry identity-bound `ack_token`s", policy)
         self.assertIn("Finishing alone never handles CI rows", policy)
         self.assertIn("same-unit waiter revision/holder/wait change", policy)
@@ -515,11 +516,12 @@ class SharedCiWaitTests(CiWaitFixture):
         self.assertIn("before changing that item", policy)
         self.assertIn("transition, use a supported continuation handoff", policy)
         root = _Path(__file__).resolve().parents[1]
-        scheduling = (root / "docs/scheduling.md").read_text()
+        scheduling = (root / "docs/scheduling.md").read_text(encoding="utf-8")
         self.assertIn("does not invalidate acknowledgement of an event already delivered", scheduling)
         self.assertIn("current source eligibility is required for every new delivery", scheduling)
         self.assertNotIn("finish boundary additionally rejects a CI token", scheduling)
-        operations = " ".join((root / "docs/operations.md").read_text().split())
+        operations = " ".join(
+            (root / "docs/operations.md").read_text(encoding="utf-8").split())
         self.assertIn("frozen role/token/record-digest manifest", operations)
         self.assertIn("even if the waiter's revision, holder or wait changes", operations)
         self.assertIn("current source eligibility gates every new delivery", operations)
