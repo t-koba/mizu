@@ -1903,6 +1903,51 @@ class UnittestTimingEvidenceTests(unittest.TestCase):
             self.assertEqual(raw.count(TimingTest(method).id()), 1)
         self.assertNotIn(str(ROOT), raw)
 
+    def test_pair_reservation_rejects_start_if_worst_valid_stop_would_not_fit(self):
+        class TimingTest(unittest.TestCase):
+            def runTest(self):
+                pass
+
+        test = TimingTest()
+        test_id = CHILD.stable_test_id(test)
+        start = {'test': test_id, 't': 10000.001}
+        old_stop_bound = {'t': CHILD.TIMING_MAX_SECONDS}
+        largest_stop = {'t': 99999.999}
+
+        def encoded_size(record):
+            line = json.dumps(record, separators=(',', ':'), allow_nan=False) + '\n'
+            return len(line.encode('utf-8'))
+
+        old_byte_limit = encoded_size(start) + encoded_size(old_stop_bound)
+        self.assertEqual(encoded_size(largest_stop), encoded_size(old_stop_bound) + 1)
+
+        def write_pair(byte_limit, path):
+            ticks = iter((10000.001, 99999.999))
+            with path.open('w', encoding='utf-8', newline='\n') as timing, \
+                    mock.patch.object(CHILD, 'TIMING_SIDECAR_MAX_BYTES', byte_limit), \
+                    mock.patch.object(CHILD.time, 'monotonic', side_effect=lambda: next(ticks)):
+                result = CHILD.SafeTextTestResult(
+                    io.StringIO(), False, 0, sidecar=io.StringIO(), timing=timing,
+                    timing_origin=0.0)
+                result.startTest(test)
+                result.stopTest(test)
+            self.assertEqual(result.testsRun, 1)
+
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / 'timings.jsonl'
+            # The exact old budget cannot fit the entire pair. Refuse the
+            # start instead of emitting a row that later looks unfinished.
+            write_pair(old_byte_limit, path)
+            self.assertEqual(path.read_bytes(), b'')
+            self.assertEqual(CHECK.parse_unittest_timings(path, elapsed_seconds=100000.0), [])
+
+            # One extra byte covers the actual maximum-width stop offset.
+            write_pair(old_byte_limit + 1, path)
+            self.assertEqual(path.stat().st_size, old_byte_limit + 1)
+            self.assertEqual(CHECK.parse_unittest_timings(path, elapsed_seconds=100000.0),
+                             [{'test': test_id, 'duration_seconds': 89999.998,
+                               'completed': True}])
+
     def test_partial_unfinished_entry_survives_kill(self):
         with tempfile.TemporaryDirectory() as temporary:
             path = Path(temporary) / 'timings.jsonl'

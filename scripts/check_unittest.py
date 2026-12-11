@@ -385,8 +385,10 @@ class SafeTextTestResult(unittest.TextTestResult):
                 moment = round(now - self._timing_base, 3)
                 record = {'test': stable_test_id(test), 't': moment}
                 # The ID is written once per pair. Reserve the compact stop
-                # record with its worst-case duration before admitting a start.
-                stop = {'t': TIMING_MAX_SECONDS}
+                # record with its widest valid offset before admitting a start.
+                # The largest three-decimal offset below the bound is one
+                # JSON byte longer than the bound itself (99999.999 vs 100000.0).
+                stop = {'t': TIMING_MAX_SECONDS - 0.001}
                 pair_bytes = sum(len((json.dumps(r, separators=(',', ':'),
                                                  allow_nan=False) + '\n').encode('utf-8'))
                                  for r in (record, stop))
