@@ -1,5 +1,6 @@
 /** Focused compaction-summary hook contracts. No inference, no network: mocks only. */
 import test from 'node:test';
+import { compactionSummaryOptions } from '../adapters/pi-durable/launcher.mjs';
 import assert from 'node:assert/strict';
 import { extensionFactories } from '../adapters/pi/extension-factories.mjs';
 import {
@@ -17,6 +18,7 @@ import {
   DEFAULT_COMPACTION_SUMMARY_INSTRUCTIONS as durableDefault,
   MAX_COMPACTION_SUMMARY_INSTRUCTIONS_CHARS as durableMax,
   resolveCompactionSummaryInstructions as durableResolve,
+  validateCompactionSummaryInstructions as durableValidate,
   isValidSummaryText as durableValid,
   extractSummaryText as durableExtract,
   buildCompactionPrompt as durablePrompt,
@@ -218,6 +220,35 @@ test('pi handler supplies custom summary through metered registry, falls back ot
   await handler({ ...event, customInstructions: 'extra detail' }, { model, modelRegistry: manualRegistry });
   assert.match(manualCalls[0].systemPrompt, /Custom focus\./);
   assert.match(manualCalls[0].systemPrompt, /extra detail/);
+});
+
+test('durable launcher config composes with one hook expansion at the configured maximum', async () => {
+  const configured = 'x'.repeat(durableMax);
+  for (const cfg of [
+    { compactionSummaryInstructions: configured },
+    {},
+  ]) {
+    const options = compactionSummaryOptions(cfg);
+    assert.equal(options.instructions, cfg.compactionSummaryInstructions);
+    let prompt;
+    const hookFn = durableHook({ model: { provider: 'p', id: 'm' }, ...options });
+    const result = await hookFn(
+      { messages: [{ role: 'user', content: 'history' }] },
+      { models: { async completeSimple(_model, context) {
+        prompt = context.messages[0].content;
+        return { stopReason: 'stop', content: [{ type: 'text', text: 'summary' }] };
+      } } },
+      { telemetry: undefined },
+    );
+    assert.deepEqual(result, { kind: 'summary', summary: 'summary' });
+    assert.equal(prompt.split(durableDefault).length - 1, 1);
+    if (cfg.compactionSummaryInstructions) {
+      assert.equal(prompt.split('Additional focus (it does not override the required structure or provenance rules above):').length - 1, 1);
+      assert.ok(prompt.endsWith(configured));
+    } else {
+      assert.doesNotMatch(prompt, /Additional focus/);
+    }
+  }
 });
 
 test('durable hook supplies custom summary through metered models, falls back otherwise', async () => {

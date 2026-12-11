@@ -37,10 +37,18 @@ import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import { AssistantEntry, CompactionTask, createRegistry, defineExtension, defineTool, DEFAULT_COMPACTION_POLICY, Harness, hook } from '@earendil-works/pi-durable';
 import { openNodeSqliteStorage } from '@earendil-works/pi-durable/storage/sqlite/node';
 import { request, typeSchema } from './bridge-client.mjs';
-import { createBeforeCompactHook, resolveCompactionSummaryInstructions } from './compaction-summary.mjs';
+import { createBeforeCompactHook, validateCompactionSummaryInstructions } from './compaction-summary.mjs';
 
 const CONTRACT_EXPORTS = ['Harness', 'createRegistry', 'defineExtension', 'defineTool', 'openNodeSqliteStorage', 'ModelRuntime', 'serializeConversation', 'hook', 'CompactionTask', 'DEFAULT_COMPACTION_POLICY'];
 const MAX_SETTLEMENT_DETAIL_CHARS = 4000;
+
+/** Validate config early and preserve the raw focus for one expansion in the hook. */
+export function compactionSummaryOptions(cfg) {
+  return {
+    instructions: validateCompactionSummaryInstructions(cfg.compactionSummaryInstructions),
+    reserveTokens: cfg.compaction?.reserveTokens ?? DEFAULT_COMPACTION_POLICY.reserveTokens,
+  };
+}
 // Mirrors the host's MAX_CHECK_STEER_* bounds. The launcher revalidates the
 // bridge response before turning any notification into a durable input, so a
 // malformed or oversized reply can never reach the model as an unchecked
@@ -463,8 +471,7 @@ async function runOnce(cfg) {
   // auth work. The beforeCompact hook below supplies the custom
   // model-written summary through the metered models and falls back to the
   // built-in summarizer on any doubt.
-  const compactionSummaryInstructions =
-    resolveCompactionSummaryInstructions(cfg.compactionSummaryInstructions);
+  const summaryOptions = compactionSummaryOptions(cfg);
   if (cfg.engine_tools?.length) throw new Error('Native host tools bypass the OCI bridge');
   const extensionResourcesConfigured = hasExtensionResources(cfg);
   if (cfg.resources?.length && !extensionResourcesConfigured) {
@@ -560,8 +567,7 @@ async function runOnce(cfg) {
   registry.install(defineExtension({ name: 'mizu', tools }));
   registry.install(defineExtension({ name: 'mizu-compaction-summary',
     hooks: [hook(CompactionTask, { beforeCompact: createBeforeCompactHook({
-      model, thinkingLevel: cfg.thinkingLevel, instructions: compactionSummaryInstructions,
-      reserveTokens: cfg.compaction?.reserveTokens ?? DEFAULT_COMPACTION_POLICY.reserveTokens }) })] }));
+      model, thinkingLevel: cfg.thinkingLevel, ...summaryOptions }) })] }));
 
   const storage = await openNodeSqliteStorage(cfg.store);
   const context = BACKGROUND_CONTEXT;
