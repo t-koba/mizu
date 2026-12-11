@@ -181,8 +181,10 @@ explicitly with a cursor.
   the same unchanged stub does not wake repeatedly. A handoff that records
   other body deliveries leaves remaining stubs eligible for ordinary draining.
   A notice never counts as delivery, is retired with its message, and a later
-  body handoff or read supersedes it. Openings prioritize pending messages
-  without valid notices; noticed stubs remain pending and are shown when no
+  body handoff or read supersedes it. Its canonical record is bounded to 512
+  bytes; invalid or oversized notices cannot suppress the pending stub.
+  Openings prioritize pending messages without valid notices; noticed stubs
+  remain pending and are shown when no
   unnotified message takes the bounded view, or can be retrieved by exact id.
   A question needs no
   waking queue for its answer to reach whoever asked.

@@ -719,6 +719,9 @@ DECLARATIONS = {
         'DEFAULT_OPERATION_RETAIN_DAYS': (
             '30', 'configured policy',
             'kernel queues / operation retention is independent of body retention'),
+        'MAX_PROMPT_NOTICE_BYTES': (
+            '512', 'format',
+            'kernel queues / fixed canonical-JSON envelope bound for exact-digest prompt-budget retrieval notices'),
         'INTEGER_LIMIT': (
             '(1 << 63) - 1', 'format',
             'kernel queues / TOML signed-64-bit integer representation ceiling for declared fields'),
