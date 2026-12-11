@@ -33,6 +33,8 @@ def valid_pin(nonce='a', uid=None):
 
 class CreateAdapterTests(unittest.TestCase):
     def setUp(self):
+        if not hasattr(os, 'getuid'):
+            self.skipTest('User-manager binding fixture requires a POSIX uid')
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name).resolve()
