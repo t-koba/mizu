@@ -707,20 +707,32 @@ def _valid_timing_seconds(value) -> bool:
             and 0.0 <= value <= TIMING_MAX_SECONDS)
 
 
-def parse_unittest_timings(sidecar: Path, *, elapsed_seconds: float) -> list:
-    """Read only the child's timing JSONL into sanitized per-test evidence.
+def _unittest_timing_expected_count(phases):
+    """Return the reported unittest run count when the child supplied one."""
+    if not isinstance(phases, (list, tuple)):
+        return None
+    for phase in phases:
+        if not isinstance(phase, dict) or phase.get('name') != 'python-unit-and-contract-tests':
+            continue
+        tests = phase.get('tests')
+        count = tests.get('run') if isinstance(tests, dict) else None
+        if type(count) is int and count >= 0:
+            return count
+    return None
 
-    The private, run-local timing sidecar holds start/stop records keyed only
-    by stable test ID with monotonic offsets (see
-    check_unittest.py). No test output, arguments, or exception values are
-    ever recorded. Parsing is bounded (1,000,000 bytes, 20000 lines/tests) and
-    validated: malformed lines are skipped, missing/empty/oversized inputs
-    yield an empty list. A start without a matching stop yields an unfinished
-    entry with elapsed duration at child exit/timeout and completed False.
-    Times are offsets from the parent-supplied system-wide monotonic origin;
-    no absolute timestamps are exported. Invalid elapsed durations are omitted.
-    This never governs the gate outcome; failures remain decided by the failure
-    sidecar and exit status alone.
+
+def parse_unittest_timings(sidecar: Path, *, elapsed_seconds: float) -> list:
+    """Read the bounded child JSONL into sanitized per-test timing evidence.
+
+    A start row carries one stable ID and monotonic offset; its following stop
+    row carries only the monotonic offset. Unittest executes tests serially, so
+    rows pair in order and the parent derives durations without repeated IDs.
+    A final unmatched start yields
+    an unfinished entry at child exit/timeout. No test output, arguments, or
+    exception values are recorded. Malformed lines are skipped, missing,
+    empty or oversized inputs yield no evidence, and invalid durations are
+    omitted. This never governs the gate outcome; failures remain decided by
+    the failure sidecar and exit status alone.
     """
     try:
         with sidecar.open('rb') as stream:
@@ -733,6 +745,7 @@ def parse_unittest_timings(sidecar: Path, *, elapsed_seconds: float) -> list:
         ordered: list = []
         index_by_test: dict = {}
         start_times: dict = {}
+        active_test = None
         for line in lines:
             if not line.strip():
                 continue
@@ -742,37 +755,28 @@ def parse_unittest_timings(sidecar: Path, *, elapsed_seconds: float) -> list:
                 continue
             if not isinstance(record, dict):
                 continue
-            event = record.get('event')
-            if event == 'start':
-                if set(record) != {'test', 'event', 't'}:
-                    continue
+            if set(record) == {'test', 't'}:
                 test, moment = record['test'], record['t']
                 if not _valid_timing_test(test) or not _valid_timing_seconds(moment):
                     continue
-                if test in index_by_test:
-                    continue
-                if len(ordered) >= TIMING_SIDECAR_MAX_TESTS:
+                if test in index_by_test or len(ordered) >= TIMING_SIDECAR_MAX_TESTS:
                     continue
                 index_by_test[test] = len(ordered)
                 start_times[test] = float(moment)
                 ordered.append({'test': test, 'duration_seconds': None, 'completed': False})
-            elif event == 'stop':
-                if set(record) != {'test', 'event', 't'}:
+                active_test = test
+            elif set(record) == {'t'}:
+                moment = record['t']
+                if active_test is None or not _valid_timing_seconds(moment):
                     continue
-                test, moment = record['test'], record['t']
-                if not _valid_timing_test(test) or not _valid_timing_seconds(moment):
+                duration = float(moment) - start_times[active_test]
+                if not _valid_timing_seconds(duration):
                     continue
-                if test not in start_times:
-                    continue
-                delta = float(moment) - start_times[test]
-                if not _valid_timing_seconds(delta):
-                    continue
-                entry = ordered[index_by_test[test]]
-                entry['duration_seconds'] = round(delta, 3)
+                entry = ordered[index_by_test[active_test]]
+                entry['duration_seconds'] = round(duration, 3)
                 entry['completed'] = True
-                start_times.pop(test)
-            else:
-                continue
+                start_times.pop(active_test, None)
+                active_test = None
         for entry in ordered:
             if not entry['completed']:
                 delta = elapsed_seconds - start_times[entry['test']]
@@ -861,8 +865,13 @@ def _timing_log_summary(payload: dict, *, stopped_early: bool = False) -> str:
     percentiles = summary.get('completed_duration_percentiles_seconds')
     if not isinstance(percentiles, dict):
         percentiles = {}
-    parts = [f'test timings ({state}): {completed}/{recorded} tests completed'
-             f" in {seconds(payload.get('unittest_elapsed_seconds'))}",
+    expected = _unittest_timing_expected_count(payload.get('phases'))
+    denominator = expected if expected is not None else recorded
+    headline = f'test timings ({state}): {completed}/{denominator} tests completed'
+    if expected is not None:
+        headline += f'; {recorded}/{expected} tests recorded'
+    headline += f" in {seconds(payload.get('unittest_elapsed_seconds'))}"
+    parts = [headline,
              f"p50={seconds(percentiles.get('p50'))} p95={seconds(percentiles.get('p95'))}"]
     rows = []
     slowest = summary.get('slowest_tests')
@@ -1014,6 +1023,11 @@ def write_timings_artifact(path: Path, *, tests: list, status: str, exit_code: i
                  and _valid_timing_seconds(entry.get('duration_seconds'))
                  and type(entry.get('completed')) is bool]
         sanitized_phases, phases_expected = _sanitize_timing_phases(phases)
+        expected_tests = _unittest_timing_expected_count(sanitized_phases)
+        if (collection_state == 'complete'
+                and ((expected_tests is not None and len(valid) != expected_tests)
+                     or (reason == 'timeout' and expected_tests is None))):
+            collection_state = 'partial'
         payload = {'suite': 'test-timings', 'schema_version': 2,
                    'source_sha256': source_sha,
                    'mizu_version': __version__,
@@ -1624,8 +1638,8 @@ def main():
     # diagnosis. Samples remain diagnostic, not bounds.
     # The child owns structured exception metadata. Its failure sidecar is private
     # and deleted even on timeout; no failure/timeout details parse raw output.
-    # The timing sidecar is likewise private and run-local, flushed per test so
-    # a killed child still leaves a partial unfinished entry. Timings are
+    # The timing sidecar is likewise private and run-local, flushed per event
+    # so a killed child still leaves a partial unfinished entry. Timings are
     # evidence only: parsing is bounded/validated and never governs the gate.
     # The dedicated test-timings artifact (sanitized per-test IDs,
     # durations/completion, a bounded hotspot summary, and bounded sanitized

@@ -63,6 +63,34 @@ class TestIdShardTests(unittest.TestCase):
         cases = list(CHILD.test_cases(suite))
         ids = [CHILD.stable_test_id(test) for test in cases]
         canons = [CHILD.canonical_case_identity(test) for test in cases]
+        # Exercise the real timing writer and parser against every discovered
+        # required-gate ID without executing any test method. This is a
+        # deterministic byte-budget regression for the maintained examples.
+        with tempfile.TemporaryDirectory() as temporary:
+            timing_path = Path(temporary) / 'timings.jsonl'
+            ticks = [0]
+
+            def monotonic():
+                ticks[0] += 1
+                return ticks[0] / 1000
+
+            with timing_path.open('w', encoding='utf-8', newline='\n') as timing, \
+                    mock.patch.object(CHILD.time, 'monotonic', side_effect=monotonic):
+                result = CHILD.SafeTextTestResult(
+                    io.StringIO(), False, 0, sidecar=io.StringIO(), timing=timing,
+                    timing_origin=0.0)
+                for test in cases:
+                    result.startTest(test)
+                    result.stopTest(test)
+            self.assertEqual(result.testsRun, len(ids))
+            self.assertLessEqual(timing_path.stat().st_size,
+                                 CHILD.TIMING_SIDECAR_MAX_BYTES)
+            timing_records = CHECK.parse_unittest_timings(
+                timing_path, elapsed_seconds=100.0)
+            self.assertEqual([record['test'] for record in timing_records], ids)
+            self.assertTrue(all(record['completed'] for record in timing_records))
+            self.assertEqual(len(timing_path.read_text(encoding='utf-8').splitlines()),
+                             2 * len(ids))
         change_view_ids = [identifier for identifier in ids
                            if identifier.startswith('test_work_view_changes.')]
         expected_change_view_ids = [

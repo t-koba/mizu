@@ -1641,6 +1641,24 @@ class UnittestTimingEvidenceTests(unittest.TestCase):
         self.assertNotIn('sample.Suite.test_0034', line)
         self.assertLessEqual(len(line), CHECK.TIMING_LOG_MAX_CHARS)
 
+    def test_missing_timing_records_are_reported_as_partial(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            artifact = Path(temporary) / 'test-timings.json'
+            stderr = io.StringIO()
+            with redirect_stderr(stderr):
+                CHECK.write_timings_artifact(
+                    artifact,
+                    tests=[{'test': 'sample.Suite.test_one',
+                            'duration_seconds': 0.5, 'completed': True}],
+                    status='pass', exit_code=0, elapsed_seconds=1.0,
+                    phases=[{'name': 'python-unit-and-contract-tests',
+                             'status': 'pass',
+                             'tests': {'run': 2, 'failed': 0, 'skipped': 0}}])
+            payload = json.loads(artifact.read_text(encoding='utf-8'))
+        self.assertEqual(payload['collection_state'], 'partial')
+        self.assertIn('test timings (partial): 1/2 tests completed; 1/2 tests recorded',
+                      stderr.getvalue())
+
     def test_log_summary_marks_a_fail_fast_stop(self):
         tests = [{'test': 'sample.Suite.test_fail', 'duration_seconds': 1.5,
                   'completed': True}]
@@ -1877,21 +1895,21 @@ class UnittestTimingEvidenceTests(unittest.TestCase):
             self.assertLessEqual(entry['duration_seconds'], 100000.0)
         self.assertLessEqual(by_test[TimingTest('test_fast').id()]['duration_seconds'],
                              by_test[TimingTest('test_slow').id()]['duration_seconds'] + 5.0)
-        # Value-free: only IDs, events, monotonic numbers.
-        for line in raw.splitlines():
-            record = json.loads(line)
-            self.assertEqual(set(record), {'test', 'event', 't'})
+        # Value-free: one stable ID per pair and monotonic start/stop offsets.
+        records = [json.loads(line) for line in raw.splitlines()]
+        self.assertEqual([set(record) for record in records],
+                         [{'test', 't'}, {'t'}, {'test', 't'}, {'t'}])
+        for method in ('test_fast', 'test_slow'):
+            self.assertEqual(raw.count(TimingTest(method).id()), 1)
         self.assertNotIn(str(ROOT), raw)
 
     def test_partial_unfinished_entry_survives_kill(self):
         with tempfile.TemporaryDirectory() as temporary:
             path = Path(temporary) / 'timings.jsonl'
             path.write_text(
-                json.dumps({'test': 'tests.TimingTests.test_done', 'event': 'start', 't': 0.0}) + '\n'
-                + json.dumps({'test': 'tests.TimingTests.test_done', 'event': 'stop',
-                              't': 0.02}) + '\n'
-                + json.dumps({'test': 'tests.TimingTests.test_killed', 'event': 'start',
-                              't': 0.03}) + '\n',
+                json.dumps({'test': 'tests.TimingTests.test_done', 't': 0.0}) + '\n'
+                + json.dumps({'t': 0.02}) + '\n'
+                + json.dumps({'test': 'tests.TimingTests.test_killed', 't': 0.03}) + '\n',
                 encoding='utf-8')
             parsed = CHECK.parse_unittest_timings(path, elapsed_seconds=10.0)
         self.assertEqual(len(parsed), 2)
@@ -1912,26 +1930,20 @@ class UnittestTimingEvidenceTests(unittest.TestCase):
             path.write_text('\n' * 20001, encoding='utf-8')
             self.assertEqual(CHECK.parse_unittest_timings(path, elapsed_seconds=10.0), [])
             # Malformed and unsafe lines are skipped; valid ones survive sanitized.
-            good_start = json.dumps({'test': 'tests.RealTests.test_ok', 'event': 'start', 't': 1.0})
-            good_stop = json.dumps({'test': 'tests.RealTests.test_ok', 'event': 'stop',
-                                    't': 1.5})
+            good_start = json.dumps({'test': 'tests.RealTests.test_ok', 't': 1.0})
+            good_stop = json.dumps({'t': 1.5})
             bad_lines = [
                 '{malformed',
-                json.dumps({'test': '/synthetic-private-host/test', 'event': 'start', 't': 0.0}),
-                json.dumps({'test': 'tests.RealTests.test_ok (fixture_value)', 'event': 'start', 't': 0.0}),
-                json.dumps({'test': 'tests.RealTests.test_ok', 'event': 'start',
-                            't': 'raw_fixture_value'}),
-                json.dumps({'test': 'tests.RealTests.test_ok', 'event': 'stop',
-                            't': 1.5, 'duration': 'fixture_value'}),
-                json.dumps({'test': 'tests.RealTests.test_ok', 'event': 'stop',
-                            't': 1.5, 'duration': True}),
-                json.dumps({'test': 'tests.RealTests.test_ok', 'event': 'stop',
-                            't': float('inf'), 'duration': 0.1}),
-                json.dumps({'test': 'tests.RealTests.test_ok', 'event': 'start',
-                            't': -1.0, 'extra': 'fixture_value'}),
-                json.dumps({'test': 'tests.RealTests.test_bad', 'event': 'stop',
-                            't': 2.0, 'duration': 200000.0}),
-                json.dumps({'test': '../tests/test_check_offline.py', 'event': 'start', 't': 0.0}),
+                json.dumps({'test': '/synthetic-private-host/test', 't': 0.0}),
+                json.dumps({'test': 'tests.RealTests.test_ok (fixture_value)', 't': 0.0}),
+                json.dumps({'test': 'tests.RealTests.test_ok', 't': 'raw_fixture_value'}),
+                json.dumps({'t': 'fixture_value'}),
+                json.dumps({'t': True}),
+                json.dumps({'t': float('inf')}),
+                json.dumps({'test': 'tests.RealTests.test_ok', 't': -1.0,
+                            'extra': 'fixture_value'}),
+                json.dumps({'t': 200000.0, 'extra': 'fixture_value'}),
+                json.dumps({'test': '../tests/test_check_offline.py', 't': 0.0}),
                 '[]',
             ]
             path.write_text('\n'.join([good_start] + bad_lines + [good_stop]) + '\n', encoding='utf-8')
@@ -1957,16 +1969,16 @@ class UnittestTimingEvidenceTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             path = Path(temporary) / 'timings.jsonl'
             test_id = 'tests.RealTests.test_ok'
-            start = {'test': test_id, 'event': 'start', 't': 1.0}
-            for moment in (0.5, 100001.0, float('nan')):
+            start = {'test': test_id, 't': 1.0}
+            for moment in (-0.5, 100001.0, float('nan')):
                 with self.subTest(moment=moment):
-                    stop = {'test': test_id, 'event': 'stop', 't': moment}
+                    stop = {'t': moment}
                     path.write_text(json.dumps(start) + '\n' + json.dumps(stop) + '\n',
                                     encoding='utf-8')
                     self.assertEqual(CHECK.parse_unittest_timings(path, elapsed_seconds=3.0),
                                      [{'test': test_id, 'completed': False,
                                        'duration_seconds': 2.0}])
-            valid_stop = {'test': test_id, 'event': 'stop', 't': 2.0}
+            valid_stop = {'t': 2.0}
             path.write_text(json.dumps(start) + '\n' + json.dumps(valid_stop) + '\n',
                             encoding='utf-8')
             self.assertEqual(CHECK.parse_unittest_timings(path, elapsed_seconds=3.0),
@@ -1988,7 +2000,7 @@ class UnittestTimingEvidenceTests(unittest.TestCase):
                 self.index = index
 
             def id(self):
-                return f'tests.GrowthTests.test_{self.index}_' + 'x' * 400
+                return f'tests.GrowthTests.test_{self.index}_' + 'x' * 470
 
             def runTest(self):
                 pass
@@ -2205,12 +2217,10 @@ class UnittestTimingEvidenceTests(unittest.TestCase):
             sidecar = Path(temporary) / 'timings.jsonl'
             artifact = Path(temporary) / 'test-timings.json'
             sidecar.write_text(
-                json.dumps({'test': 'tests.RealTests.test_done', 'event': 'start', 't': 0.0})
+                json.dumps({'test': 'tests.RealTests.test_done', 't': 0.0})
                 + '\n'
-                + json.dumps({'test': 'tests.RealTests.test_done', 'event': 'stop',
-                              't': 0.5}) + '\n'
-                + json.dumps({'test': 'tests.RealTests.test_hung', 'event': 'start',
-                              't': 0.6}) + '\n',
+                + json.dumps({'t': 0.5}) + '\n'
+                + json.dumps({'test': 'tests.RealTests.test_hung', 't': 0.6}) + '\n',
                 encoding='utf-8')
             parsed = CHECK.parse_unittest_timings(sidecar, elapsed_seconds=8.0)
             CHECK.write_timings_artifact(artifact, tests=parsed, status='fail', exit_code=1,
@@ -2309,7 +2319,7 @@ class UnittestTimingEvidenceTests(unittest.TestCase):
         self.assertIn('--test-timings private-validation/test-timings.json', gate)
 
     def test_timings_artifact_survives_timeout_with_only_evidence(self):
-        raw = ('test_sample.SampleTests.test_slow ... ok\nRan 1 test in 0.1s\nOK\n')
+        raw = ('test_sample.SampleTests.test_slow ... ok\nRan 2 tests in 0.1s\nOK\n')
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             report = root / 'report.json'
@@ -2323,12 +2333,10 @@ class UnittestTimingEvidenceTests(unittest.TestCase):
                     self.failure_path = Path(command[3])
                     self.timing_path = Path(command[4])
                     self.timing_path.write_text(
-                        json.dumps({'test': 'tests.RealTests.test_done', 'event': 'start', 't': 0.0})
+                        json.dumps({'test': 'tests.RealTests.test_done', 't': 0.0})
                         + '\n'
-                        + json.dumps({'test': 'tests.RealTests.test_done', 'event': 'stop',
-                                      't': 0.5}) + '\n'
-                        + json.dumps({'test': 'tests.RealTests.test_hung', 'event': 'start',
-                                      't': 0.6}) + '\n',
+                        + json.dumps({'t': 0.5}) + '\n'
+                        + json.dumps({'test': 'tests.RealTests.test_hung', 't': 0.6}) + '\n',
                         encoding='utf-8')
 
                 def wait(self, timeout):
@@ -2417,10 +2425,8 @@ class UnittestTimingEvidenceTests(unittest.TestCase):
                     self.stdout = io.StringIO(raw)
                     if len(command) > 4:
                         Path(command[4]).write_text(
-                            json.dumps({'test': 'tests.RealTests.test_done',
-                                        'event': 'start', 't': 0.0}) + '\n'
-                            + json.dumps({'test': 'tests.RealTests.test_done',
-                                          'event': 'stop', 't': 0.5}) + '\n',
+                            json.dumps({'test': 'tests.RealTests.test_done', 't': 0.0}) + '\n'
+                            + json.dumps({'t': 0.5}) + '\n',
                             encoding='utf-8')
 
                 def wait(self, timeout=None):

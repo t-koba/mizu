@@ -196,30 +196,37 @@ python scripts/check.py --test-timings private-validation/test-timings.json
 
 Ordinary local `python3 scripts/check.py` creates no timing artifact. The child
 (`scripts/check_unittest.py`) flushes a value-free temporary JSONL sidecar per
-test: stable test ID, start/stop event, and monotonic offset only; the parent
-derives durations. Parent and child share a system-wide monotonic clock origin (Python 3.11+ on supported
-platforms); absolute clock values are never exported. An unmatched start records
-elapsed duration at child exit or timeout, before process cleanup, with
-`completed: false`; completed entries use the matching start-to-stop duration.
-Malformed/unmatched stops and invalid durations are ignored.
+event: a start row with stable ID and monotonic offset, then a stop row with
+offset only. The serial runner lets the parent pair rows and derive duration
+without repeating each ID. Parent and child share a system-wide monotonic clock
+origin (Python 3.11+ on supported platforms); absolute clock values are never
+exported. An unmatched start records elapsed duration at child exit or timeout,
+before process cleanup, with `completed: false`; completed entries use the
+matching start-to-stop duration. Malformed/unmatched stops and invalid durations
+are ignored.
 
 Writer and parser share bounds of 1,000,000 bytes, 20,000 lines/tests and
-100,000 seconds per offset/duration. The writer reserves each start/stop pair
-before admission and stops collecting when full, preserving the parseable prefix
-rather than growing past the parser's cap. Malformed lines are skipped; missing,
-empty or oversized sidecars yield no timing entries. Collection, parsing and
-artifact writing are best-effort diagnostics only, never a test pass/failure
-signal. There is no retry protocol; temporary sidecars are removed after use.
+100,000 seconds per offset/duration. The writer reserves both rows, including
+the worst-case stop offset, before admitting a start, and stops collecting at
+the bound rather than growing past the parser's cap. Malformed lines are
+skipped; missing, empty or oversized
+sidecars yield no timing entries. When the reported unittest run count differs
+from recorded timing rows, the final summary is marked partial and the diagnostic
+line names the recorded/expected counts; a timeout before a run count is known
+is also partial. Collection, parsing and artifact writing are best-effort
+diagnostics only, never a test pass/failure signal. There is no retry protocol;
+temporary sidecars are removed after use.
 
-`--test-timings <path>` now writes a **schema 2 summary** at that path and
+`--test-timings <path>` writes a **schema 2 summary** at that path and
 **schema 1 detail pages** in the sibling `<path>.d/` directory (for example,
 `test-timings.json.d/`). The summary retains suite/runtime versions, platform,
 the `source_sha256` calculated by the gate's source-manifest implementation,
 child timeout, elapsed time, status, and nullable exit code. A killed child has
 `unittest_reason: "timeout"` and `unittest_exit_code: null`, not a fabricated
 process exit code. `collection_state` is `partial` for the early write after
-unittest collection and `complete` only after all gate phases return; this is
-not a claim that the suite passed or that every test finished.
+unittest collection or a final coverage mismatch, and `complete` only after all
+gate phases return with the reported tests represented; this is not a claim that
+the suite passed or that every test finished.
 
 The summary contains recorded/completed counts, completed-duration totals and
 percentiles, up to 20 slowest test records and 20 unfinished IDs, and sanitized
@@ -230,13 +237,13 @@ more than 200 sets `artifact_status: "overflow"`, never complete evidence. There
 tails or diagnostics. Do not substitute the general `offline.json` receipt.
 
 Whenever the timing payload is built, the gate also writes one bounded diagnostic line
-to stderr, for example `test timings (complete): 2176/2180 tests completed in
-963.209s; p50=0.031s p95=0.402s; slowest: <id> <seconds>s, ...`. It repeats the
-sanitized counts, elapsed/percentile seconds and at most five slowest test IDs, capped
-at 2,000 characters with an explicit truncation marker, and appears once for the early
-partial write and once for the final complete write. The log line exists because job
-logs are the channel that survives when artifact retrieval is unavailable; it is
-diagnostic only and never changes the gate outcome.
+to stderr, for example `test timings (partial): 3746/6596 tests completed; 3746/6596
+tests recorded in 963.209s; p50=0.031s p95=0.402s; slowest: <id> <seconds>s, ...`.
+It repeats the sanitized counts, elapsed/percentile seconds and at most five slowest
+test IDs, capped at 2,000 characters with an explicit truncation marker, and appears
+once for the early partial write and once for the final artifact. The log line exists
+because job logs are the channel that survives when artifact retrieval is unavailable;
+it is diagnostic only and never changes the gate outcome.
 
 
 Detail pages contain `suite: "test-timing-details"`, `schema_version: 1`, the

@@ -9,11 +9,12 @@ innermost real repository-relative frame (path/line, or null/null).
 Only the exact missing-wrapper-trace test may also supply its validated, closed
 fixture diagnostic schema. Other notes, exception values, chains, source lines
 and locals are never formatted.
-The timing sidecar (optional second argv) holds one start line and one stop
-line per test, keyed only by stable test ID with monotonic offsets; the parent
-derives durations.
+The timing sidecar (optional second argv) holds a start line with the stable
+test ID and monotonic offset, then a compact stop line with offset only.
+Unittest runs one test at a time, so the parent pairs these records in order
+and derives duration; a killed child leaves its last start unfinished.
 The optional third argv supplies the parent monotonic origin (the clock is
-system-wide on supported Python/platforms). Only relative offsets leave here.
+system-wide on supported Python/platforms). Only relative timing values leave here.
 No test output, arguments, or exception values are recorded there either.
 Both sidecars are local to this run, not artifacts or retry protocols; the
 parent bounds/validates them and fails generically when failures cannot be
@@ -363,7 +364,7 @@ class SafeTextTestResult(unittest.TextTestResult):
         if self.timing is None:
             return
         try:
-            line = json.dumps(record) + '\n'
+            line = json.dumps(record, separators=(',', ':'), allow_nan=False) + '\n'
             size = len(line.encode('utf-8'))
             if (self._timing_bytes + size > TIMING_SIDECAR_MAX_BYTES
                     or self._timing_lines >= TIMING_SIDECAR_MAX_LINES):
@@ -382,11 +383,12 @@ class SafeTextTestResult(unittest.TextTestResult):
             try:
                 now = time.monotonic()
                 moment = round(now - self._timing_base, 3)
-                record = {'test': stable_test_id(test), 'event': 'start', 't': moment}
-                # Reserve the entire start/stop pair before writing either.
-                # This also bounds bytes on disk, not just parent memory.
-                stop = dict(record, event='stop', t=TIMING_MAX_SECONDS)
-                pair_bytes = sum(len((json.dumps(r) + '\n').encode('utf-8'))
+                record = {'test': stable_test_id(test), 't': moment}
+                # The ID is written once per pair. Reserve the compact stop
+                # record with its worst-case duration before admitting a start.
+                stop = {'t': TIMING_MAX_SECONDS}
+                pair_bytes = sum(len((json.dumps(r, separators=(',', ':'),
+                                                 allow_nan=False) + '\n').encode('utf-8'))
                                  for r in (record, stop))
                 if (not 0 <= moment <= TIMING_MAX_SECONDS
                         or self._timing_tests >= TIMING_SIDECAR_MAX_TESTS
@@ -402,10 +404,9 @@ class SafeTextTestResult(unittest.TextTestResult):
     def stopTest(self, test):
         try:
             if self.timing is not None:
-                now = time.monotonic()
-                self._timing_write({'test': stable_test_id(test),
-                                    'event': 'stop',
-                                    't': round(now - self._timing_base, 3)})
+                moment = round(time.monotonic() - self._timing_base, 3)
+                if 0.0 <= moment <= TIMING_MAX_SECONDS:
+                    self._timing_write({'t': moment})
         except (OSError, ValueError):
             self.timing = None
         super().stopTest(test)
