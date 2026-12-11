@@ -385,7 +385,11 @@ class StorageReclaimTests(Fixture):
                     read_bytes.append(wrapped.total)
             return safe_read_stream(root, name, maximum, count)
 
-        tracemalloc.start()
+        already_tracing = tracemalloc.is_tracing()
+        if not already_tracing:
+            tracemalloc.start()
+        baseline, _ = tracemalloc.get_traced_memory()
+        tracemalloc.reset_peak()
         try:
             with mock.patch("mizu.snapshot.safe_read_stream", side_effect=tracked):
                 self.assertEqual(audit(self.project)["snapshots"]["skipped"], 1)
@@ -393,8 +397,9 @@ class StorageReclaimTests(Fixture):
                 result = _automatic_snapshot_gc(self.project, 2_000_000_000)
             _, peak = tracemalloc.get_traced_memory()
         finally:
-            tracemalloc.stop()
-        self.assertLess(peak, 4 * _AUDIT_JSON_BYTES)
+            if not already_tracing:
+                tracemalloc.stop()
+        self.assertLess(peak - baseline, 4 * _AUDIT_JSON_BYTES)
         self.assertEqual(result["status"], "refused", result)
         self.assertTrue(path.exists())
         self.assertTrue(read_bytes)
