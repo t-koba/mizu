@@ -1741,8 +1741,13 @@ outside_fact_digest = {type = "digest"}
         self.assertEqual(self.store.current_items(), records)
         with retired_store(self.project):
             retired = self.view("--global-delivery-audit")
+            retired_paged = self.view("--global-delivery-audit", "--pages", "1")
         self.assertEqual(retired.returncode, 0, retired.stderr)
         self.assertEqual(json.loads(retired.stdout), rendered)
+        self.assertEqual(retired_paged.returncode, 0, retired_paged.stderr)
+        retired_paged_report = json.loads(retired_paged.stdout)
+        self.assertEqual(retired_paged_report, json.loads(paged.stdout))
+        self.assertEqual(retired_paged_report["global_deliveries"]["replay_page_budget"], 1)
         next_read = queue.read("work", "operator", limit=1, unit="fixture")
         self.assertEqual([event["id"] for event in next_read["messages"]], [tail["id"]])
 
