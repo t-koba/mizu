@@ -30,7 +30,9 @@ The `acceptance.py` retained-evidence ceiling, half-envelope scope cap,
 cache-diagnostic entry cap and public invalid-producer diagnostic sample cap,
 CI observation total-row/prompt caps and wake-branch ceiling, the `ci_requests.py`
 exact request-ID display cap, and `ci_waits.py` diagnostic page caps are fixed
-safety bounds. The scope cap reserves half the receipt
+safety bounds. `input_history.py` bounds indexed page work, cursor format,
+touched-block integrity reads, and SQLite lock waits; role opt-in remains in grants.
+The scope cap reserves half the receipt
 envelope for proof metadata; the complete receipt still uses the full ceiling. The acceptance
 sample is capped at 32 rows while total/omitted report coverage and the complete
 internal exclusion set remain intact. `check_jobs.py` names its
@@ -398,6 +400,26 @@ DECLARATIONS = {
         'MAX_DIAGNOSTIC_ROWS': (
             '32', 'safety',
             'CI waits / bounded observed-check rows per diagnostic projection'),
+    },
+    'input_history.py': {
+        'MAX_LIST_LIMIT': (
+            '100', 'safety',
+            'input history / fixed maximum summaries per indexed list page'),
+        'DEFAULT_LIST_LIMIT': (
+            '32', 'mechanism',
+            'input history / default indexed summary page size within the public maximum'),
+        'MAX_CURSOR_SEQ': (
+            '9223372036854775807', 'format',
+            'input history / SQLite AUTOINCREMENT sequence fits signed 64-bit integers'),
+        'MAX_SUMMARY_BYTES': (
+            '2048', 'safety',
+            'input history / reserve per-row response budget when sizing the indexed summary query'),
+        'BLOCK_BYTES': (
+            '4096', 'mechanism',
+            'input history / fixed body-integrity block granularity for touched-block verification'),
+        'MAX_PAGE_BYTES': (
+            '8192', 'safety',
+            'input history / maximum UTF-8 body bytes returned in one read page'),
     },
     'daemon_runtime.py': {
         'QUEUE_IDENTITY_MIGRATION_RETRY_SECONDS': (
@@ -1846,6 +1868,14 @@ CALLS = {
             '0.2 if grace == 0 else 5', 'safety',
             'platform / bounded post-kill reap wait after portable termination'),
     },
+    'input_history.py': {
+        ('_connect', 'sqlite3.connect', 'timeout', 0): (
+            '5.0', 'safety', 'input history / bound SQLite lock waiting during record writes'),
+        ('list_page', 'sqlite3.connect', 'timeout', 0): (
+            '5.0', 'safety', 'input history / bound SQLite lock waiting during indexed listing'),
+        ('read_page', 'sqlite3.connect', 'timeout', 0): (
+            '5.0', 'safety', 'input history / bound SQLite lock waiting during body paging'),
+    },
     'safe_point.py': {
         ('read', 'read_json', 'max_bytes', 0): (
             '4096', 'safety', 'safe point / bounded saved-state read'),
@@ -1925,6 +1955,8 @@ PARAMETER_DEFAULTS = {
         '10', 'configured policy', 'CI waits / project [limits].wait_events_limit per-source delivery batch'),
     ('ci_waits.py', 'delivery', 'limit'): (
         '10', 'configured policy', 'CI waits / project [limits].wait_events_limit per-source delivery batch'),
+    ('input_history.py', 'read_page', 'offset'): (
+        '0', 'mechanism', 'input history / begin a new body read at the first UTF-8 byte'),
     ('fs.py', 'page', 'offset'): (
         '0', 'mechanism', 'fs / initial list projection position'),
     ('fs.py', 'page', 'limit'): (
@@ -2074,6 +2106,11 @@ RANGE_ARGUMENTS = {
         '2', 'format', 'work items / revision files begin after immutable seed revision 1'),
     ('work_items.py', 'WorkItems._iter_chain', 0, 1): (
         '2', 'format', 'work items / replay revision files begin after immutable seed revision 1'),
+    ('input_history.py', 'append', 0, 0): (
+        '3', 'mechanism',
+        'input history / retry opaque-ID allocation a fixed number of times on collisions'),
+    ('input_history.py', 'append', 0, 1): (
+        '0', 'mechanism', 'input history / start fixed-size record-block enumeration at byte zero'),
 }
 
 # (relative file, qualified scope, positional argument, occurrence):
@@ -2213,6 +2250,18 @@ SYMBOLIC_RANGE_ARGUMENTS = {
     ('work_items.py', 'WorkItems._iter_chain', 1, 1): (
         'len(revisions) + 2', 'format',
         'work items / replay every validated revision within MAX_REVISIONS'),
+    ('input_history.py', 'append', 1, 0): (
+        'size', 'mechanism',
+        'input history / walk the full body in fixed-size integrity blocks'),
+    ('input_history.py', 'append', 2, 0): (
+        'BLOCK_BYTES', 'mechanism',
+        'input history / advance record-integrity block boundaries by the fixed block size'),
+    ('input_history.py', 'read_page', 0, 0): (
+        'first_block', 'mechanism',
+        'input history / start touched-block verification at the page offset block'),
+    ('input_history.py', 'read_page', 1, 0): (
+        'last_block + 1', 'mechanism',
+        'input history / include the page end block in bounded integrity verification'),
 }
 
 # Direct numeric comparison operands at each selected file's threshold.
