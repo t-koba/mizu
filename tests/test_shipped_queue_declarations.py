@@ -163,10 +163,15 @@ class ShippedQueueDeclarations(unittest.TestCase):
                 "before cutover, only host-authored conversion messages go in `work`",
                 "use generic `queue_write` to create a native thread",
                 '`status="open"` and no holder',
-                "stable 32-hex caller id for every event and its exact predecessor `refs`",
-                "immediately follow a blocked state with its required same-revision `wait`, or a terminal closure with its same-revision `completion`, before any later event",
-                "for a `continued` split, append the edge only after its exact source transition and completion and target state exist",
-                "retry the same id, body and refs",
+                "each work event gets its own caller-supplied 32-hex message id",
+                "for each update, append one `transition` at rev+1 with a ref to the current thread tail",
+                "in archival chains, every blocked seed or transition must be followed by its same-revision `wait` before another event or the end of the thread; a doing wait is optional",
+                "a live blocked transition instead carries its normalized wait in the same message, so it never needs a companion `wait`",
+                "in an archival chain, every closing transition must be followed immediately by a same-revision `completion` receipt",
+                "a live `done` transition carries its digest-bound completion proof inline and has no separate `completion` receipt; a live `dropped` transition is itself the proof-free completion and requires a reason",
+                "the archival companion receipts described above apply only to archival chain records",
+                "append its exact outgoing lineage edge only after that transition, receipt and target state exist",
+                "retry its exact id, body and refs; the queue accepts an exact retry and refuses changed content or refs under that id",
                 "role policy chooses statuses, wait criteria and completion procedure; replay establishes authenticated record evidence"):
             with self.subTest(instruction=instruction):
                 self.assertIn(instruction, work)
