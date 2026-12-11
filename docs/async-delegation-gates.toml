@@ -44,6 +44,8 @@ parent_exact_job_wait = ["finish", "delegate_join"]
 parent_denied = [
   "work_items_reopen",
   "files", "read", "command_evidence_read", "experiment_evidence_read",
+  # Private exact-input history is not part of the reserved parent's read surface.
+  "input_history_list", "input_history_read",
   "exec", "experiment", "verify", "check_job", "sync", "vcs_publish",
   "vcs_request", "vcs_retire", "vcs_dispose", "materialize", "delegate",
   "report", "feed_updates", "ready_work_read", "work_order_read", "report_read",
