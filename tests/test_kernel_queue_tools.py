@@ -27,6 +27,7 @@ QUEUES = {
         "read": ["role:worker", "role:searcher"],
         "remove": ["role:worker"],
         "wake": ["role:worker"],
+        "generic_write": True,
         "schema": {"title": {"type": "string", "max": 80, "required": True},
                    "seq": {"type": "integer"},
                    "checks": {"type": "list", "max_items": 4, "item": {"type": "string"}}},
@@ -48,6 +49,10 @@ QUEUES = {
     "sealed": {
         "write": ["operator"],
         "read": ["role:searcher"],
+    },
+    "direct": {
+        "write": ["role:worker", "operator"],
+        "read": ["role:worker", "operator"],
     },
 }
 
@@ -1407,10 +1412,10 @@ class QueueTools(Fixture):
                                             "actor": "role:worker"})
             write.assert_not_called()
 
-            # A well-shaped call reaches the queue's independent writer ACL.
+            # The queue ACL rejects this actor before the append path runs.
             with self.assertRaisesRegex(Denied, "may not write"):
                 ctx.handle("queue_write", {"queue": "notes", "body": {"title": summary}})
-            write.assert_called_once()
+            write.assert_not_called()
 
     def test_capability_and_queue_grants(self):
         denied = self.context("consult")
@@ -1423,6 +1428,31 @@ class QueueTools(Fixture):
             self.granted().handle("queue_read", {"queue": "sealed"})
         with self.assertRaisesRegex(Denied, "Undeclared queue"):
             self.granted().handle("queue_read", {"queue": "missing"})
+
+    def test_generic_write_gate(self):
+        ctx = self.granted()
+        store = self.project.kernel_queues
+        # Explicitly allowed queues accept the model-facing generic path.
+        message = ctx.handle("queue_write", {"queue": "notes", "body": {"title": "allowed"}})
+        self.assertEqual(message["author"], "role:worker")
+        allowed = store.append_generic("notes", {"title": "generic"}, "role:worker")
+        self.assertEqual(allowed["author"], "role:worker")
+        # A role-writable queue without generic_write refuses generic writes
+        # even with a write grant, while the trusted path still appends.
+        with self.assertRaisesRegex(Denied, "does not allow generic writes"):
+            ctx.handle("queue_write", {"queue": "direct", "body": {"title": "blocked"}})
+        with self.assertRaisesRegex(Denied, "does not allow generic writes"):
+            store.append_generic("direct", {"title": "blocked"}, "role:worker")
+        trusted = store.append("direct", {"title": "trusted"}, "role:worker")
+        self.assertEqual(trusted["author"], "role:worker")
+        # An absent field fails closed and never inherits from write.
+        self.assertIsNone(parse_queues({"plain": {"write": ["role:worker"],
+                                                   "read": ["role:worker"]}})["plain"].generic_write)
+        # Non-boolean generic_write is a configuration error.
+        for bad in ("yes", 1, None):
+            with self.subTest(bad=bad):
+                with self.assertRaises(ConfigError):
+                    parse_queues({"notes": {**QUEUES["notes"], "generic_write": bad}})
 
     def test_no_actor_argument_and_bounds(self):
         ctx = self.granted()

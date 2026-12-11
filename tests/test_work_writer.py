@@ -59,6 +59,18 @@ class WorkWriterTests(DevelopmentWorkFixture):
         self.assertIsNotNone(view.get("wait"))
         return seed, doing, overlay, view, stale_view
 
+    def test_work_generic_write_refused_but_writer_path_allowed(self):
+        store = self.project.kernel_queues
+        self.assertFalse(store.queues["work"].generic_write)
+        with self.assertRaises(Denied):
+            store.append_generic("work", {"kind": "item", "rev": 1}, "role:worker")
+        # The existing validated work_writer path uses the trusted append and
+        # still works on work; native work tools remain the current authority.
+        written = work_writer.append_seed(
+            store, SCHEMA, actor="worker",
+            idempotency_key="generic-gate", title="Gate title")
+        self.assertEqual(written["message"]["author"], "role:worker")
+
     def test_seed_matches_store_create_and_exact_retry_is_idempotent(self):
         stored = self.project.work_items.create(
             actor="worker", idempotency_key="seed-key", title="Seed title",

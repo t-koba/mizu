@@ -57,6 +57,7 @@ removal_binding = false                  # default false; bind removal tombstone
 retain_days = 30                         # body age, default 30; 0 disables age-based removal
 # expire_unread = true                  # opt in to expiry without delivery facts
 # expire_with_ref_targets = ["evidence"]  # couple age expiry to refs into declared target queues
+# generic_write = true                  # explicit opt-in to model-facing generic queue_write; omission denies it
 operation_retain_days = 30               # operation age, default 30 with either body policy
 # ack_queue = "handled"                  # optional declared destination for finish acknowledgements
 # query_indexes = ["title"]              # exact candidate scopes on declared scalar fields
@@ -78,6 +79,13 @@ body = {type = "string", max = 65536}
   hex), `id` (a message id), `principal`, and `list` of one of these
   (`max_items`). `required` fields must be present. Unknown keys, unknown
   types and options that do not apply to a type refuse the configuration.
+- The model-facing generic `queue_write` path additionally requires an
+  explicit boolean `generic_write = true` on the queue. Omission or `false`
+  refuses the path; it never inherits from `write`, and no queue name or
+  branch changes the rule. `QueueStore.append` is the trusted programmatic
+  path and stays governed by the existing `write` grant and schema; native
+  work tools remain the current authority for work, and userland writer
+  wiring or cutover is not established.
 
 ### Explicit message acknowledgements
 
@@ -566,7 +574,7 @@ These facts grant no ownership, review authority or publication right.
 
 | Tool | Effect |
 |---|---|
-| `queue_write(queue, body, refs?, deliver_at?, id?, replaces?)` | Append a message if the role may write to the queue; `replaces` rewrites or withdraws the role's own latest message there |
+| `queue_write(queue, body, refs?, deliver_at?, id?, replaces?)` | Append a message only to a queue with `generic_write = true` that the role may write to; `replaces` rewrites or withdraws the role's own latest message there. Trusted programmatic appends (`QueueStore.append` and the native work tools) stay governed by the `write` grant alone |
 | `queue_read(queue, cursor?, limit?)` | Read the oldest due messages undelivered to the role, bounded, recording delivery; `cursor` only sets the page start (returned rows are still delivered); returns `next`, `head`, `more`, `delayed` |
 | `queue_query(queue, query?, cursor?)` | Query retained message facts in descending sequence order without recording delivery |
 | `message_read(id)` | Read one due message the role may read, recording delivery |

@@ -101,6 +101,7 @@ reaction_rules = [
 write = ["role:*", "operator", "host"]
 read = ["role:worker", "role:maintainer", "operator"]
 wake = ["role:worker"]
+generic_write = true
 [queues.proposals.schema]
 title = {type = "string", max = 240, required = true}
 body = {type = "string", max = 65536, required = true}
@@ -108,6 +109,7 @@ body = {type = "string", max = 65536, required = true}
 [queues.questions]       # threads: a question, and the operator's answer referring to it
 write = ["role:*", "operator"]
 read = ["operator", "role:*"]
+generic_write = true
 # No wake list: an answer is a reply, and a reply wakes whoever asked.
 [queues.questions.schema]
 question = {type = "string", max = 8192}
@@ -119,6 +121,7 @@ answer = {type = "string", max = 16384}
 write = ["role:*", "host", "operator"]
 read = ["role:*", "operator", "host"]
 wake = ["role:worker"]
+generic_write = false   # generic queue_write is refused; native work tools stay authoritative
 retain_days = 0         # no age-based expiry; explicit removal only
 remove = ["host", "operator"] # keep worker from deleting pre-cutover evidence
 query_indexes = ["item"] # exact item candidate queries, including scheduled rows

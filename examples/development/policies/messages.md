@@ -162,8 +162,10 @@ ledger. At cutover, `role:worker`
 becomes the sole live work-message writer in this example. The work queue
 grant is limited to `role:worker`, `host` and `operator`, not `role:*`, preserving
 the existing host/operator grants; other roles report findings through
-`proposals` or `notices`. Use generic `queue_write` to create a native
-thread: write an `item` seed at rev 1 with a new `wi_<32hex>` item id,
+`proposals` or `notices`. Native work tools remain the current authority
+for work; generic `queue_write` to `work` is refused (`generic_write = false`)
+and userland writer wiring and cutover are not established. A cutover live
+thread would write an `item` seed at rev 1 with a new `wi_<32hex>` item id,
 `status="open"` and no holder, **after** writing its [activation intent and catalog candidate](#work_catalog).
 Each work event gets its own caller-supplied 32-hex message id. For each
 update, append one `transition` at rev+1 with a ref to the current thread tail.

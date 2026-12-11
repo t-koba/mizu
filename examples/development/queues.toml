@@ -6,6 +6,7 @@
 write = ["role:*", "operator", "host"]
 read = ["role:worker", "role:auditor", "operator"]
 wake = ["role:worker"]
+generic_write = true
 query_indexes = ["outside_fact_digest"] # fixed-size digest candidate queries; no raw body index
 [queues.proposals.schema]
 title = {type = "string", max = 240, required = true}
@@ -15,6 +16,7 @@ outside_fact_digest = {type = "digest"} # optional SHA-256 of exact UTF-8 body t
 [queues.questions]       # threads: a question, and the operator's answer referring to it
 write = ["role:*", "operator"]
 read = ["operator", "role:*"]
+generic_write = true
 # No wake list: an answer is a reply, and a reply wakes whoever asked.
 [queues.questions.schema]
 question = {type = "string", max = 8192}
@@ -35,6 +37,7 @@ outside_fact_digest = {type = "digest"} # optional SHA-256 of exact UTF-8 body t
 write = ["role:worker", "host", "operator"]
 read = ["role:*", "operator", "host"]
 wake = ["role:worker"]
+generic_write = false   # generic queue_write is refused; native work tools stay authoritative
 retain_days = 0         # no age-based expiry; explicit removal only
 remove = ["host", "operator"] # keep worker from deleting pre-cutover evidence
 query_indexes = ["item"] # exact item candidate queries, including scheduled rows
@@ -91,6 +94,7 @@ reason = {type = "string", max = 4000, required = true} # helper requires nonbla
 
 [queues.work_open_results] # outcome receipt, not work state
 write = ["role:worker"]
+generic_write = true
 read = ["operator", "host", "role:worker"] # worker reads the exact result for retry
 retain_days = 0
 operation_retain_days = 30 # explicit removals remain retryable for a bounded period
@@ -145,6 +149,7 @@ principal = {type = "principal", required = true}
 
 [queues.work_catalog]    # advisory active candidates; unused before cutover
 write = ["role:worker"]
+generic_write = true
 read = ["role:*", "operator", "host"]
 retain_days = 0         # active candidates never age out; retire with a validated receipt
 operation_retain_days = 30 # candidate tombstones remain while referenced by a receipt
@@ -158,6 +163,7 @@ seed_event = {type = "id", required = true}
 
 [queues.work_catalog_activations]  # pending exact work writes; unused before cutover
 write = ["role:worker"]
+generic_write = true
 read = ["role:*", "operator", "host"]
 retain_days = 0         # remove only after the exact work event or abort receipt is verified
 operation_retain_days = 30
@@ -178,6 +184,7 @@ chunk = {type = "string", max = 196608, required = true} # 192 KiB Base64, divis
 
 [queues.work_catalog_activation_aborts]  # abandoned partial attempts; unused before cutover
 write = ["role:worker"]
+generic_write = true
 read = ["role:*", "operator", "host"] # catalog readers must distinguish abort cleanup from active intents
 retain_days = 0         # explicitly remove only after no live chunks remain
 operation_retain_days = 30
@@ -196,6 +203,7 @@ digest = {type = "digest", required = true}
 
 [queues.work_catalog_retirements]  # durable retirement receipts; unused before cutover
 write = ["role:worker"]
+generic_write = true
 read = ["role:*", "operator", "host"]
 retain_days = 31        # minimum age; target coupling may retain proof longer
 expire_unread = true  # age expiry is not blocked by wildcard-reader delivery uncertainty
@@ -212,6 +220,7 @@ completion = {type = "id", required = true}
 
 [queues.work_lineage]    # direct continuation evidence; separate from work refs
 write = ["role:worker"]
+generic_write = true
 read = ["role:*", "operator", "host"]
 retain_days = 0         # lineage evidence has no age-based expiry
 remove = ["host", "operator"] # endpoint refs keep removed-edge tombstones until history retires

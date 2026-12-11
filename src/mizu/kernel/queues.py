@@ -296,6 +296,7 @@ class Queue:
     expire_unread: bool = False
     expire_with_ref_targets: tuple[str, ...] = ()
     ack_queue: str | None = None
+    generic_write: bool | None = None
     delivery_audit: Mapping[str, tuple[str, ...]] = dataclasses.field(default_factory=dict)
 
 
@@ -348,7 +349,8 @@ def parse_queues(raw: Any) -> Mapping[str, Queue]:
                                "schema", "replace", "remove", "remove_wake", "removal_binding",
                                "operation_retain_days",
                                "query_indexes", "query_live_indexes", "expire_unread",
-                               "expire_with_ref_targets", "ack_queue", "delivery_audit"}), where)
+                               "expire_with_ref_targets", "ack_queue", "generic_write",
+                               "delivery_audit"}), where)
         write = _principals(spec.get("write"), f"{where}.write")
         read = _principals(spec.get("read"), f"{where}.read")
         wake = _principals(spec["wake"], f"{where}.wake") if "wake" in spec else ()
@@ -363,6 +365,9 @@ def parse_queues(raw: Any) -> Mapping[str, Queue]:
         removal_binding = spec.get("removal_binding", False)
         if type(removal_binding) is not bool:
             raise ConfigError(f"{where}.removal_binding must be a boolean")
+        generic_write = spec.get("generic_write")
+        if "generic_write" in spec and type(generic_write) is not bool:
+            raise ConfigError(f"{where}.generic_write must be a boolean")
         # Wake files are named for one concrete role. A wildcard or a
         # non-role principal cannot name one, so refuse it rather than
         # silently never waking anybody.
@@ -430,7 +435,7 @@ def parse_queues(raw: Any) -> Mapping[str, Queue]:
                              query_indexes=tuple(sorted(indexes)),
                              query_live_indexes=tuple(sorted(live_indexes)),
                              expire_unread=expire_unread, expire_with_ref_targets=tuple(ref_targets),
-                             ack_queue=ack_queue,
+                             ack_queue=ack_queue, generic_write=generic_write,
                              delivery_audit=_delivery_audit(spec.get("delivery_audit"), f"{where}.delivery_audit", read))
     for name, decl in result.items():
         ack = decl.ack_queue
@@ -2409,6 +2414,21 @@ class QueueStore:
             else:
                 self._retain(declaration.name, declaration, stamp, remaining)
             return message
+
+    def append_generic(self, queue: str, body: Mapping, actor: str, *, refs=None,
+                       deliver_at=None, id=None, replaces=None, now=None) -> dict:
+        """Append through the model-facing generic path.
+
+        The queue must explicitly declare ``generic_write = true``; an absent
+        field fails closed and never inherits from ``write``. The same
+        authenticated actor, queue write grant and schema checks as the
+        trusted :meth:`append` path still apply.
+        """
+        declaration = self._grant(queue, actor, write=True)
+        if declaration.generic_write is not True:
+            raise Denied(f"Queue {declaration.name} does not allow generic writes")
+        return self.append(queue, body, actor, refs=refs, deliver_at=deliver_at,
+                           id=id, replaces=replaces, now=now)
 
     def remove(self, message_id: str, actor: str, *, now=None) -> dict:
         """Remove one message under its queue's declared ``remove`` authority.

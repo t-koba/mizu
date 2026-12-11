@@ -735,20 +735,16 @@ DEFINITIONS = {
                     obj({"id": {"type": "string", "pattern": "^[0-9a-f]{32}$", "minLength": 32, "maxLength": 32},
                          "offset": PAGE_FIELDS["offset"],
                          "limit": {"type": "integer", "minimum": 1, "maximum": 8192}}, ("id",))),
-    "queue_write": ("Append a message to a declared queue. The host binds your role as author; "
+    "queue_write": ("Append a message to a declared queue. The host binds the author to your role; "
                     "no author argument is accepted. Declared body fields only. An optional 32-hex id enables "
-                    "exact retries. An exact caller-id retry returns the full live message, or {id, queue, seq, "
-                    "operation, kind, at} with no body if only its operation is retained; a retained "
-                    "replacement also returns predecessor_id and predecessor_seq when known. Conflicts "
-                    "are refused while reserved. Operation retention defaults to 30 days independent "
-                    "of bodies; live dependencies can reserve the id longer. Once released, reuse "
-                    "is a new append. refs name earlier messages you may read; deliver_at delays "
-                    "delivery. replaces names your own latest message in the same queue that "
-                    "this one rewrites or withdraws: readers that have not received it get only "
-                    "this message, and reads of the replaced one carry replaced_by. "
-                    "Replacement is also subject to the queue's declared replace authority, "
-                    "which defaults to the message's author. Each queue's write grant is "
-                    "enforced by the kernel.",
+                    "exact retries. Exact caller-id retries return the live message or {id, queue, seq, operation, "
+                    "kind, at} without a retired body, plus known predecessor ids for a retained replacement. "
+                    "Conflicts fail while reserved; operation facts default to 30 days independent of bodies, "
+                    "extended by live dependencies. After release, reuse is a new append. refs name readable earlier "
+                    "messages; deliver_at delays delivery. replaces supersedes your latest same-queue message; "
+                    "readers who have not received it see only the replacement, and reads of the replaced message "
+                    "carry replaced_by. This requires the queue's declared replace authority. The model-facing "
+                    "path additionally requires generic_write = true.",
                     obj({"queue": KERNEL_NAME_SCHEMA, "body": KERNEL_FIELDS_SCHEMA,
                          "refs": array(KERNEL_ID_SCHEMA, QUEUE_PAGE_MAX),
                          "deliver_at": text(64), "id": KERNEL_ID_SCHEMA,

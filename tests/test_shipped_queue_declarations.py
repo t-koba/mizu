@@ -116,6 +116,20 @@ class ShippedQueueDeclarations(unittest.TestCase):
                 self.assertEqual(queues["work"].retain_days, 0)
                 self.assertEqual(queues["work"].query_indexes, ("item",))
                 self.assertEqual(queues["work"].remove, ("host", "operator"))
+                self.assertFalse(queues["work"].generic_write)
+                self.assertTrue(queues["proposals"].generic_write)
+                self.assertTrue(queues["questions"].generic_write)
+        for label, queues in (("template", shipped), ("example", example)):
+            with self.subTest(source=label):
+                self.assertFalse(queues["notices"].generic_write)
+        self.assertTrue(example["work_catalog"].generic_write)
+        self.assertTrue(example["work_catalog_activations"].generic_write)
+        self.assertTrue(example["work_catalog_activation_aborts"].generic_write)
+        self.assertTrue(example["work_catalog_retirements"].generic_write)
+        self.assertTrue(example["work_lineage"].generic_write)
+        self.assertTrue(example["work_open_results"].generic_write)
+        self.assertFalse(example["work_wait_results"].generic_write)
+        self.assertFalse(example["work_open_requests"].generic_write)
         for label, queues in (("template", shipped), ("example", example)):
             with self.subTest(source=label):
                 self.assertIn("operator", queues["questions"].write)
@@ -159,9 +173,12 @@ class ShippedQueueDeclarations(unittest.TestCase):
     def test_live_work_authoring_procedure_is_cutover_gated_and_ordered(self):
         policy = (ROOT / "examples/development/policies/messages.md").read_text(encoding="utf-8")
         work = " ".join(policy.split("## work", 1)[1].split()).lower()
+        self.assertNotIn("use generic `queue_write` to create a native thread", work)
+        self.assertIn("native work tools remain the current authority", work)
+        self.assertIn("generic `queue_write` to `work` is refused", work)
+        self.assertIn("userland writer wiring and cutover are not established", work)
         for instruction in (
                 "before cutover, only host-authored conversion messages go in `work`",
-                "use generic `queue_write` to create a native thread",
                 '`status="open"` and no holder',
                 "each work event gets its own caller-supplied 32-hex message id",
                 "for each update, append one `transition` at rev+1 with a ref to the current thread tail",

@@ -23,7 +23,8 @@ ACK_SCHEMA = {
 }
 QUEUES = {
     "source": {"write": ["host", ACTOR], "read": [ACTOR, "role:searcher", "host"],
-               "ack_queue": "handled", "remove": ["host"], "retain_days": 0},
+               "ack_queue": "handled", "remove": ["host"], "retain_days": 0,
+               "generic_write": True},
     "handled": {"write": ["host"], "read": ["host"], "remove": ["host"], "retain_days": 0,
                 "schema": ACK_SCHEMA},
     "thread": {"write": ["host"], "read": [ACTOR, "host"]},

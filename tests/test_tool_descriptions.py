@@ -117,6 +117,10 @@ class ToolDescriptionTests(unittest.TestCase):
         # below this measured size.
         self.assertLessEqual(sum(len(d.encode("utf-8")) for d, _ in DEFINITIONS.values()), 27_830)
 
+    def test_queue_write_documents_generic_write_gate(self):
+        description = DEFINITIONS["queue_write"][0]
+        self.assertIn("generic_write = true", description)
+
 
 class GrantAwareDescriptionTests(unittest.TestCase):
     @staticmethod

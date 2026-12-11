@@ -30,7 +30,7 @@ def queue_write(context, args: dict) -> dict:
     for key in ("id", "replaces"):
         if key in args:
             options[key] = args[key]
-    return context.project.kernel_queues.append(
+    return context.project.kernel_queues.append_generic(
         args["queue"], args["body"], _actor(context), **options)
 
 
