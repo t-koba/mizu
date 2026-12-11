@@ -879,13 +879,18 @@ wall time of the wait is readable from the durable record; the times stay
 external-untrusted and the product recomputes the job time itself. Neither changes work-item status. Missing/pending/ambiguous
 checks remain unresolved even if the branch has moved. Select the delivered
 exact `ack_token` in `finish.ack_events` to acknowledge handling at successful
-finish; omitted tokens replay. The token is tied to the waiter's blocked revision
-and holder: changing either before finish makes the token stale and the host
-rejects it. Acknowledge a handled token before changing that item; if a
-transition is needed, finish with the acknowledgement first and perform the
-transition in a resumed unit. Acknowledgement itself never transitions the
-item or authorizes another delivery. For a new CI attempt or changed
-predicate, use the normal CAS transitions to leave `blocked` and block again.
+finish; omitted tokens replay. The repository's `finish` path acknowledges
+the exact already-delivered event from its frozen role/token/record-digest
+manifest, even if the waiter's revision, holder or wait changes; current source
+eligibility gates every new delivery. Acknowledgement never changes work-item
+status or revives an obsolete wait. This describes repository behavior, not an
+installed-host guarantee. Until deployed-host behavior is independently
+established, preserve the safe order: acknowledge a handled token in a
+successful finish before changing the waiter. If a transition is needed, finish
+with the acknowledgement first and perform it in a resumed unit.
+Acknowledgement never authorizes another delivery. For a new CI attempt or
+changed predicate, use the normal CAS transitions to leave `blocked` and block
+again.
 
 For a read-only explanation, call `vcs_read` with `op:"status"` and the exact
 `publication_id`. With both `vcs_read` and `work_items_read` grants, `result.ci_waits`
