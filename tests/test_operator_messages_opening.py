@@ -233,6 +233,27 @@ class OperatorMessagesTests(OperatorMessagesFixture):
                                    for m in row["messages"]])
         self.assertTrue(store.delivered("notes", first["seq"], "role:worker"))
 
+    def test_bodyless_reply_reference_keeps_operator_preview(self):
+        statement = self.write("notes", "Original operator statement.")
+        store = self.project.kernel_queues
+        store.record_delivery("notes", statement["seq"], "role:worker", "unit-source",
+                              handed=True)
+        self.write("answers", "Operator reply.", refs=[statement["id"]])
+
+        ctx = self.context("worker")
+        ctx.queues = queue_facts.opening(self.project, "worker")
+        reply = next(m for row in ctx.queues if row.get("queue") == "answers"
+                     for m in row.get("messages", []))
+        self.assertEqual(reply["refers"], [{"id": statement["id"],
+                                            "body_omitted": "previously_delivered"}])
+        prompt = json.loads(unit_prompts.prompt_for(ctx))
+        preview = next(m for row in prompt["operator_messages"]
+                       if row["queue"] == "notes" for m in row["messages"]
+                       if m["id"] == statement["id"])
+        self.assertEqual(preview["body_preview"],
+                         '{"title": "Original operator statement."}')
+        self.assertTrue(store.delivered("notes", statement["seq"], "role:worker"))
+
     def test_pagination_reaches_every_entry(self):
         for i in range(5):
             self.write("notes", f"m{i}")

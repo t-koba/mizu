@@ -132,10 +132,11 @@ def _operator_messages_projection(context: Context) -> list:
         for message in queue.get("messages", []):
             if not isinstance(message, dict):
                 continue
-            if isinstance(message.get("id"), str):
+            if "body" in message and isinstance(message.get("id"), str):
                 shown.add(message["id"])
             for referred in message.get("refers", []):
-                if isinstance(referred, dict) and isinstance(referred.get("id"), str):
+                if (isinstance(referred, dict) and "body" in referred
+                        and isinstance(referred.get("id"), str)):
                     shown.add(referred["id"])
     # Store and authorization errors are display-critical: fail closed rather
     # than synthesizing an empty operator view.

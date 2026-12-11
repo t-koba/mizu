@@ -428,9 +428,10 @@ def operator_messages(project, role_name: str, *, exclude_ids=()) -> list[dict]:
     Metadata pages are bounded and body-free. Due bodies are fetched through
     authorized, non-consuming ``peek_ref`` calls with separate aggregate read
     and preview-byte bounds. Every message carries its stable ID; exact query
-    continuations appear only when a page is incomplete. Messages already in
-    the pending ``queues`` opening are omitted here because that source already
-    states their ID, author, queue and body (or an exact read stub).
+    continuations appear only when a page is incomplete. Messages are omitted
+    only when the pending ``queues`` opening embeds their body. Exact-id
+    stubs and bodyless references still need an operator preview: they identify
+    the source but do not state its text.
     """
     try:
         role = project.config.roles.get(role_name) if hasattr(project.config, "roles") else None
