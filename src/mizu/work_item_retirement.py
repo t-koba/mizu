@@ -65,7 +65,7 @@ def project(current, record):
     return projected
 
 
-def retire(store, item_id, *, expected_rev, status, actor, reason, history_revisions,
+def retire(store, item_id, *, commit, expected_rev, status, actor, reason, history_revisions,
            wait, snapshot_id, scope, smoke_refs):
     """Caller holds the transition locks; exact replay only retries CI cleanup."""
     req = request(item_id, expected_rev, status, actor, reason)
@@ -99,7 +99,7 @@ def retire(store, item_id, *, expected_rev, status, actor, reason, history_revis
         from .work_item_events import terminal_marker, validate_terminal_payload
         validate_terminal_payload(store, projected)
         marker = terminal_marker(store)
-        with store.committing([item_id]):
+        with commit:
             write_json(store.root / "work-items" / item_id / "retirement.json", record, exclusive=True)
         from .work_item_events import index_terminal
         index_terminal(store, projected, marker=marker)

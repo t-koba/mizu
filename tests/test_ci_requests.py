@@ -726,6 +726,16 @@ class CiRequestTests(Fixture):
         with self.assertRaises(Denied):
             self.request(self.context(runs()), attempt=3)
 
+    def test_handoff_refuses_new_covered_wait_before_dispatch(self):
+        item = self.covered_item()
+        ctx = self.context(runs(), poll_enabled=True)
+        (self.project.root / "smoke-ownership.json").touch()
+        with patch("mizu.runtime._vcs.request_runs_via") as dispatch:
+            with self.assertRaisesRegex(Denied, "Smoke ownership marker"):
+                self.request_covered(ctx, [item])
+            dispatch.assert_not_called()
+        self.assertFalse(self.request(ctx)["replayed"])
+
     def test_no_dispatch_leaves_covered_items_unchanged(self):
         identity = request_id(self.receipt["publication_id"], SHA, ["ci"])
         item = self.covered_item()

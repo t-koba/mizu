@@ -444,6 +444,7 @@ class WorkItems:
         item_id = self._create_id(actor, idempotency_key)
         validate_origin(origin)
         with lock_diagnostics.operation("write"), record_lock(self.root):
+            commit = self.committing([item_id])
             directory = self.root / "work-items" / item_id
             existing = None
             if _directory(directory.parent) and _directory(directory):
@@ -471,7 +472,7 @@ class WorkItems:
             record = {"kind": "direct", "actor": actor, "idempotency_key": idempotency_key,
                       "work_item": seed}
             directory.mkdir(parents=True, exist_ok=True)
-            with self.committing([item_id]):
+            with commit:
                 write_json(directory / "create.json", record, exclusive=True)
             return {"record": record, "created": True}
 
@@ -572,6 +573,8 @@ class WorkItems:
             revision_inodes.append((info.st_dev, info.st_ino, retirement_path))
         if require_clean and temporary_entries:
             raise Denied("Unrecovered work-item temporary")
+        if recover and temporary_entries:
+            self.require_native_writer()
         removed = False
         for entry in temporary_entries:
             try:
@@ -998,8 +1001,17 @@ class WorkItems:
         revisions = self._history_revisions(item_id, recover=recover)
         return [("item", self._ledger_row(item_id, revisions))]
 
+    def require_native_writer(self):
+        # Selection belongs to retention. Even a broken marker excludes native writes.
+        if _present(self.root / "smoke-ownership.json"):
+            raise Denied("Smoke ownership marker prohibits native work-item writes")
+
     def committing(self, item_ids):
-        """Bracket a revision-file commit for ``item_ids``; caller holds the record lock."""
+        """Check ownership before any side effects; enter the intent only at commit.
+
+        Caller holds records.lock from this call through context exit.
+        """
+        self.require_native_writer()
         return self._ledger.write("items", item_ids)
 
     # Current state: every read below comes from the index, never from history.
@@ -1996,6 +2008,7 @@ class WorkItems:
         if not isinstance(reason, str) or not reason.strip() or len(reason) > 4000:
             raise Denied("Completion reopen reason must be nonblank text of 1-4000 characters")
         with record_lock(self.root):
+            commit = self.committing([item_id])
             revisions = self._recover_temporary_writes(item_id)
             current = self._get(item_id, history_revisions=revisions)
             if current["rev"] != expected_rev:
@@ -2021,7 +2034,7 @@ class WorkItems:
                 raise LimitExceeded("Work-item event exceeds byte bound")
             from .work_item_events import index_terminal, terminal_marker
             marker = terminal_marker(self)
-            with self.committing([item_id]):
+            with commit:
                 write_json(self.root / "work-items" / item_id / f"{record['rev']}.json",
                            record, exclusive=True)
             index_terminal(self, record, terminal=False, marker=marker)
@@ -2079,12 +2092,13 @@ class WorkItems:
         publication = (lock(self.snapshots.root / "locks" / "publication.lock")
                        if binding_request or publication_wait or _resolve_wait else contextlib.nullcontext())
         with publication, record_lock(self.root):
+            commit = self.committing([item_id])
             history_revisions = self._recover_temporary_writes(item_id)
             if expected_rev == MAX_REVISIONS:
                 if _resolve_wait:
                     raise Denied("Automatic resolution cannot retire an item")
                 return work_item_retirement.retire(
-                    self, item_id, expected_rev=expected_rev, status=status, actor=actor, reason=reason,
+                    self, item_id, commit=commit, expected_rev=expected_rev, status=status, actor=actor, reason=reason,
                     history_revisions=history_revisions, wait=wait, snapshot_id=snapshot_id,
                     scope=scope, smoke_refs=smoke_refs)
             blocked_waiter = {}
@@ -2281,7 +2295,7 @@ class WorkItems:
                 from .work_item_events import terminal_marker, validate_terminal_payload
                 validate_terminal_payload(self, record)
                 marker = terminal_marker(self)
-            with self.committing([item_id]):
+            with commit:
                 write_json(self.root / "work-items" / item_id / f"{record['rev']}.json",
                            record, exclusive=True)
             retire_waiter(self, current)

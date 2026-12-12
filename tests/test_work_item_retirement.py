@@ -63,6 +63,13 @@ class RetirementTests(Fixture):
         self.assertFalse(self.path.exists())
         return self.last
 
+    def test_handoff_refuses_retirement(self):
+        self.exhaust()
+        (self.project.root / "smoke-ownership.json").touch()
+        with self.assertRaisesRegex(Denied, "Smoke ownership marker"):
+            self.change()
+        self.assertFalse(self.path.exists())
+
     def test_retirement_reason_character_edges(self):
         request = work_item_retirement.request
         for reason in ("x", "r" * 4000):

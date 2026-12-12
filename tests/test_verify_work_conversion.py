@@ -292,13 +292,39 @@ class CutoverGate(DevelopmentWorkFixture):
             self.assertEqual(GATE.smoke_parity(root, SCHEMA, 1)["checked"], 0)
             self.assertFalse(pair.exists())
 
+    def test_marker_excludes_native_work_even_when_unreadable(self):
+        item = self.make_item("open", "Open", "Description")
+        done = self.make_item("done", "Done", "Description")
+        snapshot = self.make_snapshot("done-run")
+        bind_delivery(self.project, done, snapshot["id"])
+        self.store.transition(done, expected_rev=3, status="done", actor="worker",
+                              reason="Finished", snapshot_id=snapshot["id"])
+        marker = self.project.root / "smoke-ownership.json"
+        self.staged_providers()
+        before = self.fingerprint()
+        self.store.explain(done)
+        with self.assertRaisesRegex(Denied, "Smoke ownership marker"):
+            self.store.reopen(done, expected_rev=4, actor="worker", reason="Challenge")
+        marker.write_text("not JSON")
+        with self.assertRaisesRegex(Denied, "Smoke ownership marker"):
+            self.make_item("new", "New", "Description")
+        marker.unlink()
+        marker.symlink_to("missing")
+        with self.assertRaisesRegex(Denied, "Smoke ownership marker"):
+            self.store.transition(item, expected_rev=1, status="doing", actor="worker")
+        self.assertEqual(self.fingerprint(), before)
+        temporary = self.project.root / "work-items" / item / ".new-12345678"
+        temporary.touch()
+        with self.assertRaisesRegex(Denied, "Smoke ownership marker"):
+            self.store.explain(item)
+        self.assertTrue(temporary.exists())
+
     def test_staged_catalog_retention(self):
         pins = ["a" * 32, "b" * 32, "e" * 32]
         data = self.config.data
         pairs = [Path(smoke_retention.publish(data, pin, {
             "status": "pass", "time": "2035-01-01T00:00:00+00:00", "result": {},
         }, None)["pair"]) for pin in pins]
-        providers = self.staged_providers()
         moment = dt.datetime(2036, 1, 1, tzinfo=dt.timezone.utc)
 
         def sweep(**kwargs):
@@ -314,6 +340,7 @@ class CutoverGate(DevelopmentWorkFixture):
         self.write_catalog_candidate(item)
         # Release native pins only: neither GC path may fall back to them.
         self.store.transition(item, expected_rev=2, status="doing", actor="worker", smoke_refs=[])
+        providers = self.staged_providers()
         for apply in (False, True):
             with self.assertRaisesRegex(Denied, "Unavailable smoke ownership provider"):
                 smoke_retention.run(data, moment=moment, apply=apply)

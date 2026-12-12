@@ -274,6 +274,13 @@ class WaitResolutionTests(Fixture):
         self.assertEqual(self.store.get(item['id']), opened)
         self.assertEqual(self.store.page_open()['items'][0]['wait_resolution'], proof)
 
+    def test_handoff_prevents_automatic_wait_resolution(self):
+        item = self.block()
+        self.snapshot()
+        (self.project.root / 'smoke-ownership.json').touch()
+        self.reconcile()
+        self.assertEqual(self.store.get(item['id']), item)
+
     def test_read_projections_and_tool_reads_do_not_resolve(self):
         item = self.block()
         self.snapshot()

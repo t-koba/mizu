@@ -431,6 +431,9 @@ class ContextVcsRequestToolsMixin:
                     actor=self.role.name, wait=entry["input"],
                     reason=f"Waits for the CI request {identity}")
                 registered.append(entry["id"])
+        if not register and len(waiting) < len(waits):
+            # Refuse before spending a run. Transition checks again under records.lock.
+            self.project.work_items.require_native_writer()
         return {"registered": registered, "waiting": waiting,
                 "moved": moved, "refused": refused, "not_applied": []}
 

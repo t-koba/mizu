@@ -48,7 +48,12 @@ only. It is not a `[drivers]` entry: no observation queue, tool or role access.
 Only a managed root with `smoke-ownership.json` exactly
 `{"version":1,"provider":"catalog"}` selects the `catalog` grant (substitute
 any Mizu identifier). An absent marker keeps native ownership; invalid,
-unsafe or unconfigured markers refuse the scan. Restore refuses marked
+unsafe or unconfigured markers refuse the scan. Any marker entry (even a
+broken link) disables native work creation, transitions, wait registration
+and resolution, reopening, retirement and temporary-file recovery. Clean
+history remains readable. Marker changes require quiescent writers and
+coordination with `records.lock`; finish native writes and verify ownership
+parity before handoff. Restore refuses marked
 backups even with a grant. Nothing creates markers or migrates writers.
 
 For isolated development fixtures only, **not live data**:
