@@ -4002,7 +4002,9 @@ outside_fact_digest = {type = "digest"}
         for rev in range(2, VIEW.MAX_REOPEN_REV + 2):
             status = "done" if rev == VIEW.MAX_REOPEN_REV + 1 else "doing"
             fields = {"holder": "role:worker"} if status == "doing" else {}
-            if 2 < rev <= VIEW.MAX_REOPEN_REV:
+            if status == "done":
+                fields["smoke_refs"] = high_chain[-1]["body"]["smoke_refs"]
+            elif rev > 2:
                 fields["smoke_refs"] = [("a" if rev % 2 else "b") * 32]
             high_chain.append(row("transition", ITEM_A, rev, rev,
                                   author="role:worker", status=status, **fields))
@@ -4011,7 +4013,7 @@ outside_fact_digest = {type = "digest"}
                               **proof_fields({})))
         high_chain.append(row("transition", ITEM_A, VIEW.MAX_REOPEN_REV + 2,
                               VIEW.MAX_REOPEN_REV + 3, author="role:worker", status="open",
-                              reason=reason))
+                              reason=reason, smoke_refs=fields["smoke_refs"]))
         with self.assertRaisesRegex(VIEW.ConversionError, "revision headroom"):
             VIEW.project(high_chain, SCHEMA)
 
