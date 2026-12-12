@@ -1192,16 +1192,6 @@ class QueueStore:
             raise Denied("Queue author index cannot read its message id")
         return candidate
 
-    def _verify_author_message_record(self, queue: str, seq: int) -> None:
-        """Confirm an indexed candidate still has a safe bounded record file.
-
-        Open the path through the safe reader without consuming record bytes;
-        the index remains a candidate cache, not permission to invent a row
-        after the authoritative message file disappears.
-        """
-        name = self._relative(queue, "messages", f"{seq:020d}.json")
-        safe_read_stream(self.root, name, MAX_MESSAGE_BYTES, lambda stream: stream.read(0))
-
     def _author_cover(self, queue: str, head: int, retention: _Retention) -> int:
         """Backfill current-author candidates without decoding message bodies.
 

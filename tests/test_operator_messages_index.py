@@ -1,9 +1,9 @@
 """Operator discovery without full-message reads during candidate selection.
 
 Covers the maintained author-candidate path: zero-budget openings must not
-read or decode full answer bodies; unchanged indexed openings avoid record
-reads, while bounded backfill and pagination use only fixed metadata slices.
-Replacement, removal, retention and authorized previews remain consistent.
+read or decode full answer bodies; indexed candidates are checked through fixed
+metadata slices, with bounded backfill and pagination. Replacement, removal,
+retention and authorized previews remain consistent.
 """
 import contextlib
 import sqlite3
@@ -16,7 +16,13 @@ from mizu.errors import Denied
 from mizu import queue_facts
 from mizu.kernel import parse_queues
 from mizu.kernel.queue_query import query_queue
+from mizu.kernel.queues import _AUTHOR_PREFIX_BYTES, _MESSAGE_SUFFIX_BYTES
 from mizu.project import Project
+
+
+AUTHOR_READ_BYTES = _AUTHOR_PREFIX_BYTES
+SUFFIX_READ_BYTES = _MESSAGE_SUFFIX_BYTES + 1
+CANDIDATE_READ_BYTES = AUTHOR_READ_BYTES + SUFFIX_READ_BYTES
 
 
 QUEUES = {
@@ -137,22 +143,23 @@ class AuthorIndexTests(AuthorIndexFixture):
         self.assertNotIn(second["id"], [m["id"] for m in per_big["messages"]])
         per_notes = next(r for r in rows if r["queue"] == "notes")
         self.assertEqual([m["id"] for m in per_notes["messages"]], [third["id"]])
-        # The first query reads only the bounded suffix needed for metadata;
-        # later unchanged openings use only indexed candidates.
+        # Backfill and the returned indexed candidates use bounded metadata
+        # slices; no full message body or authorized preview is read.
         self.assertEqual(opening_calls["message"], 0)
         self.assertEqual(opening_calls["peek_bytes"], 0)
-        self.assertEqual(opening_calls["prefix_calls"], 0)
-        self.assertLessEqual(opening_calls["suffix_calls"], 3)
-        self.assertLessEqual(opening_calls["metadata_bytes"], 3 * 32769)
+        self.assertEqual(opening_calls["prefix_calls"], 2)
+        self.assertLessEqual(opening_calls["suffix_calls"], 5)
+        self.assertLessEqual(opening_calls["metadata_bytes"],
+                             3 * SUFFIX_READ_BYTES + 2 * CANDIDATE_READ_BYTES)
         with self.measured() as again:
             rows_again = queue_facts.operator_messages(self.project, "worker")
         self.assertEqual([[m["id"] for m in r["messages"]] for r in rows_again],
                          [[m["id"] for m in r["messages"]] for r in rows])
         self.assertEqual(again["message"], 0)
         self.assertEqual(again["peek_bytes"], 0)
-        self.assertEqual(again["prefix_calls"], 0)
-        self.assertEqual(again["suffix_calls"], 0)
-        self.assertEqual(again["metadata_bytes"], 0)
+        self.assertEqual(again["prefix_calls"], 2)
+        self.assertEqual(again["suffix_calls"], 2)
+        self.assertLessEqual(again["metadata_bytes"], 2 * CANDIDATE_READ_BYTES)
 
     def test_zero_budget_pagination_uses_bounded_metadata_reads(self):
         made = [self.write("notes", {"title": f"m{i}"}) for i in range(5)]
@@ -181,9 +188,10 @@ class AuthorIndexTests(AuthorIndexFixture):
         self.assertEqual(sorted(seen_ids), sorted(m["id"] for m in made))
         self.assertEqual(seen["message"], 0)
         self.assertEqual(seen["peek_bytes"], 0)
-        self.assertEqual(seen["prefix_calls"], 0)
-        self.assertLessEqual(seen["suffix_calls"], 6)
-        self.assertLessEqual(seen["metadata_bytes"], 6 * 32769)
+        self.assertEqual(seen["prefix_calls"], 5)
+        self.assertLessEqual(seen["suffix_calls"], 11)
+        self.assertLessEqual(seen["metadata_bytes"],
+                             6 * SUFFIX_READ_BYTES + 5 * CANDIDATE_READ_BYTES)
 
     def test_pre_upgrade_history_backfills_without_body_reads(self):
         first = self.write("notes", {"title": "before-upgrade"})
@@ -208,16 +216,17 @@ class AuthorIndexTests(AuthorIndexFixture):
         self.assertEqual(seen["peek_bytes"], 0)
         # Pre-upgrade history classifies from small operation facts plus one
         # bounded tail per retained sequence; the second opening is steady.
-        self.assertEqual(seen["prefix_calls"], 0)
+        self.assertEqual(seen["prefix_calls"], 2)
         self.assertLessEqual(seen["suffix_calls"], 4)
-        self.assertLessEqual(seen["metadata_bytes"], 4 * 32769)
+        self.assertLessEqual(seen["metadata_bytes"],
+                             2 * SUFFIX_READ_BYTES + 2 * CANDIDATE_READ_BYTES)
         with self.measured() as steady:
             queue_facts.operator_messages(self.project, "worker")
         self.assertEqual(steady["message"], 0)
         self.assertEqual(steady["peek_bytes"], 0)
-        self.assertEqual(steady["prefix_calls"], 0)
-        self.assertEqual(steady["suffix_calls"], 0)
-        self.assertEqual(steady["metadata_bytes"], 0)
+        self.assertEqual(steady["prefix_calls"], 1)
+        self.assertEqual(steady["suffix_calls"], 1)
+        self.assertLessEqual(steady["metadata_bytes"], CANDIDATE_READ_BYTES)
 
     def test_append_after_missing_index_does_not_skip_prior_operator(self):
         first = self.write("notes", {"title": "before-upgrade"})
@@ -250,7 +259,7 @@ class AuthorIndexTests(AuthorIndexFixture):
                          [second["id"], first["id"]])
         self.assertEqual(seen["message"], 0)
         self.assertEqual(seen["peek_bytes"], 0)
-        self.assertEqual(seen["metadata_bytes"], 0)
+        self.assertLessEqual(seen["metadata_bytes"], 2 * CANDIDATE_READ_BYTES)
 
     def test_generic_author_metadata_query_is_not_role_specific(self):
         made = self.write("notes", {"title": "worker-authored"}, actor="role:worker")
@@ -270,7 +279,7 @@ class AuthorIndexTests(AuthorIndexFixture):
         self.assertEqual([(row["id"], row["author"]) for row in page["rows"]],
                          [(made["id"], "role:worker")])
         self.assertEqual(seen["message"], 0)
-        self.assertEqual(seen["metadata_bytes"], 0)
+        self.assertLessEqual(seen["metadata_bytes"], CANDIDATE_READ_BYTES)
 
     def test_replacement_removal_and_retention_avoid_full_message_reads(self):
         first = self.write("notes", {"title": "v1"})
@@ -282,9 +291,10 @@ class AuthorIndexTests(AuthorIndexFixture):
         self.assertEqual([m["id"] for m in per_queue["messages"]], [second["id"]])
         self.assertEqual(seen["message"], 0)
         self.assertEqual(seen["peek_bytes"], 0)
-        self.assertEqual(seen["prefix_calls"], 0)
-        self.assertLessEqual(seen["suffix_calls"], 1)
-        self.assertLessEqual(seen["metadata_bytes"], 32769)
+        self.assertEqual(seen["prefix_calls"], 1)
+        self.assertLessEqual(seen["suffix_calls"], 3)
+        self.assertLessEqual(seen["metadata_bytes"],
+                             3 * SUFFIX_READ_BYTES + CANDIDATE_READ_BYTES)
         self.project.kernel_queues.remove(second["id"], "operator")
         with self.measured() as after_remove:
             rows = queue_facts.operator_messages(self.project, "worker")
@@ -302,9 +312,10 @@ class AuthorIndexTests(AuthorIndexFixture):
                          [kept[2]["id"], kept[1]["id"]])
         self.assertEqual(after_retain["message"], 0)
         self.assertEqual(after_retain["peek_bytes"], 0)
-        self.assertEqual(after_retain["prefix_calls"], 0)
-        self.assertLessEqual(after_retain["suffix_calls"], 2)
-        self.assertLessEqual(after_retain["metadata_bytes"], 2 * 32769)
+        self.assertEqual(after_retain["prefix_calls"], 2)
+        self.assertLessEqual(after_retain["suffix_calls"], 4)
+        self.assertLessEqual(after_retain["metadata_bytes"],
+                             2 * SUFFIX_READ_BYTES + 2 * CANDIDATE_READ_BYTES)
 
     def test_expired_operations_still_found_with_bounded_prefix_only(self):
         store = self.project.kernel_queues
@@ -329,9 +340,9 @@ class AuthorIndexTests(AuthorIndexFixture):
         self.assertEqual(seen["peek_bytes"], 0)
         # The expired operation facts require only bounded prefix/tail reads;
         # no general message decode or body preview is needed.
-        self.assertLessEqual(seen["prefix_calls"], 2)
-        self.assertLessEqual(seen["suffix_calls"], 2)
-        self.assertLessEqual(seen["metadata_bytes"], 2 * (4096 + 32769))
+        self.assertLessEqual(seen["prefix_calls"], 3)
+        self.assertLessEqual(seen["suffix_calls"], 3)
+        self.assertLessEqual(seen["metadata_bytes"], 3 * CANDIDATE_READ_BYTES)
 
     def test_large_history_backfills_bounded_and_keeps_opening_page_available(self):
         made = [self.write("notes", {"title": f"bulk-{i:03d}"}) for i in range(70)]
@@ -362,17 +373,18 @@ class AuthorIndexTests(AuthorIndexFixture):
         self.assertEqual(seen["message"], 0)
         self.assertEqual(seen["peek_bytes"], 0)
         self.assertLessEqual(seen["suffix_calls"], 140)
-        self.assertLessEqual(seen["prefix_calls"], 64)
-        self.assertLessEqual(seen["metadata_bytes"], 140 * 32769)
+        self.assertLessEqual(seen["prefix_calls"], 70)
+        self.assertLessEqual(seen["metadata_bytes"],
+                             140 * SUFFIX_READ_BYTES + 70 * AUTHOR_READ_BYTES)
         with self.measured() as steady:
             rows_again = queue_facts.operator_messages(self.project, "worker")
         self.assertEqual([[m["id"] for m in r["messages"]] for r in rows_again],
                          [[m["id"] for m in r["messages"]] for r in rows])
         self.assertEqual(steady["message"], 0)
         self.assertEqual(steady["peek_bytes"], 0)
-        self.assertEqual(steady["prefix_calls"], 0)
-        self.assertEqual(steady["suffix_calls"], 0)
-        self.assertEqual(steady["metadata_bytes"], 0)
+        self.assertEqual(steady["prefix_calls"], 64)
+        self.assertEqual(steady["suffix_calls"], 64)
+        self.assertLessEqual(steady["metadata_bytes"], 64 * CANDIDATE_READ_BYTES)
 
     def test_suffix_ignores_id_lookalikes_in_large_body(self):
         lookalikes = " ".join(f'"id":"{index:032x}"' for index in range(500))
@@ -384,9 +396,10 @@ class AuthorIndexTests(AuthorIndexFixture):
         # One pointer validates the suffix id, another validates the index
         # backfill, and one validates the returned candidate; body lookalikes
         # must not trigger per-fragment sidecar reads.
-        self.assertLessEqual(seen["pointer_calls"], 3)
+        self.assertLessEqual(seen["pointer_calls"], 4)
         self.assertEqual(seen["message"], 0)
-        self.assertLessEqual(seen["metadata_bytes"], 32769)
+        self.assertLessEqual(seen["metadata_bytes"],
+                             2 * SUFFIX_READ_BYTES + AUTHOR_READ_BYTES)
 
     def test_rebuild_handles_references_after_top_level_message_id(self):
         first = self.write("notes", {"title": "first"})
@@ -412,6 +425,21 @@ class AuthorIndexTests(AuthorIndexFixture):
             query_queue(self.project.kernel_queues, "notes", "role:worker",
                         query=queue_facts.operator_message_query(10))
 
+    def test_corrupt_author_candidate_fails_closed_before_attributing_message(self):
+        made = self.write("notes", {"title": "worker-authored"}, actor="role:worker")
+        query = queue_facts.operator_message_query(10)
+        store = self.project.kernel_queues
+        query_queue(store, "notes", "role:worker", query=query)  # build the index
+        path = self.project.root / "queues" / "notes" / "author-index.sqlite3"
+        with contextlib.closing(sqlite3.connect(path)) as db, db:
+            db.execute("UPDATE author_keys SET author=? WHERE seq=?", ("operator", made["seq"]))
+        with self.measured() as seen, self.assertRaises(Denied):
+            query_queue(store, "notes", "role:worker", query=query)
+        self.assertEqual(seen["message"], 0)
+        self.assertEqual(seen["prefix_calls"], 1)
+        self.assertEqual(seen["suffix_calls"], 1)
+        self.assertLessEqual(seen["metadata_bytes"], CANDIDATE_READ_BYTES)
+
     def test_missing_record_fails_closed_after_indexing(self):
         made = self.write("notes", {"title": "missing-record"})
         query = queue_facts.operator_message_query(10)
@@ -434,4 +462,5 @@ class AuthorIndexTests(AuthorIndexFixture):
         # operator records; candidate discovery itself reads no bodies.
         self.assertEqual(seen["message"], 0)
         self.assertGreater(seen["peek_bytes"], 0)
-        self.assertLessEqual(seen["metadata_bytes"], 32769)
+        self.assertLessEqual(seen["metadata_bytes"],
+                             2 * SUFFIX_READ_BYTES + AUTHOR_READ_BYTES)

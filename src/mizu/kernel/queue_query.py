@@ -402,7 +402,9 @@ class _AuthorSource:
                 or self.store._removed_record_present(self.queue, seq)
                 or self.store._replaced_by(self.queue, seq) is not None):
             raise Denied("Queue author index does not match its message")
-        self.store._verify_author_message_record(self.queue, seq)
+        if (self.store._message_suffix_id(self.queue, seq) != message_id
+                or self.store._author_prefix(self.queue, seq) != author):
+            raise Denied("Queue author index does not match its message")
         row = dict.fromkeys(_META)
         row.update(seq=seq, queue=self.queue, removed=False, pruned=False)
         row.update(id=message_id, author=author, at=self.stamp,
