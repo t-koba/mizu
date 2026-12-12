@@ -707,8 +707,13 @@ class WorkCatalog(unittest.TestCase):
         self.assertEqual(self.plan_existing(limit=1), restore)
         active, = self.project(item=ITEM_A)["active"]
         self.assertEqual(active["id"], restore["id"])
+        self.reads.clear()
         listed = self.project()["active"]
         self.assertEqual([entry["id"] for entry in listed], [restore["id"]])
+        # Validate both generations against one thread, still reading the proof.
+        queues = [queue for queue, _, _ in self.reads]
+        self.assertEqual(queues.count("work"), 1)
+        self.assertEqual(queues.count(catalog.RETIREMENTS_QUEUE), 1)
 
     def test_continued_retires_only_with_exact_outgoing_edge(self):
         self.write(self.catalog)

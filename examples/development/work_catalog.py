@@ -912,6 +912,7 @@ def _validate_abort(queue_query, schema, attempt, group, *, candidates, occupied
                                  and view["kind"] == "completion" and view["rev"] <= MAX_REOPEN_REV) else None
     if rev is None or candidate != catalog_id(item, seed, rev):
         raise ConversionError("catalog activation abort does not match the replayed work thread or candidate")
+    return thread
 
 
 def _candidate_presence(candidates):
@@ -964,22 +965,33 @@ def _catalog_evidence(queue_query, schema, item, limit, page_limit, **facts):
     by_item = _activation_groups(queue_query, item, limit, page_limit,
                                  message_lookup=facts.get("message_lookup"))
     presence = _candidate_presence(candidates)
-    for item_id, receipt in receipts.items():
-        _validate_abort(queue_query, schema, receipt, by_item.pop(item_id, None), **presence, **facts)
-        yield None, None, {**receipt, "aborted": True}, False
-    intent_candidates = {group["candidate"] for group in by_item.values()}
+    # Group compact proofs, not full histories. A reopened item and all
+    # its retired generations must agree with the same validated replay.
+    retired = {}
+    intent_candidates = {group["candidate"] for group in by_item.values()
+                         if group["item"] not in receipts}
     for candidate in candidates:
-        if candidate.get("tombstone"):
-            tombstone_id = candidate["id"]
-            if tombstone_id in intent_candidates:
-                raise ConversionError("activation intent names a retired catalog candidate")
-            receipt = _tombstone_receipt(queue_query, item, tombstone_id, limit, page_limit)
-            if receipt is None:
-                continue
+        if not candidate.get("tombstone"):
+            continue
+        tombstone_id = candidate["id"]
+        if tombstone_id in intent_candidates:
+            raise ConversionError("activation intent names a retired catalog candidate")
+        receipt = _tombstone_receipt(queue_query, item, tombstone_id, limit, page_limit)
+        if receipt is not None:
             if item is not None and receipt["item"] != item:
                 raise ConversionError("catalog tombstone outside requested item")
-            thread = project_thread(queue_query, receipt["item"], schema, **facts)
-            _validate_retirement(tombstone_id, receipt, thread)
+            retired.setdefault(receipt["item"], []).append((tombstone_id, receipt))
+
+    def check_retirements(item_id, thread):
+        for identifier, proof in retired.pop(item_id, ()):
+            _validate_retirement(identifier, proof, thread)
+
+    for item_id, receipt in receipts.items():
+        thread = _validate_abort(queue_query, schema, receipt, by_item.pop(item_id, None), **presence, **facts)
+        check_retirements(item_id, thread)
+        yield None, None, {**receipt, "aborted": True}, False
+    for candidate in candidates:
+        if candidate.get("tombstone"):
             continue
         item_id = candidate["item"]
         group = by_item.pop(item_id, None)
@@ -992,15 +1004,20 @@ def _catalog_evidence(queue_query, schema, item, limit, page_limit, **facts):
                     abort_fact = _abort_fact(facts.get("message_lookup"), abort_id)
                     if abort_fact is not None and "removed" in abort_fact:
                         raise ConversionError("aborted catalog activation conflicts with the work thread")
-            yield candidate, thread, None, False
-            continue
-        if candidate["id"] != group["candidate"] or candidate["item"] != group["item"] or candidate["seed_event"] != group["seed_event"]:
-            raise ConversionError("activation intent conflicts with the live catalog candidate")
-        thread, verified = _activation_thread_metadata(queue_query, item_id, schema, group, **facts)
+            verified = False
+        else:
+            if (candidate["id"] != group["candidate"] or item_id != group["item"]
+                    or candidate["seed_event"] != group["seed_event"]):
+                raise ConversionError("activation intent conflicts with the live catalog candidate")
+            thread, verified = _activation_thread_metadata(queue_query, item_id, schema, group, **facts)
+        check_retirements(item_id, thread)
         yield candidate, thread, group, verified
     for item_id, group in by_item.items():
         thread, verified = _activation_thread_metadata(queue_query, item_id, schema, group, **facts)
+        check_retirements(item_id, thread)
         yield None, thread, group, verified
+    for item_id in list(retired):
+        check_retirements(item_id, project_thread(queue_query, item_id, schema, **facts))
 
 
 def recover_activation(queue_query: QueueQuery, schema: dict, item: str, *,

@@ -586,7 +586,12 @@ nothing here specially.
   details and action eligibility checks; discovery does not guarantee either.
 
   Optional `limit` (1–256, default 256) bounds output rows, not replay;
-  pages shrink to fit the driver byte budget. Pass `next_cursor` back as
+  pages shrink to fit the driver byte budget. Fetching N pages repeats the
+  full projection N times to check counts and the cursor. Within each call,
+  discovery keeps compact retirement receipts grouped by item and validates
+  all generations against one thread replay per item. Each tombstone still
+  needs its own proof lookup; dependencies can require extra reads.
+  Prefer the default page size to minimize repeat reads. Pass `next_cursor` back as
   `cursor` until absent. It pins the ordered IDs, kinds and gap reasons,
   not underlying histories. Changed results invalidate continuation; restart
   without a cursor. Separate queue reads are not an atomic snapshot.
