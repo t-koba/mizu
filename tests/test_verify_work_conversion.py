@@ -1,7 +1,7 @@
 """Stage-3 pre-cutover gate: the declared queue must reproduce the store.
 
 The integration test uses the real Fixture, public CLI, work-item store and
-converted chains; the gate only reads them. Pure tests inject malformed
+converted chains; only explicit smoke activation writes an ownership marker. Pure tests inject malformed
 inventory, page bounds and changed queue bodies without the CLI.
 """
 import contextlib
@@ -194,6 +194,87 @@ class CutoverGate(DevelopmentWorkFixture):
         with self.file.open("a") as stream:
             stream.write(f"\n{extra}\n[smoke_ownership.catalog]\ncommand = {json.dumps(command)}\n")
         return load(self.file)
+
+    def test_activate_smoke(self):
+        root = self.project.root
+        marker = root / "smoke-ownership.json"
+        args = ["--project-root", str(root), "--activate-smoke", "catalog"]
+        pin = "a" * 32
+        smoke_retention.publish(self.config.data, pin, {
+            "status": "pass", "time": "2035-01-01T00:00:00+00:00", "result": {},
+        }, None)
+        item = self.store.create(idempotency_key="pins", title="Pins", actor="worker",
+                                 smoke_refs=[pin])["record"]["work_item"]["id"]
+        converted = self.convert_chain(item)
+        self.assertEqual(converted.returncode, 0, converted.stderr)
+        self.write_catalog_candidate(item)
+
+        def refuse(reason):
+            with patch.dict(os.environ, self.env()), contextlib.redirect_stderr(io.StringIO()) as err:
+                self.assertEqual(GATE.main(args), 1)
+            self.assertIn(reason, err.getvalue())
+            self.assertFalse(marker.exists())
+
+        refuse("unconfigured")
+        self.grant_catalog()
+        refuse("unexpected work queue")
+        self.lock_work_queue()
+        self.project.set_control(paused=True)
+        refuse("unarmed")
+        self.project.set_control(armed=False)
+        with patch.object(smoke_retention, "configured_providers", return_value={
+                "catalog": lambda *_: [(item, [], [pin])]}):
+            refuse("command ownership mismatch")
+        temporary = root / "work-items" / item / ".new-12345678"
+        temporary.touch()
+        refuse("Unrecovered work-item temporary")
+        self.assertTrue(temporary.exists())
+        self.store.explain(item)
+        for attempt in range(2):
+            passed = self.run_script(GATE_SCRIPT, *args)
+            self.assertEqual(passed.returncode, 0, passed.stderr)
+            self.assertEqual(json.loads(passed.stdout), {"smoke_provider": "catalog", "project": "sample",
+                                                         "smoke_parity": True, "checked": 1, "pins": 1})
+            self.assertEqual(json.loads(marker.read_text()), {"version": 1, "provider": "catalog"})
+            if not attempt:
+                first = marker.stat()
+            else:
+                self.assertTrue(os.path.samestat(first, marker.stat()))
+        with self.assertRaises(Denied):
+            self.store.transition(item, expected_rev=1, status="doing", actor="worker")
+
+    def test_activation_uncertain_commit(self):
+        root = self.project.root
+        marker = root / "smoke-ownership.json"
+        self.grant_catalog()
+        self.lock_work_queue()
+        self.project.set_control(paused=True, armed=False)
+        write = GATE.write_json
+
+        def interrupted(path, value, *, exclusive):
+            from mizu.fs import held
+            self.assertTrue(exclusive)
+            for name in ("control", "work-action", "publication", "records", "queues"):
+                self.assertTrue(held(root / "locks" / (name + ".lock")), name)
+            write(path, value, exclusive=True)
+            raise OSError("uncertain sync")
+
+        def activate():
+            return GATE.smoke_parity(root, SCHEMA, 1, activate="catalog")
+
+        with (patch.dict(os.environ, self.env()), patch.object(GATE, "write_json", interrupted),
+              patch.object(smoke_retention, "configured_providers", return_value={"catalog": lambda *_: []})):
+            with self.assertRaisesRegex(OSError, "uncertain sync"):
+                activate()
+            self.assertTrue(activate()["smoke_parity"])
+            marker.unlink()
+            marker.symlink_to("missing")
+            with self.assertRaises(Denied):
+                activate()
+            marker.unlink()
+            write_fixture_json(marker, {"version": 1, "provider": "other"})
+            with self.assertRaisesRegex(GATE.ConversionError, "conflicting"):
+                activate()
 
     def test_marked_work_acl(self):
         item = self.make_item("open", "Open", "Description")

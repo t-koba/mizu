@@ -53,7 +53,9 @@ broken link) disables native work creation, transitions, wait registration
 and resolution, reopening, retirement and temporary-file recovery. Clean
 history remains readable. Marker changes require quiescent writers and
 coordination with `records.lock`; finish native writes and verify ownership
-parity before handoff. Nothing creates markers or migrates writers.
+parity before handoff. The runtime neither creates markers nor migrates
+writers. The isolated development gate below can explicitly invoke a grant
+before marking and transfer smoke ownership with `--activate-smoke NAME`.
 
 Restore refuses marked backups by default even with a grant. For a marked
 fixture use `mizu restore NEW --archive FILE --smoke-provider catalog` or

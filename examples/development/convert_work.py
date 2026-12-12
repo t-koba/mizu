@@ -212,15 +212,12 @@ def marked(root):
     return True
 
 
-def check_work_policy(root, actual, rehearsal, *, ownership=False):
-    """Marked roots require the exact append-only, coordinated writer policy."""
-    if marked(root):
-        expected = replace(rehearsal, write=("role:worker",), generic_write=False,
-                           remove=(), replace=())
-    elif ownership:
-        expected = rehearsal
-    else:
+def check_work_policy(root, actual, rehearsal, *, ownership=False, activate=False):
+    """Pre-marker scans accept either exact policy; handoff requires worker only."""
+    if not activate and not marked(root) and (not ownership or actual == rehearsal):
         return
+    expected = replace(rehearsal, write=("role:worker",), generic_write=False,
+                       remove=(), replace=())
     if actual != expected:
         raise ValueError("unexpected work queue declaration")
 

@@ -237,7 +237,7 @@ nothing here specially.
   65,536 positions. Budget for full replay memory and lock time; indexed
   threads are checked independently, sharing only snapshot binding reads. A single bounded reply must fit all owners; contention
   or overflow fails the invocation. No role can invoke it through this grant.
-  Only a fixture root with `smoke-ownership.json` containing exactly
+  For retention, only a fixture root with `smoke-ownership.json` containing exactly
   `{"version":1,"provider":"catalog"}` selects the catalog grant. Only an
   absent file selects native enumeration. Marker reads share the metadata
   budget (128 KiB per record); unsafe, malformed or unsupported markers
@@ -247,9 +247,11 @@ nothing here specially.
   destination, with fresh queue indexes. Preflight and restore both require
   the live pins to exist in the target installation; backups omit shared pairs.
   <a id="ownership-handoff"></a>
-  **Handoff:** With writers and sweeps stopped, use `queues.toml` as shipped
-  for host conversion and parity checks. Native-only pins in marked roots are
-  invisible to catalog enumeration. Before marking, edit the existing keys in
+  **Smoke handoff (isolated development only):** Stop all writers, runners
+  and sweeps. Keep the project paused and unarmed and the config stable.
+  Finish native recovery (including work-item temporaries) before proceeding.
+  Use `queues.toml` as shipped for host conversion, `--catalog-coverage` and
+  `--smoke-parity`. Install the trusted ownership command above. Then edit
   `[queues.work]` and add `replace` (its implicit default grants the author):
 
   ```toml
@@ -259,8 +261,32 @@ nothing here specially.
   replace = []
   ```
 
-  Leave the rest of the declaration unchanged. Reload all processes before
-  resuming. The ownership command (including staged restore) and `work_action`
+  Leave the rest of the declaration unchanged. In that same `MIZU_CONFIG`, run:
+
+  ```sh
+  python3 examples/development/verify_work_conversion.py --project-root DIR --activate-smoke catalog
+  ```
+
+  The name must select a configured grant. The isolated command accepts either
+  exact work policy on unmarked roots; activation requires the worker-only ACL
+  even there. The gate holds the expiry, lifecycle, control and project
+  quiescence locks (including records), invokes the command outside the shared
+  machine gate, then takes work-action, publication and queue locks through
+  exclusive atomic marker creation. It compares the command's live IDs and
+  separate item/wait pin sets with both locked retained replay and native
+  ownership, validating pairs and charging each source its own ref budget.
+  Gate page options above do not override the command's own argv bounds.
+  Success adds `smoke_provider` to the parity JSON. On refusal (exit 1) or
+  interruption keep everything stopped: the marker may already be visible.
+  Retry the same command; a matching marker requires full revalidation and
+  directory sync where supported. Unsafe, invalid or conflicting markers
+  refuse; never remove one to retry. No automatic rollback.
+
+  This transfers **smoke retention only**, not work history, scheduling or
+  runtime writers. Native work freezes, including wait resolution, retirement
+  and temporary recovery. Native-only pins become invisible to retention.
+  Do not deploy this rehearsal. Reload fixture processes before further tests.
+  The ownership command (including staged restore) and `work_action`
   refuse other work declarations on marked roots. Historical host events still
   replay. `convert_work.py` refuses new appends there; the ACL denies both
   operator and `--host` CLI writes. Only use `work_action` for new events.

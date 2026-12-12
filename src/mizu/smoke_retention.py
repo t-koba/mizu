@@ -120,15 +120,18 @@ class Metadata:
         self.cache = {}
         self.has_refs = False
 
+    def check_record_budget(self, size):
+        if self.bytes + size > self.budgets.metadata_bytes or self.count >= self.budgets.entries:
+            raise LimitExceeded("Smoke retention metadata bound exceeded")
+
     def read(self, path: Path, maximum=MAX_RECORD, *, fresh=False):
         name = path.relative_to(self.data).as_posix()
         if name in self.cache and not fresh:
             return self.cache[name]
         raw = safe_read(self.data, name, maximum)
+        self.check_record_budget(len(raw))
         self.bytes += len(raw)
         self.count += 1
-        if self.bytes > self.budgets.metadata_bytes or self.count > self.budgets.entries:
-            raise LimitExceeded("Smoke retention metadata bound exceeded")
         try:
             loads_finite(raw)  # Depth and finite-number guard before the hook.
             def unique(pairs):
@@ -580,7 +583,7 @@ def publish(data: Path, smoke_id: str, report: dict, project: Path | None) -> di
     return result
 
 
-def _preflight(metadata, root, names):
+def _preflight(metadata, root, names, *, require_clean=False):
     """Bound enumeration before store replay (including permanent seed history)."""
     for name in names:
         base = root / name
@@ -592,6 +595,8 @@ def _preflight(metadata, root, names):
             directory(path)
             for child in entries(path, 260):
                 if ATOMIC_TEMPORARY.fullmatch(child.name):
+                    if require_clean:
+                        raise Denied("Unrecovered work-item temporary")
                     continue
                 metadata.read(child)
             if metadata.entries + metadata.count > metadata.budgets.entries:
@@ -604,7 +609,7 @@ def _store_entries(base: Path, metadata: Metadata):
             if not ATOMIC_TEMPORARY.fullmatch(path.name))
 
 
-def native_owners(metadata: Metadata, root: Path):
+def native_owners(metadata: Metadata, root: Path, *, require_clean=False):
     """Yield live (owner, refs, wait_refs) from one bounded store replay."""
     from .ledger import Ledger
     from .snapshot import Snapshots
@@ -625,7 +630,7 @@ def native_owners(metadata: Metadata, root: Path):
         def get(self, snapshot_id):
             return self.validate_manifest(snapshot_id, metadata.read(self.root / "snapshots" / f"{snapshot_id}.json"))
 
-    _preflight(metadata, root, ("work-items",))
+    _preflight(metadata, root, ("work-items",), require_clean=require_clean)
     snapshots = ReferenceSnapshots(root, excludes=(), max_file=2**63-1,
                                    max_bytes=2**63-1, max_files=metadata.budgets.entries,
                                    create_dirs=False)

@@ -2,10 +2,13 @@
 
 Operator-run userland example, not a product command and not a runtime path::
 
-    python3 examples/development/verify_work_conversion.py --project-root DIR [--pages N] [--history-pages H] [--catalog-coverage | --smoke-parity]
+    python3 examples/development/verify_work_conversion.py --project-root DIR [--pages N] [--history-pages H] [--catalog-coverage | --smoke-parity | --activate-smoke NAME]
 
 ``--smoke-parity`` instead checks only current smoke pin ownership and live
 catalog coverage under locks, not history conversion. See README for limits.
+
+Only ``--activate-smoke NAME`` writes the ownership marker after parity and
+command agreement. For isolated, paused, unarmed fixtures only.
 
 DIR is the managed project root; its directory name is the project name used
 for the public work-items CLI. ``--pages`` is 1-64 (default 64). Work history uses
@@ -34,7 +37,7 @@ or incomplete. ``--pages`` bounds each catalog index read (64 rows
 per page); exact work-thread reads keep their own bounds. Global work history
 and optional catalog checks use non-consuming queue queries and record no
 delivery facts. Keep the source, work queue and catalog evidence quiesced
-because the separate reads are not transactional. The gate does not write work
+because the separate reads are not transactional. Verification alone does not write work
 items or queue messages, switch authority or add a runtime migration command.
 Lost, incomplete or conflicting evidence is a bounded refusal with exit 1.
 Success prints ``{"project": name, "checked": N, "matched": true}`` with
@@ -44,10 +47,12 @@ CLI helper in ``convert_work.py``.
 """
 from __future__ import annotations
 
+from contextlib import ExitStack, contextmanager
 from functools import cache
 import json
 import sqlite3
 import sys
+import tomllib
 from pathlib import Path
 
 _EXAMPLE_DIR = str(Path(__file__).resolve().parent)
@@ -57,16 +62,16 @@ if _EXAMPLE_DIR not in sys.path:
 from convert_work import (  # noqa: E402
     ITEM_ID, IDENTIFIER, ConversionError, bounded, canonical, chain_plan,
     CHAIN_SEAL_REASON, bind_project_root, chain_event_version, declaration, integer,
-    read_inventory, selected_config,
+    read_inventory, selected_config, SCHEMA_FILE, check_work_policy,
 )
 import work_smoke_refs  # noqa: E402
 from mizu import smoke_retention as retention  # noqa: E402
-from mizu.fs import lock, reuse_owned_locks  # noqa: E402
+from mizu.fs import lock, reuse_owned_locks, sync_dir, write_json  # noqa: E402
 from mizu.smoke_refs import project_record_lock, shared_lock  # noqa: E402
 from mizu.errors import Busy, Denied, MizuError  # noqa: E402
 from mizu.kernel.query import INTEGER_LIMIT  # noqa: E402
 from mizu.kernel.queue_query import query_queue  # noqa: E402
-from mizu.kernel.queues import QueueStore  # noqa: E402
+from mizu.kernel.queues import QueueStore, parse_queues  # noqa: E402
 from mizu.snapshot import open_store  # noqa: E402
 from work_catalog import project_catalog  # noqa: E402
 from work_view import (  # noqa: E402
@@ -99,6 +104,8 @@ def parser() -> Parser:
     mode = gate.add_mutually_exclusive_group()
     mode.add_argument("--smoke-parity", action="store_true",
                       help="Check live smoke pin ownership instead of conversion history")
+    mode.add_argument("--activate-smoke", metavar="NAME",
+                      help="Transfer smoke ownership to a configured provider (isolated fixture only)")
     mode.add_argument("--catalog-coverage", action="store_true",
                       help="Also verify active catalog coverage on the quiesced project")
     return gate
@@ -275,19 +282,21 @@ def retained_work(store, schema, pages, snapshot_lookup):
     return views
 
 
+@contextmanager
 def retained_catalog(root, config, schema, pages, history_pages=None):
     history_pages = history_budget(pages, history_pages)
     snapshots = open_store(root, config, create_dirs=False)
     store = QueueStore(root, config.queues)
     queues = root / "locks/queues.lock"
-    with lock(queues, blocking=False), reuse_owned_locks([queues]):
+    with lock(queues, blocking=False):
         # Share only immutable binding facts under publication + queue locks.
         # Indexed threads and complete history must still be read independently.
         binding = cache(snapshots.binding)
-        catalog = read_catalog(store, schema, pages, binding, inspect_retained=True)
-        views = retained_work(store, schema, history_pages, binding)
+        with reuse_owned_locks([queues]):
+            catalog = read_catalog(store, schema, pages, binding, inspect_retained=True)
+            views = retained_work(store, schema, history_pages, binding)
         owners = require_catalog_coverage(catalog, views)
-    return catalog, owners
+        yield catalog, owners
 
 
 def smoke_owner_provider(config, *, pages=MAX_PAGES, history_pages=None, staged=False):
@@ -308,12 +317,12 @@ def smoke_owner_provider(config, *, pages=MAX_PAGES, history_pages=None, staged=
             # Apply already owns records. Never wait for a writer holding an
             # earlier lock. Keep all retained queries in one queue observation.
             with (lock(locks / "work-action.lock", blocking=False),
-                  lock(locks / "publication.lock", blocking=False)):
-                _, views = retained_catalog(root, config, schema, pages, history_pages)
+                  lock(locks / "publication.lock", blocking=False),
+                  ExitStack() as stack):
+                _, views = stack.enter_context(retained_catalog(root, config, schema, pages, history_pages))
             for item, view in views.items():
-                wait = view.get("wait")
-                wait_refs = [] if wait is None else wait.get("smoke_refs", [])
-                yield item, view.get("smoke_refs", []), wait_refs
+                wait = view.get("wait") or {}
+                yield item, view.get("smoke_refs", []), wait.get("smoke_refs", [])
         except Busy:
             raise
         except (ConversionError, MizuError, OSError, ValueError, LookupError, TypeError,
@@ -323,40 +332,104 @@ def smoke_owner_provider(config, *, pages=MAX_PAGES, history_pages=None, staged=
     return owners
 
 
-def smoke_parity(root: Path, schema: dict, pages: int, history_pages=None) -> dict:
+def require_paused(metadata, root):
+    control = metadata.read(root / "control.json", fresh=True)
+    if control.get("paused") is not True or control.get("armed") is not False:
+        raise ConversionError("smoke handoff requires a paused, unarmed project")
+
+
+def activation_command(stack, config, metadata, root, name, pairs):
+    from mizu.project import Project
+    from mizu.storage import quiescent
+
+    provider = retention.configured_providers(config).get(name)
+    if provider is None:
+        raise ConversionError("unconfigured smoke ownership provider")
+    expected = parse_queues(tomllib.loads(SCHEMA_FILE.read_text(encoding="utf-8"))["queues"])
+    check_work_policy(root, config.queues.get("work"), expected["work"], activate=True)
+    stack.enter_context(lock(root / "locks/control.lock", blocking=False))
+    project = Project(config, root.name, read_only=True)
+    require_paused(metadata, root)
+    previous = retention._marker_name(metadata, root)
+    if previous not in (None, name):
+        raise ConversionError("conflicting smoke ownership marker")
+    # The command acquires work-action, publication and queue locks itself.
+    # Quiescence holds records and excludes project runners through commit.
+    stack.enter_context(quiescent(project))
+    command = {}
+
+    def remember(_, item, refs, wait_refs):
+        command[item] = set(refs), set(wait_refs)
+
+    retention._owner_refs(metadata, root, provider(metadata, root), [0], pairs, remember)
+    return previous, command
+
+
+def smoke_parity(root: Path, schema: dict, pages: int, history_pages=None, *, activate=None) -> dict:
     config = selected_config()
     data = config.data
     metadata = retention.Metadata(data, budgets=retention.Budgets.from_limits(config.limits))
     identity = retention.project_identity(root)
     locks = root / "locks"
-    with retention.retention_apply_lock(data):
-        # Published pairs are immutable; expiry is excluded throughout. Later
-        # publications cannot satisfy a missing pin in this snapshot.
+
+    def revalidate(expected):
+        if (retention.project_identity(root) != identity
+                or retention._marker_name(metadata, root, fresh=True) != expected):
+            raise ConversionError("managed project or smoke marker changed during scan")
+
+    with retention.retention_apply_lock(data), ExitStack() as stack:
         with shared_lock(data):
             paths = retention.entries(data / "validation/pairs", metadata.budgets.pairs, optional=True)
         pairs = {path.name: retention.read_pair(metadata, path.name) for path in paths}
-        with (retention.project_lifecycle_lock(data, root, identity),
-              lock(locks / "work-action.lock", blocking=False),
-              lock(locks / "publication.lock", blocking=False),
-              project_record_lock(root, blocking=False)):
-            if retention.project_identity(root) != identity:
-                raise ConversionError("managed project changed during smoke scan")
-            catalog, owners = retained_catalog(root, config, schema, pages, history_pages)
-            pins = work_smoke_refs.collect_refs(catalog, pairs, max_refs=metadata.budgets.refs)
+        stack.enter_context(retention.project_lifecycle_lock(data, root, identity))
+        if activate is not None:
+            previous, command = activation_command(stack, config, metadata, root, activate, pairs)
+            revalidate(previous)
+        for filename in ("work-action.lock", "publication.lock"):
+            stack.enter_context(lock(locks / filename, blocking=False))
+        if activate is None:
+            stack.enter_context(project_record_lock(root, blocking=False))
+        if retention.project_identity(root) != identity:
+            raise ConversionError("managed project changed during smoke scan")
+        catalog, owners = stack.enter_context(retained_catalog(root, config, schema, pages, history_pages))
+        pins = work_smoke_refs.collect_refs(catalog, pairs, max_refs=metadata.budgets.refs)
 
-            def compare(_, item, refs, wait_refs):
-                view = owners.pop(item, None)
-                if view is None:
-                    raise ConversionError("missing live catalog candidate for " + item)
-                if (set(view.get("smoke_refs", [])) != set(refs)
-                        or set((view.get("wait") or {}).get("smoke_refs", [])) != set(wait_refs)):
-                    raise ConversionError("smoke pin ownership mismatch for " + item)
+        def compare(_, item, refs, wait_refs):
+            view = owners.pop(item, None)
+            if view is None:
+                raise ConversionError("missing live catalog candidate for " + item)
+            native = set(refs), set(wait_refs)
+            wait = view.get("wait") or {}
+            if native != (set(view.get("smoke_refs", [])), set(wait.get("smoke_refs", []))):
+                raise ConversionError("smoke pin ownership mismatch for " + item)
+            if activate is not None and command.pop(item, None) != native:
+                raise ConversionError("command ownership mismatch for " + item)
 
+        if activate is None:
             retention.collect_refs(metadata, pairs, roots=[root], on_live=compare)
-            if owners:
-                raise ConversionError("extra live catalog candidate for " + min(owners))
-            return {"project": root.name, "checked": len(catalog["active"]),
-                    "pins": len(pins), "smoke_parity": True}
+        else:
+            native = retention.native_owners(metadata, root, require_clean=True)
+            retention._owner_refs(metadata, root, native, [0], pairs, compare)
+            if command:
+                raise ConversionError("extra command owner for " + min(command))
+        if owners:
+            raise ConversionError("extra live catalog candidate for " + min(owners))
+        result = {"project": root.name, "checked": len(catalog["active"]),
+                  "pins": len(pins), "smoke_parity": True}
+        if activate is not None:
+            if selected_config() != config:
+                raise ConversionError("configuration changed during handoff")
+            require_paused(metadata, root)
+            revalidate(previous)
+            if previous is None:
+                marker = {"version": 1, "provider": activate}
+                metadata.check_record_budget(len(canonical(marker)))
+                write_json(root / "smoke-ownership.json", marker, exclusive=True)
+            else:
+                sync_dir(root)  # Retry a possibly interrupted directory sync, never replace.
+            revalidate(activate)
+            result["smoke_provider"] = activate
+        return result
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -369,8 +442,9 @@ def main(argv: list[str] | None = None) -> int:
         history_pages = history_budget(args.pages, args.history_pages)
         root = bind_project_root(supplied, name)
         schema = declaration()
-        if args.smoke_parity:
-            print(json.dumps(smoke_parity(root, schema, args.pages, history_pages), sort_keys=True))
+        if args.smoke_parity or args.activate_smoke is not None:
+            result = smoke_parity(root, schema, args.pages, history_pages, activate=args.activate_smoke)
+            print(json.dumps(result, sort_keys=True))
             return 0
         items = [row["id"] for row in read_inventory(name)]
         source_rows = chain_rows(root, items, schema)
@@ -389,7 +463,7 @@ def main(argv: list[str] | None = None) -> int:
             result["catalog_coverage"] = True
         print(json.dumps(result, ensure_ascii=False, sort_keys=True, allow_nan=False))
         return 0
-    except (ConversionError, MizuError, OSError) as exc:
+    except (ConversionError, MizuError, OSError, ValueError, sqlite3.Error) as exc:
         print("verify_work_conversion: " + bounded(str(exc)), file=sys.stderr)
         return 1
 
