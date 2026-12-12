@@ -75,6 +75,47 @@ class WorkAction(DevelopmentWorkFixture):
             replay.assert_called_once()
         self.assertEqual((closed["active"], closed["stale"], closed["incomplete"]), ([], [], []))
 
+    def test_byte_split_thread_through_retirement(self):
+        # Keep real catalog evidence but scale byte-limited work pages down
+        # to one small event each instead of storing a multi-MiB history.
+        item = self.apply(**CREATE)["item"]
+        seed, = self.messages()
+        pages = {}
+        limit = work_view.MAX_REVISIONS
+        for seq in range(1, limit + 2):
+            rev = min(seq, limit)
+            if seq == 1:
+                body = seed["body"]
+            elif seq > limit:
+                body = dict(item=item, title="Test", rev=rev, kind="completion",
+                            status="dropped", reason="retired")
+            else:
+                body = dict(item=item, title="Test", rev=rev, kind="transition", status="open")
+                if rev % 2 == 0:
+                    body.update(status="doing", holder="role:worker")
+            event = work_writer._message_id(item, rev, body["kind"])
+            row = dict(seq=seq, queue="work", id=event, author="role:worker", at=seed["at"],
+                       removed=False, message=dict(body=body, refs=[previous] if seq > 1 else []))
+            previous = event
+            pages[None if seq > limit else str(seq)] = dict(
+                rows=[row], view_at=seed["at"], next=str(seq - 1) if seq > 1 else None,
+                pending=seq > 1, more=None if seq > 1 else False)
+
+        def query(store, **args):
+            if args["queue"] == "work":
+                return pages[args.get("cursor")]
+            return query_queue(store, **args)
+
+        direct, = work_view.project_query_pages(reversed(pages.items()), item, convert_work.declaration())
+        with patch.object(work_action, "query_queue", query):
+            read = self.apply(action="read", item=item)
+        catalog = work_catalog.project_catalog(lambda args: query(
+            self.project.kernel_queues, actor="role:worker", **args), convert_work.declaration(),
+            message_lookup=work_action.catalog_lookup(self.project.kernel_queues))
+        stale, = catalog["stale"]
+        self.assertEqual(stale["view"], direct)
+        self.assertEqual((read["status"], read["event"]), ("dropped", stale["completion_event"]))
+
     def test_active_pages_replay_once(self):
         self.install()
         items = [self.apply(**dict(CREATE, idempotency_key=str(i)))["item"] for i in range(8)]

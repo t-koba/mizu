@@ -406,7 +406,8 @@ interleaving with an incomplete generation fail closed.
 ``project_query_pages(pages, item, schema)`` replays role-authorized
 ``queue_query`` results for one item without CLI or configuration access. Pass
 ``(cursor_used, result)`` pairs for one unchanged query from start to exhaustion
-and supply the declared work schema. Select kernel ``at`` metadata to expose
+and supply the declared work schema. Like indexed item and catalog replay,
+this accepts up to ``MAX_THREAD_PAGES`` pages for one thread. Select kernel ``at`` metadata to expose
 native seed creation times; it is required for live outside-fact resolutions.
 The reader ignores
 visible rows for other items and fails closed on removed rows or null messages
@@ -582,6 +583,9 @@ else:
 QUEUE = "work"
 PAGE_LIMIT = 512
 MAX_PAGES = 64
+# A byte-limited query may return just one event per page. Allow a state
+# and companion per revision plus a final same-revision retirement.
+MAX_THREAD_PAGES = 2 * MAX_REVISIONS + 1
 EVENT_KINDS = frozenset({"item", "transition", "wait", "completion"})
 KINDS = EVENT_KINDS
 TERMINAL = frozenset({"done", "dropped"})  # States that can prove object_resolved.
@@ -2368,7 +2372,7 @@ def _query_rows(pages: Iterable[tuple[str | None, dict]], item: str, schema: dic
 
     rows: dict[int, dict] = {}
     tombstones: dict[int, str] = {}
-    for raw in _query_result_rows(pages):
+    for raw in _query_result_rows(pages, MAX_THREAD_PAGES):
         if not isinstance(raw, dict):
             raise ConversionError("work query row is not an object")
         message = raw.get("message")
@@ -2502,7 +2506,8 @@ def _indexed_threads(queue_query, schema, *, snapshot_lookup, message_lookup,
                     raise ConversionError("lineage object-resolution dependency page limit exceeded")
             return queue_query(request)
 
-        rows = _query_rows(_query_pages(read_page, args), endpoint, schema, require_queue=True)
+        rows = _query_rows(_query_pages(read_page, args, MAX_THREAD_PAGES), endpoint, schema,
+                           require_queue=True)
         raw_threads[endpoint] = rows
         return rows
 

@@ -7605,9 +7605,10 @@ class QueryPageRules(unittest.TestCase):
             return {"rows": [], "view_at": self.stamp, "next": str(calls),
                     "pending": True, "more": None}
 
-        with self.assertRaisesRegex(VIEW.ConversionError, "work query exceeds 64 pages"):
+        limit = 2 * VIEW.MAX_REVISIONS + 1
+        with self.assertRaisesRegex(VIEW.ConversionError, f"work query exceeds {limit} pages"):
             VIEW.project_by_id(query, ITEM_A, SCHEMA)
-        self.assertEqual(calls, VIEW.MAX_PAGES)
+        self.assertEqual(calls, limit)
 
     def test_refuses_malformed_or_incomplete_cursor_chains(self):
         last = self.final_page(self.seed_row())

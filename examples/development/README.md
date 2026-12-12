@@ -574,7 +574,7 @@ nothing here specially.
   envelope and 15-second timeout. It rechecks worker, configured project root,
   work schema, item index and `generic_write=false`. QueueStore checks role
   ACLs. A project lock serializes driver replay and append. `project_thread`
-  reads the exact indexed item (up to 64 pages); only ordinary live open/doing
+  reads the exact indexed item (up to 513 pages); only ordinary live open/doing
   histories with optional inline blocks or held doing wait overlays
   qualify for new transitions. Only worker-authored rehearsal threads are
   supported, not archives, other wait kinds or completion reopen.
@@ -1142,8 +1142,12 @@ nothing here specially.
   `--item` alone is a read-only, exact indexed query for one work thread and cannot be
   combined with `--pages`; with `--catalog` or `--catalog-summary`, it filters catalog evidence and
   `--pages` bounds those indexed queries. Item mode returns `{"project": ..., "thread": ...}`; `thread` is
-  `null` when a complete indexed query finds no queue thread. It reads at most
-  64 pages per thread plus the shared 64-page dependency budget. It does not scan all
+  `null` when a complete indexed query finds no queue thread. Exact thread replay
+  (including catalog validation and `project_query_pages`) allows up to 513
+  pages: one per state and companion for 256 revisions, plus retirement at
+  the last revision. The 256 KiB response limit can split a valid history
+  across more than 64 pages. An unexhausted thread fails closed. Transitive
+  dependencies still share 64 pages per replay. Item mode does not scan all
   work messages or record queue deliveries. Add `--deliveries` to also report
   the operator's own delivery booleans for exact selected replay events, with
   explicit actor and coverage labels; it preserves the thread output. This is a
