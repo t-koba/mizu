@@ -645,6 +645,42 @@ def native_owners(metadata: Metadata, root: Path):
             yield item_id, refs, wait_refs
 
 
+def configured_providers(config):
+    """Bind operator commands lazily: only a matching marker crosses the boundary."""
+    from functools import partial
+    return {name: partial(_command_owners, config, driver)
+            for name, driver in getattr(config, "smoke_ownership", {}).items()}
+
+
+def _command_owners(config, driver, metadata, root):
+    from .driver_tools import command_environment
+    from .kernel import invoke
+    projects = config.data / "projects"
+    if metadata.data != config.data or root.parent != projects:
+        raise Denied("Smoke ownership outside configured projects")
+    context = {"config_file": str(config.file), "project": identifier(root.name),
+               "project_root": str(root), "provider": driver.name}
+    cwd = config.file.parent
+    try:
+        response = invoke(driver, {"context": context}, cwd=cwd,
+                          env=command_environment(driver, cwd, projects))
+    except (ValueError, RuntimeError, OverflowError) as exc:
+        raise Denied("Smoke ownership invocation failed") from exc
+    if (response.keys() != {"context", "complete", "owners"}
+            or response["context"] != context or response["complete"] is not True
+            or not isinstance(response["owners"], list)):
+        raise Denied("Invalid or incomplete smoke ownership response")
+    seen = set()
+    for row in response["owners"]:
+        if not isinstance(row, dict) or row.keys() != {"item", "refs", "wait_refs"}:
+            raise Denied("Invalid smoke owner")
+        item = identifier(row["item"])
+        if item in seen:
+            raise Denied("Duplicate smoke owner")
+        seen.add(item)
+        yield item, row["refs"], row["wait_refs"]  # collect_refs validates and charges both.
+
+
 def _owner_provider(metadata: Metadata, root: Path, providers=None):
     marker = root / "smoke-ownership.json"
     try:
@@ -1086,7 +1122,8 @@ def maintain_automatic_smoke_retention(project) -> dict:
             result = {"checked_at": instant, "status": "refused"}
             try:
                 outcome = _run_locked(data, apply=True,
-                                      moment=dt.datetime.now(dt.timezone.utc), budgets=budgets)
+                                      moment=dt.datetime.now(dt.timezone.utc), budgets=budgets,
+                                      providers=configured_providers(project.config))
                 if outcome.get("complete") is True:
                     result.update(status="completed", days=outcome["days"],
                                   retired_total=outcome["retired_total"],

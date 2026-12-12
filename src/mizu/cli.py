@@ -761,11 +761,12 @@ def _execute(config, args):
         from .doctor import check
         return check(_with_sandbox_image(config, getattr(args, "sandbox_image", None)), sandbox=args.sandbox)
     if args.command == "smoke-retention":
-        from .smoke_retention import Budgets, run, set_days
+        from .smoke_retention import Budgets, configured_providers, run, set_days
         if args.set_days is not None:
             return set_days(config.data, args.set_days)
         limits = getattr(config, "limits", None)
-        return run(config.data, apply=args.apply, budgets=Budgets.from_limits(limits))
+        return run(config.data, apply=args.apply, budgets=Budgets.from_limits(limits),
+                   providers=configured_providers(config))
     if args.command == "smoke":
         from .smoke import live
         return live(config, args.profile, _resolve_role(config, args.role, probe=True))

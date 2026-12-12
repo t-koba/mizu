@@ -63,8 +63,8 @@ MAX_BYTES_MAX = 16777216
 DIAGNOSTIC_BYTES_DEFAULT = 0
 #: Upper observation count in one response; a fixed mechanism bound.
 MAX_OBSERVATIONS = 1024
-_DRIVER_KEYS = frozenset({"command", "timeout_seconds", "max_bytes",
-                          "observation_queue", "diagnostic_bytes", "tool"})
+_COMMAND_KEYS = frozenset({"command", "timeout_seconds", "max_bytes",
+                          "diagnostic_bytes"})
 _TOOL_KEYS = frozenset({"roles", "description", "request_schema", "response_schema"})
 
 #: Model-visible tool description bound (characters, no NUL/controls).
@@ -335,6 +335,30 @@ def _parse_tool(raw: Any, where: str, role_names: set[str] | None) -> DriverTool
     return DriverTool(tuple(roles), description, request_schema, response_schema)
 
 
+def parse_command(name: str, spec: Any, where: str) -> Driver:
+    """Parse bounded argv without granting observation or model access."""
+    if not isinstance(spec, Mapping):
+        raise ConfigError(f"{where} must be a table")
+    unknown = set(spec) - _COMMAND_KEYS
+    if unknown:
+        raise ConfigError(f"Unknown keys in {where}: {', '.join(sorted(unknown))}")
+    command = spec.get("command")
+    if not isinstance(command, list) or not command:
+        raise ConfigError(f"{where}.command must be a non-empty argv array")
+    if any(not isinstance(arg, str) or not arg or "\n" in arg or "\x00" in arg
+           for arg in command):
+        raise ConfigError(f"{where}.command must hold nonempty strings without newlines or NUL")
+    timeout = _number(spec.get("timeout_seconds", TIMEOUT_DEFAULT),
+                      f"{where}.timeout_seconds", TIMEOUT_MIN, TIMEOUT_MAX)
+    maximum = _number(spec.get("max_bytes", MAX_BYTES_DEFAULT),
+                      f"{where}.max_bytes", MAX_BYTES_MIN, MAX_BYTES_MAX, integral=True)
+    diagnostic = spec.get("diagnostic_bytes", DIAGNOSTIC_BYTES_DEFAULT)
+    if type(diagnostic) is not int or not 0 <= diagnostic <= ADAPTER_DIAGNOSTIC_BYTES_MAX:
+        raise ConfigError(f"{where}.diagnostic_bytes must be an integer in "
+                          f"[0, {ADAPTER_DIAGNOSTIC_BYTES_MAX}]")
+    return Driver(name, tuple(command), timeout, maximum, None, diagnostic)
+
+
 def parse_drivers(raw: Any, queues: Mapping[str, Any], role_names: Any = None) -> Mapping[str, Driver]:
     """Validate every declared driver; refuse the whole set on any error."""
     if not isinstance(raw, Mapping):
@@ -355,23 +379,8 @@ def parse_drivers(raw: Any, queues: Mapping[str, Any], role_names: Any = None) -
             raise ConfigError(f"{where} must be a lowercase identifier")
         if not isinstance(spec, Mapping):
             raise ConfigError(f"{where} must be a table")
-        unknown = set(spec) - _DRIVER_KEYS
-        if unknown:
-            raise ConfigError(f"Unknown keys in {where}: {', '.join(sorted(unknown))}")
-        command = spec.get("command")
-        if not isinstance(command, list) or not command:
-            raise ConfigError(f"{where}.command must be a non-empty argv array")
-        if any(not isinstance(arg, str) or not arg or "\n" in arg or "\x00" in arg
-               for arg in command):
-            raise ConfigError(f"{where}.command must hold nonempty strings without newlines or NUL")
-        timeout = _number(spec.get("timeout_seconds", TIMEOUT_DEFAULT),
-                          f"{where}.timeout_seconds", TIMEOUT_MIN, TIMEOUT_MAX)
-        maximum = _number(spec.get("max_bytes", MAX_BYTES_DEFAULT),
-                          f"{where}.max_bytes", MAX_BYTES_MIN, MAX_BYTES_MAX, integral=True)
-        diagnostic = spec.get("diagnostic_bytes", DIAGNOSTIC_BYTES_DEFAULT)
-        if type(diagnostic) is not int or not 0 <= diagnostic <= ADAPTER_DIAGNOSTIC_BYTES_MAX:
-            raise ConfigError(f"{where}.diagnostic_bytes must be an integer in "
-                              f"[0, {ADAPTER_DIAGNOSTIC_BYTES_MAX}]")
+        driver = parse_command(name, {k: v for k, v in spec.items()
+                                      if k not in ("observation_queue", "tool")}, where)
         queue = spec.get("observation_queue")
         tool_raw = spec.get("tool")
         if queue is None and tool_raw is None:
@@ -386,10 +395,10 @@ def parse_drivers(raw: Any, queues: Mapping[str, Any], role_names: Any = None) -
             if len(DRIVER_TOOL_NAME_PREFIX) + len(name) > MAX_MODEL_TOOL_NAME_CHARS:
                 raise ConfigError(
                     f"{where} action tool name exceeds {MAX_MODEL_TOOL_NAME_CHARS} characters")
-            if not Path(command[0]).is_absolute():
+            if not Path(driver.command[0]).is_absolute():
                 raise ConfigError(f"{where}.command[0] must be an absolute executable path for action drivers")
             tool = _parse_tool(tool_raw, f"{where}.tool", names)
-        result[name] = Driver(name, tuple(command), timeout, maximum, queue, diagnostic, tool)
+        result[name] = dataclasses.replace(driver, observation_queue=queue, tool=tool)
     return MappingProxyType(result)
 
 

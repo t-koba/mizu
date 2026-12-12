@@ -222,15 +222,20 @@ nothing here specially.
   This does not compare native history; also run `--catalog-coverage` before
   handoff. Neither check changes retention authority.
 
-  **Staged Python integration — isolated fixtures only. Never run on live data.**
-  Pass `providers={"catalog": verify_work_conversion.smoke_owner_provider(config, pages=64)}`
-  to `smoke_retention.run` or `plan`. Only a fixture root with
-  `smoke-ownership.json` containing exactly `{"version":1,"provider":"catalog"}`
-  selects that trusted callable. The provider is a simple Mizu identifier,
-  never a path or import. Only an absent file selects native enumeration.
-  Marker reads share the metadata budget (128 KiB per record); unsafe,
-  malformed or unsupported markers refuse the sweep. Manual and automatic
-  sweeps supply no providers. Backups preserve the marker; restore refuses
+  **Ownership rehearsal — isolated fixtures only. Never run on live data.**
+  The [host-only grant](../../docs/configuration.md#smoke-ownership-commands)
+  runs `smoke_ownership.py` with isolated Python (`-I -S`) from a trusted
+  source tree for manual and automatic scans. It reloads the supplied config,
+  checks the configured project name and canonical root, requires the example
+  work, open request/result, wait result/ack and four catalog declarations
+  exactly, and calls `verify_work_conversion.smoke_owner_provider` with the
+  default 64 pages. A single bounded reply must fit all owners; contention
+  or overflow fails the invocation. No role can invoke it through this grant.
+  Only a fixture root with `smoke-ownership.json` containing exactly
+  `{"version":1,"provider":"catalog"}` selects the catalog grant. Only an
+  absent file selects native enumeration. Marker reads share the metadata
+  budget (128 KiB per record); unsafe, malformed or unsupported markers
+  refuse the sweep. Backups preserve the marker; restore refuses
   marked projects even without native pins and never invokes a provider.
   Run parity before marking a fixture. Native-only pins in marked roots are
   invisible to catalog enumeration. Direct queue writes bypass work-action

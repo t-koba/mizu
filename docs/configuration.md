@@ -40,6 +40,49 @@ targets and the requested page. See
 [kernel.md](kernel.md) for queue mechanics and the commented
 `config/config.example.toml` for the shipped declarations.
 
+## Smoke ownership commands
+
+No commands are granted by default. `[smoke_ownership.<provider>]` grants a
+trusted host program to `smoke-retention` preview, apply and automatic sweeps
+only. It is not a `[drivers]` entry: no observation queue, tool or role access.
+Only a managed root with `smoke-ownership.json` exactly
+`{"version":1,"provider":"catalog"}` selects the `catalog` grant (substitute
+any Mizu identifier). An absent marker keeps native ownership; invalid,
+unsafe or unconfigured markers refuse the scan. Restore refuses marked
+backups even with a grant. Nothing creates markers or migrates writers.
+
+For isolated development fixtures only, **not live data**:
+
+```toml
+[smoke_ownership.catalog]
+command = ["/absolute/python3", "-I", "-S", "/trusted/examples/development/smoke_ownership.py"]
+```
+
+Use fixed argv with an absolute executable; keep all code, config and
+imports operator-controlled outside projects. Commands run once per selected
+root, unsandboxed from the config directory with the minimal adapter
+environment. Direct argv paths, cwd and PATH are checked against the managed
+projects tree as for action drivers. Driver bounds apply: `timeout_seconds`
+1–86400 (default 20), `max_bytes` 1024–16777216 (default 524288, canonical
+request and combined output separately), `diagnostic_bytes` 0–8192 (default
+0, labelled stderr tail on nonzero exit). No interactive cancellation or
+inline retries. Keep config stable throughout the sweep.
+
+Stdin is one JSON object `{"context":{...}}` containing exactly `config_file`,
+`project`, `project_root` and `provider` strings (absolute paths, project name
+and grant name). Exit zero with one JSON object on stdout, exactly
+`{"context":{...},"complete":true,"owners":[{"item":"live","refs":[],"wait_refs":[]}]}`.
+Echo the entire context unchanged. Include each live owner once (unique Mizu
+identifier), even with no pins. Each list contains at most 64 distinct
+lowercase 32-hex smoke IDs. Each occurrence counts against the shared
+reference budget, including repeats across lists or projects. Every pin must
+have a complete pair. Program failure, invalid output or incomplete evidence
+refuses the sweep; apply attempts pending rollback, recoverable next apply.
+Manual errors and automatic maintenance status report failures, not a durable
+ownership receipt. The host cannot prove omissions: trust the provider to
+prove completeness and coordinate with all writers. A false empty list can
+delete evidence. See the [development rehearsal](../examples/development/README.md).
+
 ## Observation and action drivers
 
 Drivers are declared `[drivers.<name>]` tables: an operator-owned `command`

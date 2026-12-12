@@ -23,7 +23,7 @@ import support  # noqa: F401  (puts src on the path)
 from support import DevelopmentWorkFixture, bind_delivery, configure, write_fixture_json
 from mizu import smoke_retention, storage
 from mizu.config import load
-from mizu.errors import Busy, Denied, LimitExceeded
+from mizu.errors import Busy, ConfigError, Denied, LimitExceeded
 from mizu.fs import canonical, lock
 from mizu.kernel.queue_query import query_queue
 from mizu.project import Project, initialize
@@ -180,13 +180,52 @@ class CutoverGate(DevelopmentWorkFixture):
                            {"version": 1, "provider": "catalog"})
         return {"catalog": GATE.smoke_owner_provider(self.config)}
 
+    def grant_catalog(self, command=None):
+        policy = GATE_SCRIPT.with_name("queues.toml").read_text()
+        extra = policy[policy.index("[queues.work_open_requests]"):
+                       policy.index("[queues.work_wait_results]")]
+        command = command or [sys.executable, "-I", "-S", str(GATE_SCRIPT.with_name("smoke_ownership.py"))]
+        with self.file.open("a") as stream:
+            stream.write(f"\n{extra}\n[smoke_ownership.catalog]\ncommand = {json.dumps(command)}\n")
+        return load(self.file)
+
+    def test_host_only_grant(self):
+        original = self.file.read_text()
+        for invalid in ('command = ["relative"]', 'tool = {}', 'observation_queue = "work"',
+                        'timeout_seconds = 0', 'max_bytes = 1', 'diagnostic_bytes = true'):
+            argv = '' if invalid.startswith('command') else f'command = {json.dumps([sys.executable])}\n'
+            self.file.write_text(original + '\n[smoke_ownership.catalog]\n' + argv + invalid)
+            with self.subTest(invalid=invalid), self.assertRaises(ConfigError):
+                load(self.file)
+        self.file.write_text(original)
+        self.assertNotIn("catalog", self.grant_catalog().drivers)
+
+    def test_command_refusal_rolls_back_pending(self):
+        self.staged_providers()
+        script = self.root / "scan.py"
+        configured = self.grant_catalog([sys.executable, "-I", "-S", str(script)])
+        providers = smoke_retention.configured_providers(configured)
+        pair = Path(smoke_retention.publish(configured.data, "a" * 32, {
+            "status": "pass", "time": "2000-01-01T00:00:00+00:00", "result": {},
+        }, None)["pair"])
+        for mutation in ('context.update(project="other")', 'out.update(complete=1)',
+                         'out.update(extra=True)', 'owner.update(refs=["bad"])',
+                         'owner.update(wait_refs=None)', 'out["owners"].append(owner)'):
+            script.write_text('import json, sys\ncontext = json.load(sys.stdin)["context"]\n'
+                              'owner = dict(item="live", refs=[], wait_refs=[])\n'
+                              'out = dict(context=context, complete=True, owners=[owner])\n'
+                              + mutation + '\nprint(json.dumps(out))\n')
+            with self.subTest(mutation=mutation), self.assertRaises(Denied):
+                smoke_retention.run(configured.data, apply=True, providers=providers)
+            self.assertTrue(pair.is_dir())
+
     def test_marked_backup_refuses_native_restore_without_refs(self):
         self.staged_providers()
         self.project.set_control(paused=True)
         archive = self.root / "marked.tar.gz"
         storage.backup(self.project, archive)
         with self.assertRaisesRegex(Denied, "Unavailable smoke ownership provider"):
-            storage.restore(self.config, "restored", archive)
+            storage.restore(self.grant_catalog(), "restored", archive)
 
     def test_uncatalogued_queue_pin_blocks_expiry_until_proven_closed(self):
         data, root = self.config.data, self.project.root
@@ -269,10 +308,14 @@ class CutoverGate(DevelopmentWorkFixture):
         }, None)["pair"])
         native.work_items.create(idempotency_key="native", title="Native", actor="worker",
                                  smoke_refs=[native_pin])
-        self.assertEqual(sweep()["pinned"], pins + [native_pin])
+        configured = self.grant_catalog()
+        self.assertEqual(self.cli_json("smoke-retention")["pinned"], pins + [native_pin])
+        result = smoke_retention.maintain_automatic_smoke_retention(Project(configured, "native"))
+        self.assertEqual(result["status"], "completed", result)
         for name in ("work-action", "publication", "queues"):
             with lock(self.project.root / "locks" / f"{name}.lock"), self.assertRaises(Busy):
                 sweep(apply=True)
+        providers = smoke_retention.configured_providers(configured)
         with self.assertRaises(LimitExceeded):
             sweep(apply=True, budgets=smoke_retention.Budgets(refs=4))
         self.assertEqual(sweep(apply=True)["pinned"], pins + [native_pin])
@@ -286,6 +329,7 @@ class CutoverGate(DevelopmentWorkFixture):
         pair = Path(smoke_retention.publish(data, "c" * 32, {
             "status": "pass", "time": "2035-01-01T00:00:00+00:00", "result": {},
         }, None)["pair"])
+        providers = {"catalog": GATE.smoke_owner_provider(self.config)}
         seed = "d" * 32
         self.project.kernel_queues.append("work_catalog", {
             "kind": "active", "item": ITEM_B, "seed_event": seed,

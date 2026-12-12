@@ -175,6 +175,10 @@ body = {type = "string", max = 16384, required = true}
 # docs/kernel.md#drivers for schema, bounds and trust.
 # [drivers]
 
+# Optional host-only grant for marked fixture roots; see docs/configuration.md.
+# [smoke_ownership.catalog]
+# command = ["/absolute/python3", "-I", "-S", "/trusted/examples/development/smoke_ownership.py"]
+
 # Persistent directories are declared [persistent.<name>] tables; absent by
 # default. Identity comes from bounded facts or, only where those cannot be
 # established, an explicit literal. Mounts are ordered fact equalities with

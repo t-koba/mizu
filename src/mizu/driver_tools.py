@@ -25,9 +25,11 @@ def _inside(path: Path, root: Path) -> bool:
 
 
 def _check_command_boundary(context, driver) -> dict[str, str]:
+    return command_environment(driver, Path(context.run_dir), Path(context.workspace))
+
+
+def command_environment(driver, cwd: Path, workspace: Path) -> dict[str, str]:
     """Keep command resolution/cwd/PATH outside the model-mutable workspace."""
-    workspace = Path(context.workspace)
-    cwd = Path(context.run_dir)
     if _inside(cwd, workspace):
         raise Denied("Action driver cwd must be outside the model workspace")
     for argument in driver.command:
