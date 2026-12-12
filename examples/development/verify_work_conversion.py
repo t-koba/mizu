@@ -267,7 +267,7 @@ def retained_catalog(root, config, schema, pages):
     return catalog, owners
 
 
-def smoke_owner_provider(config, *, pages=MAX_PAGES):
+def smoke_owner_provider(config, *, pages=MAX_PAGES, staged=False):
     """Staged GC integration for isolated fixtures, not live retention."""
     try:
         schema = declaration()
@@ -276,7 +276,9 @@ def smoke_owner_provider(config, *, pages=MAX_PAGES):
         raise Denied(bounded(str(exc))) from exc
 
     def owners(metadata, root):
-        if metadata.data != config.data or root.parent != config.data / "projects":
+        parent = config.data / ("staging/projects" if staged else "projects")
+        if (metadata.data != config.data or root.parent != parent
+                or (staged and not root.name.startswith(".restore-"))):
             raise Denied("Smoke catalog outside configured data root")
         locks = root / "locks"
         try:

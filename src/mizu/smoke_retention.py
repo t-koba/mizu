@@ -652,18 +652,27 @@ def configured_providers(config):
             for name, driver in getattr(config, "smoke_ownership", {}).items()}
 
 
-def _command_owners(config, driver, metadata, root):
+def _command_owners(config, driver, metadata, root, *, restore_project=None):
     from .driver_tools import command_environment
     from .kernel import invoke
     projects = config.data / "projects"
-    if metadata.data != config.data or root.parent != projects:
+    staging = config.data / "staging/projects"
+    if restore_project is not None:
+        if root.parent != staging or not root.name.startswith(".restore-"):
+            raise Denied("Invalid smoke ownership restore stage")
+        project = projects / identifier(restore_project)
+    else:
+        project = root
+    if metadata.data != config.data or project.parent != projects:
         raise Denied("Smoke ownership outside configured projects")
-    context = {"config_file": str(config.file), "project": identifier(root.name),
-               "project_root": str(root), "provider": driver.name}
+    context = {"config_file": str(config.file), "project": identifier(project.name),
+               "project_root": str(project), "provider": driver.name}
+    if restore_project is not None:
+        context["restore_stage"] = str(root)
     cwd = config.file.parent
     try:
         response = invoke(driver, {"context": context}, cwd=cwd,
-                          env=command_environment(driver, cwd, projects))
+                          env=command_environment(driver, cwd, projects, staging))
     except (ValueError, RuntimeError, OverflowError) as exc:
         raise Denied("Smoke ownership invocation failed") from exc
     if (response.keys() != {"context", "complete", "owners"}
@@ -681,17 +690,23 @@ def _command_owners(config, driver, metadata, root):
         yield item, row["refs"], row["wait_refs"]  # collect_refs validates and charges both.
 
 
-def _owner_provider(metadata: Metadata, root: Path, providers=None):
+def _marker_name(metadata: Metadata, root: Path, *, fresh=False):
     marker = root / "smoke-ownership.json"
     try:
         marker.lstat()
     except FileNotFoundError:
-        return native_owners
-    record = metadata.read(marker)
+        return None
+    record = metadata.read(marker, fresh=fresh)
     if (record.keys() != {"version", "provider"} or type(record["version"]) is not int
             or record["version"] != 1):
         raise Denied("Invalid smoke ownership marker")
-    name = identifier(record["provider"])
+    return identifier(record["provider"])
+
+
+def _owner_provider(metadata: Metadata, root: Path, providers=None):
+    name = _marker_name(metadata, root)
+    if name is None:
+        return native_owners
     provider = providers.get(name) if providers is not None else None
     if not callable(provider):
         raise Denied("Unavailable smoke ownership provider")
@@ -713,25 +728,32 @@ def collect_refs(metadata: Metadata, pairs: dict, *, roots=None,
     pinned = set()
     ref_count = [0] if ref_count is None else ref_count
 
-    def add(refs):
-        validate_refs(refs)
-        ref_count[0] += len(refs)
-        if ref_count[0] > metadata.budgets.refs:
-            raise LimitExceeded("Smoke live reference bound exceeded")
-        if any(ref not in pairs for ref in refs):
-            raise Denied("Live smoke reference has no complete pair")
-        pinned.update(refs)
-
     for root in roots:
         if not explicit_roots:
             identifier(root.name)
         directory(root)
         provider = _owner_provider(metadata, root, providers)
-        for item_id, refs, wait_refs in provider(metadata, root):
-            add(refs)
-            add(wait_refs)
-            if on_live is not None:
-                on_live(root, item_id, refs, wait_refs)
+        pinned.update(_owner_refs(metadata, root, provider(metadata, root), ref_count, pairs, on_live))
+    return pinned
+
+
+def _owner_refs(metadata, root, owners, ref_count, pairs=None, on_live=None):
+    pinned = set()
+
+    def add(refs):
+        validate_refs(refs)
+        ref_count[0] += len(refs)
+        if ref_count[0] > metadata.budgets.refs:
+            raise LimitExceeded("Smoke live reference bound exceeded")
+        if pairs is not None and any(ref not in pairs for ref in refs):
+            raise Denied("Live smoke reference has no complete pair")
+        pinned.update(refs)
+
+    for item_id, refs, wait_refs in owners:
+        add(refs)
+        add(wait_refs)
+        if on_live is not None:
+            on_live(root, item_id, refs, wait_refs)
     return pinned
 
 
@@ -1143,10 +1165,37 @@ def maintain_automatic_smoke_retention(project) -> dict:
         return {"status": "unavailable"}
 
 
+@contextlib.contextmanager
+def restore_admission(config, root, project, provider):
+    """Scan private staged ownership before locking pairs through publication."""
+    budgets = Budgets.from_limits(config.limits)
+    if provider is None:
+        with shared_lock(config.data, blocking=False):
+            validate_restored_refs(config.data, root, budgets=budgets)
+            yield
+        return
+    driver = config.smoke_ownership.get(identifier(provider))
+    if driver is None:
+        raise Denied("Unavailable smoke ownership provider")
+    metadata = Metadata(config.data, budgets=budgets)
+    if _marker_name(metadata, root) != provider:
+        raise Denied("Missing or mismatched smoke ownership marker")
+    owners = _command_owners(config, driver, metadata, root, restore_project=project)
+    pins = _owner_refs(metadata, root, owners, [0])
+    if _marker_name(metadata, root, fresh=True) != provider:
+        raise Denied("Smoke ownership marker changed during restore")
+    with shared_lock(config.data, blocking=False):
+        if len(pins) > budgets.pairs:
+            raise LimitExceeded("Smoke pair bound exceeded")
+        for pin in sorted(pins):
+            read_pair(metadata, pin)
+        yield
+
+
 def validate_restored_refs(data: Path, root: Path, *, budgets: Budgets | None = None):
     """Caller holds the global lock through publication of the restored root."""
     metadata = Metadata(data, budgets=budgets)
-    _owner_provider(metadata, root)  # Restore accepts only unmarked roots.
+    _owner_provider(metadata, root)  # Native restore accepts only unmarked roots.
     _preflight(metadata, root, ("work-items",))
     # Importing no smoke references must not change legacy restore semantics
     # (notably identity-only tombstones whose bodies predate archival). Such

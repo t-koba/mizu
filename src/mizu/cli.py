@@ -283,6 +283,7 @@ def parser() -> argparse.ArgumentParser:
                     help="Re-list archive members and report count versus the default restore limit")
     p = sub.add_parser("restore", help="Restore a private checkpoint into a new, unarmed project")
     p.add_argument("project", help="New project name")
+    p.add_argument("--smoke-provider", help="Require this granted provider and matching ownership marker")
     p.add_argument("--archive", type=Path, required=True, help="Backup archive")
     p.add_argument("--max-bytes", type=int, default=1073741824, help="Restore byte limit")
     from .storage import DEFAULT_RESTORE_MEMBER_COUNT
@@ -781,6 +782,7 @@ def _execute(config, args):
     if args.command == "restore":
         from .storage import restore
         return restore(config, args.project, args.archive, max_bytes=args.max_bytes,
+                       smoke_provider=args.smoke_provider,
                        max_members=args.max_members)
     if args.command == "budget":
         # Per-project usage plus the shared day total; the name is

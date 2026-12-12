@@ -235,8 +235,11 @@ nothing here specially.
   `{"version":1,"provider":"catalog"}` selects the catalog grant. Only an
   absent file selects native enumeration. Marker reads share the metadata
   budget (128 KiB per record); unsafe, malformed or unsupported markers
-  refuse the sweep. Backups preserve the marker; restore refuses
-  marked projects even without native pins and never invokes a provider.
+  refuse the sweep. Backups preserve the marker. Marked restores require
+  `--smoke-provider catalog` and the matching local grant even without native
+  pins. The same isolated program scans the supplied restore stage, not the
+  destination, with fresh queue indexes. Preflight and restore both require
+  the live pins to exist in the target installation; backups omit shared pairs.
   Run parity before marking a fixture. Native-only pins in marked roots are
   invisible to catalog enumeration. Direct queue writes bypass work-action
   validation. Apply really deletes pairs.

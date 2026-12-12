@@ -28,9 +28,12 @@ def _check_command_boundary(context, driver) -> dict[str, str]:
     return command_environment(driver, Path(context.run_dir), Path(context.workspace))
 
 
-def command_environment(driver, cwd: Path, workspace: Path) -> dict[str, str]:
+def command_environment(driver, cwd: Path, workspace: Path, *excluded: Path) -> dict[str, str]:
     """Keep command resolution/cwd/PATH outside the model-mutable workspace."""
-    if _inside(cwd, workspace):
+    def unsafe(path):
+        return any(_inside(path, root) for root in (workspace, *excluded))
+
+    if unsafe(cwd):
         raise Denied("Action driver cwd must be outside the model workspace")
     for argument in driver.command:
         # Direct argv path operands are fixed by config; reject any that point
@@ -45,7 +48,7 @@ def command_environment(driver, cwd: Path, workspace: Path) -> dict[str, str]:
                 continue
             if not path.is_absolute():
                 path = cwd / path
-            if _inside(path, workspace):
+            if unsafe(path):
                 raise Denied("Action driver argv must not reference model workspace code")
     env = environment()
     entries = env.get("PATH", os.defpath).split(os.pathsep)
@@ -54,7 +57,7 @@ def command_environment(driver, cwd: Path, workspace: Path) -> dict[str, str]:
         path = Path(entry) if entry else Path(".")
         if not path.is_absolute():
             path = cwd / path
-        if not _inside(path, workspace):
+        if not unsafe(path):
             safe.append(entry)
     env["PATH"] = os.pathsep.join(safe) if safe else os.defpath
     return env

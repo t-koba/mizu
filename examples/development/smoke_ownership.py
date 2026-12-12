@@ -22,15 +22,22 @@ from mizu.smoke_retention import Metadata
 
 def scan(request):
     context = request["context"]
+    fields = {"config_file", "project", "project_root", "provider"}
+    staged = "restore_stage" in context
+    if staged:
+        fields.add("restore_stage")
     if (set(request) != {"context"}
-            or set(context) != {"config_file", "project", "project_root", "provider"}
+            or set(context) != fields
             or not Path(context["config_file"]).is_absolute()):
         raise ValueError
     config = load(Path(context["config_file"]))
     root = config.data / "projects" / identifier(context["project"])
     if (context["provider"] not in config.smoke_ownership
-            or str(config.file) != context["config_file"] or str(root) != context["project_root"]
-            or root.resolve(strict=True) != root or not (root / "project.toml").is_file()):
+            or str(config.file) != context["config_file"] or str(root) != context["project_root"]):
+        raise ValueError
+    if staged:
+        root = Path(context["restore_stage"])
+    if root.resolve(strict=True) != root or not (root / "project.toml").is_file():
         raise ValueError
     expected = parse_queues(tomllib.loads(SCHEMA_FILE.read_text(encoding="utf-8"))["queues"])
     for name in ("work", "work_open_requests", "work_open_results", "work_wait_results",
@@ -38,7 +45,7 @@ def scan(request):
                  "work_catalog_activation_aborts", "work_catalog_retirements"):
         if config.queues.get(name) != expected[name]:
             raise ValueError
-    owners = smoke_owner_provider(config)(Metadata(config.data), root)
+    owners = smoke_owner_provider(config, staged=staged)(Metadata(config.data), root)
     return {"context": context, "complete": True,
             "owners": [{"item": item, "refs": refs, "wait_refs": wait}
                        for item, refs, wait in owners]}

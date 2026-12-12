@@ -26,6 +26,7 @@ from mizu import smoke_retention, storage
 from mizu.config import load
 from mizu.errors import Busy, ConfigError, Denied, LimitExceeded
 from mizu.fs import canonical, lock
+from mizu.kernel import invoke
 from mizu.kernel.queue_query import query_queue
 from mizu.project import Project, initialize
 from mizu.work_items import MAX_REVISIONS
@@ -245,6 +246,64 @@ class CutoverGate(DevelopmentWorkFixture):
         storage.backup(self.project, archive)
         with self.assertRaisesRegex(Denied, "Unavailable smoke ownership provider"):
             storage.restore(self.grant_catalog(), "restored", archive)
+
+    def test_marked_restore(self):
+        pin = "a" * 32
+        pair = Path(smoke_retention.publish(self.config.data, pin, {
+            "status": "pass", "time": "2000-01-01T00:00:00+00:00", "result": {},
+        }, None)["pair"])
+        item = self.store.create(idempotency_key="pin", title="Pin", actor="worker",
+                                 smoke_refs=[pin])["record"]["work_item"]["id"]
+        converted = self.convert_chain(item)
+        self.assertEqual(converted.returncode, 0, converted.stderr)
+        self.write_catalog_candidate(item)
+        self.store.transition(item, expected_rev=1, status="doing", actor="worker", smoke_refs=[])
+        self.project.set_control(paused=True)
+        config = self.grant_catalog()
+        archive = self.root / "marked.tar.gz"
+
+        def preflight():
+            return storage.preflight_restore_archive(config, archive, smoke_provider="catalog")
+
+        storage.backup(self.project, archive)
+        with self.assertRaisesRegex(Denied, "Missing or mismatched smoke ownership marker"):
+            preflight()
+        archive.unlink()
+        write_fixture_json(self.project.root / "smoke-ownership.json", {"version": 1, "provider": "other"})
+        storage.backup(self.project, archive)
+        with self.assertRaisesRegex(Denied, "Missing or mismatched smoke ownership marker"):
+            preflight()
+        archive.unlink()
+        (self.project.root / "smoke-ownership.json").unlink()
+        self.staged_providers()
+        index = Path("queues/work/query-index.sqlite3")
+        (self.project.root / index).write_bytes(b"untrusted")
+        storage.backup(self.project, archive)
+        with self.assertRaisesRegex(Denied, "Unavailable smoke ownership provider"):
+            storage.preflight_restore_archive(self.config, archive, smoke_provider="catalog")
+        projects = config.data / "projects"
+        self.assertFalse((projects / preflight()["project"]).exists())
+
+        def expire_during_scan(driver, request, **kwargs):
+            stage = Path(request["context"]["restore_stage"])
+            self.assertFalse((stage / index).exists())
+            response = invoke(driver, request, **kwargs)
+            with smoke_retention.shared_lock(config.data):
+                pair.rename(self.root / "expired")
+            return response
+
+        with (patch("mizu.kernel.invoke", expire_during_scan),
+              self.assertRaisesRegex(Denied, "not retained")):
+            preflight()
+        with self.assertRaisesRegex(Denied, "not retained"):
+            storage.restore(config, "restored", archive, smoke_provider="catalog")
+        restored = projects / "restored"
+        self.assertFalse(restored.exists())
+        (self.root / "expired").rename(pair)
+        result = self.cli_json("restore", "restored", "--archive", str(archive), "--smoke-provider", "catalog")
+        self.assertFalse(result["armed"])
+        self.assertTrue(result["paused"])
+        self.assertTrue((restored / "smoke-ownership.json").exists())
 
     def test_uncatalogued_queue_pin_blocks_expiry_until_proven_closed(self):
         data, root = self.config.data, self.project.root
