@@ -322,9 +322,16 @@ def _check_tail(previous, previous_event_id, expected_rev):
         raise ConversionError("previous event does not match the replayed revision")
 
 
+def _item_refs(record, previous, smoke_refs=None):
+    if smoke_refs is not None:
+        record["smoke_refs"] = smoke_refs
+    elif "smoke_refs" in previous:
+        record["smoke_refs"] = previous["smoke_refs"]
+
+
 def append_transition(queue, schema: dict, *, previous: dict,
                       previous_event_id: str, expected_rev: int,
-                      status: str, actor: str, reason: str | None = None,
+                      status: str, actor: str, smoke_refs=None, reason: str | None = None,
                       scope: str | None = None, now: str | None = None) -> dict:
     """Append one nonterminal transition after an exact replayed predecessor.
 
@@ -376,8 +383,7 @@ def append_transition(queue, schema: dict, *, previous: dict,
         record["scope"] = text_field(scope, "revision scope")
     elif "scope" in previous:
         record["scope"] = previous["scope"]
-    if "smoke_refs" in previous:
-        record["smoke_refs"] = previous["smoke_refs"]
+    _item_refs(record, previous, smoke_refs)
 
     # The replayed view carries the canonical delivery text; the converter
     # compares store-shaped decoded values, so decode only that field here.
@@ -397,7 +403,7 @@ def append_transition(queue, schema: dict, *, previous: dict,
 
 
 def append_binding(queue, schema: dict, *, previous: dict,
-                   previous_event_id: str, expected_rev: int, actor: str,
+                   previous_event_id: str, expected_rev: int, actor: str, smoke_refs=None,
                    snapshot: dict, reason: str | None = None,
                    now: str | None = None, snapshot_lookup=None) -> dict:
     """Bind a retained snapshot, allowing an explicit same-scope refresh.
@@ -474,8 +480,7 @@ def append_binding(queue, schema: dict, *, previous: dict,
         record["description"] = previous["body"]
     if "scope" in previous:
         record["scope"] = previous["scope"]
-    if "smoke_refs" in previous:
-        record["smoke_refs"] = previous["smoke_refs"]
+    _item_refs(record, previous, smoke_refs)
     body_previous = dict(previous)
     if "delivery_schema" in body_previous:
         body_previous["delivery"] = previous_delivery
@@ -511,7 +516,7 @@ def _check_close_wait(previous, actor):
 
 
 def append_completion(queue, schema: dict, *, previous: dict,
-                      previous_event_id: str, expected_rev: int, actor: str,
+                      previous_event_id: str, expected_rev: int, actor: str, smoke_refs=None,
                       evidence: dict | None = None,
                       snapshot: dict | None = None,
                       reason: str | None = None,
@@ -593,8 +598,7 @@ def append_completion(queue, schema: dict, *, previous: dict,
         record["description"] = previous["body"]
     if "scope" in previous:
         record["scope"] = previous["scope"]
-    if "smoke_refs" in previous:
-        record["smoke_refs"] = previous["smoke_refs"]
+    _item_refs(record, previous, smoke_refs)
     if "checks" in previous:
         record["checks"] = previous["checks"]
     snapshot_id = None
@@ -716,7 +720,7 @@ def append_completion(queue, schema: dict, *, previous: dict,
 
 
 def append_drop(queue, schema: dict, *, previous: dict,
-                previous_event_id: str, expected_rev: int, actor: str,
+                previous_event_id: str, expected_rev: int, actor: str, smoke_refs=None,
                 reason: str, now: str | None = None) -> dict:
     """Append one dropped transition that is its own completion.
 
@@ -771,8 +775,7 @@ def append_drop(queue, schema: dict, *, previous: dict,
         record["description"] = previous["body"]
     if "scope" in previous:
         record["scope"] = previous["scope"]
-    if "smoke_refs" in previous:
-        record["smoke_refs"] = previous["smoke_refs"]
+    _item_refs(record, previous, smoke_refs)
     if "checks" in previous:
         record["checks"] = previous["checks"]
     body = chain_body(record, item, record["rev"], "transition", schema,
@@ -1267,8 +1270,7 @@ def append_resolution(queue, schema: dict, *, previous: dict,
         record["description"] = previous["body"]
     if "scope" in previous:
         record["scope"] = previous["scope"]
-    if "smoke_refs" in previous:
-        record["smoke_refs"] = previous["smoke_refs"]
+    _item_refs(record, previous)
     body_previous = dict(previous)
     if "delivery_schema" in body_previous:
         body_previous["delivery"] = work_view.delivery_value(body_previous)
@@ -1372,7 +1374,7 @@ def append_resolution(queue, schema: dict, *, previous: dict,
 
 
 def append_blocked(queue, schema: dict, *, previous: dict,
-                   previous_event_id: str, expected_rev: int, actor: str,
+                   previous_event_id: str, expected_rev: int, actor: str, smoke_refs=None,
                    wait: dict, reason: str | None = None,
                    now: str | None = None,
                    object_wait_query=None, object_wait_chain_limit=None,
@@ -1429,8 +1431,7 @@ def append_blocked(queue, schema: dict, *, previous: dict,
         record["description"] = previous["body"]
     if "scope" in previous:
         record["scope"] = previous["scope"]
-    if "smoke_refs" in previous:
-        record["smoke_refs"] = previous["smoke_refs"]
+    _item_refs(record, previous, smoke_refs)
     payload = json.dumps(normalized, ensure_ascii=False, sort_keys=True,
                          separators=(",", ":"), allow_nan=False)
     body_previous = dict(previous)

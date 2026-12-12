@@ -1069,6 +1069,9 @@ def check_live_transition(current: dict, row: dict, body: dict,
     author = row.get("author")
     if author != "role:worker":
         return  # Host-authored conversion history is a projection, not an action.
+    if ("smoke_refs" in current and "smoke_refs" not in body
+            or wait_resolution is not None and body.get("smoke_refs") != current.get("smoke_refs")):
+        raise ConversionError("live transition lost or resolution changed item smoke references")
     if (current["status"] == "open"
             and current.get("holder") not in (None, author)):
         raise ConversionError("live transition does not own held-open work")

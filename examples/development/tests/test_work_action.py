@@ -414,12 +414,28 @@ class WorkAction(DevelopmentWorkFixture):
         pair = publish(self.config.data, key, dict(status="pass", time=now(), result={}), None)
         seed = self.call(**create)
         item = seed["item"]
-        shutil.rmtree(pair["pair"])
         doing = self.apply(action="doing", item=item, expected_rev=1)
         self.assertEqual(self.catalog()["active"][0]["view"]["smoke_refs"], [key])
-        self.apply(action="dropped", item=item, expected_rev=2, reason="obsolete")
-        for selection in ({}, {"event": seed["event"]}, {"event": doing["event"]}):
-            self.assertEqual(self.call(action="read", item=item, **selection)["smoke_refs"], [key])
+        change = dict(action="doing", item=item, expected_rev=2)
+        with self.assertRaises(convert_work.ConversionError):
+            self.apply(**change, smoke_refs=[key])  # no effect
+        shutil.rmtree(pair["pair"])
+        with self.assertRaises(Denied):
+            self.apply(action="open", item=item, expected_rev=2)  # expired inheritance
+        cleared = self.call(**change, smoke_refs=[])
+        other = "b" * 32
+        drop = dict(action="dropped", item=item, expected_rev=3, reason="obsolete")
+        with self.assertRaises(Denied):
+            self.apply(**drop, smoke_refs=[other])
+        pair = publish(self.config.data, other, dict(status="pass", time=now(), result={}), None)
+        closed = self.apply(**drop, smoke_refs=[other])
+        shutil.rmtree(pair["pair"])
+        self.assertEqual(self.call(**drop, smoke_refs=[other]), closed)
+        with self.assertRaises(ValueError):
+            self.apply(**drop)  # would inherit []
+        for event, refs in ((seed, [key]), (doing, [key]), (cleared, []), (closed, [other])):
+            self.assertEqual(self.apply(action="read", item=item, event=event["event"])["smoke_refs"], refs)
+        self.assertEqual(self.call(action="read", item=item)["smoke_refs"], [other])
         self.assertEqual(self.call(**create), seed)
         with self.assertRaises(Denied):
             self.apply(**CREATE)

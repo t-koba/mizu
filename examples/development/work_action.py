@@ -25,6 +25,7 @@ from mizu.kernel.queues import QueueStore, allows_authority, parse_queues
 from mizu.project import ProjectSettings
 from mizu.publication import Publication
 from mizu.snapshot import open_store
+from mizu.smoke_refs import require_pairs
 import convert_work
 import work_catalog as catalog
 from work_completion_evidence import HOLDER_ATTESTATION, VERIFIED_SNAPSHOT, validate_attestation
@@ -730,6 +731,7 @@ def resolve(store, schema, request, thread, query, snapshots, facts):
                 and "source_digest" not in current["wait_resolution"]["evidence"]):
             raise ValueError
         return {"message": thread["events"][-1][0]}
+    require_pairs(store.root, current.get("smoke_refs", []))
     kind = current["wait"]["kind"]
     item = current["item"]
     if kind == "publication_ci":
@@ -775,6 +777,8 @@ def apply(store, schema, actor, request, *, snapshots=None, config=None, observa
         item = work_writer._item_id(actor, key)
     else:
         fields = {"action", "item", "expected_rev", "reason"}
+        if action in ("doing", "open", "bind", "blocked", "done", "dropped"):
+            fields.add("smoke_refs")
         if action == "read":
             fields = {"action", "item", "event"}
         elif action in ("resolve", "pin_merge", "pin_ci", "ci_result"):
@@ -802,7 +806,7 @@ def apply(store, schema, actor, request, *, snapshots=None, config=None, observa
         item = request["item"]
         # Evidence pins do not append to the work thread.
         if request.get("expected_rev") == work_view.MAX_REVISIONS:
-            if action == "dropped":
+            if action == "dropped" and "smoke_refs" not in request:
                 reason = convert_work.text_field(request.get("reason"), "retirement reason").strip()
                 request = dict(request, reason=reason)
             elif action not in ("pin_merge", "pin_ci", "ci_result"):
@@ -853,6 +857,12 @@ def apply(store, schema, actor, request, *, snapshots=None, config=None, observa
             if (type(request["expected_rev"]) is not int or request["expected_rev"] != previous[1]["rev"]
                     or request.get("reason") != body.get("reason")):
                 raise ValueError
+            if body["kind"] == "transition":
+                # A wait overlay carries no item fields. Compare the effective
+                # list against the committed transition, not today's pairs.
+                base = thread["events"][-3][1] if previous[1]["kind"] == "wait" else previous[1]
+                if request.get("smoke_refs", base.get("smoke_refs")) != body.get("smoke_refs"):
+                    raise ValueError
             if action == "done":
                 if "snapshot" in body:
                     if request.get("snapshot_id") != body["snapshot"]:
@@ -908,6 +918,10 @@ def apply(store, schema, actor, request, *, snapshots=None, config=None, observa
             check_predecessor(request, thread["events"][-1])
         elif overlay and action != "wait":
             raise ValueError
+        if not (overlay and action == "wait"):
+            require_pairs(store.root, request.get("smoke_refs", current.get("smoke_refs", [])))
+        if "smoke_refs" in request:
+            tail["smoke_refs"] = request["smoke_refs"]
         if action == "done":
             correction = current["status"] == "dropped"
             held = current["status"] in ("doing", "blocked") and current.get("holder") == catalog.WORKER

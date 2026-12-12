@@ -788,13 +788,20 @@ nothing here specially.
 
   Request `action="create"` requires nonblank `title` (1–200 characters)
   and `idempotency_key` (1–128). Optional nonblank strings: `description`
-  (1–4000), `origin` (1–512) and `scope` (1–4000). Create also accepts `smoke_refs`, an
-  ordered array of 0–64 unique 32-digit lowercase hex smoke IDs. Before
-  writing activation intent for a new seed, the driver requires complete
-  pairs in the installed project's shared data store. Missing or invalid
-  pairs deny creation, including recovery before seed commit. After commit,
-  exact create retries and transitions need no pair lookup. `read` returns
-  the inherited IDs when present, including historical and terminal reads.
+  (1–4000), `origin` (1–512) and `scope` (1–4000). `smoke_refs` on create,
+  doing/open, bind, blocked, done or dropped (except retirement) is an ordered
+  array of 0–64 unique 32-digit lowercase hex smoke IDs. Supply the whole
+  replacement list, `[]` to clear, or omit to inherit. Resolution, retirement
+  and doing wait overlays only inherit. These are item IDs, not independent
+  `wait.smoke_refs` (supported in archives, not by this action).
+  Before a new seed's activation intent or a new live write, the driver checks
+  complete pairs for the effective IDs in the installed project's shared data
+  store. Missing pairs deny inheritance. Replace or clear expiring references
+  before entering revision 256: retirement cannot change them and will
+  fail if the pairs are gone.
+  Committed retries and historical or terminal `read` need no pair lookup;
+  terminal retries must reproduce the effective list. Reads show the IDs in
+  force at the selected event, including an explicit empty list.
   These are rehearsal references, **not retention pins**: native smoke GC
   scans native work items and waits, not this queue. A pair can expire even
   while the item is active; the check proves availability only at lookup.
@@ -803,8 +810,9 @@ nothing here specially.
   `"open"` requires `item` (`wi_` plus 32 lowercase hex digits) and
   `expected_rev` (1–255). It accepts `scope` and nonblank `reason` (1–4000).
   Omitted scope preserves the current value. Adding or changing scope requires
-  a reason; keeping the same status requires a scope change or clearing a doing wait. Other seed
-  content is preserved.
+  a reason; a change to the item references alone also suffices for a
+  same-status transition, as does clearing a doing wait. Other seed content
+  is preserved.
 
   Create uses the same validated `seed_request` as `append_seed`. Under the
   project lock it checks `activation_writes`, writes intent chunks, rechecks
