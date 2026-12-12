@@ -926,9 +926,12 @@ nothing here specially.
   Committed retries and historical or terminal `read` need no pair lookup;
   terminal retries must reproduce the effective list. Reads show the IDs in
   force at the selected event, including an explicit empty list.
-  On unmarked roots these are rehearsal references, **not retention pins**: native smoke GC
-  scans native work items and waits, not this queue. On marked roots with the catalog
-  provider they are live retention pins held through applied GC. For new references
+  On unmarked roots native smoke collection scans native work items and waits,
+  not this queue. Only in an [isolated handoff fixture](#ownership-handoff)
+  does the marked catalog protect these references from collection. The writer
+  test checks pin release with an in-process provider; the staged retention
+  test exercises the configured host command. Neither supports deployment on
+  live data. For new references
   (including inherited item and independent wait IDs) the driver holds the
   project record lock from pair validation through the work append, including
   seed and reopen activation intents. This lock nests inside the work-action and

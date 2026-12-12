@@ -340,7 +340,7 @@ def catalog_status(root, schema, pages, history_pages):
 
 
 def smoke_owner_provider(config, *, pages=MAX_PAGES, history_pages=None, staged=False):
-    """Trusted catalog smoke ownership for marked roots (and staged restores)."""
+    """Catalog ownership for isolated handoff and restore rehearsals only."""
     try:
         schema = declaration()
         history_budget(pages, history_pages)
