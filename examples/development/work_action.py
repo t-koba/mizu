@@ -16,7 +16,7 @@ if __name__ == "__main__":
     sys.dont_write_bytecode = True
     sys.path.extend((str(HERE.parents[1] / "src"), str(HERE)))
 
-from mizu import acceptance, ci_waits, proposal_waits, vcs
+from mizu import acceptance, ci_waits, proposal_waits, smoke_retention, vcs
 from mizu.config import load, wait_writer_roles
 from mizu.errors import Denied
 from mizu.fs import atomic_write, digest, identifier, lock, now, read_json
@@ -92,14 +92,15 @@ def check_fact_source(store, actor, wait):
     source.fields["body"].validate(wait["observation"])
 
 
-def live_reader(store, schema, actor, *, request, selected, vcs_wait, lookup, receipt):
-    """Restrict every indexed replay (including dependency hops) to live events."""
+def live_reader(store, schema, actor, *, config, request, selected, vcs_wait, lookup, receipt):
+    """Keep dependencies live-only; allow one marked blocked import on the selected item."""
     action = request["action"]
     # Exact indexed pages arrive newest first, one complete thread at a time.
     newer = None
+    sealed_prefix = newer_open = False
 
     def query(args):
-        nonlocal newer
+        nonlocal newer, sealed_prefix, newer_open
         scope = args["query"]["scope"]
         if args["queue"] != work_view.QUEUE or scope["field"] != "body.item":
             raise ValueError
@@ -107,9 +108,30 @@ def live_reader(store, schema, actor, *, request, selected, vcs_wait, lookup, re
         page = query_queue(store, actor="role:" + actor, **args)
         if "cursor" not in args:
             newer = None
+            sealed_prefix = newer_open = False
         for row in page["rows"]:
             body = row["message"]["body"]
             rev = body["rev"]
+            if row.get("author") == "host":
+                # Newest first: exactly one seal, then only current-generation
+                # events. work_view proves its manifest and the operator link.
+                if sealed_prefix:
+                    if row["id"] != convert_work.chain_message_id_v5(item, rev, body["kind"]):
+                        raise ValueError
+                else:
+                    if (item != selected or item == request.get("target_item")
+                            or body["kind"] != "transition" or body["status"] != "blocked"
+                            or body.get("reason") != convert_work.CHAIN_SEAL_REASON
+                            or (newer is None and action not in ("read", "open_request"))
+                            or (newer and (not newer_open or newer["rev"] != rev + 1))):
+                        raise ValueError
+                    if config is None or smoke_retention._marker_name(
+                            smoke_retention.Metadata(config.data), store.root) not in config.smoke_ownership:
+                        raise ValueError
+                    sealed_prefix = True
+                continue
+            if sealed_prefix:
+                raise ValueError
             overlay = body["kind"] == "wait"
             kind = "wait" if overlay else ("item" if rev == 1 else "transition")
             status = body["status"]
@@ -186,7 +208,7 @@ def live_reader(store, schema, actor, *, request, selected, vcs_wait, lookup, re
                 if status == "dropped" and (not work_writer._checked_reason(body.get("reason"))
                                             or {"proof", "proof_bundle", "snapshot"}.intersection(body)):
                     raise ValueError
-            newer = body
+            newer, newer_open = body, open_link
         return page
 
     return query
@@ -814,7 +836,7 @@ def resolve(store, schema, request, thread, query, snapshots, facts):
                                          message_lookup=facts["message_lookup"])
 
 
-def open_result(store, operator, thread):
+def open_result(store, operator, thread, schema, facts):
     """Check the exact result slot before writing work, then its recoverable receipt."""
     worker = catalog.WORKER
     key = work_open_requests.result_id(operator["id"])
@@ -836,6 +858,13 @@ def open_result(store, operator, thread):
     if receipt:
         store._grant(work_open_requests.RESULTS, worker, write=True)
         if work:
+            if thread["seal_event"] is not None:
+                scoped = catalog.project_catalog(
+                    catalog_query(store), schema, item=thread["item"]["item"], include_tail_event=True, **facts)
+                active = scoped["active"]
+                if (scoped["incomplete"] or scoped["stale"] or len(active) != 1
+                        or active[0]["view"] != thread["item"] or active[0]["tail_event"] != work["refs"][0]):
+                    raise ValueError
             queue = event_queue(store, thread["item"], {})
             if queue.append(work_view.QUEUE, actor=worker, **work)["id"] != work["id"]:
                 raise ValueError
@@ -953,13 +982,13 @@ def apply(store, schema, actor, request, *, snapshots=None, config=None, observa
 
     # Replay checks exact manifests, not the mutable publication window.
     lookup = SnapshotFacts(store, snapshots, config) if snapshots is not None else None
-    query = live_reader(store, schema, actor, request=request, selected=item, vcs_wait=vcs_wait,
-                        lookup=lookup, receipt=receipt)
+    query = live_reader(store, schema, actor, config=config, request=request, selected=item,
+                        vcs_wait=vcs_wait, lookup=lookup, receipt=receipt)
     facts = dict(snapshot_lookup=lookup, message_lookup=catalog_lookup(store))
     thread = work_view.project_thread(query, item, schema, **facts)
 
     if action == "open_request":
-        return open_result(store, operator, thread)
+        return open_result(store, operator, thread, schema, facts)
 
     if thread and thread["item"]["status"] in work_view.TERMINAL:
         row, body = thread["events"][-1]

@@ -2198,6 +2198,82 @@ print((root / 'response').read_text())
             snapshot_lookup=self.project.snapshots.binding,
             message_lookup=work_action.catalog_lookup(self.project.kernel_queues))
 
+    def blocked_import(self, *, complete=True, leftover=False):
+        command = [sys.executable, "-I", "-S", str(DEV / "smoke_ownership.py")]
+        self.file.write_text(self.file.read_text() +
+                             f"\n[smoke_ownership.catalog]\ncommand = {json.dumps(command)}\n")
+        self.install_open_requests()
+        native, store = self.project.work_items, self.project.kernel_queues
+        root = self.project.root
+
+        key = "ab" * 16
+        seed = native.create(idempotency_key=key, title="Import", actor="worker")
+        item = seed["record"]["work_item"]["id"]
+        native.transition(item, expected_rev=1, status="blocked", actor="worker",
+                          wait={"kind": "deadline", "at": "2040-01-01T00:00:00+00:00"})
+        _, plan = convert_work.chain_plan(root, item, convert_work.declaration())
+        if leftover:
+            store.append("work", plan[0]["body"], "host",
+                         id=convert_work.chain_message_id_v4(item, 1, "item"))
+        for row in (plan if complete else plan[:-1]):
+            store.append("work", actor="host", **row)
+        store.append(work_open_requests.REQUESTS,
+                     work_open_requests.request_body(item, 2, "resume"), "operator", id=key)
+        self.lock_work_queue()
+        return item, plan[-2]["id"], key, root / "smoke-ownership.json"
+
+    def assert_import_refused(self, key):
+        before = self.messages()
+        with self.assertRaises(Denied):
+            self.call(action="open_request", request_id=key)
+        self.assertEqual(self.messages(), before)
+        with self.assertRaisesRegex(Denied, "No message"):
+            self.project.kernel_queues.message(work_open_requests.result_id(key), "role:worker")
+
+    def test_incomplete_blocked_import(self):
+        _, _, request, marker = self.blocked_import(complete=False)
+        write_json(marker, {"version": 1, "provider": "catalog"})
+        self.assert_import_refused(request)
+
+    def test_unsealed_generation_beside_blocked_import(self):
+        _, _, request, marker = self.blocked_import(leftover=True)
+        write_json(marker, {"version": 1, "provider": "catalog"})
+        self.assert_import_refused(request)
+
+    def test_installed_blocked_handoff(self):
+        item, tail, request, marker = self.blocked_import()
+        before = self.messages()
+        valid = {"version": 1, "provider": "catalog"}
+        write_json(marker, valid)
+        blocked = self.call(action="read", item=item)
+        self.assertEqual((blocked["event"], blocked["status"]), (tail, "blocked"))
+        self.assert_import_refused(request)
+        store = self.project.kernel_queues
+        candidate = work_catalog.existing_candidate_write(
+            work_action.catalog_query(store), convert_work.declaration(), item,
+            message_lookup=work_action.catalog_lookup(store))
+        store.append(**candidate, actor=work_catalog.WORKER)
+        marker.unlink()
+        self.assert_import_refused(request)
+        if os.name != "nt":
+            target = self.root / "marker"
+            write_json(target, valid)
+            marker.symlink_to(target)
+            self.assert_import_refused(request)
+            marker.unlink()
+        write_json(marker, {"version": 1, "provider": "unknown"})
+        self.assert_import_refused(request)
+        write_json(marker, valid)
+        opened = self.call(action="open_request", request_id=request)
+        self.assertEqual(opened["outcome"], "opened")
+        doing = self.call(action="doing", item=item, expected_rev=3)
+        self.assertEqual(self.call(action="discover")["rows"], [dict(item=item, kind="active")])
+        replay = self.call(action="read", item=item)
+        self.assertEqual((replay["status"], replay["event"], replay["previous_event"]),
+                         ("doing", doing["event"], opened["event"]))
+        self.assertEqual(self.call(action="open_request", request_id=request), opened)
+        self.assertEqual(len(self.messages()), len(before) + 2)
+
     def test_open_request_marked_and_unmarked_via_installed_writer(self):
         self.install_open_requests()
         store = self.project.kernel_queues

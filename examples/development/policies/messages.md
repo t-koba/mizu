@@ -709,7 +709,10 @@ The queue's single-reference tail guard cannot guard this two-reference
 append; without per-item serialization do not apply a request. The `work_action.py`
 `open_request` action takes only `request_id` from the worker. It checks the
 result slot and write access before appending work, revalidates inherited smoke
-pins at append, and leaves catalog membership unchanged. An exact retry can
+pins at append, and leaves catalog membership unchanged. Before extending a
+marked sealed import it requires exactly one active candidate matching the
+replayed view and tail, with no stale or incomplete entries for that item.
+An exact retry can
 recover the missing result even after later successors.
 
 Only an item currently `blocked` at `expected_rev` can be opened. The request

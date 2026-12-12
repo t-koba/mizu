@@ -290,7 +290,8 @@ nothing here specially.
   refuse other work declarations on marked roots. Historical host events still
   replay. `convert_work.py` refuses new appends there; the ACL denies both
   operator and `--host` CLI writes. Only use `work_action` for new events.
-  There is no marked operator reopen path. Apply really deletes pairs.
+  Operators can request an open through the worker, not write it directly.
+  Retention apply really deletes pairs.
 
   ACLs are config-wide, not marker-driven in the kernel. Every config accessing
   the same data must agree; isolate conversion from marked installations.
@@ -694,13 +695,21 @@ nothing here specially.
   envelopes can reject otherwise valid calls. The script rechecks worker,
   configured project root, work schema, item index and `generic_write=false`.
   QueueStore checks role ACLs. A project lock serializes driver replay and append. `project_thread`
-  reads the exact indexed item (up to 513 pages); only ordinary live open/doing
-  histories with optional inline blocks or held doing wait overlays
-  qualify for new transitions. Only worker-authored rehearsal threads are
-  supported, not archives or other wait kinds, plus an audited done-to-open
-  completion reopen on marked/unmarked development queues under its operator
-  gates. Closed done tails additionally qualify for that reopen; other closed
-  tails qualify only for inspection, dependency proof and the retries below.
+  reads the exact indexed item (up to 513 pages). Ordinary worker-authored
+  open/doing histories support inline blocks and held doing wait overlays.
+  Closed done tails qualify for audited completion reopen under its operator
+  gates; other closed tails qualify only for inspection, dependency proof
+  and the retries below.
+
+  In isolated handoff rehearsals only, a valid ownership marker naming a
+  configured provider also permits `read` and `open_request` on a blocked
+  import. The selected thread must start with exactly one host v5 `chain_plan`
+  generation and its matching seal, without other archival rows. Reading
+  can precede catalog adoption; opening requires one verified active candidate
+  matching the same item view and tail in the scoped catalog. Only a
+  replay-verified operator request can start the worker suffix; normal live
+  checks then apply, including to `doing` and retries. Dependency threads
+  remain live-only. This neither runs the ownership gate nor changes authority.
 
   A new `doing` claim (including a return from `blocked`) must fit the
   worker's `work_items_doing` override or, if unset, `[limits].work_items_doing`.
