@@ -110,7 +110,14 @@ def live_reader(store, schema, actor, *, request, selected, vcs_wait, lookup, re
             overlay = body["kind"] == "wait"
             kind = "wait" if overlay else ("item" if rev == 1 else "transition")
             status = body["status"]
-            if newer and newer["kind"] == "wait":
+            if body["kind"] == "completion":
+                if newer or rev != work_view.MAX_REVISIONS or status != "dropped":
+                    raise ValueError
+                kind = "completion"
+            if newer and newer["kind"] == "completion":
+                if rev != newer["rev"] or status in work_view.TERMINAL:
+                    raise ValueError
+            elif newer and newer["kind"] == "wait":
                 if (kind != "transition" or status != "doing" or newer["rev"] != rev
                         or newer["holder"] != body.get("holder")):
                     raise ValueError
@@ -796,6 +803,13 @@ def apply(store, schema, actor, request, *, snapshots=None, config=None, observa
                 or not convert_work.ITEM_ID.fullmatch(request["item"])):
             raise ValueError
         item = request["item"]
+        # Evidence pins do not append to the work thread.
+        if request.get("expected_rev") == work_view.MAX_REVISIONS:
+            if action == "dropped":
+                reason = convert_work.text_field(request.get("reason"), "retirement reason").strip()
+                request = dict(request, reason=reason)
+            elif action not in ("pin_merge", "pin_ci", "ci_result"):
+                raise ValueError
 
     if action in ("create", "done", "dropped"):
         catalog_access(store, "role:" + actor, creating=action == "create")
@@ -837,8 +851,9 @@ def apply(store, schema, actor, request, *, snapshots=None, config=None, observa
     if thread and thread["item"]["status"] in work_view.TERMINAL:
         row, body = thread["events"][-1]
         if action == body["status"]:
-            check_predecessor(request, thread["events"][-2])
-            if (type(request["expected_rev"]) is not int or request["expected_rev"] != body["rev"] - 1
+            previous = thread["events"][-2]
+            check_predecessor(request, previous)
+            if (type(request["expected_rev"]) is not int or request["expected_rev"] != previous[1]["rev"]
                     or request.get("reason") != body.get("reason")):
                 raise ValueError
             if action == "done":
@@ -979,7 +994,9 @@ def apply(store, schema, actor, request, *, snapshots=None, config=None, observa
             append = work_writer.append_wait if action == "wait" else work_writer.append_blocked
             result = append(store, schema, **tail, wait=wait)
         elif action == "dropped":
-            result = work_writer.append_drop(store, schema, **tail)
+            append = (work_writer.append_retirement if current["rev"] == work_view.MAX_REVISIONS
+                      else work_writer.append_drop)
+            result = append(store, schema, **tail)
         else:
             if action == "doing":
                 require_capacity(store, schema, actor, config, lookup, current)

@@ -978,8 +978,14 @@ nothing here specially.
   receipt. The revision alone cannot distinguish a doing wait from its parent.
   From `doing`, `blocked` or `open`, `action="dropped"` requires `item`, the exact
   `expected_rev` and a nonblank `reason` with the same bounds. It accepts no
-  `scope` and closes the item in one transition, preserving accepted scope
-  and seed content. `chain-seal-v1` and
+  `scope` and preserves accepted scope and seed content. Through `expected_rev=255`
+  it appends one transition, including a normal drop into revision 256.
+  At `expected_rev=256` only `dropped` can change the work thread: it appends
+  a completion at the same revision, trimming the reason for storage and retry
+  comparison. Pin the exact doing wait as above. Neither kind of final-revision
+  drop can be corrected. Reads, discovery and separate evidence operations
+  (`pin_ci`, `pin_merge`, `ci_result`) remain subject to their usual checks.
+  `chain-seal-v1` and
   `mizu:wait-resolution-v1` are reserved for protocol events. No other fields. The receipt
   `{item, rev, status, event}` identifies the committed queue message, not
   proof of current state. Exact create retries return the seed receipt

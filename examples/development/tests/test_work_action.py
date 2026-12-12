@@ -507,6 +507,49 @@ class WorkAction(DevelopmentWorkFixture):
         for field in ("title", "body", "origin", "scope"):
             self.assertEqual(resumed[field], original[field])
 
+    def test_revision_ceiling(self):
+        self.install(slots=1)
+        item = self.apply(**CREATE)["item"]
+        doing = self.apply(action="doing", item=item, expected_rev=1)
+        wait = dict(action="wait", item=item, expected_rev=2, deadline="2040-01-01T00:00:00Z")
+        work_action.validate_request(self.config.drivers["work_action"], dict(
+            action="dropped", item=item, expected_rev=convert_work.MAX_REVISIONS, reason="obsolete"))
+        # Exercise an existing overlay without permitting a new one at the ceiling.
+        with patch.object(work_view, "MAX_REVISIONS", 2), self.assertRaises(ValueError):
+            self.apply(**wait)
+        overlay = self.apply(**wait)
+        drop = dict(action="dropped", item=item, expected_rev=2, expected_event=overlay["event"])
+        other = self.apply(**dict(CREATE, idempotency_key="other"))["item"]
+        claim = dict(action="doing", item=other, expected_rev=1)
+        with self.assertRaisesRegex(Denied, "slots full"):
+            self.apply(**claim)
+        with patch.object(work_view, "MAX_REVISIONS", 2):
+            for bad in (drop, dict(drop, reason="  "), dict(drop, action="open"),
+                        dict(drop, reason="obsolete", expected_event=doing["event"])):
+                with self.assertRaises((ValueError, convert_work.ConversionError)):
+                    self.apply(**bad)
+            receipt = self.apply(**drop, reason=" obsolete ")
+            self.assertEqual(self.apply(**drop, reason=" obsolete "), receipt)
+            with self.assertRaises(ValueError):
+                self.apply(**drop, reason="changed")
+            with self.assertRaises(ValueError):
+                self.apply(action="dropped", item=item, expected_rev=2, reason="obsolete")
+            read = dict(action="read", item=item)
+            closed = self.apply(**read)
+            self.assertEqual((closed["rev"], closed["previous_event"], closed["reason"]),
+                             (2, overlay["event"], "obsolete"))
+            self.assertNotIn("wait", closed)
+            self.assertIn("wait", self.apply(**read, event=overlay["event"]))
+            self.assertEqual(self.catalog()["stale"], [])
+            self.assertEqual(self.apply(**claim)["status"], "doing")
+            seed = self.apply(**dict(CREATE, idempotency_key="ordinary"))
+            ordinary = dict(action="dropped", item=seed["item"], expected_rev=1, reason="obsolete")
+            transition = self.apply(**ordinary)
+            self.assertEqual(transition["rev"], 2)
+            self.assertEqual(self.apply(**ordinary), transition)
+            with self.assertRaises(ValueError):
+                self.apply(**dict(ordinary, expected_rev=2))
+
     def test_blocked_drop(self):
         self.install()
         item = self.apply(**CREATE)["item"]
