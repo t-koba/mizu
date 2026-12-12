@@ -4,11 +4,12 @@ from pathlib import Path
 import sys
 import tomllib
 
-if not (sys.flags.isolated and sys.flags.no_site and len(sys.argv) == 1):
-    sys.exit("Use the installed isolated action command")
-HERE = Path(__file__).resolve().parent
-sys.dont_write_bytecode = True
-sys.path.extend((str(HERE.parents[1] / "src"), str(HERE)))
+if __name__ == "__main__":
+    if not (sys.flags.isolated and sys.flags.no_site and len(sys.argv) == 1):
+        sys.exit("Use the installed isolated action command")
+    HERE = Path(__file__).resolve().parent
+    sys.dont_write_bytecode = True
+    sys.path.extend((str(HERE.parents[1] / "src"), str(HERE)))
 
 from mizu.config import load
 from mizu.fs import identifier, lock

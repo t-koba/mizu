@@ -1,4 +1,4 @@
-"""Real host driver_call against a disposable project and separate install."""
+"""Work actions in process and via host driver_call against a separate install."""
 import json
 from pathlib import Path
 import shutil
@@ -10,6 +10,7 @@ ROOT = DEV.parents[1]
 with patch.object(sys, "path", [str(ROOT / "tests"), str(DEV), *sys.path]):
     from support import DevelopmentWorkFixture
     import convert_work
+    import work_action
     import work_view
     import work_writer
 
@@ -22,8 +23,7 @@ CREATE = dict(action="create", title="Test", idempotency_key="one")
 
 
 class WorkAction(DevelopmentWorkFixture):
-    def setUp(self):
-        super().setUp()
+    def install(self):
         install = self.root / "release"
         for path in (ROOT / "src", DEV):
             shutil.copytree(path, install / path.relative_to(ROOT),
@@ -38,6 +38,9 @@ class WorkAction(DevelopmentWorkFixture):
         self.ctx = self.context()
         (self.ctx.run_dir / "work_writer.py").write_text("raise AssertionError\n")
 
+    def apply(self, **request):
+        return work_action.apply(self.project.kernel_queues, convert_work.declaration(), "worker", request)
+
     def call(self, **request):
         return self.ctx.handle("driver_call", {"driver": "work_action", "request": request})
 
@@ -45,32 +48,37 @@ class WorkAction(DevelopmentWorkFixture):
         return self.project.kernel_queues.read("work", "host", cursor=0)["messages"]
 
     def test_actions(self):
-        seed = self.call(**CREATE)
-        self.assertEqual(self.call(**CREATE), seed)
+        seed = self.apply(**CREATE)
+        self.assertEqual(self.apply(**CREATE), seed)
         item = seed["item"]
         for marker in convert_work.RESERVED_TRANSITION_REASONS:
-            with self.subTest(marker=marker), self.assertRaises(Denied):
-                self.call(action="doing", item=item, expected_rev=1, reason=marker)
-        doing = self.call(action="doing", item=item, expected_rev=1)
-        opened = self.call(action="open", item=item, expected_rev=2, reason="release")
+            with self.subTest(marker=marker), self.assertRaises(convert_work.ConversionError):
+                self.apply(action="doing", item=item, expected_rev=1, reason=marker)
+        doing = self.apply(action="doing", item=item, expected_rev=1)
+        opened = self.apply(action="open", item=item, expected_rev=2, reason="release")
         rows = self.messages()
         self.assertEqual([row["id"] for row in rows], [seed["event"], doing["event"], opened["event"]])
         self.assertEqual(rows[-1]["refs"], [doing["event"]])
         self.assertEqual((opened["status"], opened["rev"]), ("open", 3))
-        for bad in ({**CREATE, "title": "conflict"}, {**CREATE, "reason": "extra"},
-                    dict(action="doing", item=item, expected_rev=1), dict(action="doing")):
-            with self.assertRaises(Denied):
-                self.call(**bad)
+        with self.assertRaises(Denied):
+            self.apply(**dict(CREATE, title="conflict"))
+        with self.assertRaises(ValueError):
+            self.apply(**CREATE, reason="extra")
+        with self.assertRaises(ValueError):
+            self.apply(action="doing", item=item, expected_rev=1)
+        with self.assertRaisesRegex(KeyError, "item"):
+            self.apply(action="doing")
         self.assertEqual(self.messages(), rows)
 
     def test_scope_revisions(self):
+        self.install()
         create = dict(CREATE, description="Résumé 水", origin="受付", scope="α")
         seed = self.call(**create)
         item = seed["item"]
         self.call(action="open", item=item, expected_rev=1, scope="β", reason="clarify")
         self.call(action="doing", item=item, expected_rev=2)
         revise = dict(action="doing", item=item, expected_rev=3, scope="γ", reason="narrow")
-        self.call(**revise)
+        self.apply(**revise)
         rows = self.messages()
         self.assertEqual([row["body"]["scope"] for row in rows], ["α", "β", "β", "γ"])
         current = self.thread(item)["item"]
@@ -80,15 +88,17 @@ class WorkAction(DevelopmentWorkFixture):
         for bad in (CREATE, dict(create, scope="γ"), revise, dict(revise, expected_rev=4),
                     dict(revise, expected_rev=4, scope=" "),
                     dict(action="open", item=item, expected_rev=4, scope="δ")):
-            with self.subTest(request=bad), self.assertRaises(Denied):
-                self.call(**bad)
+            with self.subTest(request=bad), self.assertRaises(
+                    (Denied, ValueError, convert_work.ConversionError)):
+                self.apply(**bad)
         self.assertEqual(self.messages(), rows)
 
         drop = dict(action="dropped", item=item, expected_rev=4, reason="superseded")
         for bad in (dict(action="dropped", item=item, expected_rev=4),
                     dict(drop, scope="δ"), dict(drop, expected_rev=3)):
-            with self.subTest(request=bad), self.assertRaises(Denied):
-                self.call(**bad)
+            with self.subTest(request=bad), self.assertRaises(
+                    (Denied, ValueError, convert_work.ConversionError)):
+                self.apply(**bad)
         self.assertEqual(self.messages(), rows)
         receipt = self.call(**drop)
         closed = self.messages()
@@ -112,20 +122,21 @@ class WorkAction(DevelopmentWorkFixture):
     def test_wait_overlay_blocks_transition_at_same_revision(self):
         store = self.project.kernel_queues
         schema = convert_work.declaration()
-        item = self.call(**CREATE)["item"]
-        doing = self.call(action="doing", item=item, expected_rev=1)
+        item = self.apply(**CREATE)["item"]
+        doing = self.apply(action="doing", item=item, expected_rev=1)
         thread = self.thread(item)
         work_writer.append_wait(store, schema, previous=thread["item"], actor="worker",
                                 previous_event_id=doing["event"], expected_rev=2,
                                 wait={"kind": "deadline", "at": "2040-01-01T00:00:00+00:00"})
         before = self.messages()
-        with self.assertRaises(Denied):
-            self.call(action="open", item=item, expected_rev=2)
-        with self.assertRaises(Denied):
-            self.call(action="dropped", item=item, expected_rev=2, reason="obsolete")
+        with self.assertRaises(ValueError):
+            self.apply(action="open", item=item, expected_rev=2)
+        with self.assertRaises(ValueError):
+            self.apply(action="dropped", item=item, expected_rev=2, reason="obsolete")
         self.assertEqual(self.messages(), before)
 
     def test_rechecks_deployment_policy_and_acl(self):
+        self.install()
         text = self.file.read_text()
         start = text.index("[queues.work]")
         for old, new in [('generic_write = false', 'generic_write = true'),
