@@ -899,3 +899,32 @@ class WorkAction(DevelopmentWorkFixture):
                 self.call(**CREATE)
             self.assertEqual(self.messages(), [])
             self.assertFalse(self.catalog()["incomplete"])
+
+    def test_rejects_automatic_eviction(self):
+        self.install()
+        seed = self.call(**CREATE)
+        text = self.file.read_text()
+
+        def messages():
+            return [self.project.kernel_queues.read(name, "host", cursor=0)["messages"]
+                    for name in ("work", *work_action.CATALOG_QUEUES)]
+
+        before = messages()
+        for queue, old, new in (
+                ("work", "retain_days = 0", "retain_days = 1"),
+                (work_catalog.QUEUE, "retain_days = 0", "retain_last = 1"),
+                (work_catalog.ACTIVATIONS_QUEUE, "retain_days = 0", "retain_days = 1"),
+                (work_catalog.ABORTS_QUEUE, "retain_days = 0", "retain_last = 1"),
+                (work_catalog.RETIREMENTS_QUEUE, 'expire_with_ref_targets = ["work_catalog"]', '')):
+            start = text.index(f"[queues.{queue}]")
+            changed = text[:start] + text[start:].replace(old, new, 1)
+            self.assertNotEqual(text, changed)
+            self.file.write_text(changed)
+            load(self.file)
+            requests = [dict(CREATE, idempotency_key="two"), dict(action="discover")]
+            if queue == "work":
+                requests.append(dict(action="doing", item=seed["item"], expected_rev=1))
+            for request in requests:
+                with self.subTest(queue=queue, request=request), self.assertRaises(Denied):
+                    self.call(**request)
+            self.assertEqual(messages(), before)

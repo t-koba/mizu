@@ -552,7 +552,11 @@ nothing here specially.
   into host configuration with absolute paths to trusted Python and the
   installed script (`-I -S`, no cwd/project imports), grants `driver_tools`
   to `worker` and uses the `queues.toml` work and four `work_catalog*`
-  declarations here. No shipped
+  declarations here. All actions require `retain_days = 0` on `work`.
+  Discover, create, done and dropped also require it on all four catalog
+  queues except `work_catalog_retirements`, where age expiry is allowed only
+  with `expire_with_ref_targets = ["work_catalog"]` to protect retirement
+  proof. `retain_last` is never allowed on these queues. No shipped
   configuration includes this fragment.
 
   Call `mizu_driver_work_action` via `driver_call` only. The script trusts the

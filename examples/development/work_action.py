@@ -477,6 +477,7 @@ def main(envelope):
             or not (root / "project.toml").is_file()
             or driver.tool.roles != ("worker",)
             or "driver_tools" not in config.roles["worker"].capabilities
+            or policy.retain_days != 0 or policy.retain_last is not None
             or policy.generic_write is not False or "item" not in policy.query_indexes
             or not set(required.snapshot_refs).issubset(policy.snapshot_refs)
             or not set(required.publication_refs).issubset(policy.publication_refs)
@@ -486,7 +487,10 @@ def main(envelope):
     if envelope["request"]["action"] in ("discover", "create", "done", "dropped"):
         for name in CATALOG_QUEUES:
             actual, expected = config.queues[name], declared[name]
-            if (actual.fields != expected.fields
+            if (actual.retain_last is not None
+                    or (actual.retain_days != 0 and (not expected.expire_with_ref_targets
+                        or actual.expire_with_ref_targets != expected.expire_with_ref_targets))
+                    or actual.fields != expected.fields
                     or not set(expected.query_indexes).issubset(actual.query_indexes)
                     or not set(expected.query_live_indexes).issubset(actual.query_live_indexes)):
                 raise ValueError
