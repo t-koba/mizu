@@ -43,20 +43,22 @@ def live_thread(store, schema, actor, item):
 def apply(store, schema, actor, request):
     action = request["action"]
     if action == "create":
-        if set(request) != {"action", "title", "idempotency_key"}:
+        if set(request) - {"action", "title", "idempotency_key", "description", "origin", "scope"}:
             raise ValueError
         key = convert_work.text_field(request["idempotency_key"], "key", limit=128)
         title = convert_work.text_field(request["title"], "title", limit=convert_work.MAX_TITLE)
         item = work_writer._item_id(actor, key)
     else:
-        if (action not in ("doing", "open") or set(request) - {"action", "item", "expected_rev", "reason"}
+        if (action not in ("doing", "open") or set(request) - {"action", "item", "expected_rev", "reason", "scope"}
                 or not convert_work.ITEM_ID.fullmatch(request["item"])):
             raise ValueError
         item = request["item"]
 
     thread = live_thread(store, schema, actor, item)
     if action == "create":
-        result = work_writer.append_seed(store, schema, actor=actor, idempotency_key=key, title=title)
+        result = work_writer.append_seed(
+            store, schema, actor=actor, idempotency_key=key, title=title,
+            description=request.get("description"), origin=request.get("origin"), scope=request.get("scope"))
     else:
         if not thread:
             raise ValueError
@@ -65,7 +67,8 @@ def apply(store, schema, actor, request):
             raise ValueError
         result = work_writer.append_transition(
             store, schema, actor=actor, previous=current, previous_event_id=thread["events"][-1][0]["id"],
-            expected_rev=current["rev"], status=action, reason=request.get("reason"))
+            expected_rev=current["rev"], status=action, reason=request.get("reason"),
+            scope=request.get("scope"))
     message = result["message"]
     return {"item": item, "rev": message["body"]["rev"], "status": message["body"]["status"],
             "event": message["id"]}
@@ -98,6 +101,6 @@ def main(envelope):
 
 if __name__ == "__main__":
     try:
-        print(json.dumps(main(_loads(sys.stdin.read()))))
+        print(json.dumps(main(_loads(sys.stdin.buffer.read().decode("utf-8")))))
     except Exception:
         sys.exit("Work action failed; inspect the exact queue thread before retrying")

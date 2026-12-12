@@ -361,7 +361,7 @@ def append_transition(queue, schema: dict, *, previous: dict,
     if "body" in previous:
         record["description"] = previous["body"]
     if scope is not None:
-        record["scope"] = scope
+        record["scope"] = text_field(scope, "revision scope")
     elif "scope" in previous:
         record["scope"] = previous["scope"]
     if "smoke_refs" in previous:

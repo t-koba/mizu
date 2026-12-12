@@ -1,4 +1,5 @@
 """Real host driver_call against a disposable project and separate install."""
+import json
 from pathlib import Path
 import shutil
 import sys
@@ -62,13 +63,39 @@ class WorkAction(DevelopmentWorkFixture):
                 self.call(**bad)
         self.assertEqual(self.messages(), rows)
 
+    def test_scope_revisions(self):
+        create = dict(CREATE, description="Résumé 水", origin="受付", scope="α")
+        seed = self.call(**create)
+        item = seed["item"]
+        self.call(action="open", item=item, expected_rev=1, scope="β", reason="clarify")
+        self.call(action="doing", item=item, expected_rev=2)
+        revise = dict(action="doing", item=item, expected_rev=3, scope="γ", reason="narrow")
+        self.call(**revise)
+        self.assertEqual(self.call(**create), seed)
+        rows = self.messages()
+        self.assertEqual([row["body"]["scope"] for row in rows], ["α", "β", "β", "γ"])
+        current = self.thread(item)["item"]
+        self.assertEqual((current["rev"], current["status"], current["scope"]), (4, "doing", "γ"))
+        self.assertEqual(current["body"], create["description"])
+        self.assertEqual(json.loads(current["origin"]), create["origin"])
+        for bad in (CREATE, dict(create, scope="γ"), revise, dict(revise, expected_rev=4),
+                    dict(revise, expected_rev=4, scope=" "),
+                    dict(action="open", item=item, expected_rev=4, scope="δ")):
+            with self.subTest(request=bad), self.assertRaises(Denied):
+                self.call(**bad)
+        self.assertEqual(self.messages(), rows)
+
+    def thread(self, item):
+        return work_view.project_thread(
+            lambda args: query_queue(self.project.kernel_queues, actor="role:worker", **args),
+            item, convert_work.declaration())
+
     def test_wait_overlay_blocks_transition_at_same_revision(self):
         store = self.project.kernel_queues
         schema = convert_work.declaration()
         item = self.call(**CREATE)["item"]
         doing = self.call(action="doing", item=item, expected_rev=1)
-        thread = work_view.project_thread(
-            lambda args: query_queue(store, actor="role:worker", **args), item, schema)
+        thread = self.thread(item)
         work_writer.append_wait(store, schema, previous=thread["item"], actor="worker",
                                 previous_event_id=doing["event"], expected_rev=2,
                                 wait={"kind": "deadline", "at": "2040-01-01T00:00:00+00:00"})

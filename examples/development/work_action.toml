@@ -5,7 +5,7 @@ timeout_seconds = 15
 max_bytes = 65536
 [drivers.work_action.tool]
 roles = ["worker"]
-description = "Experimental work queue only. create requires title and idempotency_key; doing/open require item and expected_rev, optional reason. Not native work state."
+description = "Experimental work queue only. create requires title and idempotency_key, optional description, origin and scope. doing/open require item and expected_rev, optional reason and scope. Scope changes require a reason. Not native work state."
 [drivers.work_action.tool.request_schema]
 type = "object"
 required = ["action"]
@@ -14,6 +14,9 @@ additionalProperties = false
 action = {type="string", enum=["create", "doing", "open"], maxLength=6}
 title = {type="string", minLength=1, maxLength=200}
 idempotency_key = {type="string", minLength=1, maxLength=128}
+description = {type="string", minLength=1, maxLength=4000}
+origin = {type="string", minLength=1, maxLength=512}
+scope = {type="string", minLength=1, maxLength=4000}
 item = {type="string", minLength=35, maxLength=35}
 expected_rev = {type="integer", minimum=1, maximum=255}
 reason = {type="string", minLength=1, maxLength=4000}

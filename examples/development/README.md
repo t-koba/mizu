@@ -563,13 +563,17 @@ nothing here specially.
   histories qualify, never archives, waits, delivery bindings or completions.
 
   Request `action="create"` requires nonblank `title` (1–200 characters)
-  and `idempotency_key` (1–128); `action="doing"` or `"open"` requires
-  `item` (`wi_` plus 32 lowercase hex digits), `expected_rev` (1–255) and
-  optionally nonblank `reason` (1–4000). `chain-seal-v1` and
+  and `idempotency_key` (1–128). Optional nonblank strings: `description`
+  (1–4000), `origin` (1–512) and `scope` (1–4000). `action="doing"` or
+  `"open"` requires `item` (`wi_` plus 32 lowercase hex digits) and
+  `expected_rev` (1–255). It accepts `scope` and nonblank `reason` (1–4000).
+  Omitted scope preserves the current value. Adding or changing scope requires
+  a reason; keeping the same status requires a scope change. Other seed
+  content is preserved. `chain-seal-v1` and
   `mizu:wait-resolution-v1` are reserved for protocol events. No other fields. The receipt
   `{item, rev, status, event}` identifies the committed queue message, not
   proof of current state. Exact create retries return the seed receipt;
-  changed content conflicts. Stale transitions fail, including retries after
+  changed content (including omitted seed fields) conflicts. Stale transitions fail, including retries after
   success. Invalid requests and replay failures are denied. Failure, timeout
   or cancellation is not rollback: inspect the exact queue thread before
   retrying; never advance the expected revision blindly.
