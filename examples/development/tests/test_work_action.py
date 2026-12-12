@@ -277,6 +277,7 @@ class WorkAction(DevelopmentWorkFixture):
         self.project = Project(self.config, self.project.name)
         self.ctx = self.context()
         (self.ctx.run_dir / "work_writer.py").write_text("raise AssertionError\n")
+        return install
 
     def apply(self, **request):
         return work_action.apply(self.project.kernel_queues, convert_work.declaration(), "worker", request,
@@ -716,21 +717,24 @@ class WorkAction(DevelopmentWorkFixture):
         return path, record
 
     def test_pin_ci(self):
-        self.install()
+        install = self.install()
         stub = self.root / "status.py"
         calls = self.root / "calls"
         response = self.root / "response"
-        stub.write_text('''import fcntl, json, sys
+        stub.write_text('''import json, sys
 from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+from mizu.fs import lock
 root = Path(__file__).parent
 for name in ('publication.lock', 'work-action.lock'):
-    with (Path(sys.argv[1]) / name).open() as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    with lock(Path(sys.argv[2]) / name, blocking=False, create=False):
+        pass
 with (root / 'calls').open('a') as log:
     print(json.dumps(json.load(sys.stdin)), file=log)
 print((root / 'response').read_text())
 ''')
-        command = json.dumps([sys.executable, str(stub), str(self.project.root / 'locks')])
+        command = json.dumps([sys.executable, "-I", str(stub), str(install / "src"),
+                              str(self.project.root / "locks")])
         enabled = self.file.read_text().replace('"driver_tools"', '"driver_tools", "vcs_read"', 1).replace(
             'ci_branch = ""', 'ci_branch = "topic"').replace('command = []', 'command = ' + command, 1)
         self.file.write_text(enabled)
