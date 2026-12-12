@@ -95,30 +95,34 @@ def live_reader(store, schema, actor, *, action, selected, vcs_wait):
             elif newer and (newer["rev"] != rev + 1
                             or (overlay and newer["status"] not in ("open", "doing"))):
                 raise ValueError
-            if (body["kind"] != kind
+            if (row["author"] != "role:" + actor or body["kind"] != kind
                     or (newer and newer["status"] in ("blocked", "done") and status != "doing")
                     or row["id"] != work_writer._message_id(item, rev, kind)
                     or (rev == 1 and work_view.delivery_value(body) is not None)):
                 raise ValueError
-            if overlay and (status != "doing" or "wait" in body
-                            or body.get("holder") != row["author"] or row["author"] != "role:" + actor):
+            if overlay and (status != "doing" or "wait" in body or body.get("holder") != row["author"]):
                 raise ValueError
             if overlay or status == "blocked":
-                wait = work_view.parsed_wait(body.get("body" if overlay else "wait"), schema)
+                payload = body.get("body" if overlay else "wait")
+                wait = work_view.parsed_wait(payload, schema)
                 if (rev == 1 or wait.get("kind") not in ("deadline", "code_change", "object_resolved",
                                                                "outside_fact", *VCS_WAITS)
-                        or work_writer._normalized_wait(wait) != wait):
+                        or work_writer.canonical(work_writer._normalized_wait(wait)) != payload.encode() + b"\n"):
                     raise ValueError
                 if wait["kind"] in VCS_WAITS:
                     vcs_wait(wait, stored=True)
                 elif wait["kind"] == "outside_fact":
                     check_fact_source(store, actor, wait)
                 work_writer._refuse_self_object_wait(item, wait)
-            else:
-                closed_retry = (newer is None and item == selected and (
-                    (status == "dropped" and action == "create") or
-                    (status == "done" and action in ("create", "done"))))
-                if "wait" in body or (status not in ("open", "doing") and not closed_retry):
+            elif "wait" in body:
+                raise ValueError
+            elif status not in ("open", "doing"):
+                if newer or item != selected or status not in ("done", "dropped"):
+                    raise ValueError
+                if action not in ("read", "create") and not (status == action == "done"):
+                    raise ValueError
+                if status == "dropped" and (not work_writer._checked_reason(body.get("reason"))
+                                            or {"proof", "proof_bundle", "snapshot"}.intersection(body)):
                     raise ValueError
             newer = body
         return page
@@ -136,7 +140,9 @@ def apply(store, schema, actor, request, *, snapshots=None, config=None):
         item = work_writer._item_id(actor, key)
     else:
         fields = {"action", "item", "expected_rev", "reason"}
-        if action in ("doing", "open"):
+        if action == "read":
+            fields = {"action", "item"}
+        elif action in ("doing", "open"):
             fields.update(("scope", "expected_event"))
         elif action in ("bind", "done"):
             fields.add("snapshot_id")
@@ -160,9 +166,10 @@ def apply(store, schema, actor, request, *, snapshots=None, config=None):
     def vcs_wait(value, *, stored=False):
         if config is None or "vcs_read" not in config.roles[actor].capabilities:
             raise ValueError
-        store._grant(work_view.QUEUE, "role:" + actor, write=True)
+        if action != "read":
+            store._grant(work_view.QUEUE, "role:" + actor, write=True)
         if value["kind"] == proposal_waits.KIND:
-            if not stored:
+            if not stored or action == "read":
                 store._grant(config.vcs["observation_queue"], "role:" + actor, write=False)
             source = SimpleNamespace(root=store.root, queues=store.queues, vcs=config.vcs)
             return proposal_waits.normalize(source, value, stored=stored)
@@ -183,7 +190,7 @@ def apply(store, schema, actor, request, *, snapshots=None, config=None):
 
     if thread and thread["item"]["status"] == "done":
         row, body = thread["events"][-1]
-        if row["author"] != "role:" + actor or thread["events"][-2][1].get("holder") != row["author"]:
+        if thread["events"][-2][1].get("holder") != row["author"]:
             raise ValueError
         check_done(body, lookup, receipt)
         if action == "done":
@@ -200,6 +207,22 @@ def apply(store, schema, actor, request, *, snapshots=None, config=None):
         if not thread:
             raise ValueError
         current = thread["item"]
+        if action == "read":
+            row, tail = thread["events"][-1]
+            facts = {key: current[key] for key in ("item", "rev", "status", "title", "scope", "holder")
+                     if key in current}
+            facts["event"] = row["id"]
+            if "body" in current:
+                facts["description"] = current["body"]
+            if "origin" in current:
+                facts["origin"] = json.loads(current["origin"])
+            if "reason" in tail:
+                facts["reason"] = tail["reason"]
+            if "wait" in current:
+                facts["wait"] = tail["body" if tail["kind"] == "wait" else "wait"]
+            if work_view.delivery_value(current) is not None:
+                facts["delivery"] = current["delivery"]
+            return facts
         if type(request["expected_rev"]) is not int or current["rev"] != request["expected_rev"]:
             raise ValueError
         tail = dict(actor=actor, previous=current, previous_event_id=thread["events"][-1][0]["id"],
@@ -332,6 +355,7 @@ def main(envelope):
 
 if __name__ == "__main__":
     try:
-        print(json.dumps(main(_loads(sys.stdin.buffer.read().decode("utf-8")))))
+        result = main(_loads(sys.stdin.buffer.read().decode("utf-8")))
+        sys.stdout.buffer.write(work_writer.canonical(result))
     except Exception:
         sys.exit("Work action failed; inspect the exact queue thread before retrying")

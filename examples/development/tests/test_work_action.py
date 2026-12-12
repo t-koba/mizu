@@ -54,6 +54,39 @@ class WorkAction(DevelopmentWorkFixture):
     def messages(self):
         return self.project.kernel_queues.read("work", "host", cursor=0)["messages"]
 
+    def test_read(self):
+        self.install()
+        seed = self.apply(**CREATE)
+        request = dict(action="read", item=seed["item"])
+        rows = self.messages()
+        store = self.project.kernel_queues
+        delivery = store._delivery("work", rows[0]["seq"], "role:worker")
+        self.assertEqual(self.call(**request), dict(seed, title="Test"))
+        self.assertEqual(store._delivery("work", rows[0]["seq"], "role:worker"), delivery)
+        for bad in (dict(request, expected_rev=1), dict(request, item="wi_" + "0" * 32)):
+            with self.assertRaises(Denied):
+                self.call(**bad)
+        text = self.file.read_text()
+        start = text.index("[queues.work]")
+        policy = text[start:].replace('operator = ["role:worker"]', '', 1).replace(
+            'wake = ["role:worker"]', '', 1)
+        self.file.write_text(text[:start] + policy.replace(
+            'read = ["role:*", "operator", "host"]', 'read = ["operator", "host"]', 1))
+        load(self.file)
+        with self.assertRaises(Denied):
+            self.call(**request)
+        self.assertEqual(self.messages(), rows)
+
+    def test_read_refuses_oversized_response(self):
+        self.install()
+        # All three fields fit individually; JSON escaping pushes their sum over 64 KiB.
+        text = "x" + "\x01" * 3999
+        seed = self.apply(**CREATE, description=text, scope=text)
+        item = seed["item"]
+        self.apply(action="doing", item=item, expected_rev=1, reason=text)
+        with self.assertRaisesRegex(Denied, "response exceeds byte limit"):
+            self.call(action="read", item=item)
+
     def test_actions(self):
         seed = self.apply(**CREATE)
         self.assertEqual(self.apply(**CREATE), seed)
@@ -112,6 +145,9 @@ class WorkAction(DevelopmentWorkFixture):
         self.assertEqual(len(closed), 5)
         self.assertEqual(closed[-1]["refs"], [rows[-1]["id"]])
         self.assertEqual(receipt, dict(item=item, rev=5, status="dropped", event=closed[-1]["id"]))
+        self.assertEqual(self.call(action="read", item=item), dict(
+            receipt, title="Test", description=create["description"], origin=create["origin"],
+            scope="γ", reason=drop["reason"]))
         final = self.thread(item)["item"]
         self.assertEqual((final["rev"], final["status"], final["reason"]), (5, "dropped", drop["reason"]))
         for field in ("title", "body", "origin", "scope"):
@@ -149,6 +185,7 @@ class WorkAction(DevelopmentWorkFixture):
         current = self.thread(item)["item"]
         self.assertEqual(current["wait"], dict(kind="deadline", at="2040-01-01T09:00:00+09:00"))
         self.assertEqual(current["reason"], "pause")
+        self.assertEqual(json.loads(self.apply(action="read", item=item)["wait"]), current["wait"])
         self.assertEqual(self.apply(**create), seed)
         with self.assertRaises(Denied):
             self.call(**block)
@@ -238,8 +275,13 @@ class WorkAction(DevelopmentWorkFixture):
         self.file.write_text(self.file.read_text().replace('# reporter = "holder_attestation_v1"',
                                                            'worker = "holder_attestation_v1"'))
         self.assertEqual(self.call(**done), receipt)
+        closed = self.call(action="read", item=item)
+        self.assertEqual(closed["event"], receipt["event"])
+        self.assertEqual(json.loads(closed["delivery"]), bundle["delivery"])
         self.assertEqual(self.apply(**CREATE), seed)
         (self.project.root / acceptance.object_name(self.project.root, rid)).unlink()
+        with self.assertRaises(Denied):
+            self.call(action="read", item=item)
         for request in (done, CREATE):
             with self.assertRaises(convert_work.ConversionError):
                 self.apply(**request)
@@ -679,7 +721,12 @@ class WorkAction(DevelopmentWorkFixture):
             with self.subTest(request=bad), self.assertRaises((Denied, ValueError, convert_work.ConversionError)):
                 self.apply(**bad)
         self.assertEqual(self.messages(), rows)
-        resumed = self.call(**resume, expected_event=receipt["event"])
+        view = self.call(action="read", item=item)
+        self.assertEqual(view, dict(receipt, title="Test", description="details", scope="α",
+                                    reason="pause", holder="role:worker", wait=rows[-1]["body"]["body"],
+                                    delivery=rows[-2]["body"]["delivery"]))
+        self.assertEqual(self.messages(), rows)
+        resumed = self.call(**resume, expected_event=view["event"])
         self.assertEqual((resumed["status"], resumed["rev"]), ("doing", 4))
         self.assertEqual(self.messages()[-1]["refs"], [receipt["event"]])
         self.assertEqual(self.messages()[-1]["body"]["delivery"], rows[-2]["body"]["delivery"])
