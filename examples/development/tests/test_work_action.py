@@ -191,6 +191,19 @@ class WorkAction(DevelopmentWorkFixture):
         last = self.call(action="discover", cursor=cursor)
         self.assertEqual(self.messages(), before)
         self.assertEqual(store._delivery("work", before[0]["seq"], "role:worker"), delivery)
+        item = last["rows"][-1]["item"]
+        candidate = work_catalog.catalog_id(item, work_writer._message_id(item))
+        lookup = work_action.catalog_lookup(store)
+
+        def retained(key):
+            if key == candidate:
+                return dict(queue=work_catalog.QUEUE, id=key, seq=3,
+                            removed=dict(id=key, by=work_catalog.WORKER, at=now()))
+            return lookup(key)
+
+        with patch.object(work_action, "catalog_lookup", return_value=retained), \
+                self.assertRaisesRegex(convert_work.ConversionError, "pending activation conflicts"):
+            self.apply(action="discover")
         recovered = self.apply(**gap)
         self.assertEqual(last, dict(first, rows=[dict(item=stale["item"], kind="stale"),
                                                 dict(item=recovered["item"], kind="incomplete",
