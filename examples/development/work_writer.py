@@ -492,6 +492,16 @@ def append_binding(queue, schema: dict, *, previous: dict,
     return {"item": item, "record": record, "message": message}
 
 
+def _check_close_wait(previous, actor):
+    # Only an inline block names its wait unambiguously by revision.
+    if previous.get("status") == "blocked":
+        if (actor != "worker" or previous.get("holder") != "role:worker"
+                or previous.get("kind") != "transition" or not previous.get("wait")):
+            raise ConversionError("closing blocked work requires the worker-held inline wait")
+    elif previous.get("wait") is not None:
+        raise ConversionError("doing item already has a wait")
+
+
 def append_completion(queue, schema: dict, *, previous: dict,
                       previous_event_id: str, expected_rev: int, actor: str,
                       evidence: dict | None = None,
@@ -543,12 +553,11 @@ def append_completion(queue, schema: dict, *, previous: dict,
                 or actor != "worker" or reason is None):
             raise ConversionError("dropped correction requires the worker and a reason")
     else:
-        if previous.get("kind") not in ("item", "transition") or previous.get("status") != "doing":
-            raise ConversionError("completion requires a doing item")
+        if previous.get("kind") not in ("item", "transition") or previous.get("status") not in ("doing", "blocked"):
+            raise ConversionError("completion requires a doing or blocked item")
         if previous.get("holder") != "role:" + actor:
             raise ConversionError("completion must be written by the current holder")
-    if previous.get("wait") is not None:
-        raise ConversionError("doing item already has a wait")
+    _check_close_wait(previous, actor)
     if type(expected_rev) is not int or expected_rev < 1:
         raise ConversionError("previous work-item revision is invalid")
     if previous.get("rev") != expected_rev:
@@ -725,6 +734,7 @@ def append_drop(queue, schema: dict, *, previous: dict,
         raise ConversionError("dropped transitions require a nonterminal item")
     if not isinstance(actor, str) or IDENTIFIER.fullmatch(actor) is None:
         raise ConversionError("invalid work-item actor")
+    _check_close_wait(previous, actor)
     if previous.get("status") == "open" and previous.get("holder") not in (None, "role:" + actor):
         raise ConversionError("held-open work belongs to its holder")
     if type(expected_rev) is not int or expected_rev < 1:

@@ -827,7 +827,7 @@ nothing here specially.
   including superseded deliveries. This cannot restore an already missing
   manifest. Missing or invalid manifests stop replay before append and block GC.
 
-  From held `doing`, `action="done"` takes `item`, exact `expected_rev`,
+  From held `doing` or `blocked`, `action="done"` takes `item`, exact `expected_rev`,
   optional `reason` and exactly the source selected for `worker` by
   `[completion_evidence]` (including its `by_role` override):
 
@@ -973,7 +973,10 @@ nothing here specially.
   `expected_event` (the latest receipt's 32-hex `event`), which must match
   the current tail if supplied and **is required** for a doing wait: the
   pre-wait revision alone cannot distinguish the two states.
-  From `doing` or `open`, `action="dropped"` requires `item`, the exact
+  A worker can close its `blocked` revision directly with `done` or `dropped`.
+  This clears the inline wait without proving resolution or taking a doing
+  slot. Read the block by event ID to inspect the original wait.
+  From `doing`, `blocked` or `open`, `action="dropped"` requires `item`, the exact
   `expected_rev` and a nonblank `reason` with the same bounds. It accepts no
   `scope` and closes the item in one transition, preserving accepted scope
   and seed content. `chain-seal-v1` and

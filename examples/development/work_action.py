@@ -123,7 +123,8 @@ def live_reader(store, schema, actor, *, request, selected, vcs_wait, lookup, re
                     or (rev == 1 and work_view.delivery_value(body) is not None)):
                 raise ValueError
             if newer and newer["status"] == "done":
-                if status != "dropped" and (status != "doing" or body.get("holder") != row["author"]):
+                if status != "dropped" and (status not in ("doing", "blocked")
+                                            or body.get("holder") != row["author"]):
                     raise ValueError
                 check_done(newer, lookup, receipt, correction=status == "dropped")
             if body.get("reason") == convert_work.WAIT_RESOLUTION_REASON:
@@ -884,7 +885,7 @@ def apply(store, schema, actor, request, *, snapshots=None, config=None, observa
             raise ValueError
         if action == "done":
             correction = current["status"] == "dropped"
-            held = current["status"] == "doing" and current.get("holder") == "role:" + actor
+            held = current["status"] in ("doing", "blocked") and current.get("holder") == catalog.WORKER
             if config is None or not (held or correction):
                 raise ValueError
             policy = config.completion_evidence
@@ -970,8 +971,6 @@ def apply(store, schema, actor, request, *, snapshots=None, config=None, observa
             append = work_writer.append_wait if action == "wait" else work_writer.append_blocked
             result = append(store, schema, **tail, wait=wait)
         elif action == "dropped":
-            if current["status"] == "blocked":
-                raise ValueError
             result = work_writer.append_drop(store, schema, **tail)
         else:
             if action == "doing":

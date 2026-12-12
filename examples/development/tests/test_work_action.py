@@ -507,6 +507,27 @@ class WorkAction(DevelopmentWorkFixture):
         for field in ("title", "body", "origin", "scope"):
             self.assertEqual(resumed[field], original[field])
 
+    def test_blocked_drop(self):
+        self.install()
+        item = self.apply(**CREATE)["item"]
+        self.apply(action="doing", item=item, expected_rev=1)
+        block = self.apply(action="blocked", item=item, expected_rev=2, deadline="2040-01-01T00:00:00Z")
+        read = dict(action="read", item=item)
+        waiting = self.apply(**read)
+        self.assertIn("wait", waiting)
+        drop = dict(action="dropped", item=item, expected_rev=3)
+        with self.assertRaises(Denied):
+            self.call(**drop)
+        receipt = self.call(**drop, reason="obsolete")
+        self.assertEqual(self.apply(**drop, reason="obsolete"), receipt)
+        with self.assertRaises(ValueError):
+            self.apply(**drop, reason="changed")
+        closed = self.apply(**read)
+        self.assertEqual((closed["rev"], closed["previous_event"]), (4, block["event"]))
+        self.assertNotIn("wait", closed)
+        self.assertEqual(self.apply(**read, event=block["event"]), waiting)
+        self.assertEqual(len(self.messages()), 4)
+
     def test_attested_done(self):
         self.install()
         config = self.file.read_text()
@@ -547,7 +568,10 @@ class WorkAction(DevelopmentWorkFixture):
                                             'worker = "holder_attestation_v1"'))
         unbound = self.apply(**dict(CREATE, idempotency_key="unbound"))["item"]
         self.apply(action="doing", item=unbound, expected_rev=1)
-        self.call(**dict(done, item=unbound, expected_rev=2))
+        self.apply(action="blocked", item=unbound, expected_rev=2, code_change=True)
+        request = dict(done, item=unbound)
+        receipt = self.call(**request)
+        self.assertEqual(self.apply(**request), receipt)
         self.assertNotIn("delivery", self.call(action="read", item=unbound))
 
     def test_verified_done(self):
@@ -598,8 +622,19 @@ class WorkAction(DevelopmentWorkFixture):
             self.apply(action="blocked", item=other, expected_rev=2, target_item=item)
         self.apply(**dict(done, action="bind", item=other, expected_rev=2))
         self.apply(action="doing", item=other, expected_rev=3, scope="changed", reason="clarify")
+        self.apply(action="blocked", item=other, expected_rev=4, code_change=True)
         with self.assertRaises(ValueError):
-            self.apply(**dict(done, item=other, expected_rev=4))
+            self.apply(**dict(done, item=other, expected_rev=5))
+        self.apply(action="doing", item=other, expected_rev=5)
+        self.apply(**dict(done, action="bind", item=other, expected_rev=6))
+        block = self.apply(action="blocked", item=other, expected_rev=7, code_change=True)
+        request = dict(done, item=other, expected_rev=8)
+        with patch.object(work_action, "require_capacity", side_effect=AssertionError):
+            closed = self.apply(**request)
+        self.assertEqual(self.apply(**request), closed)
+        view = self.apply(action="read", item=other)
+        self.assertEqual((view["previous_event"], view["scope"]), (block["event"], "changed"))
+        self.assertNotIn("wait", view)
 
     def test_correct_interrupted_drop(self):
         evidence = dict(statement="checked")
@@ -1506,6 +1541,7 @@ print((root / 'response').read_text())
         self.assertEqual(self.apply(**request), receipt)
         resume = dict(action="doing", item=item, expected_rev=3)
         for bad in (resume, dict(resume, action="open"), dict(resume, expected_event=bound["event"]),
+                    dict(resume, action="done", snapshot_id=snapshot["id"]),
                     dict(resume, action="dropped", reason="obsolete"), dict(request, reason="changed"),
                     dict(request, deadline="2041-01-01T00:00:00Z"), dict(request, action="blocked")):
             with self.subTest(request=bad), self.assertRaises((Denied, ValueError, convert_work.ConversionError)):
