@@ -592,7 +592,8 @@ nothing here specially.
   evidence at the pinned fence, checking scanned events against the index.
   Each attempt processes one page (`admission_rows` in `work_policy.toml`,
   default 32, range 1–64; byte limits may shorten it). On “Work admission
-  catching up”, retry the same claim. A resumed window also checks for newer
+  catching up” (the example enables 128 diagnostic bytes), retry the same
+  claim. A resumed window also checks for newer
   appends before admitting. No partial window authorizes a claim.
 
   The driver atomically checkpoints only committed evidence **before** append:
