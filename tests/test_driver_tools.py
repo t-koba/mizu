@@ -1,5 +1,6 @@
 """Configured action drivers: role-callable tools over the static driver_call operation."""
 import dataclasses
+import json
 import os
 import sys
 from pathlib import Path
@@ -12,6 +13,11 @@ from mizu.errors import ConfigError, Denied
 from mizu.host_drivers import observe as host_observe
 from mizu.kernel import record_observations
 from mizu.protocol import DRIVER_CALL_OPERATION, operation_allowed, tool_definitions
+
+
+def toml_array(*items):
+    """Encode command arguments as a TOML-compatible JSON array."""
+    return json.dumps([str(item) for item in items], ensure_ascii=False)
 
 
 ECHO_SCRIPT = (
@@ -51,7 +57,7 @@ def write_act(fixture: Fixture, *, roles='["worker"]', command=None, name="act")
     text = grant_worker(fixture.file.read_text())
     script = fixture.root / "act_driver.py"
     script.write_text(ECHO_SCRIPT, encoding="utf-8")
-    argv = command if command is not None else f'["{sys.executable}", "{script}"]'
+    argv = command if command is not None else toml_array(sys.executable, script)
     extra = f'''
 [drivers.act]
 command = {argv}
@@ -86,7 +92,7 @@ def write_open_driver(fixture: Fixture):
     # Dispatch.setUp already declared [drivers.act]; use a fresh name here.
     script = fixture.root / "open_driver.py"
     script.write_text(ECHO_SCRIPT, encoding="utf-8")
-    argv = f'["{sys.executable}", "{script}"]'
+    argv = toml_array(sys.executable, script)
     extra = f'''
 [drivers.open]
 command = {argv}
@@ -403,7 +409,7 @@ class Dispatch(Fixture):
             "for _ in range(50):\n cur['n']={}\n cur=cur['n']\n"
             "cur['leaf']='hi'\n"
             "print(json.dumps(v))\n")
-        argv = f'["{sys.executable}", "{script}"]'
+        argv = toml_array(sys.executable, script)
         extra = f'''
 [drivers.deep]
 command = {argv}
@@ -462,6 +468,14 @@ additionalProperties = true
 
 
 class ConfigValidation(Fixture):
+    def test_toml_command_array_escapes_windows_paths(self):
+        import tomllib
+        executable = r"C:\hostedtoolcache\windows\Python\python.exe"
+        self.assertEqual(
+            tomllib.loads("command = " + toml_array(executable, "-c", "pass"))["command"],
+            [executable, "-c", "pass"],
+        )
+
     def test_requires_queue_or_tool(self):
         text = self.file.read_text() + '\n[drivers.lonely]\ncommand = ["python3", "-c", "pass"]\n'
         self.file.write_text(text)
@@ -475,7 +489,7 @@ class ConfigValidation(Fixture):
     def test_tool_roles_must_be_known_concrete_roles(self):
         base = self.file.read_text()
         for roles in ('"worker"', '["*"]', '["role:worker"]', '["missing"]', '[]'):
-            text = base + f'''\n[drivers.act]\ncommand = ["{sys.executable}", "-c", "pass"]\n[drivers.act.tool]\nroles = {roles}\ndescription = "x"\n[drivers.act.tool.request_schema]\ntype = "object"\n[drivers.act.tool.response_schema]\ntype = "object"\n'''
+            text = base + f'''\n[drivers.act]\ncommand = {toml_array(sys.executable, "-c", "pass")}\n[drivers.act.tool]\nroles = {roles}\ndescription = "x"\n[drivers.act.tool.request_schema]\ntype = "object"\n[drivers.act.tool.response_schema]\ntype = "object"\n'''
             self.file.write_text(text)
             with self.subTest(roles=roles), self.assertRaises(ConfigError):
                 load(self.file)
@@ -506,7 +520,7 @@ capabilities = ["files", "read", "finish", "driver_tools"]
 '''
         driver_block = f'''
 [drivers.act]
-command = ["{sys.executable}", "-c", "pass"]
+command = {toml_array(sys.executable, "-c", "pass")}
 [drivers.act.tool]
 roles = ["0lead"]
 description = "digit lead"
@@ -531,7 +545,7 @@ type = "object"
              'type = "object"'),
         ]
         for req, resp in bad_schemas:
-            text = base + f'''\n[drivers.act]\ncommand = ["{sys.executable}", "-c", "pass"]\n[drivers.act.tool]\nroles = ["worker"]\ndescription = "x"\n[drivers.act.tool.request_schema]\n{req}\n[drivers.act.tool.response_schema]\n{resp}\n'''
+            text = base + f'''\n[drivers.act]\ncommand = {toml_array(sys.executable, "-c", "pass")}\n[drivers.act.tool]\nroles = ["worker"]\ndescription = "x"\n[drivers.act.tool.request_schema]\n{req}\n[drivers.act.tool.response_schema]\n{resp}\n'''
             self.file.write_text(text)
             with self.subTest(req=req), self.assertRaises(ConfigError):
                 load(self.file)
@@ -560,7 +574,7 @@ type = "object"
         base = self.file.read_text()
         text = base + f'''
 [drivers.act]
-command = ["{sys.executable}", "-c", "pass"]
+command = {toml_array(sys.executable, "-c", "pass")}
 [drivers.act.tool]
 roles = ["worker"]
 description = "x"
@@ -623,7 +637,7 @@ type = "object"
         base = self.file.read_text()
         text = base + f'''
 [drivers.act]
-command = ["{sys.executable}", "-c", "pass"]
+command = {toml_array(sys.executable, "-c", "pass")}
 [drivers.act.tool]
 roles = ["worker"]
 description = "x"
@@ -641,7 +655,7 @@ type = "object"
         base = self.file.read_text()
         text = base + f'''
 [drivers.act]
-command = ["{sys.executable}", "-c", "pass"]
+command = {toml_array(sys.executable, "-c", "pass")}
 [drivers.act.tool]
 roles = ["worker"]
 description = "x"
@@ -657,7 +671,7 @@ type = "object"
 
     def test_reserved_request_fields_rejected(self):
         base = self.file.read_text()
-        text = base + f'''\n[drivers.act]\ncommand = ["{sys.executable}", "-c", "pass"]\n[drivers.act.tool]\nroles = ["worker"]\ndescription = "x"\n[drivers.act.tool.request_schema]\ntype = "object"\nrequired = ["project_root"]\nadditionalProperties = false\n[drivers.act.tool.request_schema.properties.project_root]\ntype = "string"\nmaxLength = 8\n[drivers.act.tool.response_schema]\ntype = "object"\n'''
+        text = base + f'''\n[drivers.act]\ncommand = {toml_array(sys.executable, "-c", "pass")}\n[drivers.act.tool]\nroles = ["worker"]\ndescription = "x"\n[drivers.act.tool.request_schema]\ntype = "object"\nrequired = ["project_root"]\nadditionalProperties = false\n[drivers.act.tool.request_schema.properties.project_root]\ntype = "string"\nmaxLength = 8\n[drivers.act.tool.response_schema]\ntype = "object"\n'''
         self.file.write_text(text)
         with self.assertRaises(ConfigError):
             load(self.file)
@@ -672,9 +686,9 @@ type = "object"
         text += (
             "\n[queues.extra_obs]\nwrite = [\"host\"]\nread = [\"role:worker\"]\n"
             "[queues.extra_obs.schema]\nbody = {type = \"string\", max = 64, required = true}\n"
-            f"\n[drivers.obs]\ncommand = [\"{_sys.executable}\", \"{obs_script}\"]\n"
+            f"\n[drivers.obs]\ncommand = {toml_array(_sys.executable, obs_script)}\n"
             'observation_queue = "extra_obs"\n'
-            f"\n[drivers.act]\ncommand = [\"{_sys.executable}\", \"{act_script}\"]\n"
+            f"\n[drivers.act]\ncommand = {toml_array(_sys.executable, act_script)}\n"
             '[drivers.act.tool]\nroles = ["worker"]\ndescription = "x"\n'
             '[drivers.act.tool.request_schema]\ntype = "object"\n'
             '[drivers.act.tool.response_schema]\ntype = "object"\n'

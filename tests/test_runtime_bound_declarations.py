@@ -292,6 +292,9 @@ DECLARATIONS = {
             '2048', 'mechanism',
             'finish / fixed model-facing contract ceiling; derived text is truncated '
             'so a configured outcome list cannot inflate the prompt'),
+        'MAX_MODEL_TOOL_NAME_CHARS': (
+            '64', 'format',
+            'protocol / function-name length accepted by supported model-tool transports'),
     },
     'acceptance.py': {
         'MAX_BYTES': (
