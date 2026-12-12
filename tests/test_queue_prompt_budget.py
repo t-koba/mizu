@@ -43,9 +43,28 @@ def token(message, role="worker"):
 class CappedDriver(ScriptDriver):
     """Test double with a pi-durable-like local hard prompt cap."""
 
-    def __init__(self, callback=None, cap=65536):
+    def __init__(self, callback=None, cap=65536, *, keep=None):
         super().__init__(callback)
         self.PROMPT_LIMIT_BYTES = cap
+        self.keep = keep
+        self.queue_bytes = None
+
+    def fit(self, context, driver, decoded, prompt):
+        # Fix the queue allowance at the first opening's requested boundary.
+        # Other prompt sections (including previous state) vary between runs.
+        def size(value):
+            return len(json.dumps(value, ensure_ascii=False).encode("utf-8"))
+
+        if self.queue_bytes is None:
+            target = json.loads(prompt)["queues"]
+            for index, message in enumerate(reversed(queue_facts.prompt_budget_slots(target))):
+                if index < self.keep:
+                    message["ack_token"] = token(message)
+                else:
+                    queue_facts.omit_body_for_prompt_budget(message)
+            self.queue_bytes = size(target)
+        self.PROMPT_LIMIT_BYTES = size(decoded) - size(decoded["queues"]) + self.queue_bytes
+        return _fit_queues_to_driver_cap(context, driver, decoded, prompt)
 
     def preflight_prompt(self, prompt):
         if len(prompt.encode("utf-8")) > self.PROMPT_LIMIT_BYTES:
@@ -65,8 +84,11 @@ class QueuePromptBudgetFixture(Fixture):
         self.store = self.project.kernel_queues
 
     def dispatch(self, driver, *, event_trigger=False):
-        return Engine(self.config, driver=driver).run(
-            self.project, "worker", event_trigger=event_trigger)
+        engine = Engine(self.config, driver=driver)
+        if driver.keep is None:
+            return engine.run(self.project, "worker", event_trigger=event_trigger)
+        with patch("mizu.engine_run._fit_queues_to_driver_cap", driver.fit):
+            return engine.run(self.project, "worker", event_trigger=event_trigger)
 
 
 class PromptBudgetTrimTests(QueuePromptBudgetFixture):
@@ -103,7 +125,7 @@ class PromptBudgetTrimTests(QueuePromptBudgetFixture):
             offered_ids.append({source.id for source in ctx.message_acks.offered.values()})
             ctx.handle("finish", dict(FINISH))
 
-        cap = 9000
+        driver = CappedDriver(reader, keep=2)
         units = 0
         seen_bodyful = []
         saw_stub = False
@@ -116,12 +138,12 @@ class PromptBudgetTrimTests(QueuePromptBudgetFixture):
             expected = {name: self.store.pending(name, "role:worker")["count"]
                         for name in ("answers", "notes")}
             prompts.clear()
-            result = self.dispatch(CappedDriver(reader, cap=cap), event_trigger=True)
+            result = self.dispatch(driver, event_trigger=True)
             self.assertNotIn("skipped", result)
             units += 1
             self.assertEqual(len(prompts), 1)
             prompt_bytes = prompts[0].encode("utf-8")
-            self.assertLessEqual(len(prompt_bytes), cap)
+            self.assertLessEqual(len(prompt_bytes), driver.PROMPT_LIMIT_BYTES)
             decoded = json.loads(prompts[0])
             # Queue facts are preserved: counts track the undelivered remainder
             # while row shape and exact message ids stay.
@@ -193,9 +215,10 @@ class PromptBudgetTrimTests(QueuePromptBudgetFixture):
             prompts.append(prompt)
             ctx.handle("finish", dict(FINISH))
 
-        self.dispatch(CappedDriver(reader, cap=5000))
+        driver = CappedDriver(reader, keep=0)
+        self.dispatch(driver)
         self.assertEqual(len(prompts), 1)
-        self.assertLessEqual(len(prompts[0].encode("utf-8")), 5000)
+        self.assertLessEqual(len(prompts[0].encode("utf-8")), driver.PROMPT_LIMIT_BYTES)
         message = json.loads(prompts[0])["queues"][0]["messages"][0]
         self.assertEqual(message["id"], written["id"])
         self.assertEqual(message["queue"], "notes")
@@ -222,8 +245,8 @@ class PromptBudgetTrimTests(QueuePromptBudgetFixture):
             prompts.append(prompt)
             ctx.handle("finish", dict(FINISH))
 
-        cap = 6500
-        first = self.dispatch(CappedDriver(reader, cap=cap), event_trigger=True)
+        driver = CappedDriver(reader, keep=1)
+        first = self.dispatch(driver, event_trigger=True)
         self.assertNotIn("skipped", first)
         first_messages = json.loads(prompts[-1])["queues"][0]["messages"]
         bodyful = [message for message in first_messages if "body" in message]
@@ -236,7 +259,7 @@ class PromptBudgetTrimTests(QueuePromptBudgetFixture):
         self.assertFalse(self.store.delivered("notes", stubs[0]["seq"], "role:worker"))
         self.assertTrue(queue_facts.due(self.project, "worker"))
 
-        second = self.dispatch(CappedDriver(reader, cap=cap), event_trigger=True)
+        second = self.dispatch(driver, event_trigger=True)
         self.assertNotIn("skipped", second)
         self.assertEqual(len(prompts), 2)
         second_messages = json.loads(prompts[-1])["queues"][0]["messages"]
@@ -256,8 +279,8 @@ class PromptBudgetTrimTests(QueuePromptBudgetFixture):
             prompts.append(prompt)
             ctx.handle("finish", dict(FINISH))
 
-        cap = 6000
-        first = self.dispatch(CappedDriver(reader, cap=cap), event_trigger=True)
+        driver = CappedDriver(reader, keep=0)
+        first = self.dispatch(driver, event_trigger=True)
         self.assertNotIn("skipped", first)
         stubs = json.loads(prompts[-1])["queues"][0]["messages"]
         self.assertEqual([message["id"] for message in stubs],
@@ -269,7 +292,7 @@ class PromptBudgetTrimTests(QueuePromptBudgetFixture):
 
         fresh = self.store.append("notes", {"title": "fresh", "body": "small"}, "operator")
         self.assertTrue(queue_facts.due(self.project, "worker"))
-        second = self.dispatch(CappedDriver(reader, cap=cap), event_trigger=True)
+        second = self.dispatch(driver, event_trigger=True)
         self.assertNotIn("skipped", second)
         row = json.loads(prompts[-1])["queues"][0]
         self.assertEqual(row["count"], 5)
@@ -310,8 +333,6 @@ class PromptBudgetTrimTests(QueuePromptBudgetFixture):
         self.assertFalse(self.store.due("notes", "role:worker", now=now))
 
     def test_event_trigger_stub_notice_suppresses_repeat_wake(self):
-        # Reproduction: 5,000-byte cap, one large body, three consecutive
-        # event-triggered runs once all launched the identical seq-1 stub.
         written = self.store.append("notes", {"title": "only", "body": "z" * 900}, "operator")
         prompts = []
 
@@ -319,12 +340,11 @@ class PromptBudgetTrimTests(QueuePromptBudgetFixture):
             prompts.append(prompt)
             ctx.handle("finish", dict(FINISH))
 
-        cap = 5000
-        first = Engine(self.config, driver=CappedDriver(reader, cap=cap)).run(
-            self.project, "worker", event_trigger=True)
+        driver = CappedDriver(reader, keep=0)
+        first = self.dispatch(driver, event_trigger=True)
         self.assertNotIn("skipped", first)
         self.assertEqual(len(prompts), 1)
-        self.assertLessEqual(len(prompts[0].encode("utf-8")), cap)
+        self.assertLessEqual(len(prompts[0].encode("utf-8")), driver.PROMPT_LIMIT_BYTES)
         stub = json.loads(prompts[0])["queues"][0]["messages"][0]
         self.assertEqual(stub["id"], written["id"])
         self.assertEqual(stub["queue"], "notes")
@@ -343,7 +363,7 @@ class PromptBudgetTrimTests(QueuePromptBudgetFixture):
             def _reader(ctx, prompt, profile=None, _calls=calls):
                 _calls.append(prompt)
                 ctx.handle("finish", dict(FINISH))
-            result = Engine(self.config, driver=CappedDriver(_reader, cap=cap)).run(
+            result = Engine(self.config, driver=CappedDriver(_reader, cap=driver.PROMPT_LIMIT_BYTES)).run(
                 self.project, "worker", event_trigger=True)
             self.assertEqual(result.get("skipped"), "no-event")
             self.assertEqual(calls, [])
@@ -384,7 +404,7 @@ class PromptBudgetTrimTests(QueuePromptBudgetFixture):
             offered.append({source.id for source in ctx.message_acks.offered.values()})
             ctx.handle("finish", dict(FINISH))
 
-        self.dispatch(CappedDriver(reader, cap=5000))
+        self.dispatch(CappedDriver(reader, keep=0))
         self.assertEqual(len(prompts), 1)
         stub = json.loads(prompts[0])["queues"][0]["messages"][0]
         self.assertEqual(stub.get("body_omitted"), "prompt_budget")
@@ -400,7 +420,7 @@ class PromptBudgetTrimTests(QueuePromptBudgetFixture):
         # A corrupt binding never suppresses the wake again.
         second = self.store.append("notes", {"title": "two", "body": "q" * 900}, "operator")
         prompts.clear()
-        self.dispatch(CappedDriver(reader, cap=5000))
+        self.dispatch(CappedDriver(reader, keep=0))
         self.assertEqual(json.loads(prompts[-1])["queues"][0]["messages"][0].get("body_omitted"),
                          "prompt_budget")
         self.assertFalse(queue_facts.due(self.project, "worker"))
