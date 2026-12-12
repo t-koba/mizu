@@ -550,7 +550,7 @@ nothing here specially.
 - `work_action.toml` is an **opt-in rehearsal in a disposable deployment**,
   not a cutover. Never mix its real queue writes (and possible wakes) with
   operational data or conversion. Native work tools remain authoritative;
-  the driver writes only the rehearsal queues, not the native work store.
+  the driver writes rehearsal queues and local checkpoints, not the native work store.
   The operator installs a reviewed immutable release outside all workspaces,
   preserving sibling `src/` and `examples/development/`, copies the fragment
   into host configuration with absolute paths to trusted Python and the
@@ -612,7 +612,7 @@ nothing here specially.
   `discover` and `ready` take only optional `limit` and `cursor`. Both
   require worker read access to work
   and all four catalog queues, not write or removal grants. Neither records
-  delivery nor repairs entries. Each call exhausts the live `kind` indexes
+  delivery nor repairs entries. Each full projection exhausts the live `kind` indexes
   for candidates, activation intents and aborts (64 rows per catalog query
   page, at most 64 pages per indexed query). Install the matching `queues.toml`;
   retry busy reads during bounded index backfill. Closed candidates awaiting
@@ -738,10 +738,19 @@ nothing here specially.
   waits, not page size, source coverage or action eligibility.
 
   Optional `limit` (1–256, default 256) bounds output rows, not replay;
-  pages shrink to fit the driver byte budget. Fetching N pages repeats the
-  live projection N times to check counts and the cursor. Dependencies can
-  require extra reads.
-  Prefer the default page size to minimize repeat reads. Pass `next_cursor` back as
+  pages shrink to fit the driver byte budget. The first page always projects
+  the live catalog. For complete projections without snapshot reads,
+  positive message lookups or extra queue queries (and for `ready`, no
+  active waits), the driver can save one
+  disposable `work-<action>.page` per action in the trusted project root.
+  It atomically replaces this linear-size file or discards it on a new
+  successful projection. Continuations recheck grants, schema, declarations,
+  capacity and queue state under the queue lock (all declared heads because
+  absent abort IDs are global, plus work/catalog mutation generations), then
+  seek to just the requested checksummed slots. Pending mutations block reads.
+  A missing or damaged page, changed inputs or dynamic evidence requires full
+  replay; N pages can still cost N projections. Prefer the default page size.
+  Pass `next_cursor` back as
   `cursor` until absent. It pins the action, ordered rows and reported counts,
   not underlying histories. Changed results invalidate continuation; restart
   without a cursor. Separate queue reads are not an atomic snapshot.

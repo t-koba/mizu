@@ -20,7 +20,7 @@ from mizu.config import load, wait_writer_roles
 from mizu.errors import Denied
 from mizu.fs import atomic_write, digest, identifier, lock, now, read_json
 from mizu.kernel.drivers import _loads, validate_request
-from mizu.kernel.queue_query import query_queue
+from mizu.kernel.queue_query import _sequence, query_queue
 from mizu.kernel.queues import QueueStore, allows_authority, parse_queues
 from mizu.project import ProjectSettings
 from mizu.publication import Publication
@@ -373,7 +373,10 @@ class SnapshotFacts:
     snapshots: object
     config: object
 
+    consulted: bool = False
+
     def __call__(self, key):
+        self.consulted = True
         return self.snapshots.binding(key)
 
     @cached_property
@@ -381,6 +384,7 @@ class SnapshotFacts:
         return recorded_ci_reader(self.store, self.snapshots, self.config)
 
     def supersession(self, blocked, wait, event):
+        self.consulted = True
         reader = self.ci_reader
         if reader is None:
             raise Denied("Publication reader unavailable")
@@ -575,36 +579,128 @@ def ready_rows(store, schema, view, lookup, config, result):
     return rows
 
 
+LIST_QUEUES = (work_view.QUEUE, *CATALOG_QUEUES)
+
+
+def projection_key(store, schema, config, action):
+    # Negative activation-abort lookups use the global message id namespace:
+    # even an append elsewhere can turn absence into a conflict or grant error.
+    with store._locked(no_recovery=True):
+        heads = {q: _sequence(store, q, "head.json") for q in store.queues}
+        generations = {q: store._query_generation(q) for q in LIST_QUEUES}
+        for q in LIST_QUEUES:
+            pending = store.root / store._relative(q, "messages", f"{heads[q] + 1:020d}.json")
+            if pending.exists() or pending.is_symlink():
+                raise Denied("Queue contains a message beyond its published head")
+    # Bump the format version for changes to projection semantics.
+    return hashlib.sha256(work_writer.canonical([
+        1, action, schema, repr(store.queues), capacity_limit(config, "worker"), heads, generations,
+    ])).digest()
+
+
+def projection_bytes(key, pin, result, rows):
+    # Fixed-width slots; bind each checksum to the header and absolute position.
+    encoded = list(map(work_writer.canonical, rows))
+    width = max(map(len, encoded))
+    header = work_writer.canonical([pin, result, len(rows), width])
+    tag = hashlib.sha256(key + header).digest()
+    data = bytearray(tag + header)
+    for i, row in enumerate(encoded):
+        slot = row.ljust(width)
+        data.extend(hashlib.sha256(tag + i.to_bytes(8) + slot).digest())
+        data.extend(slot)
+    return bytes(data)
+
+
+def projection_page(path, key, pin, start, size, budget):
+    try:
+        with path.open("rb") as f:
+            tag, header = f.read(32), f.readline(budget)
+            if tag != hashlib.sha256(key + header).digest():
+                return None
+            saved, result, total, width = json.loads(header)
+            if saved != pin or start >= total or width > budget:
+                return None
+            base = f.tell()
+            if f.seek(0, 2) != base + total * (32 + width):
+                return None
+            f.seek(base + start * (32 + width))
+            rows = []
+            for i in range(start, min(start + size, total)):
+                check, slot = f.read(32), f.read(width)
+                if check != hashlib.sha256(tag + i.to_bytes(8) + slot).digest():
+                    return None
+                rows.append(json.loads(slot))
+            return result, rows, total
+    except (OSError, ValueError):
+        return None
+
+
 def discover(store, schema, actor, request, snapshots, config):
     driver = config.drivers["work_action"]
     principal = "role:" + actor
-    if principal != catalog.WORKER or set(request) - {"action", "cursor", "limit"}:
+    action = request["action"]
+    if action not in LIST_ACTIONS or principal != catalog.WORKER or set(request) - {"action", "cursor", "limit"}:
         raise ValueError
-    for name in (work_view.QUEUE, *CATALOG_QUEUES):
+    for name in LIST_QUEUES:
         store._grant(name, principal, write=False)
+    maximum = driver.tool.request_schema["properties"]["limit"]["maximum"]
+    size = min(request.get("limit", maximum), driver.tool.response_schema["properties"]["rows"]["maxItems"])
+    path = store.root / f"work-{action}.page"
+    if path.is_symlink() or (path.exists() and not path.is_file()):
+        raise Denied("Unsafe work projection")
+    key = projection_key(store, schema, config, action)
+    pin, start = None, 0
+    if "cursor" in request:
+        pin, offset = request["cursor"].split(":")
+        start = int(offset)
+        if start <= 0 or str(start) != offset:
+            raise ValueError
+        page = projection_page(path, key, pin, start, size, driver.max_bytes)
+        if page is not None:
+            return list_page(driver, pin, start, size, *page)
+
     lookup = SnapshotFacts(store, snapshots, config)
-    view = catalog.project_catalog(catalog_query(store), schema, snapshot_lookup=lookup,
-                                   message_lookup=catalog_lookup(store), include_tail_event=True, live_only=True)
+    query, message = catalog_query(store), catalog_lookup(store)
+
+    def indexed(args):
+        if args["queue"] not in LIST_QUEUES:
+            lookup.consulted = True
+        return query(args)
+
+    def fact(identifier):
+        value = message(identifier)
+        if value is not None:
+            lookup.consulted = True
+        return value
+
+    view = catalog.project_catalog(indexed, schema, snapshot_lookup=lookup,
+                                   message_lookup=fact, include_tail_event=True, live_only=True)
     result = dict(scope="catalog_only", stale_count=len(view["stale"]), gap_count=len(view["incomplete"]))
-    if request["action"] == "ready":
+    if action == "ready":
         rows = ready_rows(store, schema, view, lookup, config, result)
     else:
         rows = [dict(item=row["item"], kind=kind) for kind in ("active", "stale") for row in view[kind]]
         rows.extend(dict(item=row["item"], kind="incomplete", reason=row["reason"]) for row in view["incomplete"])
     # Pin only the visible projection, not mutable details behind exact reads.
-    digest = hashlib.sha256(work_writer.canonical(dict(result, rows=rows))).hexdigest()
-    start = 0
-    if "cursor" in request:
-        pin, offset = request["cursor"].split(":")
-        start = int(offset)
-        if pin != digest or not 0 < start < len(rows) or str(start) != offset:
-            raise ValueError
-    maximum = driver.tool.request_schema["properties"]["limit"]["maximum"]
-    size = min(request.get("limit", maximum), driver.tool.response_schema["properties"]["rows"]["maxItems"])
+    visible = digest(work_writer.canonical(dict(result, rows=rows)))
+    if pin is not None and (pin != visible or start >= len(rows)):
+        raise ValueError
+    page = list_page(driver, visible, start, size, result, rows[start:start + size], len(rows))
+    if ("next_cursor" in page and not lookup.consulted and not view["coverage_incomplete"]
+            and (action == "discover" or not any(entry["view"].get("wait") for entry in view["active"]))
+            and key == projection_key(store, schema, config, action)):
+        atomic_write(path, projection_bytes(key, visible, result, rows))
+    else:
+        path.unlink(missing_ok=True)
+    return page
+
+
+def list_page(driver, pin, start, size, summary, rows, total):
     while size > 0:
-        result["rows"] = rows[start:start + size]
-        if start + size < len(rows):
-            result["next_cursor"] = f"{digest}:{start + size}"
+        result = dict(summary, rows=rows[:size])
+        if start + size < total:
+            result["next_cursor"] = f"{pin}:{start + size}"
         if len(work_writer.canonical(result)) <= driver.max_bytes:
             return result
         size //= 2

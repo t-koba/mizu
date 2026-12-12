@@ -24,7 +24,7 @@ from mizu import acceptance, host_records, proposal_waits, vcs
 from mizu.fs import canonical, digest, now, write_json
 from mizu.config import load
 from mizu.distribution import public_source_identity
-from mizu.errors import Denied
+from mizu.errors import Busy, Denied
 from mizu.publication import Publication, ReceiptKeyObservation
 from mizu.kernel.queue_query import query_queue
 from mizu.project import Project
@@ -74,6 +74,58 @@ class WorkAction(DevelopmentWorkFixture):
             closed = self.catalog()
             replay.assert_called_once()
         self.assertEqual((closed["active"], closed["stale"], closed["incomplete"]), ([], [], []))
+
+    def test_active_pages_replay_once(self):
+        self.install()
+        items = [self.apply(**dict(CREATE, idempotency_key=str(i)))["item"] for i in range(8)]
+        for action in ("discover", "ready"):
+            with self.subTest(action=action), patch.object(
+                    work_catalog, "project_thread", wraps=work_catalog.project_thread) as replay:
+                page = self.apply(action=action, limit=2)
+                cursor = page["next_cursor"]
+                seen = list(page["rows"])
+                while "next_cursor" in page:
+                    page = self.apply(action=action, limit=2, cursor=page["next_cursor"])
+                    self.assertEqual(len(page["rows"]), 2)
+                    seen.extend(page["rows"])
+                self.assertCountEqual([row["item"] for row in seen], items)
+                self.assertEqual(replay.call_count, len(items))
+        # Removal mutates an existing sequence without advancing its head.
+        candidate = work_catalog.catalog_id(items[0], work_writer._message_id(items[0]))
+        self.project.kernel_queues.remove(candidate, work_catalog.WORKER)
+        with self.assertRaises(ValueError):
+            self.apply(action="ready", cursor=cursor)
+
+    def test_projection_continuation(self):
+        self.install(slots=2)
+        item, *_ = [self.apply(**dict(CREATE, idempotency_key=str(i)))["item"] for i in range(3)]
+        root = self.project.kernel_queues.root
+        cursor = self.apply(action="discover", limit=1)["next_cursor"]
+        request = dict(action="discover", cursor=cursor)
+        intent = root / "queues" / "intent.json"
+        intent.touch()
+        with self.assertRaises(Busy):
+            self.apply(**request)
+        intent.unlink()
+        expected = self.apply(**request)
+        with (root / "work-discover.page").open("r+b") as f:
+            f.seek(-1, 2)
+            f.write(b"!")
+        with patch.object(work_catalog, "project_catalog", wraps=work_catalog.project_catalog) as replay:
+            self.assertEqual(self.apply(**request, limit=1)["rows"], expected["rows"][:1])
+            replay.assert_not_called()  # The damaged last slot is outside this page.
+            self.assertEqual(self.apply(**request), expected)
+            replay.assert_called_once()
+        self.apply(action="doing", item=item, expected_rev=1)
+        self.assertEqual(self.apply(**request), expected)  # New history, same visible projection.
+        self.apply(action="wait", item=item, expected_rev=2, deadline="2040-01-01T00:00:00Z")
+        self.assertEqual(self.apply(**request, limit=1)["rows"], expected["rows"][:1])
+        with patch.object(work_catalog, "project_catalog", side_effect=AssertionError):
+            self.assertEqual(self.apply(**request), expected)  # Discovery does not evaluate deadlines.
+        with patch.object(work_action, "now", return_value="2039-01-01T00:00:00Z"):
+            cursor = self.apply(action="ready", limit=1)["next_cursor"]
+        with patch.object(work_action, "now", return_value="2041-01-01T00:00:00Z"), self.assertRaises(ValueError):
+            self.apply(action="ready", cursor=cursor)
 
     def test_ready_pages(self):
         self.install()
