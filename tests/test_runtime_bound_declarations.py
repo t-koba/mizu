@@ -756,6 +756,12 @@ DECLARATIONS = {
         'INTEGER_LIMIT': (
             '(1 << 63) - 1', 'format',
             'kernel queues / TOML signed-64-bit integer representation ceiling for declared fields'),
+        '_AUTHOR_PREFIX_BYTES': (
+            '4096', 'safety',
+            'kernel queues / bounded prefix read to identify canonical message authors without body decoding'),
+        '_MESSAGE_SUFFIX_BYTES': (
+            '32768', 'safety',
+            'kernel queues / bounded suffix read to recover canonical message ids without body decoding'),
         '_DELIVERY_UNIT_MAX': (
             '128', 'mechanism',
             'kernel queues / bounded consuming-unit name stored with each delivery fact'),
@@ -2148,6 +2154,12 @@ SYMBOLIC_RANGE_ARGUMENTS = {
     ('kernel/queues.py', 'QueueStore._expire_operations', 1, 0): (
         "state['floor'] + 1", 'mechanism',
         'kernel queues / stop immediately after the published operation expiry floor'),
+    ('kernel/queues.py', 'QueueStore._author_cover', 0, 0): (
+        'covered + 1', 'mechanism',
+        'queue author index / resume at the first sequence beyond indexed coverage'),
+    ('kernel/queues.py', 'QueueStore._author_cover', 1, 0): (
+        'target + 1', 'mechanism',
+        'queue author index / stop at the inclusive end of the bounded backfill window'),
     ('kernel/queues.py', 'QueueStore._forget_pruned', 0, 0): (
         'start', 'mechanism', 'kernel queues / first sequence of the known prune range'),
     ('kernel/queues.py', 'QueueStore._forget_pruned', 1, 0): (

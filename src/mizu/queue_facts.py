@@ -15,7 +15,7 @@ from __future__ import annotations
 import json
 
 from . import prompt_sections
-from .errors import Denied, LimitExceeded
+from .errors import Busy, Denied, LimitExceeded
 from .kernel.queues import allows
 
 
@@ -465,7 +465,7 @@ def operator_messages(project, role_name: str, *, exclude_ids=()) -> list[dict]:
         query = operator_message_query(effective)
         try:
             page = query_queue(store, name, actor, query=query)
-        except (Denied, LimitExceeded, OSError, ValueError) as exc:
+        except (Busy, Denied, LimitExceeded, OSError, ValueError) as exc:
             out.append({"queue": name, "messages": [], "query": query,
                         "next": None, "pending": False, "more": False, "count": None,
                         "error": str(exc)[:512]})

@@ -70,7 +70,7 @@ from typing import Any, Iterator, Mapping, Sequence
 from ..errors import Busy, ConfigError, Denied, LimitExceeded
 from ..fs import (ATOMIC_WRITE_TEMP_PREFIX, atomic_write, canonical, digest, identifier,
                   loads_finite, lock, mkdir, now as clock, rename_exclusive, safe_read,
-                  safe_read_info, sync_dir)
+                  safe_read_info, safe_read_stream, sync_dir)
 
 #: Mechanism bounds: one MiB body (docs/kernel.md), pages of 64 capped at 512,
 #: bounded reference indexes and retention work per append/read.
@@ -695,6 +695,94 @@ class _QueryKeys:
         return found[0]
 
 
+#: Bounded header bytes read only to classify a message author. The author
+#: key precedes the body in canonical JSON, so this prefix never scales with
+#: body size.
+_AUTHOR_PREFIX_BYTES = 4096
+#: Bounded tail bytes used to recover a message id without decoding the
+#: body. Canonical keys sort the body before the id, queue and refs, and the
+#: suffix after the body stays below ``MAX_REFS`` id references plus small
+#: fields, so this tail never scales with large body size.
+_MESSAGE_SUFFIX_BYTES = 32768
+
+
+@dataclasses.dataclass(frozen=True)
+class _AuthorKeys:
+    """Maintained author candidates for body-free metadata-only queue queries."""
+
+    db: sqlite3.Connection
+
+    def create(self) -> None:
+        self.db.execute("CREATE TABLE author_coverage "
+                        "(slot INTEGER PRIMARY KEY CHECK(slot=1), head INTEGER NOT NULL) WITHOUT ROWID")
+        self.db.execute("CREATE TABLE author_keys "
+                        "(seq INTEGER PRIMARY KEY, id TEXT NOT NULL, author TEXT NOT NULL) WITHOUT ROWID")
+        self.db.execute("CREATE INDEX author_candidates ON author_keys(author, seq)")
+
+    def covered(self) -> int | None:
+        rows = self.db.execute("SELECT slot, head FROM author_coverage").fetchall()
+        if not rows:
+            return None
+        if (len(rows) != 1 or type(rows[0][0]) is not int or rows[0][0] != 1
+                or type(rows[0][1]) is not int or rows[0][1] < 0):
+            raise Denied("Queue author index is corrupt")
+        return rows[0][1]
+
+    def cover_to(self, head: int) -> None:
+        if type(head) is not int or head < 0:
+            raise Denied("Queue author index coverage is corrupt")
+        if self.covered() is None:
+            self.db.execute("INSERT INTO author_coverage VALUES (1, ?)", (head,))
+        else:
+            self.db.execute("UPDATE author_coverage SET head=? WHERE slot=1", (head,))
+
+    def advance_append(self, seq: int) -> None:
+        """Advance only across a contiguous append, never over legacy history."""
+        covered = self.covered()
+        if covered is None and seq == 1:
+            self.cover_to(0)
+            covered = 0
+        if covered == seq - 1:
+            self.cover_to(seq)
+
+    def record(self, seq: int, message_id: str, author: str) -> None:
+        if (type(seq) is not int or seq < 1 or not isinstance(message_id, str)
+                or not _ID.fullmatch(message_id) or not isinstance(author, str)
+                or not PRINCIPAL.fullmatch(author) or author == "role:*"):
+            raise Denied("Queue author index record is corrupt")
+        self.db.execute("INSERT OR REPLACE INTO author_keys VALUES (?, ?, ?)",
+                        (seq, message_id, author))
+
+    def forget(self, seq: int) -> None:
+        self.db.execute("DELETE FROM author_keys WHERE seq=?", (seq,))
+
+    def expire(self, start: int, stop: int) -> None:
+        self.db.execute("DELETE FROM author_keys WHERE seq BETWEEN ? AND ?", (start, stop))
+
+    def expire_through(self, prefix: int) -> None:
+        self.db.execute("DELETE FROM author_keys WHERE seq<=?", (prefix,))
+
+    def has(self, author: str, low_exclusive: int, start: int) -> sqlite3.Cursor:
+        if not isinstance(author, str) or type(low_exclusive) is not int or type(start) is not int:
+            raise Denied("Corrupt queue author index range")
+        try:
+            return self.db.execute("SELECT 1 FROM author_keys INDEXED BY author_candidates "
+                                   "WHERE author=? AND seq>? AND seq<=? LIMIT 1",
+                                   (author, low_exclusive, start))
+        except Exception as exc:
+            raise Denied("Queue author index is unavailable") from exc
+
+    def sequences(self, author: str, low_exclusive: int, start: int) -> sqlite3.Cursor:
+        if not isinstance(author, str) or type(low_exclusive) is not int or type(start) is not int:
+            raise Denied("Corrupt queue author index range")
+        try:
+            return self.db.execute("SELECT seq, id, author FROM author_keys INDEXED BY author_candidates "
+                                   "WHERE author=? AND seq>? AND seq<=? ORDER BY seq DESC",
+                                   (author, low_exclusive, start))
+        except Exception as exc:
+            raise Denied("Queue author index is unavailable") from exc
+
+
 class ExpectedReferenceUnavailable(Denied):
     """The exact reference is gone, differs, or is no longer the guarded tail."""
 
@@ -905,6 +993,7 @@ class QueueStore:
 
     def _index_message(self, declaration: Queue | None, message: Mapping, *, append: bool) -> None:
         seq = message["seq"]
+        self._index_author(message, append=append)
         if declaration is None:
             if not append:
                 # A pending removal can replay after a declaration disappears.
@@ -940,6 +1029,237 @@ class QueueStore:
                 with db:
                     _QueryKeys(db).expire(start, stop)
                     _QueryKeys(db, live=True).expire(start, stop)
+        with self._author_index(queue, create=False) as odb:
+            if odb is not None:
+                with odb:
+                    _AuthorKeys(odb).expire(start, stop)
+
+    def _author_index_path(self, queue: str) -> Path:
+        return self.root / self._relative(queue, "author-index.sqlite3")
+
+    @contextlib.contextmanager
+    def _author_index(self, queue: str, *, create: bool) -> Iterator[sqlite3.Connection | None]:
+        """Open the queue-owned author candidate index under the queue lock."""
+        path = self._author_index_path(queue)
+        try:
+            if not create and not self._present(path):
+                yield None
+                return
+            self._retire_directory(path.parent.parent)
+            self._retire_directory(path.parent)
+            for suffix in ("", "-journal", "-wal", "-shm"):
+                try:
+                    entry = path.with_name(path.name + suffix).lstat()
+                except FileNotFoundError:
+                    continue
+                if (suffix in ("-wal", "-shm") or not stat.S_ISREG(entry.st_mode)
+                        or entry.st_nlink != 1
+                        or getattr(entry, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT):
+                    raise Denied("Unsafe queue author index path")
+            if create:
+                mkdir(path.parent)
+            mode = "rwc" if create else "rw"
+            uri = path.absolute().as_uri() + f"?mode={mode}"
+            with contextlib.closing(sqlite3.connect(uri, uri=True, timeout=0)) as db:
+                db.execute("PRAGMA trusted_schema=OFF")
+                db.execute("PRAGMA synchronous=EXTRA")
+                version, = db.execute("PRAGMA user_version").fetchone()
+                if version == 0 and create:
+                    with db:
+                        db.execute("BEGIN")
+                        _AuthorKeys(db).create()
+                        db.execute("PRAGMA user_version=1")
+                    sync_dir(path.parent)
+                    sync_dir(path.parent.parent)
+                    version = 1
+                if version != 1:
+                    raise Denied("Unknown queue author index format")
+                yield db
+        except (sqlite3.Error, OSError) as exc:
+            raise Denied("Queue author index unavailable") from exc
+
+    def _index_author(self, message: Mapping, *, append: bool) -> None:
+        """Maintain current author candidates without reading message bodies.
+
+        Only the small candidate sidecar and id/replacement pointers are
+        touched. Entries name current (not replaced, removed or pruned)
+        messages so exact author metadata queries avoid sequence/body scans.
+        """
+        queue, seq = message.get("queue"), message.get("seq")
+        message_id, author = message.get("id"), message.get("author")
+        if (not isinstance(queue, str) or not NAME.fullmatch(queue)
+                or type(seq) is not int or not 1 <= seq <= INTEGER_LIMIT
+                or not isinstance(message_id, str) or not _ID.fullmatch(message_id)
+                or not isinstance(author, str)):
+            raise Denied("Corrupt queue message for author index")
+        replaces = message.get("replaces")
+        if replaces is not None:
+            _id(replaces, "replaced message id")
+        # The metadata index is on-demand. Until a metadata query needs it,
+        # appends pay no index cost; once present, append/replay keeps its
+        # contiguous coverage current without skipping older history.
+        with self._author_index(queue, create=False) as db:
+            if db is None:
+                return
+            with db:
+                keys = _AuthorKeys(db)
+                if not append:
+                    keys.forget(seq)
+                    return
+                if replaces is not None:
+                    target = self._id_pointer(replaces)
+                    if target is None or target.get("queue") != queue:
+                        raise Denied("Queue author index does not match its replacement")
+                    predecessor = target.get("seq")
+                    if type(predecessor) is not int or not 1 <= predecessor <= INTEGER_LIMIT:
+                        raise Denied("Queue author index does not match its replacement")
+                    keys.forget(predecessor)
+                keys.record(seq, message_id, author)
+                keys.advance_append(seq)
+
+    def _author_absent(self, queue: str, seq: int, retention: _Retention) -> None:
+        """Fail closed like a sequence scan when a retained body is missing."""
+        if self._removed_record_present(queue, seq):
+            fact = self._removed(queue, seq)
+            if fact is None:
+                raise Denied("Corrupt queue removal fact")
+            if fact.get("id") is None:
+                raise Denied("Legacy removal fact is missing its id")
+            return
+        if self._pruned(queue, seq):
+            return
+        if (retention.legacy_next is not None
+                and retention.legacy_next <= seq <= retention.legacy_scanned):
+            return
+        raise Denied(f"Unexplained queue sequence gap at {seq}")
+
+    def _author_prefix(self, queue: str, seq: int) -> str:
+        """Read one bounded file prefix for the author principal only.
+
+        The author key precedes the body in canonical JSON, so the bounded
+        prefix never scales with body size.
+        """
+        name = self._relative(queue, "messages", f"{seq:020d}.json")
+        raw = safe_read_stream(self.root, name, MAX_MESSAGE_BYTES,
+                               lambda stream: stream.read(_AUTHOR_PREFIX_BYTES))
+        boundary = raw.find(b',"body":')
+        if boundary < 0:
+            raise Denied("Queue author index cannot read its message author")
+        try:
+            header = loads_finite(raw[:boundary] + b"}")
+        except (ValueError, RecursionError) as exc:
+            raise Denied("Queue author index cannot read its message author") from exc
+        if not isinstance(header, dict) or set(header) != {"at", "author"}:
+            raise Denied("Queue author index cannot read its message author")
+        _instant(header.get("at"), "message time")
+        return self._actor(header.get("author"))
+
+    def _message_suffix_id(self, queue: str, seq: int) -> str:
+        """Recover one message id from a bounded tail without decoding its body.
+
+        Canonical keys sort the body before the id, queue and refs, so the
+        suffix after the body stays bounded by ``MAX_REFS`` references plus
+        small fields. Only the last ``_MESSAGE_SUFFIX_BYTES`` are read; a short
+        record may include body bytes, but work never scales with a large body.
+        The actual top-level id is the last id-shaped field in the tail and is
+        verified against its small pointer.
+        """
+        name = self._relative(queue, "messages", f"{seq:020d}.json")
+
+        def consume(stream):
+            try:
+                stream.seek(0, os.SEEK_END)
+                size = stream.tell()
+            except OSError as exc:
+                raise Denied("Queue author index cannot read its message id") from exc
+            start = max(0, size - _MESSAGE_SUFFIX_BYTES)
+            try:
+                stream.seek(start, os.SEEK_SET)
+            except OSError as exc:
+                raise Denied("Queue author index cannot read its message id") from exc
+            return stream.read(_MESSAGE_SUFFIX_BYTES + 1)
+
+        raw = safe_read_stream(self.root, name, MAX_MESSAGE_BYTES, consume)
+        # Canonical message keys sort the top-level id after the body, so its
+        # occurrence is the last id-shaped field in this bounded tail. Do not
+        # probe body text that happens to contain id-shaped JSON fragments.
+        matches = re.findall(rb'"id"\s*:\s*"([0-9a-f]{32})"', raw)
+        if not matches:
+            raise Denied("Queue author index cannot read its message id")
+        candidate = matches[-1].decode("ascii")
+        pointer = self._id_pointer(candidate)
+        if pointer is None or (pointer.get("queue"), pointer.get("seq")) != (queue, seq):
+            raise Denied("Queue author index cannot read its message id")
+        return candidate
+
+    def _verify_author_message_record(self, queue: str, seq: int) -> None:
+        """Confirm an indexed candidate still has a safe bounded record file.
+
+        Open the path through the safe reader without consuming record bytes;
+        the index remains a candidate cache, not permission to invent a row
+        after the authoritative message file disappears.
+        """
+        name = self._relative(queue, "messages", f"{seq:020d}.json")
+        safe_read_stream(self.root, name, MAX_MESSAGE_BYTES, lambda stream: stream.read(0))
+
+    def _author_cover(self, queue: str, head: int, retention: _Retention) -> int:
+        """Backfill current-author candidates without decoding message bodies.
+
+        Each call classifies at most ``MAX_QUERY_INDEX_SCAN`` retained
+        sequences using bounded sidecar, pointer, replacement, prefix and
+        suffix reads. Coverage advances before returning, so repeated queries
+        never repeat classified history. The returned watermark lets callers
+        serve the unindexed tail with a bounded metadata scan while backfill
+        proceeds; corruption fails closed.
+        """
+        with self._author_index(queue, create=True) as db:
+            assert db is not None
+            with db:
+                keys = _AuthorKeys(db)
+                covered = keys.covered()
+                if covered is None:
+                    covered = retention.seq
+                    keys.cover_to(covered)
+                if covered > head:
+                    raise Denied("Queue author index coverage is beyond the queue head")
+                if covered < retention.seq:
+                    keys.expire_through(retention.seq)
+                    covered = retention.seq
+                    keys.cover_to(covered)
+                if covered >= head:
+                    return covered
+                target = min(head, covered + MAX_QUERY_INDEX_SCAN)
+                state = self._operation_state(queue)
+                for seq in range(covered + 1, target + 1):
+                    if seq <= retention.seq:
+                        continue
+                    if not self._present(self._body_path(queue, seq)):
+                        self._author_absent(queue, seq, retention)
+                        continue
+                    if self._replaced_by(queue, seq) is not None:
+                        continue
+                    # Recover the id from a bounded tail, then prefer the
+                    # small operation fact for the author so steady
+                    # backfills cost no prefix reads. Expired or legacy
+                    # pointers fall back to one bounded prefix read.
+                    message_id = self._message_suffix_id(queue, seq)
+                    pointer = self._id_pointer(message_id)
+                    if pointer is None or (pointer.get("queue"),
+                                            pointer.get("seq")) != (queue, seq):
+                        raise Denied("Queue author index does not match its message")
+                    author = None
+                    operation = pointer.get("operation")
+                    if type(operation) is int and operation > state["floor"]:
+                        fact = self._operation_fact(queue, operation)
+                        if fact.get("seq") != seq or fact.get("id") != message_id:
+                            raise Denied("Queue author index does not match its message")
+                        if fact.get("kind") in ("append", "replace"):
+                            author = fact.get("author")
+                    if author is None:
+                        author = self._author_prefix(queue, seq)
+                    keys.record(seq, message_id, author)
+                keys.cover_to(target)
+            return target
 
     def _body(self, declaration: Queue, body: Any) -> dict:
         if not isinstance(body, Mapping) or any(not isinstance(key, str) for key in body):

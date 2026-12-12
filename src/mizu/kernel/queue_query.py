@@ -64,7 +64,8 @@ from typing import Iterator, Mapping
 from ..errors import Busy, Denied
 from ..fs import atomic_write, canonical, digest, loads_finite, now, safe_read
 from . import query as engine
-from .queues import MAX_MESSAGE_BYTES, MAX_REFS, QueueField, QueueStore, _QueryKeys, _Retention, _instant, allows
+from .queues import (MAX_MESSAGE_BYTES, MAX_REFS, QueueField, QueueStore,
+                     _AuthorKeys, _QueryKeys, _Retention, _instant, allows)
 
 #: Fixed work bounds; only the result limit can be lowered by the caller.
 MAX_ROWS = 64
@@ -178,6 +179,7 @@ class _SequenceSource:
     lower: int | None = None
     fence: int | None = None
     generation: str | None = None
+    metadata_author: str | None = None
     relation = RELATION
     key = "seq"
     order = ORDER
@@ -257,6 +259,8 @@ class _SequenceSource:
                 yield self._row(seq)
 
     def _row(self, seq: int) -> dict:
+        if self.metadata_author is not None:
+            return self._metadata_row(seq)
         message = self.store._message(self.queue, seq)
         row = dict.fromkeys(_META)
         row.update(seq=seq, queue=self.queue, removed=message is None, pruned=False)
@@ -304,6 +308,139 @@ class _SequenceSource:
             row[f"body.{name}"] = (_instant(value, name)
                                    if kind == "datetime" and value is not None else value)
         return row
+
+    def _metadata_row(self, seq: int) -> dict:
+        """Read a bounded metadata row while an author index is backfilling."""
+        if self.include_message:
+            raise Denied("Author metadata scan cannot project message bodies")
+        row = dict.fromkeys(_META)
+        row.update(seq=seq, queue=self.queue, removed=False, pruned=False)
+        for name in self.body_fields:
+            row[f"body.{name}"] = None
+        if not self.store._present(self.store._body_path(self.queue, seq)):
+            fact = _removal_fact(self.store, self.queue, seq)
+            if fact is not None:
+                if fact.get("id") is None:
+                    raise Denied("Legacy removal fact is missing its id")
+                row.update(id=fact["id"], removed=True, removed_by=fact["by"],
+                           removed_at=_instant(fact["at"], "removal time"))
+            elif (self.store._pruned(self.queue, seq)
+                  or (self.retention.legacy_next is not None
+                      and self.retention.legacy_next <= seq <= self.retention.legacy_scanned)):
+                row["pruned"] = True
+            else:
+                raise Denied(f"Unexplained queue sequence gap at {seq}")
+            return row
+
+        author = self.store._author_prefix(self.queue, seq)
+        row.update(author=author, at=self.stamp,
+                   replaced_by=self.store._replaced_by(self.queue, seq))
+        if author == self.metadata_author:
+            message_id = self.store._message_suffix_id(self.queue, seq)
+            pointer = self.store._id_pointer(message_id)
+            if (pointer is None or pointer.get("queue") != self.queue
+                    or pointer.get("seq") != seq):
+                raise Denied("Queue author metadata does not match its message")
+            if pointer.get("removal") is not None:
+                fact = _removal_fact(self.store, self.queue, seq)
+                if fact is None or fact.get("id") != message_id:
+                    raise Denied("Queue author metadata does not match its removal")
+                row.update(id=message_id, removed=True, removed_by=fact["by"],
+                           removed_at=_instant(fact["at"], "removal time"))
+            else:
+                row["id"] = message_id
+        return row
+
+
+@dataclasses.dataclass(frozen=True)
+class _AuthorSource:
+    """Metadata-only author candidates from the maintained queue index."""
+
+    store: QueueStore
+    queue: str
+    author: str
+    stamp: dt.datetime
+    visibility_id: str
+    head: int
+    retention: _Retention
+    keys: _AuthorKeys
+    body_fields: dict[str, str]
+    relation = RELATION
+    key = "seq"
+    order = ORDER
+
+    @property
+    def revision(self) -> str:
+        return f"exact:{self.head}:{self.retention.seq}:{self.retention.revision}"
+
+    def _start(self, after: tuple | None) -> int:
+        if after is None:
+            return self.head
+        if not self.retention.seq < after[0] <= self.head:
+            raise Denied("Query continuation is outside the retained queue")
+        return after[0] - 1
+
+    def has_after(self, after: tuple | None) -> bool:
+        start = self._start(after)
+        with contextlib.closing(self.keys.has(self.author, self.retention.seq, start)) as rows:
+            return rows.fetchone() is not None
+
+    def iter_after(self, after: tuple | None) -> Iterator[dict]:
+        start = self._start(after)
+        with contextlib.closing(self.keys.sequences(self.author, self.retention.seq, start)) as rows:
+            for seq, message_id, author in rows:
+                yield self._row(seq, message_id, author)
+
+    def _row(self, seq: int, message_id: str, author: str) -> dict:
+        if (type(seq) is not int or not 1 <= seq <= self.head
+                or not isinstance(message_id, str) or _HEX32.fullmatch(message_id) is None
+                or author != self.author):
+            raise Denied("Queue author index is corrupt")
+        pointer = self.store._id_pointer(message_id)
+        if (pointer is None or pointer.get("queue") != self.queue or pointer.get("seq") != seq
+                or pointer.get("removal") is not None
+                or self.store._removed_record_present(self.queue, seq)
+                or self.store._replaced_by(self.queue, seq) is not None):
+            raise Denied("Queue author index does not match its message")
+        self.store._verify_author_message_record(self.queue, seq)
+        row = dict.fromkeys(_META)
+        row.update(seq=seq, queue=self.queue, removed=False, pruned=False)
+        row.update(id=message_id, author=author, at=self.stamp,
+                   replaces=None, replaced_by=None, deliver_at=None)
+        for name in self.body_fields:
+            row[f"body.{name}"] = None
+        return row
+
+
+def _author_metadata_query(query: dict) -> str | None:
+    """Return the requested author for the exact body-free metadata query."""
+    if not isinstance(query, dict):
+        return None
+    if set(query) - {"relation", "order", "limit", "where", "select", "count"}:
+        return None
+    if query.get("relation", RELATION) != RELATION:
+        return None
+    if "scope" in query or query.get("select") != ["id", "seq", "queue", "author"]:
+        return None
+    limit = query.get("limit", MAX_ROWS)
+    if type(limit) is not int or not 1 <= limit <= MAX_ROWS:
+        return None
+    if query.get("order", [{"field": field, "desc": desc} for field, desc in ORDER]) != [
+            {"field": field, "desc": desc} for field, desc in ORDER]:
+        return None
+    where = query.get("where")
+    if not isinstance(where, dict) or where.get("op") != "and":
+        return None
+    args = where.get("args")
+    if (not isinstance(args, list) or len(args) != 4
+            or args[0] != {"op": "eq", "field": "pruned", "value": False}
+            or not isinstance(args[1], dict) or set(args[1]) != {"op", "field", "value"}
+            or args[1].get("op") != "eq" or args[1].get("field") != "author"
+            or not isinstance(args[1].get("value"), str)
+            or args[2] != {"op": "eq", "field": "removed", "value": False}
+            or args[3] != {"op": "eq", "field": "replaced_by", "value": None}):
+        return None
+    return args[1]["value"]
 
 
 @dataclasses.dataclass(frozen=True)
@@ -883,19 +1020,41 @@ def query_queue(store: QueueStore, queue: str, actor: str, *, query: dict,
                     expected_candidates = keys.count_range(
                         scope_field.name, scope_value, low_exclusive, fence)
                 candidates = _Candidates(keys, scope_field, scope_value, epoch)
-            source = _SequenceSource(store, queue, body_fields, include_message, stamp, visibility,
-                                     head, retention, candidates,
-                                     lower=lower if bounded else None,
-                                     fence=fence if bounded else None,
-                                     generation=generation if bounded else None)
-            relations = {RELATION: source}
-            if joined:
-                relations[REFERENCES] = _ReferencesSource(store, actor, lookup_revision, visibility)
-                relations[DELIVERIES] = _DeliveriesSource(store, actor, lookup_revision, visibility, audit)
-            page = engine.evaluate(relations, schemas, query,
-                                   visible=lambda _name, row: row, visibility_id=visibility,
-                                   max_rows=MAX_ROWS, max_bytes=MAX_BYTES, cursor=position,
-                                   track_source_count=scope_field is not None)
+            author_query = _author_metadata_query(query)
+            author_coverage = None
+            if (not bounded and not joined and scope_field is None and author_query is not None
+                    and head > retention.seq):
+                author_coverage = store._author_cover(queue, head, retention)
+            if author_coverage is not None and author_coverage >= head:
+                # Maintained author candidates answer the exact metadata
+                # projection without reading message bodies.
+                with store._author_index(queue, create=False) as adb:
+                    if adb is None:
+                        raise Denied("Queue author index is unavailable")
+                    author_source = _AuthorSource(
+                        store, queue, author_query, stamp, visibility, head, retention,
+                        _AuthorKeys(adb), body_fields)
+                    page = engine.evaluate(
+                        {RELATION: author_source}, schemas, query,
+                        visible=lambda _name, row: row, visibility_id=visibility,
+                        max_rows=MAX_ROWS, max_bytes=MAX_BYTES, cursor=position,
+                        track_source_count=False)
+            else:
+                source = _SequenceSource(
+                    store, queue, body_fields, include_message, stamp, visibility,
+                    head, retention, candidates,
+                    lower=lower if bounded else None,
+                    fence=fence if bounded else None,
+                    generation=generation if bounded else None,
+                    metadata_author=author_query if author_coverage is not None else None)
+                relations = {RELATION: source}
+                if joined:
+                    relations[REFERENCES] = _ReferencesSource(store, actor, lookup_revision, visibility)
+                    relations[DELIVERIES] = _DeliveriesSource(store, actor, lookup_revision, visibility, audit)
+                page = engine.evaluate(relations, schemas, query,
+                                       visible=lambda _name, row: row, visibility_id=visibility,
+                                       max_rows=MAX_ROWS, max_bytes=MAX_BYTES, cursor=position,
+                                       track_source_count=scope_field is not None)
             if scope_field is not None:
                 actual_candidates = page.pop("source_count", None)
                 if (type(actual_candidates) is not int
