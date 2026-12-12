@@ -618,6 +618,16 @@ nothing here specially.
 
   - `deadline`: timezone-aware ISO timestamp, up to 64 characters, e.g.
     `2040-01-01T09:00:00+09:00` (fraction discarded, offset retained).
+  - `queue` **and** `observation`: register `outside_fact` for an exact
+    nonblank string (no NUL, ≤4096 characters, complete canonical wait
+    ≤4096 UTF-8 bytes). Whitespace is significant. Name a configured queue
+    (1–63 characters), e.g. `notices`. Registration and every selected
+    history replay, including cleared waits and dependency hops, require
+    worker read access, a `host` or `operator` writer, a string `body`
+    accepting that text and an indexed `outside_fact_digest` digest field.
+    Mixed-writer queues such as `proposals` qualify, but role messages
+    cannot establish a fact. The driver neither accepts evidence nor reads
+    source messages; the selector alone says nothing about availability.
   - `code_change=true`: the driver reads the current published snapshot at
     action time and records its validated `code_digest` as the wait's `digest`.
     No caller-supplied baseline, run input or workspace content is used.

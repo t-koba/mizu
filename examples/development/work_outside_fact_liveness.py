@@ -8,7 +8,7 @@ from convert_work import ConversionError
 from work_object_waits import exact_work_reader
 import work_view
 
-_LIVE_AUTHORS = frozenset({"host", "operator"})
+LIVE_AUTHORS = frozenset({"host", "operator"})
 _SELECT = ["seq", "id", "queue", "author", "at", "deliver_at", "removed",
            "body.body", "body.outside_fact_digest"]
 
@@ -113,7 +113,7 @@ def observe_outside_fact_wait(queue_query: work_view.QueueQuery, wait: object,
         author = raw.get("author")
         identifier = raw.get("id")
         seq = raw.get("seq")
-        if author not in _LIVE_AUTHORS:
+        if author not in LIVE_AUTHORS:
             continue
         if (not isinstance(identifier, str) or work_view.MESSAGE_ID.fullmatch(identifier) is None
                 or type(seq) is not int or seq < 1):

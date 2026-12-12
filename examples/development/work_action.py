@@ -21,6 +21,7 @@ from mizu.kernel.queues import QueueStore, parse_queues
 from mizu.project import ProjectSettings
 from mizu.snapshot import open_store
 import convert_work
+from work_outside_fact_liveness import LIVE_AUTHORS, outside_fact_queue_supported
 import work_view
 import work_writer
 
@@ -55,6 +56,16 @@ def check_done(body, lookup, receipt):
 
 
 VCS_WAITS = ("ci", "publication_ci", proposal_waits.KIND)
+
+
+def check_fact_source(store, actor, wait):
+    # The selector describes a future observation, never evidence of one.
+    queue = wait["queue"]
+    source = store._grant(queue, "role:" + actor, write=False)
+    if (not outside_fact_queue_supported(store.queues, queue)
+            or LIVE_AUTHORS.isdisjoint(source.write)):
+        raise ValueError
+    source.fields["body"].validate(wait["observation"])
 
 
 def live_reader(store, schema, actor, *, action, selected, vcs_wait):
@@ -94,11 +105,14 @@ def live_reader(store, schema, actor, *, action, selected, vcs_wait):
                 raise ValueError
             if overlay or status == "blocked":
                 wait = work_view.parsed_wait(body.get("body" if overlay else "wait"), schema)
-                if (rev == 1 or wait.get("kind") not in ("deadline", "code_change", "object_resolved", *VCS_WAITS)
+                if (rev == 1 or wait.get("kind") not in ("deadline", "code_change", "object_resolved",
+                                                               "outside_fact", *VCS_WAITS)
                         or work_writer._normalized_wait(wait) != wait):
                     raise ValueError
                 if wait["kind"] in VCS_WAITS:
                     vcs_wait(wait, stored=True)
+                elif wait["kind"] == "outside_fact":
+                    check_fact_source(store, actor, wait)
                 work_writer._refuse_self_object_wait(item, wait)
             else:
                 closed_retry = (newer is None and item == selected and (
@@ -128,7 +142,7 @@ def apply(store, schema, actor, request, *, snapshots=None, config=None):
             fields.add("snapshot_id")
         elif action in ("blocked", "wait"):
             selector = set(request) - fields
-            if selector not in ({"deadline"}, {"target_item"}, {"code_change"},
+            if selector not in ({"deadline"}, {"target_item"}, {"code_change"}, {"queue", "observation"},
                                 {"publication_id", "proposal_id"}, {"publication_id", "checks"},
                                 {"snapshot_id", "checks"}):
                 raise ValueError
@@ -231,6 +245,10 @@ def apply(store, schema, actor, request, *, snapshots=None, config=None):
                 limits = tomllib.loads(policy.read_text(encoding="utf-8"))
                 tail.update(object_wait_query=query, object_wait_snapshot_lookup=lookup,
                             object_wait_chain_limit=limits["object_wait_chain_limit"])
+            elif "queue" in request:
+                wait = work_writer._normalized_wait(dict(kind="outside_fact", queue=request["queue"],
+                                                         observation=request["observation"]))
+                check_fact_source(store, actor, wait)
             elif "snapshot_id" in request:
                 value = dict(kind="publication_ci", snapshot_id=request["snapshot_id"], checks=request["checks"])
                 if overlay and current["wait"]["kind"] == "publication_ci":

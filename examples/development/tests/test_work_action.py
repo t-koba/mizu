@@ -487,6 +487,67 @@ class WorkAction(DevelopmentWorkFixture):
             code_digest=snapshot["code_digest"], approval="operator-review",
             projection=public_source_identity(snapshot["files"]))
 
+    def install_fact_sources(self):
+        config = self.file.read_text()
+        for queue in ("notices", "proposals"):
+            header = f"[queues.{queue}.schema]"
+            config = config.replace(header, 'query_indexes = ["outside_fact_digest"]\n'
+                                    + header + '\noutside_fact_digest = {type="digest"}')
+        self.file.write_text(config)
+        self.install()
+
+    def test_outside_fact_waits(self):
+        self.install_fact_sources()
+        item = self.apply(**CREATE)["item"]
+        self.apply(action="doing", item=item, expected_rev=1)
+        text = "  Release α installed\n"
+        block = dict(action="blocked", item=item, expected_rev=2, queue="notices", observation=text)
+        self.assertEqual(self.call(**block)["rev"], 3)
+        self.assertEqual(self.thread(item)["item"]["wait"],
+                         dict(kind="outside_fact", queue="notices", observation=text))
+        self.apply(action="doing", item=item, expected_rev=3)
+        wait = dict(block, action="wait", queue="proposals", expected_rev=4)
+        held = self.call(**wait)
+        rows = self.messages()
+        self.assertEqual(self.apply(**wait), held)
+        for bad in (dict(wait, observation=text.strip()), dict(wait, queue="notices")):
+            with self.assertRaises((Denied, ValueError, convert_work.ConversionError)):
+                self.apply(**bad)
+        self.assertEqual(self.messages(), rows)
+        queues = self.project.kernel_queues.queues
+        with patch.dict(queues, notices=replace(queues["notices"], read=("operator",))):
+            with self.assertRaises(Denied):  # cleared history still checked
+                self.apply(**wait)
+            other = self.apply(**dict(CREATE, idempotency_key="other"))["item"]
+            self.apply(action="doing", item=other, expected_rev=1)
+            with self.assertRaises((Denied, convert_work.ConversionError)):
+                self.apply(action="blocked", item=other, expected_rev=2, target_item=item)
+        self.apply(action="open", item=item, expected_rev=4, expected_event=held["event"])
+
+    def test_refuse_outside_fact(self):
+        self.install_fact_sources()
+        item = self.apply(**CREATE)["item"]
+        self.apply(action="doing", item=item, expected_rev=1)
+        base = dict(action="wait", item=item, expected_rev=2)
+        wait = dict(base, queue="notices", observation="ready")
+        before = self.messages()
+        for bad in (dict(base, queue="notices"), dict(base, observation="ready"),
+                    dict(wait, queue="missing"), dict(wait, observation="  "),
+                    dict(wait, observation="x\x00"), dict(wait, observation="α" * 2048),
+                    dict(wait, code_change=True), dict(wait, outside_fact_digest="a" * 64),
+                    dict(wait, message_id="a" * 32)):
+            with self.subTest(fields=bad.keys()), self.assertRaises((Denied, ValueError, convert_work.ConversionError)):
+                self.apply(**bad)
+        queues = self.project.kernel_queues.queues
+        source = queues["notices"]
+        fields = source.fields
+        for change in (dict(read=("operator",)), dict(write=("role:*",)), dict(query_indexes=()),
+                       dict(fields=dict(fields, body=replace(fields["body"], max=2))),
+                       dict(fields=dict(fields, outside_fact_digest=fields["body"]))):
+            with patch.dict(queues, notices=replace(source, **change)), self.assertRaises((Denied, ValueError)):
+                self.apply(**wait)
+        self.assertEqual(self.messages(), before)
+
     def test_proposal_waits(self):
         self.file.write_text(self.file.read_text().replace('observation_queue = ""',
                                                            'observation_queue = "proposals"'))
