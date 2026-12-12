@@ -225,10 +225,22 @@ def _validate_proposal_merged_wait(wait):
     return normalized
 
 
-def _proposal_merged_verdict(wait, row, evidence, *, local_report):
-    """Assess complete proposal facts and the exact host-recorded merge result."""
+def proposal_request(row, wait):
+    return dict(work_item=row["id"], rev=row["rev"], holder=row["holder"],
+                wait_digest=hashlib.sha256(canonical(wait)).hexdigest(),
+                **{key: wait[key] for key in ("publication_id", "proposal_id", "head", "base")})
+
+
+def _proposal_merged_verdict(wait, row, evidence, *, local_report, event=None):
+    """Require complete host facts plus exact native evidence or a rehearsal reference."""
     fields = {"work_item", "rev", "holder", "wait_digest", "observation_id",
               "proposal", "merge_record", "complete", "truncated", "scan_stopped", "cursor"}
+    if local_report and isinstance(evidence, dict) and "merge_ref" in evidence:
+        fields.add("merge_ref")
+        if (not isinstance(event, str) or not MESSAGE_ID.fullmatch(event)
+                or evidence["merge_ref"] != dict(wait_event=event, wait_digest=evidence.get("wait_digest"),
+                                                 observation_id=evidence.get("observation_id"))):
+            return None
     if (not isinstance(evidence, dict) or set(evidence) != fields
             or evidence.get("work_item") != row["id"]
             or type(evidence.get("rev")) is not int or evidence["rev"] != row["rev"]
@@ -251,6 +263,8 @@ def _proposal_merged_verdict(wait, row, evidence, *, local_report):
     if not isinstance(state, str) or state not in vcs.PROPOSAL_STATES:
         return None
     record = evidence.get("merge_record")
+    if "merge_ref" in evidence and record is None:
+        return "due" if state == "merged" else None
     if state in {"open", "closed"}:
         return "pending" if record is None else None
     if (state != "merged" or not isinstance(record, dict)
@@ -787,7 +801,7 @@ def project_ready(catalog: dict, *, role: str, capacity_limit: int,
             raise ConversionError("duplicate ready-work catalog candidate")
         seen_items.add(item_id)
         seen_candidates.add(candidate_id)
-        parsed.append((view, row, key))
+        parsed.append((view, row, key, entry.get("tail_event") if local_report else None))
     def _visible(status, holder):
         if status == "open":
             return holder in (None, role)
@@ -805,7 +819,7 @@ def project_ready(catalog: dict, *, role: str, capacity_limit: int,
     validated_ci_waits = {}
     validated_publication_ci_waits = {}
     validated_proposal_merged_waits = {}
-    for view, row, key in parsed:
+    for view, row, key, event in parsed:
         status, holder = row["status"], row["holder"]
         if not _visible(status, holder):
             continue
@@ -986,7 +1000,7 @@ def project_ready(catalog: dict, *, role: str, capacity_limit: int,
         elif key < selected[0][1]:
             heapq.heapreplace(selected, candidate)
 
-    for view, row, key in parsed:
+    for view, row, key, event in parsed:
         status, holder = row["status"], row["holder"]
         visible = _visible(status, holder)
         if not visible:
@@ -1205,18 +1219,15 @@ def project_ready(catalog: dict, *, role: str, capacity_limit: int,
                 unsupported += 1
                 continue
             remaining_proposal_merged -= 1
-            request = {"work_item": row["id"], "rev": row["rev"],
-                       "holder": row["holder"],
-                       "wait_digest": hashlib.sha256(canonical(validated_wait)).hexdigest(),
-                       "publication_id": validated_wait["publication_id"],
-                       "proposal_id": validated_wait["proposal_id"],
-                       "head": validated_wait["head"], "base": validated_wait["base"]}
+            request = proposal_request(row, validated_wait)
+            if event is not None:
+                request["wait_event"] = event
             try:
                 evidence = proposal_merged_status_lookup(request)
             except Exception:
                 unsupported += 1
                 continue
-            verdict = _proposal_merged_verdict(validated_wait, row, evidence, local_report=local_report)
+            verdict = _proposal_merged_verdict(validated_wait, row, evidence, local_report=local_report, event=event)
             if verdict == "due":
                 record_wait_outcome("due", status)
                 due_row = dict(row)

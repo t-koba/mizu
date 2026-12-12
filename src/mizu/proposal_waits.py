@@ -60,9 +60,6 @@ def observation(store, proposal_id: str, *, actor=None):
     readable, due, unreplaced facts with explicit identity and completeness;
     it never consumes a message or recovers a pending operation.
     """
-    queue = store.vcs.get("observation_queue")
-    if not isinstance(queue, str) or not queue or queue not in store.queues:
-        raise Denied("Proposal merge wait requires a configured observation queue")
     try:
         inventory = read_json(store.root / POLL_STATE_FILE, {})
         if not isinstance(inventory, dict):
@@ -79,6 +76,16 @@ def observation(store, proposal_id: str, *, actor=None):
     message_id = complete.get(proposal_id)
     if message_id is None or (actor is not None and list(complete.values()).count(message_id) != 1):
         raise Denied("Proposal merge wait requires a complete proposal observation")
+    return exact_observation(store, proposal_id, message_id, actor=actor)
+
+
+def exact_observation(store, proposal_id: str, message_id: str, *, actor):
+    """Validate one retained host message, without asserting inventory freshness."""
+    if not isinstance(message_id, str) or not _MESSAGE_ID.fullmatch(message_id):
+        raise Denied("Invalid proposal observation id")
+    queue = store.vcs.get("observation_queue")
+    if not isinstance(queue, str) or not queue or queue not in store.queues:
+        raise Denied("Proposal merge wait requires a configured observation queue")
     messages = QueueStore(store.root, store.queues)
     message = (messages._message_by_id(message_id) if actor is None else
                messages.message(message_id, actor, no_recovery=True))

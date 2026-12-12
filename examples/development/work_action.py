@@ -256,6 +256,35 @@ def proposal_source(store, config, actor, *, inspect):
     return SimpleNamespace(root=store.root, queues=store.queues, vcs=config.vcs)
 
 
+MERGE_REFS = "work_merge_refs"
+
+
+def merge_pointer(store, event):
+    policy = store._grant(MERGE_REFS, catalog.WORKER, write=False)
+    if (policy.generic_write is not False or policy.remove or policy.replace or policy.wake
+            or policy.retain_days or policy.retain_last is not None or policy.ack_queue):
+        raise Denied("Merge references require immutable retained non-waking storage")
+    return hashlib.sha256(work_writer.canonical([MERGE_REFS, event])).hexdigest()[:32]
+
+
+def pin_merge(store, config, current, event):
+    wait = current.get("wait") or {}
+    if (current["status"] not in ("doing", "blocked") or current.get("holder") != catalog.WORKER
+            or wait.get("kind") != proposal_waits.KIND):
+        raise ValueError
+    key = merge_pointer(store, event)
+    row = dict(id=current["item"], rev=current["rev"], holder=current["holder"])
+    request = dict(work_ready.proposal_request(row, wait), wait_event=event)
+    facts = proposal_status(store, config, request)
+    body = dict(wait_event=event, wait_digest=request["wait_digest"], observation_id=facts["observation_id"])
+    # Validate the proposed link and any existing native evidence before writing.
+    facts.setdefault("merge_ref", body)
+    if work_ready._proposal_merged_verdict(wait, row, facts, local_report=True, event=event) != "due":
+        raise Denied("No matching complete merge observation")
+    store.append(MERGE_REFS, body, catalog.WORKER, id=key, refs=[event, facts["observation_id"]])
+    return dict(item=row["id"], rev=row["rev"], status=current["status"], event=event)
+
+
 def proposal_status(store, config, request):
     """Bounded local lookup for one replayed worker wait; no poll or delivery."""
     if request["holder"] != catalog.WORKER or "vcs_read" not in config.roles["worker"].capabilities:
@@ -268,6 +297,23 @@ def proposal_status(store, config, request):
         message, state, endpoints = proposal_waits.observation(source, pins["proposal_id"], actor=catalog.WORKER)
         observed = proposal_waits.merge_record(source, item)
     binding = {key: request[key] for key in ("work_item", "rev", "holder", "wait_digest")}
+    if MERGE_REFS in store.queues:
+        event = request["wait_event"]
+        key = merge_pointer(store, event)
+        pointer = work_view.optional_message(lambda k: store.message(k, catalog.WORKER, no_recovery=True), key)
+        if pointer is not None:
+            original = pointer["body"]["observation_id"]
+            if (pointer["queue"] != MERGE_REFS or pointer["id"] != key or pointer["author"] != catalog.WORKER
+                    or pointer["refs"] != [event, original] or "replaced_by" in pointer or "removed" in pointer):
+                raise Denied("Conflicting proposal reference")
+            # Checks and reviews can change the fact ID without changing the merge.
+            # Report the retained ID only if both messages attest the same pins.
+            if original != message:
+                message, prior_state, prior_endpoints = proposal_waits.exact_observation(
+                    source, pins["proposal_id"], original, actor=catalog.WORKER)
+                if (prior_state, prior_endpoints) != (state, endpoints):
+                    raise Denied("Conflicting proposal observations")
+            binding["merge_ref"] = pointer["body"]
     return dict(**binding, observation_id=message, complete=True, truncated=False, scan_stopped=False,
                 cursor=None, proposal=dict(id=pins["proposal_id"], state=state, **endpoints),
                 merge_record=None if observed is None else dict(envelope=observed[0], record_digest=observed[1]))
@@ -335,7 +381,7 @@ def discover(store, schema, actor, request, snapshots, config):
     for name in (work_view.QUEUE, *CATALOG_QUEUES):
         store._grant(name, principal, write=False)
     view = catalog.project_catalog(catalog_query(store), schema, snapshot_lookup=snapshots.binding,
-                                   message_lookup=catalog_lookup(store))
+                                   message_lookup=catalog_lookup(store), include_tail_event=True)
     result = dict(scope="catalog_only", stale_count=len(view["stale"]), gap_count=len(view["incomplete"]))
     if request["action"] == "ready":
         rows = ready_rows(store, schema, view, snapshots, config, result)
@@ -379,6 +425,8 @@ def apply(store, schema, actor, request, *, snapshots=None, config=None):
         fields = {"action", "item", "expected_rev", "reason"}
         if action == "read":
             fields = {"action", "item", "event"}
+        elif action == "pin_merge":
+            fields = {"action", "item", "expected_rev", "expected_event"}
         elif action in ("doing", "open"):
             fields.update(("scope", "expected_event"))
         elif action in ("bind", "done"):
@@ -446,6 +494,11 @@ def apply(store, schema, actor, request, *, snapshots=None, config=None):
             return read_event(thread, request, schema, lookup)
         if type(request["expected_rev"]) is not int or current["rev"] != request["expected_rev"]:
             raise ValueError
+        if action == "pin_merge":
+            event = thread["events"][-1][0]["id"]
+            if actor != "worker" or request["expected_event"] != event:
+                raise ValueError
+            return pin_merge(store, config, current, event)
         tail = dict(actor=actor, previous=current, previous_event_id=thread["events"][-1][0]["id"],
                     expected_rev=current["rev"], reason=request.get("reason"))
         overlay = thread["events"][-1][1]["kind"] == "wait"

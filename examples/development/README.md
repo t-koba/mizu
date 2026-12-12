@@ -403,7 +403,7 @@ nothing here specially.
   queue delivery, status change, or acknowledgement occurs. Its stored form is
   exactly `kind`, `publication_id`, `proposal_id`, pinned `head`/`base`, and
   optional validated `smoke_refs`. The trusted, authorized, non-consuming
-  `proposal_merged_status_lookup` receives exactly `work_item`, `rev`, `holder`,
+  `proposal_merged_status_lookup` normally receives exactly `work_item`, `rev`, `holder`,
   `wait_digest`, `publication_id`, `proposal_id`, `head` and `base`. Its response
   has exactly `work_item`, `rev`, `holder`, `wait_digest`, `observation_id`,
   `proposal`, `merge_record`, `complete`, `truncated`, `scan_stopped` and
@@ -415,8 +415,12 @@ nothing here specially.
   observation without delivery. `merge_record=null` is valid only when
   `proposal_waits.merge_record` reports clean absence; corruption or unavailable
   evidence must be unsupported, not treated as absence. Only complete
-  `open`/`closed` state with that clean absence proves pending. A `merged`
-  observation is due only when `merge_record` is exactly
+  `open`/`closed` state with that clean absence and no merge reference proves
+  pending. In a local rehearsal report with a replayed catalog tail the
+  lookup additionally receives `wait_event` and may return `merge_ref`
+  (the exact `pin_merge` body below); only this route allows a matching
+  `merged` observation to be due without a native record. When present,
+  `merge_record` must be exactly
   `{envelope, record_digest}` and the host envelope is the current
   shared record used by `proposal_waits.evidence`: `schema=1`, id `proposal-wait:<item>:<rev>`,
   kind `proposal.wait`, writer `host.vcs`, exact subject and payload binding
@@ -552,7 +556,8 @@ nothing here specially.
   into host configuration with absolute paths to trusted Python and the
   installed script (`-I -S`, no cwd/project imports), grants `driver_tools`
   to `worker` and uses the `queues.toml` work and four `work_catalog*`
-  declarations here. All actions require `retain_days = 0` on `work`.
+  declarations here. The fragment itself declares `work_merge_refs` for
+  rehearsal only. All actions require `retain_days = 0` on `work`.
   Discover, ready, create, done and dropped also require it on all four catalog
   queues except `work_catalog_retirements`, where age expiry is allowed only
   with `expire_with_ref_targets = ["work_catalog"]` to protect retirement
@@ -623,12 +628,35 @@ nothing here specially.
   `ready` checks the publication receipt and latest complete host inventory
   locally, not remote freshness. Only an exact, live host message marked
   complete with matching proposal ID and both pinned endpoints qualifies.
-  Open/closed with no merge record is pending. Merged requires the existing
-  host record for this item, revision, holder (native `worker` for queue
-  `role:worker`) and full wait. The original envelope and digest are checked
-  without translation. Missing grants, conflicting evidence or a merged
-  message alone mean unknown. Native polling still targets native items;
-  rehearsal never polls, manufactures records, delivers or acknowledges.
+  Open/closed without merge evidence is pending. Merged needs either a
+  retained `pin_merge` reference or the existing host record for this item,
+  revision, holder (native `worker` for queue `role:worker`) and full wait.
+  The original envelope and digest are checked without translation even
+  when a reference exists. Missing grants, lost or conflicting evidence
+  or a merged message alone mean unknown. Native polling still targets
+  native items; rehearsal never polls, delivers or acknowledges.
+
+  `pin_merge` takes only `item`, `expected_rev` and `expected_event` from
+  `read` for a current worker-held blocked or doing `proposal_merged` wait.
+  The event must be the exact tail, not the doing transition underneath a
+  same-revision wait. With worker work access, `vcs_read`, observation read
+  and `work_merge_refs` read/write, the driver checks the publication,
+  latest complete merged host observation and both endpoints as above.
+  It appends one **worker** pointer, never a host result. Its ID is the first
+  32 hex digits of SHA-256 of canonical JSON `["work_merge_refs", event]`;
+  body `{wait_event, wait_digest, observation_id}` binds the canonical wait
+  digest and refs `[wait_event, observation_id]` retain the exact sources.
+  Like work history, pointers do not age out. No generic writes, replacement,
+  removal, wake, acknowledgement or native state change. Success returns
+  unchanged `item`, `rev`, `status`, `event`; after interruption retry the
+  same request while current. Conflicts fail rather than overwrite. Reads
+  are not atomic with polling. Both `ready` and retries check the pointer
+  against its original host message and require that message and the latest
+  complete inventory observation to attest the same merged proposal and
+  pinned endpoints. Changed checks or reviews may change the latest message
+  ID without invalidating or rewriting the pointer. Missing or conflicting
+  sources make readiness unknown and prevent a successful retry. A due
+  result is advisory; the VCS fact remains external-untrusted.
 
   `ready_count` includes due rows. `pending_count` counts known pending
   waits, not normally listed. `unknown_count` above zero means

@@ -825,10 +825,11 @@ class WorkAction(DevelopmentWorkFixture):
         base = dict(repo="owner/repo", ref="main", sha="d" * 40)
         inventory = self.project.root / "vcs-poll.json"
 
-        def observe(sha, state="open", *, complete=True, target=base):
-            row = dict(id="42", state=state, draft=False, head=dict(head, sha=sha), base=target)
+        def observe(sha, state="open", *, complete=True, target=base, mergeable=None):
+            row = dict(id="42", state=state, draft=False, mergeable=mergeable, head=dict(head, sha=sha), base=target)
             event = vcs.record_proposal_state(self.project, row, enumeration_complete=complete)
             write_json(inventory, {"proposal_complete_messages": {"42": event["id"]}})
+            return event["id"]
 
         observe("e" * 40)
         with self.assertRaises(Denied):
@@ -848,7 +849,7 @@ class WorkAction(DevelopmentWorkFixture):
                 self.apply(**bad)
         self.assertEqual(self.messages(), before)
         expected = dict(kind="proposal_merged", publication_id=key, proposal_id="42", head=head, base=base)
-        self.call(**block)
+        blocked = self.call(**block)
         self.assertEqual(self.thread(item)["item"]["wait"], expected)
         self.assertEqual(self.call(action="ready")["pending_count"], 1)
         policy = dict(work_action.work_policy(), ready_proposal_budget=0)
@@ -862,9 +863,12 @@ class WorkAction(DevelopmentWorkFixture):
         for options in (dict(complete=False), dict(target=dict(base, ref="other")), dict(state="merged")):
             observe(head["sha"], **options)
             self.assertEqual(self.apply(action="ready")["unknown_count"], 1)
-        native = dict(id=item, rev=3, holder="worker", wait=expected, updated_at=self.messages()[-1]["at"])
-        shared = proposal_waits.shared_store(self.project)
-        shared.put(proposal_waits._envelope(native), writer="host.vcs")
+        pin = dict(action="pin_merge", item=item, expected_rev=3, expected_event=blocked["event"])
+        refs = queues["work_merge_refs"]
+        for invalid in (replace(refs, write=()), replace(refs, retain_days=1)):
+            with patch.dict(queues, work_merge_refs=invalid), self.assertRaises(Denied):
+                self.apply(**pin)
+        self.assertEqual(self.call(**pin), blocked)
         self.assertEqual(self.call(action="ready")["rows"], [dict(item=item, kind="due", status="blocked")])
         observe(head["sha"])
         self.assertEqual(self.call(action="ready")["unknown_count"], 1)
@@ -872,6 +876,29 @@ class WorkAction(DevelopmentWorkFixture):
         held = dict(block, action="wait", expected_rev=4)
         result = self.call(**held)
         self.assertEqual(self.call(action="ready")["pending_count"], 1)
+        pin = dict(action="pin_merge", item=item, expected_rev=4, expected_event=result["event"])
+        with self.assertRaises(Denied):
+            self.call(**pin)
+        observe(head["sha"], state="merged")
+        with self.assertRaises(Denied):
+            self.call(**dict(pin, expected_event=self.messages()[-2]["id"]))
+        self.assertEqual(self.call(action="ready")["unknown_count"], 1)
+        self.assertEqual(self.call(**pin), result)
+        self.assertEqual(self.apply(**pin), result)
+        store = self.project.kernel_queues
+        pointer = store.message(work_action.merge_pointer(store, result["event"]), "role:worker")
+        self.assertEqual(pointer["author"], "role:worker")
+        self.assertEqual(pointer["refs"], [result["event"], pointer["body"]["observation_id"]])
+        latest = observe(head["sha"], state="merged", mergeable=True)
+        self.assertNotEqual(latest, pointer["body"]["observation_id"])
+        self.assertEqual(self.call(**pin), result)
+        self.assertEqual(store.message(pointer["id"], "role:worker"), pointer)
+        self.assertIsNone(proposal_waits.merge_record(self.project, dict(id=item, rev=4, holder="worker")))
+        with patch.dict(queues, work_merge_refs=replace(refs, read=())):
+            self.assertEqual(self.apply(action="ready")["unknown_count"], 1)
+        self.assertEqual(self.call(action="ready")["rows"], [dict(item=item, kind="due", status="doing")])
+        observe(head["sha"])
+        self.assertEqual(self.call(action="ready")["unknown_count"], 1)
         self.assertEqual(self.thread(item)["item"]["wait"], expected)
         rows = self.messages()
         pins = [pin for row in rows for pin in queues["work"].reference_ids(row["body"], publications=True)]
@@ -885,9 +912,18 @@ class WorkAction(DevelopmentWorkFixture):
             self.apply(**dict(held, proposal_id="43"))
         self.assertEqual(self.messages(), rows)
         self.apply(action="doing", item=item, expected_rev=4, expected_event=result["event"])
+        # A fresh wait without a reference still accepts the native route.
+        observe(head["sha"], state="merged")
+        self.apply(**dict(block, expected_rev=5))
+        native = dict(id=item, rev=6, holder="worker", wait=expected, updated_at=self.messages()[-1]["at"])
+        shared = proposal_waits.shared_store(self.project)
+        shared.put(proposal_waits._envelope(native), writer="host.vcs")
+        self.assertEqual(self.call(action="ready")["rows"], [dict(item=item, kind="due", status="blocked")])
+        observe(head["sha"])
+        self.assertEqual(self.apply(action="ready")["unknown_count"], 1)
         (self.project.root / "evidence/publications" / (key + ".external.json")).unlink()
         with self.assertRaises(Denied):
-            self.call(action="open", item=item, expected_rev=5)
+            self.call(action="open", item=item, expected_rev=6)
 
     def test_receipt_ci_waits(self):
         self.install()
