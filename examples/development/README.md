@@ -208,25 +208,32 @@ nothing here specially.
 
   The gate excludes smoke expiry with the apply lock, snapshots pair names
   under the shared gate, then takes lifecycle, work-action, publication and
-  records locks in order. Keep direct queue writers and maintenance stopped:
-  operator queries lock per read, not across pages. They inspect retained
-  facts without recovery, expiry or delivery; locks, cursor state and derived query indexes
-  may be created. This is not a history audit or proof against uncatalogued
-  queue-only work; also run `--catalog-coverage` before handoff. Neither
-  check changes retention authority.
+  records and queue locks in order. Both parity and staged GC below read the
+  catalog and work queue under one queue lock per project. The item index
+  needs known IDs, so it cannot establish coverage. These scans (not writes)
+  also replay work from sequence 1 through the published head, requiring the
+  catalog to reproduce every live view exactly, including seeds and reopens.
+  Each budget page allows 512 work positions and up to 512 query pages of at
+  most 64 rows each (default maximum 32,768 positions per project). Closed
+  history counts toward this bound but needs no active candidate. Gaps,
+  pruning, delayed bodies, pending intents, unprojected items and unsealed
+  conversion tails refuse the scan. Reads do not recover, expire or deliver
+  messages; locks, cursor state and derived query indexes may be created.
+  This does not compare native history; also run `--catalog-coverage` before
+  handoff. Neither check changes retention authority.
 
   **Staged Python integration — isolated fixtures only. Never run on live data.**
   `verify_work_conversion.smoke_owner_provider(config, pages=64)` supplies
   the trusted keyword-only `provider` for `smoke_retention.run` or `plan`.
   It replaces native enumeration for **every** project, not just converted
-  ones. A complete index cannot reveal uncatalogued pins. Direct queue writes
+  ones. Native-only pins are invisible to it. Direct queue writes
   bypass work-action validation. Apply really deletes pairs.
   No command, automatic sweep or restore path selects this provider.
 
   For each root it reads the retained catalog with the parity bounds above,
   holding work-action, publication and queue locks without waiting to acquire
   them (apply already holds lifecycle and records locks). Preview is advisory
-  and may create locks and query indexes. Catalog reads have their own bounds,
+  and may create locks and query indexes. Queue reads have their own bounds,
   not the native metadata byte counter. GC validates each live owner's item
   and wait lists against complete pairs and charges every occurrence across
   projects. Busy locks or incomplete, stale or invalid evidence refuse the

@@ -175,6 +175,51 @@ class CutoverGate(DevelopmentWorkFixture):
         return {path.relative_to(root).as_posix(): hashlib.sha256(path.read_bytes()).hexdigest()
                 for path in sorted(root.rglob("*")) if path.is_file()}
 
+    def test_uncatalogued_queue_pin_blocks_expiry_until_proven_closed(self):
+        data, root = self.config.data, self.project.root
+        pin = "a" * 32
+        pair = Path(smoke_retention.publish(data, pin, {
+            "status": "pass", "time": "2035-01-01T00:00:00+00:00", "result": {},
+        }, None)["pair"])
+        item = self.store.create(idempotency_key="missing", title="Missing", actor="worker",
+                                 smoke_refs=[pin])["record"]["work_item"]["id"]
+        provider = GATE.smoke_owner_provider(self.config)
+
+        def sweep(apply):
+            return smoke_retention.run(data, provider=provider, apply=apply,
+                                       moment=dt.datetime(2036, 1, 1, tzinfo=dt.timezone.utc))
+
+        def append(message):
+            self.project.kernel_queues.append("work", message["body"], "host",
+                                             id=message["id"], refs=message.get("refs", []))
+
+        with patch.dict(os.environ, self.env()):
+            initial = GATE.chain_rows(root, [item], SCHEMA)
+            for message in initial:
+                append(message)
+            # Neither native live enumeration nor catalog discovery sees this pin.
+            self.store.transition(item, expected_rev=1, status="dropped", actor="worker",
+                                  reason="Finished")
+            before = self.queue_delivery_fingerprint("work")
+            with self.assertRaisesRegex(GATE.ConversionError, "missing live catalog candidate"):
+                GATE.smoke_parity(root, SCHEMA, 1)
+            for apply in (False, True):
+                with self.assertRaisesRegex(Denied, "missing live catalog candidate"):
+                    sweep(apply)
+                self.assertTrue(pair.is_dir())
+            self.assertEqual(before, self.queue_delivery_fingerprint("work"))
+            closed = GATE.chain_rows(root, [item], SCHEMA)
+            for message in closed[:-1]:
+                if message["id"] not in {row["id"] for row in initial}:
+                    append(message)
+            with self.assertRaisesRegex(Denied, "unsealed retained work"):
+                sweep(True)
+            self.assertTrue(pair.is_dir())
+            append(closed[-1])
+            self.assertEqual(GATE.smoke_parity(root, SCHEMA, 1)["checked"], 0)
+            self.assertEqual(sweep(True)["retired"], [pin])
+            self.assertFalse(pair.exists())
+
     def test_staged_catalog_retention(self):
         pins = ["a" * 32, "b" * 32, "e" * 32]
         data = self.config.data

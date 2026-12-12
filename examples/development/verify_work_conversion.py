@@ -54,7 +54,8 @@ if _EXAMPLE_DIR not in sys.path:
 
 from convert_work import (  # noqa: E402
     ITEM_ID, IDENTIFIER, ConversionError, bounded, canonical, chain_plan,
-    bind_project_root, declaration, integer, read_inventory, selected_config,
+    CHAIN_SEAL_REASON, bind_project_root, chain_event_version, declaration, integer,
+    read_inventory, selected_config,
 )
 import work_smoke_refs  # noqa: E402
 from mizu import smoke_retention as retention  # noqa: E402
@@ -66,7 +67,7 @@ from mizu.kernel.queues import QueueStore  # noqa: E402
 from mizu.snapshot import open_store  # noqa: E402
 from work_catalog import project_catalog  # noqa: E402
 from work_view import (  # noqa: E402
-    CLOSED, MAX_PAGES, FactLookup, Parser, project, read_global_messages,
+    CLOSED, MAX_PAGES, PAGE_LIMIT, FactLookup, Parser, project, read_global_messages,
 )
 
 
@@ -165,8 +166,7 @@ def query_page(store: QueueStore, args: dict, *, inspect_retained=False) -> dict
                        cursor=args.get("cursor"), inspect_retained=inspect_retained)
 
 
-def read_catalog(store: QueueStore, schema: dict, pages: int, snapshot_lookup: FactLookup,
-                 *, inspect_retained=False) -> dict:
+def message_reader(store):
     def message(identifier):
         try:
             return store.message(identifier, "operator", no_recovery=True)
@@ -175,9 +175,14 @@ def read_catalog(store: QueueStore, schema: dict, pages: int, snapshot_lookup: F
                 raise
             return None
 
+    return message
+
+
+def read_catalog(store: QueueStore, schema: dict, pages: int, snapshot_lookup: FactLookup,
+                 *, inspect_retained=False) -> dict:
     catalog = project_catalog(lambda args: query_page(store, args, inspect_retained=inspect_retained),
                               schema,
-                              page_limit=pages, message_lookup=message,
+                              page_limit=pages, message_lookup=message_reader(store),
                               snapshot_lookup=snapshot_lookup)
     if catalog["stale"]:
         raise ConversionError("stale catalog candidate for " + catalog["stale"][0]["item"])
@@ -187,10 +192,12 @@ def read_catalog(store: QueueStore, schema: dict, pages: int, snapshot_lookup: F
     return catalog
 
 
-def require_catalog_coverage(store: QueueStore, schema: dict, source_view: list[dict],
-                             pages: int, snapshot_lookup: FactLookup) -> None:
+def require_catalog_coverage(catalog, source_view):
     """Match exhausted, verified catalog discovery to the authoritative replay."""
-    catalog = read_catalog(store, schema, pages, snapshot_lookup)
+    if (catalog["item_filter"] is not None or catalog["coverage_incomplete"] is not False
+            or not isinstance(catalog["active"], list)):
+        raise ConversionError("incomplete global catalog")
+    owners = {}
     uncovered = {row["item"]: row for row in source_view if row["status"] not in CLOSED}
     for candidate in catalog["active"]:
         item = candidate["item"]
@@ -199,20 +206,64 @@ def require_catalog_coverage(store: QueueStore, schema: dict, source_view: list[
             raise ConversionError("extra catalog candidate for " + item)
         if canonical(candidate["view"]) != canonical(source):
             raise ConversionError("catalog view does not match the source replay for " + item)
+        owners[item] = source
     if uncovered:
         raise ConversionError("missing live catalog candidate for " + min(uncovered))
+    return owners
+
+
+def retained_work(store, schema, pages, snapshot_lookup):
+    """Prove every sequence through the published head under the caller's queue lock."""
+    budget = pages * PAGE_LIMIT
+    head = None
+
+    def history(request):
+        nonlocal head
+        # An upper bound requests the kernel high-water mark. One beyond
+        # budget distinguishes overflow even when pruning hides entire pages.
+        query = dict(request["query"], where={"op": "le", "field": "seq", "value": budget + 1})
+        page = query_page(store, dict(request, query=query), inspect_retained=True)
+        fence = page.get("high_water")
+        if type(fence) is not int or not 0 <= fence <= budget or head not in (None, fence):
+            raise ConversionError("invalid or over-budget retained work head")
+        head = fence
+        return page
+
+    rows = read_global_messages(history, pages)
+    if len(rows) != head or any(row["seq"] != n for n, row in enumerate(rows, 1)):
+        raise ConversionError("gap in retained work history")
+    views = project(rows, schema, snapshot_lookup=snapshot_lookup,
+                    message_lookup=message_reader(store),
+                    queue_query=lambda args: query_page(store, args, inspect_retained=True))
+    # Ordinary replay can skip unsupported inventories or select an older
+    # complete generation while conversion is still appending its successor.
+    known = {view["item"] for view in views}
+    tails = {}
+    sealed = set()
+    for row in rows:
+        body = row["body"]
+        item = body["item"]
+        if item not in known:
+            raise ConversionError("unprojected retained work item " + item)
+        if row["author"] == "host":
+            version = chain_event_version(item, body["rev"], body["kind"], row["id"])
+            if version >= 2:
+                tails[item, version] = row["id"]
+            elif not version and body.get("reason") == CHAIN_SEAL_REASON:
+                sealed.update(row["refs"])
+    if not sealed.issuperset(tails.values()):
+        raise ConversionError("unsealed retained work generation")
+    return views
 
 
 def retained_catalog(root, config, schema, pages):
     snapshots = open_store(root, config, create_dirs=False)
-    catalog = read_catalog(QueueStore(root, config.queues), schema, pages,
-                           snapshots.binding, inspect_retained=True)
-    if (catalog["item_filter"] is not None or catalog["coverage_incomplete"] is not False
-            or not isinstance(catalog["active"], list)):
-        raise ConversionError("incomplete global catalog")
-    owners = {row["item"]: row["view"] for row in catalog["active"]}
-    if len(owners) != len(catalog["active"]):
-        raise ConversionError("duplicate live catalog candidate")
+    store = QueueStore(root, config.queues)
+    queues = root / "locks/queues.lock"
+    with lock(queues, blocking=False), reuse_owned_locks([queues]):
+        catalog = read_catalog(store, schema, pages, snapshots.binding, inspect_retained=True)
+        views = retained_work(store, schema, pages, snapshots.binding)
+        owners = require_catalog_coverage(catalog, views)
     return catalog, owners
 
 
@@ -228,13 +279,11 @@ def smoke_owner_provider(config, *, pages=MAX_PAGES):
         if metadata.data != config.data or root.parent != config.data / "projects":
             raise Denied("Smoke catalog outside configured data root")
         locks = root / "locks"
-        queues = locks / "queues.lock"
         try:
             # Apply already owns records. Never wait for a writer holding an
             # earlier lock. Keep all retained queries in one queue observation.
             with (lock(locks / "work-action.lock", blocking=False),
-                  lock(locks / "publication.lock", blocking=False),
-                  lock(queues, blocking=False), reuse_owned_locks([queues])):
+                  lock(locks / "publication.lock", blocking=False)):
                 _, views = retained_catalog(root, config, schema, pages)
             for item, view in views.items():
                 wait = view.get("wait")
@@ -312,7 +361,7 @@ def main(argv: list[str] | None = None) -> int:
         compare_views(expected, actual, items)
         result = {"project": name, "checked": len(items), "matched": True}
         if args.catalog_coverage:
-            require_catalog_coverage(store, schema, expected, pages, snapshot_lookup)
+            require_catalog_coverage(read_catalog(store, schema, pages, snapshot_lookup), expected)
             result["catalog_coverage"] = True
         print(json.dumps(result, ensure_ascii=False, sort_keys=True, allow_nan=False))
         return 0
