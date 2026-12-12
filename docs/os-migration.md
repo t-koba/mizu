@@ -223,7 +223,9 @@ the [work-item view operator guide](operations.md#work-item-view-read-only)).
 The operator-authorized `mizu work-items open` command reopens a blocked item
 using its expected revision and a reason. `mizu status PROJECT` also displays
 store-backed `blocked_work` and `work_order` freshness from `Project.status()`;
-preserve those status diagnostics too. The preparation-only `work_ready`
+preserve those status diagnostics too. On frozen roots see the
+[operator guide](operations.md#work-item-view-read-only) for the distinction
+between unavailable native status and retained inventory. The preparation-only `work_ready`
 `wait_outcomes` summary covers only role-visible wait-bearing candidates in the
 supplied catalog and keeps `source_coverage_proved=false`;
 `capacity_wait_outcomes` separately counts pending and unsupported waits among

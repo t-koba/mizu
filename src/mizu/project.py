@@ -384,9 +384,20 @@ class Project(ProjectSettings):
         # old run idle. The observation was bound into the progress record
         # when this snapshot was created.
         idle_diagnostic = idle_with_open_work(snapshot, self.config, progress_role)
-        open_state = self.work_items.open_state_readonly(
-            writer_roles=wait_writer_roles(self.config, self.roles))
-        blocked_work = open_state["blocked_work"]
+        try:
+            self.work_items.require_native_writer()
+        except Denied:
+            # Even an unsafe marker freezes native work. Do not present it as current.
+            work_status = {
+                "native_source": {"status": "frozen"},
+                "blocked_work": {"items": [], "total": None, "counts": None,
+                                 "overflow_count": None, "truncated": None,
+                                 "coverage_complete": False, "diagnostic": "native_frozen"},
+                "work_order": {"status": "unavailable", "rev": None, "generation": None}}
+        else:
+            open_state = self.work_items.open_state_readonly(
+                writer_roles=wait_writer_roles(self.config, self.roles))
+            work_status = {"blocked_work": open_state["blocked_work"], "work_order": self.work_order_status()}
         try:
             scoped_pauses = [
                 {**record, "ended": _scoped_pause.pause_ended(
@@ -434,8 +445,7 @@ class Project(ProjectSettings):
                 "active": {p.stem: read_json(p) for p in (self.root / "active").glob("*.json") if not p.is_symlink()},
                 "queue_identity_migration": queue_migration,
                 "queues": self.queue_status(migration=queue_migration),
-                "work_order": self.work_order_status(),
-                "blocked_work": blocked_work,
+                **work_status,
                 "budget": {"used_requests": budget["used"], "limit_requests": budget["limit"],
                            "shared_used_requests": budget["shared_used"],
                            "shared_limit_requests": budget["shared_limit"],

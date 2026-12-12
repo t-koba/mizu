@@ -664,11 +664,11 @@ class CutoverGate(DevelopmentWorkFixture):
         before_deliveries = {queue: self.queue_delivery_fingerprint(queue)
                              for queue in ("work", *CATALOG_QUEUES)}
 
-        gate = self.run_script(GATE_SCRIPT, "--project-root", str(self.project.root),
-                               "--catalog-coverage")
-        self.assertEqual(gate.returncode, 1, gate.stdout)
-        self.assertEqual(gate.stdout, "")
-        self.assertIn(f"missing live catalog candidate for {item}", gate.stderr)
+        for mode in ("--catalog-coverage", "--catalog-status"):
+            gate = self.run_script(GATE_SCRIPT, "--project-root", str(self.project.root), mode)
+            self.assertEqual(gate.returncode, 1, gate.stdout)
+            self.assertEqual(gate.stdout, "")
+            self.assertIn(f"missing live catalog candidate for {item}", gate.stderr)
         self.assertEqual(self.fingerprint(), before_files)
         self.assertEqual(self.store.current_items(), before_records)
         self.assertEqual({queue: self.queue_message_fingerprint(queue)
@@ -707,6 +707,70 @@ class CutoverGate(DevelopmentWorkFixture):
         self.assertEqual({queue: self.queue_delivery_fingerprint(queue)
                           for queue in ("work", *CATALOG_QUEUES)}, before_deliveries)
 
+    def test_native_status_respects_smoke_freeze(self):
+        item = self.make_item("gate-frozen", "Blocked", "Description")
+        self.store.transition(item, expected_rev=1, status="blocked", actor="worker", reason="Wait",
+                              wait={"kind": "deadline", "at": "2035-01-01T00:00:00+00:00"})
+        live = self.project.status()
+        self.assertNotIn("native_source", live)
+        self.assertNotIn("open_count", live)
+        self.assertEqual(live["blocked_work"]["total"], 1)
+        self.assertEqual(live["work_order"]["status"], "absent")
+        self.mark()
+        marker = self.project.root / "smoke-ownership.json"
+        for unsafe in (False, True):
+            if unsafe:
+                marker.unlink()
+                marker.mkdir()
+            frozen = self.project.status()
+            self.assertEqual(frozen["native_source"]["status"], "frozen")
+            self.assertIsNone(frozen["blocked_work"]["total"])
+            self.assertFalse(frozen["blocked_work"]["coverage_complete"])
+            self.assertEqual(frozen["work_order"]["status"], "unavailable")
+
+    def test_catalog_status_uses_retained_inventory_without_consuming(self):
+        def state():
+            return self.fingerprint(), [(self.queue_message_fingerprint(q), self.queue_delivery_fingerprint(q))
+                                        for q in ("work", *CATALOG_QUEUES)]
+
+        def inventory():
+            before = state()
+            result = self.run_script(GATE_SCRIPT, "--project-root", str(self.project.root), "--catalog-status")
+            self.assertEqual(state(), before)
+            return result
+
+        wait = {"kind": "deadline", "at": "2035-01-01T00:00:00+00:00"}
+        for status in ("blocked", "doing"):
+            item = self.make_item("gate-status-" + status, status, "Description")
+            self.store.transition(item, expected_rev=1, status=status, actor="worker", wait=wait, reason="Wait")
+            converted = self.convert_chain(item)
+            self.assertEqual(converted.returncode, 0, converted.stderr)
+            self.write_catalog_candidate(item)
+        self.make_item("native-only", "Open", "Not converted")
+        self.mark()
+        result = inventory()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        report = json.loads(result.stdout)
+        self.assertEqual(report["active"], 2)
+        self.assertEqual(report["blocked_by_kind"], {"deadline": 1})
+        self.assertEqual(report["held_doing_by_kind"], {"deadline": 1})
+        self.assertEqual(report["liveness"], "not_assessed")
+        self.assertTrue(report["inventory_complete"])
+        self.assertFalse(report["truncated"])
+        self.assertIn({"item": item, "status": "doing", "rev": 2, "holder": "role:worker", "kind": "deadline"},
+                      report["items"])
+        with patch.dict(os.environ, self.env()), patch.object(GATE, "INVENTORY_PAGE_ROWS", 1):
+            page = GATE.catalog_status(self.project.root, SCHEMA, 1, 1)
+        self.assertEqual(page, dict(report, items=[min(report["items"], key=lambda row: row["item"])],
+                                    overflow_count=1, truncated=True))
+
+        seed = "e" * 32
+        self.project.kernel_queues.append("work_catalog", {
+            "kind": "active", "item": ITEM_B, "seed_event": seed,
+        }, "role:worker", id=CATALOG.catalog_id(ITEM_B, seed), refs=[])
+        failed = inventory()
+        self.assertEqual((failed.returncode, failed.stdout), (1, ""))
+        self.assertIn("incomplete catalog evidence", failed.stderr)
 
     def test_retired_item_sidecar_projects_dropped_and_passes_the_gate(self):
         reason = "Retired at the revision limit"
@@ -1123,6 +1187,7 @@ class GateRules(unittest.TestCase):
         root = ROOT / "sample"
         cases = (
             (["--pages", "1"], "argument error"),
+            (["--project-root", str(root), "--catalog-status", "--catalog-coverage"], "argument error"),
             (["--project-root", str(root), "--pages", "0"], "--pages must be an integer"),
             (["--project-root", str(root), "--pages", "65"], "--pages must be an integer"),
             (["--project-root", str(root), "--history-pages", "0"], "--history-pages must be an integer"),

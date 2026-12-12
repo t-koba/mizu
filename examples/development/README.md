@@ -1740,6 +1740,14 @@ nothing here specially.
   reads do not record deliveries; normal kernel read housekeeping still
   applies. The gate writes no work items or queue messages and performs no
   cutover: the dedicated store stays authoritative and the catalog advisory.
+
+  Use `--catalog-status` instead of `--catalog-coverage` for retained inventory
+  alone, with or without a smoke marker. It requires complete retained replay
+  and matching indexed coverage within the page budgets. Non-consuming reads
+  report the active total, blocked and held-doing wait counts by recorded kind,
+  and the first 100 active IDs in lexical order with revision, holder, status
+  and wait kind (`overflow_count`, `truncated`). This is not a parity gate,
+  liveness check or work order. On contention retry the whole command.
 - `outcomes.toml` declares which finish outcomes have each positive progress
   effect (daemon self-admission, no-progress policy, writer continuation,
   idle diagnostic and wait-style ready-work acceptance). It is stage-4

@@ -2,7 +2,7 @@
 
 Operator-run userland example, not a product command and not a runtime path::
 
-    python3 examples/development/verify_work_conversion.py --project-root DIR [--pages N] [--history-pages H] [--catalog-coverage | --smoke-parity | --activate-smoke NAME]
+    python3 examples/development/verify_work_conversion.py --project-root DIR [--pages N] [--history-pages H] [--catalog-coverage | --smoke-parity | --activate-smoke NAME | --catalog-status]
 
 ``--smoke-parity`` instead checks only current smoke pin ownership and live
 catalog coverage under locks, not history conversion. See README for limits.
@@ -44,11 +44,15 @@ Success prints ``{"project": name, "checked": N, "matched": true}`` with
 ``"catalog_coverage": true`` added only when requested. ``MIZU_CONFIG`` selects
 both the root check and CLI configuration; ``PYTHONPATH`` is handled by the
 CLI helper in ``convert_work.py``.
+
+``--catalog-status`` reports retained inventory only, not parity or liveness.
 """
 from __future__ import annotations
 
-from contextlib import ExitStack, contextmanager
+from collections import Counter
+from contextlib import ExitStack
 from functools import cache
+from heapq import nsmallest
 import json
 import sqlite3
 import sys
@@ -60,7 +64,7 @@ if _EXAMPLE_DIR not in sys.path:
     sys.path.insert(0, _EXAMPLE_DIR)
 
 from convert_work import (  # noqa: E402
-    ITEM_ID, IDENTIFIER, ConversionError, bounded, canonical, chain_plan,
+    ITEM_ID, IDENTIFIER, INVENTORY_PAGE_ROWS, ConversionError, bounded, canonical, chain_plan,
     CHAIN_SEAL_REASON, bind_project_root, chain_event_version, declaration, integer,
     read_inventory, selected_config, SCHEMA_FILE, check_work_policy,
 )
@@ -108,6 +112,8 @@ def parser() -> Parser:
                       help="Transfer smoke ownership to a configured provider (isolated fixture only)")
     mode.add_argument("--catalog-coverage", action="store_true",
                       help="Also verify active catalog coverage on the quiesced project")
+    mode.add_argument("--catalog-status", action="store_true",
+                      help="Operator-only retained active inventory (no gate)")
     return gate
 
 
@@ -282,21 +288,55 @@ def retained_work(store, schema, pages, snapshot_lookup):
     return views
 
 
-@contextmanager
-def retained_catalog(root, config, schema, pages, history_pages=None):
+def retained_catalog(stack, root, config, schema, pages, history_pages, *, identity=None, records_held=False):
+    """Keep the verified observation locked until the caller closes stack."""
     history_pages = history_budget(pages, history_pages)
+    locks = root / "locks"
+    for filename in ("work-action.lock", "publication.lock"):
+        stack.enter_context(lock(locks / filename, blocking=False))
+    if not records_held:
+        stack.enter_context(project_record_lock(root, blocking=False))
+    if identity is not None and retention.project_identity(root) != identity:
+        raise ConversionError("managed project changed during catalog scan")
     snapshots = open_store(root, config, create_dirs=False)
     store = QueueStore(root, config.queues)
-    queues = root / "locks/queues.lock"
-    with lock(queues, blocking=False):
-        # Share only immutable binding facts under publication + queue locks.
-        # Indexed threads and complete history must still be read independently.
-        binding = cache(snapshots.binding)
-        with reuse_owned_locks([queues]):
-            catalog = read_catalog(store, schema, pages, binding, inspect_retained=True)
-            views = retained_work(store, schema, history_pages, binding)
-        owners = require_catalog_coverage(catalog, views)
-        yield catalog, owners
+    queues = locks / "queues.lock"
+    stack.enter_context(lock(queues, blocking=False))
+    # Share only immutable binding facts under publication + queue locks.
+    # Indexed threads and complete history must still be read independently.
+    binding = cache(snapshots.binding)
+    with reuse_owned_locks([queues]):
+        catalog = read_catalog(store, schema, pages, binding, inspect_retained=True)
+        views = retained_work(store, schema, history_pages, binding)
+    owners = require_catalog_coverage(catalog, views)
+    return catalog, owners
+
+
+def catalog_status(root, schema, pages, history_pages):
+    config = selected_config()
+    identity = retention.project_identity(root)
+    with retention.project_lifecycle_lock(config.data, root, identity), ExitStack() as stack:
+        _, owners = retained_catalog(stack, root, config, schema, pages, history_pages, identity=identity)
+        if retention.project_identity(root) != identity:
+            raise ConversionError("managed project changed during catalog scan")
+
+    blocked, held = Counter(), Counter()
+    for view in owners.values():
+        kind = (view.get("wait") or {}).get("kind")
+        if view["status"] == "blocked":
+            blocked[kind or "none"] += 1
+        elif view["status"] == "doing" and view.get("holder") and kind:
+            held[kind] += 1
+    rows = []
+    for item in nsmallest(INVENTORY_PAGE_ROWS, owners):
+        view = owners[item]
+        rows.append({"item": item, "rev": view["rev"], "status": view["status"],
+                     "holder": view.get("holder"), "kind": (view.get("wait") or {}).get("kind")})
+    overflow = len(owners) - len(rows)
+    return {"project": root.name, "catalog_status": True, "active": len(owners),
+            "blocked_by_kind": blocked, "held_doing_by_kind": held,
+            "items": rows, "overflow_count": overflow, "truncated": bool(overflow),
+            "inventory_complete": True, "liveness": "not_assessed"}
 
 
 def smoke_owner_provider(config, *, pages=MAX_PAGES, history_pages=None, staged=False):
@@ -312,14 +352,10 @@ def smoke_owner_provider(config, *, pages=MAX_PAGES, history_pages=None, staged=
         if (metadata.data != config.data or root.parent != parent
                 or (staged and not root.name.startswith(".restore-"))):
             raise Denied("Smoke catalog outside configured data root")
-        locks = root / "locks"
         try:
-            # Apply already owns records. Never wait for a writer holding an
-            # earlier lock. Keep all retained queries in one queue observation.
-            with (lock(locks / "work-action.lock", blocking=False),
-                  lock(locks / "publication.lock", blocking=False),
-                  ExitStack() as stack):
-                _, views = stack.enter_context(retained_catalog(root, config, schema, pages, history_pages))
+            # Apply already owns records; never wait for an earlier lock.
+            with ExitStack() as stack:
+                _, views = retained_catalog(stack, root, config, schema, pages, history_pages, records_held=True)
             for item, view in views.items():
                 wait = view.get("wait") or {}
                 yield item, view.get("smoke_refs", []), wait.get("smoke_refs", [])
@@ -370,7 +406,6 @@ def smoke_parity(root: Path, schema: dict, pages: int, history_pages=None, *, ac
     data = config.data
     metadata = retention.Metadata(data, budgets=retention.Budgets.from_limits(config.limits))
     identity = retention.project_identity(root)
-    locks = root / "locks"
 
     def revalidate(expected):
         if (retention.project_identity(root) != identity
@@ -385,13 +420,8 @@ def smoke_parity(root: Path, schema: dict, pages: int, history_pages=None, *, ac
         if activate is not None:
             previous, command = activation_command(stack, config, metadata, root, activate, pairs)
             revalidate(previous)
-        for filename in ("work-action.lock", "publication.lock"):
-            stack.enter_context(lock(locks / filename, blocking=False))
-        if activate is None:
-            stack.enter_context(project_record_lock(root, blocking=False))
-        if retention.project_identity(root) != identity:
-            raise ConversionError("managed project changed during smoke scan")
-        catalog, owners = stack.enter_context(retained_catalog(root, config, schema, pages, history_pages))
+        catalog, owners = retained_catalog(stack, root, config, schema, pages, history_pages,
+                                           identity=identity, records_held=activate is not None)
         pins = work_smoke_refs.collect_refs(catalog, pairs, max_refs=metadata.budgets.refs)
 
         def compare(_, item, refs, wait_refs):
@@ -445,6 +475,10 @@ def main(argv: list[str] | None = None) -> int:
         if args.smoke_parity or args.activate_smoke is not None:
             result = smoke_parity(root, schema, args.pages, history_pages, activate=args.activate_smoke)
             print(json.dumps(result, sort_keys=True))
+            return 0
+        if args.catalog_status:
+            result = catalog_status(root, schema, args.pages, history_pages)
+            print(json.dumps(result, ensure_ascii=False, sort_keys=True, allow_nan=False))
             return 0
         items = [row["id"] for row in read_inventory(name)]
         source_rows = chain_rows(root, items, schema)

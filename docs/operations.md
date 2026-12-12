@@ -705,6 +705,13 @@ cannot be combined with the read-only inventory options of `work-items`.
 The CLI is the canonical task-list reader, including for dashboards. Its pages
 come from the current-state index ([architecture](architecture.md#current-state-index)).
 
+When `smoke-ownership.json` is present (even an unsafe entry), native writes
+are frozen. `mizu status` then reports `native_source.status: frozen`, unknown
+`blocked_work` totals and `work_order.status: unavailable`. For independent
+retained inventory use the development example's
+[`--catalog-status`](../examples/development/README.md); the marker does not
+switch runtime authority.
+
 ```sh
 mizu work-items demo
 mizu work-items demo --limit 25 --cursor '<next_cursor>' --closed 10
