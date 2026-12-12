@@ -710,9 +710,12 @@ nothing here specially.
   The first write requires one verified active candidate matching the same
   view and tail in the scoped catalog. A blocked import requires a verified
   `open_request`; unheld open and worker-held doing imports without waits
-  accept `doing`. Updating held work uses its existing slot and carries the
+  accept `doing`, and a worker-held doing import with a bound delivery also
+  accepts a direct verified-snapshot `done` with no live suffix or inline
+  attestation. Updating held work uses its existing slot and carries the
   delivery binding. The write references the converted tail and requires
-  its seal to be the only work referrer under the append lock. Exact retries
+  its seal to be the only work referrer under the append lock. Terminal retries
+  match the current completion and repair catalog retirement. `doing` retries
   compare the complete transition reconstructed from that prefix, even after
   a successor. Dependency threads remain live-only. Writing the marker does
   not run the activation gate or transfer authority.

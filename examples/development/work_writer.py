@@ -2,7 +2,7 @@
 
 It appends the immutable seed, nonterminal doing/open transitions (including
 an ordinary resume from blocked), an audited done-to-open completion reopen, a
-doing-to-doing retained-snapshot delivery binding, a same-revision deadline,
+doing-to-doing retained-snapshot delivery binding, a sealed direct verified-snapshot done, a same-revision deadline,
 code-change, object-resolution, outside-fact, CI or proposal wait overlay on a
 doing item, a doing-to-blocked transition whose
 wait travels in the same message, a single transition resolving an inline
@@ -631,9 +631,11 @@ def append_completion(queue, schema: dict, *, previous: dict,
                       snapshot: dict | None = None,
                       reason: str | None = None,
                       now: str | None = None,
-                      snapshot_lookup=None, acceptance_lookup=None) -> dict:
+                      snapshot_lookup=None, acceptance_lookup=None, seal_event=None) -> dict:
     """Append one done transition carrying its completion proof inline.
 
+    A sealed adopted worker-held doing tail may close directly with a verified
+    snapshot and no live suffix; sealed closes refuse holder attestation.
     A dropped completion may be corrected by the worker with a reason;
     snapshot corrections require independently retained acceptance.
     Exactly one completion source selects the policy: ``evidence`` for holder
@@ -687,8 +689,10 @@ def append_completion(queue, schema: dict, *, previous: dict,
         raise ConversionError("previous work-item revision does not match")
     if (evidence is None) == (snapshot is None):
         raise ConversionError("completion requires exactly one proof source")
+    if seal_event is not None and (evidence is not None or actor != "worker"):
+        raise ConversionError("sealed done requires a verified snapshot")
     reason = _checked_reason(reason)
-    _check_tail(previous, previous_event_id, expected_rev)
+    _check_tail(previous, previous_event_id, expected_rev, seal_event=seal_event)
 
     body_previous = dict(previous)
     if "delivery_schema" in body_previous:
@@ -821,7 +825,7 @@ def append_completion(queue, schema: dict, *, previous: dict,
                 "verified completion snapshot verification mismatch")
     message = _append_after_tail(
         queue, item=item, rev=record["rev"], kind="transition", actor=actor,
-        previous_event_id=previous_event_id, body=body,
+        previous_event_id=previous_event_id, body=body, seal_event=seal_event,
         refs=[previous_event_id], now=record["updated_at"],
     )
     record["updated_at"] = _committed_timestamp(message)

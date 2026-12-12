@@ -713,13 +713,16 @@ pins at append, and leaves catalog membership unchanged. Before extending a
 marked sealed import it requires exactly one active candidate matching the
 replayed view and tail, with no stale or incomplete entries for that item.
 An open or worker-held doing sealed import without a wait reuses the same
-scoped proof for its first native `doing` claim: the direct seal and host
+scoped proof for its first native `doing` claim or, when the doing tail already
+carries a delivery binding, for a direct verified-snapshot `done` with no live
+suffix and no holder attestation: the direct seal and host
 tail come from `work_view.appendable_tail`, the live suffix must still be
 empty, and the ordinary tail check keeps its exact predecessor rule for all
 other calls. The claim preserves holder, delivery and pins under the same
 guarded append, authenticated exact predecessor and sole seal referrer check,
-capacity and catalog proof, refusing other holders, waits and malformed
-imports; its deterministic id makes an exact retry return the committed
+capacity and catalog proof (retiring the candidate on `done`), refusing other
+holders, waits, attested closes and malformed imports. A `doing` claim’s deterministic id
+makes an exact retry return the committed
 event even after successors.
 An exact retry can
 recover the missing result even after later successors.

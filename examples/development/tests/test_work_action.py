@@ -811,14 +811,19 @@ class WorkAction(DevelopmentWorkFixture):
         self.assertEqual(self.apply(**request), receipt)
         self.assertNotIn("delivery", self.call(action="read", item=unbound))
 
-    def test_verified_done(self):
-        self.install()
+    def publish_verified(self):
         snapshots = self.project.snapshots
         first = snapshots.get()
         proof = dict(passed=True, code_digest=first["code_digest"])
         verified = snapshots.create(snapshots.capture_files(self.project.workspace), goal="Goal",
                                     state="", run="next", outcome="wait", summary="Next", verification=proof)
         snapshots.publish(verified)
+        return first, verified, proof
+
+    def test_verified_done(self):
+        self.install()
+        snapshots = self.project.snapshots
+        first, verified, proof = self.publish_verified()
         create = dict(CREATE, scope="original")
         seed = self.apply(**create)
         item = seed["item"]
@@ -2362,6 +2367,40 @@ print((root / 'response').read_text())
         before = self.messages()
         self.assertEqual(self.call(**update), doing)
         self.assertEqual(self.messages(), before)
+
+    def test_installed_sealed_direct_done(self):
+        first, verified, proof = self.publish_verified()
+        item, request = self.imported_work("doing", bind=True)
+        done = dict(action="done", item=item, expected_rev=request["expected_rev"],
+                    snapshot_id=verified["id"])
+        before = self.messages()
+        for bad in (dict(done, snapshot_id=first["id"]),
+                    dict(done, expected_rev=request["expected_rev"] + 1),
+                    dict(done, evidence=dict(statement="checked")),
+                    dict(done, snapshot_id="0" * 64)):
+            with self.subTest(bad=bad):
+                with self.assertRaises((Denied, ValueError, convert_work.ConversionError)):
+                    self.call(**bad)
+        self.assertEqual(self.messages(), before)
+        with patch.object(self.project.snapshots, "binding",
+                          return_value=dict(verified, verification=dict(passed=True, code_digest="0" * 64))):
+            with self.assertRaises((Denied, ValueError, convert_work.ConversionError)):
+                self.apply(**done)
+        self.assertEqual(self.messages(), before)
+        receipt = self.call(**done)
+        self.assertEqual((receipt["status"], receipt["rev"]), ("done", request["expected_rev"] + 1))
+        self.assertEqual(receipt["event"], work_writer._message_id(item, receipt["rev"], "transition"))
+        body = self.messages()[-1]["body"]
+        self.assertEqual(work_view.checked_completion_bundle(body)["verification"], proof)
+        self.assertEqual(self.call(**done), receipt)
+        self.assertEqual(self.messages(), before + [self.messages()[-1]])
+        read = self.call(action="read", item=item)
+        self.assertEqual((read["status"], read["event"], read["completion_policy"]),
+                         ("done", receipt["event"], "verified_snapshot_v1"))
+        self.assertEqual(json.loads(read["delivery"]), work_view.delivery_value(body))
+        self.assertEqual((self.catalog()["active"], self.catalog()["stale"]), ([], []))
+        self.assertEqual(len(self.project.kernel_queues.read(
+            work_catalog.RETIREMENTS_QUEUE, "host", cursor=0)["messages"]), 1)
 
     def test_doing_update_refuses_other_holder(self):
         item, request = self.imported_work("doing", actor="auditor")

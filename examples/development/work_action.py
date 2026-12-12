@@ -117,6 +117,14 @@ def live_reader(store, schema, actor, *, config, request, selected, vcs_wait, lo
                 # Newest first: exactly one seal, then only current-generation
                 # events. work_view proves its manifest and the operator link.
                 if sealed_prefix:
+                    # The seal has no holder. Check the actual converted tail
+                    # before accepting a direct completion on replay.
+                    if newer and newer["status"] == "done":
+                        if (body["status"] != "doing" or body.get("holder") != catalog.WORKER
+                                or "wait" in body or "snapshot" not in newer):
+                            raise ValueError
+                        check_done(newer, lookup, receipt, correction=False)
+                        newer = None
                     if row["id"] != convert_work.chain_message_id_v5(item, rev, body["kind"]):
                         raise ValueError
                 else:
@@ -131,15 +139,15 @@ def live_reader(store, schema, actor, *, config, request, selected, vcs_wait, lo
                             raise ValueError
                     else:
                         # The writer checks holder and wait on the replayed prefix.
-                        if newer is None and action not in ("read", "doing"):
+                        if newer is None and action not in ("read", "doing", "done"):
                             raise ValueError
                         if newer is not None:
-                            if action == "doing" and request["expected_rev"] == rev:
-                                claim_seal.update(id=row["id"], refs=row["message"]["refs"], body=body)
-                            if newer_open or newer["kind"] != "transition":
+                            if newer_open or newer["kind"] != "transition" or newer["rev"] != rev + 1:
                                 raise ValueError
-                            if (newer["status"] != "doing" or newer.get("holder") != "role:worker"
-                                    or newer["rev"] != rev + 1):
+                            if newer["status"] == "doing" and newer.get("holder") == catalog.WORKER:
+                                if action == "doing" and request["expected_rev"] == rev:
+                                    claim_seal.update(id=row["id"], refs=row["message"]["refs"], body=body)
+                            elif newer["status"] != "done" or status != "doing":
                                 raise ValueError
                     if config is None or smoke_retention._marker_name(
                             smoke_retention.Metadata(config.data), store.root) not in config.smoke_ownership:
@@ -1110,9 +1118,11 @@ def apply(store, schema, actor, request, *, snapshots=None, config=None, observa
                     expected_rev=current["rev"], reason=request.get("reason"))
         if action in ("doing", "open", "dropped") and work_open_requests.is_request_transition(row, body):
             tail["replayed_open"] = row
-        if action == "doing" and thread.get("seal_event") is not None:
+        if thread.get("seal_event") is not None and action in ("doing", "done"):
             if not claim_seal:
                 require_sealed_activation(store, schema, thread, row["id"], facts)
+                if action == "done" and "evidence" in request:
+                    raise ValueError
             tail["seal_event"] = thread["seal_event"]
         overlay = body["kind"] == "wait"
         if action in ("doing", "open") or action in work_view.TERMINAL:
