@@ -852,6 +852,74 @@ print((root / 'response').read_text())
             self.assertEqual(facts["reason"], "é" * 4000)
             self.assertIs(facts["reason_truncated"], size > 4000)
 
+    def test_resolve_publication_supersession(self):
+        self.install()
+        granted = self.file.read_text().replace('"driver_tools"', '"driver_tools", "vcs_read"', 1)
+        enabled = granted.replace('ci_branch = ""', 'ci_branch = "topic"') + DECLARATION
+        self.file.write_text(enabled)
+        self.config = load(self.file)
+        self.project = Project(self.config, self.project.name)
+        snapshots = self.project.snapshots
+        first = snapshots.get()
+        item = self.apply(**CREATE, scope="feature")["item"]
+        self.apply(action="doing", item=item, expected_rev=1)
+        self.apply(action="bind", item=item, expected_rev=2, snapshot_id=first["id"])
+        blocked = self.call(action="blocked", item=item, expected_rev=3, snapshot_id=first["id"], checks=["build"])
+        resolve = dict(action="resolve", item=item, expected_rev=4, expected_event=blocked["event"])
+        before = self.messages()
+
+        def publish(run):
+            (self.project.workspace / "app.py").write_text(f"VALUE = {run}\n")
+            snap = snapshots.create(snapshots.capture_files(self.project.workspace), goal="Goal",
+                                    state="", run=str(run), outcome="wait", summary="change")
+            snapshots.publish(snap)
+            return dict(snapshot_id=snap["id"], code_digest=snap["code_digest"])
+
+        conflict, _ = self.record_ci(item, self.publication())
+        replacement = publish(8)
+        outcome = host_records.write_publisher(
+            self.project, kind=KIND, subject=dict(snapshot_id=first["id"], code_digest=first["code_digest"]),
+            payload=dict(outcome="superseded", replacement=replacement))
+        with self.assertRaises(convert_work.ConversionError):  # conflicting terminal sources
+            self.apply(**resolve)
+        conflict.unlink()
+        with self.assertRaises(Denied):  # decision alone is not a receipt
+            self.call(**resolve)
+        receipt = self.publication()
+        self.assertEqual(before, self.messages())
+        result = self.call(**resolve)
+        row = self.messages()[-1]
+        self.assertEqual(row["refs"], [blocked["event"]])
+        body = row["body"]
+        self.assertEqual(work_view.checked_proof_bundle(body)["evidence"], dict(
+            replacement, publication_id=receipt["publication_id"], receipt_digest=digest(canonical(receipt)),
+            source_digest=outcome["record_digest"]))
+        policy = self.config.queues["work"]
+        self.assertIn(replacement["snapshot_id"], policy.reference_ids(body))
+        self.assertIn(receipt["publication_id"], policy.reference_ids(body, publications=True))
+        self.assertEqual(body["delivery"], before[-1]["body"]["delivery"])
+        # The same exact publisher proof cannot reopen an undelivered item.
+        other = self.apply(**dict(CREATE, idempotency_key="undelivered"))["item"]
+        self.apply(action="doing", item=other, expected_rev=1)
+        pending = self.apply(action="blocked", item=other, expected_rev=2, snapshot_id=first["id"], checks=["build"])
+        with self.assertRaises(convert_work.ConversionError):
+            self.apply(action="resolve", item=other, expected_rev=3, expected_event=pending["event"])
+        snapshots.history_index = 1
+        publish(9)
+        publish(10)
+        self.assertNotIn(replacement["snapshot_id"], snapshots._history_ids())
+        self.assertEqual(self.call(**resolve), result)
+        view = self.apply(action="read", item=item)
+        self.assertEqual((view["status"], view["holder"], view["scope"]), ("open", "role:worker", "feature"))
+        self.assertNotIn("wait", view)
+        for disabled in (enabled.replace('"driver_tools", "vcs_read"', '"driver_tools"'),
+                         enabled.replace("wake = true", "wake = false")):
+            self.file.write_text(disabled)
+            with self.assertRaises(Denied):
+                self.call(**resolve)
+        self.file.write_text(enabled)
+        self.apply(action="doing", item=item, expected_rev=5)
+
     def test_ready_publication_outcomes(self):
         self.install()
         granted = self.file.read_text().replace('"driver_tools"', '"driver_tools", "vcs_read"', 1)

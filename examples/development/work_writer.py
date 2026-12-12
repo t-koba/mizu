@@ -1168,8 +1168,8 @@ def _checked_resolution_evidence(wait: dict, evidence: object) -> dict:
 
 def append_resolution(queue, schema: dict, *, previous: dict,
                       previous_event_id: str, expected_rev: int, actor: str,
-                      evidence: dict, now: str | None = None,
-                      message_lookup=None,
+                      evidence: dict | None, now: str | None = None,
+                      message_lookup=None, snapshot_lookup=None,
                       wait_event_lookup=None) -> dict:
     """Resolve one inline blocked wait as a single open transition.
 
@@ -1178,8 +1178,10 @@ def append_resolution(queue, schema: dict, *, previous: dict,
     snapshot for code_change, the replayed terminal digest of the queue
     projection for an object subject, the exact queue and message id of the
     outside-fact observation, or {result_id, observed_at, detail} for a
-    ci/publication_ci/proposal_merged result. The writer validates shape and
-    wait binding; result truth and snapshot retention stay the store's authority
+    ci/publication_ci/proposal_merged result. For publication_ci only, None
+    requests supersession evidence from the authorized snapshot reader.
+    The writer validates shape and wait binding; result truth and snapshot
+    retention stay the store's authority
     (cross-item history was checked when the wait was written). An object wait
     cannot target its own item. For outside-fact and receipt waits the writer
     reuses the replay predicates before the first queue append, checking the
@@ -1222,11 +1224,15 @@ def append_resolution(queue, schema: dict, *, previous: dict,
     if normalized != wait:
         raise ConversionError("wait resolution does not match an exact local wait")
     wait = normalized
-    evidence = _checked_resolution_evidence(wait, evidence)
+    superseded = evidence is None and wait["kind"] == "publication_ci"
+    if superseded:
+        evidence = work_view.supersession_evidence(snapshot_lookup, previous, wait, previous_event_id)
+    else:
+        evidence = _checked_resolution_evidence(wait, evidence)
     stamp = _stamp(now)
     wait_digest = hashlib.sha256(canonical(wait)).hexdigest()
     resolution = {
-        "kind": "due", "evidence": evidence,
+        "kind": "superseded" if superseded else "due", "evidence": evidence,
         "wait_rev": expected_rev, "wait_digest": wait_digest,
         "resolved_at": stamp,
     }
@@ -1259,17 +1265,22 @@ def append_resolution(queue, schema: dict, *, previous: dict,
         previous, {"author": "role:" + actor}, body, resolution)
     work_view.check_transition_effect(previous, body)
     refs = [previous_event_id]
-    if wait["kind"] == "code_change":
+    if superseded:
+        body.update(snapshot=evidence["snapshot_id"], publication_id=evidence["publication_id"])
+    elif wait["kind"] == "code_change":
         # The queue retains declared digest fields, not nested proof evidence.
         body["snapshot"] = evidence["snapshot_id"]
     elif wait["kind"] == "outside_fact":
         refs.append(evidence["message_id"])
     elif wait["kind"] in ("ci", "publication_ci", "proposal_merged"):
         refs.append(evidence["result_id"])
+    guard = {}
     if wait["kind"] in ("outside_fact", "ci", "publication_ci", "proposal_merged"):
         existing = _existing_live_event(
             queue, item, record["rev"], "transition", actor)
-        if existing is None:
+        if superseded and existing is None:
+            guard = _tail_guard(queue, previous_event_id, actor)
+        if existing is None or superseded:
             holder = "role:" + actor
             if wait_event_lookup is not None:
                 try:
@@ -1301,7 +1312,10 @@ def append_resolution(queue, schema: dict, *, previous: dict,
             def _verify_wait_resolution(wait_arg, bundle_arg, row_arg,
                                         wait_event_arg) -> None:
                 kind = wait_arg.get("kind")
-                if kind in ("ci", "publication_ci", "proposal_merged"):
+                if superseded:
+                    if work_view.delivery_value(wait_event_arg["body"]) != record["delivery"]:
+                        raise ConversionError("publication delivery mismatch")
+                elif kind in ("ci", "publication_ci", "proposal_merged"):
                     work_view.check_wait_result_resolution(
                         wait_arg, bundle_arg, wait_event_arg, row_arg,
                         message_lookup=message_lookup)
@@ -1333,7 +1347,7 @@ def append_resolution(queue, schema: dict, *, previous: dict,
     message = queue.append(
         "work", body, "role:" + actor, refs=refs,
         id=_message_id(item, record["rev"], "transition"),
-        now=record["updated_at"],
+        now=record["updated_at"], **guard,
     )
     record["updated_at"] = _committed_timestamp(message)
     record["wait_resolution"] = {**resolution,

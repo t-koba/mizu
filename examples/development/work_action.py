@@ -350,6 +350,23 @@ class StatusRead:
     target: dict
 
 
+@dataclass
+class SnapshotFacts:
+    store: QueueStore
+    snapshots: object
+    config: object
+
+    def __call__(self, key):
+        return self.snapshots.binding(key)
+
+    def supersession(self, blocked, wait, event):
+        reader = recorded_ci_reader(self.store, self.snapshots, self.config)
+        if reader is None:
+            raise Denied("Publication reader unavailable")
+        row = dict(id=blocked["item"], rev=blocked["rev"], holder=blocked["holder"])
+        return reader(row, wait, event, delivery=work_view.delivery_value(blocked))
+
+
 def recorded_ci_reader(store, snapshots, config):
     if "vcs_read" not in config.roles["worker"].capabilities:
         return None
@@ -357,7 +374,7 @@ def recorded_ci_reader(store, snapshots, config):
                              publication_evidence=config.publication_evidence)
     keys = ci_waits._receipt_keys(source)
 
-    def read(row, wait, event, *, pin=False, observation=None):
+    def read(row, wait, event, *, pin=False, observation=None, delivery=None):
         if row["holder"] != catalog.WORKER or wait["kind"] not in ("ci", "publication_ci"):
             raise ValueError
         if wait["kind"] == "publication_ci":
@@ -370,6 +387,21 @@ def recorded_ci_reader(store, snapshots, config):
             store._grant(CI_REFS, catalog.WORKER, write=True)
         key = pin_key(store, CI_REFS, event)
         body = pinned(store, CI_REFS, key, event)
+        if delivery is not None:
+            # A publisher replacement may itself be unpublished. Require both
+            # the authenticated decision and its exact branch receipt.
+            if (body is not None or not native or native["kind"] != "publication_outcome"
+                    or native["outcome"]["outcome"] != "superseded"):
+                raise Denied("Expected publisher supersession")
+            replacement = native["outcome"]["replacement"]
+            snapshots.require_descendant(delivery["snapshot_id"], replacement["snapshot_id"])
+            resolved = ci_waits._resolved(source, wait, replacement, receipt_keys=keys)
+            if resolved is None:
+                raise Denied("Replacement publication unavailable")
+            receipt = Publication.read_receipt(store.root, resolved["publication_id"])
+            return dict(replacement, publication_id=resolved["publication_id"],
+                        receipt_digest=digest(work_writer.canonical(receipt)),
+                        source_digest=native["source_digest"])
         if not pin and body is None:
             if native and native.get("snapshot_relation") == "strict_descendant" and not config.vcs["ci_wait_descendants"]:
                 return None
@@ -505,7 +537,7 @@ def ready_rows(store, schema, view, snapshots, config, result):
         view, role=catalog.WORKER, local_report=True,
         capacity_limit=capacity_limit(config, "worker"),
         queue_query=catalog_query(store), schema=schema, queue_declarations=store.queues,
-        snapshot_lookup=snapshots.binding, message_lookup=catalog_lookup(store),
+        snapshot_lookup=SnapshotFacts(store, snapshots, config), message_lookup=catalog_lookup(store),
         current_snapshot_id=current, current_time=now(), writer_roles=wait_writer_roles(config, project.roles),
         local_ci_due=(lambda *args: ci(*args) is not None) if ci else None,
         ci_budget=policy["ready_ci_budget"],
@@ -529,7 +561,7 @@ def discover(store, schema, actor, request, snapshots, config):
         raise ValueError
     for name in (work_view.QUEUE, *CATALOG_QUEUES):
         store._grant(name, principal, write=False)
-    view = catalog.project_catalog(catalog_query(store), schema, snapshot_lookup=snapshots.binding,
+    view = catalog.project_catalog(catalog_query(store), schema, snapshot_lookup=SnapshotFacts(store, snapshots, config),
                                    message_lookup=catalog_lookup(store), include_tail_event=True)
     result = dict(scope="catalog_only", stale_count=len(view["stale"]), gap_count=len(view["incomplete"]))
     if request["action"] == "ready":
@@ -568,11 +600,15 @@ def resolve(store, schema, request, thread, query, snapshots, facts):
         raise ValueError
     if retry:
         # Retry the proved transition, not today's (possibly different) observation.
-        if work_view.parsed_wait(body["wait"], schema)["kind"] in VCS_WAITS:
+        if (work_view.parsed_wait(body["wait"], schema)["kind"] in VCS_WAITS
+                and "source_digest" not in current["wait_resolution"]["evidence"]):
             raise ValueError
         return {"message": thread["events"][-1][0]}
     kind = current["wait"]["kind"]
     item = current["item"]
+    if kind == "publication_ci":
+        return work_writer.append_resolution(store, schema, previous=current, previous_event_id=event,
+                                             expected_rev=rev, actor="worker", evidence=None, **facts)
     if kind == "object_resolved":
         plan = build_object_wait_resolution(query, item, schema, **facts)
     elif kind == "code_change":
@@ -662,7 +698,7 @@ def apply(store, schema, actor, request, *, snapshots=None, config=None, observa
         return acceptance.get(store.root, key)
 
     # Replay checks exact manifests, not the mutable publication window.
-    lookup = snapshots.binding if snapshots is not None else None
+    lookup = SnapshotFacts(store, snapshots, config) if snapshots is not None else None
     query = live_reader(store, schema, actor, request=request, selected=item, vcs_wait=vcs_wait,
                         lookup=lookup, receipt=receipt)
     facts = dict(snapshot_lookup=lookup, message_lookup=catalog_lookup(store))

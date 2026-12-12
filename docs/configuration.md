@@ -25,8 +25,9 @@ configs using that policy must add `query_indexes = ["item"]` to
 `[queues.work]` and retain `snapshot_refs = ["snapshot", "delivery.snapshot_id", "wait.snapshot_id?", "kind=wait:body.snapshot_id?"]`
 for snapshot GC protection, including historical bindings and inline or held
 publication CI waits. Also set
-`publication_refs = ["wait.publication_id", "kind=wait:body.publication_id"]`
-for receipt retention. All three lists default empty; see [queue declarations](kernel.md) for syntax and writer obligations. A queue may
+`publication_refs = ["publication_id", "wait.publication_id", "kind=wait:body.publication_id"]`
+and declare `publication_id = {type = "digest"}` in `[queues.work.schema]`
+for receipt retention, including publication supersessions. All three lists default empty; see [queue declarations](kernel.md) for syntax and writer obligations. A queue may
 also declare an optional `delivery_audit` table mapping one auditor principal
 to a list of delivery-target principals for `queue_query`'s `deliveries`
 relation (for example `[queues.work.delivery_audit]` with

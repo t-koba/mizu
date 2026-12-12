@@ -506,7 +506,8 @@ assigns ``role:worker``, ``blocked`` retains the existing holder or assigns
 ``role:worker``, and ordinary open or terminal transitions release the holder.
 An evidenced ``mizu:wait-resolution-v1`` transition is the sole exception: it
 reopens a blocked revision for its current holder. Live evidence must match a
-trusted snapshot/message lookup (including a host result or its bound tombstone
+trusted snapshot/message lookup (publisher supersession requires an authenticated
+``snapshot_lookup.supersession`` reader; other result waits require a host result or its bound tombstone
 for the exact current wait event) or the exact terminal projection that is the
 target's last validated state before the resolution sequence: the selected
 ``rev``/``state``/``digest`` of a fully replayed target history proven complete
@@ -1382,6 +1383,23 @@ def record_state(timeline: list | None, rev: int, state: str, digest: str | None
         timeline.append((rev, state, digest, seq))
 
 
+def supersession_evidence(snapshot_lookup, blocked, wait, event):
+    """Read the publisher decision and exact receipt, never a caller projection."""
+    delivery = delivery_value(blocked)
+    if not delivery or blocked["status"] != "blocked" or wait["kind"] != "publication_ci":
+        raise ConversionError("publication supersession requires a delivered block")
+    try:
+        evidence = snapshot_lookup.supersession(blocked, wait, event)
+    except Exception:
+        raise ConversionError("publication supersession unavailable") from None
+    if (not isinstance(evidence, dict) or set(evidence) != {
+            "snapshot_id", "code_digest", "publication_id", "receipt_digest", "source_digest"}
+            or not all(is_digest(value) for value in evidence.values())
+            or evidence["code_digest"] in (wait["code_digest"], delivery["code_digest"])):
+        raise ConversionError("publication does not supersede wait and delivery")
+    return evidence
+
+
 def checked_wait_resolution(current: dict, row: dict, body: dict,
                             verify_resolution=None, *, wait_event: dict | None = None) -> dict | None:
     """Verify a live resolution's exact wait binding and bounded evidence bundle."""
@@ -1419,6 +1437,12 @@ def checked_wait_resolution(current: dict, row: dict, body: dict,
             raise ConversionError("live wait resolution was not authored by its holder")
         if verify_resolution is None:
             raise ConversionError("live wait resolution verifier is unavailable")
+        if wait.get("kind") == "publication_ci" and "source_digest" in evidence:
+            if (not wait_event or row.get("refs") != [wait_event["id"]] or "wait" in body
+                    or body.get("snapshot") != evidence.get("snapshot_id")
+                    or body.get("publication_id") != evidence.get("publication_id")
+                    or any(body.get(k) != current.get(k) for k in ("delivery", "smoke_refs"))):
+                raise ConversionError("publication supersession binding mismatch")
         verify_resolution(wait, bundle, row, wait_event)
     return bundle
 
@@ -1775,6 +1799,10 @@ def replay_item(events: list[tuple[dict, dict]], schema: dict,
             if resolution is not None:
                 for name in ("reason", "proof", "proof_bundle"):
                     replacement.pop(name, None)
+                if "source_digest" in resolution["evidence"]:
+                    # Retention pins belong to the event, not the reopened work.
+                    replacement.pop("snapshot", None)
+                    replacement.pop("publication_id", None)
                 replacement["wait_resolution"] = resolution
             inline_wait = (parsed_wait(body.get("wait"), schema)
                            if "wait" in body else None)
@@ -2111,6 +2139,10 @@ def _replay(messages, schema: dict, *, snapshot_lookup: FactLookup | None,
         evidence = bundle["evidence"]
         kind = wait.get("kind")
         refs = resolution_row.get("refs", [])
+        if kind == "publication_ci" and "source_digest" in evidence:
+            if evidence != supersession_evidence(snapshot_lookup, wait_event["body"], wait, wait_event["id"]):
+                raise ConversionError("publication supersession proof mismatch")
+            return
         if kind in ("ci", "publication_ci", "proposal_merged"):
             check_wait_result_resolution(wait, bundle, wait_event, resolution_row,
                                          message_lookup=message_lookup)
@@ -4053,8 +4085,20 @@ def main(argv: list[str] | None = None) -> int:
             config = load(Path(config_path) if config_path else platform.default_config_file())
             return Project(config, args.project, read_only=True)
 
-        snapshot_lookup = lambda key: fact_project().snapshots.binding(key)
         actor = "operator"
+
+        def snapshot_lookup(key):
+            return fact_project().snapshots.binding(key)
+
+        def supersession(blocked, wait, event):
+            from work_action import CI_REFS, SnapshotFacts
+
+            project = fact_project()
+            project.kernel_queues._grant(CI_REFS, actor, write=False)
+            return SnapshotFacts(project.kernel_queues, project.snapshots, project.config).supersession(
+                blocked, wait, event)
+
+        snapshot_lookup.supersession = supersession
 
         message_lookup = lambda key: fact_project().kernel_queues.message(key, actor, no_recovery=True)
         queue_query = lambda request: _operator_query(fact_project().kernel_queues, request)

@@ -863,9 +863,10 @@ nothing here specially.
 
     Every replay, including dependency histories and cleared waits, requires
     the grant and revalidates the receipt and stored binding. Keep
-    `publication_refs = ["wait.publication_id", "kind=wait:body.publication_id"]`
+    `publication_refs = ["publication_id", "wait.publication_id", "kind=wait:body.publication_id"]`
     on `work` for **all** writers, including the external publication CLI. The
-    installed driver requires both paths. Inline and separate wait messages
+    installed driver requires all three paths and the optional digest field
+    `publication_id` on the work schema. Resolution and wait messages
     pin exact receipts until their bodies are removed. Size `[publication_evidence]`
     for retained history; incomplete discovery skips retirement. This cannot
     recover evidence lost before enabling the declarations. Missing, retired,
@@ -918,7 +919,19 @@ nothing here specially.
   preserving holder, scope and delivery. The event references the block and
   any outside message; `snapshot` pins a changed manifest for replay. Keep
   source messages and grants available. Missing or ambiguous evidence, stale
-  pins, doing overlays, deadlines, CI and proposal waits are refused.
+  pins, doing overlays, deadlines, CI results and proposal waits are refused.
+
+  For blocked `publication_ci`, resolution requires a delivery binding,
+  worker `vcs_read` and `work_ci_refs` read access, the configured CI branch,
+  and a wake-enabled publisher `superseded` record for the exact wait snapshot.
+  The replacement must have a unique local publication receipt on that branch,
+  descend strictly from **both** the wait and delivery snapshots and change
+  code relative to both. Refusal, conflicting terminal observations or incomplete
+  proof cannot resolve. The transition clears the wait, not the delivery;
+  it retains the replacement manifest and receipt independently of rolling
+  history. Replay rechecks the source, grants, ancestry and receipt. No host
+  result, acknowledgement, native transition or CI request is written.
+
   Retry the same request while that resolution remains current to recover
   its receipt without selecting new evidence. `manual` refuses `resolve`,
   including retries, but does not restrict ordinary transitions.

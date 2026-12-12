@@ -233,6 +233,15 @@ open transition releases the holder. Replay verifies only these live proofs:
   who sent it and when it was available, not independent truth of the outside
   fact. A role-authored proposal may prompt reevaluation, but does not establish
   an outside fact.
+- `publication_ci` publisher supersession: exact evidence `{snapshot_id,
+  code_digest, publication_id, receipt_digest, source_digest}` (64-hex identities).
+  The sole ref is the inline blocked event. `snapshot` and `publication_id`
+  repeat the replacement and receipt pins for retention. Replay reads the
+  authenticated publisher outcome for the exact wait and compares its record
+  digest and replacement, validates the branch receipt and its canonical digest,
+  and proves strict ancestry and changed code from both wait and delivery.
+  The wait clears; holder, scope, smoke refs and delivery stay unchanged.
+  No status check or host-authored queue result substitutes for that proof.
 - `ci`, `publication_ci`, `proposal_merged`: exact evidence
   `{result_id, observed_at, detail}` from the [host result](#work_wait_results).
   `detail` is the parsed canonical object, not its JSON string. The compact
