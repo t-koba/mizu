@@ -3045,7 +3045,7 @@ _OPEN_REQUEST_QUERY_FIELDS = frozenset({
 })
 
 
-def _optional_open_request_message(message_lookup: FactLookup, message_id: str) -> dict | None:
+def optional_message(message_lookup: FactLookup, message_id: str) -> dict | None:
     try:
         return message_lookup(message_id)
     except Denied as exc:
@@ -3072,7 +3072,7 @@ def _open_request_result(request: dict, thread: dict | None,
                          message_lookup: FactLookup) -> tuple[str, str, dict | None]:
     """Read and validate the deterministic result for one exact request."""
     result_id = work_open_requests.result_id(request["id"])
-    result = _optional_open_request_message(message_lookup, result_id)
+    result = optional_message(message_lookup, result_id)
     result_state, summary = _summarize_open_request_result(request, thread, result)
     return result_id, result_state, summary
 
@@ -3083,7 +3083,7 @@ def open_request_result_report(request_id: str, queue_query: QueueQuery, schema:
     """Inspect one exact live request and its deterministic result without consumption."""
     if message_lookup is None:
         raise ConversionError("open request message lookup is unavailable")
-    request = _optional_open_request_message(message_lookup, request_id)
+    request = optional_message(message_lookup, request_id)
     if not isinstance(request, dict) or request.get("id") != request_id:
         raise ConversionError("open request is missing or unavailable")
     body = work_open_requests.check_request(request)
@@ -3192,7 +3192,7 @@ def open_requests_report(item: str, queue_query: QueueQuery, schema: dict,
         if body["item"] != item:
             raise ConversionError("open request query row is outside the exact item scope")
         result_id = work_open_requests.result_id(request["id"])
-        result = _optional_open_request_message(message_lookup, result_id)
+        result = optional_message(message_lookup, result_id)
         requests.append((request, body, row, result_id, result))
 
     thread = project_thread(queue_query, item, schema,
@@ -4104,12 +4104,7 @@ def main(argv: list[str] | None = None) -> int:
             from work_catalog import project_catalog
 
             def catalog_message_lookup(key):
-                try:
-                    return fact_project().kernel_queues.message(key, actor, no_recovery=True)
-                except Denied as exc:
-                    if exc.args == (f"No message {key}",):
-                        return None
-                    raise
+                return optional_message(message_lookup, key)
 
             catalog = project_catalog(
                 queue_query, schema, item=args.item, page_limit=pages,

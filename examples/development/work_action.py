@@ -14,13 +14,15 @@ if __name__ == "__main__":
 
 from mizu import acceptance, ci_waits, proposal_waits
 from mizu.config import load
+from mizu.errors import Denied
 from mizu.fs import identifier, lock
 from mizu.kernel.drivers import _loads, validate_request
 from mizu.kernel.queue_query import query_queue
-from mizu.kernel.queues import QueueStore, parse_queues
+from mizu.kernel.queues import QueueStore, allows_authority, parse_queues
 from mizu.project import ProjectSettings
 from mizu.snapshot import open_store
 import convert_work
+import work_catalog as catalog
 from work_outside_fact_liveness import LIVE_AUTHORS, outside_fact_queue_supported
 import work_view
 import work_writer
@@ -119,7 +121,7 @@ def live_reader(store, schema, actor, *, action, selected, vcs_wait):
             elif status not in ("open", "doing"):
                 if newer or item != selected or status not in ("done", "dropped"):
                     raise ValueError
-                if action not in ("read", "create") and not (status == action == "done"):
+                if action not in ("read", "create") and status != action:
                     raise ValueError
                 if status == "dropped" and (not work_writer._checked_reason(body.get("reason"))
                                             or {"proof", "proof_bundle", "snapshot"}.intersection(body)):
@@ -162,6 +164,80 @@ def read_event(thread, request, schema, lookup):
     return facts
 
 
+CATALOG_QUEUES = (catalog.QUEUE, catalog.ACTIVATIONS_QUEUE, catalog.ABORTS_QUEUE, catalog.RETIREMENTS_QUEUE)
+
+
+def catalog_access(store, principal, *, creating):
+    if principal != catalog.WORKER:
+        raise ValueError
+    store._grant(work_view.QUEUE, principal, write=True)
+    writes = (catalog.QUEUE, catalog.ACTIVATIONS_QUEUE) if creating else (catalog.RETIREMENTS_QUEUE,)
+    remove = catalog.ACTIVATIONS_QUEUE if creating else catalog.QUEUE
+    for name in CATALOG_QUEUES:
+        policy = store._grant(name, principal, write=False)
+        if name in writes:
+            store._grant(name, principal, write=True)
+        if name == remove and not allows_authority(policy.remove, principal, principal):
+            raise Denied(f"{principal} may not remove {name}")
+
+
+def catalog_lookup(store):
+    def lookup(key):
+        return store.message(key, catalog.WORKER)
+
+    return lambda key: work_view.optional_message(lookup, key)
+
+
+def update_catalog(store, schema, item, lookup, *, seed=None, thread=None):
+    """Under the action lock, activate an exact seed or retire a closed item."""
+    def query(args):
+        return query_queue(store, actor=catalog.WORKER, **args)
+
+    message = catalog_lookup(store)
+    facts = dict(snapshot_lookup=lookup, message_lookup=message)
+    committed = None
+    if seed is not None:
+        if thread is None:
+            chunks, candidate, event = catalog.activation_writes(query, seed, schema, message_lookup=message)
+            for chunk in chunks:
+                store.append(**chunk, actor=catalog.WORKER)
+            plan = catalog.recover_activation(query, schema, item, **facts)
+            if not plan or plan["writes"] != (*chunks, candidate, event):
+                raise ValueError
+            store.append(**candidate, actor=catalog.WORKER)
+        # QueueStore compares the complete immutable request even on retries.
+        committed = store.append(**seed, actor=catalog.WORKER)
+    plan = catalog.recover_activation(query, schema, item, **facts)
+    if plan:
+        # Never execute a saved work write or an abort cleanup here.
+        event_id = work_writer._message_id(item)
+        candidate_id = catalog.catalog_id(item, event_id)
+        owned = {catalog.activation_chunk_id(candidate_id, event_id, part)
+                 for part in range(catalog.MAX_PARTS)}
+        if not plan["remove"] or any(row["id"] not in owned for row in plan["remove"]):
+            raise ValueError
+        for write in plan["writes"]:
+            if write["queue"] != catalog.QUEUE or write["id"] != candidate_id:
+                raise ValueError
+            store.append(**write, actor=catalog.WORKER)
+        for removal in plan["remove"]:
+            store.remove(removal["id"], catalog.WORKER)
+    if seed is not None and (not thread or thread["item"]["status"] not in work_view.TERMINAL):
+        if thread and not plan:
+            # A seed committed before catalog integration may lack a candidate.
+            candidate = catalog.existing_candidate_write(query, schema, item, **facts)
+            store.append(**candidate, actor=catalog.WORKER)
+        return committed
+    view = catalog.project_catalog(query, schema, item=item, **facts)
+    if view["active"] or view["incomplete"]:
+        raise ValueError
+    if view["stale"]:
+        receipt = catalog.retirement_write(query, schema, item, **facts)
+        store.append(**receipt, actor=catalog.WORKER)
+        store.remove(receipt["body"]["candidate"], catalog.WORKER)
+    return committed
+
+
 def apply(store, schema, actor, request, *, snapshots=None, config=None):
     action = request["action"]
     if action == "create":
@@ -169,7 +245,10 @@ def apply(store, schema, actor, request, *, snapshots=None, config=None):
             raise ValueError
         key = convert_work.text_field(request["idempotency_key"], "key", limit=128)
         title = convert_work.text_field(request["title"], "title", limit=convert_work.MAX_TITLE)
-        item = work_writer._item_id(actor, key)
+        _, seed = work_writer.seed_request(
+            schema, actor=actor, idempotency_key=key, title=title,
+            description=request.get("description"), origin=request.get("origin"), scope=request.get("scope"))
+        item = seed["body"]["item"]
     else:
         fields = {"action", "item", "expected_rev", "reason"}
         if action == "read":
@@ -192,8 +271,8 @@ def apply(store, schema, actor, request, *, snapshots=None, config=None):
             raise ValueError
         item = request["item"]
 
-    if action == "done":
-        store._grant(work_view.QUEUE, "role:" + actor, write=True)
+    if action in ("create", "done", "dropped"):
+        catalog_access(store, "role:" + actor, creating=action == "create")
 
     def vcs_wait(value, *, stored=False):
         if config is None or "vcs_read" not in config.roles[actor].capabilities:
@@ -220,21 +299,21 @@ def apply(store, schema, actor, request, *, snapshots=None, config=None):
     query = live_reader(store, schema, actor, action=action, selected=item, vcs_wait=vcs_wait)
     thread = work_view.project_thread(query, item, schema, snapshot_lookup=lookup)
 
-    if thread and thread["item"]["status"] == "done":
+    if thread and thread["item"]["status"] in work_view.TERMINAL:
         row, body = thread["events"][-1]
-        if thread["events"][-2][1].get("holder") != row["author"]:
-            raise ValueError
-        check_done(body, lookup, receipt)
-        if action == "done":
+        if body["status"] == "done":
+            if thread["events"][-2][1].get("holder") != row["author"]:
+                raise ValueError
+            check_done(body, lookup, receipt)
+        if action == body["status"]:
             if (type(request["expected_rev"]) is not int or request["expected_rev"] != body["rev"] - 1
-                    or request["snapshot_id"] != body["snapshot"]
+                    or (action == "done" and request["snapshot_id"] != body["snapshot"])
                     or request.get("reason") != body.get("reason")):
                 raise ValueError
-            return dict(item=item, rev=body["rev"], status="done", event=row["id"])
+            update_catalog(store, schema, item, lookup)
+            return dict(item=item, rev=body["rev"], status=action, event=row["id"])
     if action == "create":
-        result = work_writer.append_seed(
-            store, schema, actor=actor, idempotency_key=key, title=title,
-            description=request.get("description"), origin=request.get("origin"), scope=request.get("scope"))
+        result = {"message": update_catalog(store, schema, item, lookup, seed=seed, thread=thread)}
     else:
         if not thread:
             raise ValueError
@@ -336,6 +415,8 @@ def apply(store, schema, actor, request, *, snapshots=None, config=None):
         else:
             result = work_writer.append_transition(store, schema, **tail, status=action,
                                                    scope=request.get("scope"))
+    if action in work_view.TERMINAL:
+        update_catalog(store, schema, item, lookup)
     message = result["message"]
     return {"item": item, "rev": message["body"]["rev"], "status": message["body"]["status"],
             "event": message["id"]}
@@ -353,7 +434,8 @@ def main(envelope):
     driver = config.drivers["work_action"]
     policy = config.queues["work"]
     installed = tomllib.loads(convert_work.SCHEMA_FILE.read_text(encoding="utf-8"))["queues"]
-    required = parse_queues(installed)["work"]
+    declared = parse_queues(installed)
+    required = declared["work"]
     if (root != Path(context["project_root"]) or root.resolve(strict=True) != root
             or not (root / "project.toml").is_file()
             or driver.tool.roles != ("worker",)
@@ -364,6 +446,13 @@ def main(envelope):
             or policy.fields != required.fields):
         raise ValueError
     validate_request(driver, envelope["request"])
+    if envelope["request"]["action"] in ("create", "done", "dropped"):
+        for name in CATALOG_QUEUES:
+            actual, expected = config.queues[name], declared[name]
+            if (actual.fields != expected.fields
+                    or not set(expected.query_indexes).issubset(actual.query_indexes)
+                    or not set(expected.query_live_indexes).issubset(actual.query_live_indexes)):
+                raise ValueError
     locks = root / "locks"
     with lock(locks / "work-action.lock"), lock(locks / "publication.lock"):
         return apply(QueueStore(root, config.queues), installed["work"]["schema"],

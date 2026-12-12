@@ -13,6 +13,8 @@ with patch.object(sys, "path", [str(ROOT / "tests"), str(DEV), *sys.path]):
     from support import DevelopmentWorkFixture
     import convert_work
     import work_action
+    import work_catalog
+    import work_ready
     import work_view
     import work_writer
 
@@ -29,6 +31,102 @@ CREATE = dict(action="create", title="Test", idempotency_key="one")
 
 
 class WorkAction(DevelopmentWorkFixture):
+    def setUp(self):
+        super().setUp()
+        policy = (DEV / "queues.toml").read_text()
+        self.file.write_text(self.file.read_text() + policy[policy.index("[queues.work_catalog]"):
+                                                           policy.index("[queues.work_lineage]")])
+        self.config = load(self.file)
+        self.project = Project(self.config, self.project.name)
+
+    def catalog(self):
+        return work_catalog.project_catalog(
+            lambda args: query_queue(self.project.kernel_queues, actor="role:worker", **args),
+            convert_work.declaration(), snapshot_lookup=self.project.snapshots.binding,
+            message_lookup=work_action.catalog_lookup(self.project.kernel_queues), include_tail_event=True)
+
+    def test_active_discovery(self):
+        self.install()
+        seed = self.call(**CREATE)
+        item = seed["item"]
+        catalog = self.catalog()
+        self.assertEqual([row["tail_event"] for row in catalog["active"]], [seed["event"]])
+        ready = work_ready.project_ready(catalog, role="role:worker", capacity_limit=1)
+        self.assertEqual([row["id"] for row in ready["items"]], [item])
+        self.apply(action="doing", item=item, expected_rev=1)
+        wait = self.call(action="wait", item=item, expected_rev=2, deadline="2040-01-01T00:00:00Z")
+        catalog = self.catalog()
+        held, = catalog["active"]
+        self.assertEqual(held["tail_event"], wait["event"])
+        self.assertEqual(held["view"]["wait"]["kind"], "deadline")
+        due = work_ready.project_ready(catalog, role="role:worker", capacity_limit=1,
+                                       current_time="2041-01-01T00:00:00Z")
+        self.assertEqual(due["items"][0]["wait"], held["view"]["wait"])
+        self.apply(action="open", item=item, expected_rev=2, expected_event=wait["event"])
+        self.call(action="dropped", item=item, expected_rev=3, reason="obsolete")
+        self.assertEqual(self.call(**CREATE), seed)
+        closed = self.catalog()
+        self.assertEqual((closed["active"], closed["stale"], closed["incomplete"]), ([], [], []))
+
+    def test_selective_create_retry(self):
+        store = self.project.kernel_queues
+        seed = work_writer.append_seed(store, convert_work.declaration(), actor="worker",
+                                       idempotency_key="one", title="Test")
+        self.assertFalse(self.catalog()["active"])
+        other = dict(CREATE, idempotency_key="other")
+        with patch.object(work_catalog, "recover_activation", side_effect=InterruptedError), \
+                self.assertRaises(InterruptedError):
+            self.apply(**other)
+        self.assertEqual(self.apply(**CREATE)["event"], seed["message"]["id"])
+        view = self.catalog()
+        self.assertEqual([entry["item"] for entry in view["active"]], [seed["item"]["id"]])
+        self.assertTrue(view["coverage_incomplete"])
+        self.apply(**other)
+        self.assertEqual(len(self.catalog()["active"]), 2)
+
+    def test_interrupted_activation_and_retirement(self):
+        store = self.project.kernel_queues
+        append = store.append
+        # Use smaller chunks to exercise split writes and split cleanup with
+        # a seed that fits the installed action's request bounds.
+        with patch.object(work_catalog, "CHUNK_CHARS", 256):
+            def interrupt(**kwargs):
+                row = append(**kwargs)
+                raise InterruptedError(row["id"])
+
+            with patch.object(store, "append", interrupt), self.assertRaises(InterruptedError):
+                self.apply(**CREATE)
+            with self.assertRaises(convert_work.ConversionError):
+                self.apply(**dict(CREATE, title="changed"))
+            self.assertFalse(self.messages())
+            self.assertTrue(self.catalog()["coverage_incomplete"])
+            remove = store.remove
+
+            def after_first(*args):
+                remove(*args)
+                raise InterruptedError
+
+            with patch.object(store, "remove", after_first), self.assertRaises(InterruptedError):
+                self.apply(**CREATE)
+            committed, = self.messages()
+            with self.assertRaises(Denied):
+                self.apply(**dict(CREATE, title="changed"))
+            seed = self.apply(**CREATE)
+            self.assertEqual(seed["event"], committed["id"])
+            self.assertEqual(self.messages(), [committed])
+            chunks = store.read(work_catalog.ACTIVATIONS_QUEUE, "host", cursor=0)["messages"]
+            self.assertGreater(len(chunks), 1)
+            self.assertTrue(all(row["removed"]["by"] == "role:worker" for row in chunks))
+        drop = dict(action="dropped", item=seed["item"], expected_rev=1, reason="obsolete")
+        with patch.object(store, "remove", side_effect=InterruptedError), self.assertRaises(InterruptedError):
+            self.apply(**drop)
+        self.assertEqual(self.catalog()["stale"][0]["completion_event"], self.messages()[-1]["id"])
+        with self.assertRaises(ValueError):
+            self.apply(**dict(drop, reason="changed"))
+        self.apply(**drop)
+        self.assertFalse(self.catalog()["stale"])
+        self.assertEqual(len(store.read(work_catalog.RETIREMENTS_QUEUE, "host", cursor=0)["messages"]), 1)
+
     def install(self):
         install = self.root / "release"
         for path in (ROOT / "src", DEV):
@@ -755,7 +853,9 @@ class WorkAction(DevelopmentWorkFixture):
         self.install()
         text = self.file.read_text()
         start = text.index("[queues.work]")
-        for old, new in [('generic_write = false', 'generic_write = true'),
+        for old, new in [('remove = ["role:worker"]\nreplace = []\nquery_indexes = ["kind", "item", "candidate"]',
+                          'remove = []\nreplace = []\nquery_indexes = ["kind", "item", "candidate"]'),
+                         ('generic_write = false', 'generic_write = true'),
                          ('write = ["role:worker", "host", "operator"]', 'write = ["host"]')]:
             changed = text[:start] + text[start:].replace(old, new, 1)
             self.assertNotEqual(text, changed)
@@ -764,3 +864,4 @@ class WorkAction(DevelopmentWorkFixture):
             with self.assertRaises(Denied):
                 self.call(**CREATE)
             self.assertEqual(self.messages(), [])
+            self.assertFalse(self.catalog()["incomplete"])

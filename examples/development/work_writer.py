@@ -247,12 +247,12 @@ def _previous_delivery(previous: dict):
     return work_view.delivery_value(previous)
 
 
-def append_seed(queue, schema: dict, *, actor: str, idempotency_key: str,
+def seed_request(schema: dict, *, actor: str, idempotency_key: str,
                 title: str, origin: str | None = None,
                 description: str | None = None, scope: str | None = None,
                 smoke_refs=None, root: str | Path | None = None,
-                now: str | None = None) -> dict:
-    """Append one immutable seed and return its validated seed and message.
+                now: str | None = None) -> tuple[dict, dict]:
+    """Build the validated seed and its exact, clock-independent queue request.
 
     The item identity is actor-scoped and deterministic, like the store's
     direct creation key. Repeating the exact request reuses the same queue
@@ -292,10 +292,12 @@ def append_seed(queue, schema: dict, *, actor: str, idempotency_key: str,
     # Live seed time is the authenticated queue message time; only converted
     # host archives carry an explicit created_at field.
     body.pop("created_at")
-    message = queue.append(
-        "work", body, "role:" + actor,
-        id=_message_id(item), now=created_at,
-    )
+    return seed, dict(queue="work", body=body, id=_message_id(item), refs=[])
+
+
+def append_seed(queue, schema: dict, *, actor: str, **fields) -> dict:
+    seed, request = seed_request(schema, actor=actor, **fields)
+    message = queue.append(**request, actor="role:" + actor, now=seed["created_at"])
     # An exact retry returns the original message; the seed must describe that
     # committed event, not the retry request's uncommitted clock value.
     seed["created_at"] = seed["updated_at"] = _committed_timestamp(message)

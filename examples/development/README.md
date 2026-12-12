@@ -546,12 +546,13 @@ nothing here specially.
 - `work_action.toml` is an **opt-in rehearsal in a disposable deployment**,
   not a cutover. Never mix its real queue writes (and possible wakes) with
   operational data or conversion. Native work tools remain authoritative;
-  this driver neither reads nor updates the native work store or catalog.
+  the driver writes only the rehearsal queues, not the native work store.
   The operator installs a reviewed immutable release outside all workspaces,
   preserving sibling `src/` and `examples/development/`, copies the fragment
   into host configuration with absolute paths to trusted Python and the
   installed script (`-I -S`, no cwd/project imports), grants `driver_tools`
-  to `worker` and uses the `queues.toml` work declaration here. No shipped
+  to `worker` and uses the `queues.toml` work and four `work_catalog*`
+  declarations here. No shipped
   configuration includes this fragment.
 
   Call `mizu_driver_work_action` via `driver_call` only. The script trusts the
@@ -595,6 +596,28 @@ nothing here specially.
   Omitted scope preserves the current value. Adding or changing scope requires
   a reason; keeping the same status requires a scope change or clearing a doing wait. Other seed
   content is preserved.
+
+  Create uses the same validated `seed_request` as `append_seed`. Under the
+  project lock it checks `activation_writes`, writes intent chunks, rechecks
+  the complete plan with `recover_activation`, then writes candidate and seed
+  in order. Only recovery proving that seed permits removal of its own chunks.
+  Retry the identical create after interruption, even mid-write or mid-cleanup.
+  A committed seed is compared by queue ID and content without restarting an
+  activation against removed chunks. An exact retry can also index an older
+  uncatalogued active rehearsal seed. It never reopens closed work. `done`
+  and `dropped` retire a stale candidate by writing the checked retirement
+  receipt before removal. Retry the exact close to finish interrupted retirement.
+  Aborts and reopens are not driver operations. Keep other writers and removers
+  off these queues: the lock serializes driver calls, not generic queue tools.
+
+  Create and close require the catalog schemas, indexes and worker read grants;
+  create needs candidate and intent writes and intent removal, retirement needs
+  receipt write and candidate removal. Only the selected item's bounded evidence
+  is checked; ordinary transitions and reads need no catalog access. The
+  `tests/test_work_action.py` rehearsal projects created, held and closed work
+  through `project_catalog` and feeds an unfiltered fixture catalog to
+  `work_ready.project_ready` for open and due deadline selection. This is not
+  a live scheduler or a proof of source-wide coverage.
 
   From held `doing`, `action="bind"` takes only `item`, exact `expected_rev`,
   `snapshot_id` (64 lowercase hex digits) and optional `reason`. It appends
@@ -727,7 +750,8 @@ nothing here specially.
   even after drop or completion; changed content (including omitted seed
   fields) conflicts. Exact `done` retries with the original predecessor
   revision, snapshot and reason return the committed receipt even after a
-  policy or acceptance index change. Other stale transitions fail. Invalid requests and replay failures are denied. Failure, timeout
+  policy or acceptance index change. Exact `dropped` retries likewise require
+  the original predecessor revision and reason. Other stale transitions fail. Invalid requests and replay failures are denied. Failure, timeout
   or cancellation is not rollback: inspect the exact queue thread before
   retrying; never advance the expected revision blindly.
 - `work_writer.py` is the first live-writer slice. `append_seed(queue, schema,

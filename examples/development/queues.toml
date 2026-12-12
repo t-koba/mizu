@@ -149,7 +149,7 @@ source_refs_digest = {type = "digest", required = true}
 ack_token = {type = "digest", required = true}
 principal = {type = "principal", required = true}
 
-[queues.work_catalog]    # advisory active candidates; unused before cutover
+[queues.work_catalog]    # advisory active candidates; rehearsal only
 write = ["role:worker"]
 generic_write = true
 read = ["role:*", "operator", "host"]
@@ -163,7 +163,7 @@ kind = {type = "string", values = ["active"], required = true}
 item = {type = "string", max = 35, required = true}
 seed_event = {type = "id", required = true}
 
-[queues.work_catalog_activations]  # pending exact work writes; unused before cutover
+[queues.work_catalog_activations]  # pending exact work writes; rehearsal only
 write = ["role:worker"]
 generic_write = true
 read = ["role:*", "operator", "host"]
@@ -203,7 +203,7 @@ event_id = {type = "id", required = true}
 count = {type = "integer", min = 2, max = 8, required = true}
 digest = {type = "digest", required = true}
 
-[queues.work_catalog_retirements]  # durable retirement receipts; unused before cutover
+[queues.work_catalog_retirements]  # durable retirement receipts; rehearsal only
 write = ["role:worker"]
 generic_write = true
 read = ["role:*", "operator", "host"]
