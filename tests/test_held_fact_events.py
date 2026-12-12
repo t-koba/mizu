@@ -14,7 +14,7 @@ from support import Fixture, ScriptDriver
 from mizu import held_fact_events as routing
 from mizu.shared_records import ack_handle
 from mizu.config import DEFAULT_EVENT_WAKE_KINDS, EVENT_WAKE_KINDS, load
-from mizu.errors import ConfigError, Denied, LimitExceeded
+from mizu.errors import ConfigError, Denied, LimitExceeded, ProtocolError
 from mizu.fs import canonical, digest, read_json, write_json
 from mizu.role_admission import _held_fact_due
 from mizu.runtime import Engine, should_run
@@ -323,6 +323,32 @@ class HeldFactRoutingTests(Fixture):
         self.assertEqual(len(seen), 1)
         self.assertEqual(read_json(self.ack_path())["acked"], [seen[0]["event"]])
         self.assertEqual(self.page("worker")["events"], [])
+
+    def test_failed_unit_leaves_fact_seen_but_unacknowledged(self):
+        row = self.emit()
+        engine = Engine(self.config, driver=ScriptDriver())
+        seen = []
+
+        def fail(ctx, prompt, *_):
+            seen.extend(ctx.held_fact_events)
+            expected = [{**item, "ack_handle": ack_handle(ctx, item["ack_token"])}
+                        for item in ctx.held_fact_events]
+            self.assertEqual(json.loads(prompt)["held_fact_events"], expected)
+            raise ProtocolError("observer failed after the handoff")
+
+        engine.driver = ScriptDriver(fail)
+        with self.assertRaises(ProtocolError):
+            engine.run(self.project, "worker")
+        self.assertEqual([item["event"] for item in seen], [row["event"]])
+        state = read_json(self.ack_path())
+        self.assertEqual(state["seen"], [row["event"]])
+        self.assertEqual(state["acked"], [])
+        self.assertEqual(state["attempted"], [])
+        self.assertEqual(self.page("worker")["events"], [])
+        self.assertFalse(_held_fact_due(self.project, "worker", self.config))
+        facts = read_json(self.project.root / "held-facts" / "events" / "worker.json")
+        self.assertEqual(facts["generation"], row["generation"])
+        self.assertEqual([fact["event"] for fact in facts["facts"]], [row["event"]])
 
 
 class HeldSnapshotFactTests(Fixture):
