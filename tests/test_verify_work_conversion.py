@@ -21,7 +21,7 @@ from unittest.mock import call, patch
 
 import support  # noqa: F401  (puts src on the path)
 from support import DevelopmentWorkFixture, bind_delivery, configure, write_fixture_json
-from mizu import smoke_retention
+from mizu import smoke_retention, storage
 from mizu.config import load
 from mizu.errors import Busy, Denied, LimitExceeded
 from mizu.fs import canonical, lock
@@ -175,6 +175,19 @@ class CutoverGate(DevelopmentWorkFixture):
         return {path.relative_to(root).as_posix(): hashlib.sha256(path.read_bytes()).hexdigest()
                 for path in sorted(root.rglob("*")) if path.is_file()}
 
+    def staged_providers(self):
+        write_fixture_json(self.project.root / "smoke-ownership.json",
+                           {"version": 1, "provider": "catalog"})
+        return {"catalog": GATE.smoke_owner_provider(self.config)}
+
+    def test_marked_backup_refuses_native_restore_without_refs(self):
+        self.staged_providers()
+        self.project.set_control(paused=True)
+        archive = self.root / "marked.tar.gz"
+        storage.backup(self.project, archive)
+        with self.assertRaisesRegex(Denied, "Unavailable smoke ownership provider"):
+            storage.restore(self.config, "restored", archive)
+
     def test_uncatalogued_queue_pin_blocks_expiry_until_proven_closed(self):
         data, root = self.config.data, self.project.root
         pin = "a" * 32
@@ -183,10 +196,9 @@ class CutoverGate(DevelopmentWorkFixture):
         }, None)["pair"])
         item = self.store.create(idempotency_key="missing", title="Missing", actor="worker",
                                  smoke_refs=[pin])["record"]["work_item"]["id"]
-        provider = GATE.smoke_owner_provider(self.config)
 
         def sweep(apply):
-            return smoke_retention.run(data, provider=provider, apply=apply,
+            return smoke_retention.run(data, providers=providers, apply=apply,
                                        moment=dt.datetime(2036, 1, 1, tzinfo=dt.timezone.utc))
 
         def append(message):
@@ -203,6 +215,7 @@ class CutoverGate(DevelopmentWorkFixture):
             before = self.queue_delivery_fingerprint("work")
             with self.assertRaisesRegex(GATE.ConversionError, "missing live catalog candidate"):
                 GATE.smoke_parity(root, SCHEMA, 1)
+            providers = self.staged_providers()
             for apply in (False, True):
                 with self.assertRaisesRegex(Denied, "missing live catalog candidate"):
                     sweep(apply)
@@ -216,8 +229,9 @@ class CutoverGate(DevelopmentWorkFixture):
                 sweep(True)
             self.assertTrue(pair.is_dir())
             append(closed[-1])
-            self.assertEqual(GATE.smoke_parity(root, SCHEMA, 1)["checked"], 0)
             self.assertEqual(sweep(True)["retired"], [pin])
+            (root / "smoke-ownership.json").unlink()  # Parity checks the pre-handoff layout.
+            self.assertEqual(GATE.smoke_parity(root, SCHEMA, 1)["checked"], 0)
             self.assertFalse(pair.exists())
 
     def test_staged_catalog_retention(self):
@@ -226,11 +240,11 @@ class CutoverGate(DevelopmentWorkFixture):
         pairs = [Path(smoke_retention.publish(data, pin, {
             "status": "pass", "time": "2035-01-01T00:00:00+00:00", "result": {},
         }, None)["pair"]) for pin in pins]
-        provider = GATE.smoke_owner_provider(self.config)
+        providers = self.staged_providers()
+        moment = dt.datetime(2036, 1, 1, tzinfo=dt.timezone.utc)
 
         def sweep(**kwargs):
-            return smoke_retention.run(data, provider=provider,
-                                       moment=dt.datetime(2036, 1, 1, tzinfo=dt.timezone.utc), **kwargs)
+            return smoke_retention.run(data, providers=providers, moment=moment, **kwargs)
 
         item = self.store.create(idempotency_key="pins", title="Pins", actor="worker",
                                  smoke_refs=pins[:2])["record"]["work_item"]["id"]
@@ -242,18 +256,32 @@ class CutoverGate(DevelopmentWorkFixture):
         self.write_catalog_candidate(item)
         # Release native pins only: neither GC path may fall back to them.
         self.store.transition(item, expected_rev=2, status="doing", actor="worker", smoke_refs=[])
-        self.assertEqual(sweep()["pinned"], pins)
+        for apply in (False, True):
+            with self.assertRaisesRegex(Denied, "Unavailable smoke ownership provider"):
+                smoke_retention.run(data, moment=moment, apply=apply)
+            self.assertTrue(all(path.is_dir() for path in pairs))
+
+        native = initialize(self.config, "native", self.root / "source", self.goal,
+                            ["worker"], ["python3 -m unittest"])
+        native_pin = "f" * 32
+        native_pair = Path(smoke_retention.publish(data, native_pin, {
+            "status": "pass", "time": "2035-01-01T00:00:00+00:00", "result": {},
+        }, None)["pair"])
+        native.work_items.create(idempotency_key="native", title="Native", actor="worker",
+                                 smoke_refs=[native_pin])
+        self.assertEqual(sweep()["pinned"], pins + [native_pin])
         for name in ("work-action", "publication", "queues"):
             with lock(self.project.root / "locks" / f"{name}.lock"), self.assertRaises(Busy):
                 sweep(apply=True)
         with self.assertRaises(LimitExceeded):
-            sweep(apply=True, budgets=smoke_retention.Budgets(refs=3))
-        self.assertEqual(sweep(apply=True)["pinned"], pins)
+            sweep(apply=True, budgets=smoke_retention.Budgets(refs=4))
+        self.assertEqual(sweep(apply=True)["pinned"], pins + [native_pin])
         self.assertTrue(all(path.is_dir() for path in pairs))
         converted = self.convert_chain(item)
         self.assertEqual(converted.returncode, 0, converted.stderr)
         self.assertEqual(sorted(sweep(apply=True)["retired"]), pins)
         self.assertFalse(any(path.exists() for path in pairs))
+        self.assertTrue(native_pair.is_dir())
 
         pair = Path(smoke_retention.publish(data, "c" * 32, {
             "status": "pass", "time": "2035-01-01T00:00:00+00:00", "result": {},

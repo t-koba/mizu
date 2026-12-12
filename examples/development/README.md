@@ -223,14 +223,20 @@ nothing here specially.
   handoff. Neither check changes retention authority.
 
   **Staged Python integration — isolated fixtures only. Never run on live data.**
-  `verify_work_conversion.smoke_owner_provider(config, pages=64)` supplies
-  the trusted keyword-only `provider` for `smoke_retention.run` or `plan`.
-  It replaces native enumeration for **every** project, not just converted
-  ones. Native-only pins are invisible to it. Direct queue writes
-  bypass work-action validation. Apply really deletes pairs.
-  No command, automatic sweep or restore path selects this provider.
+  Pass `providers={"catalog": verify_work_conversion.smoke_owner_provider(config, pages=64)}`
+  to `smoke_retention.run` or `plan`. Only a fixture root with
+  `smoke-ownership.json` containing exactly `{"version":1,"provider":"catalog"}`
+  selects that trusted callable. The provider is a simple Mizu identifier,
+  never a path or import. Only an absent file selects native enumeration.
+  Marker reads share the metadata budget (128 KiB per record); unsafe,
+  malformed or unsupported markers refuse the sweep. Manual and automatic
+  sweeps supply no providers. Backups preserve the marker; restore refuses
+  marked projects even without native pins and never invokes a provider.
+  Run parity before marking a fixture. Native-only pins in marked roots are
+  invisible to catalog enumeration. Direct queue writes bypass work-action
+  validation. Apply really deletes pairs.
 
-  For each root it reads the retained catalog with the parity bounds above,
+  For each catalog root it reads the retained catalog with the parity bounds above,
   holding work-action, publication and queue locks without waiting to acquire
   them (apply already holds lifecycle and records locks). Preview is advisory
   and may create locks and query indexes. Queue reads have their own bounds,

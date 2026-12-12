@@ -41,7 +41,8 @@ DEFAULT_RESTORE_MEMBER_COUNT = 100000
 
 #: Project members covered by backup/restore (plus backup.json on restore).
 MEMBERS = (
-    "project.toml", "PROJECT.md", "control.json", "current.json", "safe-point.json", "snapshots", "objects",
+    "smoke-ownership.json", "project.toml", "PROJECT.md", "control.json", "current.json", "safe-point.json",
+    "snapshots", "objects",
     "histories", "queues", "work-items", "work-item-receipts", "work-item-events-index.json", "work-item-events-heads",
     # The former single-file name stays allowed so older archives still restore.
     "work-item-events-heads.json",
@@ -172,8 +173,10 @@ def backup(project: Project, destination: Path, *, verify: bool = False) -> dict
                             return None
                         if len(parts) >= 3 and parts[0] == "runs" and parts[2] in ("input", "controller"):
                             return None
+                        if parts == ("smoke-ownership.json",) and not info.isfile():
+                            raise Denied("Backup refused: invalid smoke ownership file")
                         protected = (parts and parts[0] in {
-                            "runs", "shared-records", "shared-record-receipts",
+                            "smoke-ownership.json", "runs", "shared-records", "shared-record-receipts",
                             "delivery-settlements", "maintenance"})
                         if protected:
                             source = project.root.joinpath(*parts)
@@ -196,8 +199,11 @@ def backup(project: Project, destination: Path, *, verify: bool = False) -> dict
                         if child == "role-state":
                             continue
                         path = project.root / child
-                        if path.exists():
-                            archive.add(path, arcname=child, recursive=True, filter=safe)
+                        try:
+                            path.lstat()
+                        except FileNotFoundError:
+                            continue
+                        archive.add(path, arcname=child, recursive=True, filter=safe)
                     if role_state_present:
                         directory_info = tarfile.TarInfo("role-state/")
                         directory_info.type = tarfile.DIRTYPE
