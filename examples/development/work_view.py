@@ -15,12 +15,13 @@ The CLI is an operator-only userland proof, not a product command or runtime pat
     python3 examples/development/work_view.py PROJECT --item WI_ID --open-requests [--pages N]
     python3 examples/development/work_view.py PROJECT --open-request-result REQUEST_ID
     python3 examples/development/work_view.py PROJECT --global-delivery-audit [--pages N] [--summary-only]
+    python3 examples/development/work_view.py PROJECT --global-delivery-audit --audit-limit N [--audit-cursor TOKEN]
     python3 examples/development/work_view.py PROJECT [--pages N] --inventory-summary
     python3 examples/development/work_view.py PROJECT --changes [--change-cursor TOKEN] [--limit N] [--integrity-audit]
 
 ``--pages`` defaults to 64 and bounds full-history reads. The default and
 ``--inventory-summary`` views accept larger positive budgets when explicitly
-requested; catalog, catalog-summary and global-delivery-audit remain limited to 1-64. ``--status``
+requested; catalog, catalog-summary and one-shot global-delivery-audit accept 1-64. ``--status``
 filters fully replayed full-history views to one of
 ``open``, ``doing``, ``blocked``, ``done``, ``dropped`` or ``continued``;
 ``--item`` uses the work queue's exact item index to replay one thread, or with
@@ -141,7 +142,7 @@ the whole report. Its coverage is limited to those configured targets and
 selected thread events, never source-wide delivery or acknowledgement evidence.
 Without either audit option only the requester's own facts are reported and no
 cross-principal visibility occurs.
-``--global-delivery-audit`` is an operator-only global mode over the complete
+By default ``--global-delivery-audit`` is an operator-only mode over the complete
 bounded full-history replay with a 1-64 ``--pages`` budget (it bounds the same
 ``read_global_messages`` history as the default global view). It replays that full history in ``seq``
 order with the same validation as the global view, then reports exact
@@ -188,6 +189,30 @@ per-principal delivery validation, then omits ``items`` and all per-event
 ``_global_deliveries`` per-event facts in global ``seq`` order, so the summary
 agrees exactly with the detailed report and preserves configured target
 order. The summary carries no per-event facts and claims no acknowledgement.
+
+``--global-delivery-audit --audit-limit N [--audit-cursor TOKEN]`` instead
+scans one descending page of 1-64 raw rows (at most N); neither ``--pages``
+nor ``--summary-only`` applies. Each distinct item gets one bounded indexed
+replay through the ``--changes`` fence. ``global_delivery_window`` returns
+``actor``, ``authorization``, ``coverage: validated_window_history_events_only``,
+``source_coverage_proved: false``, ``replay_event_count`` and the detailed
+``events``/``targets`` above in ascending sequence order within this page.
+Only selected events on this page count, not seals or unselected history.
+After read preflight, each event costs one non-consuming ``delivered`` lookup
+per principal, not the full-history relation cross-check. Delivery facts
+have no exposed generation; they are live, not atomic or pinned to ``view_at``.
+
+Use ``next_cursor`` verbatim with the same ``--audit-limit``, even after an
+empty event list. ``cursor``, ``after``, ``fence``/``high_water``, ``view_at``,
+``generation``, ``limit``, ``has_more`` and ``window_complete`` follow
+``--changes``. This advisory cursor also binds the ordered target digest.
+An in-progress retry pins work rows, not newly recorded deliveries or external
+evidence. A completed checkpoint starts a new window for later appends; it
+does not revisit earlier delivery facts. Restart without a cursor to refresh
+those facts or resync after invalidation. Invalid cursors, unavailable targets
+or failed validation refuse the entire page. Exhaustion proves no source
+coverage, acknowledgement, parity or cutover.
+
 ``--inventory-summary`` is a separate operator-only mode over the same
 complete bounded full-history replay and validation as the default full-history view
 (``--pages`` bounds the same ``read_global_messages`` history). It reuses that
@@ -203,7 +228,7 @@ with the detailed view. The summary carries no per-event facts and claims no
 acknowledgement or delivery. It cannot be combined with ``--item``,
 ``--catalog``, ``--status``, ``--deliveries`` (including ``--deliveries-for``
 or ``--delivery-audit``), ``--global-delivery-audit`` (including
-``--summary-only``), ``--thread-audit`` or any wait/result/request mode; only
+``--summary-only`` and the ``--audit-cursor``/``--audit-limit`` window), ``--thread-audit`` or any wait/result/request mode; only
 ``--pages`` is allowed alongside it. Reads are non-consuming and not one
 atomic snapshot; rerun before acting.
 ``MIZU_CONFIG`` and
@@ -622,7 +647,7 @@ def _long_option_prefix(token: str, options: tuple[str, ...], *,
 
 _SINGLE_VALUE_SELECTOR_OPTIONS = (
     "--current-snapshot", "--open-request-result", "--deliveries-for",
-    "--change-cursor", "--limit",
+    "--change-cursor", "--limit", "--audit-cursor", "--audit-limit",
 )
 
 
@@ -703,9 +728,13 @@ def parser(*, validate_status: bool = True) -> argparse.ArgumentParser:
     cli_parser.add_argument("--delivery-audit", action="store_true",
                             help="With --deliveries and --item, show own and all configured audit-target facts")
     cli_parser.add_argument("--global-delivery-audit", action="store_true",
-                            help="Over bounded full history, show own and all configured audit-target facts")
+                            help="Show own and configured audit-target facts (full history or --audit-limit page)")
     cli_parser.add_argument("--summary-only", action="store_true",
                             help="With --global-delivery-audit, show only delivery summary counts")
+    cli_parser.add_argument("--audit-cursor", metavar="TOKEN", default=None,
+                            help="With --audit-limit, resume from the previous next_cursor")
+    cli_parser.add_argument("--audit-limit", type=int, default=None,
+                            help="With --global-delivery-audit, scan one window page (1-64 raw rows)")
     cli_parser.add_argument("--inventory-summary", action="store_true",
                             help="With the default full history, show only inventory status counts")
     cli_parser.add_argument("--terminal-rows", action="store_true",
@@ -2531,15 +2560,6 @@ _CHANGES_SELECT = ["seq", "queue", "id", "author", "at", "deliver_at", "removed"
 _HEX32 = re.compile(r"[0-9a-f]{32}\Z")
 
 
-def _changes_check_limit(limit) -> int:
-    if limit is None:
-        return CHANGES_DEFAULT_LIMIT
-    if type(limit) is not int or not CHANGES_LIMIT_MIN <= limit <= CHANGES_LIMIT_MAX:
-        raise ConversionError(
-            f"change limit must be an integer in [{CHANGES_LIMIT_MIN}, {CHANGES_LIMIT_MAX}]")
-    return limit
-
-
 def _changes_check_generation(token) -> str:
     if not isinstance(token, str) or ":" not in token:
         raise ConversionError("invalid change cursor generation")
@@ -2555,10 +2575,12 @@ def _changes_check_generation(token) -> str:
     return token
 
 
-def _changes_cursor_encode(*, after, fence, generation, view_at, last, inner, limit) -> str:
+def _changes_cursor_encode(*, after, fence, generation, view_at, last, inner, limit, targets_digest=None) -> str:
     payload = {"v": CHANGES_VERSION, "after": after, "fence": fence,
                "generation": generation, "view_at": view_at,
                "last": last, "inner": inner, "limit": limit}
+    if targets_digest is not None:
+        payload["targets_digest"] = targets_digest
     try:
         raw = canonical(payload)
     except (ValueError, TypeError, RecursionError) as exc:
@@ -2569,7 +2591,7 @@ def _changes_cursor_encode(*, after, fence, generation, view_at, last, inner, li
     return token
 
 
-def _changes_cursor_decode(token) -> dict:
+def _changes_cursor_decode(token, *, targets_digest=None) -> dict:
     if not isinstance(token, str) or not token.strip() or len(token) > CHANGES_OUTER_CURSOR_MAX_CHARS:
         raise ConversionError("invalid change cursor; full resync required")
     try:
@@ -2577,12 +2599,13 @@ def _changes_cursor_decode(token) -> dict:
         if base64.urlsafe_b64encode(raw).decode("ascii") != token:
             raise ValueError("non-canonical cursor encoding")
         payload = json.loads(raw.decode("utf-8"), parse_constant=reject_constant)
-    except (ValueError, TypeError, UnicodeError) as exc:
+        if not isinstance(payload, dict) or canonical(payload) != raw:
+            raise ValueError("non-canonical cursor payload")
+    except (ValueError, TypeError, RecursionError) as exc:
         raise ConversionError("invalid change cursor; full resync required") from exc
-    if not isinstance(payload, dict) or set(payload) != {
-            "v", "after", "fence", "generation", "view_at", "last", "inner", "limit"}:
-        raise ConversionError("invalid change cursor; full resync required")
-    if canonical(payload) != raw:
+    if targets_digest is not None and payload.pop("targets_digest", None) != targets_digest:
+        raise ConversionError("audit cursor target configuration changed; full resync required")
+    if set(payload) != {"v", "after", "fence", "generation", "view_at", "last", "inner", "limit"}:
         raise ConversionError("invalid change cursor; full resync required")
     if type(payload["v"]) is not int or payload["v"] != CHANGES_VERSION:
         raise ConversionError("unsupported change cursor version; full resync required")
@@ -2758,7 +2781,7 @@ def _changes_raise_query_denial(request, label, exc):
     raise _ChangesItemQueryError(label + " unavailable: " + detail) from exc
 
 
-def _changes_fenced_query(queue_query, fence, pinned_generation, pinned_view_at):
+def _changes_fenced_query(queue_query, fence, pinned_generation, pinned_view_at, *, pending=None):
     try:
         pinned_time = timestamp(pinned_view_at, "pinned work change view_at")
     except ConversionError as exc:
@@ -2805,6 +2828,8 @@ def _changes_fenced_query(queue_query, fence, pinned_generation, pinned_view_at)
                         or not 1 <= row["seq"] <= fence
                         or row.get("removed") is not False or row.get("message") is None):
                     raise _ChangesFenceError("work fenced replay has an invalid, removed or pending row")
+                if pending and pending.pop(row["seq"], row) != row:
+                    raise _ChangesFenceError("scanned work event differs from its indexed thread")
                 if timestamp(row.get("at"), "work fenced event at") > pinned_time:
                     raise _ChangesFenceError("work fenced replay has an event after the pinned view")
                 deliver_at = row.get("deliver_at")
@@ -2849,8 +2874,9 @@ def _changes_pinned_message_lookup(message_lookup, pinned_view_at):
 
 
 def _changes_replay_one(item, fence, pinned_generation, pinned_view_at, queue_query, schema, *,
-                        snapshot_lookup=None, message_lookup=None):
-    fenced = _changes_fenced_query(queue_query, fence, pinned_generation, pinned_view_at)
+                        snapshot_lookup=None, message_lookup=None, expected_rows=None):
+    pending = expected_rows.copy() if expected_rows else None
+    fenced = _changes_fenced_query(queue_query, fence, pinned_generation, pinned_view_at, pending=pending)
     pinned_message_lookup = _changes_pinned_message_lookup(message_lookup, pinned_view_at)
     try:
         thread = project_thread(fenced, item, schema,
@@ -2858,208 +2884,110 @@ def _changes_replay_one(item, fence, pinned_generation, pinned_view_at, queue_qu
                                 message_lookup=pinned_message_lookup)
     except Denied as exc:
         raise _ChangesItemQueryError("work thread dependency unavailable: " + bounded(exc)) from exc
+    if pending:
+        raise _ChangesFenceError("work thread omitted a scanned event")
     if thread is None:
         raise ConversionError("work change item has no validated thread as of its fence")
     return thread
 
 
-def _changes_page_impl(queue_query, schema, *, cursor=None, limit=None,
-                       snapshot_lookup=None, message_lookup=None, audit: bool) -> dict:
-    """One shared bounded page/cursor implementation for ``--changes``.
-
-    This single fixed-fence cursor and bounded page scan underlies both the
-    ordinary current-projection page and the explicit integrity-audit mode, so
-    cursor, fence, row and scope validation cannot drift between them. Global
-    page/cursor/generation/fence/query-coherence failures abort without partial
-    output. In audit mode only per-thread replay validation failures are
-    collected as page-local thread validation failures (never labeled proven
-    corruption); a typed fence failure inside a per-item replay aborts the
-    whole report. Coverage stays page-local with ``source_coverage_proved``
-    false and no consistency claim. Read-only and non-consuming.
-    """
-    queue_query = _changes_replacement_guard(queue_query)
-    bound = _changes_check_limit(limit)
-    if cursor is None:
-        after = 0
-        prior_generation = None
-        pinned_fence = None
-        pinned_view_at = None
-        prior_last = None
-        inner = None
-        input_cursor = None
-        fresh = True
-        completed_resume = False
-    else:
-        decoded = _changes_cursor_decode(cursor)
-        if decoded["limit"] != bound:
-            raise ConversionError("change cursor limit does not match --limit; full resync required")
-        input_cursor = cursor
-        if decoded["fence"] == 0:
-            after = decoded["after"]
-            prior_generation = decoded["generation"]
-            pinned_fence = None
-            pinned_view_at = None
-            prior_last = None
-            inner = None
-            fresh = True
-            completed_resume = True
-        else:
-            after = decoded["after"]
-            pinned_fence = decoded["fence"]
-            pinned_generation = decoded["generation"]
-            pinned_view_at = decoded["view_at"]
-            prior_last = decoded["last"]
-            inner = decoded["inner"]
-            fresh = False
-            completed_resume = False
-    if type(after) is not int or not 0 <= after <= INTEGER_LIMIT:
-        raise ConversionError("invalid change watermark")
+def _fixed_fence_page(queue_query, schema, *, cursor, limit, targets_digest=None):
+    """Read one contiguous descending raw page and advance its advisory checkpoint."""
+    bound = integer(limit, CHANGES_LIMIT_MIN, CHANGES_LIMIT_MAX, "window limit")
+    prior = (_changes_cursor_decode(cursor, targets_digest=targets_digest)
+             if cursor is not None else None)
+    if prior and prior["limit"] != bound:
+        raise ConversionError("cursor limit does not match requested limit; full resync required")
+    after = prior["after"] if prior else 0
+    inner = prior["inner"] if prior else None
     where = {"op": "and", "args": [
         {"op": "gt", "field": "seq", "value": after},
         {"op": "le", "field": "seq", "value": INTEGER_LIMIT}]}
-    base = {"queue": QUEUE, "query": {
+    request = {"queue": QUEUE, "query": {
         "where": where, "select": list(_CHANGES_SELECT), "limit": bound}}
-    request = dict(base) if inner is None else {**base, "cursor": inner}
+    if inner is not None:
+        request["cursor"] = inner
     try:
         page = queue_query(request)
     except Denied as exc:
         if inner is not None:
             raise ConversionError(
-                "work content generation changed; full resync required: " + bounded(exc)) from exc
+                "work generation or continuation stale; full resync required: " + bounded(exc)) from exc
         raise ConversionError("work change query unavailable: " + bounded(exc)) from exc
     _changes_validate_global_page(page, bound=bound)
-    scan_view_at = page["view_at"]
-    scan_generation = page["generation"]
-    scan_fence = page["high_water"]
-    if not 0 <= scan_fence <= INTEGER_LIMIT or after > scan_fence:
+    fence, generation, view_at = page["high_water"], page["generation"], page["view_at"]
+    if prior and generation != prior["generation"]:
+        raise ConversionError("work content generation changed; full resync required")
+    if after > fence:
         raise ConversionError("invalid change cursor; full resync required")
-    if fresh:
-        if completed_resume:
-            if scan_generation != prior_generation:
-                raise ConversionError("work content generation changed; full resync required")
-        pinned_generation_value = scan_generation
-        pinned_fence_value = scan_fence
-        pinned_view_at_value = scan_view_at
-        expected_first = scan_fence
-    else:
-        if scan_view_at != pinned_view_at:
-            raise ConversionError("work change query view moved during its scan")
-        if scan_generation != pinned_generation or scan_fence != pinned_fence:
-            if scan_generation != pinned_generation:
-                raise ConversionError("work content generation changed; full resync required")
+    expected = fence
+    if inner is not None:
+        if view_at != prior["view_at"] or fence != prior["fence"]:
             raise ConversionError("work change window moved during its scan")
-        pinned_generation_value = pinned_generation
-        pinned_fence_value = pinned_fence
-        pinned_view_at_value = pinned_view_at
-        expected_first = prior_last - 1
-    rows = page["rows"]
-    if not rows:
-        if after != scan_fence:
+        expected = prior["last"] - 1
+    validated = []
+    for raw in page["rows"]:
+        seq, item = _changes_validate_row(
+            raw, view_at=view_at, after=after, fence=fence, schema=schema)
+        if seq != expected:
             raise ConversionError("work change window has a gap, tombstone or removal")
-        if page["next"] is not None:
-            raise ConversionError("work change window has a gap, tombstone or removal")
-        window_complete = True
-        has_more = False
-        last_scanned = after
-        validated: list[tuple[int, str]] = []
-    else:
-        validated = []
-        previous = None
-        for index, raw in enumerate(rows):
-            seq, item = _changes_validate_row(
-                raw, view_at=scan_view_at, after=after, fence=scan_fence, schema=schema)
-            if index == 0:
-                if seq != expected_first:
-                    raise ConversionError("work change window has a gap, tombstone or removal")
-            else:
-                assert previous is not None
-                if seq != previous - 1:
-                    raise ConversionError("work change window has a gap, tombstone or removal")
-            validated.append((seq, item))
-            previous = seq
-        last_scanned = validated[-1][0]
-        if page["next"] is None:
-            if last_scanned != after + 1:
-                raise ConversionError("work change window has a gap, tombstone or removal")
-            window_complete = True
-            has_more = False
-        else:
-            window_complete = False
-            has_more = True
-    scope_cache: dict[str, int] = {}
-    items: list[dict] = []
-    checked: list[str] = []
-    validated_ids: list[str] = []
-    failed: list[dict] = []
-    for seq, item in validated:
-        if item in scope_cache:
-            latest_seq = scope_cache[item]
-        else:
-            latest_seq = _changes_scope_latest_seq(
-                queue_query, item, after=after, fence=scan_fence,
-                pinned_generation=scan_generation, pinned_view_at=scan_view_at,
-                schema=schema)
-            scope_cache[item] = latest_seq
-        if latest_seq < seq:
+        validated.append((item, raw))
+        expected -= 1
+    complete = page["next"] is None
+    if (not validated and after != fence) or complete != (expected == after):
+        raise ConversionError("work change window has a gap, tombstone or removal")
+    next_cursor = _changes_cursor_encode(
+        after=fence if complete else after, fence=0 if complete else fence,
+        generation=generation, view_at=None if complete else view_at,
+        last=fence if complete else expected + 1, inner=page["next"], limit=bound,
+        targets_digest=targets_digest)
+    return {"after": after, "fence": fence, "high_water": fence,
+            "generation": generation, "view_at": view_at, "limit": bound,
+            "has_more": not complete, "window_complete": complete,
+            "cursor": cursor, "next_cursor": next_cursor}, validated
+
+
+def _changes_page_impl(queue_query, schema, *, cursor=None, limit=None,
+                       snapshot_lookup=None, message_lookup=None, audit: bool) -> dict:
+    """Project latest events; only integrity audit collects local replay failures."""
+    queue_query = _changes_replacement_guard(queue_query)
+    page, rows = _fixed_fence_page(queue_query, schema, cursor=cursor,
+                                   limit=CHANGES_DEFAULT_LIMIT if limit is None else limit)
+    fence, generation, view_at = page["fence"], page["generation"], page["view_at"]
+    scope_cache = {}
+    items, checked, validated_ids, failed = [], [], [], []
+    for item, raw in rows:
+        seq = raw["seq"]
+        if item not in scope_cache:
+            scope_cache[item] = _changes_scope_latest_seq(
+                queue_query, item, after=page["after"], fence=fence,
+                pinned_generation=generation, pinned_view_at=view_at, schema=schema)
+        if scope_cache[item] < seq:
             raise ConversionError("work change scope index omitted a scanned event")
-        if latest_seq != seq:
+        if scope_cache[item] != seq:
             continue
         if audit:
             checked.append(item)
-            try:
-                _changes_replay_one(item, scan_fence, scan_generation, scan_view_at,
-                                    queue_query, schema, snapshot_lookup=snapshot_lookup,
-                                    message_lookup=message_lookup)
-            except _ChangesFenceError:
+        try:
+            thread = _changes_replay_one(item, fence, generation, view_at, queue_query, schema,
+                                         snapshot_lookup=snapshot_lookup, message_lookup=message_lookup)
+        except _ChangesFenceError:
+            raise
+        except ConversionError as exc:
+            if not audit:
                 raise
-            except ConversionError as exc:
-                failed.append({"item": item,
-                               "error": "thread validation failure: " + bounded(exc)})
-                continue
+            failed.append({"item": item, "error": "thread validation failure: " + bounded(exc)})
+            continue
+        if audit:
             validated_ids.append(item)
         else:
-            thread = _changes_replay_one(item, scan_fence, scan_generation, scan_view_at,
-                                         queue_query, schema, snapshot_lookup=snapshot_lookup,
-                                         message_lookup=message_lookup)
-            current = thread["item"]
-            entry: dict = {"item": item, "current": current, "latest_seq": seq}
-            seal = thread.get("seal_event")
-            if seal is not None:
-                entry["seal_event"] = seal
+            entry = {"item": item, "current": thread["item"], "latest_seq": seq}
+            if thread.get("seal_event") is not None:
+                entry["seal_event"] = thread["seal_event"]
             items.append(entry)
-            if len(items) > bound:
-                raise ConversionError("work change page exceeds its bound")
-    if audit:
-        if len(validated) > bound or len(checked) > bound:
-            raise ConversionError("work change page exceeds its bound")
-        if len(validated_ids) > bound or len(failed) > bound:
-            raise ConversionError("work change page exceeds its bound")
-    elif len(validated) > bound or len(items) > bound:
-        raise ConversionError("work change page exceeds its bound")
-    if window_complete:
-        next_cursor = _changes_cursor_encode(
-            after=scan_fence, fence=0, generation=scan_generation,
-            view_at=None, last=scan_fence, inner=None, limit=bound)
-    else:
-        native_next = page["next"]
-        assert isinstance(native_next, str) and native_next.strip()
-        next_cursor = _changes_cursor_encode(
-            after=after, fence=pinned_fence_value, generation=pinned_generation_value,
-            view_at=pinned_view_at_value, last=last_scanned, inner=native_next, limit=bound)
-    if audit:
-        return {"coverage": "bounded_window_page_only", "source_coverage_proved": False,
-                "advisory": True, "pre_cutover": True, "store_authoritative": True,
-                "after": after, "fence": scan_fence, "high_water": scan_fence,
-                "generation": scan_generation, "view_at": scan_view_at,
-                "checked": checked, "validated": validated_ids, "failed": failed,
-                "has_more": has_more, "window_complete": window_complete,
-                "cursor": input_cursor, "next_cursor": next_cursor, "limit": bound}
-    return {"coverage": "bounded_window_page_only", "source_coverage_proved": False,
-            "advisory": True, "pre_cutover": True, "store_authoritative": True,
-            "after": after, "fence": scan_fence, "high_water": scan_fence,
-            "generation": scan_generation, "view_at": scan_view_at,
-            "items": items, "has_more": has_more, "window_complete": window_complete,
-            "cursor": input_cursor, "next_cursor": next_cursor, "limit": bound}
+    result = {"checked": checked, "validated": validated_ids, "failed": failed} if audit else {"items": items}
+    return {**page, "coverage": "bounded_window_page_only", "source_coverage_proved": False,
+            "advisory": True, "pre_cutover": True, "store_authoritative": True, **result}
 
 
 def changes_page(queue_query, schema, *, cursor=None, limit=None,
@@ -3701,19 +3629,60 @@ def _global_deliveries(queue_query: QueueQuery,
                 "replay_event_count": len(replay), **counts(own),
                 "targets": [{"target": target, **counts(per_target[target])}
                             for target in authorized_targets]}
-    ordered_seqs = sorted(replay)
-    events = [{"item": replay[seq][0], "id": replay[seq][1], "delivered": own[seq]}
-              for seq in ordered_seqs]
-    targets = [{"target": target,
-                "events": [{"item": replay[seq][0], "id": replay[seq][1],
-                            "delivered": per_target[target][seq]}
-                           for seq in ordered_seqs]}
-               for target in authorized_targets]
-    return {"actor": actor, "authorization": "delivery_audit",
-            "coverage": "replayed_history_events_only",
-            "source_coverage_proved": False,
-            "replay_event_count": len(replay),
-            "events": events, "targets": targets}
+    return _delivery_details(actor, replay, own, per_target, "replayed_history_events_only")
+
+
+def _delivery_details(actor, replay, own, per_target, coverage):
+    ordered = sorted(replay)
+
+    def events(facts):
+        return [{"item": replay[seq][0], "id": replay[seq][1], "delivered": facts[seq]}
+                for seq in ordered]
+
+    return {"actor": actor, "authorization": "delivery_audit", "coverage": coverage,
+            "source_coverage_proved": False, "replay_event_count": len(replay),
+            "events": events(own), "targets": [{"target": target, "events": events(facts)}
+                                             for target, facts in per_target.items()]}
+
+
+def _operator_query(store, request):
+    return query_queue(store, request["queue"], "operator",
+                       query=request["query"], cursor=request.get("cursor"))
+
+
+def global_delivery_audit_window_page(store, schema, *, limit, cursor=None,
+                                      snapshot_lookup=None, message_lookup=None) -> dict:
+    """Read live point facts only for page rows selected by their fenced threads."""
+    actor = "operator"
+    targets = _delivery_audit_targets(store, actor)
+    queue_query = _changes_replacement_guard(lambda request: _operator_query(store, request))
+    page, rows = _fixed_fence_page(
+        queue_query, schema, cursor=cursor, limit=limit,
+        targets_digest=hashlib.sha256(canonical(targets)).hexdigest())
+    # Verify even seal and superseded rows against the indexed replay, but
+    # retain only selected events on this page, not every replayed thread.
+    by_item = {}
+    for item, raw in rows:
+        by_item.setdefault(item, {})[raw["seq"]] = raw
+    selected = {}
+    for item, scanned in by_item.items():
+        thread = _changes_replay_one(
+            item, page["fence"], page["generation"], page["view_at"], queue_query, schema,
+            snapshot_lookup=snapshot_lookup, message_lookup=message_lookup, expected_rows=scanned)
+        selected[item] = [(row, body) for row, body in thread["events"] if row["seq"] in scanned]
+    replay = _checked_global_event_map(selected)
+
+    def facts(principal):
+        # QueueStore exposes no delivery generation. Its content fence does
+        # not freeze these create-only facts, including on same-cursor retry.
+        values = {seq: store.delivered(QUEUE, seq, principal) for seq in replay}
+        if any(type(value) is not bool for value in values.values()):
+            raise ConversionError("malformed work delivery evidence")
+        return values
+
+    details = _delivery_details(actor, replay, facts(actor), {t: facts(t) for t in targets},
+                                "validated_window_history_events_only")
+    return {**page, **details}
 
 
 def project_by_id(queue_query: QueueQuery, item: str, schema: dict, *,
@@ -3828,6 +3797,14 @@ def main(argv: list[str] | None = None) -> int:
                 raise ConversionError("--open-requests cannot be combined with another view mode")
         if getattr(args, "summary_only", False) and not args.global_delivery_audit:
             raise ConversionError("--summary-only requires --global-delivery-audit")
+        if args.audit_cursor is not None and args.audit_limit is None:
+            raise ConversionError("--audit-cursor requires --audit-limit")
+        if args.audit_limit is not None:
+            if not args.global_delivery_audit:
+                raise ConversionError("--audit-limit requires --global-delivery-audit")
+            if args.summary_only or args.pages is not None:
+                raise ConversionError("--audit-limit cannot be combined with --summary-only or --pages")
+            integer(args.audit_limit, CHANGES_LIMIT_MIN, CHANGES_LIMIT_MAX, "--audit-limit")
         if getattr(args, "inventory_summary", False):
             if (args.item is not None or args.catalog or args.catalog_summary or args.status is not None
                     or args.deliveries or args.deliveries_for is not None
@@ -3840,7 +3817,7 @@ def main(argv: list[str] | None = None) -> int:
                 raise ConversionError(
                     "--inventory-summary cannot be combined with --item, --catalog, --catalog-summary, "
                     "--status, --deliveries, --deliveries-for, --delivery-audit, "
-                    "--global-delivery-audit, --summary-only, --thread-audit, "
+                    "--global-delivery-audit, --summary-only, --audit-cursor, --audit-limit, --thread-audit, "
                     "--object-wait-liveness, --object-wait-resolution-plan, "
                     "--outside-fact-liveness, --outside-fact-resolution-plan, "
                     "--code-change-resolution-plan, --current-snapshot, "
@@ -4041,7 +4018,7 @@ def main(argv: list[str] | None = None) -> int:
                 raise ConversionError(
                     "--changes cannot be combined with --item, --catalog, --catalog-summary, "
                     "--status, --deliveries, --deliveries-for, --delivery-audit, "
-                    "--global-delivery-audit, --summary-only, --inventory-summary, "
+                    "--global-delivery-audit, --summary-only, --audit-cursor, --audit-limit, --inventory-summary, "
                     "--thread-audit, --object-wait-liveness, --object-wait-resolution-plan, "
                     "--outside-fact-liveness, --outside-fact-resolution-plan, "
                     "--code-change-resolution-plan, --current-snapshot, --wait-results, "
@@ -4080,9 +4057,8 @@ def main(argv: list[str] | None = None) -> int:
         actor = "operator"
 
         message_lookup = lambda key: fact_project().kernel_queues.message(key, actor, no_recovery=True)
-        queue_query = lambda query: query_queue(
-            fact_project().kernel_queues, query["queue"], actor,
-            query=query["query"], cursor=query.get("cursor"))
+        queue_query = lambda request: _operator_query(fact_project().kernel_queues, request)
+
         def require_open_request_reads():
             from mizu.kernel.queues import allows
 
@@ -4207,6 +4183,11 @@ def main(argv: list[str] | None = None) -> int:
                           queue_query, args.item, schema,
                           snapshot_lookup=snapshot_lookup,
                           message_lookup=message_lookup)}
+        elif args.global_delivery_audit and args.audit_limit is not None:
+            window = global_delivery_audit_window_page(
+                fact_project().kernel_queues, schema, cursor=args.audit_cursor, limit=args.audit_limit,
+                snapshot_lookup=snapshot_lookup, message_lookup=message_lookup)
+            output = {"project": args.project, "global_delivery_window": window}
         elif args.global_delivery_audit:
             store = fact_project().kernel_queues
             authorized = _delivery_audit_targets(store, actor)

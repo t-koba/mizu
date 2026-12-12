@@ -294,7 +294,34 @@ delivery validation, omits `items` and all per-event arrays, and returns only
 `delivered_count`/`not_delivered_count` and a configured-order `targets` list
 containing each target name and matching counts, still claiming no
 acknowledgement. `replay_page_budget` is the requested
-`--pages` bound, not pages consumed. The separate opt-in `--inventory-summary` flag is valid
+`--pages` bound, not pages consumed.
+
+`--global-delivery-audit --audit-limit N [--audit-cursor TOKEN]` instead reads
+one descending `work` page (N = 1–64 raw rows; no `--pages` or `--summary-only`).
+Each distinct item on the page gets one bounded indexed thread replay through
+the same fence. `global_delivery_window` reports only page rows selected by
+that replay, **not** seals or superseded candidates. It includes `actor`,
+`authorization`, `coverage: validated_window_history_events_only`,
+`source_coverage_proved: false`, `replay_event_count`, operator `events`
+(`item`, `id`, `delivered`, ascending sequence within the page) and matching
+`targets` in configured order. After read preflight, each selected event costs
+one non-consuming `delivered` point read per principal, without the one-shot
+report's full delivery-relation cross-check.
+
+Resume with `next_cursor` and the same `--audit-limit` while `has_more`, even
+if `events` is empty. As in `--changes`, the advisory outer cursor binds
+`after`, `fence` (`high_water`), work content `generation`, `view_at`, position,
+native continuation and `limit`, plus a digest of the exact ordered audit targets.
+Reuse it verbatim. Invalid or stale cursors, changed targets, unavailable reads
+or invalid replay refuse the page without JSON. Retry from the last successful
+cursor or restart without one to resync. `window_complete` marks only exhaustion
+of this queue window; its checkpoint picks up later appends. Work rows stay
+pinned during a scan, but delivery has no exposed generation: facts are live,
+not atomic, and can change on retry. Restart from scratch to refresh old rows;
+new deliveries alone do not advance the work sequence. No source coverage,
+acknowledgement, parity or cutover is established.
+
+The separate opt-in `--inventory-summary` flag is valid
 only without any other view flag (`--pages` alone may accompany it): its
 explicit positive `--pages` budget may exceed 64 while `--pages` × 512 remains within the
 cursor-loop integer range. It reuses the same complete full-history replay and

@@ -1751,6 +1751,42 @@ outside_fact_digest = {type = "digest"}
         next_read = queue.read("work", "operator", limit=1, unit="fixture")
         self.assertEqual([event["id"] for event in next_read["messages"]], [tail["id"]])
 
+    def test_global_delivery_window_cli_skips_seal_and_reuses_thread(self):
+        item = self.make_item("delivery-window", "Converted", "Private description")
+        self.store.transition(item, expected_rev=1, status="doing", actor="worker", reason="Claimed")
+        converted = self.convert_chain_in_process(item)
+        self.assertEqual(converted.returncode, 0, converted.stderr)
+
+        def audit(*args):
+            result = capture_main(VIEW.main, ["sample", "--global-delivery-audit", *args])
+            self.assertEqual(result.returncode, 0, result.stderr)
+            return json.loads(result.stdout)
+
+        with patch.dict(os.environ, MIZU_CONFIG=str(self.file)):
+            full = audit()["global_deliveries"]
+            with patch.object(VIEW, "_changes_replay_one", wraps=VIEW._changes_replay_one) as replay:
+                window = audit("--audit-limit", "64")["global_delivery_window"]
+                self.assertEqual(replay.call_count, 1)
+            self.assertEqual(window["events"], full["events"])
+            self.assertEqual(window["targets"], full["targets"])
+            seal = audit("--audit-limit", "1")["global_delivery_window"]
+            self.assertEqual(seal["events"], [])
+            self.assertTrue(seal["has_more"])
+            page = audit("--audit-limit", "1", "--audit-cursor", seal["next_cursor"])
+            self.assertEqual(page["global_delivery_window"]["events"], full["events"][-1:])
+
+    def test_global_delivery_window_cli_refuses_invalid_options(self):
+        mode = "--global-delivery-audit"
+        for args in (["--audit-limit", "1"], [mode, "--audit-cursor", "token"],
+                     [mode, "--audit-limit", "1", "--summary-only"],
+                     [mode, "--audit-limit", "1", "--pages", "1"],
+                     [mode, "--audit-limit", "0"], [mode, "--audit-limit", "65"],
+                     [mode, "--audit-limit", "1", "--audit-cursor", "invalid"]):
+            with self.subTest(args=args), patch.dict(os.environ, MIZU_CONFIG=str(self.file)):
+                result = capture_main(VIEW.main, ["sample", *args])
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertEqual(result.stdout, "")
+
     def test_global_delivery_audit_refuses_argument_conflicts(self):
         queue = self.project.kernel_queues
         seed = row("item", ITEM_A, 1, 1)
