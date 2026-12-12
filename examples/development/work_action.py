@@ -273,6 +273,28 @@ def proposal_status(store, config, request):
                 merge_record=None if observed is None else dict(envelope=observed[0], record_digest=observed[1]))
 
 
+def recorded_ci_reader(store, snapshots, config):
+    if "vcs_read" not in config.roles["worker"].capabilities:
+        return None
+    source = SimpleNamespace(root=store.root, snapshots=snapshots, record_kinds=config.record_kinds,
+                             publication_evidence=config.publication_evidence)
+    keys = ci_waits._receipt_keys(source)
+
+    def due(row, wait):
+        if row["holder"] != catalog.WORKER:
+            return False
+        if wait["kind"] == "publication_ci":
+            if wait["branch"] != config.vcs["ci_branch"]:
+                return False
+            ci_waits.normalize_publication(wait, snapshots=snapshots, stored=True)
+        item = dict(id=row["id"], rev=row["rev"], holder="worker", wait=wait)
+        event = ci_waits._evidence(source, item, sync=False, receipt_keys=keys)
+        return event is not None and (event.get("snapshot_relation") != "strict_descendant"
+                                      or config.vcs["ci_wait_descendants"])
+
+    return due
+
+
 def ready_rows(store, schema, view, snapshots, config, result):
     result.update(scope="catalog_advisory", coverage_complete=False, source_coverage_proved=False)
     if view["coverage_incomplete"]:
@@ -291,6 +313,7 @@ def ready_rows(store, schema, view, snapshots, config, result):
         queue_query=catalog_query(store), schema=schema, queue_declarations=store.queues,
         snapshot_lookup=snapshots.binding, message_lookup=catalog_lookup(store),
         current_snapshot_id=current, current_time=now(), writer_roles=wait_writer_roles(config, project.roles),
+        local_ci_due=recorded_ci_reader(store, snapshots, config), ci_budget=policy["ready_ci_budget"],
         proposal_merged_status_lookup=lambda request: proposal_status(store, config, request),
         proposal_merged_budget=policy["ready_proposal_budget"],
         replay_budget=policy["ready_object_budget"], outside_fact_budget=policy["ready_fact_budget"],

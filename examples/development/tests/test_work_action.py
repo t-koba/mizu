@@ -11,6 +11,7 @@ DEV = Path(__file__).resolve().parents[1]
 ROOT = DEV.parents[1]
 with patch.object(sys, "path", [str(ROOT / "tests"), str(DEV), *sys.path]):
     from support import DevelopmentWorkFixture
+    from test_host_records import DECLARATION, KIND
     import convert_work
     import work_action
     import work_catalog
@@ -18,8 +19,8 @@ with patch.object(sys, "path", [str(ROOT / "tests"), str(DEV), *sys.path]):
     import work_view
     import work_writer
 
-from mizu import acceptance, proposal_waits, vcs
-from mizu.fs import write_json
+from mizu import acceptance, host_records, proposal_waits, vcs
+from mizu.fs import canonical, digest, now, write_json
 from mizu.config import load
 from mizu.distribution import public_source_identity
 from mizu.errors import Denied
@@ -622,6 +623,48 @@ class WorkAction(DevelopmentWorkFixture):
         self.assertEqual(ready["pending_count"], 1)
         self.assertEqual(ready["rows"], [dict(item=c, kind="due", status="doing")])
 
+    def record_ci(self, item, publication):
+        view = self.thread(item)["item"]
+        wait = view["wait"]
+        sha = publication["published_sha"]
+        path = self.project.root / "evidence/ci-waits" / f"{item}.{view['rev']}.result.json"
+        path.parent.mkdir(exist_ok=True)
+        record = dict(kind="ci", trust="external-untrusted", work_item=item, rev=view["rev"], holder="worker",
+                      publication_id=publication["publication_id"], branch=wait["branch"], sha=sha,
+                      wait_digest=digest(canonical(wait)), observed_at=now(), conclusion="failure",
+                      checks=[dict(check=name, sha=sha, state="failure") for name in wait["checks"]])
+        if wait["kind"] == "publication_ci":
+            record.update(snapshot_id=wait["snapshot_id"], code_digest=wait["code_digest"])
+        write_json(path, record)
+        return path, record
+
+    def test_ready_publication_outcomes(self):
+        self.install()
+        granted = self.file.read_text().replace('"driver_tools"', '"driver_tools", "vcs_read"', 1)
+        enabled = granted.replace('ci_branch = ""', 'ci_branch = "topic"') + DECLARATION
+        self.file.write_text(enabled)
+        project = Project(load(self.file), self.project.name)
+        snapshots = project.snapshots
+        first = snapshots.get()
+        item = self.call(**CREATE)["item"]
+        self.call(action="doing", item=item, expected_rev=1)
+        self.call(action="wait", item=item, expected_rev=2, snapshot_id=first["id"], checks=["build"])
+        path, _ = self.record_ci(item, self.publication())
+        due = [dict(item=item, kind="due", status="doing")]
+        self.assertEqual(self.call(action="ready")["rows"], due)
+        newer = snapshots.create(snapshots.capture_files(project.workspace), goal="Goal", state="new",
+                                 run=None, outcome="wait", summary="new")
+        replacement = dict(snapshot_id=newer["id"], code_digest=newer["code_digest"])
+        host_records.write_publisher(
+            project, kind=KIND, subject=dict(snapshot_id=first["id"], code_digest=first["code_digest"]),
+            payload=dict(outcome="superseded", replacement=replacement))
+        self.assertEqual(self.call(action="ready")["unknown_count"], 1)  # conflicting terminal sources
+        path.unlink()
+        self.assertEqual(self.call(action="ready")["rows"], due)
+        for disabled in (enabled.replace("wake = true", "wake = false"), enabled.replace('"topic"', '"other"')):
+            self.file.write_text(disabled)
+            self.assertEqual(self.call(action="ready")["unknown_count"], 1)
+
     def test_publication_ci_waits(self):
         from mizu.storage import _automatic_snapshot_gc
 
@@ -874,6 +917,15 @@ class WorkAction(DevelopmentWorkFixture):
         self.call(**block)
         expected = dict(kind="ci", publication_id=key, branch="topic", sha="c" * 40, checks=["build", "unit / β"])
         self.assertEqual(self.thread(item)["item"]["wait"], expected)
+        path, record = self.record_ci(item, publication)
+        self.assertEqual(self.call(action="ready")["rows"], [dict(item=item, kind="due", status="blocked")])
+        with patch.object(work_action, "work_policy", return_value=dict(work_action.work_policy(), ready_ci_budget=0)):
+            self.assertEqual(self.apply(action="ready")["unknown_count"], 1)
+        self.file.write_text(original)
+        self.assertEqual(self.call(action="ready")["unknown_count"], 1)
+        self.file.write_text(granted)
+        write_json(path, dict(record, wait_digest="a" * 64))
+        self.assertEqual(self.call(action="ready")["unknown_count"], 1)
         self.apply(action="doing", item=item, expected_rev=3)
         held = dict(block, action="wait", expected_rev=4)
         result = self.call(**held)

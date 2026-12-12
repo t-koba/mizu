@@ -13,3 +13,4 @@ object_wait_chain_limit = 64
 ready_object_budget = 64
 ready_fact_budget = 64
 ready_proposal_budget = 64
+ready_ci_budget = 64

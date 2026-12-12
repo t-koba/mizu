@@ -620,12 +620,13 @@ def project_ready(catalog: dict, *, role: str, capacity_limit: int,
                   publication_ci_descendant_budget: int | None = None,
                   proposal_merged_status_lookup=None,
                   proposal_merged_budget: int | None = None,
-                  local_report: bool = False) -> dict:
+                  local_ci_due=None, local_report: bool = False) -> dict:
     """Project ready candidates with bounded, preparation-only wait evidence slices.
 
     ``local_report`` is for the installed driver: collect the entire bounded
     selection and unknown waiter IDs for caller-side paging; never consult
-    remote evidence providers.
+    remote evidence providers. Both CI kinds share ci_budget for attempts
+    against local_ci_due(row, wait), a trusted exact terminal reader.
 
     Self-referential ``object_resolved`` waits are unsupported without replay;
     registration forbids the self-dependency and an exact lookup of the waiter
@@ -1112,6 +1113,20 @@ def project_ready(catalog: dict, *, role: str, capacity_limit: int,
             due_row = dict(row)
             due_row["wait"] = wait
             select(due_row, key)
+            continue
+        if local_report and isinstance(wait, dict) and wait.get("kind") in ("ci", "publication_ci"):
+            if remaining_ci and local_ci_due is not None:
+                remaining_ci -= 1
+                try:
+                    validate = _validate_ci_wait if wait["kind"] == "ci" else _validate_publication_ci_wait
+                    due = validate(wait) == wait and local_ci_due(row, wait) is True
+                except Exception:
+                    due = False
+                if due:
+                    record_wait_outcome("due", status)
+                    select(dict(row, wait=wait), key)
+                    continue
+            unsupported += 1
             continue
         if isinstance(wait, dict) and wait.get("kind") == "ci":
             validated_wait = validated_ci_waits.get(row["id"])

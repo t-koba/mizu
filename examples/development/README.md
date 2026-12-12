@@ -600,12 +600,24 @@ nothing here specially.
     A sole project writer's unchanged blocked code wait may project as
     open while its wait still counts as pending. Use `read` for actual state.
   - `due`: host-clock deadline, changed published code digest, terminal
-    direct dependency, exact proposal merge (below), or single indexed,
+    direct dependency, recorded CI or publisher outcome, exact proposal merge,
+    or single indexed,
     readable, exact live host/operator fact match (a candidate, not proof of truth).
   - `unknown` follows selected rows. Missing or ambiguous evidence, exhausted
-    budgets and CI waits are not pending. `work_policy.toml` sets independent
-    per-call object, fact and proposal waiter budgets (64 each, including
-    `ready_proposal_budget`) and the object chain hop limit (64).
+    budgets and missing grants are not pending. `work_policy.toml` sets independent
+    per-call object, fact, proposal and CI waiter budgets (64 each) and the
+    object chain hop limit (64).
+
+  With worker `vcs_read`, both CI kinds share `ready_ci_budget` attempts.
+  `ready` revalidates local terminal results against the exact item, revision,
+  native `worker` holder, wait digest, receipt, SHA and checks. Success and
+  failure both mean due, not acceptance. Publication waits require the current
+  CI branch and pinned snapshot binding. CI results require a unique matching
+  publication; proven strict descendants qualify only with `ci_wait_descendants`.
+  An exact wake-enabled `publication_wait` publisher record can instead prove
+  refusal or supersession with a validated replacement. Conflicting sources,
+  stale results or a receipt alone leave the wait unknown. There is no live
+  status check or dispatch; native polling does not enroll queue-only waits.
 
   With worker `vcs_read` and read access to the configured observation queue,
   `ready` checks the publication receipt and latest complete host inventory

@@ -558,7 +558,7 @@ def status_diagnostics(store, role, publication, data, *, policy=None):
             "ci_request_state": request_state}
 
 
-def _evidence(store, item, *, sync=True):
+def _evidence(store, item, *, sync=True, receipt_keys=None):
     from .host_records import publication_result
     outcome = publication_result(store, item, sync=sync)
     record = _read(store, item)
@@ -576,7 +576,7 @@ def _evidence(store, item, *, sync=True):
         resumed = (*ci_ancestry.verify(store, item, receipt_id, observed.get("snapshot_id"),
                                       record["ancestry_prefix"]), receipt_id)
     wait = _resolved(store, item["wait"], record.get("observed_snapshot"),
-                     ancestry_distance=record.get("ancestry_distance"), resumed=resumed)
+                     ancestry_distance=record.get("ancestry_distance"), resumed=resumed, receipt_keys=receipt_keys)
     if wait is None:
         raise Denied("CI evidence has no unique matching publication")
     binding = ("publication_id", "branch", "sha")
