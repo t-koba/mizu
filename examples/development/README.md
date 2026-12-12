@@ -580,6 +580,22 @@ nothing here specially.
   supported, not archives, other wait kinds, reopen or holder attestation.
   Closed tails qualify only for inspection and the retries below.
 
+  A new `doing` claim (including a return from `blocked`) must fit the
+  worker's `work_items_doing` override or, if unset, `[limits].work_items_doing`.
+  Each worker-held `doing` item occupies one slot even with a pending or due
+  wait. Blocked items retain their holder but use no slot. Same-holder doing
+  edits, held-wait retries and releases need no new slot or global scan.
+
+  Under the same writer lock, admission replays the entire `work` queue,
+  not the advisory catalog: even missing activations and converted holdings
+  count. There is no complete current-holder index. `admission_pages` in the
+  installed `work_policy.toml` defaults to 2 budgets of 512 events (including
+  closed history), at most that many query calls for byte-short pages.
+  An oversized head fails on the first page. Gaps, removals, replacements,
+  missing views or failed replay also refuse the claim before append. Inspect
+  the source and configuration before retrying. Only cooperating driver
+  writers are serialized; do not run imports or direct mutations alongside it.
+
   `discover` and `ready` take only optional `limit` and `cursor`. Both
   require worker read access to work
   and all four catalog queues, not write or removal grants. Neither records
@@ -1537,5 +1553,4 @@ Wait resolution is project-scoped, not part of the shared daemon config above.
 Copy `work_item_wait_resolution` from [`work_policy.toml`](work_policy.toml)
 into the project's `project.toml`: `reopen` is the default; choose `manual`
 to leave proven waits blocked for an explicit holder transition. The
-`object_wait_chain_limit` in that file is preparation-only userland policy,
-not a current `project.toml` setting.
+remaining settings in that file are userland policy, not `project.toml` settings.

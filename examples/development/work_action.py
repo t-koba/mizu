@@ -405,6 +405,50 @@ def ci_result(evidence):
                 checks=[dict(check=row["check"], state=row["state"]) for row in checks])
 
 
+def capacity_limit(config, actor):
+    override = config.roles[actor].work_items_doing
+    return config.limits.work_items_doing if override is None else override
+
+
+def require_capacity(store, schema, actor, config, lookup, current):
+    """Under work-action.lock, prove occupancy from work, not catalog membership."""
+    principal = "role:" + actor
+    if work_ready.occupies_slot(current, principal):
+        return
+    limit = capacity_limit(config, actor)
+    query = catalog_query(store)
+    pages = work_policy()["admission_pages"]
+    head = None
+
+    def history(args):
+        nonlocal head
+        # A bounded query pins the head and generation across continuations.
+        # Reject oversized queues after the first page, not after the budget.
+        request = args["query"]
+        page = query(dict(args, query=dict(request,
+            where=dict(op="le", field="seq", value=work_view.INTEGER_LIMIT),
+            select=[*request["select"], "replaces", "replaced_by"])))
+        head = page["high_water"]
+        if head > pages * work_view.PAGE_LIMIT or any(
+                row["replaces"] or row["replaced_by"] for row in page["rows"]):
+            raise Denied("Oversized or replaced work history")
+        return page
+
+    messages = work_view.read_global_messages(history, pages=pages)
+    if len(messages) != head or any(row["seq"] != seq for seq, row in enumerate(messages, 1)):
+        raise Denied("Incomplete work history")
+    views = work_view.project(messages, schema, snapshot_lookup=lookup,
+                              message_lookup=catalog_lookup(store), queue_query=query)
+    # Replay can omit obsolete inventory-only threads. Never infer free slots
+    # from missing projections or a disagreement with the indexed predecessor.
+    by_item = {view["item"]: view for view in views}
+    if (by_item.keys() != {row["body"]["item"] for row in messages}
+            or by_item.get(current["item"]) != current):
+        raise Denied("Incomplete work projection")
+    if sum(work_ready.occupies_slot(view, principal) for view in views) >= limit:
+        raise Denied("Work-item doing slots full")
+
+
 def ready_rows(store, schema, view, snapshots, config, result):
     result.update(scope="catalog_advisory", coverage_complete=False, source_coverage_proved=False)
     if view["coverage_incomplete"]:
@@ -420,7 +464,7 @@ def ready_rows(store, schema, view, snapshots, config, result):
     ci = recorded_ci_reader(store, snapshots, config)
     report = work_ready.project_ready(
         view, role=catalog.WORKER, local_report=True,
-        capacity_limit=config.roles["worker"].work_items_doing or config.limits.work_items_doing,
+        capacity_limit=capacity_limit(config, "worker"),
         queue_query=catalog_query(store), schema=schema, queue_declarations=store.queues,
         snapshot_lookup=snapshots.binding, message_lookup=catalog_lookup(store),
         current_snapshot_id=current, current_time=now(), writer_roles=wait_writer_roles(config, project.roles),
@@ -670,6 +714,8 @@ def apply(store, schema, actor, request, *, snapshots=None, config=None, observa
                 raise ValueError
             result = work_writer.append_drop(store, schema, **tail)
         else:
+            if action == "doing":
+                require_capacity(store, schema, actor, config, lookup, current)
             result = work_writer.append_transition(store, schema, **tail, status=action,
                                                    scope=request.get("scope"))
     if action in work_view.TERMINAL:

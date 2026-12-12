@@ -9,6 +9,10 @@ work_item_wait_resolution = "reopen" # alternative: "manual"
 # Not recognized by the current project.toml schema.
 object_wait_chain_limit = 64
 
+# Full work history per new doing claim, in 512-row budgets.
+# Refuse admission rather than estimate occupancy from partial evidence.
+admission_pages = 2
+
 # Per ready call, independent of output page size. Further waits are unknown.
 ready_object_budget = 64
 ready_fact_budget = 64

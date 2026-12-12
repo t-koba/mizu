@@ -89,6 +89,45 @@ class WorkAction(DevelopmentWorkFixture):
         self.apply(action="wait", item=a, expected_rev=2, deadline="2000-01-01T00:00:00Z")
         self.assertEqual(self.call(action="ready")["rows"], [dict(item=a, kind="due", status="doing")])
 
+    def test_admission_includes_uncatalogued_and_converted_holders(self):
+        self.install(slots=2)
+        store = self.project.kernel_queues
+        schema = convert_work.declaration()
+        hidden = work_writer.append_seed(store, schema, actor="worker", idempotency_key="hidden", title="Hidden")
+        item = hidden["item"]["id"]
+        self.apply(action="doing", item=item, expected_rev=1)
+        wait = dict(item=item, expected_rev=2, deadline="2040-01-01T00:00:00Z")
+        held = self.apply(action="wait", **wait)
+        body = convert_work.inventory_body(dict(id="wi_" + "a" * 32, title="Imported", rev=2,
+                                                status="doing", holder="worker"), schema)
+        store.append("work", actor="host", **convert_work.inventory_plan(store, body))
+        other = self.apply(**CREATE)["item"]
+        claim = dict(action="doing", item=other, expected_rev=1)
+        self.assertEqual(self.call(action="ready")["capacity_in_use"], 0)
+        before = self.messages()
+        with self.assertRaises(Denied):
+            self.call(**claim)
+        self.assertEqual(before, self.messages())
+        self.assertEqual(self.apply(action="wait", **wait), held)
+        self.apply(action="doing", item=item, expected_rev=2, expected_event=held["event"])
+        self.apply(action="blocked", **dict(wait, expected_rev=3))
+        self.assertEqual(self.call(**claim)["status"], "doing")
+        with self.assertRaisesRegex(Denied, "slots full"):
+            self.apply(action="doing", item=item, expected_rev=4)
+
+    def test_admission_requires_complete_source_but_release_does_not(self):
+        self.install()
+        a, b, c = (self.apply(**dict(CREATE, idempotency_key=k)) for k in "abc")
+        self.apply(action="doing", item=a["item"], expected_rev=1)
+        claim = dict(action="doing", item=b["item"], expected_rev=1)
+        with self.assertRaisesRegex(Denied, "slots full"):
+            self.apply(**claim)
+        self.project.kernel_queues.remove(c["event"], "host")
+        self.apply(action="doing", item=a["item"], expected_rev=2, scope="changed", reason="clarify")
+        self.apply(action="open", item=a["item"], expected_rev=3)
+        with self.assertRaises(Denied):
+            self.call(**claim)
+
     def test_discover_pages(self):
         self.install()
         store = self.project.kernel_queues
@@ -186,7 +225,10 @@ class WorkAction(DevelopmentWorkFixture):
         self.assertFalse(self.catalog()["stale"])
         self.assertEqual(len(store.read(work_catalog.RETIREMENTS_QUEUE, "host", cursor=0)["messages"]), 1)
 
-    def install(self):
+    def install(self, *, slots=None):
+        if slots is not None:
+            self.file.write_text(self.file.read_text().replace(
+                "[roles.worker]", f"[roles.worker]\nwork_items_doing = {slots}"))
         install = self.root / "release"
         for path in (ROOT / "src", DEV):
             shutil.copytree(path, install / path.relative_to(ROOT),
@@ -500,7 +542,7 @@ class WorkAction(DevelopmentWorkFixture):
         self.assertEqual(self.call(**CREATE), seed)
 
     def test_delivery_replay_survives_history_rotation_but_requires_manifests(self):
-        self.install()
+        self.install(slots=2)
         snapshots = self.project.snapshots
         first = snapshots.get()
         item = self.apply(**CREATE)["item"]
@@ -538,7 +580,7 @@ class WorkAction(DevelopmentWorkFixture):
         self.assertEqual(self.messages(), before)
 
     def test_code_change_uses_publication_at_action_time(self):
-        self.install()
+        self.install(slots=2)
         item, other = (self.apply(**dict(CREATE, idempotency_key=k))["item"] for k in ("a", "b"))
         for key in (item, other):
             self.apply(action="doing", item=key, expected_rev=1)
@@ -589,7 +631,7 @@ class WorkAction(DevelopmentWorkFixture):
         self.assertEqual(self.messages(), before)
 
     def test_item_dependency(self):
-        self.install()
+        self.install(slots=3)
         seed = self.apply(**CREATE)
         a = seed["item"]
         b, c = (self.apply(**dict(CREATE, idempotency_key=k))["item"] for k in ("b", "c"))
@@ -815,7 +857,7 @@ print((root / 'response').read_text())
             config = config.replace(header, 'query_indexes = ["outside_fact_digest"]\n'
                                     + header + '\noutside_fact_digest = {type="digest"}')
         self.file.write_text(config)
-        self.install()
+        self.install(slots=2)
 
     def test_outside_fact_waits(self):
         self.install_fact_sources()

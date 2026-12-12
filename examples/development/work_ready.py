@@ -570,6 +570,15 @@ def _origin(value):
     return True
 
 
+def occupies_slot(view, role):
+    """Count a held doing wait, but not a blocked item retaining its holder."""
+    if view["status"] != "doing":
+        return False
+    if not _role_principal(view.get("holder")):
+        raise ConversionError("doing work has no holder")
+    return view["holder"] == role
+
+
 def _row(entry):
     if (not isinstance(entry, dict) or not isinstance(entry.get("view"), dict)
             or not isinstance(entry.get("item"), str) or not ITEM_ID.fullmatch(entry["item"])
@@ -591,8 +600,6 @@ def _row(entry):
                              or not isinstance(wait, dict)
                              or not isinstance(wait.get("kind"), str)):
         raise ConversionError("invalid ready-work wait")
-    if view["status"] == "doing" and view.get("holder") is None:
-        raise ConversionError("doing work has no holder")
     if view["status"] == "blocked" and not isinstance(wait, dict):
         raise ConversionError("blocked work has no validated wait")
     created_order = (_timestamp_order(view["created_at"]) if "created_at" in view else None)
@@ -785,15 +792,12 @@ def project_ready(catalog: dict, *, role: str, capacity_limit: int,
     except ConversionError:
         current_moment = None
     after = _cursor_key(cursor, role)
-    doing_in_use = sum(
-        isinstance(entry, dict) and isinstance(entry.get("view"), dict)
-        and entry["view"].get("status") == "doing"
-        and entry["view"].get("holder") == role
-        for entry in catalog["active"])
+    doing_in_use = 0
     parsed = []
     seen_items, seen_candidates = set(), set()
     for entry in catalog["active"]:
         view, row, key = _row(entry)
+        doing_in_use += occupies_slot(view, role)
         item_id, candidate_id = row["id"], entry["id"]
         if item_id in seen_items:
             raise ConversionError("duplicate ready-work item")
