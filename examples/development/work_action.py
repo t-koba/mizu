@@ -122,7 +122,7 @@ def live_reader(store, schema, actor, *, config, request, selected, vcs_wait, lo
                 else:
                     status = body["status"]
                     if (item != selected or item == request.get("target_item")
-                            or body["kind"] != "transition" or status not in ("blocked", "open")
+                            or body["kind"] != "transition" or status not in ("blocked", "open", "doing")
                             or body.get("reason") != convert_work.CHAIN_SEAL_REASON):
                         raise ValueError
                     if status == "blocked":
@@ -130,8 +130,7 @@ def live_reader(store, schema, actor, *, config, request, selected, vcs_wait, lo
                                 or (newer and (not newer_open or newer["rev"] != rev + 1))):
                             raise ValueError
                     else:
-                        # A sealed open import is claimed natively: read or
-                        # worker doing only, with a direct doing suffix.
+                        # The writer checks holder and wait on the replayed prefix.
                         if newer is None and action not in ("read", "doing"):
                             raise ValueError
                         if newer is not None:
@@ -616,7 +615,9 @@ def require_capacity(store, schema, actor, config, lookup, current):
         atomic_write(path, data)
     if not complete:
         raise AdmissionPending("Work admission catching up; retry claim")
-    if current["item"] in holders or len(holders) >= capacity_limit(config, actor):
+    if current["item"] in holders:
+        raise Denied("Inconsistent work projection")
+    if len(holders) >= capacity_limit(config, actor):
         raise Denied("Work-item doing slots full")
 
 

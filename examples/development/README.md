@@ -704,18 +704,17 @@ nothing here specially.
   and the retries below.
 
   In isolated handoff rehearsals only, a manually written valid ownership
-  marker naming a configured provider also permits `read` and `open_request` on a blocked
-  import and `read` plus a native `doing` claim on an open import. The
-  selected thread must start with exactly one host v5 `chain_plan`
-  generation and its matching seal, without other archival rows. Reading
-  can precede catalog adoption; opening or claiming requires one verified
-  active candidate matching the same item view and tail in the scoped
-  catalog. Only a replay-verified operator request can start the worker
-  suffix on a blocked import; an open import is claimed natively via
-  `doing`. The claim references the converted tail and requires its seal
-  to be the only work referrer under the append lock. Exact retries compare
-  the complete transition reconstructed from that prefix, even after a
-  successor. Dependency threads remain live-only. Writing the marker does
+  marker naming a configured provider permits `read` on unheld open
+  and worker-held blocked or doing imports. The selected thread must start with exactly one host v5
+  `chain_plan` generation and its matching seal, without other archival rows.
+  The first write requires one verified active candidate matching the same
+  view and tail in the scoped catalog. A blocked import requires a verified
+  `open_request`; unheld open and worker-held doing imports without waits
+  accept `doing`. Updating held work uses its existing slot and carries the
+  delivery binding. The write references the converted tail and requires
+  its seal to be the only work referrer under the append lock. Exact retries
+  compare the complete transition reconstructed from that prefix, even after
+  a successor. Dependency threads remain live-only. Writing the marker does
   not run the activation gate or transfer authority.
 
   A new `doing` claim (including a return from `blocked`) must fit the

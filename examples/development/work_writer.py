@@ -325,9 +325,10 @@ def _check_tail(previous, previous_event_id, expected_rev, replayed_open=None, s
         tail_kind = "item" if expected_rev == 1 else "transition"
     expected = _message_id(previous["item"], expected_rev, tail_kind)
     if seal_event is not None:
-        if (replayed_open is not None or previous["status"] != "open"
-                or previous.get("holder") is not None):
-            raise ConversionError("sealed claim requires unheld open work")
+        state = previous["status"], previous.get("holder")
+        if (replayed_open is not None or "wait" in previous
+                or state not in (("open", None), ("doing", "role:worker"))):
+            raise ConversionError("sealed claim requires unheld open or worker-held doing work without a wait")
         expected = chain_message_id_v5(previous["item"], expected_rev, tail_kind)
     elif replayed_open is not None:
         # Only a fully replayed operator link can change the predecessor id.
@@ -386,7 +387,7 @@ def append_transition(queue, schema: dict, *, previous: dict,
     if (scope is not None and scope != previous.get("scope")
             and (reason is None or not reason.strip())):
         raise ConversionError("a scope change requires a reason")
-    if seal_event is not None and status != "doing":
+    if seal_event is not None and (status != "doing" or actor != "worker"):
         raise ConversionError("sealed claims only support doing transitions")
     _check_tail(previous, previous_event_id, expected_rev, replayed_open, seal_event)
 
@@ -996,11 +997,20 @@ def _tail_guard(queue, tail_id: str, actor: str, seal_event=None) -> dict:
         # that exact host seal may already refer to it under the append lock.
         seal = work_view.check_row(queue.message(seal_event, holder), 0, require_author=True)
         body = seal["body"]
+        status = body.get("status")
+        event_body = event["body"]
         if (seal["author"] != "host" or seal["id"] != seal_event or event.get("author") != "host"
-                or body.get("status") != "open" or event["body"].get("status") != "open"
-                or any(body.get(k) != event["body"].get(k) for k in ("item", "rev", "title"))
-                or work_view.checked_seal(seal, body)["last"] != tail_id):
-            raise ConversionError("invalid open claim seal")
+                or status not in ("open", "doing") or event_body.get("status") != status
+                or any(body.get(k) != event_body.get(k) for k in ("item", "rev", "title"))
+                or work_view.checked_seal(seal, body)["last"] != tail_id
+                or body.get("kind") != "transition" or event_body.get("kind") not in ("item", "transition")
+                or "wait" in body or "wait" in event_body):
+            raise ConversionError("invalid sealed claim")
+        if status == "open":
+            if body.get("holder") is not None or event_body.get("holder") is not None:
+                raise ConversionError("invalid sealed claim")
+        elif body.get("holder") is not None or event_body.get("holder") != holder:
+            raise ConversionError("invalid sealed claim")
         guard["_expected_referrers"] = ("work", tail_id, (seal_event,))
     return guard
 
