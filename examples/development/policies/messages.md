@@ -712,6 +712,13 @@ result slot and write access before appending work, revalidates inherited smoke
 pins at append, and leaves catalog membership unchanged. Before extending a
 marked sealed import it requires exactly one active candidate matching the
 replayed view and tail, with no stale or incomplete entries for that item.
+An open sealed import reuses the same scoped proof for its first native
+`doing` claim: the direct seal and host tail come from
+`work_view.appendable_tail`, the live suffix must still be empty, and the
+ordinary tail check keeps its exact predecessor rule for all other calls.
+The claim inherits smoke pins under the same guarded append, capacity and
+holder checks, and its deterministic id makes an exact retry return the
+committed event even after successors.
 An exact retry can
 recover the missing result even after later successors.
 

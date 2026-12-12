@@ -701,15 +701,20 @@ nothing here specially.
   gates; other closed tails qualify only for inspection, dependency proof
   and the retries below.
 
-  In isolated handoff rehearsals only, a valid ownership marker naming a
-  configured provider also permits `read` and `open_request` on a blocked
-  import. The selected thread must start with exactly one host v5 `chain_plan`
+  In isolated handoff rehearsals only, a manually written valid ownership
+  marker naming a configured provider also permits `read` and `open_request` on a blocked
+  import and `read` plus a native `doing` claim on an open import. The
+  selected thread must start with exactly one host v5 `chain_plan`
   generation and its matching seal, without other archival rows. Reading
-  can precede catalog adoption; opening requires one verified active candidate
-  matching the same item view and tail in the scoped catalog. Only a
-  replay-verified operator request can start the worker suffix; normal live
-  checks then apply, including to `doing` and retries. Dependency threads
-  remain live-only. This neither runs the ownership gate nor changes authority.
+  can precede catalog adoption; opening or claiming requires one verified
+  active candidate matching the same item view and tail in the scoped
+  catalog. Only a replay-verified operator request can start the worker
+  suffix on a blocked import; an open import is claimed natively via
+  `doing`. The claim references the converted tail and requires its seal
+  to be the only work referrer under the append lock. Exact retries compare
+  the complete transition reconstructed from that prefix, even after a
+  successor. Dependency threads remain live-only. Writing the marker does
+  not run the activation gate or transfer authority.
 
   A new `doing` claim (including a return from `blocked`) must fit the
   worker's `work_items_doing` override or, if unset, `[limits].work_items_doing`.

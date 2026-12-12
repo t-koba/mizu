@@ -93,11 +93,12 @@ def check_fact_source(store, actor, wait):
 
 
 def live_reader(store, schema, actor, *, config, request, selected, vcs_wait, lookup, receipt):
-    """Keep dependencies live-only; allow one marked blocked import on the selected item."""
+    """Keep dependencies live-only; allow one marked sealed import on the selected item."""
     action = request["action"]
     # Exact indexed pages arrive newest first, one complete thread at a time.
     newer = None
     sealed_prefix = newer_open = False
+    claim_seal = {}
 
     def query(args):
         nonlocal newer, sealed_prefix, newer_open
@@ -119,12 +120,28 @@ def live_reader(store, schema, actor, *, config, request, selected, vcs_wait, lo
                     if row["id"] != convert_work.chain_message_id_v5(item, rev, body["kind"]):
                         raise ValueError
                 else:
+                    status = body["status"]
                     if (item != selected or item == request.get("target_item")
-                            or body["kind"] != "transition" or body["status"] != "blocked"
-                            or body.get("reason") != convert_work.CHAIN_SEAL_REASON
-                            or (newer is None and action not in ("read", "open_request"))
-                            or (newer and (not newer_open or newer["rev"] != rev + 1))):
+                            or body["kind"] != "transition" or status not in ("blocked", "open")
+                            or body.get("reason") != convert_work.CHAIN_SEAL_REASON):
                         raise ValueError
+                    if status == "blocked":
+                        if ((newer is None and action not in ("read", "open_request"))
+                                or (newer and (not newer_open or newer["rev"] != rev + 1))):
+                            raise ValueError
+                    else:
+                        # A sealed open import is claimed natively: read or
+                        # worker doing only, with a direct doing suffix.
+                        if newer is None and action not in ("read", "doing"):
+                            raise ValueError
+                        if newer is not None:
+                            if action == "doing" and request["expected_rev"] == rev:
+                                claim_seal.update(id=row["id"], refs=row["message"]["refs"], body=body)
+                            if newer_open or newer["kind"] != "transition":
+                                raise ValueError
+                            if (newer["status"] != "doing" or newer.get("holder") != "role:worker"
+                                    or newer["rev"] != rev + 1):
+                                raise ValueError
                     if config is None or smoke_retention._marker_name(
                             smoke_retention.Metadata(config.data), store.root) not in config.smoke_ownership:
                         raise ValueError
@@ -211,7 +228,7 @@ def live_reader(store, schema, actor, *, config, request, selected, vcs_wait, lo
             newer, newer_open = body, open_link
         return page
 
-    return query
+    return query, claim_seal
 
 
 def read_event(thread, request, schema, lookups):
@@ -836,6 +853,30 @@ def resolve(store, schema, request, thread, query, snapshots, facts):
                                          message_lookup=facts["message_lookup"])
 
 
+def require_sealed_activation(store, schema, thread, tail_id, facts):
+    """Reuse the scoped catalog proof before the first sealed append.
+
+    The thread must still carry its direct seal with a host tail and no live
+    suffix; work_view.appendable_tail proves the tail while the scoped
+    catalog proves the matching active candidate.
+    """
+    try:
+        tail = work_view.appendable_tail(thread)
+    except convert_work.ConversionError as exc:
+        raise ValueError(str(exc)) from None
+    if thread.get("seal_event") is None or tail["id"] != tail_id:
+        raise ValueError
+    if tail.get("author") != "host":
+        raise ValueError
+    scoped = catalog.project_catalog(
+        catalog_query(store), schema, item=thread["item"]["item"], include_tail_event=True, **facts)
+    active = scoped["active"]
+    if (scoped["incomplete"] or scoped["stale"] or len(active) != 1
+            or active[0]["view"] != thread["item"] or active[0]["tail_event"] != tail_id):
+        raise ValueError
+    return tail
+
+
 def open_result(store, operator, thread, schema, facts):
     """Check the exact result slot before writing work, then its recoverable receipt."""
     worker = catalog.WORKER
@@ -858,13 +899,8 @@ def open_result(store, operator, thread, schema, facts):
     if receipt:
         store._grant(work_open_requests.RESULTS, worker, write=True)
         if work:
-            if thread["seal_event"] is not None:
-                scoped = catalog.project_catalog(
-                    catalog_query(store), schema, item=thread["item"]["item"], include_tail_event=True, **facts)
-                active = scoped["active"]
-                if (scoped["incomplete"] or scoped["stale"] or len(active) != 1
-                        or active[0]["view"] != thread["item"] or active[0]["tail_event"] != work["refs"][0]):
-                    raise ValueError
+            if thread is not None and thread.get("seal_event") is not None:
+                require_sealed_activation(store, schema, thread, work["refs"][0], facts)
             queue = event_queue(store, thread["item"], {})
             if queue.append(work_view.QUEUE, actor=worker, **work)["id"] != work["id"]:
                 raise ValueError
@@ -982,8 +1018,9 @@ def apply(store, schema, actor, request, *, snapshots=None, config=None, observa
 
     # Replay checks exact manifests, not the mutable publication window.
     lookup = SnapshotFacts(store, snapshots, config) if snapshots is not None else None
-    query = live_reader(store, schema, actor, config=config, request=request, selected=item,
-                        vcs_wait=vcs_wait, lookup=lookup, receipt=receipt)
+    query, claim_seal = live_reader(
+        store, schema, actor, config=config, request=request, selected=item,
+        vcs_wait=vcs_wait, lookup=lookup, receipt=receipt)
     facts = dict(snapshot_lookup=lookup, message_lookup=catalog_lookup(store))
     thread = work_view.project_thread(query, item, schema, **facts)
 
@@ -1036,6 +1073,14 @@ def apply(store, schema, actor, request, *, snapshots=None, config=None, observa
         current = thread["item"]
         if action == "read":
             return read_event(thread, request, schema, facts)
+        if claim_seal:
+            # Full replay proved the seal and its immediate worker claim.
+            # Replay just the converted prefix so QueueStore can compare the
+            # canonical transition, including inherited fields, on retry.
+            manifest = work_view.checked_seal(claim_seal, claim_seal["body"])
+            events = thread["events"][:manifest["count"]]
+            current = work_view.replay_item(events, schema, set(), work_view.reopen_map(manifest), **facts)
+            thread = dict(item=current, events=events, seal_event=claim_seal["id"])
         if type(request["expected_rev"]) is not int or current["rev"] != request["expected_rev"]:
             raise ValueError
         if action in ("pin_merge", "pin_ci", "ci_result"):
@@ -1064,6 +1109,10 @@ def apply(store, schema, actor, request, *, snapshots=None, config=None, observa
                     expected_rev=current["rev"], reason=request.get("reason"))
         if action in ("doing", "open", "dropped") and work_open_requests.is_request_transition(row, body):
             tail["replayed_open"] = row
+        if action == "doing" and thread.get("seal_event") is not None:
+            if not claim_seal:
+                require_sealed_activation(store, schema, thread, row["id"], facts)
+            tail["seal_event"] = thread["seal_event"]
         overlay = body["kind"] == "wait"
         if action in ("doing", "open") or action in work_view.TERMINAL:
             check_predecessor(request, thread["events"][-1])
@@ -1075,7 +1124,7 @@ def apply(store, schema, actor, request, *, snapshots=None, config=None, observa
             _publish_activation_intent(store, schema, item, lookup, write, thread["events"][0][0]["id"])
 
         # An overlay retry compares the committed event, even after expiry.
-        queue = store if overlay and action == "wait" else event_queue(
+        queue = store if claim_seal or (overlay and action == "wait") else event_queue(
             store, current, request, retirement=retirement, activate=activate if action == "reopen" else None)
         if "smoke_refs" in request:
             tail["smoke_refs"] = request["smoke_refs"]
@@ -1179,7 +1228,7 @@ def apply(store, schema, actor, request, *, snapshots=None, config=None, observa
             result = work_writer.append_reopen(queue, schema, **tail)
             update_catalog(store, schema, item, lookup, active=True)
         else:
-            if action == "doing":
+            if action == "doing" and not claim_seal:
                 require_capacity(store, schema, actor, config, lookup, current)
             result = work_writer.append_transition(queue, schema, **tail, status=action,
                                                    scope=request.get("scope"))

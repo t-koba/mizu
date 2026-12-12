@@ -2198,57 +2198,49 @@ print((root / 'response').read_text())
             snapshot_lookup=self.project.snapshots.binding,
             message_lookup=work_action.catalog_lookup(self.project.kernel_queues))
 
-    def blocked_import(self, *, complete=True, leftover=False):
-        command = [sys.executable, "-I", "-S", str(DEV / "smoke_ownership.py")]
-        self.file.write_text(self.file.read_text() +
-                             f"\n[smoke_ownership.catalog]\ncommand = {json.dumps(command)}\n")
-        self.install_open_requests()
+    def import_chain(self, *, blocked=False, complete=True, leftover=False, smoke_refs=None):
         native, store = self.project.work_items, self.project.kernel_queues
-        root = self.project.root
-
         key = "ab" * 16
-        seed = native.create(idempotency_key=key, title="Import", actor="worker")
+        seed = native.create(idempotency_key=key, title="Import", actor="worker", smoke_refs=smoke_refs)
         item = seed["record"]["work_item"]["id"]
-        native.transition(item, expected_rev=1, status="blocked", actor="worker",
-                          wait={"kind": "deadline", "at": "2040-01-01T00:00:00+00:00"})
-        _, plan = convert_work.chain_plan(root, item, convert_work.declaration())
+        if blocked:
+            native.transition(item, expected_rev=1, status="blocked", actor="worker",
+                              wait={"kind": "deadline", "at": "2040-01-01T00:00:00+00:00"})
+        _, plan = convert_work.chain_plan(self.project.root, item, convert_work.declaration())
         if leftover:
             store.append("work", plan[0]["body"], "host",
                          id=convert_work.chain_message_id_v4(item, 1, "item"))
         for row in (plan if complete else plan[:-1]):
             store.append("work", actor="host", **row)
-        store.append(work_open_requests.REQUESTS,
-                     work_open_requests.request_body(item, 2, "resume"), "operator", id=key)
+        return item, key, plan
+
+    def imported_work(self, *, blocked=False, complete=True, leftover=False, smoke_refs=None):
+        command = [sys.executable, "-I", "-S", str(DEV / "smoke_ownership.py")]
+        self.file.write_text(self.file.read_text() +
+                             f"\n[smoke_ownership.catalog]\ncommand = {json.dumps(command)}\n")
+        if blocked:
+            self.install_open_requests()
+        else:
+            self.install(slots=1)
+        store = self.project.kernel_queues
+        item, key, plan = self.import_chain(blocked=blocked, complete=complete, leftover=leftover,
+                                            smoke_refs=smoke_refs)
+        if blocked:
+            store.append(work_open_requests.REQUESTS,
+                         work_open_requests.request_body(item, 2, "resume"), "operator", id=key)
+            request = dict(action="open_request", request_id=key)
+        else:
+            request = dict(action="doing", item=item, expected_rev=1, expected_event=plan[-2]["id"])
         self.lock_work_queue()
-        return item, plan[-2]["id"], key, root / "smoke-ownership.json"
-
-    def assert_import_refused(self, key):
-        before = self.messages()
-        with self.assertRaises(Denied):
-            self.call(action="open_request", request_id=key)
-        self.assertEqual(self.messages(), before)
-        with self.assertRaisesRegex(Denied, "No message"):
-            self.project.kernel_queues.message(work_open_requests.result_id(key), "role:worker")
-
-    def test_incomplete_blocked_import(self):
-        _, _, request, marker = self.blocked_import(complete=False)
-        write_json(marker, {"version": 1, "provider": "catalog"})
-        self.assert_import_refused(request)
-
-    def test_unsealed_generation_beside_blocked_import(self):
-        _, _, request, marker = self.blocked_import(leftover=True)
-        write_json(marker, {"version": 1, "provider": "catalog"})
-        self.assert_import_refused(request)
-
-    def test_installed_blocked_handoff(self):
-        item, tail, request, marker = self.blocked_import()
-        before = self.messages()
+        marker = self.project.root / "smoke-ownership.json"
         valid = {"version": 1, "provider": "catalog"}
         write_json(marker, valid)
-        blocked = self.call(action="read", item=item)
-        self.assertEqual((blocked["event"], blocked["status"]), (tail, "blocked"))
+        if not complete or leftover:
+            self.assert_import_refused(request)
+            return
+        view = self.call(action="read", item=item)
+        self.assertEqual((view["event"], view["status"]), (plan[-2]["id"], "blocked" if blocked else "open"))
         self.assert_import_refused(request)
-        store = self.project.kernel_queues
         candidate = work_catalog.existing_candidate_write(
             work_action.catalog_query(store), convert_work.declaration(), item,
             message_lookup=work_action.catalog_lookup(store))
@@ -2264,15 +2256,90 @@ print((root / 'response').read_text())
         write_json(marker, {"version": 1, "provider": "unknown"})
         self.assert_import_refused(request)
         write_json(marker, valid)
-        opened = self.call(action="open_request", request_id=request)
+        return item, request
+
+    def assert_import_refused(self, request):
+        before = self.messages()
+        with self.assertRaises(Denied):
+            self.call(**request)
+        self.assertEqual(self.messages(), before)
+        if "request_id" in request:
+            with self.assertRaisesRegex(Denied, "No message"):
+                self.project.kernel_queues.message(work_open_requests.result_id(request["request_id"]), "role:worker")
+
+    def test_incomplete_blocked_import(self):
+        self.imported_work(blocked=True, complete=False)
+
+    def test_unsealed_generation_beside_blocked_import(self):
+        self.imported_work(blocked=True, leftover=True)
+
+    def test_installed_blocked_handoff(self):
+        item, request = self.imported_work(blocked=True)
+        before = self.messages()
+        opened = self.call(**request)
         self.assertEqual(opened["outcome"], "opened")
         doing = self.call(action="doing", item=item, expected_rev=3)
         self.assertEqual(self.call(action="discover")["rows"], [dict(item=item, kind="active")])
         replay = self.call(action="read", item=item)
         self.assertEqual((replay["status"], replay["event"], replay["previous_event"]),
                          ("doing", doing["event"], opened["event"]))
-        self.assertEqual(self.call(action="open_request", request_id=request), opened)
+        self.assertEqual(self.call(**request), opened)
         self.assertEqual(len(self.messages()), len(before) + 2)
+
+    def test_incomplete_open_import(self):
+        self.imported_work(complete=False)
+
+    def test_unsealed_generation_beside_open_import(self):
+        self.imported_work(leftover=True)
+
+    def test_open_claim_requires_only_the_seal_as_referrer(self):
+        store = self.project.kernel_queues
+        item, _, plan = self.import_chain()
+        schema = convert_work.declaration()
+        thread = self.open_thread(item)
+        tail = plan[-2]["id"]
+        store.append("work", plan[0]["body"], "host", refs=[tail])
+        with self.assertRaisesRegex(convert_work.ConversionError, "no longer the live tail"):
+            work_writer.append_transition(store, schema, previous=thread["item"], previous_event_id=tail,
+                                          expected_rev=1, seal_event=thread["seal_event"],
+                                          actor="worker", status="doing")
+
+    def test_installed_open_claim(self):
+        smoke_key = "cd" * 16
+        pair_path = self.smoke_pair(smoke_key)
+        item, request = self.imported_work(smoke_refs=[smoke_key])
+        # Capacity is still enforced for sealed claims.
+        filler = self.call(**dict(CREATE, idempotency_key="filler"))
+        self.call(action="doing", item=filler["item"], expected_rev=1)
+        self.assert_import_refused(request)
+        self.call(action="dropped", item=filler["item"], expected_rev=2, reason="free")
+        # Missing smoke pins refuse the guarded claim.
+        shutil.rmtree(pair_path)
+        self.assert_import_refused(request)
+        pair_path = self.smoke_pair(smoke_key)
+        claim = dict(request, scope="review", reason="narrow scope")
+        before = self.messages()
+        doing = self.call(**claim)
+        self.assertEqual((doing["rev"], doing["status"]), (2, "doing"))
+        current = self.open_thread(item)["item"]
+        self.assertEqual((current["holder"], current["smoke_refs"]), ("role:worker", [smoke_key]))
+        self.assertEqual(self.call(action="discover")["rows"], [dict(item=item, kind="active")])
+        self.assertEqual(self.call(**claim), doing)
+        self.assertEqual(len(self.messages()), len(before) + 1)
+        self.assert_import_refused(dict(request, reason=claim["reason"]))  # omitted scope
+        self.assert_import_refused(dict(claim, expected_event=doing["event"]))
+        # Successor and pins work on the live tail.
+        successor = self.call(action="open", item=item, expected_rev=2, expected_event=doing["event"])
+        self.assertEqual((successor["rev"], successor["status"]), (3, "open"))
+        self.assertEqual(self.call(**claim), doing)
+        self.assertEqual(self.call(action="read", item=item)["status"], "open")
+        # Smoke pins stay guarded after adoption.
+        shutil.rmtree(pair_path)
+        with self.assertRaises(Denied):
+            self.call(action="doing", item=item, expected_rev=3)
+        self.smoke_pair(smoke_key)
+        claimed = self.call(action="doing", item=item, expected_rev=3)
+        self.assertEqual(claimed["event"], work_writer._message_id(item, 4, "transition"))
 
     def test_open_request_marked_and_unmarked_via_installed_writer(self):
         self.install_open_requests()

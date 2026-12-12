@@ -49,6 +49,7 @@ from convert_work import (
     canonical,
     chain_body,
     chain_event_version,
+    chain_message_id_v5,
     text_field,
     timestamp,
     validate_seed,
@@ -314,7 +315,7 @@ def append_seed(queue, schema: dict, *, actor: str, **fields) -> dict:
     return {"item": seed, "message": message}
 
 
-def _check_tail(previous, previous_event_id, expected_rev, replayed_open=None):
+def _check_tail(previous, previous_event_id, expected_rev, replayed_open=None, seal_event=None):
     # A doing wait is a separate same-revision overlay; the next transition
     # must follow that wait event, not skip it. Blocked waits emitted live
     # are inline on their transition and keep the transition tail.
@@ -323,7 +324,12 @@ def _check_tail(previous, previous_event_id, expected_rev, replayed_open=None):
     else:
         tail_kind = "item" if expected_rev == 1 else "transition"
     expected = _message_id(previous["item"], expected_rev, tail_kind)
-    if replayed_open is not None:
+    if seal_event is not None:
+        if (replayed_open is not None or previous["status"] != "open"
+                or previous.get("holder") is not None):
+            raise ConversionError("sealed claim requires unheld open work")
+        expected = chain_message_id_v5(previous["item"], expected_rev, tail_kind)
+    elif replayed_open is not None:
         # Only a fully replayed operator link can change the predecessor id.
         row = work_view.check_row(replayed_open, 0, require_author=True)
         body = row["body"]
@@ -345,6 +351,7 @@ def _item_refs(record, previous, smoke_refs=None):
 
 def append_transition(queue, schema: dict, *, previous: dict,
                       previous_event_id: str, expected_rev: int, replayed_open=None,
+                      seal_event=None,
                       status: str, actor: str, smoke_refs=None, reason: str | None = None,
                       scope: str | None = None, now: str | None = None) -> dict:
     """Append one nonterminal transition after an exact replayed predecessor.
@@ -379,7 +386,9 @@ def append_transition(queue, schema: dict, *, previous: dict,
     if (scope is not None and scope != previous.get("scope")
             and (reason is None or not reason.strip())):
         raise ConversionError("a scope change requires a reason")
-    _check_tail(previous, previous_event_id, expected_rev, replayed_open)
+    if seal_event is not None and status != "doing":
+        raise ConversionError("sealed claims only support doing transitions")
+    _check_tail(previous, previous_event_id, expected_rev, replayed_open, seal_event)
 
     record = {
         "title": previous["title"],
@@ -409,7 +418,7 @@ def append_transition(queue, schema: dict, *, previous: dict,
     work_view.check_transition_effect(previous, body)
     message = _append_after_tail(
         queue, item=item, rev=record["rev"], kind="transition", actor=actor,
-        previous_event_id=previous_event_id, body=body,
+        previous_event_id=previous_event_id, body=body, seal_event=seal_event,
         refs=[previous_event_id], now=record["updated_at"],
     )
     record["updated_at"] = _committed_timestamp(message)
@@ -962,7 +971,7 @@ def append_retirement(queue, schema: dict, *, previous: dict,
     return {"item": item, "record": record, "message": message}
 
 
-def _tail_guard(queue, tail_id: str, actor: str) -> dict:
+def _tail_guard(queue, tail_id: str, actor: str, seal_event=None) -> dict:
     """Return the live tail/refs guards binding the exact predecessor."""
     holder = "role:" + actor
     try:
@@ -979,8 +988,21 @@ def _tail_guard(queue, tail_id: str, actor: str) -> dict:
         refs_digest = hashlib.sha256(canonical(event["refs"])).hexdigest()
     except (TypeError, ValueError, RecursionError, UnicodeError):
         raise ConversionError("previous work event is unavailable") from None
-    return {"_expected_tail": ("work", tail_id),
-            "_expected_ref": ("work", body_digest, refs_digest)}
+    guard = {"_expected_ref": ("work", body_digest, refs_digest)}
+    if seal_event is None:
+        guard["_expected_tail"] = ("work", tail_id)
+    else:
+        # The live chain references the converted event, not its seal. Only
+        # that exact host seal may already refer to it under the append lock.
+        seal = work_view.check_row(queue.message(seal_event, holder), 0, require_author=True)
+        body = seal["body"]
+        if (seal["author"] != "host" or seal["id"] != seal_event or event.get("author") != "host"
+                or body.get("status") != "open" or event["body"].get("status") != "open"
+                or any(body.get(k) != event["body"].get(k) for k in ("item", "rev", "title"))
+                or work_view.checked_seal(seal, body)["last"] != tail_id):
+            raise ConversionError("invalid open claim seal")
+        guard["_expected_referrers"] = ("work", tail_id, (seal_event,))
+    return guard
 
 
 def _refuse_self_object_wait(item: str, wait: dict) -> None:
@@ -1001,10 +1023,10 @@ def _existing_live_event(queue, item: str, rev: int, kind: str, actor: str):
 
 def _append_after_tail(queue, *, item: str, rev: int, kind: str, actor: str,
                       previous_event_id: str, body: dict, refs: list,
-                      now: str) -> dict:
+                      now: str, seal_event=None) -> dict:
     """Append after an exact tail, preserving deterministic retries.
 
-    The queue guard checks the source fingerprint and lack of same-queue
+    The queue guard checks the source fingerprint and exact same-queue
     referrers under its append lock. If another identical writer wins between
     our preflight read and that guard, retry without the guard so the queue can
     verify the exact deterministic operation rather than misclassifying it as
@@ -1013,7 +1035,7 @@ def _append_after_tail(queue, *, item: str, rev: int, kind: str, actor: str,
     event_id = _message_id(item, rev, kind)
 
     def append(*, guarded: bool) -> dict:
-        extra = _tail_guard(queue, previous_event_id, actor) if guarded else {}
+        extra = _tail_guard(queue, previous_event_id, actor, seal_event) if guarded else {}
         return queue.append(
             "work", body, "role:" + actor, refs=refs, id=event_id, now=now,
             **extra,
