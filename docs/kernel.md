@@ -76,7 +76,11 @@ body = {type = "string", max = 65536}
   syntax. For example, `snapshot_refs = ["snapshot", "delivery.snapshot_id"]`
   accepts a direct digest and a string encoding an object with a `snapshot_id`
   digest. Absent or null optional fields and encoded JSON `null` cite nothing.
-  Otherwise the member is mandatory (64 lowercase hex digits); malformed or
+  In an object the member is mandatory unless marked with a trailing `?`,
+  as in `wait.snapshot_id?` or `kind=wait:body.snapshot_id?` (selector syntax
+  below). Only snapshot members take `?`; do not list both forms of a path.
+  Publication declarations have no effect on this requirement.
+  Present members must be 64 lowercase hex digits; malformed or
   duplicate-key JSON is refused. Normal field and message bounds apply.
   Append checks syntax, not snapshot existence or publication. Grant writes
   only to trusted producers: citations can pin storage or prevent GC. Producers

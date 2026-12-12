@@ -324,8 +324,9 @@ class Queue:
                     continue
                 if not isinstance(obj, dict):
                     raise Denied(f"Invalid object for reference {ref}")
-                # A tagged payload may cite no receipt (e.g. a different variant).
-                if publications and member not in obj:
+                optional = publications or member.endswith("?")
+                member = member.removesuffix("?")
+                if optional and member not in obj:
                     continue
                 value = obj.get(member)
                 if not isinstance(value, str) or not _DIGEST.fullmatch(value):
@@ -336,16 +337,18 @@ class Queue:
 def _references(spec, fields, where, option):
     refs = spec.get(option, [])
     if (not isinstance(refs, list) or any(not isinstance(ref, str) for ref in refs)
-            or len(set(refs)) != len(refs)):
-        raise ConfigError(f"{where}.{option} must list distinct strings")
+            or len({ref.removesuffix("?") for ref in refs}) != len(refs)):
+        raise ConfigError(f"{where}.{option} must list distinct paths")
     for ref in refs:
         selector, colon, path = ref.rpartition(":")
         if colon:
             key, _, expected = selector.partition("=")
-            if (option != "publication_refs" or key not in fields or not fields[key].required
+            if (key not in fields or not fields[key].required
                     or not NAME.fullmatch(expected) or expected not in fields[key].values):
                 raise ConfigError(f"Invalid selector for {where}.{option}")
         key, dot, member = path.partition(".")
+        if option == "snapshot_refs":
+            member = member.removesuffix("?")
         if (key not in fields or fields[key].type != ("string" if dot else "digest")
                 or (dot and not NAME.fullmatch(member))):
             raise ConfigError(f"{where}.{option} requires digest fields or string.member")

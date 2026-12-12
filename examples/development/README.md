@@ -589,8 +589,8 @@ nothing here specially.
   writer** to `work` and keep `generic_write=false`. Replay checks each
   exact manifest and code digest, including superseded bindings and
   dependency histories. History rotation alone does not block refresh.
-  The installed driver requires `snapshot_refs = ["snapshot", "delivery.snapshot_id"]`
-  on `work` for `bind` and `done`. Keep both references configured: each retained
+  The installed driver requires `snapshot_refs = ["snapshot", "delivery.snapshot_id", "wait.snapshot_id?", "kind=wait:body.snapshot_id?"]`
+  on `work` for all actions. Keep all four paths configured: each retained
   event pins its cited manifests and their objects through history rotation,
   including superseded deliveries. This cannot restore an already missing
   manifest. Missing or invalid manifests stop replay before append and block GC.
@@ -642,6 +642,18 @@ nothing here specially.
     recover evidence lost before enabling the declarations. Missing, retired,
     invalid or conflicting evidence stops replay before append, even for
     resume or retry; there is no branch-head fallback.
+  - `snapshot_id` **and** `checks`: register `publication_ci` before a receipt
+    exists. Use the same snapshot selection as `bind` and the same exact
+    check bounds and `vcs_read` grant as `ci`. Under the publication lock the
+    driver pins the manifest's code digest and configured nonempty
+    `vcs.ci_branch`; it accepts neither from the caller. No receipt lookup,
+    status inference, polling or dispatch occurs. Replay (including cleared
+    waits and dependencies) rechecks grants and exact manifests against the
+    stored digests. Rotating history or changing the configured branch does
+    not retarget a held retry. Both inline and held events pin snapshots
+    until their bodies are removed. Keep both reference lists on all writers
+    and GC processes. The `?` marks optional snapshot members because other
+    waits may cite a receipt or neither resource.
   - `target_item`: another live item ID in the same format as `item`.
     The writer records `object_resolved` with a `work_item` subject. Under
     the same project lock it replays exact indexed histories along active

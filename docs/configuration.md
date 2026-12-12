@@ -22,8 +22,9 @@ optional body schemas; the kernel enforces the declarations, and role policy
 decides what each message means. The shipped `work` queue opts into the exact
 `item` candidate index used by the development work policy. Existing private
 configs using that policy must add `query_indexes = ["item"]` to
-`[queues.work]` and retain `snapshot_refs = ["snapshot", "delivery.snapshot_id"]`
-for snapshot GC protection, including historical bindings. Also set
+`[queues.work]` and retain `snapshot_refs = ["snapshot", "delivery.snapshot_id", "wait.snapshot_id?", "kind=wait:body.snapshot_id?"]`
+for snapshot GC protection, including historical bindings and inline or held
+publication CI waits. Also set
 `publication_refs = ["wait.publication_id", "kind=wait:body.publication_id"]`
 for receipt retention. All three lists default empty; see [queue declarations](kernel.md) for syntax and writer obligations. A queue may
 also declare an optional `delivery_audit` table mapping one auditor principal

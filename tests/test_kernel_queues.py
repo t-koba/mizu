@@ -275,7 +275,8 @@ class QueueStoreTests(unittest.TestCase):
     def test_snapshot_refs(self):
         self.assertEqual(self.queues["tasks"].snapshot_refs, ())
         for refs in ("digest", [1], ["unknown"], ["count"], ["title"], ["digest.id"],
-                     ["title."], ["title.a.b"], ["digest", "digest"]):
+                     ["title."], ["title.a.b"], ["digest", "digest"], ["digest?"],
+                     ["title.?"], ["title.id??"], ["title.id", "title.id?"]):
             with self.subTest(refs=refs), self.assertRaises(ConfigError):
                 parse_queues({"tasks": dict(DECLARATIONS["tasks"], snapshot_refs=refs)})
         store = QueueStore(self.root, parse_queues({
@@ -284,8 +285,20 @@ class QueueStoreTests(unittest.TestCase):
             with self.subTest(value=value), self.assertRaises(Denied):
                 store.append("tasks", {"title": value}, "host")
 
+    def test_optional_snapshot_member(self):
+        for receipts in ([], ["title.receipt"]):
+            spec = dict(DECLARATIONS["tasks"], publication_refs=receipts)
+            required = parse_queues({"tasks": dict(spec, snapshot_refs=["title.id"])})["tasks"]
+            optional = parse_queues({"tasks": dict(spec, snapshot_refs=["title.id?"])})["tasks"]
+            with self.subTest(receipts=receipts), self.assertRaises(Denied):
+                list(required.reference_ids({"title": "{}"}))
+            self.assertEqual(list(optional.reference_ids({"title": "{}"})), [])
+            for value in ("[]", '{"id":null}', '{"id":"bad"}', '{"x":1,"x":2}'):
+                with self.subTest(value=value), self.assertRaises(Denied):
+                    list(optional.reference_ids({"title": value}))
+
     def test_publication_refs(self):
-        for ref in ("unknown", "title.id.extra", "title=x:title.id", "bad=x:title.id", ":title.id"):
+        for ref in ("unknown", "title.id?", "title.id.extra", "title=x:title.id", "bad=x:title.id", ":title.id"):
             with self.subTest(ref=ref), self.assertRaises(ConfigError):
                 parse_queues({"tasks": dict(DECLARATIONS["tasks"], publication_refs=[ref])})
         store = QueueStore(self.root, parse_queues({

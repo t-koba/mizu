@@ -90,10 +90,10 @@ def live_reader(store, schema, actor, *, action, selected, ci_wait):
                 raise ValueError
             if overlay or status == "blocked":
                 wait = work_view.parsed_wait(body.get("body" if overlay else "wait"), schema)
-                if (rev == 1 or wait.get("kind") not in ("deadline", "code_change", "object_resolved", "ci")
+                if (rev == 1 or wait.get("kind") not in ("deadline", "code_change", "object_resolved", "ci", "publication_ci")
                         or work_writer._normalized_wait(wait) != wait):
                     raise ValueError
-                if wait["kind"] == "ci":
+                if wait["kind"] in ("ci", "publication_ci"):
                     ci_wait(wait, stored=True)
                 work_writer._refuse_self_object_wait(item, wait)
             else:
@@ -123,10 +123,11 @@ def apply(store, schema, actor, request, *, snapshots=None, config=None):
         elif action in ("bind", "done"):
             fields.add("snapshot_id")
         elif action in ("blocked", "wait"):
-            choices = {"deadline", "target_item", "code_change", "publication_id"}
+            ci_keys = {"publication_id", "snapshot_id"}
+            choices = {"deadline", "target_item", "code_change"} | ci_keys
             fields.update(choices, {"checks"})
             if (len(choices.intersection(request)) != 1
-                    or ("publication_id" in request) != ("checks" in request)):
+                    or bool(ci_keys.intersection(request)) != ("checks" in request)):
                 raise ValueError
         elif action != "dropped":
             raise ValueError
@@ -142,6 +143,11 @@ def apply(store, schema, actor, request, *, snapshots=None, config=None):
         if config is None or "vcs_read" not in config.roles[actor].capabilities:
             raise ValueError
         store._grant(work_view.QUEUE, "role:" + actor, write=True)
+        if value["kind"] == "publication_ci":
+            if snapshots is None:
+                raise ValueError
+            return ci_waits.normalize_publication(value, snapshots=snapshots, stored=stored,
+                                                  branch=config.vcs["ci_branch"])
         return ci_waits.normalize(store.root, value, stored=stored)
 
     def receipt(key):
@@ -216,6 +222,17 @@ def apply(store, schema, actor, request, *, snapshots=None, config=None):
                 limits = tomllib.loads(policy.read_text(encoding="utf-8"))
                 tail.update(object_wait_query=query, object_wait_snapshot_lookup=lookup,
                             object_wait_chain_limit=limits["object_wait_chain_limit"])
+            elif "snapshot_id" in request:
+                value = dict(kind="publication_ci", snapshot_id=request["snapshot_id"], checks=request["checks"])
+                if overlay and current["wait"]["kind"] == "publication_ci":
+                    # An exact retry cites the original selection, even after rotation.
+                    pinned = current["wait"]
+                    if (value["snapshot_id"] != pinned["snapshot_id"]
+                            or work_writer._checked_checks(value["checks"]) != pinned["checks"]):
+                        raise ValueError
+                    wait = pinned
+                else:
+                    wait = ci_wait(value)
             elif "publication_id" in request:
                 wait = ci_wait(dict(kind="ci", publication_id=request["publication_id"], checks=request["checks"]))
             elif "code_change" in request:
@@ -259,15 +276,15 @@ def main(envelope):
     driver = config.drivers["work_action"]
     policy = config.queues["work"]
     installed = tomllib.loads(convert_work.SCHEMA_FILE.read_text(encoding="utf-8"))["queues"]
+    required = parse_queues(installed)["work"]
     if (root != Path(context["project_root"]) or root.resolve(strict=True) != root
             or not (root / "project.toml").is_file()
             or driver.tool.roles != ("worker",)
             or "driver_tools" not in config.roles["worker"].capabilities
             or policy.generic_write is not False or "item" not in policy.query_indexes
-            or (envelope["request"].get("action") in ("bind", "done")
-                and not {"snapshot", "delivery.snapshot_id"}.issubset(policy.snapshot_refs))
-            or not {"wait.publication_id", "kind=wait:body.publication_id"}.issubset(policy.publication_refs)
-            or policy.fields != parse_queues(installed)["work"].fields):
+            or not set(required.snapshot_refs).issubset(policy.snapshot_refs)
+            or not set(required.publication_refs).issubset(policy.publication_refs)
+            or policy.fields != required.fields):
         raise ValueError
     validate_request(driver, envelope["request"])
     locks = root / "locks"

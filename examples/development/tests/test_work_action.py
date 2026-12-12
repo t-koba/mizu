@@ -415,6 +415,69 @@ class WorkAction(DevelopmentWorkFixture):
         self.apply(action="dropped", item=a, expected_rev=4, reason="obsolete")
         self.assertEqual(self.apply(**cycle), held)
 
+    def test_publication_ci_waits(self):
+        from mizu.storage import _automatic_snapshot_gc
+
+        self.install()
+        context = dict(project_root=str(self.project.root), config_file=str(self.file),
+                       project=self.project.name, role="worker", run_id=self.ctx.run_dir.name)
+
+        def invoke(**request):
+            return work_action.main(dict(context=context, request=request))
+
+        snapshots = self.project.snapshots
+        first = snapshots.get()
+        item = self.apply(**CREATE)["item"]
+        self.apply(action="doing", item=item, expected_rev=1)
+        base = dict(action="blocked", item=item, expected_rev=2, snapshot_id=first["id"])
+        block = dict(base, checks=["unit", "build"])
+        before = self.messages()
+        original = self.file.read_text()
+        granted = original.replace('"driver_tools"', '"driver_tools", "vcs_read"', 1)
+        enabled = granted.replace('ci_branch = ""', 'ci_branch = "topic"')
+        for missing in (granted, original.replace('ci_branch = ""', 'ci_branch = "topic"'),
+                        enabled.replace('wait.snapshot_id?', 'wait.snapshot_id'),
+                        enabled.replace(', "wait.snapshot_id?"', ''),
+                        enabled.replace(', "kind=wait:body.snapshot_id?"', '')):
+            self.file.write_text(missing)
+            with self.assertRaises((ValueError, Denied)):
+                invoke(**block)
+        self.file.write_text(enabled)
+        self.config = load(self.file)
+        for bad in (base, dict(block, branch="other"), dict(block, code_digest=first["code_digest"]),
+                    dict(block, publication_id="a" * 64), dict(block, checks=["x", "x"])):
+            with self.subTest(request=bad), self.assertRaises((ValueError, Denied)):
+                self.apply(**bad)
+        self.assertEqual(self.messages(), before)
+        self.call(**block)
+        expected = dict(kind="publication_ci", snapshot_id=first["id"], code_digest=first["code_digest"],
+                        branch="topic", checks=["build", "unit"])
+        self.assertEqual(self.thread(item)["item"]["wait"], expected)
+        self.apply(action="doing", item=item, expected_rev=3)
+        held = dict(block, action="wait", expected_rev=4)
+        result = invoke(**held)
+        self.assertEqual(self.thread(item)["item"]["wait"], expected)
+        for row in (self.messages()[-3], self.messages()[-1]):
+            self.assertEqual(list(self.config.queues["work"].reference_ids(row["body"])), [first["id"]])
+
+        snapshots.history_index = 1
+        for run in ("next", "latest"):
+            snapshots.publish(snapshots.create(snapshots.capture_files(self.project.workspace), goal="Goal",
+                                              state="", run=run, outcome="wait", summary=run))
+        self.assertGreater(_automatic_snapshot_gc(self.project, 2_000_000_000)["histories"], 0)
+        self.file.write_text(enabled.replace('ci_branch = "topic"', 'ci_branch = "new"'))
+        self.assertEqual(invoke(**dict(held, checks=expected["checks"])), result)
+        with self.assertRaises(ValueError):
+            invoke(**dict(held, checks=["build"]))
+        invoke(action="doing", item=item, expected_rev=4, expected_event=result["event"])
+        before = self.messages()
+        with self.assertRaises(Denied):
+            self.apply(**dict(block, expected_rev=5))
+        (self.project.root / "snapshots" / (first["id"] + ".json")).unlink()
+        with self.assertRaises(Denied):
+            invoke(action="open", item=item, expected_rev=5)
+        self.assertEqual(self.messages(), before)
+
     def test_receipt_ci_waits(self):
         self.install()
         snapshot = self.project.snapshots.get()
