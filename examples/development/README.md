@@ -629,6 +629,17 @@ nothing here specially.
   stale results or a receipt alone leave the wait unknown. `ready` never
   contacts the adapter; native polling does not enroll queue-only waits.
 
+  `ci_result` takes `item`, `expected_rev`, `expected_event` from `read`
+  for a current worker-held blocked or doing CI wait. Requires `vcs_read`
+  and read grants on `work` and `work_ci_refs`. It repeats the local `ready`
+  evidence check for that event only; missing, conflicting or stale evidence
+  fails closed. Retry freely: no adapter, dispatch, pin, transition or ack.
+  CI `outcome` (`success` or `failure`) includes `publication_id`, receipt
+  `sha`, `snapshot_relation` (exact or strict_descendant) and `checks`
+  (1–64 external, untrusted `check`/`state` pairs). Publisher outcomes
+  carry `source_digest` instead: `superseded` gives `replacement_snapshot`,
+  `refused` gives `reason` (first 4000 characters) and `reason_truncated`.
+
   `pin_ci` takes only `item`, `expected_rev`, `expected_event` from `read`
   for a current worker-held blocked or doing CI wait. Requires `vcs_read`
   and worker read/write grants on `work` and `work_ci_refs`. It reuses an

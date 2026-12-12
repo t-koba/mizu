@@ -340,7 +340,7 @@ def recorded_ci_reader(store, snapshots, config):
                              publication_evidence=config.publication_evidence)
     keys = ci_waits._receipt_keys(source)
 
-    def due(row, wait, event, *, pin=False, observation=None):
+    def read(row, wait, event, *, pin=False, observation=None):
         if row["holder"] != catalog.WORKER or wait["kind"] not in ("ci", "publication_ci"):
             raise ValueError
         if wait["kind"] == "publication_ci":
@@ -354,8 +354,9 @@ def recorded_ci_reader(store, snapshots, config):
         key = pin_key(store, CI_REFS, event)
         body = pinned(store, CI_REFS, key, event)
         if not pin and body is None:
-            return native is not None and (native.get("snapshot_relation") != "strict_descendant"
-                                           or config.vcs["ci_wait_descendants"])
+            if native and native.get("snapshot_relation") == "strict_descendant" and not config.vcs["ci_wait_descendants"]:
+                return None
+            return native
 
         exact = ci_waits._resolved(source, wait, receipt_keys=keys)
         if exact is None or (native and (native["kind"] != "ci"
@@ -381,9 +382,27 @@ def recorded_ci_reader(store, snapshots, config):
             raise Denied("Invalid or conflicting CI observation")
         if pin:
             store.append(CI_REFS, proposed, catalog.WORKER, id=key, refs=[event])
-        return True
+        return dict(kind="ci", publication_id=exact["publication_id"], sha=exact["sha"], checks=checks)
 
-    return due
+    return read
+
+
+def ci_result(evidence):
+    if not evidence:
+        raise Denied("No validated terminal CI result")
+    if evidence["kind"] == "publication_outcome":
+        payload = evidence["outcome"]
+        facts = dict(outcome=payload["outcome"], source_digest=evidence["source_digest"])
+        if "replacement" in payload:
+            facts["replacement_snapshot"] = payload["replacement"]["snapshot_id"]
+        else:
+            reason = payload["reason"]
+            facts.update(reason=reason[:4000], reason_truncated=len(reason) > 4000)
+        return facts
+    checks = evidence["checks"]
+    return dict(outcome=ci_waits._conclusion(checks), publication_id=evidence["publication_id"],
+                sha=evidence["sha"], snapshot_relation=evidence.get("snapshot_relation", "exact"),
+                checks=[dict(check=row["check"], state=row["state"]) for row in checks])
 
 
 def ready_rows(store, schema, view, snapshots, config, result):
@@ -398,13 +417,15 @@ def ready_rows(store, schema, view, snapshots, config, result):
         except (Denied, OSError):
             pass  # No validated publication; code-change waits stay unknown.
     project = ProjectSettings(config, store.root.name)
+    ci = recorded_ci_reader(store, snapshots, config)
     report = work_ready.project_ready(
         view, role=catalog.WORKER, local_report=True,
         capacity_limit=config.roles["worker"].work_items_doing or config.limits.work_items_doing,
         queue_query=catalog_query(store), schema=schema, queue_declarations=store.queues,
         snapshot_lookup=snapshots.binding, message_lookup=catalog_lookup(store),
         current_snapshot_id=current, current_time=now(), writer_roles=wait_writer_roles(config, project.roles),
-        local_ci_due=recorded_ci_reader(store, snapshots, config), ci_budget=policy["ready_ci_budget"],
+        local_ci_due=(lambda *args: ci(*args) is not None) if ci else None,
+        ci_budget=policy["ready_ci_budget"],
         proposal_merged_status_lookup=lambda request: proposal_status(store, config, request),
         proposal_merged_budget=policy["ready_proposal_budget"],
         replay_budget=policy["ready_object_budget"], outside_fact_budget=policy["ready_fact_budget"],
@@ -470,7 +491,7 @@ def apply(store, schema, actor, request, *, snapshots=None, config=None, observa
         fields = {"action", "item", "expected_rev", "reason"}
         if action == "read":
             fields = {"action", "item", "event"}
-        elif action in ("pin_merge", "pin_ci"):
+        elif action in ("pin_merge", "pin_ci", "ci_result"):
             fields = {"action", "item", "expected_rev", "expected_event"}
         elif action in ("doing", "open"):
             fields.update(("scope", "expected_event"))
@@ -496,10 +517,10 @@ def apply(store, schema, actor, request, *, snapshots=None, config=None, observa
     def vcs_wait(value, *, stored=False):
         if config is None or "vcs_read" not in config.roles[actor].capabilities:
             raise ValueError
-        if action != "read":
+        if action not in ("read", "ci_result"):
             store._grant(work_view.QUEUE, "role:" + actor, write=True)
         if value["kind"] == proposal_waits.KIND:
-            source = proposal_source(store, config, actor, inspect=not stored or action == "read")
+            source = proposal_source(store, config, actor, inspect=not stored or action in ("read", "ci_result"))
             return proposal_waits.normalize(source, value, stored=stored)
         if value["kind"] == "publication_ci":
             if snapshots is None:
@@ -539,7 +560,7 @@ def apply(store, schema, actor, request, *, snapshots=None, config=None, observa
             return read_event(thread, request, schema, lookup)
         if type(request["expected_rev"]) is not int or current["rev"] != request["expected_rev"]:
             raise ValueError
-        if action in ("pin_merge", "pin_ci"):
+        if action in ("pin_merge", "pin_ci", "ci_result"):
             event = thread["events"][-1][0]["id"]
             if actor != "worker" or request["expected_event"] != event:
                 raise ValueError
@@ -547,16 +568,19 @@ def apply(store, schema, actor, request, *, snapshots=None, config=None, observa
                 raise ValueError
             row = dict(id=item, rev=current["rev"], holder=current["holder"])
             wait = current["wait"]
+            facts = dict(item=item, rev=row["rev"], status=current["status"], event=event)
             if action == "pin_merge":
                 pin_merge(store, config, row, wait, event)
             else:
                 reader = recorded_ci_reader(store, snapshots, config)
                 if reader is None:
                     raise Denied("CI inspection unavailable")
+                if action == "ci_result":
+                    return dict(facts, **ci_result(reader(row, wait, event)))
                 result = reader(row, wait, event, pin=True, observation=observation)
                 if isinstance(result, StatusRead):
                     return result
-            return dict(item=item, rev=row["rev"], status=current["status"], event=event)
+            return facts
         tail = dict(actor=actor, previous=current, previous_event_id=thread["events"][-1][0]["id"],
                     expected_rev=current["rev"], reason=request.get("reason"))
         overlay = thread["events"][-1][1]["kind"] == "wait"

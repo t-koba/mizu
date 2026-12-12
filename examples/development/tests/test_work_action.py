@@ -664,7 +664,8 @@ print((root / 'response').read_text())
                          snapshot_id=self.project.snapshots.get()["id"])
         pin = dict(action="pin_ci", item=item, expected_rev=2, expected_event=wait["event"])
         self.assertEqual(self.call(action="ready")["unknown_count"], 1)
-        for request in (dict(pin, checks=["build"]), dict(pin, expected_event="0" * 32)):
+        inspect = dict(pin, action="ci_result")
+        for request in (inspect, dict(pin, checks=["build"]), dict(pin, expected_event="0" * 32)):
             with self.assertRaises(Denied):
                 self.call(**request)
         self.file.write_text(enabled.replace('publication_refs = ["publication_id"]', 'publication_refs = []'))
@@ -682,10 +683,17 @@ print((root / 'response').read_text())
         self.assertEqual(self.call(**pin), wait)
         self.assertEqual(self.call(**pin), wait)
         self.assertEqual(self.call(action="ready")["rows"], [dict(item=item, kind="due", status="doing")])
+        self.assertEqual(self.call(**inspect), dict(wait, outcome="success", publication_id=publication["publication_id"],
+                                                   sha=sha, snapshot_relation="exact",
+                                                   checks=[dict(check="build", state="success")]))
+        with self.assertRaises(Denied):
+            self.call(**dict(inspect, expected_event="0" * 32))
         self.assertEqual([json.loads(line) for line in calls.read_text().splitlines()],
                          [dict(op="status", branch="topic", sha=sha)] * 3)
         path, _ = self.record_ci(item, publication)  # conflicting native failure
         self.assertEqual(self.call(action="ready")["unknown_count"], 1)
+        with self.assertRaises(Denied):
+            self.call(**inspect)
         self.config = load(self.file)
         queues = self.project.kernel_queues.queues
         with patch.dict(queues):
@@ -703,7 +711,8 @@ print((root / 'response').read_text())
         first = snapshots.get()
         item = self.call(**CREATE)["item"]
         self.call(action="doing", item=item, expected_rev=1)
-        self.call(action="wait", item=item, expected_rev=2, snapshot_id=first["id"], checks=["build"])
+        wait = self.call(action="wait", item=item, expected_rev=2, snapshot_id=first["id"], checks=["build"])
+        inspect = dict(action="ci_result", item=item, expected_rev=2, expected_event=wait["event"])
         path, _ = self.record_ci(item, self.publication())
         due = [dict(item=item, kind="due", status="doing")]
         self.assertEqual(self.call(action="ready")["rows"], due)
@@ -714,7 +723,13 @@ print((root / 'response').read_text())
             project, kind=KIND, subject=dict(snapshot_id=first["id"], code_digest=first["code_digest"]),
             payload=dict(outcome="superseded", replacement=replacement))
         self.assertEqual(self.call(action="ready")["unknown_count"], 1)  # conflicting terminal sources
+        with self.assertRaises(Denied):
+            self.call(**inspect)
         path.unlink()
+        result = self.call(**inspect)
+        self.assertEqual(result["outcome"], "superseded")
+        self.assertEqual(result["replacement_snapshot"], newer["id"])
+        self.assertNotIn("checks", result)
         self.assertEqual(self.call(action="ready")["rows"], due)
         for disabled in (enabled.replace("wake = true", "wake = false"), enabled.replace('"topic"', '"other"')):
             self.file.write_text(disabled)
@@ -1012,8 +1027,13 @@ print((root / 'response').read_text())
         expected = dict(kind="ci", publication_id=key, branch="topic", sha="c" * 40, checks=["build", "unit / β"])
         self.assertEqual(self.thread(item)["item"]["wait"], expected)
         path, record = self.record_ci(item, publication)
-        self.call(action="pin_ci", item=item, expected_rev=3, expected_event=self.call(action="read", item=item)["event"])
+        inspect = dict(action="ci_result", item=item, expected_rev=3, expected_event=self.call(action="read", item=item)["event"])
+        failure = self.call(**inspect)
+        self.assertEqual(failure["outcome"], "failure")
+        self.assertEqual(failure["checks"], [dict(check=c, state="failure") for c in expected["checks"]])
+        self.call(**dict(inspect, action="pin_ci"))
         path.unlink()  # The producer reused the native result without an adapter.
+        self.assertEqual(self.call(**inspect), failure)
         self.assertEqual(self.call(action="ready")["rows"], [dict(item=item, kind="due", status="blocked")])
         with patch.object(work_action, "work_policy", return_value=dict(work_action.work_policy(), ready_ci_budget=0)):
             self.assertEqual(self.apply(action="ready")["unknown_count"], 1)
