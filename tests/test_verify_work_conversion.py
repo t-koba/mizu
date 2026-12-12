@@ -500,7 +500,9 @@ class CutoverGate(DevelopmentWorkFixture):
                                  smoke_refs=[pin])["record"]["work_item"]["id"]
         result = self.convert_chain(item)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("missing live catalog candidate", refuse())
+        with patch.object(GATE, "read_global_messages", wraps=GATE.read_global_messages) as replay:
+            self.assertIn("missing live catalog candidate", refuse())
+            self.assertEqual(replay.call_args.args[1], 65)
         self.write_catalog_candidate(item)
         with smoke_retention.retention_apply_lock(self.config.data):
             refuse()
