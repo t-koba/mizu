@@ -743,6 +743,13 @@ print((root / 'response').read_text())
             self.assertEqual(self.apply(action="ready")["unknown_count"], 1)
         path.unlink()
 
+    def test_refusal_reason_boundary(self):
+        for size in (4000, 4001):
+            payload = dict(outcome="refused", reason="é" * size)
+            facts = work_action.ci_result(dict(kind="publication_outcome", source_digest="a" * 64, outcome=payload))
+            self.assertEqual(facts["reason"], "é" * 4000)
+            self.assertIs(facts["reason_truncated"], size > 4000)
+
     def test_ready_publication_outcomes(self):
         self.install()
         granted = self.file.read_text().replace('"driver_tools"', '"driver_tools", "vcs_read"', 1)
