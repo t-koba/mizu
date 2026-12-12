@@ -561,8 +561,9 @@ nothing here specially.
   ACLs. A project lock serializes driver replay and append. `project_thread`
   reads the exact indexed item (up to 64 pages); only ordinary live open/doing
   histories with optional inline deadline, code-change or item
-  dependency blocks qualify.
-  Archives, wait overlays, other wait kinds and completion proofs are unsupported.
+  dependency blocks qualify for new transitions. Closed tails are read only
+  for the retries below. Archives, wait overlays, other wait kinds, reopen
+  and holder attestation are unsupported.
 
   Request `action="create"` requires nonblank `title` (1–200 characters)
   and `idempotency_key` (1–128). Optional nonblank strings: `description`
@@ -589,10 +590,26 @@ nothing here specially.
   exact manifest and code digest, including superseded bindings and
   dependency histories. History rotation alone does not block refresh.
   The installed driver requires `snapshot_refs = ["snapshot", "delivery.snapshot_id"]`
-  on `work` for new bindings. Keep both references configured: each retained
+  on `work` for `bind` and `done`. Keep both references configured: each retained
   event pins its cited manifests and their objects through history rotation,
   including superseded deliveries. This cannot restore an already missing
   manifest. Missing or invalid manifests stop replay before append and block GC.
+
+  From held `doing`, `action="done"` takes only `item`, exact `expected_rev`,
+  the bound `snapshot_id` and optional `reason`. The binding must still match
+  the accepted scope, not necessarily the current publication. New completions
+  require the configured worker policy `verified_snapshot_v1`. No caller
+  verdict or evidence is accepted. One transition carries the proof: passing
+  digest-matched verification from the exact manifest, otherwise effective
+  retained acceptance under current project settings. Missing proof fails
+  closed. This runs no checks. The fallback uses Project's bounded read-only
+  settings loader without constructing native stores (even the read-only
+  constructor can rebuild work indexes). Acceptance selection can take locks,
+  fingerprint configured inputs and refresh `check-inputs.json` under the
+  driver timeout. Replay checks the recorded proof against immutable facts,
+  including the exact retained receipt, scope digest and applicable CI
+  publication binding, not today's selection. Preserve those receipts separately;
+  snapshot references alone are insufficient.
 
   From held `doing`, `action="blocked"` requires `item`, `expected_rev` and
   exactly one of the following, with optional `reason` but no `scope`:
@@ -621,9 +638,10 @@ nothing here specially.
   `mizu:wait-resolution-v1` are reserved for protocol events. No other fields. The receipt
   `{item, rev, status, event}` identifies the committed queue message, not
   proof of current state. Exact create retries return the seed receipt
-  even after this drop;
-  changed content (including omitted seed fields) conflicts. Stale transitions fail, including retries after
-  success. Invalid requests and replay failures are denied. Failure, timeout
+  even after drop or completion; changed content (including omitted seed
+  fields) conflicts. Exact `done` retries with the original predecessor
+  revision, snapshot and reason return the committed receipt even after a
+  policy or acceptance index change. Other stale transitions fail. Invalid requests and replay failures are denied. Failure, timeout
   or cancellation is not rollback: inspect the exact queue thread before
   retrying; never advance the expected revision blindly.
 - `work_writer.py` is the first live-writer slice. `append_seed(queue, schema,

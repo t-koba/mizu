@@ -14,6 +14,7 @@ with patch.object(sys, "path", [str(ROOT / "tests"), str(DEV), *sys.path]):
     import work_view
     import work_writer
 
+from mizu import acceptance
 from mizu.config import load
 from mizu.errors import Denied
 from mizu.kernel.queue_query import query_queue
@@ -40,7 +41,7 @@ class WorkAction(DevelopmentWorkFixture):
 
     def apply(self, **request):
         return work_action.apply(self.project.kernel_queues, convert_work.declaration(), "worker", request,
-                                 snapshots=self.project.snapshots)
+                                 snapshots=self.project.snapshots, config=self.config)
 
     def call(self, **request):
         return self.ctx.handle("driver_call", {"driver": "work_action", "request": request})
@@ -154,6 +155,89 @@ class WorkAction(DevelopmentWorkFixture):
         self.assertEqual((resumed["status"], resumed["rev"], resumed.get("wait")), ("open", 6, None))
         for field in ("title", "body", "origin", "scope"):
             self.assertEqual(resumed[field], original[field])
+
+    def test_verified_done(self):
+        self.install()
+        snapshots = self.project.snapshots
+        first = snapshots.get()
+        proof = dict(passed=True, code_digest=first["code_digest"])
+        verified = snapshots.create(snapshots.capture_files(self.project.workspace), goal="Goal",
+                                    state="", run="next", outcome="wait", summary="Next", verification=proof)
+        snapshots.publish(verified)
+        create = dict(CREATE, scope="original")
+        seed = self.apply(**create)
+        item = seed["item"]
+        done = dict(action="done", item=item, expected_rev=3, snapshot_id=verified["id"], reason="ready")
+        self.apply(action="doing", item=item, expected_rev=1)
+        with self.assertRaises(ValueError):
+            self.apply(**dict(done, expected_rev=2))
+        self.apply(**dict(done, action="bind", expected_rev=2))
+        before = self.messages()
+        for bad in (dict(snapshot_id=first["id"]), dict(scope="original"), dict(expected_rev=2),
+                    dict(evidence="ok"), dict(verification=proof)):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                self.apply(**dict(done, **bad))
+        config = self.file.read_text()
+        for altered in (config.replace('"snapshot", "delivery.snapshot_id"', '"snapshot"'),
+                        config.replace('# reporter = "holder_attestation_v1"', 'worker = "holder_attestation_v1"')):
+            self.file.write_text(altered)
+            with self.assertRaises(Denied):
+                self.call(**done)
+        self.file.write_text(config)
+        self.assertEqual(self.messages(), before)
+        receipt = self.call(**done)
+        body = self.messages()[-1]["body"]
+        self.assertEqual((receipt["status"], receipt["rev"], body["scope"]), ("done", 4, "original"))
+        self.assertEqual(work_view.checked_completion_bundle(body)["verification"], proof)
+        self.assertEqual(self.apply(**done), receipt)
+        self.assertEqual(self.apply(**create), seed)
+        changed = dict(verified, verification=dict(proof, extra=True))
+        with patch.object(snapshots, "binding", return_value=changed), self.assertRaises(ValueError):
+            self.apply(**done)
+        for bad in (dict(reason="different"), dict(snapshot_id=first["id"]), dict(expected_rev=4)):
+            with self.assertRaises(ValueError):
+                self.apply(**dict(done, **bad))
+        self.assertEqual(len(self.messages()), 4)
+        other = self.apply(**dict(CREATE, idempotency_key="other"))["item"]
+        self.apply(action="doing", item=other, expected_rev=1)
+        with self.assertRaises((ValueError, convert_work.ConversionError)):
+            self.apply(action="blocked", item=other, expected_rev=2, target_item=item)
+        self.apply(**dict(done, action="bind", item=other, expected_rev=2))
+        self.apply(action="doing", item=other, expected_rev=3, scope="changed", reason="clarify")
+        with self.assertRaises(ValueError):
+            self.apply(**dict(done, item=other, expected_rev=4))
+
+    def test_retained_done_replays_immutable_receipt(self):
+        self.file.write_text(self.file.read_text().replace('check_reuse = false', 'check_reuse = true'))
+        self.install()
+        snapshot = self.project.snapshots.get()
+        seed = self.apply(**CREATE)
+        item = seed["item"]
+        self.apply(action="doing", item=item, expected_rev=1)
+        self.apply(action="bind", item=item, expected_rev=2, snapshot_id=snapshot["id"])
+        done = dict(action="done", item=item, expected_rev=3, snapshot_id=snapshot["id"])
+        with self.assertRaises(Denied):
+            self.call(**done)
+        bound = acceptance.scope(self.project, producer=True)
+        run = self.ctx.run_dir.name
+        record = dict(passed=True, snapshot_representable=True, unchanged_during_verification=True,
+                      dependencies_unchanged=True, code_digest=snapshot["code_digest"], image=bound["image"],
+                      run=run, commands=[dict(id="a" * 32, reason="exited", exit_code=0)])
+        rid = acceptance.retain(self.project, record, bound, producer=dict(kind="verify", run=run, id=run))
+        receipt = self.call(**done)
+        rows = self.messages()
+        bundle = work_view.checked_completion_bundle(rows[-1]["body"])
+        self.assertEqual(bundle["verification"]["receipt_id"], rid)
+        (self.project.root / acceptance._index(self.project.root, snapshot["code_digest"], bound)).unlink()
+        self.file.write_text(self.file.read_text().replace('# reporter = "holder_attestation_v1"',
+                                                           'worker = "holder_attestation_v1"'))
+        self.assertEqual(self.call(**done), receipt)
+        self.assertEqual(self.apply(**CREATE), seed)
+        (self.project.root / acceptance._BASE / "objects" / f"{rid}.json").unlink()
+        for request in (done, CREATE):
+            with self.assertRaises(convert_work.ConversionError):
+                self.apply(**request)
+        self.assertEqual(self.messages(), rows)
 
     def test_bind_delivery(self):
         self.install()

@@ -5,13 +5,13 @@ timeout_seconds = 15
 max_bytes = 65536
 [drivers.work_action.tool]
 roles = ["worker"]
-description = "Experimental work queue only. create requires title and idempotency_key, optional description, origin and scope. doing/open require item and expected_rev, optional reason and scope. Scope changes require a reason. bind from doing requires item, expected_rev and snapshot_id (64 lowercase hex, retained published history), optional reason; unchanged scope. blocked from doing requires item, expected_rev and exactly one of timezone-aware ISO deadline, target_item (another live item ID), or code_change=true (driver records current published code digest), optional reason; resume via doing/open. No automatic resume. dropped from doing/open requires item, expected_rev and reason; no scope. Not native work state."
+description = "Experimental work queue only. create requires title and idempotency_key, optional description, origin and scope. doing/open require item and expected_rev, optional reason and scope. Scope changes require a reason. bind from doing requires item, expected_rev and snapshot_id (64 lowercase hex, retained published history), optional reason; unchanged scope. blocked from doing requires item, expected_rev and exactly one of timezone-aware ISO deadline, target_item (another live item ID), or code_change=true (driver records current published code digest), optional reason; resume via doing/open. No automatic resume. dropped from doing/open requires item, expected_rev and reason; no scope. done from held doing requires item, expected_rev and exact current-scope bound snapshot_id, optional reason. Verified snapshot policy only; driver selects trusted verification. Not native work state."
 [drivers.work_action.tool.request_schema]
 type = "object"
 required = ["action"]
 additionalProperties = false
 [drivers.work_action.tool.request_schema.properties]
-action = {type="string", enum=["create", "doing", "open", "bind", "blocked", "dropped"], maxLength=7}
+action = {type="string", enum=["create", "doing", "open", "bind", "blocked", "dropped", "done"], maxLength=7}
 title = {type="string", minLength=1, maxLength=200}
 idempotency_key = {type="string", minLength=1, maxLength=128}
 description = {type="string", minLength=1, maxLength=4000}
@@ -31,5 +31,5 @@ additionalProperties = false
 [drivers.work_action.tool.response_schema.properties]
 item = {type="string", minLength=35, maxLength=35}
 rev = {type="integer", minimum=1, maximum=256}
-status = {type="string", enum=["doing", "open", "blocked", "dropped"], maxLength=7}
+status = {type="string", enum=["doing", "open", "blocked", "dropped", "done"], maxLength=7}
 event = {type="string", minLength=32, maxLength=32}

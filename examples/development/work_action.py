@@ -11,18 +11,58 @@ if __name__ == "__main__":
     sys.dont_write_bytecode = True
     sys.path.extend((str(HERE.parents[1] / "src"), str(HERE)))
 
+from mizu import acceptance
 from mizu.config import load
 from mizu.fs import identifier, lock
 from mizu.kernel.drivers import _loads, validate_request
 from mizu.kernel.queue_query import query_queue
 from mizu.kernel.queues import QueueStore, parse_queues
+from mizu.project import Project
 from mizu.snapshot import open_store
 import convert_work
 import work_view
 import work_writer
 
 
-def live_reader(store, schema, actor, *, seed_retry=None):
+class AcceptanceProject(Project):
+    # Even Project(read_only=True) initializes native work indexes. Only use
+    # its bounded settings reader, without attaching any record stores.
+    def __init__(self, config, root):
+        self.config, self.root, self.name = config, root, root.name
+        self._settings_read_only = True
+        self.refresh_settings()
+
+
+def passing(record):
+    proof = record.get("verification")
+    if (isinstance(proof, dict) and proof.get("passed") is True
+            and proof.get("code_digest") == record["code_digest"]):
+        return proof
+
+
+def check_done(body, lookup, receipt):
+    # Validate immutable facts, not today's acceptance selection or policy.
+    bundle = work_view.checked_completion_bundle(body)
+    delivery = work_view.delivery_value(body)
+    sid = body["snapshot"]
+    if not delivery or sid != delivery["snapshot_id"]:
+        raise ValueError
+    code = delivery["code_digest"]
+    expected = dict(delivery=delivery, delivery_schema=1, delivered_tree=code,
+                    completion_policy=work_writer.VERIFIED_SNAPSHOT)
+    proof = passing(lookup(sid))
+    if proof is None or proof.get("source") == "retained_acceptance":
+        rid = bundle["verification"]["receipt_id"]
+        _, expected["verification_scope"] = work_writer._trusted_acceptance(receipt, rid, code, sid)
+        retained = dict(source="retained_acceptance", passed=True, code_digest=code, receipt_id=rid)
+        if proof is not None and proof != retained:
+            raise ValueError
+        proof = retained
+    if work_writer.canonical(dict(expected, verification=proof)) != body["proof_bundle"].encode():
+        raise ValueError
+
+
+def live_reader(store, schema, actor, *, action, selected):
     """Restrict every indexed replay (including dependency hops) to live events."""
     # Exact indexed pages arrive newest first, one complete thread at a time.
     newer = None
@@ -42,7 +82,7 @@ def live_reader(store, schema, actor, *, seed_retry=None):
             kind = "item" if rev == 1 else "transition"
             status = body["status"]
             if (body["kind"] != kind or (newer and newer["rev"] != rev + 1)
-                    or (newer and newer["status"] == "blocked" and status != "doing")
+                    or (newer and newer["status"] in ("blocked", "done") and status != "doing")
                     or row["id"] != work_writer._message_id(item, rev, kind)
                     or (rev == 1 and work_view.delivery_value(body) is not None)):
                 raise ValueError
@@ -53,7 +93,9 @@ def live_reader(store, schema, actor, *, seed_retry=None):
                     raise ValueError
                 work_writer._refuse_self_object_wait(item, wait)
             else:
-                closed_retry = newer is None and item == seed_retry and status == "dropped"
+                closed_retry = (newer is None and item == selected and (
+                    (status == "dropped" and action == "create") or
+                    (status == "done" and action in ("create", "done"))))
                 if "wait" in body or (status not in ("open", "doing") and not closed_retry):
                     raise ValueError
             newer = body
@@ -62,7 +104,7 @@ def live_reader(store, schema, actor, *, seed_retry=None):
     return query
 
 
-def apply(store, schema, actor, request, *, snapshots=None):
+def apply(store, schema, actor, request, *, snapshots=None, config=None):
     action = request["action"]
     if action == "create":
         if set(request) - {"action", "title", "idempotency_key", "description", "origin", "scope"}:
@@ -74,7 +116,7 @@ def apply(store, schema, actor, request, *, snapshots=None):
         fields = {"action", "item", "expected_rev", "reason"}
         if action in ("doing", "open"):
             fields.add("scope")
-        elif action == "bind":
+        elif action in ("bind", "done"):
             fields.add("snapshot_id")
         elif action == "blocked":
             choices = {"deadline", "target_item", "code_change"}
@@ -88,10 +130,28 @@ def apply(store, schema, actor, request, *, snapshots=None):
             raise ValueError
         item = request["item"]
 
+    if action == "done":
+        store._grant(work_view.QUEUE, "role:" + actor, write=True)
+
+    def receipt(key):
+        return acceptance.get(store.root, key)
+
     # Replay checks exact manifests, not the mutable publication window.
     lookup = snapshots.binding if snapshots is not None else None
-    query = live_reader(store, schema, actor, seed_retry=item if action == "create" else None)
+    query = live_reader(store, schema, actor, action=action, selected=item)
     thread = work_view.project_thread(query, item, schema, snapshot_lookup=lookup)
+
+    if thread and thread["item"]["status"] == "done":
+        row, body = thread["events"][-1]
+        if row["author"] != "role:" + actor or thread["events"][-2][1].get("holder") != row["author"]:
+            raise ValueError
+        check_done(body, lookup, receipt)
+        if action == "done":
+            if (type(request["expected_rev"]) is not int or request["expected_rev"] != body["rev"] - 1
+                    or request["snapshot_id"] != body["snapshot"]
+                    or request.get("reason") != body.get("reason")):
+                raise ValueError
+            return dict(item=item, rev=body["rev"], status="done", event=row["id"])
     if action == "create":
         result = work_writer.append_seed(
             store, schema, actor=actor, idempotency_key=key, title=title,
@@ -104,7 +164,19 @@ def apply(store, schema, actor, request, *, snapshots=None):
             raise ValueError
         tail = dict(actor=actor, previous=current, previous_event_id=thread["events"][-1][0]["id"],
                     expected_rev=current["rev"], reason=request.get("reason"))
-        if action == "bind":
+        if action == "done":
+            delivery = work_view.delivery_value(current)
+            if (config is None or config.completion_evidence.for_actor(actor) != work_writer.VERIFIED_SNAPSHOT
+                    or current["status"] != "doing" or current["holder"] != "role:" + actor
+                    or not delivery or request["snapshot_id"] != delivery["snapshot_id"]
+                    or delivery["scope_digest"] != work_view._delivery_scope_digest(current.get("scope"))):
+                raise ValueError
+            record = snapshots.get(request["snapshot_id"])
+            proof = passing(record) or acceptance.effective(AcceptanceProject(config, store.root), record)
+            snapshot = dict(id=record["id"], code_digest=record["code_digest"], verification=proof)
+            result = work_writer.append_completion(store, schema, **tail, snapshot=snapshot,
+                                                   snapshot_lookup=lookup, acceptance_lookup=receipt)
+        elif action == "bind":
             snapshot_id = request["snapshot_id"]
             if (snapshots is None or not work_view.is_digest(snapshot_id)
                     or snapshot_id not in snapshots._history_ids()):
@@ -157,7 +229,7 @@ def main(envelope):
             or driver.tool.roles != ("worker",)
             or "driver_tools" not in config.roles["worker"].capabilities
             or policy.generic_write is not False or "item" not in policy.query_indexes
-            or (envelope["request"].get("action") == "bind"
+            or (envelope["request"].get("action") in ("bind", "done")
                 and not {"snapshot", "delivery.snapshot_id"}.issubset(policy.snapshot_refs))
             or policy.fields != parse_queues(installed)["work"].fields):
         raise ValueError
@@ -165,7 +237,8 @@ def main(envelope):
     locks = root / "locks"
     with lock(locks / "work-action.lock"), lock(locks / "publication.lock"):
         return apply(QueueStore(root, config.queues), installed["work"]["schema"],
-                     context["role"], envelope["request"], snapshots=open_store(root, config, create_dirs=False))
+                     context["role"], envelope["request"], config=config,
+                     snapshots=open_store(root, config, create_dirs=False))
 
 
 if __name__ == "__main__":
