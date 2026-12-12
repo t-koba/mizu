@@ -3316,6 +3316,15 @@ The generation binds semantic unit-opening inputs, captured once per unit and re
 repeatable `verify` command strings, optional `attributes`, `work_item_wait_resolution`, per-project `vcs`, `acceptance`, and an optional `recorded_batches` table
 of operator-owned named custom batches. These are outside the workspace and
 are not exposed as writable model tools. Alter them as operator while paused.
+
+For host-side acceptance reads, `mizu.project.ProjectSettings(config, name)`
+validates the managed project identity and reads up to 65,536 bytes of
+`project.toml` without opening stores or building indexes. Use it with
+`acceptance.effective` to select proof for a snapshot, not to retain proof.
+`refresh_settings()` repeats the read and validation; on failure it clears
+settings and raises `ConfigError` without retrying. A full `Project` still
+initializes stores and indexes even with `read_only=True`.
+
 For local retained completion proof, the per-project acceptance policy is:
 
 ```toml

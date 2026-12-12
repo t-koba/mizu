@@ -17,20 +17,11 @@ from mizu.fs import identifier, lock
 from mizu.kernel.drivers import _loads, validate_request
 from mizu.kernel.queue_query import query_queue
 from mizu.kernel.queues import QueueStore, parse_queues
-from mizu.project import Project
+from mizu.project import ProjectSettings
 from mizu.snapshot import open_store
 import convert_work
 import work_view
 import work_writer
-
-
-class AcceptanceProject(Project):
-    # Even Project(read_only=True) initializes native work indexes. Only use
-    # its bounded settings reader, without attaching any record stores.
-    def __init__(self, config, root):
-        self.config, self.root, self.name = config, root, root.name
-        self._settings_read_only = True
-        self.refresh_settings()
 
 
 def passing(record):
@@ -172,7 +163,12 @@ def apply(store, schema, actor, request, *, snapshots=None, config=None):
                     or delivery["scope_digest"] != work_view._delivery_scope_digest(current.get("scope"))):
                 raise ValueError
             record = snapshots.get(request["snapshot_id"])
-            proof = passing(record) or acceptance.effective(AcceptanceProject(config, store.root), record)
+            proof = passing(record)
+            if not proof:
+                project = ProjectSettings(config, store.root.name)
+                if project.root != store.root:
+                    raise ValueError
+                proof = acceptance.effective(project, record)
             snapshot = dict(id=record["id"], code_digest=record["code_digest"], verification=proof)
             result = work_writer.append_completion(store, schema, **tail, snapshot=snapshot,
                                                    snapshot_lookup=lookup, acceptance_lookup=receipt)

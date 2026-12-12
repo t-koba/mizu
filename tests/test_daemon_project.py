@@ -5,11 +5,31 @@ from contextlib import nullcontext
 from unittest.mock import Mock, call, patch
 
 from support import Fixture
-from mizu.project import Project
+from mizu.errors import ConfigError
+from mizu.project import Project, ProjectSettings
 from mizu.runtime import Denied, Engine, daemon
 
 
 class DaemonProjectTests(Fixture):
+    def test_settings_only_refresh_never_opens_stores(self):
+        root = self.project.root.with_name("settings-only")
+        root.mkdir()
+        path = root / "project.toml"
+        path.write_text('roles = ["worker"]')
+        with (patch("mizu.project.open_store", side_effect=AssertionError),
+              patch("mizu.project.Ledger", side_effect=AssertionError),
+              patch("mizu.work_item_events.index_roles", side_effect=AssertionError)):
+            reader = ProjectSettings(self.config, root.name)
+            self.assertEqual(reader.roles, ("worker",))
+            path.write_text('roles = ["searcher"]\nverify = ["check"]')
+            reader.refresh_settings()
+            self.assertEqual(reader.verify, ("check",))
+            path.write_text(path.read_text() + " " * 65536)
+            with self.assertRaisesRegex(ConfigError, "bounded project settings"):
+                reader.refresh_settings()
+            self.assertEqual((reader.settings, reader.roles, reader.verify), ({}, [], ()))
+        self.assertEqual(list(root.iterdir()), [path])
+
     def run_polls(self, configs, *, ready_side_effect=None):
         stop = Mock()
         stop.is_set.side_effect = [False] * len(configs) + [True]

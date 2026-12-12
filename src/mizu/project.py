@@ -121,8 +121,10 @@ def idle_with_open_work(snapshot: dict, config=None, role_name: str | None = Non
     return result("no_progress_with_ready_work", role, has_progress, True)
 
 
-class Project:
-    def __init__(self, config: Config, name: str, *, read_only: bool = False,
+class ProjectSettings:
+    """Validated project identity and settings without record stores or indexes."""
+
+    def __init__(self, config: Config, name: str, *, _read_only: bool = True,
                  _smoke_root: Path | None = None):
         self.config, self.name = config, identifier(name)
         self.root = _project_root(config, name, _smoke_root)
@@ -130,34 +132,8 @@ class Project:
             _directory_identity(self.root.parent)
             _directory_identity(self.root)
         self.workspace = self.root / "workspace"
-        self._settings_read_only = read_only
+        self._settings_read_only = _read_only
         self.refresh_settings()
-        # The queue store is project-local and built on first use.
-        self._kernel_queues = None
-        self.snapshots = open_store(self.root, config, create_dirs=not read_only)
-        #: Current-state index shared by the project's record stores.
-        self.ledger = Ledger(self.root)
-        self.work_items = WorkItems(self.root, self.snapshots, self.ledger, vcs=config.vcs,
-                                    queues=config.queues,
-                                    completion_evidence=config.completion_evidence,
-                                    writer_roles_lookup=lambda: wait_writer_roles(self.config, self.roles),
-                                    event_roles_lookup=lambda: list(self.roles),
-                                    ci_wait_settings=self.vcs_settings,
-                                    ci_request_roles=lambda: wait_ci_request_roles(self.config, self.roles),
-                                    record_kinds=config.record_kinds,
-                                    publication_evidence=config.publication_evidence,
-                                    effective_verification_projection=self.effective_verification_projection,
-                                    doing_limit=config.limits.work_items_doing,
-                                    doing_limits={name: role.work_items_doing for name, role in config.roles.items()
-                                                  if role.work_items_doing is not None},
-                                    stale_seconds=config.limits.work_items_stale_seconds,
-                                    history_temporaries=config.limits.history_temporaries)
-        self.ledger.attach(CHECK_JOBS, CheckJobSource(self))
-        from .work_item_events import index_roles
-        index_roles(self.work_items)
-        from .role_state import RoleStateStore
-        self.role_state = RoleStateStore(self.root / "role-state",
-                                         max_bytes=config.limits.role_state_bytes)
 
     def _clear_settings(self) -> None:
         """Disable stale project authority after a settings read or validation failure."""
@@ -166,13 +142,6 @@ class Project:
         self.verify = ()
         self.recorded_batches = {}
         self.lineage_target = None
-
-    @property
-    def kernel_queues(self) -> QueueStore:
-        """Declared queues for this project; constructed on first use."""
-        if self._kernel_queues is None:
-            self._kernel_queues = QueueStore(self.root, self.config.queues)
-        return self._kernel_queues
 
     def refresh_settings(self) -> None:
         """Reload and validate mutable project.toml without rebuilding stores.
@@ -205,15 +174,57 @@ class Project:
         self.verify = verify
         self.recorded_batches = recorded_batches
         self.lineage_target = lineage_target
+
+    def vcs_settings(self, config: Config | None = None) -> dict:
+        """Shared adapter policy with this project's trusted target, if configured."""
+        return {**(config or self.config).vcs, "lineage_target": self.lineage_target}
+
+
+class Project(ProjectSettings):
+    def __init__(self, config: Config, name: str, *, read_only: bool = False,
+                 _smoke_root: Path | None = None):
+        super().__init__(config, name, _read_only=read_only, _smoke_root=_smoke_root)
+        # The queue store is project-local and built on first use.
+        self._kernel_queues = None
+        self.snapshots = open_store(self.root, config, create_dirs=not read_only)
+        #: Current-state index shared by the project's record stores.
+        self.ledger = Ledger(self.root)
+        self.work_items = WorkItems(self.root, self.snapshots, self.ledger, vcs=config.vcs,
+                                    queues=config.queues,
+                                    completion_evidence=config.completion_evidence,
+                                    writer_roles_lookup=lambda: wait_writer_roles(self.config, self.roles),
+                                    event_roles_lookup=lambda: list(self.roles),
+                                    ci_wait_settings=self.vcs_settings,
+                                    ci_request_roles=lambda: wait_ci_request_roles(self.config, self.roles),
+                                    record_kinds=config.record_kinds,
+                                    publication_evidence=config.publication_evidence,
+                                    effective_verification_projection=self.effective_verification_projection,
+                                    doing_limit=config.limits.work_items_doing,
+                                    doing_limits={name: role.work_items_doing for name, role in config.roles.items()
+                                                  if role.work_items_doing is not None},
+                                    stale_seconds=config.limits.work_items_stale_seconds,
+                                    history_temporaries=config.limits.history_temporaries)
+        self.ledger.attach(CHECK_JOBS, CheckJobSource(self))
+        from .work_item_events import index_roles
+        index_roles(self.work_items)
+        from .role_state import RoleStateStore
+        self.role_state = RoleStateStore(self.root / "role-state",
+                                         max_bytes=config.limits.role_state_bytes)
+
+    def refresh_settings(self) -> None:
+        super().refresh_settings()
         store = getattr(self, "work_items", None)
         if store is not None:
             # Newly subscribed roles must see pre-existing terminal events.
             from .work_item_events import index_roles
             index_roles(store)
 
-    def vcs_settings(self, config: Config | None = None) -> dict:
-        """Shared adapter policy with this project's trusted target, if configured."""
-        return {**(config or self.config).vcs, "lineage_target": self.lineage_target}
+    @property
+    def kernel_queues(self) -> QueueStore:
+        """Declared queues for this project; constructed on first use."""
+        if self._kernel_queues is None:
+            self._kernel_queues = QueueStore(self.root, self.config.queues)
+        return self._kernel_queues
 
     @property
     def goal(self) -> str:
