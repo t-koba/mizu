@@ -199,7 +199,7 @@ def _normalized_wait_shape(wait: object) -> dict:
             sha = wait.get("sha")
             if (set(wait) != {"kind", "publication_id", "branch", "sha", "checks"}
                     or not isinstance(publication_id, str)
-                    or SHA.fullmatch(publication_id) is None
+                    or DIGEST.fullmatch(publication_id) is None
                     or not isinstance(sha, str) or SHA.fullmatch(sha) is None):
                 raise ConversionError(
                     "a ci wait requires kind, publication receipt, branch, sha and checks")
@@ -218,7 +218,7 @@ def _normalized_wait_shape(wait: object) -> dict:
         publication_id = wait.get("publication_id")
         if (set(wait) != {"kind", "publication_id", "proposal_id", "head", "base"}
                 or not isinstance(publication_id, str)
-                or SHA.fullmatch(publication_id) is None):
+                or DIGEST.fullmatch(publication_id) is None):
             raise ConversionError(
                 "a proposal_merged wait requires kind, publication, proposal, head and base")
         return {"kind": "proposal_merged", "publication_id": publication_id,

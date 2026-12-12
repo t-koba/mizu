@@ -378,7 +378,7 @@ class WorkWriterTests(DevelopmentWorkFixture):
             previous_event_id=seed["message"]["id"], expected_rev=1,
             status="doing", actor="worker")
         wait = {
-            "kind": "proposal_merged", "publication_id": "a" * 40,
+            "kind": "proposal_merged", "publication_id": "a" * 64,
             "proposal_id": "forge:owner/repo#1",
             "head": {"repo": "owner/repo", "ref": "refs/pull/1/head",
                      "sha": "b" * 40},
@@ -401,7 +401,7 @@ class WorkWriterTests(DevelopmentWorkFixture):
         self.assertEqual(retry["message"], blocked["message"])
 
         for bad in (
-            {**wait, "publication_id": "bad"},
+            {**wait, "publication_id": "a" * 40},
             {**wait, "proposal_id": ""},
             {**wait, "head": {**wait["head"], "sha": "bad"}},
             {**wait, "base": {**wait["base"], "ref": "/bad"}},
@@ -481,7 +481,7 @@ class WorkWriterTests(DevelopmentWorkFixture):
         second_view = next(view for view in work_view.project(
             self.messages(), SCHEMA) if view["item"] == second["id"])
         second_doing_view = second_view
-        receipt_wait = {"kind": "ci", "publication_id": "a" * 40,
+        receipt_wait = {"kind": "ci", "publication_id": "a" * 64,
                         "branch": "mizu", "sha": "b" * 40,
                         "checks": ["unit", "lint"]}
         receipt = work_writer.append_blocked(
@@ -504,7 +504,7 @@ class WorkWriterTests(DevelopmentWorkFixture):
                     self.project.kernel_queues, SCHEMA, previous=doing_view,
                     previous_event_id=doing["message"]["id"], expected_rev=2,
                     actor="worker", reason="Bad wait", wait=bad)
-        for bad in ({**receipt_wait, "publication_id": "bad"},
+        for bad in ({**receipt_wait, "publication_id": "a" * 40},
                     {**receipt_wait, "sha": "bad"},
                     {**receipt_wait, "checks": ["unit", "bad\x85"]}):
             with self.subTest(bad=bad), self.assertRaisesRegex(
@@ -519,7 +519,7 @@ class WorkWriterTests(DevelopmentWorkFixture):
     def test_receipt_resolution_binds_its_result_row(self):
         observed_at = "2026-12-10T06:46:00+00:00"
         resolved_at = "2026-12-10T06:46:01+00:00"
-        publication_id = "a" * 40
+        publication_id = "a" * 64
         sha = "b" * 40
         waiter = self.project.work_items.create(
             actor="worker", idempotency_key="receipt-resolution",
@@ -596,7 +596,7 @@ class WorkWriterTests(DevelopmentWorkFixture):
                 "checks": ["unit"],
             },
             "proposal": {
-                "kind": "proposal_merged", "publication_id": "f" * 40,
+                "kind": "proposal_merged", "publication_id": "f" * 64,
                 "proposal_id": "forge:owner/repo#2",
                 "head": {"repo": "owner/repo", "ref": "refs/pull/2/head",
                          "sha": "1" * 40},
@@ -1164,7 +1164,7 @@ class WorkWriterTests(DevelopmentWorkFixture):
             previous_event_id=seed["message"]["id"], expected_rev=1,
             status="doing", actor="worker")
         view = work_view.project(self.messages(), SCHEMA)[0]
-        wait = {"kind": "ci", "publication_id": "a" * 40,
+        wait = {"kind": "ci", "publication_id": "a" * 64,
                 "branch": "mizu", "sha": "b" * 40, "checks": ["unit"]}
         blocked = work_writer.append_blocked(
             self.project.kernel_queues, SCHEMA, previous=view,
