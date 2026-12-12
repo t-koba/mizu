@@ -173,8 +173,6 @@ def backup(project: Project, destination: Path, *, verify: bool = False) -> dict
                             return None
                         if len(parts) >= 3 and parts[0] == "runs" and parts[2] in ("input", "controller"):
                             return None
-                        if parts == ("smoke-ownership.json",) and not info.isfile():
-                            raise Denied("Backup refused: invalid smoke ownership file")
                         protected = (parts and parts[0] in {
                             "smoke-ownership.json", "runs", "shared-records", "shared-record-receipts",
                             "delivery-settlements", "maintenance"})
@@ -200,9 +198,12 @@ def backup(project: Project, destination: Path, *, verify: bool = False) -> dict
                             continue
                         path = project.root / child
                         try:
-                            path.lstat()
+                            mode = path.lstat().st_mode
                         except FileNotFoundError:
                             continue
+                        # tarfile skips sockets before calling the filter.
+                        if child == "smoke-ownership.json" and not stat.S_ISREG(mode):
+                            raise Denied("Backup refused: invalid smoke ownership file")
                         archive.add(path, arcname=child, recursive=True, filter=safe)
                     if role_state_present:
                         directory_info = tarfile.TarInfo("role-state/")

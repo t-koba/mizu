@@ -12,6 +12,7 @@ import io
 import json
 import os
 import sqlite3
+import stat
 import subprocess
 import sys
 import tomllib
@@ -218,6 +219,24 @@ class CutoverGate(DevelopmentWorkFixture):
             with self.subTest(mutation=mutation), self.assertRaises(Denied):
                 smoke_retention.run(configured.data, apply=True, providers=providers)
             self.assertTrue(pair.is_dir())
+
+    def test_backup_refuses_socket_smoke_marker(self):
+        self.staged_providers()
+        self.project.set_control(paused=True)
+        archive = self.root / "socket.tar.gz"
+        marker = self.project.root / "smoke-ownership.json"
+        lstat = os.lstat
+
+        def socket_mode(path, *args, **kwargs):
+            info = lstat(path, *args, **kwargs)
+            if path in (marker, str(marker)):
+                return os.stat_result((stat.S_IFSOCK, *info[1:]))
+            return info
+
+        with (patch.object(Path, "lstat", socket_mode), patch.object(os, "lstat", socket_mode),
+              self.assertRaisesRegex(Denied, "invalid smoke ownership file")):
+            storage.backup(self.project, archive)
+        self.assertFalse(archive.exists())
 
     def test_marked_backup_refuses_native_restore_without_refs(self):
         self.staged_providers()
