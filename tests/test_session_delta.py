@@ -221,7 +221,7 @@ class SessionDeltaTests(Fixture):
                     self.assertFalse(ctx.wrap_up_attempted)
                     self.assertEqual(decoded["unit_tool_surface"]["tools"],
                                      ["mizu_files", "mizu_read", "mizu_finish", "mizu_snapshot_note_read"])
-                    self.assertIn("earlier work units, not later", decoded["unit_tool_surface"]["scope"])
+                    self.assertEqual(set(decoded["unit_tool_surface"]), {"tools"})
                     ctx.handle("files", {})  # Restored grant works, not just text.
                     ctx.handle("finish", {"outcome": "wait", "summary": "new unit", "state": "ready"})
                 second = Engine(self.config, driver=ScriptDriver(new_unit)).run(self.project, "worker")
@@ -235,7 +235,8 @@ class SessionDeltaTests(Fixture):
         from mizu.runtime import session_prompt
         from mizu.fs import write_json
         roles = dict(self.config.roles)
-        roles["worker"] = dataclasses.replace(roles["worker"], capabilities=("files", "read", "finish"))
+        roles["worker"] = dataclasses.replace(roles["worker"], unit_opening="Resume work.",
+                                              capabilities=("files", "read", "finish"))
         # Keep the bounded grant notice under test; no-progress rotation of a
         # counted wait would otherwise force a full prompt first.
         limits = dataclasses.replace(self.config.limits, no_progress_recovery_after=100)
@@ -271,9 +272,10 @@ class SessionDeltaTests(Fixture):
                 transition = decoded["grant_transition"]
                 self.assertEqual(transition["previous_bound"], bound)
                 self.assertEqual(transition["previous_tools"], ["mizu_finish", "mizu_snapshot_note_read"])
-                self.assertIn("ended with it", transition["message"])
-                self.assertIn("only to the prior unit", transition["message"])
-                self.assertIn("current grants", transition["message"])
+                self.assertIs(transition["previous_wrap_up"], True)
+                self.assertEqual(transition["added_tools"], ["mizu_files", "mizu_read"])
+                self.assertEqual(transition["removed_tools"], [])
+                self.assertEqual(decoded["unit"], "Resume work.")
                 self.assertEqual(decoded["unit_tool_surface"]["tools"],
                                  ["mizu_files", "mizu_read", "mizu_finish", "mizu_snapshot_note_read"])
                 ctx.handle("files", {})  # The notice does not create the restored grant.

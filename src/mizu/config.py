@@ -254,6 +254,13 @@ def number(value: Any, name: str, low: int, high: int) -> int:
     return value
 
 
+def _prompt_statement(value: Any, name: str, minimum: int) -> str:
+    if (not isinstance(value, str) or not minimum <= len(value) <= 1024
+            or any(unicodedata.category(char) == "Cc" for char in value)):
+        raise ConfigError(f"{name} must be a string of {minimum}–1024 characters without controls")
+    return value
+
+
 def string(value: Any, name: str) -> str:
     if not isinstance(value, str) or "\x00" in value:
         raise ConfigError(f"{name} must be a string without NUL")
@@ -973,6 +980,7 @@ class Role:
     context_include: tuple[str, ...] = ()
     context_exclude: tuple[str, ...] = ()
     finish_outcomes: tuple[str, ...] = FINISH_OUTCOMES
+    unit_opening: str = ""
 
 
 def role_requests_per_run(config: "Config", role: "Role") -> int:
@@ -1972,7 +1980,7 @@ def load(file: Path) -> Config:
             raise ConfigError("Invalid role name")
         keys(role, {"profile", "policy", "workspace", "capabilities", "engine_tools", "on_change",
                     "finish_outcomes", "interval_seconds", "calendar", "daemon", "selector", "attributes",
-                    "work_item_events", "work_item_sources", "command_evidence_sources", "experiment_evidence_sources", "ci_wake", "check_result_wake", "held_fact_wake", "persistent_exec", "requests_per_run", "tools_per_run", "wrap_up_requests", "wrap_up_tools", "run_seconds", "work_item_events_limit", "work_items_doing", "no_progress_backoff_seconds", "cooldown_seconds", "progress_signals", "progress_outcomes", "outcome_effects", "event_poll_seconds", "event_batch_seconds", "event_wakes", "daemon_policy", "daemon_spacing_seconds", "context_sections"}, f"roles.{name}")
+                    "work_item_events", "work_item_sources", "command_evidence_sources", "experiment_evidence_sources", "ci_wake", "check_result_wake", "held_fact_wake", "persistent_exec", "requests_per_run", "tools_per_run", "wrap_up_requests", "wrap_up_tools", "run_seconds", "work_item_events_limit", "work_items_doing", "no_progress_backoff_seconds", "cooldown_seconds", "progress_signals", "progress_outcomes", "outcome_effects", "event_poll_seconds", "event_batch_seconds", "event_wakes", "daemon_policy", "daemon_spacing_seconds", "context_sections", "unit_opening"}, f"roles.{name}")
         profile = string(role.get("profile", ""), f"roles.{name}.profile")
         selector = string(role.get("selector", ""), f"roles.{name}.selector")
         if ("profile" in role) == ("selector" in role):
@@ -2179,6 +2187,8 @@ def load(file: Path) -> Config:
                            event_wakes=event_wakes,
                            daemon_policy=daemon_policy,
                            daemon_spacing_seconds=role_daemon_spacing,
+                           unit_opening=_prompt_statement(role.get("unit_opening", ""),
+                                                          f"roles.{name}.unit_opening", 0),
                            context_include=context_include,
                            context_exclude=context_exclude, **evidence_sources)
     if not roles:
@@ -2354,9 +2364,7 @@ def load(file: Path) -> Config:
     for name, statement in tool_effects.items():
         if not isinstance(name, str) or not name:
             raise ConfigError("tool_effects keys must be nonempty strings")
-        if (not isinstance(statement, str) or not 1 <= len(statement) <= 1024
-                or any(unicodedata.category(char) == "Cc" for char in statement)):
-            raise ConfigError(f"tool_effects[{name!r}] must be a string of 1–1024 characters without controls")
+        _prompt_statement(statement, f"tool_effects[{name!r}]", 1)
     return Config(file, path_value(string(data.get("data_dir", "~/.local/state/mizu"), "data_dir"), file.parent),
                   environments, limits, sandbox, doctor_policy(data.get("doctor", {})),
                   profiles, roles, consult_role, delegate_role, timezone, web, vcs, mat,

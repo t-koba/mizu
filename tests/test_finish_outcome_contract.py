@@ -148,11 +148,6 @@ class FinishOutcomeContractTests(Fixture):
         self.assertNotIn("wait_for_check selects", text)
         [finish] = [t for t in tool_definitions(("finish",), role=role, config=self.config) if t["operation"] == "finish"]
         self.assertIn("\n\n" + text + "\n\n", finish["description"])
-        ctx = self.context("consult")
-        for prompt in (prompt_for(ctx), prompt_delta_for(ctx)):
-            opening = json.loads(prompt)["unit"]
-            self.assertTrue(opening.endswith(text))
-            self.assertEqual(described(opening), described(text))
 
     def test_done_verification_fact_tracks_writable_units(self):
         fact = "Writable units accept done only after configured verification passes."
@@ -271,13 +266,12 @@ class FinishOutcomeContractTests(Fixture):
         self.assertNotIn("immediate writer handoff", _writer_continuation_contract(
             role.finish_outcomes, self.config, role))
 
-    def test_tool_description_and_unit_opening_share_the_derived_text(self):
+    def test_only_tool_description_carries_derived_effects(self):
         role = self.configure(effects='waiting = ["blocked"]\n')
         contract = _writer_continuation_contract(role.finish_outcomes, self.config, role)
         [finish] = [t for t in tool_definitions(("finish",), role=role, config=self.config) if t["operation"] == "finish"]
-        self.assertIn("\n\n" + contract + "\n\n", finish["description"])
+        self.assertEqual(finish["description"].count(contract), 1)
         ctx = self.context("consult")
         for prompt in (prompt_for(ctx), prompt_delta_for(ctx)):
-            opening = json.loads(prompt)["unit"]
-            self.assertTrue(opening.endswith(contract))
-            self.assertEqual(described(opening), described(contract))
+            self.assertEqual(json.loads(prompt)["unit"], "")
+            self.assertNotIn("Finish effects:", prompt)

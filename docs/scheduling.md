@@ -930,7 +930,7 @@ digest of the original pinned wait. Every snapshot-bound result carries the host
 results also bind the exact `observed_snapshot:{snapshot_id,code_digest}` and a
 positive `ancestry_distance` measured in parent edges; the publication ID,
 branch and SHA name that descendant's unique receipt. The distance is not
-trusted by itself: delivery, acknowledgement and later evidence reads verify it
+trusted by itself: delivery and later evidence reads verify it
 against immutable lifting facts or a bounded parent walk for short chains. For
 a resumed proof, the terminal record retains the exact host checkpoint and
 replays its last hop and bounded suffix. Both forms must reach the exact pin
@@ -986,18 +986,14 @@ explicitly receipted, replay starts at that row. Each individually valid source
 event fits an empty frame under the per-source bound. No timestamp cursor is
 introduced.
 
-The unit freezes a holder-only host manifest. Rows add `record_id`,
-`record_digest` and `ack_token`; full and resumed prompts state the
-`ci_wait_delivery` contract. Only unique exact tokens explicitly selected in
-`finish.ack_events` may produce generic per-role SharedRecords receipts after
-successful completion. Omitted/empty/partial selections leave other events
-pending. The frozen manifest token and exact retained record digest are checked
-before receipt writes; a missing or mismatched retained envelope fails closed.
-A same-unit waiter change need not leave the source current to settle that
-unit's already-delivered event; current blocked revision, holder and source
-checks apply before each new delivery.
-Bounded/bound-hit units and finishes registering another check wait write none.
-Finishing alone is never handling.
+Full and resumed openings include `wait_delivery` only for nonempty frozen
+manifests. Its `sources` lists `ci`, `proposal` or both and its `trust` is
+`external-untrusted`. The `wait_events` rows carry `record_id`, `record_digest`
+and `ack_token` alongside the evidence. The `finish` tool describes the shared
+acknowledgement contract: only unique tokens explicitly selected in `ack_events`
+can produce per-role receipts after successful completion. Omitted rows stay
+pending. Missing or mismatched retained envelopes fail closed. Bounded/bound-hit
+units and finishes registering another check wait write no wait receipts.
 
 Status diagnostics remain holder-only, bounded and read-only; they report a
 corrupt shared receipt only after validating the current source evidence. Legacy

@@ -76,22 +76,44 @@ class FinishOutcomeTests(Fixture):
                       "integrity failures still are.", finish["description"])
         self.assertNotIn("Ready work can block parking", finish["description"])
 
-    def test_default_opening_states_effects_not_refusals(self):
-        opening = self.opening()
-        self.assertIn("do useful work within your role and capabilities, then finish with mizu_finish", opening)
+    def test_role_opening_is_optional_bounded_literal_text(self):
+        original = self.file.read_text()
+        header = "[roles.consult]\n"
+
+        def configured(value):
+            self.file.write_text(original.replace(
+                header, header + "unit_opening = " + json.dumps(value) + "\n", 1))
+            return load(self.file)
+
+        for value in ("Résumé {role}", "界" * 1024, ""):
+            self.config = self.project.config = configured(value)
+            self.assertEqual(self.opening(), value)
+            self.assertEqual(self.config.roles["worker"].unit_opening, "")
+        for value in (False, "x" * 1025, "a\nb"):
+            with self.assertRaisesRegex(ConfigError, r"roles\.consult\.unit_opening"):
+                configured(value)
+
+    def test_no_finish_grant_has_no_finish_instruction(self):
+        ctx = self.context("consult")
+        ctx.role = replace(ctx.role, capabilities=("files",))
+        for prompt in (prompt_for(ctx), prompt_delta_for(ctx)):
+            self.assertEqual(json.loads(prompt)["unit"], "")
+            self.assertNotIn("mizu_finish", prompt)
+
+    def test_default_descriptions_state_effects_not_refusals(self):
+        role = self.config.roles["consult"]
+        reader, _ = finish_definition(role.finish_outcomes, role=role, config=self.config)
         description, _ = DEFINITIONS["finish"]
-        self.assertIn("no wake deadline for a read-only unit", opening)
+        self.assertIn("no wake deadline for a read-only unit", reader)
         self.assertIn("wait_seconds sets a wake deadline", description)
-        for text in (opening, description):
+        self.assertIn("next_step is recorded but applies no handoff here.", reader)
+        self.assertIn("next_step carries the continuation handoff.", description)
+        for text in (reader, description):
             self.assertIn("Ready work and progress are observed facts recorded at finish", text)
             self.assertNotIn("Ready work can block parking:", text)
-        for text in (opening, description):
-            self.assertIn("Finish effects:", text)
+            self.assertEqual(text.count("Finish effects:"), 1)
             for outcome in ("continue", "wait", "blocked", "done"):
                 self.assertIn(f"{outcome}=[", text)
-            expected_step = ("next_step is recorded but applies no handoff here." if text is opening
-                             else "next_step carries the continuation handoff.")
-            self.assertIn(expected_step, text)
             self.assertNotIn("wait_for_check selects", text)
             for purpose in ("Use outcome=", "ordinary finish", "naming a new proposed follow-up",
                             "to pause until a wake", "to report what prevents", "to mark the work complete"):
@@ -115,9 +137,6 @@ class FinishOutcomeTests(Fixture):
         self.assertIn("blocked=[no_progress]", description)
         self.assertNotIn("done=[", description)
         self.assertNotIn("parks this unit", description)
-        opening = self.opening()
-        self.assertIn("blocked=[no_progress]", opening)
-        self.assertNotRegex(opening, r"wait=\[|done=\[")
 
     def test_no_parking_outcomes_have_no_parking_description(self):
         for outcomes in (("continue", "done"), ("done",)):
@@ -127,14 +146,14 @@ class FinishOutcomeTests(Fixture):
                 self.assertNotIn("Waiting outcomes park", description)
                 self.assertNotIn("parks this unit", description)
 
-    def test_done_only_opening_has_no_parking_or_continuation(self):
-        self.configure(["done"])
-        opening = self.opening()
-        self.assertIn("done=[]", opening)
-        self.assertIn(DONE_WAKE_FACT, opening)
-        self.assertNotIn("done is terminal; only an operator can reopen.", opening)
-        self.assertNotIn("Writable units accept done only after configured verification passes.", opening)
-        self.assertNotRegex(opening, r"waiting=\[|Waiting outcomes park|continuation=\[|next_step")
+    def test_done_only_description_has_no_parking_or_continuation(self):
+        role = self.configure(["done"])
+        text, _ = finish_definition(role.finish_outcomes, role=role, config=self.config)
+        self.assertIn("done=[]", text)
+        self.assertIn(DONE_WAKE_FACT, text)
+        self.assertNotIn("done is terminal; only an operator can reopen.", text)
+        self.assertNotIn("Writable units accept done only after configured verification passes.", text)
+        self.assertNotRegex(text, r"waiting=\[|Waiting outcomes park|continuation=\[|next_step")
 
     def test_blocked_only_description_omits_continuation(self):
         description, _ = finish_definition(("blocked",))

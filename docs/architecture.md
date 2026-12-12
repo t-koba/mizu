@@ -1192,10 +1192,9 @@ Unobserved/mismatched driver selection supplies no grant evidence. On the same
 resumed session only, a validated prior settled-session cursor is compared
 with the current broker tool surface. A changed surface
 produces a compact `grant_transition` beside `unit_tool_surface`, with exact
-added/removed tool names. When the prior physical dispatch proves a per-run
-bound and wrap-up-only grant, the prompt says that restriction ended with that
-unit; otherwise it states that the recorded tool grants differ without
-inventing a cause. Missing/stale/corrupt evidence, unchanged tools,
+previous, added and removed tool names. `previous_bound` and `previous_wrap_up`
+record the prior physical dispatch's per-run restriction and wrap-up status,
+not current restrictions or an inferred cause. Missing/stale/corrupt evidence, unchanged tools,
 fresh/rotated sessions or a still-active bound produce no claim. This is
 explanatory context only, never authority, and does not advance the
 inbox/snapshot cursor.

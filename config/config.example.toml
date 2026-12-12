@@ -550,6 +550,8 @@ diagnostic_bytes = 2048      # Failed adapter stderr tail sent to the model; 0 d
 # materialize = "The adapter warms the read-only dependency cache for offline builds."
 
 [roles.worker]
+# Optional per-role text in full and resumed openings. Omit or set "" for facts only.
+# unit_opening = "Finish with mizu_finish and a short state."
 # work_items_doing = 2          # Optional override of [limits].work_items_doing (1-100).
 profile = "primary"
 # Composed policy: string or list in order, e.g. ["policies/shared.md", "policies/worker.md"].

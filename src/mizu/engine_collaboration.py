@@ -253,8 +253,8 @@ class EngineCollaborationMixin:
                 context_sink(ctx)
             try:
                 model = self._execute(ctx, driver, prompt_for(ctx) + "\n\nTask:\n" + task
-                                       + "\n\nCall finish once with a result summary (and short state) "
-                                       + "when done; that seal returns to the caller, it publishes nothing.")
+                                       + "\n\nThis delegation returns the finish summary to the caller; "
+                                       "it publishes nothing.")
             finally:
                 # Shared spend bounds still constrain the caller's seal (a
                 # child's deadline is local). Pending admission refusals are

@@ -264,11 +264,12 @@ def finish_definition(outcomes: tuple[str, ...], *, review_verdict: bool = True,
         + _writer_continuation_contract(outcomes, config, role)
         + "\n\nUse release_checks to cancel obsolete check subscriptions on a successful finish; "
         "other subscribers are unaffected. "
-        "Use ack_events for unique handled ack_tokens delivered to your role: terminal work items and CI waits, "
-        "as well as messages from queues with acknowledgements enabled. "
-        "Omitted events stay pending; omitted queue messages are not acknowledged. "
-        "Foreign, stale or undelivered tokens are refused before finish intent; "
-        "CI waits require explicit tokens to acknowledge them.\n\n"
+        "ack_events requires unique ack_tokens delivered to this role in this unit; invalid selections fail "
+        "before intent. Omitted events stay pending; omitted queue messages remain unacknowledged.\n\n"
+        "CI/proposal waits: success records receipts only for selected tokens; bounds and check waits suppress "
+        "receipts. Acknowledgement checks frozen record digests, not later item changes, and never transitions "
+        "items. New deliveries recheck blocked revision, holder and publication evidence or exact merge. "
+        "Validated CI snapshot_relation is exact or strict_descendant (names observed_snapshot).\n\n"
         "Use next_profile to recommend a profile for the following unit; next_reason requires next_profile. "
         "The recommendation applies only while the task inputs match, under the operator's selector rules."
         + (" With review_verdict, seal approve or changes_requested for this run's input snapshot; the host binds "
@@ -560,8 +561,7 @@ DEFINITIONS = {
                               "with automatic VCS proposal polling and a complete host-recorded "
                               "observation matching the publication head. The wait pins both repo/ref/SHA "
                               "endpoints and wakes the holder only for an exact merge seen in a complete "
-                              "enumeration. Acknowledging the delivered token never changes item status. "
-                              "Handled wait tokens go in finish.ack_events; omitted tokens replay."
+                              "enumeration."
                               + TRANSITION_REOPEN_TEXT,
                                obj({"id": text(64), "expected_rev": {"type": "integer", "minimum": 1},
                                     "status": {"type": "string", "enum": list(STATUSES)},

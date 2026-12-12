@@ -792,10 +792,7 @@ class PromptProjectionTests(Fixture):
                 self.assertEqual(list(full)[:3], ["unit", "unit_tool_surface", "goal_digest"])
                 self.assertEqual(list(delta)[:3], ["unit", "unit_tool_surface", "goal_digest"])
                 self.assertEqual(surface["tools"], [t["name"] for t in tool_definitions(ctx.role.capabilities)])
-                self.assertIn("UNIT-OPENING", surface["scope"])
-                self.assertIn("earlier work units, not later", surface["scope"])
-                self.assertIn("this same unit", surface["scope"])
-                self.assertIn("this text grants nothing", surface["scope"])
+                self.assertEqual(set(surface), {"tools"})
                 # Bounds and authority can change within this unit; even if a
                 # prompt is explicitly rebuilt it reports only the reduced role.
                 ctx.role = dataclasses.replace(ctx.role, capabilities=("finish",), engine_tools=())

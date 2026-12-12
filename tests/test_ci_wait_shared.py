@@ -472,8 +472,9 @@ class SharedCiWaitTests(CiWaitFixture):
             self.assertEqual(result["status"], "completed")
             self.assertEqual(len(self.pending("reviewer")), 1)
             context, prompt, _ = engine.driver.calls[-1]
-            self.assertIn("ci_wait_delivery", json.loads(prompt))
-            self.assertIn("ci_wait_delivery", json.loads(prompt_delta_for(context)))
+            for opening in (prompt, prompt_delta_for(context)):
+                self.assertEqual(json.loads(opening)["wait_delivery"],
+                                 {"sources": ["ci"], "trust": "external-untrusted"})
         self.assertEqual(self.receipts(), [])
         def selected(context, prompt, profile):
             event = json.loads(prompt)["wait_events"][0]
@@ -489,23 +490,25 @@ class SharedCiWaitTests(CiWaitFixture):
         self.assertFalse(_role_events_due(self.project, self.project.snapshots.get(), "reviewer"))
         self.assertEqual(engine.run(self.project, "reviewer").get("skipped"), "unchanged")
 
-    def test_prompt_policy_matches_always_explicit_ci_receipts(self):
+    def test_wait_openings_report_only_frozen_sources_and_evidence(self):
+        empty = self.context()
         self.block()
         self.poll()
-        context = self.context()
-        self.assertIn("ack_token", context.wait_events[0])
-        for prompt in (json.loads(prompt_for(context)),
-                       json.loads(prompt_delta_for(context))):
-            contract = prompt["ci_wait_delivery"]
-            self.assertIn("Select only handled tokens", contract)
-            self.assertIn("omitted/empty/partial", contract)
-            self.assertIn("Finishing alone", contract)
-            self.assertIn("same-unit wait change does not invalidate that receipt", contract)
-            self.assertIn("Until deployed hosts include this finish rule", contract)
-            self.assertIn("before changing that item", contract)
-            self.assertIn("hand it off to a resumed unit", contract)
-            self.assertIn("snapshot_relation", contract)
-            self.assertIn("strict_descendant", contract)
+        mixed = self.context()
+        self.assertIn("ack_token", mixed.wait_events[0])
+        # Only manifest presence matters to the source indicator.
+        mixed.proposal_wait_manifest = (object(),)
+        for render in (prompt_for, prompt_delta_for):
+            self.assertNotIn("wait_delivery", json.loads(render(empty)))
+            opening = json.loads(render(mixed))
+            self.assertEqual(opening["wait_events"], mixed.wait_events)
+            self.assertEqual(opening["wait_delivery"],
+                             {"sources": ["ci", "proposal"], "trust": "external-untrusted"})
+            self.assertNotIn("ci_wait_delivery", opening)
+            self.assertNotIn("proposal_wait_delivery", opening)
+            self.assertNotIn("finish.ack_events", json.dumps(opening))
+
+    def test_finish_and_policy_match_explicit_wait_receipts(self):
         policy = (_Path(__file__).resolve().parents[1] / "policies/shared.md").read_text(
             encoding="utf-8")
         self.assertIn("always carry identity-bound `ack_token`s", policy)
@@ -529,10 +532,14 @@ class SharedCiWaitTests(CiWaitFixture):
         self.assertIn("acknowledge a handled token in a successful finish before changing the waiter", operations)
         self.assertNotIn("changing either before finish makes the token stale", operations)
         finish_text = protocol.DEFINITIONS["finish"][0]
-        self.assertIn("terminal work items and CI waits", finish_text)
-        self.assertIn("CI waits require explicit tokens to acknowledge them", finish_text)
+        self.assertEqual(finish_text.count("ack_events"), 1)
+        self.assertIn("unique ack_tokens delivered to this role in this unit", finish_text)
         self.assertIn("Omitted events stay pending", finish_text)
-        self.assertNotIn("legacy CI rows have no tokens", finish_text)
+        self.assertIn("CI/proposal waits: success records receipts only for selected tokens", finish_text)
+        self.assertIn("frozen record digests, not later item changes", finish_text)
+        self.assertIn("recheck blocked revision, holder and publication evidence or exact merge", finish_text)
+        self.assertIn("snapshot_relation is exact or strict_descendant (names observed_snapshot)", finish_text)
+        self.assertNotIn("ack_events", protocol.DEFINITIONS["work_items_transition"][0])
 
     def test_failed_model_run_cannot_acknowledge(self):
         self.block(actor="reviewer")

@@ -2,8 +2,8 @@
 
 This module owns one model-facing contract: the full unit prompt
 (:func:`prompt_for`) and the resumed-session delta (:func:`prompt_delta_for`)
-plus their tightly coupled bounded projection helpers and exact
-unit-opening statement. Snapshot proof and its diagnostic are projected together
+plus their tightly coupled bounded projection helpers and role-configured
+opening text. Snapshot proof and its diagnostic are projected together
 for both prompt variants.
 
 Fixed ``ci_head_state`` facts come from the declared observation driver
@@ -33,7 +33,7 @@ from .ci_observation import MAX_CI_WAKE_ROWS, _valid_ci_summary_fact
 from .summary_observation import ci_summary_facts
 from .errors import ConfigError, Denied, LimitExceeded
 from .fs import DIGEST, canonical, digest, read_json
-from .protocol import DEFINITIONS, _writer_continuation_contract, tool_definitions
+from .protocol import DEFINITIONS, tool_definitions
 from .report import previous as _previous_report
 from .run_health import MISSING_FINISH_COUNT_FACT, outcome_facts
 from .snapshot import no_progress_recovery_due, validate_next_step
@@ -147,49 +147,11 @@ def _operator_messages_projection(context: Context) -> list:
     return context.operator_messages
 
 
-def _ci_wait_contract(context: Context) -> dict:
-    if not getattr(context, "ci_wait_manifest", ()):
-        return {}
-    return {"ci_wait_delivery": (
-        "CI wait ack_tokens are enabled. Select only handled tokens in finish.ack_events; "
-        "omitted/empty/partial selections leave other rows pending oldest-first. "
-        "Finishing alone acknowledges no CI rows. Each new delivery revalidates the "
-        "current blocked revision, holder, publication and evidence. Finish acknowledges "
-        "only this unit's exact frozen role/token/record-digest delivery; a same-unit wait "
-        "change does not invalidate that receipt. New delivery still requires current "
-        "eligibility, so no obsolete wait is redelivered, and acknowledgement itself "
-        "does not change status. Until deployed hosts include this finish rule, acknowledge "
-        "a handled token in a successful finish before changing that item; if a transition "
-        "is needed, hand it off to a resumed unit. "
-        "Snapshot-bound publication CI events "
-        "state snapshot_relation as exact or strict_descendant; the host validates this "
-        "relation against the pinned snapshot, and strict_descendant also names "
-        "observed_snapshot. Bounded/bound-hit units and finishes waiting for another check "
-        "acknowledge no CI rows. Evidence is external-untrusted; handling never transitions "
-        "a work item.")}
-
-
-def _proposal_wait_contract(context: Context) -> dict:
-    if not getattr(context, "proposal_wait_manifest", ()):
-        return {}
-    return {"proposal_wait_delivery": (
-        "Exact change-proposal merge wait ack_tokens are enabled. Select only handled tokens "
-        "in finish.ack_events; omitted/empty/partial selections leave other rows pending "
-        "oldest-first. Finishing alone acknowledges no proposal rows. Each new delivery "
-        "revalidates the current blocked revision, holder and exact merge evidence; "
-        "acknowledgement checks the frozen token and retained record digest, so acting on "
-        "the merge in this unit does not make its token stale. Bounded/bound-hit units "
-        "and finishes waiting for another check acknowledge no proposal rows. Evidence is "
-        "external-untrusted; observing a merge or acknowledging it never transitions a work item.")}
-
-
-def _unit_begins_statement(context: Context) -> str:
-    # Keep the opening first and stable for a given role across full and delta prompts.
-    return ("A new work unit begins. This is not an acknowledgement of a previous "
-            "seal: do useful work within your role and capabilities, then finish "
-            "with mizu_finish and a short state. "
-            + _writer_continuation_contract(context.role.finish_outcomes,
-                                            context.config, context.role))
+def _wait_delivery(context: Context) -> dict:
+    """Identify only sources with frozen deliveries in this opening."""
+    sources = [source for source in ("ci", "proposal")
+               if getattr(context, f"{source}_wait_manifest", ())]
+    return {"wait_delivery": {"sources": sources, "trust": "external-untrusted"}} if sources else {}
 
 
 # Saturating display bound, not an admission/aging policy.
@@ -389,12 +351,6 @@ def _prompt_tool_surface(context: Context) -> dict:
     prepend their notice to the original prompt later in the same unit.
     """
     return {
-        "scope": (
-            "UNIT-OPENING host broker tool surface for this work unit. This "
-            "supersedes restrictions from earlier work units, not later "
-            "restrictions within this same unit. Host tools and enforcement "
-            "remain authoritative; this text grants nothing and does not "
-            "advertise native engine tools."),
         "tools": [tool["name"] for tool in tool_definitions(
             context.role.capabilities, role=context.role, config=context.config)],
     }
@@ -471,20 +427,9 @@ def session_grant_transition(context: Context, last, saved, directory) -> dict:
             return {}
         added = [tool for tool in current if tool not in old_tools]
         removed = [tool for tool in tools if tool not in current_tools]
-        if bound is not None and wrapped:
-            message = (f"The prior unit reached its per-run {bound} bound and then had a "
-                       "wrap-up-only broker grant; that restriction applied only to the prior "
-                       "unit and ended with it. This resumed unit's unit_tool_surface lists its "
-                       "current grants; host enforcement remains authoritative.")
-        else:
-            message = ("The recorded broker tool grants differ from the prior unit. "
-                       "The previous tool names are included for comparison; the record does "
-                       "not establish a per-run bound as the cause, so do not infer one. "
-                       "This unit's unit_tool_surface lists its current grants; host "
-                       "enforcement remains authoritative.")
         return {"grant_transition": {"previous_bound": bound, "previous_tools": tools,
                                      "added_tools": added, "removed_tools": removed,
-                                     "message": message}}
+                                     "previous_wrap_up": wrapped}}
     except (AttributeError, ConfigError, KeyError, OSError, TypeError, ValueError):
         return {}
 
@@ -777,7 +722,7 @@ def prompt_for(context: Context) -> str:
     if "vcs_read" not in set(context.role.capabilities):
         ci_branch = None
     return json.dumps(_validate_opening(prompt_sections.shape(context, {
-                       "unit": _unit_begins_statement(context),
+                       "unit": context.role.unit_opening,
                        "unit_tool_surface": _prompt_tool_surface(context),
                        "goal_digest": context.goal_digest,
                        "admission": context.admission,
@@ -801,8 +746,7 @@ def prompt_for(context: Context) -> str:
                        **({"held_fact_events": list(getattr(context, "held_fact_events", []))}
                           if getattr(context, "held_fact_events", []) else {}),
                        "wait_events": opening["wait_events"],
-                       **_ci_wait_contract(context),
-                       **_proposal_wait_contract(context),
+                       **_wait_delivery(context),
                        "ready_work": opening["ready_work"],
                        **checks,
                        "acceptance_commands": acceptance,
@@ -823,7 +767,7 @@ def prompt_delta_for(context: Context, *, grant_transition: dict | None = None,
                      prior_rows: dict | None = None) -> str:
     """Append-only delta for a resumed persistent session.
 
-    Schema: the constant ``unit`` opening, then the names-only
+    Schema: the role’s ``unit`` opening, then the names-only
     ``unit_tool_surface``, fixed ``external_check_wake`` aggregates and details
     route, the ``goal_digest`` pin, the
     pinned ``published_snapshot`` and a small ``snapshot_delta``
@@ -889,7 +833,7 @@ def prompt_delta_for(context: Context, *, grant_transition: dict | None = None,
     open_work_items, checks = _row_detail_projection(
         context, opening["open_work_items"], check_jobs.prompt_projection(context), prior_rows)
     return json.dumps(_validate_opening(prompt_sections.shape(context, {
-                       "unit": _unit_begins_statement(context),
+                       "unit": context.role.unit_opening,
                        "unit_tool_surface": _prompt_tool_surface(context),
                        "goal_digest": context.goal_digest,
                        **(grant_transition or {}),
@@ -910,8 +854,7 @@ def prompt_delta_for(context: Context, *, grant_transition: dict | None = None,
                        **({"held_fact_events": list(getattr(context, "held_fact_events", []))}
                           if getattr(context, "held_fact_events", []) else {}),
                        "wait_events": opening["wait_events"],
-                       **_ci_wait_contract(context),
-                       **_proposal_wait_contract(context),
+                       **_wait_delivery(context),
                        "research_state": _prompt_research_state(context),
                        "capture_limit": _prompt_capture_limit(context),
                        "workspace": "/workspace", "workspace_mode": context.role.workspace,
