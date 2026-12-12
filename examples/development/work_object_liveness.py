@@ -35,6 +35,11 @@ def observe_object_wait(queue_query: work_view.QueueQuery, waiter_id: str, schem
                                       message_lookup=message_lookup)
     if thread is None:
         return {"status": "unknown", "reason": "target_thread_absent"}
-    if thread["item"]["status"] in work_view.TERMINAL:
+    return target_verdict(thread["item"])
+
+
+def target_verdict(view: dict) -> dict[str, str]:
+    """Diagnose a present, replayed work-item target."""
+    if view["status"] in work_view.TERMINAL:
         return {"status": "due", "reason": "target_terminal"}
     return {"status": "pending", "reason": "target_active"}

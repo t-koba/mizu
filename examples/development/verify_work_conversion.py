@@ -45,10 +45,13 @@ Success prints ``{"project": name, "checked": N, "matched": true}`` with
 both the root check and CLI configuration; ``PYTHONPATH`` is handled by the
 CLI helper in ``convert_work.py``.
 
-``--catalog-status`` reports retained inventory only, not parity or liveness.
+``--catalog-status`` reports verified retained inventory with a bounded,
+non-consuming, local liveness diagnostic. It is advisory only: not parity,
+not authority, not a work order and never scheduling. See README for limits.
 """
 from __future__ import annotations
 
+import datetime as dt
 from collections import Counter
 from contextlib import ExitStack
 from functools import cache
@@ -66,8 +69,11 @@ if _EXAMPLE_DIR not in sys.path:
 from convert_work import (  # noqa: E402
     ITEM_ID, IDENTIFIER, INVENTORY_PAGE_ROWS, ConversionError, bounded, canonical, chain_plan,
     CHAIN_SEAL_REASON, bind_project_root, chain_event_version, declaration, integer,
-    read_inventory, selected_config, SCHEMA_FILE, check_work_policy,
+    read_inventory, selected_config, SCHEMA_FILE, check_work_policy, timestamp,
 )
+from work_object_liveness import target_verdict  # noqa: E402
+from work_object_waits import object_wait_target  # noqa: E402
+from work_wait_shapes import validate_code_change_wait, validate_deadline_wait  # noqa: E402
 import work_smoke_refs  # noqa: E402
 from mizu import smoke_retention as retention  # noqa: E402
 from mizu.fs import lock, reuse_owned_locks, sync_dir, write_json  # noqa: E402
@@ -80,6 +86,7 @@ from mizu.snapshot import open_store  # noqa: E402
 from work_catalog import project_catalog  # noqa: E402
 from work_view import (  # noqa: E402
     CLOSED, MAX_PAGES, MAX_QUERY_PAGES_PER_BUDGET, PAGE_LIMIT, FactLookup, Parser, project, read_global_messages,
+    is_digest,
 )
 
 
@@ -113,7 +120,7 @@ def parser() -> Parser:
     mode.add_argument("--catalog-coverage", action="store_true",
                       help="Also verify active catalog coverage on the quiesced project")
     mode.add_argument("--catalog-status", action="store_true",
-                      help="Operator-only retained active inventory (no gate)")
+                      help="Retained active inventory and local wait diagnostics (no gate)")
     return gate
 
 
@@ -308,35 +315,83 @@ def retained_catalog(stack, root, config, schema, pages, history_pages, *, ident
     with reuse_owned_locks([queues]):
         catalog = read_catalog(store, schema, pages, binding, inspect_retained=True)
         views = retained_work(store, schema, history_pages, binding)
-    owners = require_catalog_coverage(catalog, views)
-    return catalog, owners
+    return catalog, require_catalog_coverage(catalog, views), views, snapshots
+
+
+def retained_liveness(wait, targets, now, published_digest):
+    if wait is None:
+        return "none", "no_wait"
+    try:
+        target = object_wait_target(wait)
+        if target is not None:
+            if target not in targets:
+                return "impossible", "target_absent_from_catalog"
+            verdict = target_verdict(targets[target])
+            return verdict["status"], verdict["reason"]
+        if wait["kind"] == "deadline":
+            if validate_deadline_wait(wait) != wait:
+                return "unknown", "malformed_wait"
+            if now >= timestamp(wait["at"], "catalog deadline"):
+                return "due", "deadline_due"
+            return "pending", "deadline_pending"
+        if wait["kind"] == "code_change":
+            baseline = validate_code_change_wait(wait)["digest"]
+            current = published_digest()
+            if not is_digest(current):
+                return "unknown", "missing_evidence"
+            if current != baseline:
+                return "due", "code_changed"
+            return "pending", "code_unchanged"
+    except ConversionError:
+        return "unknown", "malformed_wait"
+    return "unknown", "unsupported_kind"
 
 
 def catalog_status(root, schema, pages, history_pages):
+    """Diagnose retained waits only; native work may also exist outside the catalog."""
     config = selected_config()
     identity = retention.project_identity(root)
     with retention.project_lifecycle_lock(config.data, root, identity), ExitStack() as stack:
-        _, owners = retained_catalog(stack, root, config, schema, pages, history_pages, identity=identity)
+        _, owners, views, snapshots = retained_catalog(
+            stack, root, config, schema, pages, history_pages, identity=identity)
+
+        @cache
+        def published_digest():
+            try:
+                return snapshots.get().get("code_digest")
+            except Busy:
+                raise
+            except (MizuError, OSError, ValueError):
+                return None
+
+        now = dt.datetime.now(dt.timezone.utc)
+        targets = {view["item"]: view for view in views}
+        blocked, held = Counter(), Counter()
+        counts = {"due": 0, "pending": 0, "impossible": 0, "unknown": 0}
+        page = dict.fromkeys(nsmallest(INVENTORY_PAGE_ROWS, owners))
+        for item, view in owners.items():
+            wait = view.get("wait")
+            kind = (wait or {}).get("kind")
+            if view["status"] == "blocked":
+                blocked[kind or "none"] += 1
+            elif view["status"] == "doing" and view.get("holder") and kind:
+                held[kind] += 1
+            state, reason = retained_liveness(wait, targets, now, published_digest)
+            if state != "none":
+                counts[state] += 1
+            if item in page:
+                page[item] = {"item": item, "rev": view["rev"], "status": view["status"],
+                              "holder": view.get("holder"), "kind": kind,
+                              "liveness": state, "liveness_reason": reason}
         if retention.project_identity(root) != identity:
             raise ConversionError("managed project changed during catalog scan")
-
-    blocked, held = Counter(), Counter()
-    for view in owners.values():
-        kind = (view.get("wait") or {}).get("kind")
-        if view["status"] == "blocked":
-            blocked[kind or "none"] += 1
-        elif view["status"] == "doing" and view.get("holder") and kind:
-            held[kind] += 1
-    rows = []
-    for item in nsmallest(INVENTORY_PAGE_ROWS, owners):
-        view = owners[item]
-        rows.append({"item": item, "rev": view["rev"], "status": view["status"],
-                     "holder": view.get("holder"), "kind": (view.get("wait") or {}).get("kind")})
+    rows = list(page.values())
     overflow = len(owners) - len(rows)
     return {"project": root.name, "catalog_status": True, "active": len(owners),
-            "blocked_by_kind": blocked, "held_doing_by_kind": held,
+            "blocked_by_kind": dict(blocked), "held_doing_by_kind": dict(held),
+            "liveness_counts": counts,
             "items": rows, "overflow_count": overflow, "truncated": bool(overflow),
-            "inventory_complete": True, "liveness": "not_assessed"}
+            "inventory_complete": True, "evidence_complete": counts["unknown"] == 0}
 
 
 def smoke_owner_provider(config, *, pages=MAX_PAGES, history_pages=None, staged=False):
@@ -355,7 +410,7 @@ def smoke_owner_provider(config, *, pages=MAX_PAGES, history_pages=None, staged=
         try:
             # Apply already owns records; never wait for an earlier lock.
             with ExitStack() as stack:
-                _, views = retained_catalog(stack, root, config, schema, pages, history_pages, records_held=True)
+                _, views, _, _ = retained_catalog(stack, root, config, schema, pages, history_pages, records_held=True)
             for item, view in views.items():
                 wait = view.get("wait") or {}
                 yield item, view.get("smoke_refs", []), wait.get("smoke_refs", [])
@@ -420,7 +475,7 @@ def smoke_parity(root: Path, schema: dict, pages: int, history_pages=None, *, ac
         if activate is not None:
             previous, command = activation_command(stack, config, metadata, root, activate, pairs)
             revalidate(previous)
-        catalog, owners = retained_catalog(stack, root, config, schema, pages, history_pages,
+        catalog, owners, _, _ = retained_catalog(stack, root, config, schema, pages, history_pages,
                                            identity=identity, records_held=activate is not None)
         pins = work_smoke_refs.collect_refs(catalog, pairs, max_refs=metadata.budgets.refs)
 

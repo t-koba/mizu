@@ -739,7 +739,7 @@ class CutoverGate(DevelopmentWorkFixture):
             self.assertEqual(state(), before)
             return result
 
-        wait = {"kind": "deadline", "at": "2035-01-01T00:00:00+00:00"}
+        wait = {"kind": "deadline", "at": "2100-01-01T00:00:00+00:00"}
         for status in ("blocked", "doing"):
             item = self.make_item("gate-status-" + status, status, "Description")
             self.store.transition(item, expected_rev=1, status=status, actor="worker", wait=wait, reason="Wait")
@@ -754,11 +754,14 @@ class CutoverGate(DevelopmentWorkFixture):
         self.assertEqual(report["active"], 2)
         self.assertEqual(report["blocked_by_kind"], {"deadline": 1})
         self.assertEqual(report["held_doing_by_kind"], {"deadline": 1})
-        self.assertEqual(report["liveness"], "not_assessed")
         self.assertTrue(report["inventory_complete"])
+        self.assertTrue(report["evidence_complete"])
+        self.assertEqual(report["liveness_counts"],
+                         {"due": 0, "pending": 2, "impossible": 0, "unknown": 0})
         self.assertFalse(report["truncated"])
-        self.assertIn({"item": item, "status": "doing", "rev": 2, "holder": "role:worker", "kind": "deadline"},
-                      report["items"])
+        self.assertIn({"item": item, "status": "doing", "rev": 2, "holder": "role:worker",
+                       "kind": "deadline", "liveness": "pending",
+                       "liveness_reason": "deadline_pending"}, report["items"])
         with patch.dict(os.environ, self.env()), patch.object(GATE, "INVENTORY_PAGE_ROWS", 1):
             page = GATE.catalog_status(self.project.root, SCHEMA, 1, 1)
         self.assertEqual(page, dict(report, items=[min(report["items"], key=lambda row: row["item"])],
@@ -771,6 +774,43 @@ class CutoverGate(DevelopmentWorkFixture):
         failed = inventory()
         self.assertEqual((failed.returncode, failed.stdout), (1, ""))
         self.assertIn("incomplete catalog evidence", failed.stderr)
+
+    def test_catalog_status_distinguishes_retained_targets_and_missing_publication(self):
+        def inventory():
+            result = self.run_script(GATE_SCRIPT, "--project-root", str(self.project.root), "--catalog-status")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            report = json.loads(result.stdout)
+            self.assertTrue(report["inventory_complete"])
+            return report, {row["item"]: row["liveness_reason"] for row in report["items"]}
+
+        def block(key, wait):
+            item = self.make_item(key, key, "Description")
+            self.store.transition(item, expected_rev=1, status="blocked", actor="worker", wait=wait, reason="Wait")
+            converted = self.convert_chain(item)
+            self.assertEqual(converted.returncode, 0, converted.stderr)
+            self.write_catalog_candidate(item)
+            return item
+
+        self.make_snapshot("gate-live-run")
+        target = self.make_item("gate-target", "Target", "Description")
+        waiter = block("gate-object", {"kind": "object_resolved", "subject": {"type": "work_item", "id": target}})
+        code = block("gate-code", {"kind": "code_change"})
+        deadline = block("gate-deadline", {"kind": "deadline", "at": "2000-01-01T00:00:00+00:00"})
+        report, reasons = inventory()
+        self.assertTrue(report["evidence_complete"])
+        self.assertEqual(report["liveness_counts"], {"due": 1, "pending": 1, "impossible": 1, "unknown": 0})
+        self.assertEqual(reasons, {waiter: "target_absent_from_catalog", code: "code_unchanged",
+                                   deadline: "deadline_due"})
+
+        self.store.transition(target, expected_rev=1, status="dropped", actor="worker", reason="Closed")
+        converted = self.convert_chain(target)
+        self.assertEqual(converted.returncode, 0, converted.stderr)
+        self.mark()
+        (self.project.root / "current.json").unlink()
+        report, reasons = inventory()
+        self.assertFalse(report["evidence_complete"])
+        self.assertEqual(report["liveness_counts"], {"due": 2, "pending": 0, "impossible": 0, "unknown": 1})
+        self.assertEqual(reasons, {waiter: "target_terminal", code: "missing_evidence", deadline: "deadline_due"})
 
     def test_retired_item_sidecar_projects_dropped_and_passes_the_gate(self):
         reason = "Retired at the revision limit"
