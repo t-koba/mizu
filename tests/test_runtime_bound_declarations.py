@@ -2139,6 +2139,12 @@ RANGE_ARGUMENTS = {
 # (relative file, qualified scope, positional argument, occurrence):
 #     (exact ast.unparse(argument), classification, owner / rationale)
 SYMBOLIC_RANGE_ARGUMENTS = {
+    ("publication_retention.py", "collect", 0, 0): (
+        "policy.name_processing_limit", "configured policy",
+        "publication retirement / shared name budget across declaring queues"),
+    ("publication_retention.py", "collect", 0, 1): (
+        "policy.record_limit", "configured policy",
+        "publication retirement / shared record budget across declaring queues"),
     ('kernel/query.py', 'evaluate', 0, 0): (
         "len(plan['order']) - 1", 'mechanism',
         'query ordering / reverse stable-sort pass begins at the last declared order key'),
