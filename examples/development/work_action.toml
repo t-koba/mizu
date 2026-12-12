@@ -5,7 +5,7 @@ timeout_seconds = 15
 max_bytes = 65536
 [drivers.work_action.tool]
 roles = ["worker"]
-description = "Experimental work queue only. create requires title and idempotency_key, optional description, origin and scope. doing/open require item and expected_rev, optional reason and scope. Scope changes require a reason. blocked from doing requires item, expected_rev and timezone-aware ISO deadline, optional reason; resume via doing/open. No timer. dropped from doing/open requires item, expected_rev and reason; no scope. Not native work state."
+description = "Experimental work queue only. create requires title and idempotency_key, optional description, origin and scope. doing/open require item and expected_rev, optional reason and scope. Scope changes require a reason. blocked from doing requires item, expected_rev and exactly one of timezone-aware ISO deadline or target_item (another live item ID), optional reason; resume via doing/open. No automatic resume. dropped from doing/open requires item, expected_rev and reason; no scope. Not native work state."
 [drivers.work_action.tool.request_schema]
 type = "object"
 required = ["action"]
@@ -19,6 +19,7 @@ origin = {type="string", minLength=1, maxLength=512}
 scope = {type="string", minLength=1, maxLength=4000}
 item = {type="string", minLength=35, maxLength=35}
 expected_rev = {type="integer", minimum=1, maximum=255}
+target_item = {type="string", minLength=35, maxLength=35}
 deadline = {type="string", minLength=1, maxLength=64}
 reason = {type="string", minLength=1, maxLength=4000}
 [drivers.work_action.tool.response_schema]

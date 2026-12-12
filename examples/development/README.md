@@ -560,7 +560,8 @@ nothing here specially.
   work schema, item index and `generic_write=false`. QueueStore checks role
   ACLs. A project lock serializes driver replay and append. `project_thread`
   reads the exact indexed item (up to 64 pages); only ordinary live open/doing
-  histories with optional inline blocked deadlines qualify. Archives, wait
+  histories with optional inline deadline or item dependency blocks qualify.
+  Archives, wait
   overlays, other wait kinds, delivery bindings and completion proofs are
   unsupported.
 
@@ -574,12 +575,21 @@ nothing here specially.
   content is preserved.
 
   From held `doing`, `action="blocked"` requires `item`, `expected_rev` and
-  `deadline` (timezone-aware ISO timestamp, up to 64 characters, e.g.
-  `2040-01-01T09:00:00+09:00`), with optional `reason` but no `scope`.
-  One transition records the deadline inline at whole-second precision
-  (fraction discarded, offset retained). This schedules no wake. Explicit
-  `doing` or `open` clears the wait even before the deadline, without claiming
-  resolution. From `doing` or `open`, `action="dropped"` requires `item`, the exact
+  exactly one of the following, with optional `reason` but no `scope`:
+
+  - `deadline`: timezone-aware ISO timestamp, up to 64 characters, e.g.
+    `2040-01-01T09:00:00+09:00` (fraction discarded, offset retained).
+  - `target_item`: another live item ID in the same format as `item`.
+    The writer records `object_resolved` with a `work_item` subject. Under
+    the same project lock it replays exact indexed histories along active
+    dependency edges, up to `object_wait_chain_limit` in the installed
+    `work_policy.toml` (64 targets including the first). Missing, closed,
+    unsupported or unreadable targets, self references, cycles and overlong
+    paths fail before append.
+
+  One transition records the wait inline. Neither wait schedules a wake.
+  Explicit `doing` or `open` clears it without claiming resolution.
+  From `doing` or `open`, `action="dropped"` requires `item`, the exact
   `expected_rev` and a nonblank `reason` with the same bounds. It accepts no
   `scope` and closes the item in one transition, preserving accepted scope
   and seed content. `chain-seal-v1` and

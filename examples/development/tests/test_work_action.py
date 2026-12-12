@@ -154,6 +154,33 @@ class WorkAction(DevelopmentWorkFixture):
         for field in ("title", "body", "origin", "scope"):
             self.assertEqual(resumed[field], original[field])
 
+    def test_item_dependency(self):
+        self.install()
+        seed = self.apply(**CREATE)
+        a = seed["item"]
+        b, c = (self.apply(**dict(CREATE, idempotency_key=k))["item"] for k in ("b", "c"))
+        for item in (a, b, c):
+            self.apply(action="doing", item=item, expected_rev=1)
+        block = dict(action="blocked", item=a, expected_rev=2, target_item=b)
+        receipt = self.call(**block)
+        self.assertEqual((receipt["status"], receipt["rev"]), ("blocked", 3))
+        self.assertEqual(self.thread(a)["item"]["wait"],
+                         dict(kind="object_resolved", subject=dict(type="work_item", id=b)))
+        self.assertEqual(self.apply(**CREATE), seed)
+        self.apply(**dict(block, item=b, target_item=c))
+        cycle = dict(block, item=c, target_item=a)
+        before = self.messages()
+        with self.assertRaisesRegex(convert_work.ConversionError, "cycle"):
+            self.apply(**cycle)
+        for bad in (block, dict(cycle, target_item=c), dict(cycle, target_item="wi_" + "0" * 32),
+                    dict(cycle, target_item="bad"), dict(cycle, deadline="2040-01-01T00:00:00Z")):
+            with self.subTest(request=bad), self.assertRaises((ValueError, convert_work.ConversionError)):
+                self.apply(**bad)
+        self.assertEqual(self.messages(), before)
+        self.apply(action="doing", item=a, expected_rev=3)
+        self.assertIsNone(self.thread(a)["item"].get("wait"))
+        self.apply(**cycle)  # The old edge no longer participates.
+
     def test_wait_overlay_blocks_transition_at_same_revision(self):
         store = self.project.kernel_queues
         schema = convert_work.declaration()
@@ -163,7 +190,11 @@ class WorkAction(DevelopmentWorkFixture):
         work_writer.append_wait(store, schema, previous=thread["item"], actor="worker",
                                 previous_event_id=doing["event"], expected_rev=2,
                                 wait={"kind": "deadline", "at": "2040-01-01T00:00:00+00:00"})
+        other = self.apply(**dict(CREATE, idempotency_key="other"))["item"]
+        self.apply(action="doing", item=other, expected_rev=1)
         before = self.messages()
+        with self.assertRaises(convert_work.ConversionError):
+            self.apply(action="blocked", item=other, expected_rev=2, target_item=item)
         with self.assertRaises(ValueError):
             self.apply(action="open", item=item, expected_rev=2)
         with self.assertRaises(ValueError):

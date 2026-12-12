@@ -21,35 +21,44 @@ import work_view
 import work_writer
 
 
-def live_thread(store, schema, actor, item, *, creating):
-    def query(args):
-        if args["query"]["scope"] != {"field": "body.item", "value": item}:
-            raise ValueError
-        return query_queue(store, actor="role:" + actor, **args)
+def live_reader(store, schema, actor, *, seed_retry=None):
+    """Restrict every indexed replay (including dependency hops) to live events."""
+    # Exact indexed pages arrive newest first, one complete thread at a time.
+    newer = None
 
-    thread = work_view.project_thread(query, item, schema)
-    if thread:
-        current = thread["item"]
-        if thread["seal_event"] or current["rev"] != len(thread["events"]):
+    def query(args):
+        nonlocal newer
+        scope = args["query"]["scope"]
+        if args["queue"] != work_view.QUEUE or scope["field"] != "body.item":
             raise ValueError
-        previous_status = None
-        for row, body in thread["events"]:
-            if body["status"] == "blocked":
+        item = scope["value"]
+        page = query_queue(store, actor="role:" + actor, **args)
+        if "cursor" not in args:
+            newer = None
+        for row in page["rows"]:
+            body = row["message"]["body"]
+            rev = body["rev"]
+            kind = "item" if rev == 1 else "transition"
+            status = body["status"]
+            if (body["kind"] != kind or (newer and newer["rev"] != rev + 1)
+                    or (newer and newer["status"] == "blocked" and status != "doing")
+                    or row["id"] != work_writer._message_id(item, rev, kind)
+                    or work_view.delivery_value(body) is not None):
+                raise ValueError
+            if status == "blocked":
                 wait = work_view.parsed_wait(body.get("wait"), schema)
-                if (previous_status != "doing" or wait.get("kind") != "deadline"
+                if (rev == 1 or wait.get("kind") not in ("deadline", "object_resolved")
                         or work_writer._normalized_wait(wait) != wait):
                     raise ValueError
-            elif "wait" in body:
-                raise ValueError
-            previous_status = body["status"]
-            closed_seed_retry = (creating and body["rev"] == current["rev"]
-                                 and body["status"] == "dropped")
-            if (body["kind"] not in ("item", "transition")
-                    or (body["status"] not in ("open", "doing", "blocked") and not closed_seed_retry)
-                    or work_view.delivery_value(body) is not None
-                    or row["id"] != work_writer._message_id(item, body["rev"], body["kind"])):
-                raise ValueError
-    return thread
+                work_writer._refuse_self_object_wait(item, wait)
+            else:
+                closed_retry = newer is None and item == seed_retry and status == "dropped"
+                if "wait" in body or (status not in ("open", "doing") and not closed_retry):
+                    raise ValueError
+            newer = body
+        return page
+
+    return query
 
 
 def apply(store, schema, actor, request):
@@ -65,8 +74,8 @@ def apply(store, schema, actor, request):
         if action in ("doing", "open"):
             fields.add("scope")
         elif action == "blocked":
-            fields.add("deadline")
-            if "deadline" not in request:
+            fields.update(("deadline", "target_item"))
+            if ("deadline" in request) == ("target_item" in request):
                 raise ValueError
         elif action != "dropped":
             raise ValueError
@@ -75,7 +84,8 @@ def apply(store, schema, actor, request):
             raise ValueError
         item = request["item"]
 
-    thread = live_thread(store, schema, actor, item, creating=action == "create")
+    query = live_reader(store, schema, actor, seed_retry=item if action == "create" else None)
+    thread = work_view.project_thread(query, item, schema)
     if action == "create":
         result = work_writer.append_seed(
             store, schema, actor=actor, idempotency_key=key, title=title,
@@ -89,8 +99,15 @@ def apply(store, schema, actor, request):
         tail = dict(actor=actor, previous=current, previous_event_id=thread["events"][-1][0]["id"],
                     expected_rev=current["rev"], reason=request.get("reason"))
         if action == "blocked":
-            result = work_writer.append_blocked(
-                store, schema, **tail, wait={"kind": "deadline", "at": request["deadline"]})
+            if "target_item" in request:
+                wait = {"kind": "object_resolved",
+                        "subject": {"type": "work_item", "id": request["target_item"]}}
+                policy = Path(__file__).with_name("work_policy.toml")
+                tail.update(object_wait_query=query, object_wait_chain_limit=tomllib.loads(
+                    policy.read_text(encoding="utf-8"))["object_wait_chain_limit"])
+            else:
+                wait = {"kind": "deadline", "at": request["deadline"]}
+            result = work_writer.append_blocked(store, schema, **tail, wait=wait)
         elif action == "dropped":
             if current["status"] == "blocked":
                 raise ValueError
