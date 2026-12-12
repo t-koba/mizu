@@ -710,10 +710,14 @@ nothing here specially.
   The first write requires one verified active candidate matching the same
   view and tail in the scoped catalog. A blocked import requires a verified
   `open_request`; unheld open and worker-held doing imports without waits
-  accept `doing`. Held doing imports also accept `bind`. A bound doing import
-  accepts a direct verified-snapshot `done` with no live suffix or inline
-  attestation. Updating held work uses its existing slot and carries the
-  delivery binding. The write references the converted tail and requires
+  accept `doing`. Without a wait, worker-held doing imports also accept
+  `bind` or, if already bound, direct verified-snapshot `done` without
+  inline attestation. With a wait, only the worker holding a doing deadline
+  can resume: use `doing` with unchanged scope and `expected_event` set to
+  the wait overlay, not its same-revision transition. The deadline affects
+  readiness, not permission to resume. Resume clears it without `resolve`.
+  Updating held work uses its existing slot and carries the delivery binding.
+  The write references the converted tail and requires
   its seal to be the only work referrer under the append lock. Terminal retries
   match the current completion and repair catalog retirement. `doing` and `bind` retries
   compare the complete transition reconstructed from that prefix, even after

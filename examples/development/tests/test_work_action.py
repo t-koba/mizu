@@ -2425,9 +2425,50 @@ print((root / 'response').read_text())
         self.assertEqual(self.open_thread(item)["item"]["holder"], "role:auditor")
         self.assert_import_refused(dict(request, scope="other", reason="change"))
 
-    def test_doing_update_refuses_wait(self):
-        _, request = self.imported_work("doing", wait={"kind": "deadline", "at": "2040-01-01T00:00:00+00:00"})
-        self.assert_import_refused(dict(request, scope="other", reason="change"))
+    def test_doing_update_refuses_other_wait(self):
+        item, request = self.imported_work("doing", wait=dict(kind="code_change"))
+        self.assert_import_refused(request)
+        # A direct queue append must not make the same successor readable.
+        body = dict(self.open_thread(item)["events"][-2][1], rev=3)
+        self.project.kernel_queues.append("work", body, "role:worker", refs=[request["expected_event"]],
+                                          id=work_writer._message_id(item, 3, "transition"))
+        self.assertNotIn("wait", self.open_thread(item)["item"])
+        self.assert_import_refused(dict(action="read", item=item))
+
+    def test_installed_sealed_deadline_resume(self):
+        from mizu.work_item_resolution import observe
+        from mizu.work_item_waits import liveness
+
+        pin = "cd" * 16
+        self.smoke_pair(pin)
+        wait = dict(kind="deadline", at="2020-01-01T00:00:00+00:00")
+        item, request = self.imported_work("doing", wait=wait, smoke_refs=[pin])
+        native = self.project.work_items
+        current = native.get(item)
+        snapshot = self.project.snapshots.get()
+        self.assertEqual(liveness(native, current["wait"], snapshot, item=current)["state"], "due")
+        self.assertIsNone(observe(native, current))
+        catalog = self.catalog()
+        for at, total in (("2019-12-31T23:59:59+00:00", 0), (wait["at"], 1)):
+            ready = work_ready.project_ready(catalog, role="role:worker", capacity_limit=1, current_time=at)
+            self.assertEqual((ready["coverage_complete"], ready["total"]), (True, total))
+
+        missing = dict(action="doing", item=item, expected_rev=2)
+        stale = dict(request, expected_event=convert_work.chain_message_id_v5(item, 2, "transition"))
+        for bad in (missing, stale, dict(request, scope="other", reason="change"), dict(request, action="resolve"),
+                    dict(request, action="bind", snapshot_id=snapshot["id"]),
+                    dict(request, action="done", snapshot_id=snapshot["id"])):
+            self.assert_import_refused(bad)
+        before = self.messages()
+        resumed = self.call(**request)
+        self.assertEqual((resumed["status"], resumed["rev"]), ("doing", 3))
+        self.assertEqual(self.messages()[-1]["refs"], [request["expected_event"]])
+        current = self.open_thread(item)["item"]
+        self.assertEqual((current["holder"], current["smoke_refs"]), ("role:worker", [pin]))
+        self.assertNotIn("wait", current)
+        self.assert_import_refused(stale)
+        self.assertEqual(self.call(**request), resumed)
+        self.assertEqual(len(self.messages()), len(before) + 1)
 
     def test_open_request_marked_and_unmarked_via_installed_writer(self):
         self.install_open_requests()

@@ -712,10 +712,12 @@ result slot and write access before appending work, revalidates inherited smoke
 pins at append, and leaves catalog membership unchanged. Before extending a
 marked sealed import it requires exactly one active candidate matching the
 replayed view and tail, with no stale or incomplete entries for that item.
-An open or worker-held doing sealed import without a wait reuses the same
-scoped proof for its first native `doing` claim, a held `bind` or, when the doing tail already
-carries a delivery binding, for a direct verified-snapshot `done` with no live
-suffix and no holder attestation: the direct seal and host
+Without a wait, unheld open and worker-held doing imports accept a first
+`doing` claim. Worker-held doing also accepts `bind` or, if already bound,
+direct verified-snapshot `done` without holder attestation. A worker-held
+`doing` deadline instead permits only `doing` at unchanged scope, pinning
+`expected_event` to the same-revision wait overlay even on retry. Pending
+or due, the wait clears without resolution evidence. The direct seal and host
 tail come from `work_view.appendable_tail`, the live suffix must still be
 empty, and the ordinary tail check keeps its exact predecessor rule for all
 other calls. The claim preserves holder, delivery and pins under the same

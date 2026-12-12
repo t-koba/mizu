@@ -117,14 +117,28 @@ def live_reader(store, schema, actor, *, config, request, selected, vcs_wait, lo
                 # Newest first: exactly one seal, then only current-generation
                 # events. work_view proves its manifest and the operator link.
                 if sealed_prefix:
-                    # The seal has no holder. Check the actual converted tail
-                    # before accepting a direct completion on replay.
-                    if newer and newer["status"] == "done":
-                        if (body["status"] != "doing" or body.get("holder") != catalog.WORKER
-                                or "wait" in body or "snapshot" not in newer):
+                    # Check the converted holder beneath any overlay, not the
+                    # holderless seal. A deadline permits only a plain resume.
+                    if newer and not newer_open:
+                        holder = catalog.WORKER if body["status"] == "doing" else None
+                        if (body.get("holder") != holder or "wait" in body
+                                or (newer["kind"] == "wait" and newer.get("scope") != body.get("scope"))):
                             raise ValueError
-                        check_done(newer, lookup, receipt, correction=False)
-                        newer = None
+                        if body["kind"] == "wait":
+                            wait = work_view.parsed_wait(body.get("body"), schema)
+                            delivery = work_view.delivery_value(newer)
+                            if (holder != catalog.WORKER or newer["status"] != "doing"
+                                    or newer.get("scope") != body.get("scope")
+                                    or (delivery and delivery["binding_rev"] == newer["rev"])
+                                    or work_writer.deadline_payload(wait) != body["body"]):
+                                raise ValueError
+                            newer = body  # Check the underlying transition on the next row.
+                        else:
+                            if newer["status"] == "done":
+                                if holder != catalog.WORKER or "snapshot" not in newer:
+                                    raise ValueError
+                                check_done(newer, lookup, receipt, correction=False)
+                            newer = None
                     if row["id"] != convert_work.chain_message_id_v5(item, rev, body["kind"]):
                         raise ValueError
                 else:
