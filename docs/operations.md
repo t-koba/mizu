@@ -1046,9 +1046,23 @@ receipt with no remaining references.
 
 The writer holds publication and index locks, taking acceptance and (when
 configured) queue locks without waiting through discovery and unlink. Across
-citing queues, `name_processing_limit` bounds message and tombstone names and
-`record_limit` bounds bodies; the acceptance object scan independently uses
-both limits. It scans `evidence/acceptance/objects` (all CI and any legacy
+citing queues, `name_processing_limit` bounds candidate slots and `record_limit`
+bounds bodies. The queue writer maintains `citations.sqlite3` from immutable
+messages, including referenced bodies below the retention prefix. Only citing
+bodies are reread, checking their hashes and the candidate count. Query indexes
+cannot prove coverage here: their keys expire at the prefix. Snapshot GC still
+checks the full retained history.
+
+A missing index or changed coverage (queue head, message directory identity or
+timestamps, field schema or citation declarations) requires a complete bounded
+scan before retirement. This includes upgrades and interrupted mutations.
+Allow names for stale candidates plus message and tombstone names, and records
+for all retained bodies. If necessary raise both budgets for one successful
+rebuild. Never edit message files in place. An inconsistent index blocks
+retirement; with the project stopped, move the derived `citations.sqlite3` and
+any journal aside together to force a rebuild.
+
+The acceptance object scan independently uses both limits. It scans `evidence/acceptance/objects` (all CI and any legacy
 local proofs), never the first-writer index or the schema-1-only `local`
 directory. New local proofs go directly to `local`. On upgrade or restore of
 an older store, pause the project and run `mizu backup PROJECT FILE --verify`

@@ -1,8 +1,10 @@
 """Reference-based publication receipt end of life at the writer (offline)."""
+import contextlib
 import dataclasses
 import datetime as dt
 import json
 import os
+import sqlite3
 import subprocess
 import sys
 import unittest
@@ -192,7 +194,8 @@ class CollectionTests(RetentionFixture):
         first = queues.append("work", {"kind": "transition", "wait": json.dumps({"publication_id": inline})}, "host")
         overlay = publish(2)
         second = queues.append("work", {"kind": "wait", "body": json.dumps({"publication_id": overlay})}, "host")
-        queues.append("work", {"kind": "item", "body": "plain text"}, "host")
+        for _ in range(12):
+            queues.append("work", {"kind": "item", "body": "plain text"}, "host")
         self.policy = PublicationEvidence(record_limit=10)
         publish(3)
         product = Publication(self.root, "e" * 40, "f" * 64, BRANCH, "push",
@@ -217,17 +220,67 @@ class CollectionTests(RetentionFixture):
             self.record(number, queues=self.config.queues)
 
         publish(1)
-        publish(2)  # exceeds the three-message budget
+        publish(2)  # four unrelated bodies, no citations against the three-record budget
+        self.assertEqual(self.ids(), {_publication_id(2)})
+        index = self.root / "queues/work/citations.sqlite3"
+        index.unlink()  # legacy store: no negative facts until a complete scan
+        publish(3)
+        self.assertEqual(self.ids(), {_publication_id(2), _publication_id(3)})
         self.policy = PublicationEvidence(record_limit=10)
         with mizu.fs.lock(self.root / "locks/queues.lock"):
-            publish(3)
+            publish(4)
         intent = self.root / "queues/intent.json"
         intent.write_text("{}")
-        publish(4)
+        publish(5)
         self.assertEqual(len(self.ids()), 4)
         intent.unlink()
-        publish(5)
-        self.assertEqual(self.ids(), {_publication_id(5)})
+        publish(6)
+        self.assertEqual(self.ids(), {_publication_id(6)})
+        self.policy = PublicationEvidence(record_limit=3)
+        publish(7)
+        self.assertEqual(self.ids(), {_publication_id(7)})
+
+    def test_interrupted_append_cannot_skip_citation_on_replay(self):
+        queues = self.project.kernel_queues
+        first = self.record(1)["publication_id"]
+        queues.append("work", {"kind": "item"}, "host")
+        body = {"kind": "transition", "wait": json.dumps({"publication_id": first})}
+        with patch.object(queues, "_update_citations", side_effect=OSError), self.assertRaises(OSError):
+            queues.append("work", body, "host")
+        queues.append("work", {"kind": "item"}, "host")  # recover, then advance again
+        self.record(2, queues=queues.queues)
+        self.record(3, queues=queues.queues)
+        self.assertEqual(self.ids(), {first, _publication_id(3)})
+
+    def test_citation_survives_count_prefix_until_last_referrer_removed(self):
+        queues = self.project.kernel_queues
+        queues.queues["counted"] = dataclasses.replace(queues.queues["work"], name="counted", retain_last=1)
+        first = self.record(1)["publication_id"]
+        cited = queues.append("counted", {"kind": "transition", "wait": json.dumps({"publication_id": first})},
+                              "host")
+        holder = queues.append("work", {"kind": "item"}, "host", refs=[cited["id"]])
+        for _ in range(3):
+            queues.append("counted", {"kind": "item"}, "host")
+        self.assertGreater(queues._retained("counted"), cited["seq"])
+        self.record(2, queues=queues.queues)
+        self.assertIn(first, self.ids())
+        queues.remove(holder["id"], "host")
+        self.record(3, queues=queues.queues)
+        self.assertEqual(self.ids(), {_publication_id(3)})
+
+    def test_changed_declaration_and_incomplete_citation_index(self):
+        queues = self.project.kernel_queues
+        first = self.record(1)["publication_id"]
+        queues.append("work", {"kind": "item", "body": json.dumps({"receipt": first})}, "host")
+        changed = dict(self.config.queues, work=dataclasses.replace(
+            queues.queues["work"], publication_refs=("kind=item:body.receipt",)))
+        self.record(2, queues=changed)
+        self.assertIn(first, self.ids())
+        path = self.root / "queues/work/citations.sqlite3"
+        with contextlib.closing(sqlite3.connect(path)) as db, db:
+            self.assertEqual(db.execute("DELETE FROM candidates").rowcount, 1)
+        self.record(3, queues=changed)
+        self.assertEqual(len(self.ids()), 3)
 
     def test_unreferenced_snapshot_receipt_does_not_pin_itself(self):
         snapshots = self.project.snapshots

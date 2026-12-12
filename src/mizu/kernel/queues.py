@@ -22,6 +22,7 @@ Layout under the project root:
                                            mutate the predecessor and advance; ordinary
                                            appends, deliveries or reference-index updates
                                            never advance)
+  queues/<queue>/citations.sqlite3        retained publication candidate slots and coverage
   queues/<queue>/query-index.sqlite3      opt-in scalar candidate/live keys and per-value witnesses
   queues/<queue>/operations/<op:020d>.json  immutable versioned request facts and fingerprint
   queues/<queue>/operation.json            operation head, clock and bounded expiry range
@@ -127,6 +128,7 @@ _QUEUE_ROOT_ENTRIES = frozenset({
     "cursors", "dead-0", "dead-1", "dead.json", "delivery", "head.json",
     "messages", "operation.json", "operations", "prompt_notice", "pruned", "query-key.json",
     "query-generation.json", "query-fence-key.json",
+    "citations.sqlite3", "citations.sqlite3-journal",
     "query-index.sqlite3", "query-index.sqlite3-journal",
     "removed", "replaced", "retain.json", "skip", "woken",
 })
@@ -1087,13 +1089,13 @@ class QueueStore:
                 with odb:
                     _AuthorKeys(odb).expire(start, stop)
 
-    def _author_index_path(self, queue: str) -> Path:
-        return self.root / self._relative(queue, "author-index.sqlite3")
+    def _author_index(self, queue: str, *, create: bool):
+        return self._candidate_index(queue, "author-index", create=create)
 
     @contextlib.contextmanager
-    def _author_index(self, queue: str, *, create: bool) -> Iterator[sqlite3.Connection | None]:
-        """Open the queue-owned author candidate index under the queue lock."""
-        path = self._author_index_path(queue)
+    def _candidate_index(self, queue: str, kind: str, *, create: bool) -> Iterator[sqlite3.Connection | None]:
+        """Open a queue-owned candidate index under the queue lock."""
+        path = self.root / self._relative(queue, kind + ".sqlite3")
         try:
             if not create and not self._present(path):
                 yield None
@@ -1108,7 +1110,7 @@ class QueueStore:
                 if (suffix in ("-wal", "-shm") or not stat.S_ISREG(entry.st_mode)
                         or entry.st_nlink != 1
                         or getattr(entry, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT):
-                    raise Denied("Unsafe queue author index path")
+                    raise Denied("Unsafe queue candidate index path")
             if create:
                 mkdir(path.parent)
             mode = "rwc" if create else "rw"
@@ -1120,16 +1122,21 @@ class QueueStore:
                 if version == 0 and create:
                     with db:
                         db.execute("BEGIN")
-                        _AuthorKeys(db).create()
+                        if kind == "citations":
+                            db.execute("CREATE TABLE coverage (id INTEGER PRIMARY KEY CHECK(id=1), "
+                                       "stamp TEXT NOT NULL, total INTEGER NOT NULL)")
+                            db.execute("CREATE TABLE candidates (seq INTEGER PRIMARY KEY, hash TEXT NOT NULL)")
+                        else:
+                            _AuthorKeys(db).create()
                         db.execute("PRAGMA user_version=1")
                     sync_dir(path.parent)
                     sync_dir(path.parent.parent)
                     version = 1
                 if version != 1:
-                    raise Denied("Unknown queue author index format")
+                    raise Denied("Unknown queue candidate index format")
                 yield db
         except (sqlite3.Error, OSError) as exc:
-            raise Denied("Queue author index unavailable") from exc
+            raise Denied(f"Queue {kind} unavailable") from exc
 
     def _index_author(self, message: Mapping, *, append: bool) -> None:
         """Maintain current author candidates without reading message bodies.
@@ -2005,14 +2012,7 @@ class QueueStore:
             _id(message["replaces"], "replaced message id")
         return message["id"]
 
-    def retained_bodies(self, declaration: Queue, *, names=None, records=None) -> Iterator[Mapping]:
-        """Read only authoritative rows; destructive callers hold queues.lock.
-
-        Prove coverage by counting disjoint slots above the compacted prefix,
-        never walking a numeric range. Referenced bodies can survive below it.
-        Optional budget iterators are shared across all scanned queues.
-        """
-        queue = declaration.name
+    def _history(self, queue: str) -> tuple[int, int] | None:
         base = self.root / self._relative()
         if not self._retire_directory(base):
             return
@@ -2027,6 +2027,28 @@ class QueueStore:
         if type(head) is not int or not 0 <= head <= INTEGER_LIMIT:
             raise Denied(error)
         prefix = self._retention(queue, head).seq
+        return head, prefix
+
+    def retained_bodies(self, declaration: Queue) -> Iterator[Mapping]:
+        history = self._history(declaration.name)
+        if history is not None:
+            for row in self._retained_rows(declaration.name, *history):
+                yield row["body"]
+
+    def _retained_row(self, queue, seq):
+        error = "Incomplete retained queue history"
+        row = self._retention_json(self._relative(queue, "messages", f"{seq:020d}.json"),
+                                   error, MAX_MESSAGE_BYTES)
+        if (not row or row.get("queue") != queue or type(row.get("seq")) is not int
+                or row["seq"] != seq):
+            raise Denied(error)
+        self._validate_retained_message(row)
+        return row
+
+    def _retained_rows(self, queue, head, prefix, *, names=None, records=None):
+        """Prove coverage by counting disjoint slots; include bodies below the prefix."""
+        directory = self.root / self._relative(queue)
+        error = "Incomplete retained queue history"
         covered = 0
         kinds = ("messages", "removed", "pruned")
         for index, kind in enumerate(kinds):
@@ -2053,15 +2075,91 @@ class QueueStore:
                         continue
                     if records is not None and next(records, None) is None:
                         raise LimitExceeded("Queue history record budget exhausted")
-                    row = self._retention_json(self._relative(queue, kind, entry.name),
-                                               error, MAX_MESSAGE_BYTES)
-                    if (not row or row.get("queue") != queue or type(row.get("seq")) is not int
-                            or row["seq"] != seq):
-                        raise Denied(error)
-                    self._validate_retained_message(row)
-                    yield row["body"]
+                    yield self._retained_row(queue, seq)
         if covered != head - prefix:
             raise Denied(error)
+
+    def _citation_stamp(self, declaration, head):
+        # Bodies are immutable. Bind negative results to the message directory,
+        # sequence boundary and exact interpretation, not query-visible ranges.
+        path = self.root / self._relative(declaration.name, "messages")
+        info = path.lstat() if self._retire_directory(path) else None
+        identity = [info.st_dev, info.st_ino, info.st_ctime_ns, info.st_mtime_ns] if info else None
+        return digest(canonical([declaration.name, head, identity, declaration.publication_refs,
+                                 {k: dataclasses.asdict(v) for k, v in declaration.fields.items()}]))
+
+    @staticmethod
+    def _record_citations(db, declaration, row):
+        citations = tuple(declaration.reference_ids(row["body"], publications=True))
+        if citations:
+            db.execute("INSERT INTO candidates VALUES (?,?)", (row["seq"], digest(canonical(row))))
+        return citations
+
+    def _update_citations(self, declaration, row, before, *, append):
+        """Never advance across a gap. An interrupted mutation forces bounded rebuild."""
+        queue, seq = row["queue"], row["seq"]
+        with self._candidate_index(queue, "citations", create=append and seq == 1) as db:
+            if db is None:
+                return
+            with db:
+                state = db.execute("SELECT stamp,total FROM coverage WHERE id=1").fetchone()
+                if not append:
+                    removed = db.execute("DELETE FROM candidates WHERE seq=?", (seq,)).rowcount
+                if state and state[0] == before:
+                    total = state[1]
+                elif append and seq == 1 and not state and before is None:
+                    total = 0
+                else:
+                    return
+                if append:
+                    # Replay under a changed declaration may no longer parse.
+                    try:
+                        if self._record_citations(db, declaration, row):
+                            total += 1
+                    except Denied:
+                        return
+                else:
+                    total -= removed
+                stamp = self._citation_stamp(declaration, seq if append else self._stored_head(queue))
+                db.execute("REPLACE INTO coverage VALUES (1,?,?)", (stamp, total))
+
+    def publication_pins(self, declaration, *, names, records):
+        """Caller holds queues.lock. Only a complete bounded scan can seed old stores."""
+        queue = declaration.name
+        history = self._history(queue)
+        if history is None:
+            return
+        head, prefix = history
+        stamp = self._citation_stamp(declaration, head)
+        with self._candidate_index(queue, "citations", create=True) as db, db:
+            state = db.execute("SELECT stamp,total FROM coverage WHERE id=1").fetchone()
+            if state and state[0] == stamp:
+                total = 0
+                for seq, expected in db.execute("SELECT seq,hash FROM candidates"):
+                    if next(names, None) is None or next(records, None) is None:
+                        raise LimitExceeded("Queue citation budget exhausted")
+                    if not 1 <= seq <= head:
+                        raise Denied("Invalid queue citation position")
+                    row = self._retained_row(queue, seq)
+                    citations = tuple(declaration.reference_ids(row["body"], publications=True))
+                    if not citations or digest(canonical(row)) != expected:
+                        raise Denied("Changed queue citation")
+                    yield from citations
+                    total += 1
+                if total != state[1]:
+                    raise Denied("Incomplete queue citation index")
+                return
+            # Roll back on exhaustion or invalid history. Bound stale cleanup too.
+            for _ in db.execute("SELECT seq FROM candidates"):
+                if next(names, None) is None:
+                    raise LimitExceeded("Queue citation rebuild budget exhausted")
+            db.execute("DELETE FROM candidates")
+            total = 0
+            for row in self._retained_rows(queue, head, prefix, names=names, records=records):
+                if citations := self._record_citations(db, declaration, row):
+                    total += 1
+                    yield from citations
+            db.execute("REPLACE INTO coverage VALUES (1,?,?)", (stamp, total))
 
     def _stored_head(self, queue: str) -> int:
         stored = self._optional_json(self._relative(queue, "head.json"))
@@ -2553,6 +2651,11 @@ class QueueStore:
                  id_generated: bool, legacy: bool) -> None:
         queue, seq, message_id = message["queue"], message["seq"], message["id"]
         path = self.root / self._relative(queue, "messages", f"{seq:020d}.json")
+        declaration = self.queues.get(queue)
+        citing = declaration and declaration.publication_refs
+        before = None
+        if citing and (seq != 1 or self._present(path.parent)):
+            before = self._citation_stamp(declaration, seq - 1)
         atomic_write(path, canonical(message), exclusive=True)
         for ref in message["refs"]:
             self._add_ref(ref, message)
@@ -2577,10 +2680,11 @@ class QueueStore:
             atomic_write(path, canonical(pointer))
         else:
             self._write_once(path, pointer)
-        declaration = self.queues.get(queue)
         self._index_message(declaration, message, append=True)
         if seq > self._stored_head(queue):
             atomic_write(self.root / self._relative(queue, "head.json"), canonical({"seq": seq}))
+        if citing:
+            self._update_citations(declaration, message, before, append=True)
         if declaration is not None and message.get("deliver_at") is None:
             # An immediate message credits its author when the author may read
             # the queue. First write wins; a retry or crash replay cannot add
@@ -4324,7 +4428,12 @@ class QueueStore:
             # marker left by an earlier interrupted retention attempt.
             self._clear_pruned(queue, seq)
         self._invalidate_query_key(queue)
+        declaration = self.queues.get(queue)
+        citing = declaration and declaration.publication_refs
+        before = self._citation_stamp(declaration, self._stored_head(queue)) if citing else None
         self._unlink_synced(self._body_path(queue, seq))
+        if citing or self._present(self.root / self._relative(queue, "citations.sqlite3")):
+            self._update_citations(declaration, message, before, append=False)
         if covered:
             # Count retention can leave a referenced body below the prefix.
             self._clear_pruned(queue, seq)

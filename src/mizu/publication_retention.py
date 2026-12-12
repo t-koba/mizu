@@ -414,8 +414,7 @@ def collect(store, policy, index, entries, keys, incoming):
                 names = iter(range(policy.name_processing_limit))
                 records = iter(range(policy.record_limit))
                 for queue in declared:
-                    for body in queues.retained_bodies(queue, names=names, records=records):
-                        pinned.update(queue.reference_ids(body, publications=True))
+                    pinned.update(queues.publication_pins(queue, names=names, records=records))
         except (Busy, RecursionError, *UNCERTAIN):
             return None
         return _retire(store, policy, index, entries, keys, candidates, pinned, observed_stamp)
