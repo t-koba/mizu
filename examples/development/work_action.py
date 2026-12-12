@@ -14,9 +14,9 @@ if __name__ == "__main__":
     sys.path.extend((str(HERE.parents[1] / "src"), str(HERE)))
 
 from mizu import acceptance, ci_waits, proposal_waits
-from mizu.config import load
+from mizu.config import load, wait_writer_roles
 from mizu.errors import Denied
-from mizu.fs import identifier, lock
+from mizu.fs import identifier, lock, now
 from mizu.kernel.drivers import _loads, validate_request
 from mizu.kernel.queue_query import query_queue
 from mizu.kernel.queues import QueueStore, allows_authority, parse_queues
@@ -25,6 +25,7 @@ from mizu.snapshot import open_store
 import convert_work
 import work_catalog as catalog
 from work_outside_fact_liveness import LIVE_AUTHORS, outside_fact_queue_supported
+import work_ready
 import work_view
 import work_writer
 
@@ -242,7 +243,44 @@ def update_catalog(store, schema, item, lookup, *, seed=None, thread=None):
     return committed
 
 
-def discover(store, schema, actor, request, snapshots, driver):
+LIST_ACTIONS = ("discover", "ready")
+
+
+def work_policy():
+    return tomllib.loads(Path(__file__).with_name("work_policy.toml").read_text(encoding="utf-8"))
+
+
+def ready_rows(store, schema, view, snapshots, config, result):
+    result.update(scope="catalog_advisory", coverage_complete=False, source_coverage_proved=False)
+    if view["coverage_incomplete"]:
+        return []  # Even the number of occupied slots is uncertain.
+    policy = work_policy()
+    current = None
+    if any(entry["view"].get("wait", {}).get("kind") == "code_change" for entry in view["active"]):
+        try:
+            current = snapshots.get()["id"]
+        except (Denied, OSError):
+            pass  # No validated publication; code-change waits stay unknown.
+    project = ProjectSettings(config, store.root.name)
+    report = work_ready.project_ready(
+        view, role=catalog.WORKER, local_report=True,
+        capacity_limit=config.roles["worker"].work_items_doing or config.limits.work_items_doing,
+        queue_query=catalog_query(store), schema=schema, queue_declarations=store.queues,
+        snapshot_lookup=snapshots.binding, message_lookup=catalog_lookup(store),
+        current_snapshot_id=current, current_time=now(), writer_roles=wait_writer_roles(config, project.roles),
+        replay_budget=policy["ready_object_budget"], outside_fact_budget=policy["ready_fact_budget"],
+        object_wait_chain_limit=policy["object_wait_chain_limit"])
+    result.update(coverage_complete=report["coverage_complete"], capacity_limit=report["capacity_limit"],
+                  capacity_in_use=report["capacity_in_use"], pending_count=report["wait_outcomes"]["pending"],
+                  unknown_count=report["unsupported_count"], ready_count=report["total"])
+    rows = [dict(item=row["id"], kind="due" if "wait" in row else "ready", status=row["status"])
+            for row in report["items"]]
+    rows.extend(dict(item=item, kind="unknown", status=status) for item, status in report["unknown"].items())
+    return rows
+
+
+def discover(store, schema, actor, request, snapshots, config):
+    driver = config.drivers["work_action"]
     principal = "role:" + actor
     if principal != catalog.WORKER or set(request) - {"action", "cursor", "limit"}:
         raise ValueError
@@ -250,10 +288,14 @@ def discover(store, schema, actor, request, snapshots, driver):
         store._grant(name, principal, write=False)
     view = catalog.project_catalog(catalog_query(store), schema, snapshot_lookup=snapshots.binding,
                                    message_lookup=catalog_lookup(store))
-    rows = [dict(item=row["item"], kind=kind) for kind in ("active", "stale") for row in view[kind]]
-    rows.extend(dict(item=row["item"], kind="incomplete", reason=row["reason"]) for row in view["incomplete"])
+    result = dict(scope="catalog_only", stale_count=len(view["stale"]), gap_count=len(view["incomplete"]))
+    if request["action"] == "ready":
+        rows = ready_rows(store, schema, view, snapshots, config, result)
+    else:
+        rows = [dict(item=row["item"], kind=kind) for kind in ("active", "stale") for row in view[kind]]
+        rows.extend(dict(item=row["item"], kind="incomplete", reason=row["reason"]) for row in view["incomplete"])
     # Pin only the visible projection, not mutable details behind exact reads.
-    digest = hashlib.sha256(work_writer.canonical(rows)).hexdigest()
+    digest = hashlib.sha256(work_writer.canonical(dict(result, rows=rows))).hexdigest()
     start = 0
     if "cursor" in request:
         pin, offset = request["cursor"].split(":")
@@ -261,8 +303,7 @@ def discover(store, schema, actor, request, snapshots, driver):
         if pin != digest or not 0 < start < len(rows) or str(start) != offset:
             raise ValueError
     maximum = driver.tool.request_schema["properties"]["limit"]["maximum"]
-    size = request.get("limit", maximum)
-    result = dict(scope="catalog_only", stale_count=len(view["stale"]), gap_count=len(view["incomplete"]))
+    size = min(request.get("limit", maximum), driver.tool.response_schema["properties"]["rows"]["maxItems"])
     while size > 0:
         result["rows"] = rows[start:start + size]
         if start + size < len(rows):
@@ -275,8 +316,8 @@ def discover(store, schema, actor, request, snapshots, driver):
 
 def apply(store, schema, actor, request, *, snapshots=None, config=None):
     action = request["action"]
-    if action == "discover":
-        return discover(store, schema, actor, request, snapshots, config.drivers["work_action"])
+    if action in LIST_ACTIONS:
+        return discover(store, schema, actor, request, snapshots, config)
     if action == "create":
         if set(request) - {"action", "title", "idempotency_key", "description", "origin", "scope"}:
             raise ValueError
@@ -398,10 +439,8 @@ def apply(store, schema, actor, request, *, snapshots=None, config=None):
             if "target_item" in request:
                 wait = {"kind": "object_resolved",
                         "subject": {"type": "work_item", "id": request["target_item"]}}
-                policy = Path(__file__).with_name("work_policy.toml")
-                limits = tomllib.loads(policy.read_text(encoding="utf-8"))
                 tail.update(object_wait_query=query, object_wait_snapshot_lookup=lookup,
-                            object_wait_chain_limit=limits["object_wait_chain_limit"])
+                            object_wait_chain_limit=work_policy()["object_wait_chain_limit"])
             elif "queue" in request:
                 wait = work_writer._normalized_wait(dict(kind="outside_fact", queue=request["queue"],
                                                          observation=request["observation"]))
@@ -484,7 +523,7 @@ def main(envelope):
             or policy.fields != required.fields):
         raise ValueError
     validate_request(driver, envelope["request"])
-    if envelope["request"]["action"] in ("discover", "create", "done", "dropped"):
+    if envelope["request"]["action"] in (*LIST_ACTIONS, "create", "done", "dropped"):
         for name in CATALOG_QUEUES:
             actual, expected = config.queues[name], declared[name]
             if (actual.retain_last is not None
@@ -500,7 +539,7 @@ def main(envelope):
                        context["role"], envelope["request"], config=config,
                        snapshots=open_store(root, config, create_dirs=False))
     # The driver schema describes both shapes but cannot express a union.
-    fields = ({"scope", "rows", "stale_count", "gap_count"} if envelope["request"]["action"] == "discover"
+    fields = ({"scope", "rows", "stale_count", "gap_count"} if envelope["request"]["action"] in LIST_ACTIONS
               else {"item", "rev", "status", "event"})
     if not fields.issubset(result):
         raise ValueError

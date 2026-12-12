@@ -615,8 +615,13 @@ def project_ready(catalog: dict, *, role: str, capacity_limit: int,
                   ci_wait_descendants: bool | None = None,
                   publication_ci_descendant_budget: int | None = None,
                   proposal_merged_status_lookup=None,
-                  proposal_merged_budget: int | None = None) -> dict:
+                  proposal_merged_budget: int | None = None,
+                  local_report: bool = False) -> dict:
     """Project ready candidates with bounded, preparation-only wait evidence slices.
+
+    ``local_report`` is for the installed driver: collect the entire bounded
+    selection and unknown waiter IDs for caller-side paging; never consult
+    remote evidence providers.
 
     Self-referential ``object_resolved`` waits are unsupported without replay;
     registration forbids the self-dependency and an exact lookup of the waiter
@@ -698,6 +703,10 @@ def project_ready(catalog: dict, *, role: str, capacity_limit: int,
         raise ConversionError("invalid ready-work capacity limit")
     if type(limit) is not int or not 1 <= limit <= MAX_PAGE_ROWS:
         raise ConversionError("invalid ready-work page size")
+    if local_report:
+        if cursor is not None:
+            raise ConversionError("local reports require an unpaged catalog")
+        limit = MAX_ACTIVE
     if queue_query is not None and not callable(queue_query):
         raise ConversionError("invalid ready-work queue query")
     if schema is not None and not isinstance(schema, dict):
@@ -824,6 +833,9 @@ def project_ready(catalog: dict, *, role: str, capacity_limit: int,
             if status in ("blocked", "doing"):
                 has_code_change = True
             continue
+        if local_report and isinstance(wait_value, dict) and wait_value.get("kind") in (
+                "ci", "publication_ci", "proposal_merged"):
+            continue  # Unvalidated remote waits count as unsupported below.
         if isinstance(wait_value, dict) and wait_value.get("kind") == "ci":
             if status in ("blocked", "doing"):
                 try:
@@ -938,7 +950,11 @@ def project_ready(catalog: dict, *, role: str, capacity_limit: int,
     doing_waiters = 0
     doing_wait_outcomes = {"due": 0, "pending": 0}
 
+    unknown = {}
+
     def record_wait_outcome(outcome, status):
+        if local_report:
+            del unknown[row["id"]]
         wait_outcomes[outcome] += 1
         if status == "doing":
             doing_wait_outcomes[outcome] += 1
@@ -975,6 +991,8 @@ def project_ready(catalog: dict, *, role: str, capacity_limit: int,
         if not is_wait_bearing:
             select(row, key)
             continue
+        if local_report:
+            unknown[row["id"]] = status
         if isinstance(wait, dict) and wait.get("kind") == "deadline":
             try:
                 validated_wait = validate_deadline_wait(wait)
@@ -1283,7 +1301,8 @@ def project_ready(catalog: dict, *, role: str, capacity_limit: int,
     truncated = overflow > 0
     next_cursor = _cursor_token(rows[-1], role) if truncated and rows else None
     fallback = ordering_fallback_count > 0
-    return {"items": rows, "total": total, "cursor": cursor,
+    return {**({"unknown": unknown} if local_report else {}),
+            "items": rows, "total": total, "cursor": cursor,
             "next_cursor": next_cursor, "overflow_count": overflow,
             "truncated": truncated, "coverage_complete": unsupported == 0,
             "source_coverage_proved": False,

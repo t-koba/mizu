@@ -553,7 +553,7 @@ nothing here specially.
   installed script (`-I -S`, no cwd/project imports), grants `driver_tools`
   to `worker` and uses the `queues.toml` work and four `work_catalog*`
   declarations here. All actions require `retain_days = 0` on `work`.
-  Discover, create, done and dropped also require it on all four catalog
+  Discover, ready, create, done and dropped also require it on all four catalog
   queues except `work_catalog_retirements`, where age expiry is allowed only
   with `expire_with_ref_targets = ["work_catalog"]` to protect retirement
   proof. `retain_last` is never allowed on these queues. No shipped
@@ -570,20 +570,47 @@ nothing here specially.
   supported, not archives, other wait kinds, reopen or holder attestation.
   Closed tails qualify only for inspection and the retries below.
 
-  `action="discover"` needs no item. It requires worker read access to work
-  and all four catalog queues, not write or removal grants. It neither records
+  `discover` and `ready` take only optional `limit` and `cursor`. Both
+  require worker read access to work
+  and all four catalog queues, not write or removal grants. Neither records
   delivery nor repairs entries. Each call validates the unfiltered
   `work_catalog.project_catalog` projection (64 rows per catalog query page,
   at most 64 pages per indexed query). Malformed or unexhausted evidence,
   denied access and timeouts fail the call, not an empty result.
 
-  `scope="catalog_only"` means uncatalogued work can be invisible even with
+  For `discover`, `scope="catalog_only"` means uncatalogued work can be invisible even with
   zero gaps. `rows` list `item` IDs by `kind`: `active` (including blocked
   and waiting, **not** a readiness decision), `stale` (closed), then
   `incomplete` (activation gap with `reason`: `missing_candidate`,
   `missing_work` or `abort_cleanup`). `stale_count` and `gap_count` cover
   the whole observed catalog, not just the page. Use `read` for current
   details and action eligibility checks; discovery does not guarantee either.
+
+  `ready` (`scope="catalog_advisory"`) is not admission, a wake or a
+  transition. `source_coverage_proved` is always false. Any catalog gap
+  suppresses selection: `coverage_complete=false`, empty rows, `gap_count`
+  and `stale_count` only for counts. Inspect `discover` before retrying.
+  Otherwise `work_ready.project_ready(local_report=True)` collects the full
+  bounded local selection for driver paging, not projection keyset paging.
+  `capacity_in_use` counts worker-held doing items including waits;
+  `capacity_limit` uses worker `work_items_doing` or the global limit.
+  `rows` give `item`, projected `status` and `kind`:
+
+  - `ready`: open if capacity remains, or held doing without a wait.
+    A sole project writer's unchanged blocked code wait may project as
+    open while its wait still counts as pending. Use `read` for actual state.
+  - `due`: host-clock deadline, changed published code digest, terminal
+    direct dependency or single indexed, readable, exact live host/operator
+    fact match (a candidate, not proof of truth).
+  - `unknown` follows selected rows. Missing or ambiguous evidence, exhausted
+    budgets and CI or proposal waits without status evidence are not pending.
+    No remote reads or dispatch. `work_policy.toml` sets per-call object and
+    fact waiter budgets (64 each) and the object chain hop limit (64).
+
+  `ready_count` includes due rows. `pending_count` counts known pending
+  waits, not normally listed. `unknown_count` above zero means
+  `coverage_complete=false`; completeness concerns only visible catalog
+  waits, not page size, source coverage or action eligibility.
 
   Optional `limit` (1–256, default 256) bounds output rows, not replay;
   pages shrink to fit the driver byte budget. Fetching N pages repeats the
@@ -592,7 +619,7 @@ nothing here specially.
   all generations against one thread replay per item. Each tombstone still
   needs its own proof lookup; dependencies can require extra reads.
   Prefer the default page size to minimize repeat reads. Pass `next_cursor` back as
-  `cursor` until absent. It pins the ordered IDs, kinds and gap reasons,
+  `cursor` until absent. It pins the action, ordered rows and reported counts,
   not underlying histories. Changed results invalidate continuation; restart
   without a cursor. Separate queue reads are not an atomic snapshot.
 
@@ -643,11 +670,7 @@ nothing here specially.
   Create and close require the catalog schemas, indexes and worker read grants;
   create needs candidate and intent writes and intent removal, retirement needs
   receipt write and candidate removal. Create and close check only the selected item’s
-  bounded evidence; ordinary transitions and reads need no catalog access. The
-  `tests/test_work_action.py` rehearsal projects created, held and closed work
-  through `project_catalog` and feeds an unfiltered fixture catalog to
-  `work_ready.project_ready` for open and due deadline selection. This is not
-  a live scheduler or a proof of source-wide coverage.
+  bounded evidence; ordinary transitions and exact reads need no catalog access.
 
   From held `doing`, `action="bind"` takes only `item`, exact `expected_rev`,
   `snapshot_id` (64 lowercase hex digits) and optional `reason`. It appends

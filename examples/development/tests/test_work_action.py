@@ -68,6 +68,26 @@ class WorkAction(DevelopmentWorkFixture):
         closed = self.catalog()
         self.assertEqual((closed["active"], closed["stale"], closed["incomplete"]), ([], [], []))
 
+    def test_ready_pages(self):
+        self.install()
+        a, b = (self.apply(**dict(CREATE, idempotency_key=k))["item"] for k in ("a", "b"))
+        first = self.call(action="ready", limit=1)
+        self.assertFalse(first["source_coverage_proved"])
+        self.assertTrue(first["coverage_complete"])
+        cursor = first["next_cursor"]
+        last = self.call(action="ready", cursor=cursor)
+        self.assertCountEqual(first["rows"] + last["rows"],
+                              [dict(item=i, kind="ready", status="open") for i in (a, b)])
+        for request in (dict(action="discover", cursor=cursor), dict(action="ready", deadline="now")):
+            with self.assertRaises(Denied):
+                self.call(**request)
+        self.apply(action="doing", item=a, expected_rev=1)
+        with self.assertRaises(Denied):
+            self.call(action="ready", cursor=cursor)
+        self.assertEqual(self.call(action="ready")["rows"], [dict(item=a, kind="ready", status="doing")])
+        self.apply(action="wait", item=a, expected_rev=2, deadline="2000-01-01T00:00:00Z")
+        self.assertEqual(self.call(action="ready")["rows"], [dict(item=a, kind="due", status="doing")])
+
     def test_discover_pages(self):
         self.install()
         store = self.project.kernel_queues
@@ -81,6 +101,8 @@ class WorkAction(DevelopmentWorkFixture):
             self.apply(**gap)
         before = self.messages()
         delivery = store._delivery("work", before[0]["seq"], "role:worker")
+        advisory = self.call(action="ready")
+        self.assertEqual((advisory["coverage_complete"], advisory["gap_count"], advisory["rows"]), (False, 1, []))
         first = self.call(action="discover", limit=1)
         cursor = first.pop("next_cursor")
         self.assertEqual(first, dict(scope="catalog_only", stale_count=1, gap_count=1,
@@ -101,6 +123,8 @@ class WorkAction(DevelopmentWorkFixture):
         load(self.file)
         with self.assertRaises(Denied):
             self.call(action="discover")
+        with self.assertRaises(Denied):
+            self.call(action="ready")
 
     def test_selective_create_retry(self):
         store = self.project.kernel_queues
@@ -538,6 +562,7 @@ class WorkAction(DevelopmentWorkFixture):
         self.assertEqual(self.thread(item)["item"]["wait"],
                          dict(kind="code_change", digest=current["code_digest"]))
 
+        self.assertEqual(self.call(action="ready")["pending_count"], 1)
         # Historical replay needs no current baseline, even on a dependency hop.
         (self.project.root / "current.json").unlink()
         self.call(action="blocked", item=other, expected_rev=2, target_item=item)
@@ -593,6 +618,9 @@ class WorkAction(DevelopmentWorkFixture):
         self.apply(action="blocked", item=b, expected_rev=4, target_item=c)
         self.apply(action="dropped", item=a, expected_rev=4, reason="obsolete")
         self.assertEqual(self.apply(**cycle), held)
+        ready = self.call(action="ready")
+        self.assertEqual(ready["pending_count"], 1)
+        self.assertEqual(ready["rows"], [dict(item=c, kind="due", status="doing")])
 
     def test_publication_ci_waits(self):
         from mizu.storage import _automatic_snapshot_gc
@@ -629,6 +657,9 @@ class WorkAction(DevelopmentWorkFixture):
                 self.apply(**bad)
         self.assertEqual(self.messages(), before)
         self.call(**block)
+        unknown = self.call(action="ready")
+        self.assertFalse(unknown["coverage_complete"])
+        self.assertEqual(unknown["rows"], [dict(item=item, kind="unknown", status="blocked")])
         expected = dict(kind="publication_ci", snapshot_id=first["id"], code_digest=first["code_digest"],
                         branch="topic", checks=["build", "unit"])
         self.assertEqual(self.thread(item)["item"]["wait"], expected)
@@ -682,6 +713,13 @@ class WorkAction(DevelopmentWorkFixture):
         self.assertEqual(self.call(**block)["rev"], 3)
         self.assertEqual(self.thread(item)["item"]["wait"],
                          dict(kind="outside_fact", queue="notices", observation=text))
+        self.assertEqual(self.call(action="ready")["unknown_count"], 1)
+        store = self.project.kernel_queues
+        fact = store.append("notices", dict(body=text, outside_fact_digest=hashlib.sha256(text.encode()).hexdigest()),
+                            "host")
+        delivery = store._delivery("notices", fact["seq"], "role:worker")
+        self.assertEqual(self.call(action="ready")["rows"], [dict(item=item, kind="due", status="blocked")])
+        self.assertEqual(store._delivery("notices", fact["seq"], "role:worker"), delivery)
         self.apply(action="doing", item=item, expected_rev=3)
         wait = dict(block, action="wait", queue="proposals", expected_rev=4)
         held = self.call(**wait)
