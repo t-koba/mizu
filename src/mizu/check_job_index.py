@@ -20,7 +20,7 @@ import os
 import stat
 
 from .errors import Denied, LimitExceeded
-from .fs import canonical, digest, safe_read
+from .fs import FileChanged, canonical, digest, safe_read
 from .ledger import Domain
 
 _TABLES = """
@@ -230,19 +230,13 @@ class CheckJobSource:
     def _advisory_row(self, name: str, *, recover: bool, advisory: bool):
         """Replay one entry; an advisory read omits a producer changed mid-read.
 
-        ``safe_read`` reports a file replaced during a read as ``Denied`` with a
-        ``File changed ...`` message. That is the only instability an advisory
-        projection may omit: the writer is mid-replacement and a later stable
-        replay sees the settled row. Every other ``Denied`` is a security or
-        integrity failure (unsafe links, hardlinks, special leaves, shared
-        paths, corrupt proof) and stays fatal even for advisory readers. Durable
-        replay and audits always fail closed, so an intent stays pending until
-        a stable replay succeeds.
+        Only a private advisory projection may omit an unstable generation.
+        Durable replay and audits fail closed, as do all unsafe path reads.
         """
         try:
             return self._wait_row(name) if name.endswith(".wait.json") else self._row(name)
-        except Denied as exc:
-            if recover or not advisory or not str(exc).startswith("File changed"):
+        except FileChanged:
+            if recover or not advisory:
                 raise
             return None
 

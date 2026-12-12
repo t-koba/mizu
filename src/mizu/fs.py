@@ -791,6 +791,19 @@ def safe_read_stream(root: Path, name: str, maximum: int, consume):
     return reader(root, name, parts, maximum, consume=consume)[0]
 
 
+class FileChanged(Denied):
+    """A strict read lost its stable file generation."""
+
+
+def _check_read_file(info):
+    # Atomic replacement can unlink the pinned generation even before the
+    # first fstat. Deny that read as unstable, not as a hardlink violation.
+    if stat.S_ISREG(info.st_mode) and info.st_nlink == 0:
+        raise FileChanged("File changed during open or read")
+    if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+        raise Denied("Only regular, non-hardlinked files are readable")
+
+
 def _safe_read_openat(root: Path, name: str, parts: tuple[str, ...], maximum: int, consume=None) -> tuple[Any, os.stat_result]:
     fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC | os.O_NOFOLLOW)
     try:
@@ -803,16 +816,16 @@ def _safe_read_openat(root: Path, name: str, parts: tuple[str, ...], maximum: in
                           os.O_NONBLOCK, dir_fd=fd)
         with os.fdopen(file_fd, "rb") as stream:
             before = os.fstat(stream.fileno())
-            if not stat.S_ISREG(before.st_mode) or before.st_nlink != 1:
-                raise Denied("Only regular, non-hardlinked files are readable")
+            _check_read_file(before)
             if before.st_size > maximum:
                 raise LimitExceeded("File exceeds configured byte limit")
             data = consume(stream) if consume is not None else _read_bounded(stream, maximum, before.st_size)
             after = os.fstat(stream.fileno())
+            _check_read_file(after)
             if (consume is None and len(data) > maximum) or after.st_size > maximum:
                 raise LimitExceeded("File grew past configured byte limit")
             if _file_identity(before) != _file_identity(after):
-                raise Denied("File changed while reading; retry at a stable boundary")
+                raise FileChanged("File changed while reading; retry at a stable boundary")
             return data, after
     except OSError as exc:
         raise Denied(f"Unsafe or unavailable path: {name}") from exc
@@ -881,27 +894,26 @@ def _safe_read_portable(root: Path, name: str, parts: tuple[str, ...], maximum: 
     try:
         target = _check_read_components(root, name, parts)
         info = target.stat()
-        if not stat.S_ISREG(info.st_mode):
-            raise Denied("Only regular, non-hardlinked files are readable")
-        if getattr(info, "st_nlink", 1) != 1:
-            raise Denied("Only regular, non-hardlinked files are readable")
+        _check_read_file(info)
         if info.st_size > maximum:
             raise LimitExceeded("File exceeds configured byte limit")
         with target.open('rb') as stream:
             before = os.fstat(stream.fileno())
             # The handle is the truth for type/link count; path stat already
             # screened these, but the binding check must use handle values.
-            if not stat.S_ISREG(before.st_mode) or before.st_nlink != 1:
-                raise Denied("Only regular, non-hardlinked files are readable")
+            _check_read_file(before)
             if not _same_file(info, before):
-                raise Denied("File changed before reading")
+                raise FileChanged("File changed before reading")
             data = consume(stream) if consume is not None else _read_bounded(stream, maximum, before.st_size)
             after = os.fstat(stream.fileno())
+            _check_read_file(after)
         if (consume is None and len(data) > maximum) or after.st_size > maximum:
             raise LimitExceeded("File grew past configured byte limit")
         _check_read_components(root, name, parts)
-        if _file_identity(before) != _file_identity(after) or not _same_file(after, target.stat()):
-            raise Denied("File changed while reading; retry at a stable boundary")
+        current = target.stat()
+        _check_read_file(current)
+        if _file_identity(before) != _file_identity(after) or not _same_file(after, current):
+            raise FileChanged("File changed while reading; retry at a stable boundary")
         return data, after
     except (Denied, LimitExceeded):
         raise

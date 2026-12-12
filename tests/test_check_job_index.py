@@ -1,6 +1,7 @@
 """Check-job index: rebuild equality, crash repair, release, audit and indexed readers."""
 import contextlib
 import dataclasses
+import os
 import sqlite3
 import threading
 import unittest
@@ -8,9 +9,9 @@ from unittest.mock import patch
 
 from support import Fixture, forget_ledger
 from test_check_jobs import FakeSandbox
-from mizu import acceptance, check_job_index, check_jobs, ledger
+from mizu import acceptance, check_job_index, check_jobs, ledger, platform
 from mizu.errors import Denied
-from mizu.fs import lock, write_json
+from mizu.fs import FileChanged, lock, write_json
 
 
 def rows(root):
@@ -202,6 +203,30 @@ class CheckJobIndexTests(Fixture):
                              if statement.startswith('DELETE FROM check_completion_changes')])
         self.assertEqual((before, after), (1, 0))
 
+    @unittest.skipUnless(platform.HAS_OPENAT and platform.HAS_DIR_FD, 'requires pinned open')
+    def test_replacement_between_open_and_first_stat_is_advisory_only(self):
+        key = self.queue()['id']
+        path = check_jobs.root(self.project) / key / 'job.json'
+        source = check_job_index.CheckJobSource(self.project)
+        original = os.open
+
+        def racing_open(name, *args, **kwargs):
+            fd = original(name, *args, **kwargs)
+            if name == path.name:
+                replacement = path.with_suffix('.tmp')
+                replacement.write_bytes(path.read_bytes())
+                replacement.replace(path)
+            return fd
+
+        with patch('os.open', racing_open):
+            self.assertEqual(source.ledger_item(key, None, recover=False), [])
+            with self.assertRaises(FileChanged):
+                source.ledger_item(key, None, recover=True)
+        self.assertEqual(source.ledger_item(key, None, recover=True)[0][0], key)
+        os.link(path, path.with_suffix('.link'))
+        with self.assertRaisesRegex(Denied, 'non-hardlinked'):
+            source.ledger_item(key, None, recover=False)
+
     def test_read_only_intent_replay_omits_unstable_job_while_durable_replay_fails(self):
         job, stable = self.queue(), self.queue('two', 'reviewer')
         self.build()
@@ -212,7 +237,7 @@ class CheckJobIndexTests(Fixture):
 
         def unstable(project, job_id):
             if job_id == job['id']:
-                raise Denied('File changed while reading; retry at a stable boundary')
+                raise FileChanged()
             return original(project, job_id)
 
         with patch('mizu.acceptance.read_job', side_effect=unstable):
@@ -229,7 +254,7 @@ class CheckJobIndexTests(Fixture):
         self.build()
         forget_ledger(self.project.root)
         with patch('mizu.acceptance.read_job',
-                   side_effect=Denied('File changed while reading; retry at a stable boundary')):
+                   side_effect=FileChanged()):
             with self.project.ledger.read('check_jobs', locked=False) as db:
                 self.assertEqual(db.execute('SELECT id FROM check_jobs WHERE id=?',
                                             (job['id'],)).fetchall(), [])

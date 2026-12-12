@@ -65,7 +65,10 @@ for raw in sys.stdin.buffer:
         if scenario == "live-steer":
             prompt_path = os.environ.get("MIZU_FAKE_PI_LIVE_PROMPT")
             if prompt_path:
-                Path(prompt_path).write_text(command["message"], encoding="utf-8")
+                # Existence signals that the entire opening prompt is ready.
+                capture = Path(prompt_path).with_suffix(".tmp")
+                capture.write_text(command["message"], encoding="utf-8")
+                capture.replace(prompt_path)
         emit({"type": "response", "id": command["id"], "success": True,
               "data": {"disposition": "handled" if scenario == "handled" else "started"}})
         if scenario == "handled":
