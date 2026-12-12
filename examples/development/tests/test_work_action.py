@@ -14,6 +14,7 @@ with patch.object(sys, "path", [str(ROOT / "tests"), str(DEV), *sys.path]):
     from support import DevelopmentWorkFixture
     from test_host_records import DECLARATION, KIND
     import convert_work
+    import verify_work_conversion
     import work_action
     import work_catalog
     import work_ready
@@ -48,13 +49,40 @@ class WorkAction(DevelopmentWorkFixture):
             message_lookup=work_action.catalog_lookup(self.project.kernel_queues), include_tail_event=True)
 
     def test_marked_installed_writer(self):
+        import datetime as dt
+
+        from mizu import smoke_retention as gc
+
         write_json(self.project.root / "smoke-ownership.json", {"version": 1, "provider": "catalog"})
         self.install()
         with self.assertRaises(Denied):
             self.call(**CREATE)
         self.lock_work_queue()
-        seed = self.call(**CREATE)
+        item_key, wait_key = "a" * 32, "b" * 32
+        item_pair = Path(self.smoke_pair(item_key))
+        wait_pair = Path(self.smoke_pair(wait_key))
+        seed = self.call(**dict(CREATE, smoke_refs=[item_key]))
         self.assertEqual(self.messages()[0]["id"], seed["event"])
+        item = seed["item"]
+        self.apply(action="doing", item=item, expected_rev=1)
+        wait = self.apply(action="wait", item=item, expected_rev=2,
+                          wait_smoke_refs=[wait_key], deadline="2040-01-01T00:00:00Z")
+        providers = {"catalog": verify_work_conversion.smoke_owner_provider(self.config, pages=1)}
+        moment = dt.datetime.now(dt.timezone.utc) + dt.timedelta(days=32)
+
+        def sweep(pinned, retired):
+            result = gc.run(self.config.data, apply=True, moment=moment, providers=providers)
+            self.assertTrue(result["complete"])
+            self.assertCountEqual(result["pinned"], pinned)
+            self.assertCountEqual(result["retired"], retired)
+            self.assertEqual(item_pair.exists(), item_key in pinned)
+            self.assertEqual(wait_pair.exists(), wait_key in pinned)
+
+        sweep([item_key, wait_key], [])
+        self.apply(action="open", item=item, expected_rev=2, expected_event=wait["event"])
+        sweep([item_key], [wait_key])
+        self.apply(action="dropped", item=item, expected_rev=3, reason="obsolete")
+        sweep([], [item_key])
 
     def test_active_discovery(self):
         self.install()
