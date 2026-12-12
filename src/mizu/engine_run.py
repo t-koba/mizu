@@ -93,6 +93,14 @@ def _bound_started_evidence(record, queue, maximum=MAX_STARTED_EVIDENCE_BYTES):
         return record
 
 
+def _durable_event_rows(rows):
+    """Remove only the prompt alias; durable validators require exact event keys."""
+    if not isinstance(rows, list):
+        return rows
+    return [{k: v for k, v in row.items() if k != "ack_handle"} if isinstance(row, dict) else row
+            for row in rows]
+
+
 def _fit_queues_to_driver_cap(context, driver, decoded, prompt):
     """Trim queue bodies to the selected driver's exact serialized prompt cap.
 
@@ -668,11 +676,11 @@ class EngineRunMixin:
                     except (Denied, OSError, ValueError):
                         pass
                     try:
-                        failure_events.record_delivery(project, role_name, opening_failures)
+                        failure_events.record_delivery(project, role_name, _durable_event_rows(opening_failures))
                     except (Denied, OSError, ValueError, TypeError):
                         pass
                     try:
-                        held_fact_events.record_delivery(project, role_name, opening_held_facts)
+                        held_fact_events.record_delivery(project, role_name, _durable_event_rows(opening_held_facts))
                     except (Denied, OSError, ValueError, TypeError):
                         pass
                     try:
