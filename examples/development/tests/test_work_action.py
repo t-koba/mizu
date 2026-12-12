@@ -418,6 +418,56 @@ class WorkAction(DevelopmentWorkFixture):
         from mizu.smoke_retention import publish
         return publish(self.config.data, key, dict(status="pass", time=now(), result={}), None)["pair"]
 
+    def test_smoke_retirement_handoff(self):
+        from mizu import smoke_retention as gc
+
+        data = self.config.data
+        key = "a" * 32
+        pair = Path(self.smoke_pair(key))
+        identities = {key: gc.project_identity(pair)}
+        pairs = {key: gc.read_pair(gc.Metadata(data), key)}
+        read, append = gc.read_pair, work_action.QueueStore.append
+
+        def scan():
+            return gc._scan_refs_by_project(data, gc.Metadata(data), pairs)
+
+        def overlap(metadata, smoke_id):
+            checked = read(metadata, smoke_id)
+            # Admission can move a checked pair, but cannot finish scanning.
+            gc.admit_retirement_candidates(data, identities)
+            with self.assertRaises(Busy):
+                scan()
+            return checked
+
+        def commit(store, queue, *args, **kwargs):
+            result = append(store, queue, *args, **kwargs)
+            if queue == "work":
+                with self.assertRaises(Busy):
+                    scan()
+                commits.append(result["id"])
+            return result
+
+        def publish(request):
+            with patch.object(gc, "read_pair", overlap), patch.object(work_action.QueueStore, "append", commit):
+                event = self.apply(**request)
+            self.assertEqual(commits.pop(), event["event"])
+            self.assertFalse(pair.exists())
+            self.assertNotIn(key, scan())  # native GC does not pin rehearsal events
+            self.assertEqual(self.apply(**request), event)
+            return event
+
+        commits = []
+        seed = publish(dict(CREATE, smoke_refs=[key]))
+        item = seed["item"]
+        self.apply(action="doing", item=item, expected_rev=1, smoke_refs=[])
+        wait = dict(action="wait", item=item, expected_rev=2, wait_smoke_refs=[key],
+                    deadline="2040-01-01T00:00:00Z")
+        with self.assertRaises(Denied):
+            self.apply(**wait)
+        self.assertEqual(len(self.messages()), 2)
+        gc._rollback_pending(data, [key], identities)
+        publish(wait)
+
     def test_smoke_refs_survive_pair_expiry(self):
         self.install()
         key = "a" * 32

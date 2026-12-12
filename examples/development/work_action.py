@@ -1,4 +1,5 @@
 """Pre-cutover worker action; stdin is the trusted host's driver_call envelope."""
+from contextlib import nullcontext
 from dataclasses import dataclass
 from functools import cached_property
 import hashlib
@@ -25,7 +26,7 @@ from mizu.kernel.queues import QueueStore, allows_authority, parse_queues
 from mizu.project import ProjectSettings
 from mizu.publication import Publication
 from mizu.snapshot import open_store
-from mizu.smoke_refs import require_pairs
+from mizu.smoke_refs import project_record_lock, require_pairs, validate_refs
 import convert_work
 import work_catalog as catalog
 from work_completion_evidence import HOLDER_ATTESTATION, VERIFIED_SNAPSHOT, validate_attestation
@@ -247,16 +248,22 @@ def update_catalog(store, schema, item, lookup, *, seed=None, thread=None):
     facts = dict(snapshot_lookup=lookup, message_lookup=message)
     committed = None
     if seed is not None:
-        if thread is None:
-            chunks, candidate, event = catalog.activation_writes(query, seed, schema, message_lookup=message)
-            for chunk in chunks:
-                store.append(**chunk, actor=catalog.WORKER)
-            plan = catalog.recover_activation(query, schema, item, **facts)
-            if not plan or plan["writes"] != (*chunks, candidate, event):
-                raise ValueError
-            store.append(**candidate, actor=catalog.WORKER)
-        # QueueStore compares the complete immutable request even on retries.
-        committed = store.append(**seed, actor=catalog.WORKER)
+        # Validate before publishing any activation intent. Keep its dependent
+        # writes together through the work commit, not the cleanup below.
+        guarded = thread is None and seed.get("smoke_refs")
+        with project_record_lock(store.root) if guarded else nullcontext():
+            _, write = work_writer.seed_request(
+                schema, **seed, root=store.root, committed=thread["events"][0] if thread else None)
+            if thread is None:
+                chunks, candidate, event = catalog.activation_writes(query, write, schema, message_lookup=message)
+                for chunk in chunks:
+                    store.append(**chunk, actor=catalog.WORKER)
+                plan = catalog.recover_activation(query, schema, item, **facts)
+                if not plan or plan["writes"] != (*chunks, candidate, event):
+                    raise ValueError
+                store.append(**candidate, actor=catalog.WORKER)
+            # QueueStore compares the complete immutable request even on retries.
+            committed = store.append(**write, actor=catalog.WORKER)
     plan = catalog.recover_activation(query, schema, item, **facts)
     if plan:
         # Never execute a saved work write or an abort cleanup here.
@@ -724,6 +731,22 @@ def list_page(driver, pin, start, size, summary, rows, total):
     raise ValueError
 
 
+def event_queue(store, current, request):
+    """Guard only the writer's final append, not proof or target lookups."""
+    item = validate_refs(request.get("smoke_refs", current.get("smoke_refs", [])))
+    wait = validate_refs(request.get("wait_smoke_refs", []))
+    if not item and not wait:
+        return store
+
+    def append(*args, **kwargs):
+        with project_record_lock(store.root):
+            require_pairs(store.root, item)
+            require_pairs(store.root, wait)
+            return store.append(*args, **kwargs)
+
+    return SimpleNamespace(message=store.message, append=append)
+
+
 def resolve(store, schema, request, thread, query, snapshots, facts):
     current = thread["item"]
     rev, event = request["expected_rev"], request["expected_event"]
@@ -739,11 +762,11 @@ def resolve(store, schema, request, thread, query, snapshots, facts):
                 and "source_digest" not in current["wait_resolution"]["evidence"]):
             raise ValueError
         return {"message": thread["events"][-1][0]}
-    require_pairs(store.root, current.get("smoke_refs", []))
+    queue = event_queue(store, current, request)
     kind = current["wait"]["kind"]
     item = current["item"]
     if kind == "publication_ci":
-        return work_writer.append_resolution(store, schema, previous=current, previous_event_id=event,
+        return work_writer.append_resolution(queue, schema, previous=current, previous_event_id=event,
                                              expected_rev=rev, actor="worker", evidence=None, **facts)
     if kind == "object_resolved":
         plan = build_object_wait_resolution(query, item, schema, **facts)
@@ -761,7 +784,7 @@ def resolve(store, schema, request, thread, query, snapshots, facts):
     if plan["refs"][0] != event:
         raise ValueError
     evidence = work_view.checked_proof_bundle(plan["body"])["evidence"]
-    return work_writer.append_resolution(store, schema, previous=current, previous_event_id=event,
+    return work_writer.append_resolution(queue, schema, previous=current, previous_event_id=event,
                                          expected_rev=rev, actor="worker", evidence=evidence,
                                          message_lookup=facts["message_lookup"])
 
@@ -885,11 +908,8 @@ def apply(store, schema, actor, request, *, snapshots=None, config=None, observa
     if action == "resolve" and thread:
         result = resolve(store, schema, request, thread, query, snapshots, facts)
     elif action == "create":
-        _, seed = work_writer.seed_request(
-            schema, actor=actor, idempotency_key=key, title=title,
-            description=request.get("description"), origin=request.get("origin"), scope=request.get("scope"),
-            smoke_refs=request.get("smoke_refs"), root=store.root,
-            committed=thread["events"][0] if thread else None)
+        seed = dict(actor=actor, idempotency_key=key, title=title, description=request.get("description"),
+                    origin=request.get("origin"), scope=request.get("scope"), smoke_refs=request.get("smoke_refs"))
         result = {"message": update_catalog(store, schema, item, lookup, seed=seed, thread=thread)}
     else:
         if not thread:
@@ -927,8 +947,8 @@ def apply(store, schema, actor, request, *, snapshots=None, config=None, observa
             check_predecessor(request, thread["events"][-1])
         elif overlay and action != "wait":
             raise ValueError
-        if not (overlay and action == "wait"):
-            require_pairs(store.root, request.get("smoke_refs", current.get("smoke_refs", [])))
+        # An overlay retry compares the committed event, even after expiry.
+        queue = store if overlay and action == "wait" else event_queue(store, current, request)
         if "smoke_refs" in request:
             tail["smoke_refs"] = request["smoke_refs"]
         if action == "done":
@@ -941,7 +961,7 @@ def apply(store, schema, actor, request, *, snapshots=None, config=None, observa
             if mode == HOLDER_ATTESTATION and "evidence" in request:
                 evidence = request["evidence"]
                 validate_attestation(evidence, policy.maximum_evidence_bytes)
-                result = work_writer.append_completion(store, schema, **tail, evidence=evidence)
+                result = work_writer.append_completion(queue, schema, **tail, evidence=evidence)
             elif mode == VERIFIED_SNAPSHOT and "snapshot_id" in request:
                 delivery = work_view.delivery_value(current)
                 if (not delivery or request["snapshot_id"] != delivery["snapshot_id"]
@@ -955,7 +975,7 @@ def apply(store, schema, actor, request, *, snapshots=None, config=None, observa
                         raise ValueError
                     proof = acceptance.effective(project, record)
                 snapshot = dict(id=record["id"], code_digest=record["code_digest"], verification=proof)
-                result = work_writer.append_completion(store, schema, **tail, snapshot=snapshot,
+                result = work_writer.append_completion(queue, schema, **tail, snapshot=snapshot,
                                                        snapshot_lookup=lookup, acceptance_lookup=receipt)
             else:
                 raise ValueError
@@ -966,11 +986,9 @@ def apply(store, schema, actor, request, *, snapshots=None, config=None, observa
                 raise ValueError
             record = snapshots.get(snapshot_id)
             snapshot = {key: record[key] for key in ("id", "code_digest")}
-            result = work_writer.append_binding(store, schema, **tail, snapshot=snapshot,
+            result = work_writer.append_binding(queue, schema, **tail, snapshot=snapshot,
                                                 snapshot_lookup=lookup)
         elif action in ("blocked", "wait"):
-            if not overlay and "wait_smoke_refs" in request:
-                require_pairs(store.root, request["wait_smoke_refs"])
             if "target_item" in request:
                 wait = {"kind": "object_resolved",
                         "subject": {"type": "work_item", "id": request["target_item"]}}
@@ -1025,15 +1043,15 @@ def apply(store, schema, actor, request, *, snapshots=None, config=None, observa
                 previous["reason"] = thread["events"][-2][1].get("reason")
                 tail.update(previous=previous, previous_event_id=thread["events"][-2][0]["id"])
             append = work_writer.append_wait if action == "wait" else work_writer.append_blocked
-            result = append(store, schema, **tail, wait=wait)
+            result = append(queue, schema, **tail, wait=wait)
         elif action == "dropped":
             append = (work_writer.append_retirement if current["rev"] == work_view.MAX_REVISIONS
                       else work_writer.append_drop)
-            result = append(store, schema, **tail)
+            result = append(queue, schema, **tail)
         else:
             if action == "doing":
                 require_capacity(store, schema, actor, config, lookup, current)
-            result = work_writer.append_transition(store, schema, **tail, status=action,
+            result = work_writer.append_transition(queue, schema, **tail, status=action,
                                                    scope=request.get("scope"))
     if action in work_view.TERMINAL:
         update_catalog(store, schema, item, lookup)

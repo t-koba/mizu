@@ -829,8 +829,15 @@ nothing here specially.
   terminal retries must reproduce the effective list. Reads show the IDs in
   force at the selected event, including an explicit empty list.
   These are rehearsal references, **not retention pins**: native smoke GC
-  scans native work items and waits, not this queue. A pair can expire even
-  while the item is active; the check proves availability only at lookup.
+  scans native work items and waits, not this queue. For new references
+  (including inherited item and independent wait IDs) the driver holds the
+  project record lock from pair validation through the work append, including
+  seed activation intent. This lock nests inside the work-action and
+  publication locks; no remote lookup runs under it. A pair already in
+  quarantine fails validation. Admission can still move a checked pair, but
+  a concurrent retention scan of this project refuses while the writer holds
+  the lock. Once released, even an active item's pair can expire immediately;
+  validation does not guarantee availability at commit or on return.
 
   `action="doing"` or
   `"open"` requires `item` (`wi_` plus 32 lowercase hex digits) and
