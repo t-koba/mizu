@@ -1999,18 +1999,33 @@ print((root / 'response').read_text())
 
     def test_reopen_interrupted_retirement_converges(self):
         # Interrupted retirement after done must not strand the old candidate:
-        # the next reopen retires it first, then reactivates exactly once.
+        # the next reopen retires it first, then reactivates exactly once via
+        # ordered chunks -> candidate -> work -> cleanup.
         self.install()
         self.enable_reopen(attest=True)
         item = self.apply(**CREATE)["item"]
         self.apply(action="doing", item=item, expected_rev=1)
-        with patch.object(work_action, "update_catalog", side_effect=RuntimeError), self.assertRaises(RuntimeError):
+        store = self.project.kernel_queues
+        remove = store.remove
+
+        def interrupt_cleanup(key, actor):
+            if store.message(key, actor)["queue"] == work_catalog.ACTIVATIONS_QUEUE:
+                raise InterruptedError
+            return remove(key, actor)
+
+        with patch.object(store, "remove", side_effect=InterruptedError), self.assertRaises(InterruptedError):
             self.apply(action="done", item=item, expected_rev=2, evidence=dict(statement="checked"))
         self.assertEqual([row["item"] for row in self.catalog()["stale"]], [item])
         reopen = dict(action="reopen", item=item, expected_rev=3, reason="recheck")
-        with patch.object(work_action, "update_catalog_reopen", side_effect=RuntimeError), self.assertRaises(RuntimeError):
+        with patch.object(store, "remove", interrupt_cleanup), self.assertRaises(InterruptedError):
             self.apply(**reopen)
         self.assertEqual(self.thread(item)["item"]["status"], "open")
+        # No visibility gap: the candidate is already discoverable before cleanup.
+        catalog = self.catalog()
+        self.assertEqual([row["item"] for row in catalog["active"]], [item])
+        self.assertEqual((catalog["stale"], catalog["incomplete"]), ([], []))
+        work_event = self.thread(item)["events"][-1][0]["id"]
+        self.assertEqual(catalog["active"][0]["tail_event"], work_event)
         # Revoked authority must not repair the catalog on retry.
         rows = self.messages()
         text = self.file.read_text()
@@ -2021,13 +2036,64 @@ print((root / 'response').read_text())
             self.apply(**reopen)
         self.assertEqual(self.messages(), rows)
         self.enable_reopen(attest=True)
-        self.assertEqual(self.catalog()["active"], [])
+        # Exact retry when open finishes only the verified cleanup.
         result = self.apply(**reopen)
         self.assertEqual((result["status"], result["rev"]), ("open", 4))
+        self.assertEqual(result["event"], work_event)
         catalog = self.catalog()
         self.assertEqual([row["tail_event"] for row in catalog["active"]], [result["event"]])
         self.assertEqual((catalog["stale"], catalog["incomplete"]), ([], []))
         self.assertEqual(self.messages(), rows)
+
+    def test_reopen_partial_intent_and_successor_cleanup(self):
+        self.install()
+        self.enable_reopen()
+        key = "a" * 32
+        pair = self.smoke_pair(key)
+        item = self.apply(**CREATE, smoke_refs=[key])["item"]
+        self.apply(action="doing", item=item, expected_rev=1)
+        close = dict(action="done", item=item, expected_rev=2, evidence=dict(statement="checked"))
+        self.apply(**close)
+        reopen = dict(action="reopen", item=item, expected_rev=3, reason="recheck")
+        store = self.project.kernel_queues
+        append = store.append
+
+        def interrupt_chunk(**kwargs):
+            append(**kwargs)
+            raise InterruptedError
+
+        def interrupt_work(queue, *args, **kwargs):
+            if queue == "work":
+                raise InterruptedError
+            return append(queue, *args, **kwargs)
+
+        with patch.object(work_catalog, "CHUNK_CHARS", 256):
+            with patch.object(store, "append", interrupt_chunk), self.assertRaises(InterruptedError):
+                self.apply(**reopen)
+            with self.assertRaises(convert_work.ConversionError):
+                self.apply(**dict(reopen, reason="changed"))
+            with patch.object(store, "append", interrupt_work), self.assertRaises(InterruptedError):
+                self.apply(**reopen)
+            # A close retry cannot execute the staged work. A reopen retry
+            # still requires the inherited smoke pair before committing it.
+            with self.assertRaises(convert_work.ConversionError):
+                self.apply(**close)
+            shutil.rmtree(pair)
+            with self.assertRaises(Denied):
+                self.apply(**reopen)
+            self.assertEqual(self.thread(item)["item"]["status"], "done")
+            self.smoke_pair(key)
+            with patch.object(store, "remove", side_effect=InterruptedError), self.assertRaises(InterruptedError):
+                self.apply(**reopen)
+            self.assertEqual(self.thread(item)["item"]["smoke_refs"], [key])
+            # No reopen retry: a successor must remain visible and be able
+            # to close over the committed generation's outstanding chunks.
+            doing = self.apply(action="doing", item=item, expected_rev=4)
+            self.assertEqual([row["tail_event"] for row in self.catalog()["active"]], [doing["event"]])
+            self.apply(**dict(close, expected_rev=5))
+            chunks = store.read(work_catalog.ACTIVATIONS_QUEUE, "host", cursor=0)["messages"]
+            self.assertTrue(all("removed" in row for row in chunks))
+            self.assertFalse(self.catalog()["stale"])
 
     def test_reopen_refusals(self):
         self.install()

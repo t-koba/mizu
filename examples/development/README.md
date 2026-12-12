@@ -930,7 +930,7 @@ nothing here specially.
   scans native work items and waits, not this queue. For new references
   (including inherited item and independent wait IDs) the driver holds the
   project record lock from pair validation through the work append, including
-  seed activation intent. This lock nests inside the work-action and
+  seed and reopen activation intents. This lock nests inside the work-action and
   publication locks; no remote lookup runs under it. A pair already in
   quarantine fails validation. Admission can still move a checked pair, but
   a concurrent retention scan of this project refuses while the writer holds
@@ -945,25 +945,32 @@ nothing here specially.
   same-status transition, as does clearing a doing wait. Other seed content
   is preserved.
 
-  Create uses the same validated `seed_request` as `append_seed`. Under the
-  project lock it checks `activation_writes`, writes intent chunks, rechecks
-  the complete plan with `recover_activation`, then writes candidate and seed
-  in order. Only recovery proving that seed permits removal of its own chunks.
-  Retry the identical create after interruption, even mid-write or mid-cleanup.
-  A committed seed is compared by queue ID and content without restarting an
-  activation against removed chunks. An exact retry can also index an older
-  uncatalogued active rehearsal seed. Creation never reopens closed work; use `reopen` for an audited done-to-open challenge. `done`
-  and `dropped` retire a stale candidate by writing the checked retirement
-  receipt before removal. Retry the exact close to finish interrupted retirement.
-  `reopen` reactivates the next generation with a new candidate after its
-  done-to-open transition; retry the exact reopen to finish interrupted
-  activation. Aborts are not driver operations. Keep other writers and removers
-  off these queues: the lock serializes driver calls, not generic queue tools.
+  Create and reopen share the ordered activation protocol. Create uses
+  `seed_request`; `reopen` takes `item`, the done `expected_rev` and a
+  nonblank `reason`, inherits smoke IDs and first finishes any interrupted
+  retirement of the old candidate. Under the action lock, `activation_writes`
+  checks the exact request (including the original seed ID for reopen). The
+  driver writes intent chunks, compares the complete `recover_activation`
+  plan, writes the candidate and only then commits the work event. A successor
+  `doing` therefore remains discoverable even if cleanup is interrupted.
 
-  Create and close require the catalog schemas, indexes and worker read grants;
-  create needs candidate and intent writes and intent removal, retirement needs
-  receipt write and candidate removal. Create and close check only the selected item’s
-  bounded evidence; ordinary transitions and exact reads need no catalog access.
+  Retry the identical action. Before commit, authorization and smoke pairs
+  are checked again and matching partial chunks are filled in. After commit,
+  retry against the same tail to finish cleanup without restarting activation.
+  An exact create retry can also index an older uncatalogued active seed;
+  it never reopens closed work. `done` and `dropped` finish outstanding
+  committed chunk cleanup before writing a checked retirement receipt and
+  removing the stale candidate. Retry the exact close after interruption.
+  Cleanup uses `recover_activation(committed_only=True)`: it can restore a
+  verified candidate and remove its chunks, never execute saved work or an
+  abort. Keep other writers and removers off these queues: the lock serializes
+  driver calls, not generic queue tools.
+
+  These actions check only the selected item’s bounded evidence. They require
+  catalog schemas, indexes and worker read grants. Activation needs candidate
+  and intent writes, cleanup needs intent removal, and retirement needs receipt
+  write and candidate removal. Ordinary transitions and exact reads need no
+  catalog access.
 
   From held `doing`, `action="bind"` takes only `item`, exact `expected_rev`,
   `snapshot_id` (64 lowercase hex digits) and optional `reason`. It appends

@@ -252,71 +252,55 @@ def catalog_lookup(store):
     return lambda key: work_view.optional_message(lookup, key)
 
 
-def update_catalog_reopen(store, schema, item, lookup):
-    """Under the action lock, activate a new candidate for a reopened item."""
+def _publish_activation_intent(store, schema, item, lookup, write, seed_event):
+    """Publish ordered chunks then candidate for one exact work request."""
     query = catalog_query(store)
     message = catalog_lookup(store)
     facts = dict(snapshot_lookup=lookup, message_lookup=message)
-    # An exact retry must not leave a second candidate or miss the activation.
-    view = catalog.project_catalog(query, schema, item=item, **facts)
-    if view["incomplete"]:
+    if seed_event is not None:
+        # A stale candidate belongs to the prior generation. An incomplete
+        # intent instead goes through activation_writes' exact retry checks.
+        if catalog.project_catalog(query, schema, item=item, **facts)["stale"]:
+            update_catalog(store, schema, item, lookup)
+    chunks, candidate, event = catalog.activation_writes(
+        query, write, schema, seed_event=seed_event, message_lookup=message)
+    for chunk in chunks:
+        store.append(**chunk, actor=catalog.WORKER)
+    plan = catalog.recover_activation(query, schema, item, **facts)
+    if not plan or plan["writes"] != (*chunks, candidate, event):
         raise ValueError
-    if view["active"]:
-        # The reopened work is already discoverable; the committed tail pins it.
-        # project_catalog already pinned the single id to the work activation.
-        if len(view["active"]) != 1:
-            raise ValueError
-        return
-    # Old generations stay retired; only the current open generation activates.
-    candidate = catalog.existing_candidate_write(query, schema, item, **facts)
     store.append(**candidate, actor=catalog.WORKER)
 
 
-def update_catalog(store, schema, item, lookup, *, seed=None, thread=None):
-    """Under the action lock, activate an exact seed or retire a closed item."""
-    query = catalog_query(store)
+def create_seed(store, schema, item, lookup, seed, thread):
+    guarded = thread is None and seed.get("smoke_refs")
+    with project_record_lock(store.root) if guarded else nullcontext():
+        _, write = work_writer.seed_request(
+            schema, **seed, root=store.root, committed=thread["events"][0] if thread else None)
+        if thread is None:
+            _publish_activation_intent(store, schema, item, lookup, write, None)
+        committed = store.append(**write, actor=catalog.WORKER)
+    active = not thread or thread["item"]["status"] not in work_view.TERMINAL
+    update_catalog(store, schema, item, lookup, active=active, retry=bool(thread))
+    return committed
 
-    message = catalog_lookup(store)
-    facts = dict(snapshot_lookup=lookup, message_lookup=message)
-    committed = None
-    if seed is not None:
-        # Validate before publishing any activation intent. Keep its dependent
-        # writes together through the work commit, not the cleanup below.
-        guarded = thread is None and seed.get("smoke_refs")
-        with project_record_lock(store.root) if guarded else nullcontext():
-            _, write = work_writer.seed_request(
-                schema, **seed, root=store.root, committed=thread["events"][0] if thread else None)
-            if thread is None:
-                chunks, candidate, event = catalog.activation_writes(query, write, schema, message_lookup=message)
-                for chunk in chunks:
-                    store.append(**chunk, actor=catalog.WORKER)
-                plan = catalog.recover_activation(query, schema, item, **facts)
-                if not plan or plan["writes"] != (*chunks, candidate, event):
-                    raise ValueError
-                store.append(**candidate, actor=catalog.WORKER)
-            # QueueStore compares the complete immutable request even on retries.
-            committed = store.append(**write, actor=catalog.WORKER)
-    plan = catalog.recover_activation(query, schema, item, **facts)
+
+def update_catalog(store, schema, item, lookup, *, active=False, retry=False):
+    """Finish only proven commits, then retire closed work under the action lock."""
+    query = catalog_query(store)
+    facts = dict(snapshot_lookup=lookup, message_lookup=catalog_lookup(store))
+    plan = catalog.recover_activation(query, schema, item, committed_only=True, **facts)
     if plan:
-        # Never execute a saved work write or an abort cleanup here.
-        event_id = work_writer._message_id(item)
-        candidate_id = catalog.catalog_id(item, event_id)
-        owned = {catalog.activation_chunk_id(candidate_id, event_id, part)
-                 for part in range(catalog.MAX_PARTS)}
-        if not plan["remove"] or any(row["id"] not in owned for row in plan["remove"]):
-            raise ValueError
-        for write in plan["writes"]:
-            if write["queue"] != catalog.QUEUE or write["id"] != candidate_id:
-                raise ValueError
-            store.append(**write, actor=catalog.WORKER)
+        for entry in plan["writes"]:
+            store.append(**entry, actor=catalog.WORKER)
         for removal in plan["remove"]:
             store.remove(removal["id"], catalog.WORKER)
-    if seed is not None and (not thread or thread["item"]["status"] not in work_view.TERMINAL):
-        if thread and not plan:
-            # A seed committed before catalog integration may lack a candidate.
+    if active:
+        if retry and not plan:
+            # Older committed work may predate catalog integration.
             candidate = catalog.existing_candidate_write(query, schema, item, **facts)
             store.append(**candidate, actor=catalog.WORKER)
-        return committed
+        return
     view = catalog.project_catalog(query, schema, item=item, **facts)
     if view["active"] or view["incomplete"]:
         raise ValueError
@@ -324,7 +308,6 @@ def update_catalog(store, schema, item, lookup, *, seed=None, thread=None):
         receipt = catalog.retirement_write(query, schema, item, **facts)
         store.append(**receipt, actor=catalog.WORKER)
         store.remove(receipt["body"]["candidate"], catalog.WORKER)
-    return committed
 
 
 LIST_ACTIONS = ("discover", "ready")
@@ -763,20 +746,23 @@ def list_page(driver, pin, start, size, summary, rows, total):
     raise ValueError
 
 
-def event_queue(store, current, request, *, retirement=False):
+def event_queue(store, current, request, *, retirement=False, activate=None):
     """Guard only the writer's final append, not proof or target lookups."""
     item = validate_refs(request.get("smoke_refs", current.get("smoke_refs", [])))
     wait = validate_refs(request.get("wait_smoke_refs", []))
-    if not item and not wait:
+    guarded = item or wait
+    if not guarded and not activate:
         return store
 
-    def append(*args, **kwargs):
-        with project_record_lock(store.root):
+    def append(queue, body, actor, **kwargs):
+        with project_record_lock(store.root) if guarded else nullcontext():
             # Retirement writes only a completion; the item IDs remain history.
             if not retirement:
                 require_pairs(store.root, item)
             require_pairs(store.root, wait)
-            return store.append(*args, **kwargs)
+            if activate:
+                activate(dict(queue=queue, body=body, id=kwargs["id"], refs=kwargs["refs"]))
+            return store.append(queue, body, actor, **kwargs)
 
     return SimpleNamespace(message=store.message, append=append)
 
@@ -840,15 +826,6 @@ def apply(store, schema, actor, request, *, snapshots=None, config=None, observa
         key = convert_work.text_field(request["idempotency_key"], "key", limit=128)
         title = convert_work.text_field(request["title"], "title", limit=convert_work.MAX_TITLE)
         item = work_writer._item_id(actor, key)
-    elif action == "reopen":
-        fields = {"action", "item", "expected_rev", "reason"}
-        item = request["item"]
-        if (set(request) - fields
-                or not convert_work.ITEM_ID.fullmatch(item)):
-            raise ValueError
-        # Fall through to the shared tail handling below with the same item.
-        # Mark the request as validated to skip the generic field block.
-        fields = None
     else:
         fields = {"action", "item", "expected_rev", "reason"}
         if action in ("doing", "open", "bind", "blocked", "done", "dropped"):
@@ -873,13 +850,11 @@ def apply(store, schema, actor, request, *, snapshots=None, config=None, observa
                                 {"snapshot_id", "checks"}):
                 raise ValueError
             fields.update(selector)
-        else:
+        elif action != "reopen":
             raise ValueError
-        if fields is not None:
-            if (set(request) - fields
-                    or not convert_work.ITEM_ID.fullmatch(request["item"])):
-                raise ValueError
-            item = request["item"]
+        if set(request) - fields or not convert_work.ITEM_ID.fullmatch(request["item"]):
+            raise ValueError
+        item = request["item"]
         # Evidence pins do not append to the work thread.
         if request.get("expected_rev") == work_view.MAX_REVISIONS:
             if action == "dropped" and "smoke_refs" not in request:
@@ -955,25 +930,22 @@ def apply(store, schema, actor, request, *, snapshots=None, config=None, observa
                         raise ValueError
             update_catalog(store, schema, item, lookup)
             return dict(item=item, rev=body["rev"], status=action, event=row["id"])
-    if action == "reopen" and thread and thread["item"]["status"] == "open":
-        # Deterministic retry: the exact done-to-open transition already committed.
-        if len(thread["events"]) >= 2:
-            row, body = thread["events"][-1]
-            prev_row, prev_body = thread["events"][-2]
-            if (body["status"] == "open" and prev_body["status"] == "done"
-                    and type(request.get("expected_rev")) is int
-                    and request["expected_rev"] == prev_body["rev"]
-                    and request.get("reason") == body.get("reason")
-                    and body["rev"] == prev_body["rev"] + 1
-                    and body["kind"] == "transition"):
-                update_catalog_reopen(store, schema, item, lookup)
-                return dict(item=item, rev=body["rev"], status="open", event=row["id"])
+    if action == "reopen" and thread and len(thread["events"]) >= 2:
+        # Replay proved the transition. Match the exact live operation before
+        # repairing its catalog, without revalidating expired smoke pairs.
+        (previous, done), (row, body) = thread["events"][-2:]
+        if (done["status"] == "done" and body["status"] == "open" and body["kind"] == "transition"
+                and type(request.get("expected_rev")) is int and request["expected_rev"] == done["rev"]
+                and request.get("reason") == body.get("reason") and row["refs"] == [previous["id"]]
+                and row["id"] == work_writer._message_id(item, done["rev"] + 1, "transition")):
+            update_catalog(store, schema, item, lookup, active=True, retry=True)
+            return dict(item=item, rev=body["rev"], status="open", event=row["id"])
     if action == "resolve" and thread:
         result = resolve(store, schema, request, thread, query, snapshots, facts)
     elif action == "create":
         seed = dict(actor=actor, idempotency_key=key, title=title, description=request.get("description"),
                     origin=request.get("origin"), scope=request.get("scope"), smoke_refs=request.get("smoke_refs"))
-        result = {"message": update_catalog(store, schema, item, lookup, seed=seed, thread=thread)}
+        result = {"message": create_seed(store, schema, item, lookup, seed, thread)}
     else:
         if not thread:
             raise ValueError
@@ -1011,9 +983,13 @@ def apply(store, schema, actor, request, *, snapshots=None, config=None, observa
         elif overlay and action != "wait":
             raise ValueError
         retirement = action == "dropped" and current["rev"] == work_view.MAX_REVISIONS
+
+        def activate(write):
+            _publish_activation_intent(store, schema, item, lookup, write, thread["events"][0][0]["id"])
+
         # An overlay retry compares the committed event, even after expiry.
         queue = store if overlay and action == "wait" else event_queue(
-            store, current, request, retirement=retirement)
+            store, current, request, retirement=retirement, activate=activate if action == "reopen" else None)
         if "smoke_refs" in request:
             tail["smoke_refs"] = request["smoke_refs"]
         if action == "done":
@@ -1113,12 +1089,8 @@ def apply(store, schema, actor, request, *, snapshots=None, config=None, observa
             append = work_writer.append_retirement if retirement else work_writer.append_drop
             result = append(queue, schema, **tail)
         elif action == "reopen":
-            # A completion can commit before its catalog retirement. Finish
-            # that generation while the done tail still proves it stale.
-            if current["status"] == "done":
-                update_catalog(store, schema, item, lookup)
             result = work_writer.append_reopen(queue, schema, **tail)
-            update_catalog_reopen(store, schema, item, lookup)
+            update_catalog(store, schema, item, lookup, active=True)
         else:
             if action == "doing":
                 require_capacity(store, schema, actor, config, lookup, current)

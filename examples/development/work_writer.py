@@ -478,8 +478,8 @@ def append_reopen(queue, schema: dict, *, previous: dict,
     work_view.checked_body({"body": body}, schema)
     work_view.check_immutable_fields(previous, body, has_description=True)
     work_view.check_event_scope(previous, body, "transition")
-    work_view.check_live_transition(previous, {"author": "role:" + actor}, body)
     work_view.check_transition_effect(previous, body)
+    work_view.check_live_transition(previous, {"author": "role:" + actor}, body)
     work_view.checked_delivery_binding(previous, body, snapshot_lookup=None,
                                        is_reopening=True, author="role:" + actor)
     message = _append_after_tail(

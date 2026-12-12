@@ -1033,12 +1033,14 @@ def _catalog_evidence(queue_query, schema, item, limit, page_limit, *, live_only
 def recover_activation(queue_query: QueueQuery, schema: dict, item: str, *,
                        limit: int = 64, page_limit: int = MAX_PAGES,
                        snapshot_lookup: FactLookup | None = None,
-                       message_lookup: FactLookup | None = None) -> dict | None:
+                       message_lookup: FactLookup | None = None,
+                       committed_only: bool = False) -> dict | None:
     """Recover exact activation writes or resume cleanup for one serialized item.
 
     A live abort receipt permits only staged removals, never activation writes.
     Otherwise recover the exact ordered writes or, after verifying the exact work
     event, a missing candidate if needed and the remaining chunk removals.
+    With committed_only, refuse aborts and uncommitted plans.
     Return None when neither a live intent nor abort receipt remains.
     """
     _check_id(item, ITEM_ID, "item")
@@ -1051,6 +1053,8 @@ def recover_activation(queue_query: QueueQuery, schema: dict, item: str, *,
     group = groups.get(item)
     candidates = list(_candidates(queue_query, item, limit, page_limit))
     if receipt is not None:
+        if committed_only:
+            raise ConversionError("activation abort requires separate cleanup")
         return _abort_cleanup(queue_query, schema, receipt, group, candidates, **facts)
     live_candidate = None
     for entry in candidates:
@@ -1083,6 +1087,8 @@ def recover_activation(queue_query: QueueQuery, schema: dict, item: str, *,
     if live_candidate is not None and live_candidate != {"id": candidate["id"], **candidate["body"]}:
         raise ConversionError("activation intent conflicts with the live catalog candidate")
     if not verified:
+        if committed_only:
+            raise ConversionError("activation work has not committed")
         return {"writes": (*chunks, candidate, work), "remove": None}
     return {"writes": (candidate,) if live_candidate is None else (), "remove": _chunk_removals(group)}
 
