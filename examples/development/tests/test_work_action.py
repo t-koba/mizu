@@ -1,0 +1,88 @@
+"""Real host driver_call against a disposable project and separate install."""
+from pathlib import Path
+import shutil
+import sys
+from unittest.mock import patch
+
+DEV = Path(__file__).resolve().parents[1]
+ROOT = DEV.parents[1]
+with patch.object(sys, "path", [str(ROOT / "tests"), str(DEV), *sys.path]):
+    from support import DevelopmentWorkFixture
+    import convert_work
+    import work_view
+    import work_writer
+
+from mizu.config import load
+from mizu.errors import Denied
+from mizu.kernel.queue_query import query_queue
+from mizu.project import Project
+
+CREATE = dict(action="create", title="Test", idempotency_key="one")
+
+
+class WorkAction(DevelopmentWorkFixture):
+    def setUp(self):
+        super().setUp()
+        install = self.root / "release"
+        for path in (ROOT / "src", DEV):
+            shutil.copytree(path, install / path.relative_to(ROOT),
+                            ignore=shutil.ignore_patterns("__pycache__", "tests"))
+        fragment = (DEV / "work_action.toml").read_text().replace(
+            "/usr/bin/python3", Path(sys.executable).as_posix()).replace("/opt/mizu/release", install.as_posix())
+        self.file.write_text(self.file.read_text().replace(
+            '"work_items_read", "work_items_create"', '"work_items_read", "work_items_create", "driver_tools"', 1)
+            + fragment)
+        self.config = load(self.file)
+        self.project = Project(self.config, self.project.name)
+        self.ctx = self.context()
+        (self.ctx.run_dir / "work_writer.py").write_text("raise AssertionError\n")
+
+    def call(self, **request):
+        return self.ctx.handle("driver_call", {"driver": "work_action", "request": request})
+
+    def messages(self):
+        return self.project.kernel_queues.read("work", "host", cursor=0)["messages"]
+
+    def test_actions(self):
+        seed = self.call(**CREATE)
+        self.assertEqual(self.call(**CREATE), seed)
+        item = seed["item"]
+        doing = self.call(action="doing", item=item, expected_rev=1)
+        opened = self.call(action="open", item=item, expected_rev=2, reason="release")
+        rows = self.messages()
+        self.assertEqual([row["id"] for row in rows], [seed["event"], doing["event"], opened["event"]])
+        self.assertEqual(rows[-1]["refs"], [doing["event"]])
+        self.assertEqual((opened["status"], opened["rev"]), ("open", 3))
+        for bad in ({**CREATE, "title": "conflict"}, {**CREATE, "reason": "extra"},
+                    dict(action="doing", item=item, expected_rev=1), dict(action="doing")):
+            with self.assertRaises(Denied):
+                self.call(**bad)
+        self.assertEqual(self.messages(), rows)
+
+    def test_wait_overlay_blocks_transition_at_same_revision(self):
+        store = self.project.kernel_queues
+        schema = convert_work.declaration()
+        item = self.call(**CREATE)["item"]
+        doing = self.call(action="doing", item=item, expected_rev=1)
+        thread = work_view.project_thread(
+            lambda args: query_queue(store, actor="role:worker", **args), item, schema)
+        work_writer.append_wait(store, schema, previous=thread["item"], actor="worker",
+                                previous_event_id=doing["event"], expected_rev=2,
+                                wait={"kind": "deadline", "at": "2040-01-01T00:00:00+00:00"})
+        before = self.messages()
+        with self.assertRaises(Denied):
+            self.call(action="open", item=item, expected_rev=2)
+        self.assertEqual(self.messages(), before)
+
+    def test_rechecks_deployment_policy_and_acl(self):
+        text = self.file.read_text()
+        start = text.index("[queues.work]")
+        for old, new in [('generic_write = false', 'generic_write = true'),
+                         ('write = ["role:worker", "host", "operator"]', 'write = ["host"]')]:
+            changed = text[:start] + text[start:].replace(old, new, 1)
+            self.assertNotEqual(text, changed)
+            self.file.write_text(changed)
+            load(self.file)
+            with self.assertRaises(Denied):
+                self.call(**CREATE)
+            self.assertEqual(self.messages(), [])

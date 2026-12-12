@@ -1,0 +1,28 @@
+# Opt in only in a disposable deployment. Pin both paths to reviewed installs.
+[drivers.work_action]
+command = ["/usr/bin/python3", "-I", "-S", "/opt/mizu/release/examples/development/work_action.py"]
+timeout_seconds = 15
+max_bytes = 65536
+[drivers.work_action.tool]
+roles = ["worker"]
+description = "Experimental work queue only. create requires title and idempotency_key; doing/open require item and expected_rev, optional reason. Not native work state."
+[drivers.work_action.tool.request_schema]
+type = "object"
+required = ["action"]
+additionalProperties = false
+[drivers.work_action.tool.request_schema.properties]
+action = {type="string", enum=["create", "doing", "open"], maxLength=6}
+title = {type="string", minLength=1, maxLength=200}
+idempotency_key = {type="string", minLength=1, maxLength=128}
+item = {type="string", minLength=35, maxLength=35}
+expected_rev = {type="integer", minimum=1, maximum=255}
+reason = {type="string", minLength=1, maxLength=4000}
+[drivers.work_action.tool.response_schema]
+type = "object"
+required = ["item", "rev", "status", "event"]
+additionalProperties = false
+[drivers.work_action.tool.response_schema.properties]
+item = {type="string", minLength=35, maxLength=35}
+rev = {type="integer", minimum=1, maximum=256}
+status = {type="string", enum=["doing", "open"], maxLength=5}
+event = {type="string", minLength=32, maxLength=32}

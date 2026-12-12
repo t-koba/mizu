@@ -74,7 +74,7 @@ nothing here specially.
   1-256 in both shipped declarations, preserving the current lifecycle ceiling.
   The `work` queue declares `generic_write = false`, so generic `queue_write`
   to `work` is refused; native work tools remain the current authority and
-  userland writer wiring and cutover are not established.
+  the opt-in `work_action` rehearsal does not switch authority.
   Live `work_lineage` edges have no age expiry and allow only host/operator
   removal. Each edge's kernel refs pin its exact endpoint work events, keeping
   a removed-edge tombstone visible while those endpoint identities remain;
@@ -543,6 +543,35 @@ nothing here specially.
   use caller ids chosen for idempotent retries, change no runtime authority
   and are not product commands. `--dry-run` prints planned messages without
   appending; mixing the two modes' options fails closed.
+- `work_action.toml` is an **opt-in rehearsal in a disposable deployment**,
+  not a cutover. Never mix its real queue writes (and possible wakes) with
+  operational data or conversion. Native work tools remain authoritative;
+  this driver neither reads nor updates the native work store or catalog.
+  The operator installs a reviewed immutable release outside all workspaces,
+  preserving sibling `src/` and `examples/development/`, copies the fragment
+  into host configuration with absolute paths to trusted Python and the
+  installed script (`-I -S`, no cwd/project imports), grants `driver_tools`
+  to `worker` and uses the `queues.toml` work declaration here. No shipped
+  configuration includes this fragment.
+
+  Call `mizu_driver_work_action` via `driver_call` only. The script trusts the
+  host, not a standalone caller, to supply context and enforce the 65,536-byte
+  envelope and 15-second timeout. It rechecks worker, configured project root,
+  work schema, item index and `generic_write=false`. QueueStore checks role
+  ACLs. A project lock serializes driver replay and append. `project_thread`
+  reads the exact indexed item (up to 64 pages); only ordinary live open/doing
+  histories qualify, never archives, waits, delivery bindings or completions.
+
+  Request `action="create"` requires nonblank `title` (1–200 characters)
+  and `idempotency_key` (1–128); `action="doing"` or `"open"` requires
+  `item` (`wi_` plus 32 lowercase hex digits), `expected_rev` (1–255) and
+  optionally nonblank `reason` (1–4000). No other fields. The receipt
+  `{item, rev, status, event}` identifies the committed queue message, not
+  proof of current state. Exact create retries return the seed receipt;
+  changed content conflicts. Stale transitions fail, including retries after
+  success. Invalid requests and replay failures are denied. Failure, timeout
+  or cancellation is not rollback: inspect the exact queue thread before
+  retrying; never advance the expected revision blindly.
 - `work_writer.py` is the first live-writer slice. `append_seed(queue, schema,
   actor=..., idempotency_key=..., title=..., ...)` validates a new seed with
   the converter's rules, derives the same actor-scoped item identity as the
