@@ -1997,6 +1997,38 @@ print((root / 'response').read_text())
         with self.assertRaises(ValueError):
             self.apply(**dict(reopen, reason="different"))
 
+    def test_reopen_interrupted_retirement_converges(self):
+        # Interrupted retirement after done must not strand the old candidate:
+        # the next reopen retires it first, then reactivates exactly once.
+        self.install()
+        self.enable_reopen(attest=True)
+        item = self.apply(**CREATE)["item"]
+        self.apply(action="doing", item=item, expected_rev=1)
+        with patch.object(work_action, "update_catalog", side_effect=RuntimeError), self.assertRaises(RuntimeError):
+            self.apply(action="done", item=item, expected_rev=2, evidence=dict(statement="checked"))
+        self.assertEqual([row["item"] for row in self.catalog()["stale"]], [item])
+        reopen = dict(action="reopen", item=item, expected_rev=3, reason="recheck")
+        with patch.object(work_action, "update_catalog_reopen", side_effect=RuntimeError), self.assertRaises(RuntimeError):
+            self.apply(**reopen)
+        self.assertEqual(self.thread(item)["item"]["status"], "open")
+        # Revoked authority must not repair the catalog on retry.
+        rows = self.messages()
+        text = self.file.read_text()
+        self.file.write_text(text.replace('reopen_roles = ["worker"]', 'reopen_roles = []'))
+        self.config = load(self.file)
+        self.project = Project(self.config, self.project.name)
+        with self.assertRaises(Denied):
+            self.apply(**reopen)
+        self.assertEqual(self.messages(), rows)
+        self.enable_reopen(attest=True)
+        self.assertEqual(self.catalog()["active"], [])
+        result = self.apply(**reopen)
+        self.assertEqual((result["status"], result["rev"]), ("open", 4))
+        catalog = self.catalog()
+        self.assertEqual([row["tail_event"] for row in catalog["active"]], [result["event"]])
+        self.assertEqual((catalog["stale"], catalog["incomplete"]), ([], []))
+        self.assertEqual(self.messages(), rows)
+
     def test_reopen_refusals(self):
         self.install()
         self.enable_reopen(attest=True)

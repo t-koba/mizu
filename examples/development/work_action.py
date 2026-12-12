@@ -259,11 +259,14 @@ def update_catalog_reopen(store, schema, item, lookup):
     facts = dict(snapshot_lookup=lookup, message_lookup=message)
     # An exact retry must not leave a second candidate or miss the activation.
     view = catalog.project_catalog(query, schema, item=item, **facts)
-    if view["active"]:
-        # The reopened work is already discoverable; the committed tail pins it.
-        return
     if view["incomplete"]:
         raise ValueError
+    if view["active"]:
+        # The reopened work is already discoverable; the committed tail pins it.
+        # project_catalog already pinned the single id to the work activation.
+        if len(view["active"]) != 1:
+            raise ValueError
+        return
     # Old generations stay retired; only the current open generation activates.
     candidate = catalog.existing_candidate_write(query, schema, item, **facts)
     store.append(**candidate, actor=catalog.WORKER)
@@ -888,6 +891,12 @@ def apply(store, schema, actor, request, *, snapshots=None, config=None, observa
     if action in ("create", "reopen", "done", "dropped"):
         catalog_access(store, "role:" + actor, creating=action in ("create", "reopen"))
 
+    if action == "reopen":
+        if config is None or "work_items_reopen" not in config.roles[actor].capabilities:
+            raise Denied("Role has no capability: work_items_reopen")
+        if actor not in config.completion_evidence.reopen_roles:
+            raise Denied("Role is not allowed by completion_evidence.reopen_roles")
+
     if actor != "worker":
         raise ValueError
     if action == "resolve":
@@ -1104,10 +1113,10 @@ def apply(store, schema, actor, request, *, snapshots=None, config=None, observa
             append = work_writer.append_retirement if retirement else work_writer.append_drop
             result = append(queue, schema, **tail)
         elif action == "reopen":
-            if config is None or "work_items_reopen" not in config.roles["worker"].capabilities:
-                raise Denied("Role has no capability: work_items_reopen")
-            if "worker" not in config.completion_evidence.reopen_roles:
-                raise Denied("Role is not allowed by completion_evidence.reopen_roles")
+            # A completion can commit before its catalog retirement. Finish
+            # that generation while the done tail still proves it stale.
+            if current["status"] == "done":
+                update_catalog(store, schema, item, lookup)
             result = work_writer.append_reopen(queue, schema, **tail)
             update_catalog_reopen(store, schema, item, lookup)
         else:
