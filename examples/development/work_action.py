@@ -30,15 +30,23 @@ def live_thread(store, schema, actor, item, *, creating):
     thread = work_view.project_thread(query, item, schema)
     if thread:
         current = thread["item"]
-        if (thread["seal_event"]
-                or current.get("wait") or current["rev"] != len(thread["events"])):
+        if thread["seal_event"] or current["rev"] != len(thread["events"]):
             raise ValueError
+        previous_status = None
         for row, body in thread["events"]:
+            if body["status"] == "blocked":
+                wait = work_view.parsed_wait(body.get("wait"), schema)
+                if (previous_status != "doing" or wait.get("kind") != "deadline"
+                        or work_writer._normalized_wait(wait) != wait):
+                    raise ValueError
+            elif "wait" in body:
+                raise ValueError
+            previous_status = body["status"]
             closed_seed_retry = (creating and body["rev"] == current["rev"]
                                  and body["status"] == "dropped")
             if (body["kind"] not in ("item", "transition")
-                    or (body["status"] not in ("open", "doing") and not closed_seed_retry)
-                    or body.get("wait") or work_view.delivery_value(body) is not None
+                    or (body["status"] not in ("open", "doing", "blocked") and not closed_seed_retry)
+                    or work_view.delivery_value(body) is not None
                     or row["id"] != work_writer._message_id(item, body["rev"], body["kind"])):
                 raise ValueError
     return thread
@@ -56,6 +64,10 @@ def apply(store, schema, actor, request):
         fields = {"action", "item", "expected_rev", "reason"}
         if action in ("doing", "open"):
             fields.add("scope")
+        elif action == "blocked":
+            fields.add("deadline")
+            if "deadline" not in request:
+                raise ValueError
         elif action != "dropped":
             raise ValueError
         if (set(request) - fields
@@ -76,7 +88,12 @@ def apply(store, schema, actor, request):
             raise ValueError
         tail = dict(actor=actor, previous=current, previous_event_id=thread["events"][-1][0]["id"],
                     expected_rev=current["rev"], reason=request.get("reason"))
-        if action == "dropped":
+        if action == "blocked":
+            result = work_writer.append_blocked(
+                store, schema, **tail, wait={"kind": "deadline", "at": request["deadline"]})
+        elif action == "dropped":
+            if current["status"] == "blocked":
+                raise ValueError
             result = work_writer.append_drop(store, schema, **tail)
         else:
             result = work_writer.append_transition(store, schema, **tail, status=action,

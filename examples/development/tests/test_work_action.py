@@ -119,6 +119,41 @@ class WorkAction(DevelopmentWorkFixture):
             lambda args: query_queue(self.project.kernel_queues, actor="role:worker", **args),
             item, convert_work.declaration())
 
+    def test_inline_deadline(self):
+        self.install()
+        create = dict(CREATE, description="details", origin="request", scope="α")
+        seed = self.apply(**create)
+        item = seed["item"]
+        doing = self.apply(action="doing", item=item, expected_rev=1)
+        original = self.thread(item)["item"]
+        block = dict(action="blocked", item=item, expected_rev=2, reason="pause",
+                     deadline="2040-01-01T09:00:00.999+09:00")
+        before = self.messages()
+        for bad in (dict(block, deadline="2040-01-01T09:00:00"), dict(block, deadline="bad"),
+                    dict(block, scope="β"), dict(block, action="open"), dict(block, expected_rev=1),
+                    dict(action="blocked", item=item, expected_rev=2)):
+            with self.subTest(request=bad), self.assertRaises((ValueError, convert_work.ConversionError)):
+                self.apply(**bad)
+        self.assertEqual(self.messages(), before)
+        receipt = self.call(**block)
+        rows = self.messages()
+        self.assertEqual(receipt, dict(item=item, rev=3, status="blocked", event=rows[-1]["id"]))
+        self.assertEqual(rows[-1]["refs"], [doing["event"]])
+        current = self.thread(item)["item"]
+        self.assertEqual(current["wait"], dict(kind="deadline", at="2040-01-01T09:00:00+09:00"))
+        self.assertEqual(current["reason"], "pause")
+        self.assertEqual(self.apply(**create), seed)
+        with self.assertRaises(Denied):
+            self.call(**block)
+        self.assertEqual(self.messages(), rows)
+        self.call(action="doing", item=item, expected_rev=3)
+        self.apply(**dict(block, expected_rev=4))
+        self.apply(action="open", item=item, expected_rev=5)
+        resumed = self.thread(item)["item"]
+        self.assertEqual((resumed["status"], resumed["rev"], resumed.get("wait")), ("open", 6, None))
+        for field in ("title", "body", "origin", "scope"):
+            self.assertEqual(resumed[field], original[field])
+
     def test_wait_overlay_blocks_transition_at_same_revision(self):
         store = self.project.kernel_queues
         schema = convert_work.declaration()

@@ -560,7 +560,9 @@ nothing here specially.
   work schema, item index and `generic_write=false`. QueueStore checks role
   ACLs. A project lock serializes driver replay and append. `project_thread`
   reads the exact indexed item (up to 64 pages); only ordinary live open/doing
-  histories qualify, never archives, waits, delivery bindings or prior closures.
+  histories with optional inline blocked deadlines qualify. Archives, wait
+  overlays, other wait kinds, delivery bindings and completion proofs are
+  unsupported.
 
   Request `action="create"` requires nonblank `title` (1–200 characters)
   and `idempotency_key` (1–128). Optional nonblank strings: `description`
@@ -569,7 +571,15 @@ nothing here specially.
   `expected_rev` (1–255). It accepts `scope` and nonblank `reason` (1–4000).
   Omitted scope preserves the current value. Adding or changing scope requires
   a reason; keeping the same status requires a scope change. Other seed
-  content is preserved. `action="dropped"` requires `item`, the exact
+  content is preserved.
+
+  From held `doing`, `action="blocked"` requires `item`, `expected_rev` and
+  `deadline` (timezone-aware ISO timestamp, up to 64 characters, e.g.
+  `2040-01-01T09:00:00+09:00`), with optional `reason` but no `scope`.
+  One transition records the deadline inline at whole-second precision
+  (fraction discarded, offset retained). This schedules no wake. Explicit
+  `doing` or `open` clears the wait even before the deadline, without claiming
+  resolution. From `doing` or `open`, `action="dropped"` requires `item`, the exact
   `expected_rev` and a nonblank `reason` with the same bounds. It accepts no
   `scope` and closes the item in one transition, preserving accepted scope
   and seed content. `chain-seal-v1` and
