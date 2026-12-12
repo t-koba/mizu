@@ -1,7 +1,7 @@
 """Plan one exact worker-authored scope revision without queue I/O."""
 from __future__ import annotations
 
-from convert_work import (CHAIN_SEAL_REASON, WAIT_RESOLUTION_REASON, ConversionError,
+from convert_work import (RESERVED_TRANSITION_REASONS, ConversionError,
                           ITEM_ID, MAX_REVISIONS, MAX_TEXT, MESSAGE_ID)
 from work_transitions import WORKER, transition_body
 
@@ -42,7 +42,7 @@ def plan_scope_revision(thread: object, *, expected_rev: int, event_id: str,
         reason.encode("utf-8")
     except UnicodeError:
         raise ConversionError("scope revision text must be UTF-8") from None
-    if reason in (WAIT_RESOLUTION_REASON, CHAIN_SEAL_REASON):
+    if reason in RESERVED_TRANSITION_REASONS:
         raise ConversionError("scope revision reason is reserved for protocol use")
     if scope == current.get("scope"):
         raise ConversionError("scope revision does not change the accepted value")

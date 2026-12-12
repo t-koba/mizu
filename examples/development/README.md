@@ -565,7 +565,8 @@ nothing here specially.
   Request `action="create"` requires nonblank `title` (1–200 characters)
   and `idempotency_key` (1–128); `action="doing"` or `"open"` requires
   `item` (`wi_` plus 32 lowercase hex digits), `expected_rev` (1–255) and
-  optionally nonblank `reason` (1–4000). No other fields. The receipt
+  optionally nonblank `reason` (1–4000). `chain-seal-v1` and
+  `mizu:wait-resolution-v1` are reserved for protocol events. No other fields. The receipt
   `{item, rev, status, event}` identifies the committed queue message, not
   proof of current state. Exact create retries return the seed receipt;
   changed content conflicts. Stale transitions fail, including retries after

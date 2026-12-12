@@ -47,6 +47,9 @@ class WorkAction(DevelopmentWorkFixture):
         seed = self.call(**CREATE)
         self.assertEqual(self.call(**CREATE), seed)
         item = seed["item"]
+        for marker in convert_work.RESERVED_TRANSITION_REASONS:
+            with self.subTest(marker=marker), self.assertRaises(Denied):
+                self.call(action="doing", item=item, expected_rev=1, reason=marker)
         doing = self.call(action="doing", item=item, expected_rev=1)
         opened = self.call(action="open", item=item, expected_rev=2, reason="release")
         rows = self.messages()

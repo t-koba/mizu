@@ -43,6 +43,7 @@ from convert_work import (
     MAX_REVISIONS,
     MAX_WAIT_BYTES,
     MESSAGE_ID,
+    RESERVED_TRANSITION_REASONS,
     WAIT_RESOLUTION_REASON,
     ConversionError,
     canonical,
@@ -140,6 +141,8 @@ def _committed_timestamp(message: dict) -> str:
 def _checked_reason(reason: str | None) -> str | None:
     if reason is None:
         return None
+    if reason in RESERVED_TRANSITION_REASONS:
+        raise ConversionError("reserved work-item reason")
     return text_field(reason, "work-item reason")
 
 
