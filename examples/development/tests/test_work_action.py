@@ -71,7 +71,6 @@ class WorkAction(DevelopmentWorkFixture):
         self.call(action="doing", item=item, expected_rev=2)
         revise = dict(action="doing", item=item, expected_rev=3, scope="γ", reason="narrow")
         self.call(**revise)
-        self.assertEqual(self.call(**create), seed)
         rows = self.messages()
         self.assertEqual([row["body"]["scope"] for row in rows], ["α", "β", "β", "γ"])
         current = self.thread(item)["item"]
@@ -84,6 +83,26 @@ class WorkAction(DevelopmentWorkFixture):
             with self.subTest(request=bad), self.assertRaises(Denied):
                 self.call(**bad)
         self.assertEqual(self.messages(), rows)
+
+        drop = dict(action="dropped", item=item, expected_rev=4, reason="superseded")
+        for bad in (dict(action="dropped", item=item, expected_rev=4),
+                    dict(drop, scope="δ"), dict(drop, expected_rev=3)):
+            with self.subTest(request=bad), self.assertRaises(Denied):
+                self.call(**bad)
+        self.assertEqual(self.messages(), rows)
+        receipt = self.call(**drop)
+        closed = self.messages()
+        self.assertEqual(len(closed), 5)
+        self.assertEqual(closed[-1]["refs"], [rows[-1]["id"]])
+        self.assertEqual(receipt, dict(item=item, rev=5, status="dropped", event=closed[-1]["id"]))
+        final = self.thread(item)["item"]
+        self.assertEqual((final["rev"], final["status"], final["reason"]), (5, "dropped", drop["reason"]))
+        for field in ("title", "body", "origin", "scope"):
+            self.assertEqual(final[field], current[field])
+        self.assertEqual(self.call(**create), seed)
+        with self.assertRaises(Denied):
+            self.call(action="open", item=item, expected_rev=5)
+        self.assertEqual(self.messages(), closed)
 
     def thread(self, item):
         return work_view.project_thread(
@@ -102,6 +121,8 @@ class WorkAction(DevelopmentWorkFixture):
         before = self.messages()
         with self.assertRaises(Denied):
             self.call(action="open", item=item, expected_rev=2)
+        with self.assertRaises(Denied):
+            self.call(action="dropped", item=item, expected_rev=2, reason="obsolete")
         self.assertEqual(self.messages(), before)
 
     def test_rechecks_deployment_policy_and_acl(self):

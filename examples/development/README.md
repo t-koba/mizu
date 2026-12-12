@@ -560,7 +560,7 @@ nothing here specially.
   work schema, item index and `generic_write=false`. QueueStore checks role
   ACLs. A project lock serializes driver replay and append. `project_thread`
   reads the exact indexed item (up to 64 pages); only ordinary live open/doing
-  histories qualify, never archives, waits, delivery bindings or completions.
+  histories qualify, never archives, waits, delivery bindings or prior closures.
 
   Request `action="create"` requires nonblank `title` (1–200 characters)
   and `idempotency_key` (1–128). Optional nonblank strings: `description`
@@ -569,10 +569,14 @@ nothing here specially.
   `expected_rev` (1–255). It accepts `scope` and nonblank `reason` (1–4000).
   Omitted scope preserves the current value. Adding or changing scope requires
   a reason; keeping the same status requires a scope change. Other seed
-  content is preserved. `chain-seal-v1` and
+  content is preserved. `action="dropped"` requires `item`, the exact
+  `expected_rev` and a nonblank `reason` with the same bounds. It accepts no
+  `scope` and closes the item in one transition, preserving accepted scope
+  and seed content. `chain-seal-v1` and
   `mizu:wait-resolution-v1` are reserved for protocol events. No other fields. The receipt
   `{item, rev, status, event}` identifies the committed queue message, not
-  proof of current state. Exact create retries return the seed receipt;
+  proof of current state. Exact create retries return the seed receipt
+  even after this drop;
   changed content (including omitted seed fields) conflicts. Stale transitions fail, including retries after
   success. Invalid requests and replay failures are denied. Failure, timeout
   or cancellation is not rollback: inspect the exact queue thread before

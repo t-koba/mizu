@@ -20,7 +20,7 @@ import work_view
 import work_writer
 
 
-def live_thread(store, schema, actor, item):
+def live_thread(store, schema, actor, item, *, creating):
     def query(args):
         if args["query"]["scope"] != {"field": "body.item", "value": item}:
             raise ValueError
@@ -29,11 +29,14 @@ def live_thread(store, schema, actor, item):
     thread = work_view.project_thread(query, item, schema)
     if thread:
         current = thread["item"]
-        if (thread["seal_event"] or current["status"] not in ("open", "doing")
+        if (thread["seal_event"]
                 or current.get("wait") or current["rev"] != len(thread["events"])):
             raise ValueError
         for row, body in thread["events"]:
-            if (body["kind"] not in ("item", "transition") or body["status"] not in ("open", "doing")
+            closed_seed_retry = (creating and body["rev"] == current["rev"]
+                                 and body["status"] == "dropped")
+            if (body["kind"] not in ("item", "transition")
+                    or (body["status"] not in ("open", "doing") and not closed_seed_retry)
                     or body.get("wait") or work_view.delivery_value(body) is not None
                     or row["id"] != work_writer._message_id(item, body["rev"], body["kind"])):
                 raise ValueError
@@ -49,12 +52,17 @@ def apply(store, schema, actor, request):
         title = convert_work.text_field(request["title"], "title", limit=convert_work.MAX_TITLE)
         item = work_writer._item_id(actor, key)
     else:
-        if (action not in ("doing", "open") or set(request) - {"action", "item", "expected_rev", "reason", "scope"}
+        fields = {"action", "item", "expected_rev", "reason"}
+        if action in ("doing", "open"):
+            fields.add("scope")
+        elif action != "dropped":
+            raise ValueError
+        if (set(request) - fields
                 or not convert_work.ITEM_ID.fullmatch(request["item"])):
             raise ValueError
         item = request["item"]
 
-    thread = live_thread(store, schema, actor, item)
+    thread = live_thread(store, schema, actor, item, creating=action == "create")
     if action == "create":
         result = work_writer.append_seed(
             store, schema, actor=actor, idempotency_key=key, title=title,
@@ -65,10 +73,13 @@ def apply(store, schema, actor, request):
         current = thread["item"]
         if type(request["expected_rev"]) is not int or current["rev"] != request["expected_rev"]:
             raise ValueError
-        result = work_writer.append_transition(
-            store, schema, actor=actor, previous=current, previous_event_id=thread["events"][-1][0]["id"],
-            expected_rev=current["rev"], status=action, reason=request.get("reason"),
-            scope=request.get("scope"))
+        tail = dict(actor=actor, previous=current, previous_event_id=thread["events"][-1][0]["id"],
+                    expected_rev=current["rev"], reason=request.get("reason"))
+        if action == "dropped":
+            result = work_writer.append_drop(store, schema, **tail)
+        else:
+            result = work_writer.append_transition(store, schema, **tail, status=action,
+                                                   scope=request.get("scope"))
     message = result["message"]
     return {"item": item, "rev": message["body"]["rev"], "status": message["body"]["status"],
             "event": message["id"]}
