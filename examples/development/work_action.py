@@ -130,6 +130,38 @@ def live_reader(store, schema, actor, *, action, selected, vcs_wait):
     return query
 
 
+def read_event(thread, request, schema, lookup):
+    events = thread["events"]
+    index = len(events) - 1
+    current = thread["item"]
+    # Select only after full validation, including evidence after this event.
+    if "event" in request:
+        for index, (row, _) in enumerate(events):
+            if row["id"] == request["event"]:
+                break
+        else:
+            raise ValueError
+        if index + 1 < len(events):
+            current = work_view.replay_item(events[:index + 1], schema, set(), snapshot_lookup=lookup)
+    row, tail = events[index]
+    facts = {key: current[key] for key in ("item", "rev", "status", "title", "scope", "holder")
+             if key in current}
+    facts.update(event=row["id"], at=row["at"])
+    if index:
+        facts["previous_event"] = events[index - 1][0]["id"]
+    if "body" in current:
+        facts["description"] = current["body"]
+    if "origin" in current:
+        facts["origin"] = json.loads(current["origin"])
+    if "reason" in tail:
+        facts["reason"] = tail["reason"]
+    if "wait" in current:
+        facts["wait"] = tail["body" if tail["kind"] == "wait" else "wait"]
+    if work_view.delivery_value(current) is not None:
+        facts["delivery"] = current["delivery"]
+    return facts
+
+
 def apply(store, schema, actor, request, *, snapshots=None, config=None):
     action = request["action"]
     if action == "create":
@@ -141,7 +173,7 @@ def apply(store, schema, actor, request, *, snapshots=None, config=None):
     else:
         fields = {"action", "item", "expected_rev", "reason"}
         if action == "read":
-            fields = {"action", "item"}
+            fields = {"action", "item", "event"}
         elif action in ("doing", "open"):
             fields.update(("scope", "expected_event"))
         elif action in ("bind", "done"):
@@ -208,21 +240,7 @@ def apply(store, schema, actor, request, *, snapshots=None, config=None):
             raise ValueError
         current = thread["item"]
         if action == "read":
-            row, tail = thread["events"][-1]
-            facts = {key: current[key] for key in ("item", "rev", "status", "title", "scope", "holder")
-                     if key in current}
-            facts["event"] = row["id"]
-            if "body" in current:
-                facts["description"] = current["body"]
-            if "origin" in current:
-                facts["origin"] = json.loads(current["origin"])
-            if "reason" in tail:
-                facts["reason"] = tail["reason"]
-            if "wait" in current:
-                facts["wait"] = tail["body" if tail["kind"] == "wait" else "wait"]
-            if work_view.delivery_value(current) is not None:
-                facts["delivery"] = current["delivery"]
-            return facts
+            return read_event(thread, request, schema, lookup)
         if type(request["expected_rev"]) is not int or current["rev"] != request["expected_rev"]:
             raise ValueError
         tail = dict(actor=actor, previous=current, previous_event_id=thread["events"][-1][0]["id"],

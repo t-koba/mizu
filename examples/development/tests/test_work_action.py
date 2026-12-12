@@ -58,12 +58,14 @@ class WorkAction(DevelopmentWorkFixture):
         self.install()
         seed = self.apply(**CREATE)
         request = dict(action="read", item=seed["item"])
+        other = self.apply(**dict(CREATE, idempotency_key="two"))
         rows = self.messages()
         store = self.project.kernel_queues
         delivery = store._delivery("work", rows[0]["seq"], "role:worker")
-        self.assertEqual(self.call(**request), dict(seed, title="Test"))
+        self.assertEqual(self.call(**request), dict(seed, title="Test", at=rows[0]["at"]))
         self.assertEqual(store._delivery("work", rows[0]["seq"], "role:worker"), delivery)
-        for bad in (dict(request, expected_rev=1), dict(request, item="wi_" + "0" * 32)):
+        for bad in (dict(request, event=other["event"]), dict(request, event="0" * 32),
+                    dict(request, expected_rev=1), dict(request, item="wi_" + "0" * 32)):
             with self.assertRaises(Denied):
                 self.call(**bad)
         text = self.file.read_text()
@@ -146,7 +148,8 @@ class WorkAction(DevelopmentWorkFixture):
         self.assertEqual(closed[-1]["refs"], [rows[-1]["id"]])
         self.assertEqual(receipt, dict(item=item, rev=5, status="dropped", event=closed[-1]["id"]))
         self.assertEqual(self.call(action="read", item=item), dict(
-            receipt, title="Test", description=create["description"], origin=create["origin"],
+            receipt, at=closed[-1]["at"], previous_event=rows[-1]["id"],
+            title="Test", description=create["description"], origin=create["origin"],
             scope="γ", reason=drop["reason"]))
         final = self.thread(item)["item"]
         self.assertEqual((final["rev"], final["status"], final["reason"]), (5, "dropped", drop["reason"]))
@@ -281,7 +284,7 @@ class WorkAction(DevelopmentWorkFixture):
         self.assertEqual(self.apply(**CREATE), seed)
         (self.project.root / acceptance.object_name(self.project.root, rid)).unlink()
         with self.assertRaises(Denied):
-            self.call(action="read", item=item)
+            self.call(action="read", item=item, event=seed["event"])
         for request in (done, CREATE):
             with self.assertRaises(convert_work.ConversionError):
                 self.apply(**request)
@@ -723,6 +726,7 @@ class WorkAction(DevelopmentWorkFixture):
         self.assertEqual(self.messages(), rows)
         view = self.call(action="read", item=item)
         self.assertEqual(view, dict(receipt, title="Test", description="details", scope="α",
+                                    at=rows[-1]["at"], previous_event=bound["event"],
                                     reason="pause", holder="role:worker", wait=rows[-1]["body"]["body"],
                                     delivery=rows[-2]["body"]["delivery"]))
         self.assertEqual(self.messages(), rows)
@@ -730,6 +734,12 @@ class WorkAction(DevelopmentWorkFixture):
         self.assertEqual((resumed["status"], resumed["rev"]), ("doing", 4))
         self.assertEqual(self.messages()[-1]["refs"], [receipt["event"]])
         self.assertEqual(self.messages()[-1]["body"]["delivery"], rows[-2]["body"]["delivery"])
+        read = dict(action="read", item=item)
+        self.assertEqual(self.call(**read, event=self.call(**read)["previous_event"]), view)
+        before = self.call(**read, event=view["previous_event"])
+        self.assertEqual(before, dict(bound, title="Test", description="details", scope="α",
+                                      at=rows[-2]["at"], previous_event=rows[-3]["id"],
+                                      holder="role:worker", delivery=view["delivery"]))
         with self.assertRaises(ValueError):
             self.apply(**request)
         wait = dict(action="wait", item=item, expected_rev=4, code_change=True)
