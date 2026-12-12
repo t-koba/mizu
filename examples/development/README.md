@@ -566,6 +566,27 @@ nothing here specially.
   supported, not archives, other wait kinds, reopen or holder attestation.
   Closed tails qualify only for inspection and the retries below.
 
+  `action="discover"` needs no item. It requires worker read access to work
+  and all four catalog queues, not write or removal grants. It neither records
+  delivery nor repairs entries. Each call validates the unfiltered
+  `work_catalog.project_catalog` projection (64 rows per catalog query page,
+  at most 64 pages per indexed query). Malformed or unexhausted evidence,
+  denied access and timeouts fail the call, not an empty result.
+
+  `scope="catalog_only"` means uncatalogued work can be invisible even with
+  zero gaps. `rows` list `item` IDs by `kind`: `active` (including blocked
+  and waiting, **not** a readiness decision), `stale` (closed), then
+  `incomplete` (activation gap with `reason`: `missing_candidate`,
+  `missing_work` or `abort_cleanup`). `stale_count` and `gap_count` cover
+  the whole observed catalog, not just the page. Use `read` for current
+  details and action eligibility checks; discovery does not guarantee either.
+
+  Optional `limit` (1–256, default 256) bounds output rows, not replay;
+  pages shrink to fit the driver byte budget. Pass `next_cursor` back as
+  `cursor` until absent. It pins the ordered IDs, kinds and gap reasons,
+  not underlying histories. Changed results invalidate continuation; restart
+  without a cursor. Separate queue reads are not an atomic snapshot.
+
   `action="read"` takes `item` (`wi_` plus 32 lowercase hex digits) and
   optionally `event` (32 lowercase hex digits). It returns state immediately
   after that message, defaulting to the latest. Unknown IDs and IDs from
@@ -612,8 +633,8 @@ nothing here specially.
 
   Create and close require the catalog schemas, indexes and worker read grants;
   create needs candidate and intent writes and intent removal, retirement needs
-  receipt write and candidate removal. Only the selected item's bounded evidence
-  is checked; ordinary transitions and reads need no catalog access. The
+  receipt write and candidate removal. Create and close check only the selected item’s
+  bounded evidence; ordinary transitions and reads need no catalog access. The
   `tests/test_work_action.py` rehearsal projects created, held and closed work
   through `project_catalog` and feeds an unfiltered fixture catalog to
   `work_ready.project_ready` for open and due deadline selection. This is not

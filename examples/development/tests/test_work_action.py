@@ -68,6 +68,40 @@ class WorkAction(DevelopmentWorkFixture):
         closed = self.catalog()
         self.assertEqual((closed["active"], closed["stale"], closed["incomplete"]), ([], [], []))
 
+    def test_discover_pages(self):
+        self.install()
+        store = self.project.kernel_queues
+        live = self.apply(**CREATE)
+        stale = self.apply(**dict(CREATE, idempotency_key="closed"))
+        with patch.object(store, "remove", side_effect=InterruptedError), self.assertRaises(InterruptedError):
+            self.apply(action="dropped", item=stale["item"], expected_rev=1, reason="obsolete")
+        gap = dict(CREATE, idempotency_key="gap")
+        with patch.object(work_catalog, "recover_activation", side_effect=InterruptedError), \
+                self.assertRaises(InterruptedError):
+            self.apply(**gap)
+        before = self.messages()
+        delivery = store._delivery("work", before[0]["seq"], "role:worker")
+        first = self.call(action="discover", limit=1)
+        cursor = first.pop("next_cursor")
+        self.assertEqual(first, dict(scope="catalog_only", stale_count=1, gap_count=1,
+                                     rows=[dict(item=live["item"], kind="active")]))
+        last = self.call(action="discover", cursor=cursor)
+        self.assertEqual(self.messages(), before)
+        self.assertEqual(store._delivery("work", before[0]["seq"], "role:worker"), delivery)
+        recovered = self.apply(**gap)
+        self.assertEqual(last, dict(first, rows=[dict(item=stale["item"], kind="stale"),
+                                                dict(item=recovered["item"], kind="incomplete",
+                                                     reason="missing_candidate")]))
+        with self.assertRaises(Denied):
+            self.call(action="discover", cursor=cursor)
+        text = self.file.read_text()
+        start = text.index("[queues.work_catalog_retirements]")
+        self.file.write_text(text[:start] + text[start:].replace(
+            'read = ["role:*", "operator", "host"]', 'read = ["host"]', 1))
+        load(self.file)
+        with self.assertRaises(Denied):
+            self.call(action="discover")
+
     def test_selective_create_retry(self):
         store = self.project.kernel_queues
         seed = work_writer.append_seed(store, convert_work.declaration(), actor="worker",

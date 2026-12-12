@@ -1,4 +1,5 @@
 """Pre-cutover worker action; stdin is the trusted host's driver_call envelope."""
+import hashlib
 import json
 from pathlib import Path
 import sys
@@ -181,6 +182,10 @@ def catalog_access(store, principal, *, creating):
             raise Denied(f"{principal} may not remove {name}")
 
 
+def catalog_query(store):
+    return lambda args: query_queue(store, actor=catalog.WORKER, **args)
+
+
 def catalog_lookup(store):
     def lookup(key):
         return store.message(key, catalog.WORKER)
@@ -190,8 +195,7 @@ def catalog_lookup(store):
 
 def update_catalog(store, schema, item, lookup, *, seed=None, thread=None):
     """Under the action lock, activate an exact seed or retire a closed item."""
-    def query(args):
-        return query_queue(store, actor=catalog.WORKER, **args)
+    query = catalog_query(store)
 
     message = catalog_lookup(store)
     facts = dict(snapshot_lookup=lookup, message_lookup=message)
@@ -238,8 +242,41 @@ def update_catalog(store, schema, item, lookup, *, seed=None, thread=None):
     return committed
 
 
+def discover(store, schema, actor, request, snapshots, driver):
+    principal = "role:" + actor
+    if principal != catalog.WORKER or set(request) - {"action", "cursor", "limit"}:
+        raise ValueError
+    for name in (work_view.QUEUE, *CATALOG_QUEUES):
+        store._grant(name, principal, write=False)
+    view = catalog.project_catalog(catalog_query(store), schema, snapshot_lookup=snapshots.binding,
+                                   message_lookup=catalog_lookup(store))
+    rows = [dict(item=row["item"], kind=kind) for kind in ("active", "stale") for row in view[kind]]
+    rows.extend(dict(item=row["item"], kind="incomplete", reason=row["reason"]) for row in view["incomplete"])
+    # Pin only the visible projection, not mutable details behind exact reads.
+    digest = hashlib.sha256(work_writer.canonical(rows)).hexdigest()
+    start = 0
+    if "cursor" in request:
+        pin, offset = request["cursor"].split(":")
+        start = int(offset)
+        if pin != digest or not 0 < start < len(rows) or str(start) != offset:
+            raise ValueError
+    maximum = driver.tool.request_schema["properties"]["limit"]["maximum"]
+    size = request.get("limit", maximum)
+    result = dict(scope="catalog_only", stale_count=len(view["stale"]), gap_count=len(view["incomplete"]))
+    while size > 0:
+        result["rows"] = rows[start:start + size]
+        if start + size < len(rows):
+            result["next_cursor"] = f"{digest}:{start + size}"
+        if len(work_writer.canonical(result)) <= driver.max_bytes:
+            return result
+        size //= 2
+    raise ValueError
+
+
 def apply(store, schema, actor, request, *, snapshots=None, config=None):
     action = request["action"]
+    if action == "discover":
+        return discover(store, schema, actor, request, snapshots, config.drivers["work_action"])
     if action == "create":
         if set(request) - {"action", "title", "idempotency_key", "description", "origin", "scope"}:
             raise ValueError
@@ -446,7 +483,7 @@ def main(envelope):
             or policy.fields != required.fields):
         raise ValueError
     validate_request(driver, envelope["request"])
-    if envelope["request"]["action"] in ("create", "done", "dropped"):
+    if envelope["request"]["action"] in ("discover", "create", "done", "dropped"):
         for name in CATALOG_QUEUES:
             actual, expected = config.queues[name], declared[name]
             if (actual.fields != expected.fields
@@ -455,9 +492,15 @@ def main(envelope):
                 raise ValueError
     locks = root / "locks"
     with lock(locks / "work-action.lock"), lock(locks / "publication.lock"):
-        return apply(QueueStore(root, config.queues), installed["work"]["schema"],
-                     context["role"], envelope["request"], config=config,
-                     snapshots=open_store(root, config, create_dirs=False))
+        result = apply(QueueStore(root, config.queues), installed["work"]["schema"],
+                       context["role"], envelope["request"], config=config,
+                       snapshots=open_store(root, config, create_dirs=False))
+    # The driver schema describes both shapes but cannot express a union.
+    fields = ({"scope", "rows", "stale_count", "gap_count"} if envelope["request"]["action"] == "discover"
+              else {"item", "rev", "status", "event"})
+    if not fields.issubset(result):
+        raise ValueError
+    return result
 
 
 if __name__ == "__main__":
