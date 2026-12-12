@@ -106,6 +106,7 @@ migration command.
 from __future__ import annotations
 
 import argparse
+from dataclasses import replace
 import datetime as dt
 import hashlib
 import json
@@ -199,6 +200,29 @@ class ConversionError(Exception):
 def bounded(text: str) -> str:
     text = " ".join(str(text).split())
     return text if len(text) <= ERROR_CHARS else text[:ERROR_CHARS] + "..."
+
+
+def marked(root):
+    try:
+        (root / "smoke-ownership.json").lstat()
+    except FileNotFoundError:
+        return False
+    except OSError:
+        raise ConversionError("cannot establish smoke ownership") from None
+    return True
+
+
+def check_work_policy(root, actual, rehearsal, *, ownership=False):
+    """Marked roots require the exact append-only, coordinated writer policy."""
+    if marked(root):
+        expected = replace(rehearsal, write=("role:worker",), generic_write=False,
+                           remove=(), replace=())
+    elif ownership:
+        expected = rehearsal
+    else:
+        return
+    if actual != expected:
+        raise ValueError("unexpected work queue declaration")
 
 
 def selected_config():
@@ -1366,12 +1390,15 @@ def main(argv: list[str] | None = None) -> int:
             messages = []
             if bodies:
                 config = selected_config()
-                queue = QueueStore(configured_project_root(project), config.queues)
+                root = configured_project_root(project)
+                queue = QueueStore(root, config.queues)
                 messages = [inventory_plan(queue, body) for body in bodies]
         if args.dry_run:
             for current in messages:
                 print(json.dumps(current, ensure_ascii=True, sort_keys=True))
             return 0
+        if messages and marked(root):
+            raise ConversionError("cannot append conversion history after smoke ownership handoff")
         for current in messages:
             command = ["queue", project, "write", QUEUE, "--body", "-",
                        "--id", current["id"], "--host"]

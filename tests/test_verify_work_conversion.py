@@ -177,10 +177,14 @@ class CutoverGate(DevelopmentWorkFixture):
         return {path.relative_to(root).as_posix(): hashlib.sha256(path.read_bytes()).hexdigest()
                 for path in sorted(root.rglob("*")) if path.is_file()}
 
-    def staged_providers(self):
+    def mark(self):
         write_fixture_json(self.project.root / "smoke-ownership.json",
                            {"version": 1, "provider": "catalog"})
-        return {"catalog": GATE.smoke_owner_provider(self.config)}
+
+    def staged_providers(self):
+        self.lock_work_queue()
+        self.mark()
+        return {"catalog": GATE.smoke_owner_provider(load(self.file))}
 
     def grant_catalog(self, command=None):
         policy = GATE_SCRIPT.with_name("queues.toml").read_text()
@@ -190,6 +194,21 @@ class CutoverGate(DevelopmentWorkFixture):
         with self.file.open("a") as stream:
             stream.write(f"\n{extra}\n[smoke_ownership.catalog]\ncommand = {json.dumps(command)}\n")
         return load(self.file)
+
+    def test_marked_work_acl(self):
+        item = self.make_item("open", "Open", "Description")
+        config = self.grant_catalog()
+        self.mark()
+        refused = self.convert_chain(item)
+        self.assertIn("after smoke ownership handoff", refused.stderr)
+        with self.assertRaises(Denied):
+            smoke_retention.run(config.data, providers=smoke_retention.configured_providers(config))
+        self.lock_work_queue()
+        for actor, flags in (("host", ["--host"]), ("operator", [])):
+            with self.assertRaises(subprocess.CalledProcessError) as error:
+                self.cli_json("queue", "sample", "write", "work", "--body", '{"kind":"item"}', *flags)
+            self.assertIn(f"{actor} may not write to work", error.exception.stderr)
+        self.assertEqual(self.queue_rows(), [])
 
     def test_host_only_grant(self):
         original = self.file.read_text()
@@ -282,6 +301,7 @@ class CutoverGate(DevelopmentWorkFixture):
         archive.unlink()
         (self.project.root / "smoke-ownership.json").unlink()
         self.staged_providers()
+        config = load(self.file)
         index = Path("queues/work/query-index.sqlite3")
         (self.project.root / index).write_bytes(b"untrusted")
         storage.backup(self.project, archive)
@@ -338,20 +358,27 @@ class CutoverGate(DevelopmentWorkFixture):
             before = self.queue_delivery_fingerprint("work")
             with self.assertRaisesRegex(GATE.ConversionError, "missing live catalog candidate"):
                 GATE.smoke_parity(root, SCHEMA, 1)
+            rehearsal = self.file.read_text()
             providers = self.staged_providers()
             for apply in (False, True):
                 with self.assertRaisesRegex(Denied, "missing live catalog candidate"):
                     sweep(apply)
                 self.assertTrue(pair.is_dir())
             self.assertEqual(before, self.queue_delivery_fingerprint("work"))
+            (root / "smoke-ownership.json").unlink()
+            self.file.write_text(rehearsal)
             closed = GATE.chain_rows(root, [item], SCHEMA)
             for message in closed[:-1]:
                 if message["id"] not in {row["id"] for row in initial}:
                     append(message)
+            providers = self.staged_providers()
             with self.assertRaisesRegex(Denied, "unsealed retained work"):
                 sweep(True)
             self.assertTrue(pair.is_dir())
+            (root / "smoke-ownership.json").unlink()
+            self.file.write_text(rehearsal)
             append(closed[-1])
+            providers = self.staged_providers()
             self.assertEqual(sweep(True)["retired"], [pin])
             (root / "smoke-ownership.json").unlink()  # Parity checks the pre-handoff layout.
             self.assertEqual(GATE.smoke_parity(root, SCHEMA, 1)["checked"], 0)
@@ -405,6 +432,7 @@ class CutoverGate(DevelopmentWorkFixture):
         self.write_catalog_candidate(item)
         # Release native pins only: neither GC path may fall back to them.
         self.store.transition(item, expected_rev=2, status="doing", actor="worker", smoke_refs=[])
+        rehearsal = self.file.read_text()
         providers = self.staged_providers()
         for apply in (False, True):
             with self.assertRaisesRegex(Denied, "Unavailable smoke ownership provider"):
@@ -431,8 +459,13 @@ class CutoverGate(DevelopmentWorkFixture):
             sweep(apply=True, budgets=smoke_retention.Budgets(refs=4))
         self.assertEqual(sweep(apply=True)["pinned"], pins + [native_pin])
         self.assertTrue(all(path.is_dir() for path in pairs))
+        # Rehearse a second handoff from the newer native history while quiesced.
+        (self.project.root / "smoke-ownership.json").unlink()
+        self.file.write_text(rehearsal)
         converted = self.convert_chain(item)
         self.assertEqual(converted.returncode, 0, converted.stderr)
+        self.staged_providers()
+        providers = smoke_retention.configured_providers(self.grant_catalog())
         self.assertEqual(sorted(sweep(apply=True)["retired"]), pins)
         self.assertFalse(any(path.exists() for path in pairs))
         self.assertTrue(native_pair.is_dir())
@@ -440,7 +473,7 @@ class CutoverGate(DevelopmentWorkFixture):
         pair = Path(smoke_retention.publish(data, "c" * 32, {
             "status": "pass", "time": "2035-01-01T00:00:00+00:00", "result": {},
         }, None)["pair"])
-        providers = {"catalog": GATE.smoke_owner_provider(self.config)}
+        providers = {"catalog": GATE.smoke_owner_provider(configured)}
         seed = "d" * 32
         self.project.kernel_queues.append("work_catalog", {
             "kind": "active", "item": ITEM_B, "seed_event": seed,

@@ -73,6 +73,10 @@ For isolated development fixtures only, **not live data**:
 command = ["/absolute/python3", "-I", "-S", "/trusted/examples/development/smoke_ownership.py"]
 ```
 
+For this example follow the [ownership handoff](../examples/development/README.md#ownership-handoff)
+while quiesced. Marked fixtures (including restores) require the worker-only
+append ACL in every config, not the shipped conversion grants.
+
 Use fixed argv with an absolute executable; keep all code, config and
 imports operator-controlled outside projects. Commands run once per selected
 root, unsandboxed from the config directory with the minimal adapter

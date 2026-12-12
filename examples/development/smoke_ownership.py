@@ -11,7 +11,7 @@ if __name__ == "__main__":
     sys.dont_write_bytecode = True
     sys.path.extend((str(HERE.parents[1] / "src"), str(HERE)))
 
-from convert_work import SCHEMA_FILE
+from convert_work import SCHEMA_FILE, check_work_policy
 from verify_work_conversion import Parser, add_page_arguments, smoke_owner_provider
 from mizu.config import load
 from mizu.fs import identifier
@@ -40,7 +40,8 @@ def scan(request, *, pages, history_pages):
     if root.resolve(strict=True) != root or not (root / "project.toml").is_file():
         raise ValueError
     expected = parse_queues(tomllib.loads(SCHEMA_FILE.read_text(encoding="utf-8"))["queues"])
-    for name in ("work", "work_open_requests", "work_open_results", "work_wait_results",
+    check_work_policy(root, config.queues.get("work"), expected["work"], ownership=True)
+    for name in ("work_open_requests", "work_open_results", "work_wait_results",
                  "work_wait_result_acks", "work_catalog", "work_catalog_activations",
                  "work_catalog_activation_aborts", "work_catalog_retirements"):
         if config.queues.get(name) != expected[name]:

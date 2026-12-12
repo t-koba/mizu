@@ -47,6 +47,15 @@ class WorkAction(DevelopmentWorkFixture):
             convert_work.declaration(), snapshot_lookup=self.project.snapshots.binding,
             message_lookup=work_action.catalog_lookup(self.project.kernel_queues), include_tail_event=True)
 
+    def test_marked_installed_writer(self):
+        write_json(self.project.root / "smoke-ownership.json", {"version": 1, "provider": "catalog"})
+        self.install()
+        with self.assertRaises(Denied):
+            self.call(**CREATE)
+        self.lock_work_queue()
+        seed = self.call(**CREATE)
+        self.assertEqual(self.messages()[0]["id"], seed["event"])
+
     def test_active_discovery(self):
         self.install()
         seed = self.call(**CREATE)

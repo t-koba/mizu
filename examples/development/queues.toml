@@ -34,6 +34,7 @@ body = {type = "string", max = 16384, required = true}
 outside_fact_digest = {type = "digest"} # optional SHA-256 of exact UTF-8 body text for outside-fact liveness
 
 [queues.work]           # stage-3 work: items, transitions, waits, completions
+# Quiesced conversion only. Before marking, restrict this ACL per README ownership handoff.
 write = ["role:worker", "host", "operator"]
 read = ["role:*", "operator", "host"]
 wake = ["role:worker"]

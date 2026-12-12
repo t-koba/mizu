@@ -307,6 +307,15 @@ class DevelopmentWorkFixture(Fixture):
         self.config = load(self.file)
         self.project = Project(self.config, self.project.name)
 
+    def lock_work_queue(self):
+        config = self.file.read_text()
+        start = config.index("[queues.work]")
+        end = config.index("[queues.work.delivery_audit]", start)
+        work = config[start:end].replace('write = ["role:worker", "host", "operator"]',
+                                         'write = ["role:worker"]\nreplace = []').replace(
+                                             'remove = ["host", "operator"]', 'remove = []')
+        self.file.write_text(config[:start] + work + config[end:])
+
 
 class ScriptDriver:
     #: Test double: executes no commands, so Engine skips host sandbox checks.

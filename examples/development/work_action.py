@@ -1084,6 +1084,7 @@ def main(envelope):
             or not set(required.publication_refs).issubset(policy.publication_refs)
             or policy.fields != required.fields):
         raise ValueError
+    convert_work.check_work_policy(root, policy, required)
     validate_request(driver, envelope["request"])
     if envelope["request"]["action"] in (*LIST_ACTIONS, "create", "done", "dropped"):
         for name in CATALOG_QUEUES:

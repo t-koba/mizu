@@ -246,9 +246,30 @@ nothing here specially.
   pins. The same isolated program scans the supplied restore stage, not the
   destination, with fresh queue indexes. Preflight and restore both require
   the live pins to exist in the target installation; backups omit shared pairs.
-  Run parity before marking a fixture. Native-only pins in marked roots are
-  invisible to catalog enumeration. Direct queue writes bypass work-action
-  validation. Apply really deletes pairs.
+  <a id="ownership-handoff"></a>
+  **Handoff:** With writers and sweeps stopped, use `queues.toml` as shipped
+  for host conversion and parity checks. Native-only pins in marked roots are
+  invisible to catalog enumeration. Before marking, edit the existing keys in
+  `[queues.work]` and add `replace` (its implicit default grants the author):
+
+  ```toml
+  write = ["role:worker"]
+  generic_write = false
+  remove = []
+  replace = []
+  ```
+
+  Leave the rest of the declaration unchanged. Reload all processes before
+  resuming. The ownership command (including staged restore) and `work_action`
+  refuse other work declarations on marked roots. Historical host events still
+  replay. `convert_work.py` refuses new appends there; the ACL denies both
+  operator and `--host` CLI writes. Only use `work_action` for new events.
+  There is no marked operator reopen path. Apply really deletes pairs.
+
+  ACLs are config-wide, not marker-driven in the kernel. Every config accessing
+  the same data must agree; isolate conversion from marked installations.
+  A stale CLI config or trusted code calling the queue directly as worker can
+  bypass coordination. Neither driver can police those callers.
 
   For each catalog root it reads the retained catalog with the parity bounds above,
   holding work-action, publication and queue locks without waiting to acquire
