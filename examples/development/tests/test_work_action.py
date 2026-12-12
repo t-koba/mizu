@@ -1931,3 +1931,129 @@ print((root / 'response').read_text())
                 with self.subTest(queue=queue, request=request), self.assertRaises(Denied):
                     self.call(**request)
             self.assertEqual(messages(), before)
+
+    def enable_reopen(self, *, attest=True):
+        text = self.file.read_text()
+        if '"work_items_reopen"' not in text:
+            text = text.replace('"work_items_transition"', '"work_items_transition", "work_items_reopen"')
+        text = text.replace('reopen_roles = []', 'reopen_roles = ["worker"]')
+        if attest:
+            text = text.replace('# reporter = "holder_attestation_v1"', 'worker = "holder_attestation_v1"')
+        self.file.write_text(text)
+        self.config = load(self.file)
+        self.project = Project(self.config, self.project.name)
+        self.ctx = self.context()
+
+    def test_reopen_success_clears_and_reactivates(self):
+        self.install()
+        self.enable_reopen(attest=False)
+        snapshots = self.project.snapshots
+        first = snapshots.get()
+        verified = snapshots.create(snapshots.capture_files(self.project.workspace), goal="Goal",
+                                    state="", run="next", outcome="wait", summary="Next",
+                                    verification=dict(passed=True, code_digest=first["code_digest"]))
+        snapshots.publish(verified)
+        seed = self.apply(**dict(CREATE, scope="original"))
+        item = seed["item"]
+        self.apply(action="doing", item=item, expected_rev=1)
+        self.apply(action="bind", item=item, expected_rev=2, snapshot_id=verified["id"])
+        done = self.apply(action="done", item=item, expected_rev=3, snapshot_id=verified["id"], reason="ready")
+        self.assertEqual((done["status"], done["rev"]), ("done", 4))
+        # Closed work is retired from the advisory catalog.
+        self.assertEqual((self.catalog()["active"], self.catalog()["stale"]), ([], []))
+        reopen = dict(action="reopen", item=item, expected_rev=4, reason="recheck")
+        before = self.messages()
+        result = self.apply(**reopen)
+        self.assertEqual((result["status"], result["rev"]), ("open", 5))
+        rows = self.messages()
+        self.assertEqual(len(rows), len(before) + 1)
+        self.assertEqual(rows[-1]["refs"], [before[-1]["id"]])
+        body = rows[-1]["body"]
+        self.assertEqual((body["status"], body["rev"], body["reason"]), ("open", 5, "recheck"))
+        self.assertNotIn("holder", body)
+        self.assertNotIn("snapshot", body)
+        self.assertNotIn("wait", body)
+        self.assertNotIn("proof", body)
+        self.assertNotIn("proof_bundle", body)
+        self.assertEqual((body.get("scope"), body.get("title")), ("original", "Test"))
+        self.assertEqual(body.get("delivery_schema"), 1)
+        self.assertEqual(work_view.delivery_value(body), None)
+        current = self.thread(item)["item"]
+        self.assertEqual((current["status"], current["rev"], current.get("holder")), ("open", 5, None))
+        self.assertNotIn("snapshot", current)
+        self.assertNotIn("proof", current)
+        self.assertNotIn("wait", current)
+        self.assertEqual(current.get("scope"), "original")
+        # Advisory catalog is active again with the reopened tail.
+        catalog = self.catalog()
+        self.assertEqual([row["item"] for row in catalog["active"]], [item])
+        self.assertEqual(catalog["active"][0]["tail_event"], result["event"])
+        self.assertEqual((catalog["stale"], catalog["incomplete"]), ([], []))
+        # Deterministic retry returns the committed event without a new append.
+        self.assertEqual(self.apply(**reopen), result)
+        self.assertEqual(self.call(**reopen), result)
+        self.assertEqual(self.messages(), rows)
+        # A changed reason conflicts instead of reusing the committed event.
+        with self.assertRaises(ValueError):
+            self.apply(**dict(reopen, reason="different"))
+
+    def test_reopen_refusals(self):
+        self.install()
+        self.enable_reopen(attest=True)
+        seed = self.apply(**CREATE)
+        item = seed["item"]
+        self.apply(action="doing", item=item, expected_rev=1)
+        self.apply(action="done", item=item, expected_rev=2, evidence=dict(statement="checked"))
+        reopen = dict(action="reopen", item=item, expected_rev=3, reason="recheck")
+        # Operator gates mirror native work_items.reopen.
+        text = self.file.read_text()
+        self.file.write_text(text.replace(', "work_items_reopen"', ""))
+        self.config = load(self.file)
+        self.project = Project(self.config, self.project.name)
+        with self.assertRaises(Denied):
+            self.apply(**reopen)
+        self.file.write_text(text.replace('reopen_roles = ["worker"]', "reopen_roles = []"))
+        self.config = load(self.file)
+        self.project = Project(self.config, self.project.name)
+        with self.assertRaises(Denied):
+            self.apply(**reopen)
+        self.enable_reopen(attest=True)
+        other = self.apply(**dict(CREATE, idempotency_key="other"))["item"]
+        rows = self.messages()
+        # Non-done items cannot reopen.
+        with self.assertRaises(convert_work.ConversionError):
+            self.apply(action="reopen", item=other, expected_rev=1, reason="recheck")
+        # Wrong revision is stale.
+        with self.assertRaises(ValueError):
+            self.apply(action="reopen", item=item, expected_rev=2, reason="recheck")
+        # Reason must be nonblank 1-4000 chars and not reserved.
+        for bad in ("", "   ", "x" * 4001, "\x00bad"):
+            with self.subTest(reason=repr(bad)[:20]), self.assertRaises(convert_work.ConversionError):
+                self.apply(action="reopen", item=item, expected_rev=3, reason=bad)
+        for marker in convert_work.RESERVED_TRANSITION_REASONS:
+            with self.subTest(marker=marker), self.assertRaises(convert_work.ConversionError):
+                self.apply(action="reopen", item=item, expected_rev=3, reason=marker)
+        self.assertEqual(self.messages(), rows)
+        # Revision headroom mirrors native MAX_REOPEN_REV.
+        previous = dict(item=item, title="Test", kind="completion", status="done", rev=work_view.MAX_REOPEN_REV + 1,
+                        proof="a" * 64, proof_bundle="{}", scope="s")
+        with self.assertRaises(convert_work.ConversionError):
+            work_writer.append_reopen(self.project.kernel_queues, convert_work.declaration(), previous=previous,
+                                      previous_event_id=work_writer._message_id(item, previous["rev"], "transition"),
+                                      expected_rev=previous["rev"], actor="worker", reason="recheck")
+        # Success still works after refusals and preserves smoke refs.
+        key = "a" * 32
+        pair = self.smoke_pair(key)
+        smoked = self.apply(**dict(CREATE, idempotency_key="smoked", smoke_refs=[key]))
+        smoked_item = smoked["item"]
+        self.apply(action="doing", item=smoked_item, expected_rev=1)
+        self.apply(action="done", item=smoked_item, expected_rev=2, evidence=dict(statement="ok"))
+        self.apply(action="reopen", item=smoked_item, expected_rev=3, reason="recheck")
+        self.assertEqual(self.thread(smoked_item)["item"].get("smoke_refs"), [key])
+        active_items = {row["item"] for row in self.catalog()["active"]}
+        self.assertIn(smoked_item, active_items)
+        self.assertIn(other, active_items)
+        # Inherited live pins still require their pairs after reopen.
+        shutil.rmtree(pair)
+        with self.assertRaises(Denied):
+            self.apply(action="doing", item=smoked_item, expected_rev=4)

@@ -159,9 +159,21 @@ def live_reader(store, schema, actor, *, request, selected, vcs_wait, lookup, re
             elif status not in ("open", "doing"):
                 if rev == 1 or status not in work_view.TERMINAL:
                     raise ValueError
-                if newer and (status, newer["status"]) != ("dropped", "done"):
+                if newer and (status, newer["status"]) not in (("dropped", "done"), ("done", "open")):
                     raise ValueError
-                if not newer and item == selected and action not in ("read", "create", "done", status):
+                if newer and (status, newer["status"]) == ("done", "open"):
+                    # The newer open event was already checked as a reopen above
+                    # when it was the newest row; validate the pair here as well
+                    # so dependency hops cannot smuggle a terminal reopen.
+                    reopen = newer
+                    if (reopen.get("holder") is not None or reopen.get("snapshot") is not None
+                            or "wait" in reopen or "proof" in reopen or "proof_bundle" in reopen):
+                        raise ValueError
+                    if not work_writer._checked_reason(reopen.get("reason")):
+                        raise ValueError
+                    if rev > work_view.MAX_REOPEN_REV:
+                        raise ValueError
+                if not newer and item == selected and action not in ("read", "create", "done", "reopen", status):
                     raise ValueError
                 if item == request.get("target_item"):
                     # Replay terminal proof dependencies, but don't register a closed target.
@@ -238,6 +250,23 @@ def catalog_lookup(store):
         return store.message(key, catalog.WORKER)
 
     return lambda key: work_view.optional_message(lookup, key)
+
+
+def update_catalog_reopen(store, schema, item, lookup):
+    """Under the action lock, activate a new candidate for a reopened item."""
+    query = catalog_query(store)
+    message = catalog_lookup(store)
+    facts = dict(snapshot_lookup=lookup, message_lookup=message)
+    # An exact retry must not leave a second candidate or miss the activation.
+    view = catalog.project_catalog(query, schema, item=item, **facts)
+    if view["active"]:
+        # The reopened work is already discoverable; the committed tail pins it.
+        return
+    if view["incomplete"]:
+        raise ValueError
+    # Old generations stay retired; only the current open generation activates.
+    candidate = catalog.existing_candidate_write(query, schema, item, **facts)
+    store.append(**candidate, actor=catalog.WORKER)
 
 
 def update_catalog(store, schema, item, lookup, *, seed=None, thread=None):
@@ -808,6 +837,15 @@ def apply(store, schema, actor, request, *, snapshots=None, config=None, observa
         key = convert_work.text_field(request["idempotency_key"], "key", limit=128)
         title = convert_work.text_field(request["title"], "title", limit=convert_work.MAX_TITLE)
         item = work_writer._item_id(actor, key)
+    elif action == "reopen":
+        fields = {"action", "item", "expected_rev", "reason"}
+        item = request["item"]
+        if (set(request) - fields
+                or not convert_work.ITEM_ID.fullmatch(item)):
+            raise ValueError
+        # Fall through to the shared tail handling below with the same item.
+        # Mark the request as validated to skip the generic field block.
+        fields = None
     else:
         fields = {"action", "item", "expected_rev", "reason"}
         if action in ("doing", "open", "bind", "blocked", "done", "dropped"):
@@ -834,10 +872,11 @@ def apply(store, schema, actor, request, *, snapshots=None, config=None, observa
             fields.update(selector)
         else:
             raise ValueError
-        if (set(request) - fields
-                or not convert_work.ITEM_ID.fullmatch(request["item"])):
-            raise ValueError
-        item = request["item"]
+        if fields is not None:
+            if (set(request) - fields
+                    or not convert_work.ITEM_ID.fullmatch(request["item"])):
+                raise ValueError
+            item = request["item"]
         # Evidence pins do not append to the work thread.
         if request.get("expected_rev") == work_view.MAX_REVISIONS:
             if action == "dropped" and "smoke_refs" not in request:
@@ -846,8 +885,8 @@ def apply(store, schema, actor, request, *, snapshots=None, config=None, observa
             elif action not in ("pin_merge", "pin_ci", "ci_result"):
                 raise ValueError
 
-    if action in ("create", "done", "dropped"):
-        catalog_access(store, "role:" + actor, creating=action == "create")
+    if action in ("create", "reopen", "done", "dropped"):
+        catalog_access(store, "role:" + actor, creating=action in ("create", "reopen"))
 
     if actor != "worker":
         raise ValueError
@@ -907,6 +946,19 @@ def apply(store, schema, actor, request, *, snapshots=None, config=None, observa
                         raise ValueError
             update_catalog(store, schema, item, lookup)
             return dict(item=item, rev=body["rev"], status=action, event=row["id"])
+    if action == "reopen" and thread and thread["item"]["status"] == "open":
+        # Deterministic retry: the exact done-to-open transition already committed.
+        if len(thread["events"]) >= 2:
+            row, body = thread["events"][-1]
+            prev_row, prev_body = thread["events"][-2]
+            if (body["status"] == "open" and prev_body["status"] == "done"
+                    and type(request.get("expected_rev")) is int
+                    and request["expected_rev"] == prev_body["rev"]
+                    and request.get("reason") == body.get("reason")
+                    and body["rev"] == prev_body["rev"] + 1
+                    and body["kind"] == "transition"):
+                update_catalog_reopen(store, schema, item, lookup)
+                return dict(item=item, rev=body["rev"], status="open", event=row["id"])
     if action == "resolve" and thread:
         result = resolve(store, schema, request, thread, query, snapshots, facts)
     elif action == "create":
@@ -1051,6 +1103,13 @@ def apply(store, schema, actor, request, *, snapshots=None, config=None, observa
         elif action == "dropped":
             append = work_writer.append_retirement if retirement else work_writer.append_drop
             result = append(queue, schema, **tail)
+        elif action == "reopen":
+            if config is None or "work_items_reopen" not in config.roles["worker"].capabilities:
+                raise Denied("Role has no capability: work_items_reopen")
+            if "worker" not in config.completion_evidence.reopen_roles:
+                raise Denied("Role is not allowed by completion_evidence.reopen_roles")
+            result = work_writer.append_reopen(queue, schema, **tail)
+            update_catalog_reopen(store, schema, item, lookup)
         else:
             if action == "doing":
                 require_capacity(store, schema, actor, config, lookup, current)
@@ -1089,7 +1148,7 @@ def main(envelope):
         raise ValueError
     convert_work.check_work_policy(root, policy, required)
     validate_request(driver, envelope["request"])
-    if envelope["request"]["action"] in (*LIST_ACTIONS, "create", "done", "dropped"):
+    if envelope["request"]["action"] in (*LIST_ACTIONS, "create", "reopen", "done", "dropped"):
         for name in CATALOG_QUEUES:
             actual, expected = config.queues[name], declared[name]
             if (actual.retain_last is not None

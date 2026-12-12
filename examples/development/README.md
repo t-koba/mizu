@@ -663,6 +663,9 @@ nothing here specially.
   not a cutover. Never mix its real queue writes (and possible wakes) with
   operational data or conversion. Native work tools remain authoritative;
   the driver writes rehearsal queues and local checkpoints, not the native work store.
+  `reopen` exists on marked/unmarked development queues under the same
+  operator gates as native `work_items.reopen`; native tools stay authoritative
+  until cutover.
   The operator installs a reviewed immutable release outside all workspaces,
   preserving sibling `src/` and `examples/development/`, copies the fragment
   into host configuration with absolute paths to trusted Python and the
@@ -675,7 +678,7 @@ nothing here specially.
   denied read or invalid policy makes the wait unknown even with native
   evidence: an unreadable queue cannot rule out a conflicting pin.
   All actions require `retain_days = 0` on `work`.
-  Discover, ready, create, done and dropped also require it on all four catalog
+  Discover, ready, create, reopen, done and dropped also require it on all four catalog
   queues except `work_catalog_retirements`, where age expiry is allowed only
   with `expire_with_ref_targets = ["work_catalog"]` to protect retirement
   proof. `retain_last` is never allowed on these queues. No shipped
@@ -694,8 +697,10 @@ nothing here specially.
   reads the exact indexed item (up to 513 pages); only ordinary live open/doing
   histories with optional inline blocks or held doing wait overlays
   qualify for new transitions. Only worker-authored rehearsal threads are
-  supported, not archives, other wait kinds or completion reopen.
-  Closed tails qualify only for inspection, dependency proof and the retries below.
+  supported, not archives or other wait kinds, plus an audited done-to-open
+  completion reopen on marked/unmarked development queues under its operator
+  gates. Closed done tails additionally qualify for that reopen; other closed
+  tails qualify only for inspection, dependency proof and the retries below.
 
   A new `doing` claim (including a return from `blocked`) must fit the
   worker's `work_items_doing` override or, if unset, `[limits].work_items_doing`.
@@ -947,10 +952,12 @@ nothing here specially.
   Retry the identical create after interruption, even mid-write or mid-cleanup.
   A committed seed is compared by queue ID and content without restarting an
   activation against removed chunks. An exact retry can also index an older
-  uncatalogued active rehearsal seed. It never reopens closed work. `done`
+  uncatalogued active rehearsal seed. Creation never reopens closed work; use `reopen` for an audited done-to-open challenge. `done`
   and `dropped` retire a stale candidate by writing the checked retirement
   receipt before removal. Retry the exact close to finish interrupted retirement.
-  Aborts and reopens are not driver operations. Keep other writers and removers
+  `reopen` reactivates the next generation with a new candidate after its
+  done-to-open transition; retry the exact reopen to finish interrupted
+  activation. Aborts are not driver operations. Keep other writers and removers
   off these queues: the lock serializes driver calls, not generic queue tools.
 
   Create and close require the catalog schemas, indexes and worker read grants;

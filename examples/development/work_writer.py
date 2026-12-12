@@ -1,7 +1,7 @@
 """Authoritative queue writer for live work-item events.
 
 It appends the immutable seed, nonterminal doing/open transitions (including
-an ordinary reopen or resume from blocked), a
+an ordinary resume from blocked), an audited done-to-open completion reopen, a
 doing-to-doing retained-snapshot delivery binding, a same-revision deadline,
 code-change, object-resolution, outside-fact, CI or proposal wait overlay on a
 doing item, a doing-to-blocked transition whose
@@ -40,6 +40,7 @@ from convert_work import (
     DIGEST,
     IDENTIFIER,
     ITEM_ID,
+    MAX_REOPEN_REV,
     MAX_REVISIONS,
     MESSAGE_ID,
     RESERVED_TRANSITION_REASONS,
@@ -395,6 +396,92 @@ def append_transition(queue, schema: dict, *, previous: dict,
     body = chain_body(record, item, record["rev"], "transition", schema,
                       previous=body_previous, status=status, reason=reason)
     work_view.check_transition_effect(previous, body)
+    message = _append_after_tail(
+        queue, item=item, rev=record["rev"], kind="transition", actor=actor,
+        previous_event_id=previous_event_id, body=body,
+        refs=[previous_event_id], now=record["updated_at"],
+    )
+    record["updated_at"] = _committed_timestamp(message)
+    return {"item": item, "record": record, "message": message}
+
+
+def append_reopen(queue, schema: dict, *, previous: dict,
+                    previous_event_id: str, expected_rev: int, actor: str,
+                    reason: str, smoke_refs=None, now: str | None = None) -> dict:
+    """Append one audited done-to-open completion reopen after its proof.
+
+    ``previous`` is the done item projected by ``work_view`` and
+    ``previous_event_id`` is its live tail. The transition clears holder, wait,
+    snapshot, delivery and proof state, preserves title, description, scope,
+    delivery schema and smoke references, and carries a nonblank reason. The
+    queue id stays deterministic per revision, so an exact retry returns the
+    committed event. The store remains the authority until cutover.
+    """
+    if not isinstance(previous, dict):
+        raise ConversionError("invalid previous work item")
+    item = previous.get("item")
+    if not isinstance(item, str):
+        raise ConversionError("previous work item has no identity")
+    if not isinstance(previous.get("title"), str):
+        raise ConversionError("previous work item has no title")
+    if previous.get("status") != "done":
+        raise ConversionError("completion reopening requires a done work item")
+    if previous.get("kind") not in ("transition", "completion"):
+        raise ConversionError("completion reopening requires a done transition view")
+    if "proof" not in previous or "proof_bundle" not in previous:
+        raise ConversionError("completion reopen has no proved prior completion")
+    if type(expected_rev) is not int or expected_rev < 1:
+        raise ConversionError("previous work-item revision is invalid")
+    if previous.get("rev") != expected_rev:
+        raise ConversionError("previous work-item revision does not match")
+    if expected_rev > MAX_REOPEN_REV:
+        raise ConversionError("completion reopen exceeds revision headroom")
+    if not isinstance(actor, str) or IDENTIFIER.fullmatch(actor) is None:
+        raise ConversionError("invalid work-item actor")
+    if actor != "worker":
+        raise ConversionError("completion reopen must be written by the worker")
+    reason = _checked_reason(reason)
+    if reason is None or not reason.strip():
+        raise ConversionError("completion reopening requires a reason")
+    _check_tail(previous, previous_event_id, expected_rev)
+    try:
+        reason_digest = hashlib.sha256(canonical(reason)).hexdigest()
+    except (ValueError, TypeError, RecursionError, UnicodeError) as exc:
+        raise ConversionError("completion reopen reason cannot be encoded") from exc
+    marker = {"challenged_rev": expected_rev, "challenger": actor,
+              "reason_digest": reason_digest}
+    record = {
+        "title": previous["title"],
+        "status": "open",
+        "rev": expected_rev + 1,
+        "holder": None,
+        "reason": reason,
+        "updated_at": _stamp(now),
+        "delivery_schema": 1,
+        "delivery": None,
+        "reopen": marker,
+    }
+    if "body" in previous:
+        record["description"] = previous["body"]
+    if "scope" in previous:
+        record["scope"] = previous["scope"]
+    _item_refs(record, previous, smoke_refs)
+    body_previous = dict(previous)
+    if "delivery_schema" in body_previous:
+        body_previous["delivery"] = work_view.delivery_value(body_previous)
+    body = chain_body(record, item, record["rev"], "transition", schema,
+                      previous=body_previous, status="open", reason=reason)
+    if body.get("holder") is not None or body.get("snapshot") is not None:
+        raise ConversionError("completion reopen retains holder or snapshot state")
+    if "wait" in body or "proof" in body or "proof_bundle" in body:
+        raise ConversionError("completion reopen carries wait or proof state")
+    work_view.checked_body({"body": body}, schema)
+    work_view.check_immutable_fields(previous, body, has_description=True)
+    work_view.check_event_scope(previous, body, "transition")
+    work_view.check_live_transition(previous, {"author": "role:" + actor}, body)
+    work_view.check_transition_effect(previous, body)
+    work_view.checked_delivery_binding(previous, body, snapshot_lookup=None,
+                                       is_reopening=True, author="role:" + actor)
     message = _append_after_tail(
         queue, item=item, rev=record["rev"], kind="transition", actor=actor,
         previous_event_id=previous_event_id, body=body,
