@@ -250,13 +250,14 @@ def _previous_delivery(previous: dict):
 def seed_request(schema: dict, *, actor: str, idempotency_key: str,
                 title: str, origin: str | None = None,
                 description: str | None = None, scope: str | None = None,
-                smoke_refs=None, root: str | Path | None = None,
+                smoke_refs=None, root: str | Path | None = None, committed=None,
                 now: str | None = None) -> tuple[dict, dict]:
     """Build the validated seed and its exact, clock-independent queue request.
 
     The item identity is actor-scoped and deterministic, like the store's
     direct creation key. Repeating the exact request reuses the same queue
-    message id; a conflicting request fails closed in the queue append.
+    message id. Only pass ``committed`` from the trusted replay of that
+    thread's first event; the queue still compares the full append request.
     """
     if origin is not None and not isinstance(origin, str):
         raise ConversionError("live work-item origin must be a string")
@@ -279,7 +280,16 @@ def seed_request(schema: dict, *, actor: str, idempotency_key: str,
     if smoke_refs is not None:
         seed["smoke_refs"] = smoke_refs
     validate_seed(seed, item, imported=False)
-    if smoke_refs:
+    body = chain_body(seed, item, 1, "item", schema, creator=actor)
+    # Live seed time is the authenticated queue message time; only converted
+    # host archives carry an explicit created_at field.
+    body.pop("created_at")
+    # Only a replay-validated, already committed seed can outlive its pairs.
+    if committed is not None:
+        row, original = committed
+        if row["id"] != _message_id(item) or original != body:
+            raise Denied("conflicting work-item create retry")
+    elif smoke_refs:
         if root is None:
             raise ConversionError("live work-item smoke references need a project root")
         from mizu.errors import MizuError
@@ -288,15 +298,11 @@ def seed_request(schema: dict, *, actor: str, idempotency_key: str,
             require_pairs(Path(root), smoke_refs)
         except MizuError as exc:
             raise ConversionError(str(exc)) from exc
-    body = chain_body(seed, item, 1, "item", schema, creator=actor)
-    # Live seed time is the authenticated queue message time; only converted
-    # host archives carry an explicit created_at field.
-    body.pop("created_at")
     return seed, dict(queue="work", body=body, id=_message_id(item), refs=[])
 
 
 def append_seed(queue, schema: dict, *, actor: str, **fields) -> dict:
-    seed, request = seed_request(schema, actor=actor, **fields)
+    seed, request = seed_request(schema, actor=actor, committed=None, **fields)
     message = queue.append(**request, actor="role:" + actor, now=seed["created_at"])
     # An exact retry returns the original message; the seed must describe that
     # committed event, not the retry request's uncommitted clock value.

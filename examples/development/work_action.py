@@ -189,7 +189,7 @@ def read_event(thread, request, schema, lookup):
             current = work_view.replay_item(events[:index + 1], schema, set(), snapshot_lookup=lookup,
                                             verify_resolution=lambda *_: None)
     row, tail = events[index]
-    facts = {key: current[key] for key in ("item", "rev", "status", "title", "scope", "holder")
+    facts = {key: current[key] for key in ("item", "rev", "status", "title", "scope", "holder", "smoke_refs")
              if key in current}
     facts.update(event=row["id"], at=row["at"])
     if index:
@@ -768,14 +768,11 @@ def apply(store, schema, actor, request, *, snapshots=None, config=None, observa
     if action in LIST_ACTIONS:
         return discover(store, schema, actor, request, snapshots, config)
     if action == "create":
-        if set(request) - {"action", "title", "idempotency_key", "description", "origin", "scope"}:
+        if set(request) - {"action", "title", "idempotency_key", "description", "origin", "scope", "smoke_refs"}:
             raise ValueError
         key = convert_work.text_field(request["idempotency_key"], "key", limit=128)
         title = convert_work.text_field(request["title"], "title", limit=convert_work.MAX_TITLE)
-        _, seed = work_writer.seed_request(
-            schema, actor=actor, idempotency_key=key, title=title,
-            description=request.get("description"), origin=request.get("origin"), scope=request.get("scope"))
-        item = seed["body"]["item"]
+        item = work_writer._item_id(actor, key)
     else:
         fields = {"action", "item", "expected_rev", "reason"}
         if action == "read":
@@ -869,6 +866,11 @@ def apply(store, schema, actor, request, *, snapshots=None, config=None, observa
     if action == "resolve" and thread:
         result = resolve(store, schema, request, thread, query, snapshots, facts)
     elif action == "create":
+        _, seed = work_writer.seed_request(
+            schema, actor=actor, idempotency_key=key, title=title,
+            description=request.get("description"), origin=request.get("origin"), scope=request.get("scope"),
+            smoke_refs=request.get("smoke_refs"), root=store.root,
+            committed=thread["events"][0] if thread else None)
         result = {"message": update_catalog(store, schema, item, lookup, seed=seed, thread=thread)}
     else:
         if not thread:

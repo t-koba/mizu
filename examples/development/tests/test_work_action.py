@@ -401,6 +401,30 @@ class WorkAction(DevelopmentWorkFixture):
     def messages(self):
         return self.project.kernel_queues.read("work", "host", cursor=0)["messages"]
 
+    def test_smoke_refs_survive_pair_expiry(self):
+        from mizu.smoke_retention import publish
+
+        self.install()
+        key = "a" * 32
+        create = dict(CREATE, smoke_refs=[key])
+        with self.assertRaises(Denied):
+            self.call(**create)
+        self.assertFalse(self.messages())
+        self.assertFalse(self.catalog()["coverage_incomplete"])
+        pair = publish(self.config.data, key, dict(status="pass", time=now(), result={}), None)
+        seed = self.call(**create)
+        item = seed["item"]
+        shutil.rmtree(pair["pair"])
+        doing = self.apply(action="doing", item=item, expected_rev=1)
+        self.assertEqual(self.catalog()["active"][0]["view"]["smoke_refs"], [key])
+        self.apply(action="dropped", item=item, expected_rev=2, reason="obsolete")
+        for selection in ({}, {"event": seed["event"]}, {"event": doing["event"]}):
+            self.assertEqual(self.call(action="read", item=item, **selection)["smoke_refs"], [key])
+        self.assertEqual(self.call(**create), seed)
+        with self.assertRaises(Denied):
+            self.apply(**CREATE)
+        self.assertFalse(self.catalog()["active"])
+
     def test_read(self):
         self.install()
         seed = self.apply(**CREATE)

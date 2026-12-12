@@ -788,7 +788,18 @@ nothing here specially.
 
   Request `action="create"` requires nonblank `title` (1–200 characters)
   and `idempotency_key` (1–128). Optional nonblank strings: `description`
-  (1–4000), `origin` (1–512) and `scope` (1–4000). `action="doing"` or
+  (1–4000), `origin` (1–512) and `scope` (1–4000). Create also accepts `smoke_refs`, an
+  ordered array of 0–64 unique 32-digit lowercase hex smoke IDs. Before
+  writing activation intent for a new seed, the driver requires complete
+  pairs in the installed project's shared data store. Missing or invalid
+  pairs deny creation, including recovery before seed commit. After commit,
+  exact create retries and transitions need no pair lookup. `read` returns
+  the inherited IDs when present, including historical and terminal reads.
+  These are rehearsal references, **not retention pins**: native smoke GC
+  scans native work items and waits, not this queue. A pair can expire even
+  while the item is active; the check proves availability only at lookup.
+
+  `action="doing"` or
   `"open"` requires `item` (`wi_` plus 32 lowercase hex digits) and
   `expected_rev` (1–255). It accepts `scope` and nonblank `reason` (1–4000).
   Omitted scope preserves the current value. Adding or changing scope requires
