@@ -577,8 +577,8 @@ nothing here specially.
   reads the exact indexed item (up to 64 pages); only ordinary live open/doing
   histories with optional inline blocks or held doing wait overlays
   qualify for new transitions. Only worker-authored rehearsal threads are
-  supported, not archives, other wait kinds, reopen or holder attestation.
-  Closed tails qualify only for inspection and the retries below.
+  supported, not archives, other wait kinds, completion reopen or holder attestation.
+  Closed tails qualify only for inspection, dependency proof and the retries below.
 
   A new `doing` claim (including a return from `blocked`) must fit the
   worker's `work_items_doing` override or, if unset, `[limits].work_items_doing`.
@@ -845,7 +845,7 @@ nothing here specially.
     worker read access, a `host` or `operator` writer, a string `body`
     accepting that text and an indexed `outside_fact_digest` digest field.
     Mixed-writer queues such as `proposals` qualify, but role messages
-    cannot establish a fact. The driver neither accepts evidence nor reads
+    cannot establish a fact. Registration neither accepts evidence nor reads
     source messages; the selector alone says nothing about availability.
   - `code_change=true`: the driver reads the current published snapshot at
     action time and records its validated `code_digest` as the wait's `digest`.
@@ -907,6 +907,21 @@ nothing here specially.
   delivery. While that event is current, retrying the same normalized wait
   and effective reason returns its receipt without refreshing the baseline
   or rechecking target availability. A different wait conflicts.
+
+  `action="resolve"` takes only `item`, `expected_rev` and `expected_event`
+  from the current blocked receipt. It requires worker read/write access to
+  `work` and project `work_item_wait_resolution = "reopen"` (default).
+  The driver replays the held block under the action and publication locks
+  and derives evidence itself: a validated terminal target (`done` or
+  `dropped`), a changed published code digest, or one matching due live
+  host/operator outside fact. It appends one proof-bearing `open` revision,
+  preserving holder, scope and delivery. The event references the block and
+  any outside message; `snapshot` pins a changed manifest for replay. Keep
+  source messages and grants available. Missing or ambiguous evidence, stale
+  pins, doing overlays, deadlines, CI and proposal waits are refused.
+  Retry the same request while that resolution remains current to recover
+  its receipt without selecting new evidence. `manual` refuses `resolve`,
+  including retries, but does not restrict ordinary transitions.
 
   No wait schedules a wake. Explicit `doing` (resume) or `open` (release)
   advances the revision and clears the wait without claiming resolution.

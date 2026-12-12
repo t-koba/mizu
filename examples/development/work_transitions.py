@@ -7,10 +7,19 @@ WORKER = "role:worker"
 _UNSET = object()
 
 
-def require_worker_resolution_holder(current: dict) -> None:
-    """Require the current holder to be the actor that can append a resolution."""
+def resolution_wait_row(thread: dict) -> dict:
+    """Both inline blocks and separate blocked wait events bind the proof."""
+    import work_view
+
+    current = thread["item"]
     if current.get("holder") != WORKER:
         raise ConversionError("wait resolution requires its holder to be role:worker")
+
+    row = work_view.appendable_tail(thread)
+    body = thread["events"][-1][1]
+    if body["kind"] != "wait" and not (body["kind"] == "transition" and "wait" in body):
+        raise ConversionError("resolution requires the current wait event")
+    return row
 
 
 def transition_body(current: dict, *, status: str, reason: str | None = None,

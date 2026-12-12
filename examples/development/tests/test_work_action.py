@@ -666,6 +666,69 @@ class WorkAction(DevelopmentWorkFixture):
             self.call(action="blocked", item=item, expected_rev=2, code_change=True)
         self.assertEqual(self.messages(), before)
 
+    def blocked_dependency(self):
+        self.install()
+        target = self.apply(**CREATE)["item"]
+        item = self.apply(**dict(CREATE, idempotency_key="waiter"))["item"]
+        self.apply(action="doing", item=item, expected_rev=1)
+        blocked = self.apply(action="blocked", item=item, expected_rev=2, target_item=target)
+        return target, dict(action="resolve", item=item, expected_rev=3, expected_event=blocked["event"])
+
+    def test_resolve_dependency(self):
+        target, resolve = self.blocked_dependency()
+        item = resolve["item"]
+        with self.assertRaises(Denied):
+            self.call(**resolve)
+        self.apply(action="dropped", item=target, expected_rev=1, reason="obsolete")
+        before = self.messages()
+        for bad in (dict(expected_event="0" * 32), dict(expected_rev=2), dict(reason="due")):
+            with self.assertRaises(ValueError):
+                self.apply(**dict(resolve, **bad))
+        queues = self.project.kernel_queues.queues
+        with patch.dict(queues, work=replace(queues["work"], write=("host",))), self.assertRaises(Denied):
+            self.apply(**resolve)
+        self.assertEqual(self.messages(), before)
+        receipt = self.call(**resolve)
+        self.assertEqual((receipt["status"], receipt["rev"]), ("open", 4))
+        self.assertEqual(self.call(**resolve), receipt)
+        self.assertEqual(len(self.messages()), len(before) + 1)
+        self.call(action="doing", item=item, expected_rev=4)
+        old = self.call(action="read", item=item, event=receipt["event"])
+        self.assertEqual((old["holder"], old["previous_event"]), ("role:worker", resolve["expected_event"]))
+        with self.assertRaises(Denied):
+            self.call(**resolve)
+
+    def test_manual_wait_policy(self):
+        target, resolve = self.blocked_dependency()
+        self.apply(action="dropped", item=target, expected_rev=1, reason="obsolete")
+        path = self.project.root / "project.toml"
+        path.write_text('work_item_wait_resolution = "manual"\n' + path.read_text())
+        before = self.messages()
+        with self.assertRaises(Denied):
+            self.call(**resolve)
+        self.assertEqual(self.messages(), before)
+        self.call(**dict(resolve, action="open"))
+        self.assertNotIn("proof", self.messages()[-1]["body"])
+
+    def test_resolve_code_change(self):
+        self.install()
+        item = self.apply(**CREATE)["item"]
+        self.apply(action="doing", item=item, expected_rev=1)
+        blocked = self.apply(action="blocked", item=item, expected_rev=2, code_change=True)
+        resolve = dict(action="resolve", item=item, expected_rev=3, expected_event=blocked["event"])
+        with self.assertRaises(Denied):
+            self.call(**resolve)
+        snapshots = self.project.snapshots
+        (self.project.workspace / "app.py").write_text("VALUE = 8\n")
+        changed = snapshots.create(snapshots.capture_files(self.project.workspace), goal="Goal",
+                                   state="", run="change", outcome="wait", summary="Change", verification=None)
+        snapshots.publish(changed)
+        receipt = self.call(**resolve)
+        body = self.messages()[-1]["body"]
+        self.assertIn(changed["id"], self.config.queues["work"].reference_ids(body))
+        (self.project.root / "current.json").unlink()
+        self.assertEqual(self.call(**resolve), receipt)
+
     def test_item_dependency(self):
         self.install(slots=3)
         seed = self.apply(**CREATE)
@@ -911,7 +974,8 @@ print((root / 'response').read_text())
         self.apply(action="doing", item=item, expected_rev=1)
         text = "  Release α installed\n"
         block = dict(action="blocked", item=item, expected_rev=2, queue="notices", observation=text)
-        self.assertEqual(self.call(**block)["rev"], 3)
+        blocked = self.call(**block)
+        self.assertEqual(blocked["rev"], 3)
         self.assertEqual(self.thread(item)["item"]["wait"],
                          dict(kind="outside_fact", queue="notices", observation=text))
         self.assertEqual(self.call(action="ready")["unknown_count"], 1)
@@ -921,8 +985,12 @@ print((root / 'response').read_text())
         delivery = store._delivery("notices", fact["seq"], "role:worker")
         self.assertEqual(self.call(action="ready")["rows"], [dict(item=item, kind="due", status="blocked")])
         self.assertEqual(store._delivery("notices", fact["seq"], "role:worker"), delivery)
-        self.apply(action="doing", item=item, expected_rev=3)
-        wait = dict(block, action="wait", queue="proposals", expected_rev=4)
+        resolve = dict(action="resolve", item=item, expected_rev=3, expected_event=blocked["event"])
+        receipt = self.call(**resolve)
+        self.assertEqual(self.messages()[-1]["refs"], [blocked["event"], fact["id"]])
+        self.assertEqual(self.call(**resolve), receipt)
+        self.apply(action="doing", item=item, expected_rev=4)
+        wait = dict(block, action="wait", queue="proposals", expected_rev=5)
         held = self.call(**wait)
         rows = self.messages()
         self.assertEqual(self.apply(**wait), held)
@@ -930,15 +998,15 @@ print((root / 'response').read_text())
             with self.assertRaises((Denied, ValueError, convert_work.ConversionError)):
                 self.apply(**bad)
         self.assertEqual(self.messages(), rows)
+        other = self.apply(**dict(CREATE, idempotency_key="other"))["item"]
+        self.apply(action="doing", item=other, expected_rev=1)
         queues = self.project.kernel_queues.queues
         with patch.dict(queues, notices=replace(queues["notices"], read=("operator",))):
             with self.assertRaises(Denied):  # cleared history still checked
                 self.apply(**wait)
-            other = self.apply(**dict(CREATE, idempotency_key="other"))["item"]
-            self.apply(action="doing", item=other, expected_rev=1)
             with self.assertRaises((Denied, convert_work.ConversionError)):
                 self.apply(action="blocked", item=other, expected_rev=2, target_item=item)
-        self.apply(action="open", item=item, expected_rev=4, expected_event=held["event"])
+        self.apply(action="open", item=item, expected_rev=5, expected_event=held["event"])
 
     def test_refuse_outside_fact(self):
         self.install_fact_sources()

@@ -1259,7 +1259,10 @@ def append_resolution(queue, schema: dict, *, previous: dict,
         previous, {"author": "role:" + actor}, body, resolution)
     work_view.check_transition_effect(previous, body)
     refs = [previous_event_id]
-    if wait["kind"] == "outside_fact":
+    if wait["kind"] == "code_change":
+        # The queue retains declared digest fields, not nested proof evidence.
+        body["snapshot"] = evidence["snapshot_id"]
+    elif wait["kind"] == "outside_fact":
         refs.append(evidence["message_id"])
     elif wait["kind"] in ("ci", "publication_ci", "proposal_merged"):
         refs.append(evidence["result_id"])

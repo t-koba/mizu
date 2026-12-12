@@ -610,22 +610,17 @@ authorized writer.
 ### Wait-resolution policy
 
 The project-level [`work_item_wait_resolution`](../work_policy.toml) setting
-selects `reopen` (the default) or `manual`. Before cutover, the generic kernel's
-`work_item_resolution.reconcile` consumes this setting. At eventual runtime
-cutover to the Stage-3 queue path, the development userland's work-wait
-reconciliation policy must own the same choice; the generic kernel must not
-select deployment policy. This migration policy does not change current runtime
-authority.
+selects `reopen` (the default) or `manual`. Native `work_item_resolution.reconcile`
+remains authoritative: under `reopen` it can act on proven `code_change`,
+`object_resolved` and superseded `publication_ci` waits.
 
-Under `reopen`, only an exact proven `code_change`, `object_resolved`, or
-superseded `publication_ci` wait may produce the holder-preserving,
-scope-preserving evidence-bearing open transition. Under `manual`, reconciliation
-is read-only and the item remains blocked until the holder explicitly acts.
-Signal delivery, result delivery, and acknowledgement alone never change work
-status. At cutover, run the same eligible holder and exact proven wait through
-both modes: default `reopen` must append the proof-bearing transition, while
-`manual` must leave the work blocked; read-only projections and acknowledgements
-must leave the status unchanged in either mode.
+The opt-in queue rehearsal reads the same project setting. Under `reopen`,
+[work_action](../README.md) accepts explicit `resolve` for proven blocked
+`code_change`, `object_resolved` and `outside_fact` waits only. It preserves
+holder and scope in one evidence-bearing open transition. Under `manual`,
+reconciliation is read-only and the driver refuses `resolve`; the holder can
+still resume or release without claiming proof. Readiness, signal or result
+delivery and acknowledgement alone never change work status.
 
 A delayed self-message, if a deployment chooses to use one, is only a
 reminder to re-read; it is never the outside fact or a reason to hide existing

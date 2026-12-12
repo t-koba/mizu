@@ -43,15 +43,8 @@ def build_code_change_resolution(queue_query: work_view.QueueQuery, waiter_id: s
     item = waiter["item"]
     if item["status"] != "blocked":
         raise ConversionError("code-change waiter is not blocked")
-    work_transitions.require_worker_resolution_holder(item)
-    work_view.appendable_tail(waiter)
+    wait_row = work_transitions.resolution_wait_row(waiter)
     wait = _validated_code_change_wait(item.get("wait"))
-
-    events = waiter["events"]
-    wait_row, wait_body = events[-1]
-    if (wait_body.get("kind") != "wait" or wait_body.get("rev") != item["rev"]
-            or wait_body.get("status") != "blocked"):
-        raise ConversionError("code-change event is not the waiter's current wait")
 
     baseline = wait["digest"]
     binding = work_view.lookup_fact(snapshot_lookup, current_snapshot_id, "code-change")
@@ -73,6 +66,7 @@ def build_code_change_resolution(queue_query: work_view.QueueQuery, waiter_id: s
     }
     encoded = canonical(bundle)
     body = work_transitions.transition_body(item, status="open", reason=WAIT_RESOLUTION_REASON)
+    body["snapshot"] = current_snapshot_id
     body["holder"] = item["holder"]
     body["proof"] = hashlib.sha256(encoded).hexdigest()
     body["proof_bundle"] = encoded.decode("utf-8")

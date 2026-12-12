@@ -44,20 +44,13 @@ def build_outside_fact_resolution(queue_query: work_view.QueueQuery, waiter_id: 
     item = waiter["item"]
     if item["status"] != "blocked":
         raise ConversionError("outside-fact waiter is not blocked")
-    work_transitions.require_worker_resolution_holder(item)
-    work_view.appendable_tail(waiter)
+    wait_row = work_transitions.resolution_wait_row(waiter)
     wait = item.get("wait")
     if not isinstance(wait, dict) or wait.get("kind") != "outside_fact":
         raise ConversionError("outside-fact waiter requires an exact outside_fact wait")
     queue = wait.get("queue")
     if not isinstance(queue, str) or not queue:
         raise ConversionError("outside-fact wait has a malformed queue")
-
-    events = waiter["events"]
-    wait_row, wait_body = events[-1]
-    if (wait_body.get("kind") != "wait" or wait_body.get("rev") != item["rev"]
-            or wait_body.get("status") != "blocked"):
-        raise ConversionError("outside-fact event is not the waiter's current wait")
 
     result = observe_outside_fact_wait(queue_query, wait, queue_declarations)
     if result.get("status") != "due":
