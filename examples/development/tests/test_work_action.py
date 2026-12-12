@@ -120,7 +120,7 @@ class WorkAction(DevelopmentWorkFixture):
     def thread(self, item):
         return work_view.project_thread(
             lambda args: query_queue(self.project.kernel_queues, actor="role:worker", **args),
-            item, convert_work.declaration())
+            item, convert_work.declaration(), snapshot_lookup=self.project.snapshots.binding)
 
     def test_inline_deadline(self):
         self.install()
@@ -395,7 +395,7 @@ class WorkAction(DevelopmentWorkFixture):
                          dict(kind="object_resolved", subject=dict(type="work_item", id=b)))
         self.assertEqual(self.apply(**CREATE), seed)
         self.apply(**dict(block, item=b, target_item=c))
-        cycle = dict(block, item=c, target_item=a)
+        cycle = dict(block, action="wait", item=c, target_item=a)
         before = self.messages()
         with self.assertRaisesRegex(convert_work.ConversionError, "cycle"):
             self.apply(**cycle)
@@ -406,27 +406,50 @@ class WorkAction(DevelopmentWorkFixture):
         self.assertEqual(self.messages(), before)
         self.apply(action="doing", item=a, expected_rev=3)
         self.assertIsNone(self.thread(a)["item"].get("wait"))
-        self.apply(**cycle)  # The old edge no longer participates.
+        held = self.apply(**cycle)  # The old edge no longer participates.
+        self.assertEqual(self.apply(**cycle), held)
+        self.apply(action="doing", item=b, expected_rev=3)
+        self.apply(action="blocked", item=b, expected_rev=4, target_item=c)
+        self.apply(action="dropped", item=a, expected_rev=4, reason="obsolete")
+        self.assertEqual(self.apply(**cycle), held)
 
-    def test_wait_overlay_blocks_transition_at_same_revision(self):
-        store = self.project.kernel_queues
-        schema = convert_work.declaration()
-        item = self.apply(**CREATE)["item"]
-        doing = self.apply(action="doing", item=item, expected_rev=1)
-        thread = self.thread(item)
-        work_writer.append_wait(store, schema, previous=thread["item"], actor="worker",
-                                previous_event_id=doing["event"], expected_rev=2,
-                                wait={"kind": "deadline", "at": "2040-01-01T00:00:00+00:00"})
-        other = self.apply(**dict(CREATE, idempotency_key="other"))["item"]
-        self.apply(action="doing", item=other, expected_rev=1)
-        before = self.messages()
-        with self.assertRaises(convert_work.ConversionError):
-            self.apply(action="blocked", item=other, expected_rev=2, target_item=item)
+    def test_held_wait(self):
+        self.install()
+        item = self.apply(**CREATE, scope="α", description="details")["item"]
+        self.apply(action="doing", item=item, expected_rev=1)
+        snapshot = self.project.snapshots.get()
+        bound = self.apply(action="bind", item=item, expected_rev=2, snapshot_id=snapshot["id"])
+        request = dict(action="wait", item=item, expected_rev=3, reason="pause",
+                       deadline="2040-01-01T09:00:00.999+09:00")
+        receipt = self.call(**request)
+        rows = self.messages()
+        self.assertEqual(receipt, dict(item=item, rev=3, status="doing", event=rows[-1]["id"]))
+        self.assertEqual(rows[-1]["refs"], [bound["event"]])
+        self.assertEqual(self.thread(item)["item"]["delivery"], rows[-2]["body"]["delivery"])
+        self.assertEqual(json.loads(rows[-1]["body"]["body"]),
+                         dict(kind="deadline", at="2040-01-01T09:00:00+09:00"))
+        self.assertEqual(self.apply(**request), receipt)
+        resume = dict(action="doing", item=item, expected_rev=3)
+        for bad in (resume, dict(resume, action="open"), dict(resume, expected_event=bound["event"]),
+                    dict(resume, action="dropped", reason="obsolete"), dict(request, reason="changed"),
+                    dict(request, deadline="2041-01-01T00:00:00Z"), dict(request, action="blocked")):
+            with self.subTest(request=bad), self.assertRaises((Denied, ValueError, convert_work.ConversionError)):
+                self.apply(**bad)
+        self.assertEqual(self.messages(), rows)
+        resumed = self.call(**resume, expected_event=receipt["event"])
+        self.assertEqual((resumed["status"], resumed["rev"]), ("doing", 4))
+        self.assertEqual(self.messages()[-1]["refs"], [receipt["event"]])
+        self.assertEqual(self.messages()[-1]["body"]["delivery"], rows[-2]["body"]["delivery"])
         with self.assertRaises(ValueError):
-            self.apply(action="open", item=item, expected_rev=2)
-        with self.assertRaises(ValueError):
-            self.apply(action="dropped", item=item, expected_rev=2, reason="obsolete")
-        self.assertEqual(self.messages(), before)
+            self.apply(**request)
+        wait = dict(action="wait", item=item, expected_rev=4, code_change=True)
+        held = self.apply(**wait)
+        self.assertEqual(json.loads(self.messages()[-1]["body"]["body"])["digest"], snapshot["code_digest"])
+        (self.project.root / "current.json").unlink()
+        self.assertEqual(self.apply(**wait), held)
+        self.apply(action="open", item=item, expected_rev=4, expected_event=held["event"])
+        self.assertEqual(self.messages()[-1]["refs"], [held["event"]])
+        self.apply(action="doing", item=item, expected_rev=5)
 
     def test_rechecks_deployment_policy_and_acl(self):
         self.install()

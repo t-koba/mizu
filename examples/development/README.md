@@ -560,9 +560,9 @@ nothing here specially.
   work schema, item index and `generic_write=false`. QueueStore checks role
   ACLs. A project lock serializes driver replay and append. `project_thread`
   reads the exact indexed item (up to 64 pages); only ordinary live open/doing
-  histories with optional inline deadline, code-change or item
-  dependency blocks qualify for new transitions. Closed tails are read only
-  for the retries below. Archives, wait overlays, other wait kinds, reopen
+  histories with optional inline blocks or held doing wait overlays
+  qualify for new transitions. Closed tails are read only
+  for the retries below. Archives, other wait kinds, reopen
   and holder attestation are unsupported.
 
   Request `action="create"` requires nonblank `title` (1–200 characters)
@@ -571,7 +571,7 @@ nothing here specially.
   `"open"` requires `item` (`wi_` plus 32 lowercase hex digits) and
   `expected_rev` (1–255). It accepts `scope` and nonblank `reason` (1–4000).
   Omitted scope preserves the current value. Adding or changing scope requires
-  a reason; keeping the same status requires a scope change. Other seed
+  a reason; keeping the same status requires a scope change or clearing a doing wait. Other seed
   content is preserved.
 
   From held `doing`, `action="bind"` takes only `item`, exact `expected_rev`,
@@ -611,7 +611,8 @@ nothing here specially.
   publication binding, not today's selection. Preserve those receipts separately;
   snapshot references alone are insufficient.
 
-  From held `doing`, `action="blocked"` requires `item`, `expected_rev` and
+  From held `doing`, `action="blocked"` and `action="wait"` require `item`,
+  `expected_rev` and
   exactly one of the following, with optional `reason` but no `scope`:
 
   - `deadline`: timezone-aware ISO timestamp, up to 64 characters, e.g.
@@ -624,13 +625,24 @@ nothing here specially.
   - `target_item`: another live item ID in the same format as `item`.
     The writer records `object_resolved` with a `work_item` subject. Under
     the same project lock it replays exact indexed histories along active
-    dependency edges, up to `object_wait_chain_limit` in the installed
+    dependency edges (only current `blocked` object waits extend the path),
+    up to `object_wait_chain_limit` in the installed
     `work_policy.toml` (64 targets including the first). Missing, closed,
     unsupported or unreadable targets, self references, cycles and overlong
     paths fail before append.
 
-  One transition records the wait inline. No wait schedules a wake.
-  Explicit `doing` or `open` clears it without claiming resolution.
+  `blocked` advances the revision and records the wait inline. `wait` adds
+  one event at the **same revision**, retaining `doing`, holder, scope and
+  delivery. While that event is current, retrying the same normalized wait
+  and effective reason returns its receipt without refreshing the baseline
+  or rechecking target availability. A different wait conflicts.
+
+  No wait schedules a wake. Explicit `doing` (resume) or `open` (release)
+  advances the revision and clears the wait without claiming resolution.
+  Only these two transitions can follow a doing wait. Both accept
+  `expected_event` (the latest receipt's 32-hex `event`), which must match
+  the current tail if supplied and **is required** for a doing wait: the
+  pre-wait revision alone cannot distinguish the two states.
   From `doing` or `open`, `action="dropped"` requires `item`, the exact
   `expected_rev` and a nonblank `reason` with the same bounds. It accepts no
   `scope` and closes the item in one transition, preserving accepted scope

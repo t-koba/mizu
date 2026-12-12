@@ -70,15 +70,26 @@ def live_reader(store, schema, actor, *, action, selected):
         for row in page["rows"]:
             body = row["message"]["body"]
             rev = body["rev"]
-            kind = "item" if rev == 1 else "transition"
+            overlay = body["kind"] == "wait"
+            kind = "wait" if overlay else ("item" if rev == 1 else "transition")
             status = body["status"]
-            if (body["kind"] != kind or (newer and newer["rev"] != rev + 1)
+            if newer and newer["kind"] == "wait":
+                if (kind != "transition" or status != "doing" or newer["rev"] != rev
+                        or newer["holder"] != body.get("holder")):
+                    raise ValueError
+            elif newer and (newer["rev"] != rev + 1
+                            or (overlay and newer["status"] not in ("open", "doing"))):
+                raise ValueError
+            if (body["kind"] != kind
                     or (newer and newer["status"] in ("blocked", "done") and status != "doing")
                     or row["id"] != work_writer._message_id(item, rev, kind)
                     or (rev == 1 and work_view.delivery_value(body) is not None)):
                 raise ValueError
-            if status == "blocked":
-                wait = work_view.parsed_wait(body.get("wait"), schema)
+            if overlay and (status != "doing" or "wait" in body
+                            or body.get("holder") != row["author"] or row["author"] != "role:" + actor):
+                raise ValueError
+            if overlay or status == "blocked":
+                wait = work_view.parsed_wait(body.get("body" if overlay else "wait"), schema)
                 if (rev == 1 or wait.get("kind") not in ("deadline", "code_change", "object_resolved")
                         or work_writer._normalized_wait(wait) != wait):
                     raise ValueError
@@ -106,10 +117,10 @@ def apply(store, schema, actor, request, *, snapshots=None, config=None):
     else:
         fields = {"action", "item", "expected_rev", "reason"}
         if action in ("doing", "open"):
-            fields.add("scope")
+            fields.update(("scope", "expected_event"))
         elif action in ("bind", "done"):
             fields.add("snapshot_id")
-        elif action == "blocked":
+        elif action in ("blocked", "wait"):
             choices = {"deadline", "target_item", "code_change"}
             fields.update(choices)
             if len(choices.intersection(request)) != 1:
@@ -155,6 +166,13 @@ def apply(store, schema, actor, request, *, snapshots=None, config=None):
             raise ValueError
         tail = dict(actor=actor, previous=current, previous_event_id=thread["events"][-1][0]["id"],
                     expected_rev=current["rev"], reason=request.get("reason"))
+        overlay = thread["events"][-1][1]["kind"] == "wait"
+        if action in ("doing", "open"):
+            # A revision alone cannot distinguish doing from doing-with-wait.
+            if (overlay or "expected_event" in request) and request.get("expected_event") != tail["previous_event_id"]:
+                raise ValueError
+        elif overlay and action != "wait":
+            raise ValueError
         if action == "done":
             delivery = work_view.delivery_value(current)
             if (config is None or config.completion_evidence.for_actor(actor) != work_writer.VERIFIED_SNAPSHOT
@@ -181,7 +199,7 @@ def apply(store, schema, actor, request, *, snapshots=None, config=None):
             snapshot = {key: record[key] for key in ("id", "code_digest")}
             result = work_writer.append_binding(store, schema, **tail, snapshot=snapshot,
                                                 snapshot_lookup=lookup)
-        elif action == "blocked":
+        elif action in ("blocked", "wait"):
             if "target_item" in request:
                 wait = {"kind": "object_resolved",
                         "subject": {"type": "work_item", "id": request["target_item"]}}
@@ -192,10 +210,20 @@ def apply(store, schema, actor, request, *, snapshots=None, config=None):
             elif "code_change" in request:
                 if request["code_change"] is not True or snapshots is None:
                     raise ValueError
-                wait = {"kind": "code_change", "digest": snapshots.get()["code_digest"]}
+                if overlay and current["wait"]["kind"] == "code_change":
+                    wait = current["wait"]
+                else:
+                    wait = {"kind": "code_change", "digest": snapshots.get()["code_digest"]}
             else:
                 wait = {"kind": "deadline", "at": request["deadline"]}
-            result = work_writer.append_blocked(store, schema, **tail, wait=wait)
+            if overlay:
+                # Replay merges only the wait. Reconstruct its predecessor so
+                # QueueStore compares the complete deterministic retry.
+                previous = current.copy()
+                del previous["wait"]
+                tail.update(previous=previous, previous_event_id=thread["events"][-2][0]["id"])
+            append = work_writer.append_wait if action == "wait" else work_writer.append_blocked
+            result = append(store, schema, **tail, wait=wait)
         elif action == "dropped":
             if current["status"] == "blocked":
                 raise ValueError
