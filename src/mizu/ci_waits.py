@@ -1075,7 +1075,7 @@ def delivery(store, role, *, limit=10):
 
 def _selected(context, tokens):
     shared = shared_store(context.project.work_items)
-    return shared, shared.selected(context, context.ci_wait_manifest, tokens, "CI")
+    return shared, shared._selected(context, context.ci_wait_manifest, tokens, "CI")
 
 
 def validate_selection(context, tokens):

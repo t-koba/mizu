@@ -460,7 +460,7 @@ class SharedRecords:
             allowed[entry.ack_token] = entry
         return allowed
 
-    def selected(self, context, manifest, tokens, family):
+    def _selected(self, context, manifest, tokens, family):
         """Validate frozen envelopes, not current waiter/source eligibility."""
         allowed = self._manifest(context.role.name, manifest)
         if len(set(tokens)) != len(tokens) or any(token not in allowed for token in tokens):

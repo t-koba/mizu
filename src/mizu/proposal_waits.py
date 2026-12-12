@@ -324,7 +324,7 @@ def readiness_events(state):
 def _selected(context, tokens):
     store = context.project.work_items
     shared = shared_store(store)
-    return shared, shared.selected(context, context.proposal_wait_manifest, tokens, "Proposal")
+    return shared, shared._selected(context, context.proposal_wait_manifest, tokens, "Proposal")
 
 
 def validate_selection(context, tokens):
