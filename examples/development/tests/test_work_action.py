@@ -39,7 +39,8 @@ class WorkAction(DevelopmentWorkFixture):
         (self.ctx.run_dir / "work_writer.py").write_text("raise AssertionError\n")
 
     def apply(self, **request):
-        return work_action.apply(self.project.kernel_queues, convert_work.declaration(), "worker", request)
+        return work_action.apply(self.project.kernel_queues, convert_work.declaration(), "worker", request,
+                                 snapshots=self.project.snapshots)
 
     def call(self, **request):
         return self.ctx.handle("driver_call", {"driver": "work_action", "request": request})
@@ -154,6 +155,84 @@ class WorkAction(DevelopmentWorkFixture):
         for field in ("title", "body", "origin", "scope"):
             self.assertEqual(resumed[field], original[field])
 
+    def test_bind_delivery(self):
+        self.install()
+        snapshots = self.project.snapshots
+        first = snapshots.get()
+        (self.project.workspace / "app.py").write_text("VALUE = 3\n")
+        second = snapshots.create(snapshots.capture_files(self.project.workspace), goal="Goal",
+                                  state="", run="next", outcome="wait", summary="Next", verification=None)
+        seed = self.apply(**CREATE)
+        item = seed["item"]
+        bind = dict(action="bind", item=item, expected_rev=2, snapshot_id=first["id"])
+        with self.assertRaises(convert_work.ConversionError):
+            self.apply(**dict(bind, expected_rev=1))
+        self.apply(action="doing", item=item, expected_rev=1)
+        before = self.messages()
+        for changes in (dict(snapshot_id=second["id"]), dict(snapshot_id="z" * 64),
+                        dict(snapshot_id="0" * 64), dict(scope="other"),
+                        dict(code_digest=first["code_digest"]), dict(action="doing")):
+            with self.subTest(changes=changes), self.assertRaises(ValueError):
+                self.apply(**dict(bind, **changes))
+        self.assertEqual(self.messages(), before)
+        snapshots.publish(second)
+        receipt = self.call(**bind, reason="selected")
+        self.assertEqual((receipt["rev"], receipt["status"]), (3, "doing"))
+        before = self.messages()
+        self.assertEqual(work_view.delivery_value(before[-1]["body"]), dict(
+            snapshot_id=first["id"], code_digest=first["code_digest"], binding_rev=3, scope_digest=None))
+        for rev in (2, 3):  # stale retry and no-op refresh
+            with self.assertRaises((ValueError, convert_work.ConversionError)):
+                self.apply(**dict(bind, expected_rev=rev))
+        self.assertEqual(self.messages(), before)
+        self.apply(**dict(bind, expected_rev=3, snapshot_id=second["id"]))
+        refreshed = work_view.delivery_value(self.messages()[-1]["body"])
+        self.assertEqual(refreshed["snapshot_id"], second["id"])
+        self.apply(action="blocked", item=item, expected_rev=4, code_change=True)
+        other = self.apply(**dict(CREATE, idempotency_key="other"))["item"]
+        self.apply(action="doing", item=other, expected_rev=1)
+        self.call(action="blocked", item=other, expected_rev=2, target_item=item)
+        self.apply(action="doing", item=item, expected_rev=5)
+        self.apply(action="doing", item=item, expected_rev=6, scope="new", reason="clarify")
+        self.apply(action="dropped", item=item, expected_rev=7, reason="obsolete")
+        for row in self.messages():
+            body = row["body"]
+            if body["item"] == item and body["rev"] >= 5:
+                self.assertEqual(work_view.delivery_value(body), refreshed)
+        self.assertEqual(self.call(**CREATE), seed)
+
+    def test_delivery_replay_survives_history_rotation_but_requires_manifests(self):
+        self.install()
+        snapshots = self.project.snapshots
+        first = snapshots.get()
+        item = self.apply(**CREATE)["item"]
+        self.apply(action="doing", item=item, expected_rev=1)
+        self.call(action="bind", item=item, expected_rev=2, snapshot_id=first["id"])
+
+        snapshots.history_index = 1
+        second = snapshots.create(snapshots.capture_files(self.project.workspace), goal="Goal",
+                                  state="", run="next", outcome="wait", summary="Next", verification=None)
+        snapshots.publish(second)
+        self.assertEqual(snapshots._history_ids(), [second["id"]])
+        self.call(action="bind", item=item, expected_rev=3, snapshot_id=second["id"])
+        before = self.messages()
+        self.assertEqual(work_view.delivery_value(before[-1]["body"])["snapshot_id"], second["id"])
+        with self.assertRaises(Denied):
+            self.call(action="bind", item=item, expected_rev=4, snapshot_id=first["id"])
+        self.assertEqual(self.messages(), before)
+
+        other = self.apply(**dict(CREATE, idempotency_key="other"))["item"]
+        self.apply(action="doing", item=other, expected_rev=1)
+        self.apply(action="blocked", item=other, expected_rev=2, target_item=item)
+        self.apply(action="doing", item=other, expected_rev=3)
+        before = self.messages()
+        (self.project.root / "snapshots" / f"{first['id']}.json").unlink()
+        with self.assertRaises(Denied):
+            self.call(action="open", item=item, expected_rev=4, reason="release")
+        with self.assertRaises(Denied):
+            self.call(action="blocked", item=other, expected_rev=4, target_item=item)
+        self.assertEqual(self.messages(), before)
+
     def test_code_change_uses_publication_at_action_time(self):
         self.install()
         item, other = (self.apply(**dict(CREATE, idempotency_key=k))["item"] for k in ("a", "b"))
@@ -198,6 +277,8 @@ class WorkAction(DevelopmentWorkFixture):
         current = self.project.snapshots.get()
         manifest = self.project.root / "snapshots" / f"{current['id']}.json"
         manifest.write_text(json.dumps(dict(current, code_digest="0" * 64)))
+        with self.assertRaises(Denied):
+            self.apply(action="bind", item=item, expected_rev=2, snapshot_id=current["id"])
         with self.assertRaises(Denied):
             self.call(action="blocked", item=item, expected_rev=2, code_change=True)
         self.assertEqual(self.messages(), before)

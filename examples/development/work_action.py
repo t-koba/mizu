@@ -44,7 +44,7 @@ def live_reader(store, schema, actor, *, seed_retry=None):
             if (body["kind"] != kind or (newer and newer["rev"] != rev + 1)
                     or (newer and newer["status"] == "blocked" and status != "doing")
                     or row["id"] != work_writer._message_id(item, rev, kind)
-                    or work_view.delivery_value(body) is not None):
+                    or (rev == 1 and work_view.delivery_value(body) is not None)):
                 raise ValueError
             if status == "blocked":
                 wait = work_view.parsed_wait(body.get("wait"), schema)
@@ -74,6 +74,8 @@ def apply(store, schema, actor, request, *, snapshots=None):
         fields = {"action", "item", "expected_rev", "reason"}
         if action in ("doing", "open"):
             fields.add("scope")
+        elif action == "bind":
+            fields.add("snapshot_id")
         elif action == "blocked":
             choices = {"deadline", "target_item", "code_change"}
             fields.update(choices)
@@ -86,8 +88,10 @@ def apply(store, schema, actor, request, *, snapshots=None):
             raise ValueError
         item = request["item"]
 
+    # Replay checks exact manifests, not the mutable publication window.
+    lookup = snapshots.binding if snapshots is not None else None
     query = live_reader(store, schema, actor, seed_retry=item if action == "create" else None)
-    thread = work_view.project_thread(query, item, schema)
+    thread = work_view.project_thread(query, item, schema, snapshot_lookup=lookup)
     if action == "create":
         result = work_writer.append_seed(
             store, schema, actor=actor, idempotency_key=key, title=title,
@@ -100,13 +104,23 @@ def apply(store, schema, actor, request, *, snapshots=None):
             raise ValueError
         tail = dict(actor=actor, previous=current, previous_event_id=thread["events"][-1][0]["id"],
                     expected_rev=current["rev"], reason=request.get("reason"))
-        if action == "blocked":
+        if action == "bind":
+            snapshot_id = request["snapshot_id"]
+            if (snapshots is None or not work_view.is_digest(snapshot_id)
+                    or snapshot_id not in snapshots._history_ids()):
+                raise ValueError
+            record = snapshots.get(snapshot_id)
+            snapshot = {key: record[key] for key in ("id", "code_digest")}
+            result = work_writer.append_binding(store, schema, **tail, snapshot=snapshot,
+                                                snapshot_lookup=lookup)
+        elif action == "blocked":
             if "target_item" in request:
                 wait = {"kind": "object_resolved",
                         "subject": {"type": "work_item", "id": request["target_item"]}}
                 policy = Path(__file__).with_name("work_policy.toml")
-                tail.update(object_wait_query=query, object_wait_chain_limit=tomllib.loads(
-                    policy.read_text(encoding="utf-8"))["object_wait_chain_limit"])
+                limits = tomllib.loads(policy.read_text(encoding="utf-8"))
+                tail.update(object_wait_query=query, object_wait_snapshot_lookup=lookup,
+                            object_wait_chain_limit=limits["object_wait_chain_limit"])
             elif "code_change" in request:
                 if request["code_change"] is not True or snapshots is None:
                     raise ValueError
@@ -146,7 +160,8 @@ def main(envelope):
             or policy.fields != parse_queues(installed)["work"].fields):
         raise ValueError
     validate_request(driver, envelope["request"])
-    with lock(root / "locks" / "work-action.lock"):
+    locks = root / "locks"
+    with lock(locks / "work-action.lock"), lock(locks / "publication.lock"):
         return apply(QueueStore(root, config.queues), installed["work"]["schema"],
                      context["role"], envelope["request"], snapshots=open_store(root, config, create_dirs=False))
 

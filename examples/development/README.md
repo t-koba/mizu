@@ -562,9 +562,7 @@ nothing here specially.
   reads the exact indexed item (up to 64 pages); only ordinary live open/doing
   histories with optional inline deadline, code-change or item
   dependency blocks qualify.
-  Archives, wait
-  overlays, other wait kinds, delivery bindings and completion proofs are
-  unsupported.
+  Archives, wait overlays, other wait kinds and completion proofs are unsupported.
 
   Request `action="create"` requires nonblank `title` (1–200 characters)
   and `idempotency_key` (1–128). Optional nonblank strings: `description`
@@ -574,6 +572,24 @@ nothing here specially.
   Omitted scope preserves the current value. Adding or changing scope requires
   a reason; keeping the same status requires a scope change. Other seed
   content is preserved.
+
+  From held `doing`, `action="bind"` takes only `item`, exact `expected_rev`,
+  `snapshot_id` (64 lowercase hex digits) and optional `reason`. It appends
+  a `doing` revision without changing scope. The driver validates the selected
+  manifest and derives the code digest; the writer binds the current scope
+  and revision. Refresh with a different snapshot, not the same one. A scope
+  change carries the old binding as history; bind again for the new scope.
+  This neither verifies code nor completes work.
+
+  The publication lock covers replay through append. Each new selection,
+  including a refresh, must be in the active published history. A loose
+  manifest or an older history generation is insufficient. Replay trusts
+  that this check ran at bind time: use this driver as the **only trusted
+  writer** to `work` and keep `generic_write=false`. Replay checks each
+  exact manifest and code digest, including superseded bindings and
+  dependency histories. History rotation alone does not block refresh.
+  Queue events do **not** pin snapshots or objects against GC. A missing
+  or invalid manifest stops any action replaying that binding before append.
 
   From held `doing`, `action="blocked"` requires `item`, `expected_rev` and
   exactly one of the following, with optional `reason` but no `scope`:
