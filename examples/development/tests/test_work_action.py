@@ -2,6 +2,7 @@
 from dataclasses import replace
 import hashlib
 import json
+import os
 from pathlib import Path
 import shutil
 import sys
@@ -24,7 +25,7 @@ from mizu.fs import canonical, digest, now, write_json
 from mizu.config import load
 from mizu.distribution import public_source_identity
 from mizu.errors import Denied
-from mizu.publication import Publication
+from mizu.publication import Publication, ReceiptKeyObservation
 from mizu.kernel.queue_query import query_queue
 from mizu.project import Project
 
@@ -930,7 +931,7 @@ print((root / 'response').read_text())
             self.apply(action="resolve", item=other, expected_rev=3, expected_event=pending["event"])
         snapshots.history_index = 1
         publish(9)
-        publish(10)
+        second = publish(10)
         self.assertNotIn(replacement["snapshot_id"], snapshots._history_ids())
         self.assertEqual(self.call(**resolve), result)
         view = self.apply(action="read", item=item)
@@ -943,6 +944,25 @@ print((root / 'response').read_text())
                 self.call(**resolve)
         self.file.write_text(enabled)
         self.apply(action="doing", item=item, expected_rev=5)
+
+        self.apply(action="bind", item=item, expected_rev=6, snapshot_id=second["snapshot_id"])
+        blocked = self.apply(action="blocked", item=item, expected_rev=7,
+                             snapshot_id=second["snapshot_id"], checks=["build"])
+        host_records.write_publisher(self.project, kind=KIND, subject=second,
+                                     payload=dict(outcome="superseded", replacement=publish(11)))
+        self.publication(queues=self.config.queues)
+        self.apply(action="resolve", item=item, expected_rev=8, expected_event=blocked["event"])
+        with patch.object(ReceiptKeyObservation, "_read_inventory", autospec=True,
+                          side_effect=ReceiptKeyObservation._read_inventory) as scans:
+            for count in (1, 2):
+                self.assertEqual(self.apply(action="read", item=item)["rev"], 9)
+                self.assertEqual(scans.call_count, count)
+            for count, action in enumerate(("discover", "ready"), start=3):
+                self.assertIn(item, [row["item"] for row in self.apply(action=action)["rows"]])
+                self.assertEqual(scans.call_count, count)
+            with patch.dict(os.environ, MIZU_CONFIG=str(self.file)), patch("builtins.print"):
+                self.assertEqual(work_view.main([self.project.name, "--item", item]), 0)
+            self.assertEqual(scans.call_count, 5)
 
     def test_ready_publication_outcomes(self):
         self.install()
@@ -1044,10 +1064,10 @@ print((root / 'response').read_text())
             invoke(action="open", item=item, expected_rev=5)
         self.assertEqual(self.messages(), before)
 
-    def publication(self):
+    def publication(self, *, queues=()):
         snapshot = self.project.snapshots.get()
         return Publication.record_external(
-            self.project.root, branch="topic", published_sha="c" * 40,
+            self.project.root, branch="topic", queues=queues, published_sha="c" * 40,
             code_digest=snapshot["code_digest"], approval="operator-review",
             projection=public_source_identity(snapshot["files"]))
 

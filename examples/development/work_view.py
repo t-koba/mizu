@@ -4112,13 +4112,19 @@ def main(argv: list[str] | None = None) -> int:
         def snapshot_lookup(key):
             return fact_project().snapshots.binding(key)
 
+        @cache
+        def publication_facts():
+            from work_action import SnapshotFacts
+
+            project = fact_project()
+            return SnapshotFacts(project.kernel_queues, project.snapshots, project.config)
+
         def supersession(blocked, wait, event):
-            from work_action import CI_REFS, SnapshotFacts
+            from work_action import CI_REFS
 
             project = fact_project()
             project.kernel_queues._grant(CI_REFS, actor, write=False)
-            return SnapshotFacts(project.kernel_queues, project.snapshots, project.config).supersession(
-                blocked, wait, event)
+            return publication_facts().supersession(blocked, wait, event)
 
         snapshot_lookup.supersession = supersession
 

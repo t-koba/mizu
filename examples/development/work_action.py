@@ -1,5 +1,6 @@
 """Pre-cutover worker action; stdin is the trusted host's driver_call envelope."""
 from dataclasses import dataclass
+from functools import cached_property
 import hashlib
 import json
 from pathlib import Path
@@ -359,8 +360,12 @@ class SnapshotFacts:
     def __call__(self, key):
         return self.snapshots.binding(key)
 
+    @cached_property
+    def ci_reader(self):
+        return recorded_ci_reader(self.store, self.snapshots, self.config)
+
     def supersession(self, blocked, wait, event):
-        reader = recorded_ci_reader(self.store, self.snapshots, self.config)
+        reader = self.ci_reader
         if reader is None:
             raise Denied("Publication reader unavailable")
         row = dict(id=blocked["item"], rev=blocked["rev"], holder=blocked["holder"])
@@ -520,7 +525,7 @@ def require_capacity(store, schema, actor, config, lookup, current):
         raise Denied("Work-item doing slots full")
 
 
-def ready_rows(store, schema, view, snapshots, config, result):
+def ready_rows(store, schema, view, lookup, config, result):
     result.update(scope="catalog_advisory", coverage_complete=False, source_coverage_proved=False)
     if view["coverage_incomplete"]:
         return []  # Even the number of occupied slots is uncertain.
@@ -528,16 +533,16 @@ def ready_rows(store, schema, view, snapshots, config, result):
     current = None
     if any(entry["view"].get("wait", {}).get("kind") == "code_change" for entry in view["active"]):
         try:
-            current = snapshots.get()["id"]
+            current = lookup.snapshots.get()["id"]
         except (Denied, OSError):
             pass  # No validated publication; code-change waits stay unknown.
     project = ProjectSettings(config, store.root.name)
-    ci = recorded_ci_reader(store, snapshots, config)
+    ci = lookup.ci_reader
     report = work_ready.project_ready(
         view, role=catalog.WORKER, local_report=True,
         capacity_limit=capacity_limit(config, "worker"),
         queue_query=catalog_query(store), schema=schema, queue_declarations=store.queues,
-        snapshot_lookup=SnapshotFacts(store, snapshots, config), message_lookup=catalog_lookup(store),
+        snapshot_lookup=lookup, message_lookup=catalog_lookup(store),
         current_snapshot_id=current, current_time=now(), writer_roles=wait_writer_roles(config, project.roles),
         local_ci_due=(lambda *args: ci(*args) is not None) if ci else None,
         ci_budget=policy["ready_ci_budget"],
@@ -561,11 +566,12 @@ def discover(store, schema, actor, request, snapshots, config):
         raise ValueError
     for name in (work_view.QUEUE, *CATALOG_QUEUES):
         store._grant(name, principal, write=False)
-    view = catalog.project_catalog(catalog_query(store), schema, snapshot_lookup=SnapshotFacts(store, snapshots, config),
+    lookup = SnapshotFacts(store, snapshots, config)
+    view = catalog.project_catalog(catalog_query(store), schema, snapshot_lookup=lookup,
                                    message_lookup=catalog_lookup(store), include_tail_event=True, live_only=True)
     result = dict(scope="catalog_only", stale_count=len(view["stale"]), gap_count=len(view["incomplete"]))
     if request["action"] == "ready":
-        rows = ready_rows(store, schema, view, snapshots, config, result)
+        rows = ready_rows(store, schema, view, lookup, config, result)
     else:
         rows = [dict(item=row["item"], kind=kind) for kind in ("active", "stale") for row in view[kind]]
         rows.extend(dict(item=row["item"], kind="incomplete", reason=row["reason"]) for row in view["incomplete"])
@@ -737,7 +743,7 @@ def apply(store, schema, actor, request, *, snapshots=None, config=None, observa
             if action == "pin_merge":
                 pin_merge(store, config, row, wait, event)
             else:
-                reader = recorded_ci_reader(store, snapshots, config)
+                reader = lookup.ci_reader if lookup is not None else None
                 if reader is None:
                     raise Denied("CI inspection unavailable")
                 if action == "ci_result":
