@@ -176,6 +176,12 @@ class WorkAction(DevelopmentWorkFixture):
                 self.apply(**dict(bind, **changes))
         self.assertEqual(self.messages(), before)
         snapshots.publish(second)
+        protected = self.file.read_text()
+        self.file.write_text(protected.replace('"snapshot", "delivery.snapshot_id"', '"snapshot"'))
+        with self.assertRaises(Denied):
+            self.call(**bind)
+        self.assertEqual(self.messages(), before)
+        self.file.write_text(protected)
         receipt = self.call(**bind, reason="selected")
         self.assertEqual((receipt["rev"], receipt["status"]), (3, "doing"))
         before = self.messages()
@@ -214,9 +220,15 @@ class WorkAction(DevelopmentWorkFixture):
                                   state="", run="next", outcome="wait", summary="Next", verification=None)
         snapshots.publish(second)
         self.assertEqual(snapshots._history_ids(), [second["id"]])
-        self.call(action="bind", item=item, expected_rev=3, snapshot_id=second["id"])
+        # Move even the merge ancestry window past the bound manifest.
+        from mizu.storage import _automatic_snapshot_gc
+        latest = snapshots.create(snapshots.capture_files(self.project.workspace), goal="Goal",
+                                  state="", run="latest", outcome="wait", summary="Latest")
+        snapshots.publish(latest)
+        self.assertGreater(_automatic_snapshot_gc(self.project, 2_000_000_000)["histories"], 0)
+        self.call(action="bind", item=item, expected_rev=3, snapshot_id=latest["id"])
         before = self.messages()
-        self.assertEqual(work_view.delivery_value(before[-1]["body"])["snapshot_id"], second["id"])
+        self.assertEqual(work_view.delivery_value(before[-1]["body"])["snapshot_id"], latest["id"])
         with self.assertRaises(Denied):
             self.call(action="bind", item=item, expected_rev=4, snapshot_id=first["id"])
         self.assertEqual(self.messages(), before)

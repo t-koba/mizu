@@ -8,7 +8,7 @@ from types import SimpleNamespace
 import unittest
 from unittest import mock
 from support import Fixture, bind_delivery, forget_ledger
-from mizu.errors import Denied, LimitExceeded
+from mizu.errors import Busy, Denied, LimitExceeded
 from mizu.fs import canonical, digest, safe_read_stream
 from support import history_write_json as write_json
 from mizu import fs
@@ -118,6 +118,32 @@ class StorageAuditTests(Fixture):
         return self.project.snapshots.create(
             captured, goal=self.project.goal, state="Synthetic storage audit",
             run=None, outcome="wait", summary="Synthetic unreferenced snapshot")
+
+    def test_queue_snapshot_roots(self):
+        from mizu.storage import _automatic_snapshot_gc
+        project = self.project
+        project.set_control(paused=True)
+        store = project.kernel_queues
+        parent = self.unreferenced_snapshot()["id"]
+        child = project.snapshots.create(project.snapshots.capture_files(project.workspace),
+                                         parent=parent, goal=project.goal, state="child", run=None,
+                                         outcome="wait", summary="child")["id"]
+        prior = store.append("work", {"kind": "transition", "delivery": json.dumps({"snapshot_id": child})},
+                             "host")
+        store.append("work", {"kind": "transition", "delivery": "null"}, "host", replaces=prior["id"])
+        direct = store.append("work", {"kind": "completion", "snapshot": project.snapshots.get()["id"]},
+                              "host", deliver_at="2099-01-01T00:00:00Z")
+        unrelated = project.root / "queues/notices/messages"
+        unrelated.mkdir(parents=True, exist_ok=True)
+        (unrelated / "bad").write_bytes(b"bad")
+        self.assertEqual(audit(project)["references"]["queue_snapshots"], 2)
+        self.assertEqual(reclaim(project, apply=True)["snapshots"], [])
+        self.assertEqual(_automatic_snapshot_gc(project, 2_000_000_000)["snapshots"], 0)
+        store.remove(direct["id"], "host")
+        store.remove(prior["id"], "host")
+        self.assertEqual(audit(project)["references"]["queue_snapshots"], 0)
+        self.assertEqual(set(reclaim(project, apply=True)["snapshots"]),
+                         {f"snapshots/{sid}.json" for sid in (parent, child)})
 
     def completed_work_item(self):
         decision = {"work_item": self.project.work_items.create(
@@ -338,6 +364,38 @@ class StorageReclaimTests(Fixture):
         with self.assertRaisesRegex(Denied, "reference records"):
             reclaim(self.project, apply=True)
         self.assertTrue((self.project.root / "snapshots" / f"{snap['id']}.json").is_file())
+
+    def test_queue_snapshot_guards(self):
+        from mizu.storage import _automatic_snapshot_gc
+        project = self.project
+        project.set_control(paused=True)
+        project.kernel_queues.append("work", {"kind": "transition"}, "host")
+        loose = project.root / "snapshots" / (self.hidden_snapshot()["id"] + ".json")
+        with fs.lock(project.root / "locks/queues.lock"):
+            with self.assertRaises(Busy):
+                reclaim(project, apply=True)
+            with self.assertRaises(Busy):
+                _automatic_snapshot_gc(project, 2_000_000_000)
+        intent = project.root / "queues/intent.json"
+        row = project.root / "queues/work/messages/00000000000000000001.json"
+        message = json.loads(row.read_bytes())
+        intent.write_bytes(b"{}")
+        for case in ("pending", "bad", "missing", "unsafe"):
+            with self.subTest(case=case):
+                if case == "bad":
+                    intent.unlink()
+                    message["body"]["delivery"] = '{"snapshot_id":null}'
+                    row.write_bytes(canonical(message))
+                elif case == "missing":
+                    row.unlink()
+                elif case == "unsafe":
+                    try:
+                        row.symlink_to(loose)
+                    except (OSError, NotImplementedError):
+                        self.skipTest("symlinks unavailable")
+                self.assert_reference_scan_blocked()
+                self.assertEqual(_automatic_snapshot_gc(project, 2_000_000_000)["status"], "refused")
+                self.assertTrue(loose.exists())
 
     def assert_reference_scan_blocked(self, skipped=1):
         """Every incomplete scan must stop before even the first removal."""

@@ -157,6 +157,8 @@ def main(envelope):
             or driver.tool.roles != ("worker",)
             or "driver_tools" not in config.roles["worker"].capabilities
             or policy.generic_write is not False or "item" not in policy.query_indexes
+            or (envelope["request"].get("action") == "bind"
+                and not {"snapshot", "delivery.snapshot_id"}.issubset(policy.snapshot_refs))
             or policy.fields != parse_queues(installed)["work"].fields):
         raise ValueError
     validate_request(driver, envelope["request"])

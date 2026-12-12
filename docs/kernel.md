@@ -70,6 +70,18 @@ title = {type = "string", max = 200, required = true}
 body = {type = "string", max = 65536}
 ```
 
+- `snapshot_refs` (default `[]`) lists distinct snapshot citations in message
+  bodies. Each entry names a declared `digest` field, or `field.member` for
+  a declared `string` containing JSON. The single member uses queue field name
+  syntax. For example, `snapshot_refs = ["snapshot", "delivery.snapshot_id"]`
+  accepts a direct digest and a string encoding an object with a `snapshot_id`
+  digest. Absent or null optional fields and encoded JSON `null` cite nothing.
+  Otherwise the member is mandatory (64 lowercase hex digits); malformed or
+  duplicate-key JSON is refused. Normal field and message bounds apply.
+  Append checks syntax, not snapshot existence or publication. Grant writes
+  only to trusted producers: citations can pin storage or prevent GC. Producers
+  selecting a manifest must hold publication through append, before the queue
+  lock. Keep declarations in force for as long as retained rows need protection.
 - Principals: `role:<name>` (an authenticated unit of that role), `role:*`
   (any role), `host` (host components acting through the host: the check
   runner, drivers, operator tooling), `operator` (an operator-authenticated CLI

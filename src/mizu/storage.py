@@ -112,6 +112,8 @@ def quiescent(project: Project, *, require_pause: bool = True, snapshot_gc: bool
             # Delivery binding takes publication before the record lock.
             stack.enter_context(lock(project.root / "locks" / "publication.lock", blocking=False))
         stack.enter_context(lock(project.root / "locks" / "records.lock", blocking=False))
+        if (snapshot_gc or snapshot_refs) and any(q.snapshot_refs for q in project.config.queues.values()):
+            stack.enter_context(lock(project.root / "locks" / "queues.lock", blocking=False))
         yield
 
 
@@ -1206,8 +1208,17 @@ def _audit_collect(project: Project, *, history_cutoff: float | None = None) -> 
     except (Denied, LimitExceeded, OSError, ValueError):
         receipt_ids, receipt_proof_ids = set(), set()
         skipped_references.add(root / "evidence" / "publication-keys")
+    queue_ids: set[str] = set()
+    for declaration in project.config.queues.values():
+        if not declaration.snapshot_refs:
+            continue
+        try:
+            queue_ids.update(project.kernel_queues.retained_snapshot_ids(declaration))
+        except (Denied, LimitExceeded, OSError, ValueError, RecursionError):
+            skipped_references.add(root / "queues" / declaration.name)
+    skipped_references.update(snapshots_dir / f"{sid}.json" for sid in queue_ids - manifests.keys())
     referenced_ids = (set(history_ids) | set(run_ids) | set(artifact_ids)
-                      | set(work_item_ids) | host_record_ids | receipt_ids)
+                      | set(work_item_ids) | host_record_ids | receipt_ids | queue_ids)
     reference_roots = referenced_ids.copy()
     ancestors, incomplete = _snapshot_ancestry(
         manifests, reference_roots, project.snapshots.history_index)
@@ -1268,6 +1279,7 @@ def _audit_collect(project: Project, *, history_cutoff: float | None = None) -> 
         "artifact_ids": artifact_ids,
         "acceptance_receipts": acceptance_receipts,
         "work_item_ids": work_item_ids,
+        "queue_ids": queue_ids,
         "host_record_ids": host_record_ids,
         "work_item_events_skipped": len(work_item_skipped_paths),
         "work_item_skipped_paths": work_item_skipped_paths,
@@ -1309,13 +1321,13 @@ def audit(project: Project) -> dict:
     objects: {count, bytes, referenced_count, referenced_bytes,
     orphan_count, orphan_bytes, orphan_sample, orphan_truncated, skipped},
     references: {history_snapshots, run_snapshots, artifact_snapshots,
-    work_item_snapshots, host_record_snapshots}, work_item_events_skipped,
+    work_item_snapshots, queue_snapshots, host_record_snapshots}, work_item_events_skipped,
     work_item_events_skipped_sample, work_item_events_skipped_truncated,
     reference_records_skipped, reference_records_skipped_sample,
     reference_records_skipped_truncated, preview_only: True}``. Counts and byte totals
     are exact; sample lists hold at most ``_AUDIT_SAMPLE`` sorted IDs with a
     truncation flag.
-    Bounds: reference JSON files above ``_AUDIT_JSON_BYTES`` are skipped
+    Bounds: queue bodies use the queue message bound; other reference JSON files above ``_AUDIT_JSON_BYTES`` are skipped
     and counted in ``reference_records_skipped``; symlinks are never
     followed; corrupt entries are skipped, never raised. Missing optional
     run/artifact files are normal and not counted; present-but-unreadable,
@@ -1393,6 +1405,7 @@ def audit(project: Project) -> dict:
             "run_snapshots": len(collected["run_ids"]),
             "artifact_snapshots": len(collected["artifact_ids"]),
             "work_item_snapshots": len(collected["work_item_ids"]),
+            "queue_snapshots": len(collected["queue_ids"]),
             "host_record_snapshots": len(collected["host_record_ids"]),
         },
         "work_item_events_skipped": collected["work_item_events_skipped"],
@@ -1417,7 +1430,7 @@ def reclaim(project: Project, *, apply: bool = False) -> dict:
     reference_records_skipped_sample, reference_records_skipped_truncated,
     audit?}``.
     The candidate sets are exactly what ``audit()`` reports in full: manifests
-    outside every durable reference (live/history/run/artifact/work-item/host-record)
+    outside every durable reference (live/history/run/artifact/work-item/queue/host-record)
     and its bounded merge ancestry (up to history_index parent edges), and
     objects referenced by no manifest on disk. Full ID lists are returned
     (sorted); use ``audit()`` for the bounded display samples.
@@ -1457,7 +1470,7 @@ def reclaim(project: Project, *, apply: bool = False) -> dict:
             "manifest_skipped": collected["manifest_skipped"],
             "manifest_skipped_sample": skipped_manifest_paths[:_AUDIT_SAMPLE],
             "manifest_skipped_truncated": len(skipped_manifest_paths) > _AUDIT_SAMPLE,
-            "retained": "All live/history/run/artifact/work-item/host-record-referenced manifests, history generations, "
+            "retained": "All live/history/run/artifact/work-item/queue/host-record-referenced manifests, history generations, "
                         "runs, artifacts, sessions, queue messages, shared records, and work-item histories. "
                         "Repeat audit/reclaim converges on newly orphaned objects.",
             "work_item_events_skipped": collected["work_item_events_skipped"],
@@ -1523,7 +1536,7 @@ def reclaim(project: Project, *, apply: bool = False) -> dict:
         sync_dir(record.parent)
         removed["audit"] = record.relative_to(project.root).as_posix()
     return {"applied": True, **removed,
-            "retained": "All live/history/run/artifact/work-item/host-record-referenced manifests, history generations, "
+            "retained": "All live/history/run/artifact/work-item/queue/host-record-referenced manifests, history generations, "
                         "runs, artifacts, sessions, queue messages, shared records, and work-item histories. "
                         "Repeat audit/reclaim converges on newly orphaned objects.",
             "manifest_skipped": 0,

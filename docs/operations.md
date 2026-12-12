@@ -320,7 +320,8 @@ snapshot GC only). At the same due boundary, without pause, GC keeps `current.js
 its active bounded history window, continuations/fences and all durable citations
 (runs, artifact evidence, queued/claimed editor
 submissions, historical work-item delivery, wait and done bindings, declared
-host publisher outcomes, and retained snapshot-bearing publication receipts).
+configured queue snapshot references, host publisher outcomes, and retained
+snapshot-bearing publication receipts).
 The receipt index must prove the inventory complete; ambiguous receipts still
 retain their snapshots. GC also keeps the ancestry reads needed by those
 receipts for waits and recorded supersession proofs. Superseded
@@ -331,6 +332,17 @@ left in `objects/` by a crash is never referenced or removed and does not
 make the scan incomplete; any other unrecognized entry still refuses it. The
 manual `storage` preview/apply still does not expire history generations and
 apply still requires pause.
+
+Storage audit (`references.queue_snapshots`, distinct IDs), manual reclaim
+and automatic GC stream retained records only for queues with `snapshot_refs`.
+Scheduled, replaced and historical bodies count until removed or expired;
+removal facts alone do not pin snapshots. The same bounded merge ancestry is
+protected. Neither previews nor deletion deliver messages or run queue recovery.
+With these declarations both deletion paths also take `queues.lock` nonblocking
+after publication and records through deletion. A pending operation intent,
+unsafe or unreadable rows, unexplained gaps, malformed citations or missing
+cited manifests mark `reference_records_skipped` and prevent deletion. Retry
+after normal queue recovery or repair; previews without locks may race writers.
 
 The automatic snapshot scan fails closed on incomplete/malformed references,
 manifest timestamps, unsafe storage roots or unavailable coordination. It takes

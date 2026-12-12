@@ -272,6 +272,18 @@ class QueueStoreTests(unittest.TestCase):
         for reader in readers:
             store.record_delivery(queue, message["seq"], reader, "test", now=now)
 
+    def test_snapshot_refs(self):
+        self.assertEqual(self.queues["tasks"].snapshot_refs, ())
+        for refs in ("digest", [1], ["unknown"], ["count"], ["title"], ["digest.id"],
+                     ["title."], ["title.a.b"], ["digest", "digest"]):
+            with self.subTest(refs=refs), self.assertRaises(ConfigError):
+                parse_queues({"tasks": dict(DECLARATIONS["tasks"], snapshot_refs=refs)})
+        store = QueueStore(self.root, parse_queues({
+            "tasks": dict(DECLARATIONS["tasks"], snapshot_refs=["title.id"])}))
+        for value in ("{", "[]", "{}", '{"id":0}', '{"id":"bad"}'):
+            with self.subTest(value=value), self.assertRaises(Denied):
+                store.append("tasks", {"title": value}, "host")
+
     def test_grants_and_bound_actor(self):
         made = self.store.append("tasks", BODY, "role:alpha")
         self.assertEqual(made["author"], "role:alpha")

@@ -588,8 +588,11 @@ nothing here specially.
   writer** to `work` and keep `generic_write=false`. Replay checks each
   exact manifest and code digest, including superseded bindings and
   dependency histories. History rotation alone does not block refresh.
-  Queue events do **not** pin snapshots or objects against GC. A missing
-  or invalid manifest stops any action replaying that binding before append.
+  The installed driver requires `snapshot_refs = ["snapshot", "delivery.snapshot_id"]`
+  on `work` for new bindings. Keep both references configured: each retained
+  event pins its cited manifests and their objects through history rotation,
+  including superseded deliveries. This cannot restore an already missing
+  manifest. Missing or invalid manifests stop replay before append and block GC.
 
   From held `doing`, `action="blocked"` requires `item`, `expected_rev` and
   exactly one of the following, with optional `reason` but no `scope`:

@@ -401,6 +401,8 @@ class SnapshotRetentionTests(Fixture):
             result = original(*args, **kwargs)
             with self.assertRaises(Busy), lock(self.project.root / 'locks/publication.lock', blocking=False):
                 pass
+            with self.assertRaises(Busy), lock(self.project.root / 'locks/queues.lock', blocking=False):
+                pass
             with self.assertRaises(Busy), lock(check_slot_exclusion(self.project.root, 0), blocking=False):
                 pass
             return result
