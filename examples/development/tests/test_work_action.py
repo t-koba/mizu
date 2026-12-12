@@ -1,4 +1,5 @@
 """Work actions in process and via host driver_call against a separate install."""
+from dataclasses import replace
 import hashlib
 import json
 from pathlib import Path
@@ -15,7 +16,8 @@ with patch.object(sys, "path", [str(ROOT / "tests"), str(DEV), *sys.path]):
     import work_view
     import work_writer
 
-from mizu import acceptance
+from mizu import acceptance, vcs
+from mizu.fs import write_json
 from mizu.config import load
 from mizu.distribution import public_source_identity
 from mizu.errors import Denied
@@ -478,13 +480,79 @@ class WorkAction(DevelopmentWorkFixture):
             invoke(action="open", item=item, expected_rev=5)
         self.assertEqual(self.messages(), before)
 
-    def test_receipt_ci_waits(self):
-        self.install()
+    def publication(self):
         snapshot = self.project.snapshots.get()
-        publication = Publication.record_external(
+        return Publication.record_external(
             self.project.root, branch="topic", published_sha="c" * 40,
             code_digest=snapshot["code_digest"], approval="operator-review",
             projection=public_source_identity(snapshot["files"]))
+
+    def test_proposal_waits(self):
+        self.file.write_text(self.file.read_text().replace('observation_queue = ""',
+                                                           'observation_queue = "proposals"'))
+        self.install()
+        key = self.publication()["publication_id"]
+        item = self.apply(**CREATE)["item"]
+        self.apply(action="doing", item=item, expected_rev=1)
+        block = dict(action="blocked", item=item, expected_rev=2, publication_id=key, proposal_id="42")
+        before = self.messages()
+        original = self.file.read_text()
+        granted = original.replace('"driver_tools"', '"driver_tools", "vcs_read"', 1)
+        self.file.write_text(granted)
+        self.config = load(self.file)
+        with self.assertRaises(Denied):
+            self.call(**block)  # no complete inventory
+        head = dict(repo="owner/repo", ref="topic", sha="c" * 40)
+        base = dict(repo="owner/repo", ref="main", sha="d" * 40)
+        inventory = self.project.root / "vcs-poll.json"
+
+        def observe(sha):
+            row = dict(id="42", state="open", draft=False, head=dict(head, sha=sha), base=base)
+            event = vcs.record_proposal_state(self.project, row, enumeration_complete=True)
+            write_json(inventory, {"proposal_complete_messages": {"42": event["id"]}})
+
+        observe("e" * 40)
+        with self.assertRaises(Denied):
+            self.apply(**block)
+        observe(head["sha"])
+        queues = self.project.kernel_queues.queues
+        private = replace(queues["proposals"], read=("operator",))
+        with patch.dict(queues, proposals=private), self.assertRaises(Denied):
+            self.apply(**block)
+        self.file.write_text(original)
+        with self.assertRaises(Denied):
+            self.call(**block)
+        self.file.write_text(granted)
+        for bad in (dict(block, head=head), dict(block, base=base), dict(block, checks=["ci"]),
+                    dict(block, publication_id="0" * 64), dict(block, proposal_id="42\n")):
+            with self.subTest(request=bad), self.assertRaises((Denied, ValueError)):
+                self.apply(**bad)
+        self.assertEqual(self.messages(), before)
+        expected = dict(kind="proposal_merged", publication_id=key, proposal_id="42", head=head, base=base)
+        self.call(**block)
+        self.assertEqual(self.thread(item)["item"]["wait"], expected)
+        self.apply(action="doing", item=item, expected_rev=3)
+        held = dict(block, action="wait", expected_rev=4)
+        result = self.call(**held)
+        self.assertEqual(self.thread(item)["item"]["wait"], expected)
+        rows = self.messages()
+        pins = [pin for row in rows for pin in queues["work"].reference_ids(row["body"], publications=True)]
+        self.assertEqual(pins, [key, key])
+        observe("e" * 40)
+        self.assertEqual(self.call(**held), result)
+        inventory.unlink()
+        self.assertEqual(self.apply(**held), result)
+        with self.assertRaises(ValueError):
+            self.apply(**dict(held, proposal_id="43"))
+        self.assertEqual(self.messages(), rows)
+        self.apply(action="doing", item=item, expected_rev=4, expected_event=result["event"])
+        (self.project.root / "evidence/publications" / (key + ".external.json")).unlink()
+        with self.assertRaises(Denied):
+            self.call(action="open", item=item, expected_rev=5)
+
+    def test_receipt_ci_waits(self):
+        self.install()
+        publication = self.publication()
         key = publication["publication_id"]
         item = self.apply(**CREATE)["item"]
         self.apply(action="doing", item=item, expected_rev=1)

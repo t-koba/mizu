@@ -642,6 +642,16 @@ nothing here specially.
     recover evidence lost before enabling the declarations. Missing, retired,
     invalid or conflicting evidence stops replay before append, even for
     resume or retry; there is no branch-head fallback.
+  - `publication_id` **and** `proposal_id` (1–128 characters without terminal
+    controls): register `proposal_merged` with the same receipt, retention and
+    `vcs_read` requirements as `ci`. Registration also requires worker read
+    access to `vcs.observation_queue`. `proposal_waits.normalize` pins head
+    and base (repo, ref, SHA) from the latest complete local host observation
+    for that ID. Missing or invalid evidence or a head branch/SHA different
+    from the receipt fails before append. No caller endpoints, adapter calls,
+    polls or VCS mutations. Replay, including cleared waits, dependencies and
+    held retries, validates stored pins against the receipt without consulting
+    changing observations. Registration does not establish a merge.
   - `snapshot_id` **and** `checks`: register `publication_ci` before a receipt
     exists. Use the same snapshot selection as `bind` and the same exact
     check bounds and `vcs_read` grant as `ci`. Under the publication lock the

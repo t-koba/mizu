@@ -3,6 +3,7 @@ import json
 from pathlib import Path
 import sys
 import tomllib
+from types import SimpleNamespace
 
 if __name__ == "__main__":
     if not (sys.flags.isolated and sys.flags.no_site and len(sys.argv) == 1):
@@ -11,7 +12,7 @@ if __name__ == "__main__":
     sys.dont_write_bytecode = True
     sys.path.extend((str(HERE.parents[1] / "src"), str(HERE)))
 
-from mizu import acceptance, ci_waits
+from mizu import acceptance, ci_waits, proposal_waits
 from mizu.config import load
 from mizu.fs import identifier, lock
 from mizu.kernel.drivers import _loads, validate_request
@@ -53,7 +54,10 @@ def check_done(body, lookup, receipt):
         raise ValueError
 
 
-def live_reader(store, schema, actor, *, action, selected, ci_wait):
+VCS_WAITS = ("ci", "publication_ci", proposal_waits.KIND)
+
+
+def live_reader(store, schema, actor, *, action, selected, vcs_wait):
     """Restrict every indexed replay (including dependency hops) to live events."""
     # Exact indexed pages arrive newest first, one complete thread at a time.
     newer = None
@@ -90,11 +94,11 @@ def live_reader(store, schema, actor, *, action, selected, ci_wait):
                 raise ValueError
             if overlay or status == "blocked":
                 wait = work_view.parsed_wait(body.get("body" if overlay else "wait"), schema)
-                if (rev == 1 or wait.get("kind") not in ("deadline", "code_change", "object_resolved", "ci", "publication_ci")
+                if (rev == 1 or wait.get("kind") not in ("deadline", "code_change", "object_resolved", *VCS_WAITS)
                         or work_writer._normalized_wait(wait) != wait):
                     raise ValueError
-                if wait["kind"] in ("ci", "publication_ci"):
-                    ci_wait(wait, stored=True)
+                if wait["kind"] in VCS_WAITS:
+                    vcs_wait(wait, stored=True)
                 work_writer._refuse_self_object_wait(item, wait)
             else:
                 closed_retry = (newer is None and item == selected and (
@@ -123,12 +127,12 @@ def apply(store, schema, actor, request, *, snapshots=None, config=None):
         elif action in ("bind", "done"):
             fields.add("snapshot_id")
         elif action in ("blocked", "wait"):
-            ci_keys = {"publication_id", "snapshot_id"}
-            choices = {"deadline", "target_item", "code_change"} | ci_keys
-            fields.update(choices, {"checks"})
-            if (len(choices.intersection(request)) != 1
-                    or bool(ci_keys.intersection(request)) != ("checks" in request)):
+            selector = set(request) - fields
+            if selector not in ({"deadline"}, {"target_item"}, {"code_change"},
+                                {"publication_id", "proposal_id"}, {"publication_id", "checks"},
+                                {"snapshot_id", "checks"}):
                 raise ValueError
+            fields.update(selector)
         elif action != "dropped":
             raise ValueError
         if (set(request) - fields
@@ -139,10 +143,15 @@ def apply(store, schema, actor, request, *, snapshots=None, config=None):
     if action == "done":
         store._grant(work_view.QUEUE, "role:" + actor, write=True)
 
-    def ci_wait(value, *, stored=False):
+    def vcs_wait(value, *, stored=False):
         if config is None or "vcs_read" not in config.roles[actor].capabilities:
             raise ValueError
         store._grant(work_view.QUEUE, "role:" + actor, write=True)
+        if value["kind"] == proposal_waits.KIND:
+            if not stored:
+                store._grant(config.vcs["observation_queue"], "role:" + actor, write=False)
+            source = SimpleNamespace(root=store.root, queues=store.queues, vcs=config.vcs)
+            return proposal_waits.normalize(source, value, stored=stored)
         if value["kind"] == "publication_ci":
             if snapshots is None:
                 raise ValueError
@@ -155,7 +164,7 @@ def apply(store, schema, actor, request, *, snapshots=None, config=None):
 
     # Replay checks exact manifests, not the mutable publication window.
     lookup = snapshots.binding if snapshots is not None else None
-    query = live_reader(store, schema, actor, action=action, selected=item, ci_wait=ci_wait)
+    query = live_reader(store, schema, actor, action=action, selected=item, vcs_wait=vcs_wait)
     thread = work_view.project_thread(query, item, schema, snapshot_lookup=lookup)
 
     if thread and thread["item"]["status"] == "done":
@@ -232,9 +241,18 @@ def apply(store, schema, actor, request, *, snapshots=None, config=None):
                         raise ValueError
                     wait = pinned
                 else:
-                    wait = ci_wait(value)
+                    wait = vcs_wait(value)
+            elif "proposal_id" in request:
+                value = dict(kind=proposal_waits.KIND, publication_id=request["publication_id"],
+                             proposal_id=request["proposal_id"])
+                if overlay:
+                    wait = current["wait"]
+                    if any(wait.get(key) != val for key, val in value.items()):
+                        raise ValueError
+                else:
+                    wait = vcs_wait(value)
             elif "publication_id" in request:
-                wait = ci_wait(dict(kind="ci", publication_id=request["publication_id"], checks=request["checks"]))
+                wait = vcs_wait(dict(kind="ci", publication_id=request["publication_id"], checks=request["checks"]))
             elif "code_change" in request:
                 if request["code_change"] is not True or snapshots is None:
                     raise ValueError
