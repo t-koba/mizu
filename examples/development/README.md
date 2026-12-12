@@ -557,7 +557,12 @@ nothing here specially.
   installed script (`-I -S`, no cwd/project imports), grants `driver_tools`
   to `worker` and uses the `queues.toml` work and four `work_catalog*`
   declarations here. The fragment declares `work_merge_refs` and `work_ci_refs`
-  for rehearsal only. All actions require `retain_days = 0` on `work`.
+  for rehearsal only. For proposal and CI waits respectively, `ready` requires
+  worker read access to the corresponding immutable, retained, non-waking
+  reference queue (including CI receipt retention). A missing declaration,
+  denied read or invalid policy makes the wait unknown even with native
+  evidence: an unreadable queue cannot rule out a conflicting pin.
+  All actions require `retain_days = 0` on `work`.
   Discover, ready, create, done and dropped also require it on all four catalog
   queues except `work_catalog_retirements`, where age expiry is allowed only
   with `expire_with_ref_targets = ["work_catalog"]` to protect retirement

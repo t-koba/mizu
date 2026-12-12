@@ -686,6 +686,11 @@ print((root / 'response').read_text())
                          [dict(op="status", branch="topic", sha=sha)] * 3)
         path, _ = self.record_ci(item, publication)  # conflicting native failure
         self.assertEqual(self.call(action="ready")["unknown_count"], 1)
+        self.config = load(self.file)
+        queues = self.project.kernel_queues.queues
+        with patch.dict(queues):
+            del queues["work_ci_refs"]
+            self.assertEqual(self.apply(action="ready")["unknown_count"], 1)
         path.unlink()
 
     def test_ready_publication_outcomes(self):
@@ -922,6 +927,9 @@ print((root / 'response').read_text())
         self.assertEqual(self.call(action="ready")["rows"], [dict(item=item, kind="due", status="blocked")])
         observe(head["sha"])
         self.assertEqual(self.call(action="ready")["unknown_count"], 1)
+        with patch.dict(queues):
+            del queues["work_merge_refs"]
+            self.assertEqual(self.apply(action="ready")["unknown_count"], 1)
         self.apply(action="doing", item=item, expected_rev=3)
         held = dict(block, action="wait", expected_rev=4)
         result = self.call(**held)

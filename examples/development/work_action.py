@@ -309,20 +309,19 @@ def proposal_status(store, config, request):
         message, state, endpoints = proposal_waits.observation(source, pins["proposal_id"], actor=catalog.WORKER)
         observed = proposal_waits.merge_record(source, item)
     binding = {key: request[key] for key in ("work_item", "rev", "holder", "wait_digest")}
-    if MERGE_REFS in store.queues:
-        event = request["wait_event"]
-        key = pin_key(store, MERGE_REFS, event)
-        pointer = pinned(store, MERGE_REFS, key, event)
-        if pointer is not None:
-            original = pointer["observation_id"]
-            # Checks and reviews can change the fact ID without changing the merge.
-            # Report the retained ID only if both messages attest the same pins.
-            if original != message:
-                message, prior_state, prior_endpoints = proposal_waits.exact_observation(
-                    source, pins["proposal_id"], original, actor=catalog.WORKER)
-                if (prior_state, prior_endpoints) != (state, endpoints):
-                    raise Denied("Conflicting proposal observations")
-            binding["merge_ref"] = pointer
+    event = request["wait_event"]
+    key = pin_key(store, MERGE_REFS, event)
+    pointer = pinned(store, MERGE_REFS, key, event)
+    if pointer is not None:
+        original = pointer["observation_id"]
+        # Checks and reviews can change the fact ID without changing the merge.
+        # Report the retained ID only if both messages attest the same pins.
+        if original != message:
+            message, prior_state, prior_endpoints = proposal_waits.exact_observation(
+                source, pins["proposal_id"], original, actor=catalog.WORKER)
+            if (prior_state, prior_endpoints) != (state, endpoints):
+                raise Denied("Conflicting proposal observations")
+        binding["merge_ref"] = pointer
     return dict(**binding, observation_id=message, complete=True, truncated=False, scan_stopped=False,
                 cursor=None, proposal=dict(id=pins["proposal_id"], state=state, **endpoints),
                 merge_record=None if observed is None else dict(envelope=observed[0], record_digest=observed[1]))
@@ -352,10 +351,8 @@ def recorded_ci_reader(store, snapshots, config):
         native = ci_waits._evidence(source, item, sync=False, receipt_keys=keys)
         if pin:
             store._grant(CI_REFS, catalog.WORKER, write=True)
-        body = None
-        if CI_REFS in store.queues:
-            key = pin_key(store, CI_REFS, event)
-            body = pinned(store, CI_REFS, key, event)
+        key = pin_key(store, CI_REFS, event)
+        body = pinned(store, CI_REFS, key, event)
         if not pin and body is None:
             return native is not None and (native.get("snapshot_relation") != "strict_descendant"
                                            or config.vcs["ci_wait_descendants"])
