@@ -2317,84 +2317,49 @@ class WorkWriterTests(DevelopmentWorkFixture):
         bound_scope = self._retained_ci_scope(snapshot["id"])
         projection = public_source_identity(snapshot["files"])
 
-        def retain_ci(*, code_digest, scope, publication_id, evidence_sha="c" * 40):
+        root = self.project.root
+        code = snapshot["code_digest"]
+
+        def publish(branch="mizu", digest=code, sha="c" * 40):
+            return Publication.record_external(
+                root, branch=branch, published_sha=sha, code_digest=digest,
+                approval="operator-review", projection=projection)["publication_id"]
+
+        publication_id = publish()
+
+        def retain_ci(scope):
             receipt, receipt_id = self._retained_receipt(
-                code_digest, scope, schema=2,
-                publication_id=publication_id, evidence_sha=evidence_sha)
-            acceptance._retain(self.project.root, receipt)
-            return receipt, receipt_id
+                code, scope, schema=2, publication_id=publication_id)
+            acceptance._retain(root, receipt)
+            return {"source": "retained_acceptance", "receipt_id": receipt_id,
+                    "passed": True, "code_digest": code}
 
-        # Valid publication exactly bound to the snapshot and evidence SHA.
-        publication = Publication.record_external(
-            self.project.root, branch="mizu", published_sha="c" * 40,
-            code_digest=snapshot["code_digest"], approval="operator-review",
-            projection=projection)
-        _, valid_id = retain_ci(
-            code_digest=snapshot["code_digest"], scope=bound_scope,
-            publication_id=publication["publication_id"])
-        valid = {"source": "retained_acceptance", "receipt_id": valid_id,
-                 "passed": True, "code_digest": snapshot["code_digest"]}
+        valid = retain_ci(bound_scope)
+        other_code = "b" * 64 if code != "b" * 64 else "c" * 64
+        for case, invalid_id in (
+                ("missing", "a" * 64),
+                ("wrong code", publish(branch="other", digest=other_code)),
+                ("wrong SHA", publish(sha="d" * 40))):
+            with self.subTest(publication=case):
+                receipt, receipt_id = self._retained_receipt(
+                    code, bound_scope, schema=2, publication_id=invalid_id)
+                with self.assertRaises(Denied):
+                    acceptance._retain(root, receipt)
+                # Seed historical bytes directly: retention now refuses them.
+                path = root / acceptance._OBJECTS / f"{receipt_id}.json"
+                self.assertFalse(path.exists())
+                path.write_bytes(convert_work.canonical(receipt))
+                with self.assertRaises(Denied):
+                    good_lookup(receipt_id)
+                with self.assertRaisesRegex(
+                        convert_work.ConversionError, "acceptance receipt is unavailable"):
+                    work_writer.append_completion(
+                        self.project.kernel_queues, SCHEMA, acceptance_lookup=good_lookup,
+                        **common(dict(valid, receipt_id=receipt_id)))
+                self.assertEqual([row["id"] for row in self.messages()], before_ids)
 
-        # Missing publication fails closed before the queue head changes.
-        missing_receipt, _ = self._retained_receipt(
-            snapshot["code_digest"], bound_scope, schema=2,
-            publication_id="a" * 64)
-        acceptance._retain(self.project.root, missing_receipt)
-        missing_id = hashlib.sha256(
-            convert_work.canonical(missing_receipt)).hexdigest()
-        missing = {"source": "retained_acceptance", "receipt_id": missing_id,
-                   "passed": True, "code_digest": snapshot["code_digest"]}
-        with self.assertRaisesRegex(
-                convert_work.ConversionError, "acceptance receipt is unavailable"):
-            work_writer.append_completion(
-                self.project.kernel_queues, SCHEMA,
-                acceptance_lookup=good_lookup, **common(missing))
-
-        # Publication code digest mismatch fails closed.
-        other_code = "b" * 64 if snapshot["code_digest"] != "b" * 64 else "c" * 64
-        bad_code_publication = Publication.record_external(
-            self.project.root, branch="other", published_sha="c" * 40,
-            code_digest=other_code, approval="operator-review",
-            projection=projection)
-        _, bad_code_id = retain_ci(
-            code_digest=snapshot["code_digest"], scope=bound_scope,
-            publication_id=bad_code_publication["publication_id"])
-        bad_code = {"source": "retained_acceptance", "receipt_id": bad_code_id,
-                    "passed": True, "code_digest": snapshot["code_digest"]}
-        with self.assertRaisesRegex(
-                convert_work.ConversionError, "acceptance receipt is unavailable"):
-            work_writer.append_completion(
-                self.project.kernel_queues, SCHEMA,
-                acceptance_lookup=good_lookup, **common(bad_code))
-
-        # Published SHA mismatch fails closed.
-        bad_sha_publication = Publication.record_external(
-            self.project.root, branch="mizu", published_sha="d" * 40,
-            code_digest=snapshot["code_digest"], approval="operator-review",
-            projection=projection)
-        _, bad_sha_id = retain_ci(
-            code_digest=snapshot["code_digest"], scope=bound_scope,
-            publication_id=bad_sha_publication["publication_id"])
-        bad_sha = {"source": "retained_acceptance", "receipt_id": bad_sha_id,
-                   "passed": True, "code_digest": snapshot["code_digest"]}
-        with self.assertRaisesRegex(
-                convert_work.ConversionError, "acceptance receipt is unavailable"):
-            work_writer.append_completion(
-                self.project.kernel_queues, SCHEMA,
-                acceptance_lookup=good_lookup, **common(bad_sha))
-        self.assertEqual(len(self.messages()), before)
-        self.assertEqual([row["id"] for row in self.messages()], before_ids)
-
-        # Schema-2 receipt bound to the wrong snapshot passes the
-        # publication reader but still fails the writer binding.
-        wrong_scope = self._retained_ci_scope("a" * 64)
-        _, wrong_snapshot_id = retain_ci(
-            code_digest=snapshot["code_digest"], scope=wrong_scope,
-            publication_id=publication["publication_id"])
-        wrong_snapshot = {"source": "retained_acceptance",
-                          "receipt_id": wrong_snapshot_id,
-                          "passed": True,
-                          "code_digest": snapshot["code_digest"]}
+        # The publication matches, but the writer still checks snapshot scope.
+        wrong_snapshot = retain_ci(self._retained_ci_scope("a" * 64))
         with self.assertRaisesRegex(
                 convert_work.ConversionError, "CI snapshot mismatch"):
             work_writer.append_completion(
