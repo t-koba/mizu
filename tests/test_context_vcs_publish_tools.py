@@ -79,7 +79,8 @@ class ContextVcsPublishMixinTests(unittest.TestCase):
         reviews.assert_called_once_with(context, DIGEST)
         commit.assert_called_once_with(context.workspace, timeout=7, cancel="cancel-token")
         publication_cls.assert_called_once_with(context.project.root, SOURCE, DIGEST,
-                                               "main", "push", projection=PROJECTION)
+                                               "main", "push", projection=PROJECTION,
+                                               queues=context.config.queues)
         locked.assert_called_once_with(publication.lock)
         publication.prepare.assert_called_once_with("message-1", "run-1")
         context._mutation_evidence.assert_called_once_with(
