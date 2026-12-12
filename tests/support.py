@@ -307,6 +307,29 @@ class DevelopmentWorkFixture(Fixture):
         self.config = load(self.file)
         self.project = Project(self.config, self.project.name)
 
+    def install_work_action(self):
+        dev = ROOT / "examples/development"
+        install = self.root / "release"
+        for path in (ROOT / "src", dev):
+            shutil.copytree(path, install / path.relative_to(ROOT),
+                            ignore=shutil.ignore_patterns("__pycache__", "tests"))
+        fragment = (dev / "work_action.toml").read_text().replace(
+            "/usr/bin/python3", Path(sys.executable).as_posix()).replace("/opt/mizu/release", install.as_posix())
+        self.file.write_text(self.file.read_text().replace(
+            '"work_items_read", "work_items_create"', '"work_items_read", "work_items_create", "driver_tools"', 1)
+            + fragment)
+        return install
+
+    def open_work_driver(self):
+        from mizu.project import Project
+        self.config = load(self.file)
+        self.project = Project(self.config, self.project.name)
+        self.ctx = self.context()
+        (self.ctx.run_dir / "work_writer.py").write_text("raise AssertionError\n")
+
+    def call(self, **request):
+        return self.ctx.handle("driver_call", {"driver": "work_action", "request": request})
+
     def lock_work_queue(self):
         config = self.file.read_text()
         start = config.index("[queues.work]")

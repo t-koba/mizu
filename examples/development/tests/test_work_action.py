@@ -427,27 +427,13 @@ class WorkAction(DevelopmentWorkFixture):
         if slots is not None:
             self.file.write_text(self.file.read_text().replace(
                 "[roles.worker]", f"[roles.worker]\nwork_items_doing = {slots}"))
-        install = self.root / "release"
-        for path in (ROOT / "src", DEV):
-            shutil.copytree(path, install / path.relative_to(ROOT),
-                            ignore=shutil.ignore_patterns("__pycache__", "tests"))
-        fragment = (DEV / "work_action.toml").read_text().replace(
-            "/usr/bin/python3", Path(sys.executable).as_posix()).replace("/opt/mizu/release", install.as_posix())
-        self.file.write_text(self.file.read_text().replace(
-            '"work_items_read", "work_items_create"', '"work_items_read", "work_items_create", "driver_tools"', 1)
-            + fragment)
-        self.config = load(self.file)
-        self.project = Project(self.config, self.project.name)
-        self.ctx = self.context()
-        (self.ctx.run_dir / "work_writer.py").write_text("raise AssertionError\n")
+        install = self.install_work_action()
+        self.open_work_driver()
         return install
 
     def apply(self, **request):
         return work_action.apply(self.project.kernel_queues, convert_work.declaration(), "worker", request,
                                  snapshots=self.project.snapshots, config=self.config)
-
-    def call(self, **request):
-        return self.ctx.handle("driver_call", {"driver": "work_action", "request": request})
 
     def messages(self):
         return self.project.kernel_queues.read("work", "host", cursor=0)["messages"]

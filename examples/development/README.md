@@ -286,6 +286,8 @@ nothing here specially.
   runtime writers. Native work freezes, including wait resolution, retirement
   and temporary recovery. Native-only pins become invisible to retention.
   Do not deploy this rehearsal. Reload fixture processes before further tests.
+  `test_activate_smoke` rehearses CLI activation, an installed driver claim and
+  retention through the configured ownership command in an isolated fixture.
   The ownership command (including staged restore) and `work_action`
   refuse other work declarations on marked roots. Historical host events still
   replay. `convert_work.py` refuses new appends there; the ACL denies both

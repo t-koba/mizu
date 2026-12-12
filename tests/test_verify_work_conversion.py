@@ -200,9 +200,9 @@ class CutoverGate(DevelopmentWorkFixture):
         marker = root / "smoke-ownership.json"
         args = ["--project-root", str(root), "--activate-smoke", "catalog"]
         pin = "a" * 32
-        smoke_retention.publish(self.config.data, pin, {
+        pair = Path(smoke_retention.publish(self.config.data, pin, {
             "status": "pass", "time": "2035-01-01T00:00:00+00:00", "result": {},
-        }, None)
+        }, None)["pair"])
         item = self.store.create(idempotency_key="pins", title="Pins", actor="worker",
                                  smoke_refs=[pin])["record"]["work_item"]["id"]
         converted = self.convert_chain(item)
@@ -216,7 +216,9 @@ class CutoverGate(DevelopmentWorkFixture):
             self.assertFalse(marker.exists())
 
         refuse("unconfigured")
-        self.grant_catalog()
+        release = self.install_work_action()
+        dev = release / "examples/development"
+        self.grant_catalog([sys.executable, "-I", "-S", str(dev / "smoke_ownership.py")])
         refuse("unexpected work queue")
         self.lock_work_queue()
         self.project.set_control(paused=True)
@@ -231,7 +233,7 @@ class CutoverGate(DevelopmentWorkFixture):
         self.assertTrue(temporary.exists())
         self.store.explain(item)
         for attempt in range(2):
-            passed = self.run_script(GATE_SCRIPT, *args)
+            passed = self.run_script(dev / GATE_SCRIPT.name, *args)
             self.assertEqual(passed.returncode, 0, passed.stderr)
             self.assertEqual(json.loads(passed.stdout), {"smoke_provider": "catalog", "project": "sample",
                                                          "smoke_parity": True, "checked": 1, "pins": 1})
@@ -242,6 +244,24 @@ class CutoverGate(DevelopmentWorkFixture):
                 self.assertTrue(os.path.samestat(first, marker.stat()))
         with self.assertRaises(Denied):
             self.store.transition(item, expected_rev=1, status="doing", actor="worker")
+
+        self.project.set_control(armed=True, paused=False)
+        self.open_work_driver()
+        providers = smoke_retention.configured_providers(self.config)
+
+        def expire():
+            moment = dt.datetime(2036, 1, 1, tzinfo=dt.timezone.utc)
+            result = smoke_retention.run(self.config.data, apply=True, moment=moment, providers=providers)
+            self.assertTrue(result["complete"], result)
+            return result
+
+        claim = self.call(action="doing", item=item, expected_rev=1)
+        self.assertEqual(claim["status"], "doing")
+        self.assertIn(pin, expire()["pinned"])
+        self.assertTrue(pair.is_dir())
+        self.call(action="dropped", item=item, expected_rev=2, reason="obsolete")
+        self.assertEqual(expire()["retired"], [pin])
+        self.assertFalse(pair.exists())
 
     def test_activation_uncertain_commit(self):
         root = self.project.root
