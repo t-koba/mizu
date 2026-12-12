@@ -635,13 +635,14 @@ def _validate_retirement(tombstone_id: str, receipt: dict, thread: dict | None) 
         raise ConversionError("retirement completion does not belong to candidate generation")
 
 
-def _candidates(queue_query, item, limit, page_limit):
+def _candidates(queue_query, item, limit, page_limit, *, live_only=False):
     field, value = _catalog_scope(item)
     items, ids, tombstones = set(), set(), set()
-    for row in _indexed_rows(queue_query, QUEUE, field, value, limit, page_limit, "catalog"):
+    for row in _indexed_rows(queue_query, QUEUE, field, value, limit, page_limit, "catalog",
+                             where=_LIVE if live_only else None):
         identifier = row["id"]
         if row.get("removed") is True:
-            if (row.get("author") is not None or row.get("removed_by") != WORKER
+            if (live_only or row.get("author") is not None or row.get("removed_by") != WORKER
                     or row.get("removed_at") is None or row.get("message") is not None
                     or any(key not in row or row[key] is not None
                            for key in ("deliver_at", "replaces", "replaced_by"))):
@@ -956,15 +957,24 @@ def abort_activation(queue_query: QueueQuery, schema: dict, item: str, *,
     return {"writes": (_abort_request(group),), "remove": None}
 
 
-def _catalog_evidence(queue_query, schema, item, limit, page_limit, **facts):
+def _catalog_evidence(queue_query, schema, item, limit, page_limit, *, live_only, **facts):
+    if type(live_only) is not bool or (live_only and item is not None):
+        raise ConversionError("live-only discovery requires global scope")
     if item is not None:
         _check_id(item, ITEM_ID, "item")
     _check_bounds(limit, page_limit)
-    candidates = list(_candidates(queue_query, item, limit, page_limit))
+    candidates = list(_candidates(queue_query, item, limit, page_limit, live_only=live_only))
     receipts = _abort_receipts(queue_query, item, limit, page_limit)
     by_item = _activation_groups(queue_query, item, limit, page_limit,
                                  message_lookup=facts.get("message_lookup"))
     presence = _candidate_presence(candidates)
+    if live_only:
+        # A retained removal still conflicts with a pending activation or abort.
+        # Check only ids absent from the live index, never unrelated history.
+        pending = {row["candidate"] for rows in (by_item, receipts) for row in rows.values()}
+        for identifier in sorted(pending - presence["candidates"]):
+            if _activation_fact(facts.get("message_lookup"), QUEUE, identifier, "candidate") is not None:
+                raise ConversionError("pending activation conflicts with catalog candidate history")
     # Group compact proofs, not full histories. A reopened item and all
     # its retired generations must agree with the same validated replay.
     retired = {}
@@ -1081,7 +1091,7 @@ def project_catalog(queue_query: QueueQuery, schema: dict, *, item: str | None =
                     limit: int = 64, page_limit: int = MAX_PAGES,
                     snapshot_lookup: FactLookup | None = None,
                     message_lookup: FactLookup | None = None,
-                    include_tail_event: bool = False) -> dict:
+                    include_tail_event: bool = False, live_only: bool = False) -> dict:
     """List verified candidates and separately report observed activation gaps.
 
     Missing work or an orphan intent is never active. Corrupt, conflicting and
@@ -1092,11 +1102,12 @@ def project_catalog(queue_query: QueueQuery, schema: dict, *, item: str | None =
     omit a newly completed candidate, so rerun before acting. The result's
     ``item_filter`` distinguishes global discovery from a complete per-item
     view. Global discovery uses only small intent metadata, never chunk
-    payloads. Optionally include the exact replayed tail ID for each candidate.
+    payloads. Global live_only skips retirement audit, not live closed candidates.
+    Optionally include the exact replayed tail ID for each candidate.
     """
     result = {"active": [], "stale": [], "incomplete": []}
     for candidate, thread, group, verified in _catalog_evidence(
-            queue_query, schema, item, limit, page_limit,
+            queue_query, schema, item, limit, page_limit, live_only=live_only,
             snapshot_lookup=snapshot_lookup, message_lookup=message_lookup):
         if candidate is None or thread is None or (group is not None and not verified):
             reason = "missing_work"

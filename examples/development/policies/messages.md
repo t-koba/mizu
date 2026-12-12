@@ -1261,7 +1261,7 @@ characters of SHA-256 over canonical JSON (including the trailing LF) of
 
 `work_catalog.project_catalog(queue_query, schema, *, item=None, limit=64,
 page_limit=64, snapshot_lookup=None, message_lookup=None,
-include_tail_event=False)` uses granted indexed `queue_query` calls. Global listing scopes by `body.kind` (`active`,
+include_tail_event=False, live_only=False)` uses granted indexed `queue_query` calls. Global listing scopes by `body.kind` (`active`,
 `activation` and `abort`); a per-item lookup uses `body.item`. Chunk queries
 select only metadata, never `message` or `chunk`; only single-item normal
 recovery can fetch chunk payloads. Bulk chunk and abort discovery use only
@@ -1273,7 +1273,14 @@ lookups use the work reader's own limits. Unexhausted, malformed or conflicting
 evidence fails closed, as does an unavailable point read when a live intent or
 open work event requires it.
 
-For each surviving candidate tombstone the reader requires exactly one
+Only global `live_only=True` (the `discover` and `ready` actions) uses
+`removed=false` on the candidate `kind` live index. This skips retirement
+history, not stale candidates awaiting removal. Pending intents and aborts
+whose candidate id is absent from that index require an exact `message_lookup`
+to rule out conflicting retained records. This advisory view cannot prove
+retirement integrity or coverage of uncatalogued work.
+
+By default, for each surviving candidate tombstone the reader requires exactly one
 complete, live, authenticated receipt by indexed `body.candidate`. It replays
 the thread and verifies the terminal completion belongs to that candidate
 generation, including an older generation receipt after a valid done-to-open

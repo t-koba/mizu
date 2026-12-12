@@ -66,7 +66,12 @@ class WorkAction(DevelopmentWorkFixture):
         self.apply(action="open", item=item, expected_rev=2, expected_event=wait["event"])
         self.call(action="dropped", item=item, expected_rev=3, reason="obsolete")
         self.assertEqual(self.call(**CREATE), seed)
-        closed = self.catalog()
+        with patch.object(work_catalog, "project_thread", wraps=work_catalog.project_thread) as replay:
+            for action in ("discover", "ready"):
+                self.assertEqual(self.apply(action=action)["rows"], [])
+            replay.assert_not_called()
+            closed = self.catalog()
+            replay.assert_called_once()
         self.assertEqual((closed["active"], closed["stale"], closed["incomplete"]), ([], [], []))
 
     def test_ready_pages(self):

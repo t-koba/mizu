@@ -562,7 +562,7 @@ def discover(store, schema, actor, request, snapshots, config):
     for name in (work_view.QUEUE, *CATALOG_QUEUES):
         store._grant(name, principal, write=False)
     view = catalog.project_catalog(catalog_query(store), schema, snapshot_lookup=SnapshotFacts(store, snapshots, config),
-                                   message_lookup=catalog_lookup(store), include_tail_event=True)
+                                   message_lookup=catalog_lookup(store), include_tail_event=True, live_only=True)
     result = dict(scope="catalog_only", stale_count=len(view["stale"]), gap_count=len(view["incomplete"]))
     if request["action"] == "ready":
         rows = ready_rows(store, schema, view, snapshots, config, result)

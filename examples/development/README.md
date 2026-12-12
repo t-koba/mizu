@@ -120,7 +120,7 @@ nothing here specially.
   gaps; a completed abort is not a gap. It fails closed on malformed,
   conflicting or unexhausted evidence and never writes. Validated terminal
   candidates are listed separately for worker removal.
-  A surviving candidate tombstone requires
+  In the default audit projection a surviving candidate tombstone requires
   exactly one live `work_catalog_retirements` receipt justifying that candidate
   generation. An inline terminal transition is a completion only when replay
   admits it: a done transition carries proof, a dropped transition is the live
@@ -134,11 +134,11 @@ nothing here specially.
   `expire_with_ref_targets = ["work_catalog"]` holds proof until the candidate
   tombstone can retire under its own operation retention, with no other
   referrer. Expiry then releases the refs and retires the tombstone together.
-  On the first listing across that boundary, an empty proof lookup triggers
+  On the first audit across that boundary, an empty proof lookup triggers
   one fresh bounded indexed recheck of the exact candidate id. If it still
   appears, the listing fails closed, as it does on invalid proof or an
   exceeded page bound. A burst of live candidates or still-retained receipts can
-  exceed that bound; discovery then fails closed. Active candidates never expire
+  exceed that bound; audit then fails closed. Active candidates never expire
   by age.
   For cutover preparation only, `existing_candidate_write` plans or reuses
   one exact candidate request for an already-active replayable thread; it
@@ -612,9 +612,13 @@ nothing here specially.
   `discover` and `ready` take only optional `limit` and `cursor`. Both
   require worker read access to work
   and all four catalog queues, not write or removal grants. Neither records
-  delivery nor repairs entries. Each call validates the unfiltered
-  `work_catalog.project_catalog` projection (64 rows per catalog query page,
-  at most 64 pages per indexed query). Malformed or unexhausted evidence,
+  delivery nor repairs entries. Each call exhausts the live `kind` indexes
+  for candidates, activation intents and aborts (64 rows per catalog query
+  page, at most 64 pages per indexed query). Install the matching `queues.toml`;
+  retry busy reads during bounded index backfill. Closed candidates awaiting
+  removal remain visible even after receipt creation. Removed candidates do
+  not consume this budget; use default `work_catalog.project_catalog` to audit
+  their retirement proofs. Malformed or unexhausted evidence,
   denied access and timeouts fail the call, not an empty result.
 
   For `discover`, `scope="catalog_only"` means uncatalogued work can be invisible even with
@@ -735,10 +739,8 @@ nothing here specially.
 
   Optional `limit` (1–256, default 256) bounds output rows, not replay;
   pages shrink to fit the driver byte budget. Fetching N pages repeats the
-  full projection N times to check counts and the cursor. Within each call,
-  discovery keeps compact retirement receipts grouped by item and validates
-  all generations against one thread replay per item. Each tombstone still
-  needs its own proof lookup; dependencies can require extra reads.
+  live projection N times to check counts and the cursor. Dependencies can
+  require extra reads.
   Prefer the default page size to minimize repeat reads. Pass `next_cursor` back as
   `cursor` until absent. It pins the action, ordered rows and reported counts,
   not underlying histories. Changed results invalidate continuation; restart

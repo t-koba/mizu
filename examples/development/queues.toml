@@ -159,6 +159,7 @@ operation_retain_days = 30 # candidate tombstones remain while referenced by a r
 remove = ["role:worker"]
 replace = []
 query_indexes = ["kind", "item"]
+query_live_indexes = ["kind"]
 [queues.work_catalog.schema]
 kind = {type = "string", values = ["active"], required = true}
 item = {type = "string", max = 35, required = true}
