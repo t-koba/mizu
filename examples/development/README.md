@@ -710,12 +710,12 @@ nothing here specially.
   The first write requires one verified active candidate matching the same
   view and tail in the scoped catalog. A blocked import requires a verified
   `open_request`; unheld open and worker-held doing imports without waits
-  accept `doing`, and a worker-held doing import with a bound delivery also
+  accept `doing`. Held doing imports also accept `bind`. A bound doing import
   accepts a direct verified-snapshot `done` with no live suffix or inline
   attestation. Updating held work uses its existing slot and carries the
   delivery binding. The write references the converted tail and requires
   its seal to be the only work referrer under the append lock. Terminal retries
-  match the current completion and repair catalog retirement. `doing` retries
+  match the current completion and repair catalog retirement. `doing` and `bind` retries
   compare the complete transition reconstructed from that prefix, even after
   a successor. Dependency threads remain live-only. Writing the marker does
   not run the activation gate or transfer authority.
@@ -995,8 +995,9 @@ nothing here specially.
   catalog access.
 
   From held `doing`, `action="bind"` takes only `item`, exact `expected_rev`,
-  `snapshot_id` (64 lowercase hex digits) and optional `reason`. It appends
-  a `doing` revision without changing scope. The driver validates the selected
+  `snapshot_id` (64 lowercase hex digits) and optional `reason`, `smoke_refs`
+  and `expected_event` for predecessor pinning. It appends a `doing` revision
+  without changing scope. The driver validates the selected
   manifest and derives the code digest; the writer binds the current scope
   and revision. Refresh with a different snapshot, not the same one. A scope
   change carries the old binding as history; bind again for the new scope.

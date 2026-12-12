@@ -713,7 +713,7 @@ pins at append, and leaves catalog membership unchanged. Before extending a
 marked sealed import it requires exactly one active candidate matching the
 replayed view and tail, with no stale or incomplete entries for that item.
 An open or worker-held doing sealed import without a wait reuses the same
-scoped proof for its first native `doing` claim or, when the doing tail already
+scoped proof for its first native `doing` claim, a held `bind` or, when the doing tail already
 carries a delivery binding, for a direct verified-snapshot `done` with no live
 suffix and no holder attestation: the direct seal and host
 tail come from `work_view.appendable_tail`, the live suffix must still be

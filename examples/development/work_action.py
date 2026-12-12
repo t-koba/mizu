@@ -139,13 +139,13 @@ def live_reader(store, schema, actor, *, config, request, selected, vcs_wait, lo
                             raise ValueError
                     else:
                         # The writer checks holder and wait on the replayed prefix.
-                        if newer is None and action not in ("read", "doing", "done"):
+                        if newer is None and action not in ("read", "doing", "done", "bind"):
                             raise ValueError
                         if newer is not None:
                             if newer_open or newer["kind"] != "transition" or newer["rev"] != rev + 1:
                                 raise ValueError
                             if newer["status"] == "doing" and newer.get("holder") == catalog.WORKER:
-                                if action == "doing" and request["expected_rev"] == rev:
+                                if action in ("doing", "bind") and request["expected_rev"] == rev:
                                     claim_seal.update(id=row["id"], refs=row["message"]["refs"], body=body)
                             elif newer["status"] != "done" or status != "doing":
                                 raise ValueError
@@ -967,7 +967,7 @@ def apply(store, schema, actor, request, *, snapshots=None, config=None, observa
             if action == "done":
                 fields.add("evidence" if "evidence" in request else "snapshot_id")
         elif action == "bind":
-            fields.add("snapshot_id")
+            fields.update(("snapshot_id", "expected_event"))
         elif action in ("blocked", "wait"):
             fields.add("wait_smoke_refs")
             selector = set(request) - fields
@@ -1118,14 +1118,16 @@ def apply(store, schema, actor, request, *, snapshots=None, config=None, observa
                     expected_rev=current["rev"], reason=request.get("reason"))
         if action in ("doing", "open", "dropped") and work_open_requests.is_request_transition(row, body):
             tail["replayed_open"] = row
-        if thread.get("seal_event") is not None and action in ("doing", "done"):
+        if thread.get("seal_event") is not None and action in ("doing", "done", "bind"):
             if not claim_seal:
                 require_sealed_activation(store, schema, thread, row["id"], facts)
                 if action == "done" and "evidence" in request:
                     raise ValueError
             tail["seal_event"] = thread["seal_event"]
         overlay = body["kind"] == "wait"
-        if action in ("doing", "open") or action in work_view.TERMINAL:
+        if action == "bind" and overlay:
+            raise ValueError
+        if action in ("doing", "open", "bind") or action in work_view.TERMINAL:
             check_predecessor(request, thread["events"][-1])
         elif overlay and action != "wait":
             raise ValueError

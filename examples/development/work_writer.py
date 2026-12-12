@@ -515,7 +515,7 @@ def append_reopen(queue, schema: dict, *, previous: dict,
 def append_binding(queue, schema: dict, *, previous: dict,
                    previous_event_id: str, expected_rev: int, actor: str, smoke_refs=None,
                    snapshot: dict, reason: str | None = None,
-                   now: str | None = None, snapshot_lookup=None) -> dict:
+                   now: str | None = None, snapshot_lookup=None, seal_event=None) -> dict:
     """Bind a retained snapshot, allowing an explicit same-scope refresh.
 
     ``snapshot`` is a trusted projection carrying exactly ``id`` and
@@ -523,7 +523,8 @@ def append_binding(queue, schema: dict, *, previous: dict,
     it the binding fails closed. A carried binding remains history across scope
     corrections. For the current scope it may be replaced only by naming a
     different snapshot explicitly; repeating the existing snapshot is a no-op
-    and is refused. Queue append guards the exact live predecessor; retaining
+    and is refused. Queue append guards the exact live predecessor, or the sole
+    seal referrer for an adopted sealed doing tail; retaining
     and publishing the snapshot stays the store's authority until cutover.
     """
     if not isinstance(previous, dict):
@@ -566,9 +567,9 @@ def append_binding(queue, schema: dict, *, previous: dict,
         raise ConversionError(
             "doing item already has a delivery binding for its current scope")
     reason = _checked_reason(reason)
-    previous_kind = "item" if expected_rev == 1 else "transition"
-    if previous_event_id != _message_id(item, expected_rev, previous_kind):
-        raise ConversionError("previous event does not match the replayed revision")
+    if seal_event is not None and actor != "worker":
+        raise ConversionError("sealed binding requires the worker")
+    _check_tail(previous, previous_event_id, expected_rev, seal_event=seal_event)
 
     delivery = {
         "snapshot_id": snapshot_id,
@@ -610,7 +611,7 @@ def append_binding(queue, schema: dict, *, previous: dict,
             author="role:" + actor)
     message = _append_after_tail(
         queue, item=item, rev=record["rev"], kind="transition", actor=actor,
-        previous_event_id=previous_event_id, body=body,
+        previous_event_id=previous_event_id, body=body, seal_event=seal_event,
         refs=[previous_event_id], now=record["updated_at"],
     )
     record["updated_at"] = _committed_timestamp(message)

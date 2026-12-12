@@ -2402,6 +2402,24 @@ print((root / 'response').read_text())
         self.assertEqual(len(self.project.kernel_queues.read(
             work_catalog.RETIREMENTS_QUEUE, "host", cursor=0)["messages"]), 1)
 
+    def test_installed_sealed_direct_bind(self):
+        first, verified, proof = self.publish_verified()
+        item, request = self.imported_work("doing")
+        bind = dict(request, action="bind", snapshot_id=verified["id"])
+        self.assert_import_refused(dict(bind, expected_event="0" * 32))
+        self.assert_import_refused(dict(bind, snapshot_id="0" * 64))
+        bound = self.call(**bind)
+        self.assertEqual((bound["status"], bound["rev"]), ("doing", 3))
+        current = self.open_thread(item)["item"]
+        self.assertEqual(work_view.delivery_value(current), dict(
+            snapshot_id=verified["id"], code_digest=verified["code_digest"], binding_rev=3,
+            scope_digest=work_view._delivery_scope_digest(current.get("scope"))))
+        self.assert_import_refused(dict(bind, snapshot_id=first["id"]))
+        self.assertEqual(self.call(**bind), bound)
+        receipt = self.call(action="done", item=item, expected_rev=3, snapshot_id=verified["id"])
+        self.assertEqual((receipt["status"], receipt["rev"]), ("done", 4))
+        self.assertEqual(work_view.checked_completion_bundle(self.messages()[-1]["body"])["verification"], proof)
+
     def test_doing_update_refuses_other_holder(self):
         item, request = self.imported_work("doing", actor="auditor")
         self.assertEqual(self.open_thread(item)["item"]["holder"], "role:auditor")
