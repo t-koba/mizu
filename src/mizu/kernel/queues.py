@@ -298,12 +298,18 @@ class Queue:
     ack_queue: str | None = None
     generic_write: bool | None = None
     snapshot_refs: tuple[str, ...] = ()
+    publication_refs: tuple[str, ...] = ()
     delivery_audit: Mapping[str, tuple[str, ...]] = dataclasses.field(default_factory=dict)
 
-    def snapshot_ids(self, body: Mapping) -> Iterator[str]:
+    def reference_ids(self, body: Mapping, *, publications=False) -> Iterator[str]:
         # Historical events need not satisfy unrelated current schema fields.
-        for ref in self.snapshot_refs:
-            name, _, member = ref.partition(".")
+        for ref in self.publication_refs if publications else self.snapshot_refs:
+            selector, _, path = ref.rpartition(":")
+            if selector:
+                key, expected = selector.split("=")
+                if self.fields[key].validate(body.get(key)) != expected:
+                    continue
+            name, _, member = path.partition(".")
             value = self.fields[name].validate(body.get(name))
             if value is None:
                 continue
@@ -311,13 +317,37 @@ class Queue:
                 try:
                     obj = loads_finite(value, object_pairs_hook=_unique_retention_keys)
                 except (ValueError, RecursionError) as exc:
-                    raise Denied(f"Invalid JSON for snapshot reference {ref}") from exc
-                if obj is None:
+                    raise Denied(f"Invalid JSON for reference {ref}") from exc
+                if obj is None and not publications:
                     continue
-                value = obj.get(member) if isinstance(obj, dict) else None
+                if not isinstance(obj, dict):
+                    raise Denied(f"Invalid object for reference {ref}")
+                # A tagged payload may cite no receipt (e.g. a different variant).
+                if publications and member not in obj:
+                    continue
+                value = obj.get(member)
                 if not isinstance(value, str) or not _DIGEST.fullmatch(value):
-                    raise Denied(f"Invalid snapshot reference {ref}")
+                    raise Denied(f"Invalid digest for reference {ref}")
             yield value
+
+
+def _references(spec, fields, where, option):
+    refs = spec.get(option, [])
+    if (not isinstance(refs, list) or any(not isinstance(ref, str) for ref in refs)
+            or len(set(refs)) != len(refs)):
+        raise ConfigError(f"{where}.{option} must list distinct strings")
+    for ref in refs:
+        selector, colon, path = ref.rpartition(":")
+        if colon:
+            key, _, expected = selector.partition("=")
+            if (option != "publication_refs" or key not in fields or not fields[key].required
+                    or not NAME.fullmatch(expected) or expected not in fields[key].values):
+                raise ConfigError(f"Invalid selector for {where}.{option}")
+        key, dot, member = path.partition(".")
+        if (key not in fields or fields[key].type != ("string" if dot else "digest")
+                or (dot and not NAME.fullmatch(member))):
+            raise ConfigError(f"{where}.{option} requires digest fields or string.member")
+    return tuple(refs)
 
 
 def _field(name: str, raw: Any, where: str, *, nested: bool = False) -> QueueField:
@@ -370,7 +400,7 @@ def parse_queues(raw: Any) -> Mapping[str, Queue]:
                                "operation_retain_days",
                                "query_indexes", "query_live_indexes", "expire_unread",
                                "expire_with_ref_targets", "ack_queue", "generic_write",
-                               "delivery_audit", "snapshot_refs"}), where)
+                               "delivery_audit", "snapshot_refs", "publication_refs"}), where)
         write = _principals(spec.get("write"), f"{where}.write")
         read = _principals(spec.get("read"), f"{where}.read")
         wake = _principals(spec["wake"], f"{where}.wake") if "wake" in spec else ()
@@ -436,15 +466,6 @@ def parse_queues(raw: Any) -> Mapping[str, Queue]:
             raise ConfigError(f"{where}.schema must be a table")
         fields = {_name(_key, f"{where}.schema"): _field(_key, value, f"{where}.schema.{_key}")
                   for _key, value in schema.items()}
-        refs = spec.get("snapshot_refs", [])
-        if (not isinstance(refs, list) or any(not isinstance(ref, str) for ref in refs)
-                or len(set(refs)) != len(refs)):
-            raise ConfigError(f"{where}.snapshot_refs must list distinct strings")
-        for ref in refs:
-            key, dot, member = ref.partition(".")
-            if (key not in fields or fields[key].type != ("string" if dot else "digest")
-                    or (dot and not NAME.fullmatch(member))):
-                raise ConfigError(f"{where}.snapshot_refs requires digest fields or string.member")
         indexes = spec.get("query_indexes", [])
         if (not isinstance(indexes, list) or len(indexes) > MAX_QUERY_INDEXES
                 or any(not isinstance(key, str) or key not in fields or fields[key].type == "list"
@@ -458,7 +479,9 @@ def parse_queues(raw: Any) -> Mapping[str, Queue]:
                 or len(set(live_indexes)) != len(live_indexes)):
             raise ConfigError(f"{where}.query_live_indexes must be a distinct subset of query_indexes")
         result[name] = Queue(name=name, write=write, read=read, wake=wake, retain_days=days,
-                             retain_last=retain_last, snapshot_refs=tuple(refs),
+                             retain_last=retain_last,
+                             snapshot_refs=_references(spec, fields, where, "snapshot_refs"),
+                             publication_refs=_references(spec, fields, where, "publication_refs"),
                              fields=MappingProxyType(fields),
                              replace=replace, remove=remove, remove_wake=remove_wake,
                              removal_binding=removal_binding, operation_retain_days=operation_days,
@@ -1982,11 +2005,12 @@ class QueueStore:
             _id(message["replaces"], "replaced message id")
         return message["id"]
 
-    def retained_snapshot_ids(self, declaration: Queue) -> Iterator[str]:
+    def retained_bodies(self, declaration: Queue, *, names=None, records=None) -> Iterator[Mapping]:
         """Read only authoritative rows; destructive callers hold queues.lock.
 
         Prove coverage by counting disjoint slots above the compacted prefix,
         never walking a numeric range. Referenced bodies can survive below it.
+        Optional budget iterators are shared across all scanned queues.
         """
         queue = declaration.name
         base = self.root / self._relative()
@@ -2010,6 +2034,8 @@ class QueueStore:
                 continue
             with os.scandir(directory / kind) as entries:
                 for entry in entries:
+                    if names is not None and next(names, None) is None:
+                        raise LimitExceeded("Queue history name budget exhausted")
                     if not re.fullmatch(r"[0-9]{20}\.json", entry.name):
                         raise Denied(error)
                     seq = int(entry.name[:-5])
@@ -2025,13 +2051,15 @@ class QueueStore:
                         if not fact:
                             raise Denied(error)
                         continue
+                    if records is not None and next(records, None) is None:
+                        raise LimitExceeded("Queue history record budget exhausted")
                     row = self._retention_json(self._relative(queue, kind, entry.name),
                                                error, MAX_MESSAGE_BYTES)
                     if (not row or row.get("queue") != queue or type(row.get("seq")) is not int
                             or row["seq"] != seq):
                         raise Denied(error)
                     self._validate_retained_message(row)
-                    yield from declaration.snapshot_ids(row["body"])
+                    yield row["body"]
         if covered != head - prefix:
             raise Denied(error)
 
@@ -2714,7 +2742,9 @@ class QueueStore:
             _id(replaces, "replaces")
         values = self._body(declaration, body)
         if declaration.snapshot_refs:
-            tuple(declaration.snapshot_ids(values))  # reject malformed citations before commit
+            tuple(declaration.reference_ids(values))
+        if declaration.publication_refs:
+            tuple(declaration.reference_ids(values, publications=True))
         ref_ids = self._refs(refs)
         if _expected_ref is not None and len(ref_ids) != 1:
             raise Denied("A conditional append requires exactly one reference")

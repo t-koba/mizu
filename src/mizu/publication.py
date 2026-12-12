@@ -37,9 +37,9 @@ a wider request receives a shorter page and a real continuation cursor. An
 absent, stale, incomplete, legacy or mismatched index is never served: the
 listing falls back to the bounded directory scan and keeps reporting its scan
 bound, as do strict readers. At a record or byte bound the writer collects
-only receipts that no retained snapshot, pending wait/request, promotion
-candidate or newer same-branch receipt references (see
-``mizu.publication_retention``); a full index is not an incomplete scan.
+only receipts proven unreferenced (see ``mizu.publication_retention``);
+a full index is not an incomplete scan. Both writers take the deployment's
+queue declarations as ``queues``; omission means no configured queue roots.
 """
 from __future__ import annotations
 
@@ -499,7 +499,7 @@ def source_commit(workspace: Path, *, timeout: int, cancel=lambda: False) -> str
 
 class Publication:
     def __init__(self, project_root: Path, source: str, code_digest: str,
-                 branch: str, op: str, projection: dict | None = None):
+                 branch: str, op: str, projection: dict | None = None, *, queues=()):
         """Bind one publication to a whole capture plus its public projection.
 
         Schema: ``projection`` must be a ``{"schema", "algorithm", "digest"}``
@@ -528,6 +528,7 @@ class Publication:
                          "projection_algorithm": projection["algorithm"],
                          "projection_digest": projection["digest"]}
         self.id = digest(canonical(self.identity))
+        self.queues = queues
         self.root = project_root / "evidence" / "publications"
 
     @property
@@ -722,7 +723,7 @@ class Publication:
     def record_external(cls, project_root: Path, *, branch: str, published_sha: str,
                         code_digest: str, approval: str, source_commit: str | None = None,
                         run: str | None = None, projection: dict | None = None,
-                        lineage=None, lineage_target=None,
+                        lineage=None, lineage_target=None, queues=(),
                         snapshot_id: str | None = None, snapshots=None,
                         policy: PublicationEvidence | None = None) -> dict:
         """Record one operator-run publication as a durable receipt.
@@ -814,6 +815,7 @@ class Publication:
         store = cls.__new__(cls)
         store.id = publication_id
         store.root = Path(project_root) / "evidence" / "publications"
+        store.queues = queues
         store.identity = identity
         schema = PROJECTION_SCHEMA if validated is None else EXTERNAL_LINEAGE_SCHEMA
         record = {**identity, "schema": schema, "publication_id": publication_id,

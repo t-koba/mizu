@@ -1036,12 +1036,21 @@ uses the bounded scan, where `scan_stopped` still means the count is a lower
 bound.
 
 Receipt writes enforce `[publication_evidence]` bounds on their writer-owned
-index. Every write collects receipts that no retained snapshot, pending CI
-request, pending work-item CI, publication CI or proposal merge wait, recorded
-supersession proof using an exact receipt, bound promotion lineage or newer
-same-branch receipt references; retirement is
-driven by references, not by index occupancy. Uncertain discovery pins
-candidates and commits no removal. A write refuses only when its name scan
+index. Every write keeps the incoming and newest per-branch receipts, retained
+snapshot digests, pending CI requests and work-item waits, exact work-history
+dependencies, bound promotion lineage, configured queue `publication_refs` and
+publications backing retained CI acceptance objects. Even unindexed objects
+need their publication for audit and recovery. Clearing a wait does not remove
+its queue history; once the body is removed, the next write can retire a
+receipt with no remaining references.
+
+The writer holds publication and index locks, taking acceptance and (when
+configured) queue locks without waiting through discovery and unlink. Across
+citing queues, `name_processing_limit` bounds message and tombstone names and
+`record_limit` bounds bodies; the acceptance object scan independently uses
+both limits. Busy locks, pending queue mutations, malformed evidence or scan
+overflow skip retirement; the next write retries. Keep budgets large enough
+for retained histories or receipts can accumulate. A write refuses only when its name scan
 exceeds `name_processing_limit` or the index exceeds the fixed `KEY_INDEX_BYTES`
 capacity; `record_limit` bounds discovery scans and candidate listing, not the
 writer index. Collection runs under the writer lock,

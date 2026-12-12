@@ -608,8 +608,9 @@ nothing here specially.
   fingerprint configured inputs and refresh `check-inputs.json` under the
   driver timeout. Replay checks the recorded proof against immutable facts,
   including the exact retained receipt, scope digest and applicable CI
-  publication binding, not today's selection. Preserve those receipts separately;
-  snapshot references alone are insufficient.
+  publication binding, not today's selection. Every durable CI acceptance
+  object pins its backing publication independently of snapshot rotation or
+  queue retention, since acceptance audit also needs it.
 
   From held `doing`, `action="blocked"` and `action="wait"` require `item`,
   `expected_rev` and
@@ -632,10 +633,13 @@ nothing here specially.
     No adapter call, polling, CI dispatch or result is implied.
 
     Every replay, including dependency histories and cleared waits, requires
-    the grant and revalidates the receipt and stored binding. This example
-    queue does **not** pin publication evidence: native receipt collection
-    considers native work history, not these events. Use a disposable project
-    where receipts remain available throughout rehearsal. Missing, retired,
+    the grant and revalidates the receipt and stored binding. Keep
+    `publication_refs = ["wait.publication_id", "kind=wait:body.publication_id"]`
+    on `work` for **all** writers, including the external publication CLI. The
+    installed driver requires both paths. Inline and separate wait messages
+    pin exact receipts until their bodies are removed. Size `[publication_evidence]`
+    for retained history; incomplete discovery skips retirement. This cannot
+    recover evidence lost before enabling the declarations. Missing, retired,
     invalid or conflicting evidence stops replay before append, even for
     resume or retry; there is no branch-head fallback.
   - `target_item`: another live item ID in the same format as `item`.

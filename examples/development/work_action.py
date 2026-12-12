@@ -266,6 +266,7 @@ def main(envelope):
             or policy.generic_write is not False or "item" not in policy.query_indexes
             or (envelope["request"].get("action") in ("bind", "done")
                 and not {"snapshot", "delivery.snapshot_id"}.issubset(policy.snapshot_refs))
+            or not {"wait.publication_id", "kind=wait:body.publication_id"}.issubset(policy.publication_refs)
             or policy.fields != parse_queues(installed)["work"].fields):
         raise ValueError
     validate_request(driver, envelope["request"])

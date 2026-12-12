@@ -42,6 +42,7 @@ retain_days = 0         # no age-based expiry; explicit removal only
 remove = ["host", "operator"] # keep worker from deleting pre-cutover evidence
 query_indexes = ["item"] # exact item candidate queries, including scheduled rows
 snapshot_refs = ["snapshot", "delivery.snapshot_id"]
+publication_refs = ["wait.publication_id", "kind=wait:body.publication_id"]
 [queues.work.delivery_audit] # operator may inspect worker delivery facts, read-only
 operator = ["role:worker"]
 [queues.work.schema]

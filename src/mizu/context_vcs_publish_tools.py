@@ -45,7 +45,7 @@ class ContextVcsPublishMixin:
                 self.workspace, timeout=self.config.publication.source_commit_timeout_seconds,
                 cancel=self.tools_cancelled)
             publication = Publication(self.project.root, source, code_digest,
-                                      args["branch"], args["op"], projection=projection)
+                                      args["branch"], args["op"], projection=projection, queues=self.config.queues)
             with lock(publication.lock):
                 intent, receipt = publication.prepare(approval["approval"], self.run_dir.name)
                 before_local, observe = self._mutation_evidence(

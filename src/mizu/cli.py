@@ -521,7 +521,7 @@ def _cmd_publication_record(config, project, args):
         snapshot_id=args.snapshot_id, snapshots=project.snapshots,
         projection={"schema": args.projection_schema, "algorithm": args.projection_algorithm,
                     "digest": args.projection_digest},
-        lineage=lineage_value, lineage_target=project.lineage_target,
+        lineage=lineage_value, lineage_target=project.lineage_target, queues=config.queues,
         policy=config.publication_evidence)
     snapshot_id = receipt.get("snapshot_id")
     if snapshot_id is None:

@@ -82,6 +82,17 @@ body = {type = "string", max = 65536}
   only to trusted producers: citations can pin storage or prevent GC. Producers
   selecting a manifest must hold publication through append, before the queue
   lock. Keep declarations in force for as long as retained rows need protection.
+- `publication_refs` (default `[]`) lists distinct exact receipt citations. As
+  above, use a digest field or `field.member`. Here the encoded value must be
+  an object: an absent member cites nothing, a present member must be a digest.
+  Optional absent/null fields cite nothing. To reuse a field for different
+  payloads, prefix the path with `tag=value:` where `tag` is a required string
+  field and `value` a declared choice using field-name syntax. For example,
+  `kind=wait:body.publication_id` parses `body` only on `kind="wait"` rows.
+  The same bounds, duplicate-key rejection and trusted-writer rules apply:
+  append checks syntax, not existence. Hold `publication.lock` from selecting
+  a receipt through append. Every retained body counts, even after delivery or
+  supersession. See [receipt retirement](operations.md) for scan limits.
 - Principals: `role:<name>` (an authenticated unit of that role), `role:*`
   (any role), `host` (host components acting through the host: the check
   runner, drivers, operator tooling), `operator` (an operator-authenticated CLI

@@ -431,7 +431,11 @@ class WorkAction(DevelopmentWorkFixture):
         with self.assertRaises(Denied):
             self.call(**block)
         original = self.file.read_text()
-        self.file.write_text(original.replace('"driver_tools"', '"driver_tools", "vcs_read"', 1))
+        granted = original.replace('"driver_tools"', '"driver_tools", "vcs_read"', 1)
+        self.file.write_text(granted.replace(', "kind=wait:body.publication_id"', ''))
+        with self.assertRaises(Denied):
+            self.call(**block)
+        self.file.write_text(granted)
         self.config = load(self.file)
         for bad in (dict(base, checks=["build"]), dict(base, publication_id=key),
                     dict(block, code_change=True), dict(block, branch="topic"), dict(block, sha="c" * 40),

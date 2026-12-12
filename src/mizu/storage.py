@@ -1213,7 +1213,8 @@ def _audit_collect(project: Project, *, history_cutoff: float | None = None) -> 
         if not declaration.snapshot_refs:
             continue
         try:
-            queue_ids.update(project.kernel_queues.retained_snapshot_ids(declaration))
+            for body in project.kernel_queues.retained_bodies(declaration):
+                queue_ids.update(declaration.reference_ids(body))
         except (Denied, LimitExceeded, OSError, ValueError, RecursionError):
             skipped_references.add(root / "queues" / declaration.name)
     skipped_references.update(snapshots_dir / f"{sid}.json" for sid in queue_ids - manifests.keys())

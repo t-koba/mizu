@@ -183,6 +183,52 @@ class CollectionTests(RetentionFixture):
         self.assertFalse(index["incomplete"])
         self.assertEqual(Publication.list_receipts(self.root, policy=self.policy)["total"], 1)
 
+    def test_retained_queue_citations_end_with_the_body(self):
+        queues = self.project.kernel_queues
+        def publish(number):
+            return self.record(number, queues=self.config.queues)["publication_id"]
+
+        inline = publish(1)
+        first = queues.append("work", {"kind": "transition", "wait": json.dumps({"publication_id": inline})}, "host")
+        overlay = publish(2)
+        second = queues.append("work", {"kind": "wait", "body": json.dumps({"publication_id": overlay})}, "host")
+        queues.append("work", {"kind": "item", "body": "plain text"}, "host")
+        self.policy = PublicationEvidence(record_limit=10)
+        publish(3)
+        product = Publication(self.root, "e" * 40, "f" * 64, BRANCH, "push",
+                              projection=PROJECTION, queues=self.config.queues)
+        intent, _ = product.prepare(APPROVAL, "run-ref")
+        product.mark_dispatch()
+        product.complete(intent, "1" * 40)
+        latest = publish(4)
+        self.assertEqual(self.ids(), {inline, overlay, latest})
+        queues.remove(first["id"], "host")
+        latest = publish(5)
+        self.assertEqual(self.ids(), {overlay, latest})
+        queues.remove(second["id"], "host")
+        latest = publish(6)
+        self.assertEqual(self.ids(), {latest})
+
+    def test_uncertain_queue_history_skips_collection_until_retry(self):
+        queues = self.project.kernel_queues
+        for _ in range(4):
+            queues.append("work", {"kind": "transition", "wait": "{}"}, "host")
+        def publish(number):
+            self.record(number, queues=self.config.queues)
+
+        publish(1)
+        publish(2)  # exceeds the three-message budget
+        self.policy = PublicationEvidence(record_limit=10)
+        with mizu.fs.lock(self.root / "locks/queues.lock"):
+            publish(3)
+        intent = self.root / "queues/intent.json"
+        intent.write_text("{}")
+        publish(4)
+        self.assertEqual(len(self.ids()), 4)
+        intent.unlink()
+        publish(5)
+        self.assertEqual(self.ids(), {_publication_id(5)})
+
     def test_unreferenced_snapshot_receipt_does_not_pin_itself(self):
         snapshots = self.project.snapshots
         (self.project.workspace / "app.py").write_text("Unpublished capture")
@@ -971,6 +1017,7 @@ class ConfiguredPolicyTests(RetentionFixture):
                    wraps=Publication.record_external) as recorded:
             execute(parser().parse_args(argv))
         self.assertEqual(recorded.call_args.kwargs["policy"], config.publication_evidence)
+        self.assertEqual(recorded.call_args.kwargs["queues"], config.queues)
 
         # An identical replay refreshes the index through the same policy.
         with patch.object(Publication, "_update_key_index",

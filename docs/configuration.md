@@ -23,8 +23,9 @@ decides what each message means. The shipped `work` queue opts into the exact
 `item` candidate index used by the development work policy. Existing private
 configs using that policy must add `query_indexes = ["item"]` to
 `[queues.work]` and retain `snapshot_refs = ["snapshot", "delivery.snapshot_id"]`
-for snapshot GC protection, including historical bindings. Both lists default
-empty; see [queue declarations](kernel.md) for syntax and writer obligations. A queue may
+for snapshot GC protection, including historical bindings. Also set
+`publication_refs = ["wait.publication_id", "kind=wait:body.publication_id"]`
+for receipt retention. All three lists default empty; see [queue declarations](kernel.md) for syntax and writer obligations. A queue may
 also declare an optional `delivery_audit` table mapping one auditor principal
 to a list of delivery-target principals for `queue_query`'s `deliveries`
 relation (for example `[queues.work.delivery_audit]` with
@@ -2774,8 +2775,9 @@ processed) and the fixed `KEY_INDEX_BYTES` capacity, and a write that exceeds
 one of those names that bound (a full index is not an incomplete scan).
 Every receipt write collects receipts that nothing references: no
 retained snapshot with the same exact code digest on any branch, no pending
-CI request naming the publication, no pending work-item CI, publication CI
-or proposal merge wait, no lineage observation bound to the configured
+CI request naming the publication, no retained CI acceptance object or declared
+queue citation, no retained work-item history dependency, no pending work-item
+CI, publication CI or proposal merge wait, no lineage observation bound to the configured
 promotion target, and never the newest receipt of a branch or the incoming
 receipt. Retirement is driven by references, not by index occupancy; a write
 refuses only when its name scan exceeds `name_processing_limit` or the index

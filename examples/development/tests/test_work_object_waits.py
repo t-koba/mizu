@@ -128,7 +128,7 @@ class ObjectWaitRegistrationTests(_WorkQueueCase):
         self.waiting(A, object_wait(B))
         self.waiting(B, object_wait(C))
         self.append(C, "item", 1, "open")
-        self.append(WAITER, "wait", 1, "blocked", body="not JSON")  # not even a replayable thread
+        self.append(WAITER, "wait", 1, "blocked", body="{}")  # not even a replayable thread
         self.assertEqual(self.check(A, max_hops=3), [A, B, C])
         self.assert_reads(A, B, C)
 
@@ -246,7 +246,7 @@ class ObjectWaitLivenessTests(_WorkQueueCase):
         return observe_object_wait(self.query, waiter, SCHEMA)
 
     def test_active_target_reads_only_exact_indexes_without_following_its_wait(self):
-        self.append(C, "wait", 1, "blocked", body="not JSON")  # unrelated first row
+        self.append(C, "wait", 1, "blocked", body="{}")  # unrelated first row
         self.waiting(WAITER, object_wait(A))
         self.waiting(A, object_wait(C))
         with patch.object(self.store, "_message", wraps=self.store._message) as loads:

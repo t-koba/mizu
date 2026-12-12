@@ -284,6 +284,16 @@ class QueueStoreTests(unittest.TestCase):
             with self.subTest(value=value), self.assertRaises(Denied):
                 store.append("tasks", {"title": value}, "host")
 
+    def test_publication_refs(self):
+        for ref in ("unknown", "title.id.extra", "title=x:title.id", "bad=x:title.id", ":title.id"):
+            with self.subTest(ref=ref), self.assertRaises(ConfigError):
+                parse_queues({"tasks": dict(DECLARATIONS["tasks"], publication_refs=[ref])})
+        store = QueueStore(self.root, parse_queues({
+            "tasks": dict(DECLARATIONS["tasks"], publication_refs=["title.id"])}))
+        for value in ("{", "[]", "null", '{"id":null}', '{"id":0}', '{"id":"bad"}', '{"x":1,"x":2}'):
+            with self.subTest(value=value), self.assertRaises(Denied):
+                store.append("tasks", {"title": value}, "host")
+
     def test_grants_and_bound_actor(self):
         made = self.store.append("tasks", BODY, "role:alpha")
         self.assertEqual(made["author"], "role:alpha")

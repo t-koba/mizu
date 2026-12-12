@@ -484,6 +484,10 @@ def _retain(root, value):
         if target.exists() or target.is_symlink():
             get(root, receipt_id)
         else:
+            if value['schema'] == 2:
+                # Receipt retirement holds this same lock through unlink.
+                from .ci_acceptance import publication_matches
+                publication_matches(root, value)
             atomic_write(target, canonical(value), exclusive=True)
         # Object is durable before index. A retry repairs this crash window.
         if (root / name).exists() or (root / name).is_symlink():
@@ -577,6 +581,24 @@ def effective(project, snapshot):
     return effective_projection(project, snapshot)[0]
 
 
+def retained_objects(root, *, limit=None):
+    """Stream even unindexed durable objects under acceptance.lock."""
+    relative = f'{_BASE}/objects'
+    info = _present(root, relative)
+    if not info:
+        return
+    if not stat.S_ISDIR(info.st_mode):
+        raise Denied('Unsafe acceptance evidence directory')
+    with os.scandir(root / relative) as entries:
+        for number, entry in enumerate(entries, 1):
+            if limit is not None and number > limit:
+                raise LimitExceeded('Acceptance object scan budget exhausted')
+            key = entry.name.removesuffix('.json')
+            if not entry.name.endswith('.json') or not _digest(key):
+                raise Denied('Invalid acceptance object name')
+            yield get(root, key)
+
+
 def audit(root, *, blocking=True):
     """Validate the durable store; maintenance may opt out of waiting for its lock."""
     with lock(root / 'locks/acceptance.lock', blocking=blocking):
@@ -598,12 +620,7 @@ def _audit(root):
     members = {p.name for p in children(_BASE)}
     if members - {'objects', 'index'}:
         raise Denied('Invalid acceptance store members')
-    count = 0
-    for path in children(f'{_BASE}/objects') if 'objects' in members else ():
-        if not path.name.endswith('.json') or not _digest(path.stem):
-            raise Denied('Invalid acceptance object name')
-        get(root, path.stem)
-        count += 1
+    count = sum(1 for _ in retained_objects(root))
     for directory in children(f'{_BASE}/index') if 'index' in members else ():
         if not _digest(directory.name):
             raise Denied('Invalid acceptance index source')

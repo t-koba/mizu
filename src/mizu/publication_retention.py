@@ -3,7 +3,8 @@
 A receipt is removed only when the receipt writer can prove, from bounded
 local APIs, that nothing references it. References come from retained
 snapshots (exact code digest, any branch), pending CI requests (exact
-publication ID), pending work-item waits (exact CI or proposal-merge publication
+publication ID), retained CI acceptance objects and declared queue citations,
+pending work-item waits (exact CI or proposal-merge publication
 ID, a publication CI wait's branch/digest, or a snapshot-bearing receipt for
 its branch and a strict descendant), every durable work-item history dependency
 on an exact receipt, a lineage observation bound to the configured promotion
@@ -29,13 +30,14 @@ the index from the directory, never deletes on that basis alone.
 from __future__ import annotations
 
 import datetime as dt
+from contextlib import ExitStack
 import tomllib
 from pathlib import Path
 
 from . import lineage
 from .config import CiRequestEvidence
 from .errors import Busy, Denied, LimitExceeded
-from .fs import DIGEST, canonical, digest, safe_read, sync_dir
+from .fs import DIGEST, canonical, digest, lock, safe_read, sync_dir
 
 #: Any of these means a reference could not be established: pin, never delete.
 UNCERTAIN = (Denied, LimitExceeded, OSError, ValueError, TypeError,
@@ -393,6 +395,37 @@ def collect(store, policy, index, entries, keys, incoming):
         pinned = _references(store, policy, candidates)
     except Uncertain:
         return None
+    if all(candidate["id"] in pinned for candidate in candidates):
+        return None
+    # Both publication writers already hold publication.lock and the key
+    # index lock. Never wait on another store or recover pending operations.
+    from . import acceptance
+    from .kernel.queues import QueueStore
+    root = Path(store.root).parent.parent
+    with ExitStack() as locks:
+        try:
+            locks.enter_context(lock(root / "locks/acceptance.lock", blocking=False))
+            # Audit and recovery require every object, even before index commit.
+            limit = min(policy.record_limit, policy.name_processing_limit)
+            for proof in acceptance.retained_objects(root, limit=limit):
+                if proof["schema"] == 2:
+                    pinned.add(proof["publication_id"])
+            queues = QueueStore(root, store.queues)
+            declared = [q for q in queues.queues.values() if q.publication_refs]
+            if declared:
+                locks.enter_context(lock(root / "locks/queues.lock", blocking=False))
+                names = iter(range(policy.name_processing_limit))
+                records = iter(range(policy.record_limit))
+                for queue in declared:
+                    for body in queues.retained_bodies(queue, names=names, records=records):
+                        pinned.update(queue.reference_ids(body, publications=True))
+        except (Busy, RecursionError, *UNCERTAIN):
+            return None
+        return _retire(store, policy, index, entries, keys, candidates, pinned, observed_stamp)
+
+
+def _retire(store, policy, index, entries, keys, candidates, pinned, observed_stamp):
+    from . import publication as module
     victims = sorted(
         (candidate for candidate in candidates
          if candidate["valid"] and not candidate["incoming"]

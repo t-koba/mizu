@@ -203,7 +203,6 @@ def retain(project, *, snapshot_id, publication_id, run, attempt):
         validate(value)
         # Provider enumeration order is not receipt identity.
         evidence['checks'] = sorted(evidence['checks'], key=lambda row: row['check'])
-        publication_matches(project.root, value)
         receipt_id = acceptance._retain(project.root, value)
         if receipt_id != digest(canonical(value)):
             raise Denied('Concurrent CI acceptance pinned different evidence')
