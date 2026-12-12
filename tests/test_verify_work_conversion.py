@@ -775,6 +775,58 @@ class CutoverGate(DevelopmentWorkFixture):
         self.assertEqual((failed.returncode, failed.stdout), (1, ""))
         self.assertIn("incomplete catalog evidence", failed.stderr)
 
+    def test_catalog_status_outside_fact(self):
+        with patch.object(sys, "path", [str(GATE_SCRIPT.parent), *sys.path]):
+            import work_writer
+
+        config = self.file.read_text()
+        facts = """
+[queues.facts]
+write = ["host"]
+read = ["operator"]
+remove = ["operator"]
+query_indexes = ["outside_fact_digest"]
+[queues.facts.schema]
+body = {type="string", max=100}
+outside_fact_digest = {type="digest"}
+"""
+        self.file.write_text(config + facts)
+        store = GATE.QueueStore(self.project.root, load(self.file).queues)
+        wait = {"kind": "outside_fact", "queue": "facts", "observation": "Ready"}
+        body = {"body": "Ready", "outside_fact_digest": hashlib.sha256(b"Ready").hexdigest()}
+        seed = work_writer.append_seed(store, SCHEMA, actor="worker", idempotency_key="fact", title="Wait")
+        doing = work_writer.append_transition(store, SCHEMA, previous=GATE.retained_work(store, SCHEMA, 1, None)[0],
+                                              previous_event_id=seed["message"]["id"], expected_rev=1,
+                                              status="doing", actor="worker")
+        view, = GATE.retained_work(store, SCHEMA, 1, None)
+        work_writer.append_blocked(store, SCHEMA, previous=view, previous_event_id=doing["message"]["id"],
+                                   expected_rev=2, actor="worker", reason="Wait", wait=wait)
+        self.write_catalog_candidate(view["item"])
+
+        def evidence():
+            root = self.project.root / "queues" / "facts"
+            return {p: p.read_bytes() for p in root.rglob("*") if p.is_file()}
+
+        def check(state, reason):
+            before = evidence()
+            with patch.dict(os.environ, self.env()):
+                report = GATE.catalog_status(self.project.root, SCHEMA, 1, 1)
+            row, = report["items"]
+            self.assertEqual((row["liveness"], row["liveness_reason"]), (state, reason))
+            self.assertEqual(before, evidence())
+
+        notice = store.append("facts", body, "host")
+        store.append("facts", body, "host", deliver_at="2100-01-01T00:00:00+00:00")
+        check("due", "single_due_match")
+        observe = GATE.outside_observer(store, 1)
+        self.assertEqual(observe(dict(wait, queue="work")), ("unknown", "unsupported_queue"))
+        self.assertEqual(observe(wait), ("due", "single_due_match"))
+        self.assertEqual(observe(wait), ("unknown", "budget_exhausted"))
+        store.remove(notice["id"], "operator")
+        check("unknown", "no_live_match")
+        self.file.write_text(config + facts.replace('read = ["operator"]', 'read = ["host"]'))
+        check("unknown", "missing_evidence")
+
     def test_catalog_status_distinguishes_retained_targets_and_missing_publication(self):
         def inventory():
             result = self.run_script(GATE_SCRIPT, "--project-root", str(self.project.root), "--catalog-status")

@@ -1751,8 +1751,11 @@ nothing here specially.
   `liveness_counts` covers all waits, including overflow (`none` excluded).
   Deadlines, published code changes and retained object targets can be `due`
   or `pending`. An absent target is `impossible` **only in the catalog**; it
-  may exist in native work. Unsupported waits or unavailable evidence are
-  `unknown`, making `evidence_complete` false despite `inventory_complete`.
+  may exist in native work. Outside-fact checks use `ready_fact_budget` in catalog
+  order (unsupported queues cost nothing). Only one visible, verbatim
+  host/operator match on the declared digest index is `due`; no match,
+  ambiguity, exhausted budget, unsupported waits or unavailable evidence
+  yield `unknown`, making `evidence_complete` false despite `inventory_complete`.
   This non-consuming diagnostic is not parity or scheduling; native work
   stays authoritative. On contention retry the whole command.
 - `outcomes.toml` declares which finish outcomes have each positive progress

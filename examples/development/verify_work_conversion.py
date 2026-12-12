@@ -73,6 +73,7 @@ from convert_work import (  # noqa: E402
 )
 from work_object_liveness import target_verdict  # noqa: E402
 from work_object_waits import object_wait_target  # noqa: E402
+from work_outside_fact_liveness import observe_outside_fact_wait  # noqa: E402
 from work_wait_shapes import validate_code_change_wait, validate_deadline_wait  # noqa: E402
 import work_smoke_refs  # noqa: E402
 from mizu import smoke_retention as retention  # noqa: E402
@@ -318,7 +319,40 @@ def retained_catalog(stack, root, config, schema, pages, history_pages, *, ident
     return catalog, require_catalog_coverage(catalog, views), views, snapshots
 
 
-def retained_liveness(wait, targets, now, published_digest):
+def ready_fact_budget():
+    try:
+        policy = SCHEMA_FILE.with_name("work_policy.toml")
+        budget = tomllib.loads(policy.read_text(encoding="utf-8")).get("ready_fact_budget")
+    except (OSError, ValueError):
+        return None
+    return budget if type(budget) is int and budget >= 0 else None
+
+
+def outside_observer(store, budget):
+    """Charge once per supported observation, including failed reads."""
+    def observe(wait):
+        failure = "malformed_wait"
+
+        def query(args):
+            nonlocal budget, failure
+            if "cursor" not in args:
+                if not budget:
+                    failure = "budget_exhausted" if budget == 0 else "missing_evidence"
+                    raise ConversionError(failure)
+                budget -= 1
+            failure = "missing_evidence"
+            return query_page(store, args, inspect_retained=True)
+
+        try:
+            result = observe_outside_fact_wait(query, wait, store.queues)
+        except ConversionError:
+            return "unknown", failure
+        return result["status"], result["reason"]
+
+    return observe
+
+
+def retained_liveness(wait, targets, now, published_digest, outside):
     if wait is None:
         return "none", "no_wait"
     try:
@@ -328,6 +362,8 @@ def retained_liveness(wait, targets, now, published_digest):
                 return "impossible", "target_absent_from_catalog"
             verdict = target_verdict(targets[target])
             return verdict["status"], verdict["reason"]
+        if wait["kind"] == "outside_fact":
+            return outside(wait)
         if wait["kind"] == "deadline":
             if validate_deadline_wait(wait) != wait:
                 return "unknown", "malformed_wait"
@@ -355,6 +391,9 @@ def catalog_status(root, schema, pages, history_pages):
         _, owners, views, snapshots = retained_catalog(
             stack, root, config, schema, pages, history_pages, identity=identity)
 
+        stack.enter_context(reuse_owned_locks([root / "locks" / "queues.lock"]))
+        outside = outside_observer(QueueStore(root, config.queues), ready_fact_budget())
+
         @cache
         def published_digest():
             try:
@@ -376,7 +415,7 @@ def catalog_status(root, schema, pages, history_pages):
                 blocked[kind or "none"] += 1
             elif view["status"] == "doing" and view.get("holder") and kind:
                 held[kind] += 1
-            state, reason = retained_liveness(wait, targets, now, published_digest)
+            state, reason = retained_liveness(wait, targets, now, published_digest, outside)
             if state != "none":
                 counts[state] += 1
             if item in page:
