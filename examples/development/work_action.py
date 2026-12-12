@@ -27,6 +27,7 @@ from mizu.publication import Publication
 from mizu.snapshot import open_store
 import convert_work
 import work_catalog as catalog
+from work_completion_evidence import HOLDER_ATTESTATION, VERIFIED_SNAPSHOT, validate_attestation
 from work_code_change_resolutions import build_code_change_resolution
 from work_outside_fact_resolutions import build_outside_fact_resolution
 from work_wait_resolutions import build_object_wait_resolution
@@ -47,12 +48,20 @@ def check_done(body, lookup, receipt):
     # Validate immutable facts, not today's acceptance selection or policy.
     bundle = work_view.checked_completion_bundle(body)
     delivery = work_view.delivery_value(body)
+    if bundle.get("completion_policy") == HOLDER_ATTESTATION:
+        expected = dict(delivery_schema=1, completion_policy=HOLDER_ATTESTATION,
+                        completion_evidence=bundle["completion_evidence"])
+        if delivery is not None:
+            expected["delivery"] = delivery
+        if "snapshot" in body or work_writer.canonical(expected) != body["proof_bundle"].encode():
+            raise ValueError
+        return
     sid = body["snapshot"]
     if not delivery or sid != delivery["snapshot_id"]:
         raise ValueError
     code = delivery["code_digest"]
     expected = dict(delivery=delivery, delivery_schema=1, delivered_tree=code,
-                    completion_policy=work_writer.VERIFIED_SNAPSHOT)
+                    completion_policy=VERIFIED_SNAPSHOT)
     proof = passing(lookup(sid))
     if proof is None or proof.get("source") == "retained_acceptance":
         rid = bundle["verification"]["receipt_id"]
@@ -181,6 +190,9 @@ def read_event(thread, request, schema, lookup):
         facts["reason"] = tail["reason"]
     if "wait" in current:
         facts["wait"] = tail["body" if tail["kind"] == "wait" else "wait"]
+    if tail["status"] == "done":
+        facts["completion_policy"] = json.loads(tail["proof_bundle"])["completion_policy"]
+        facts["proof"] = tail["proof"]
     if work_view.delivery_value(current) is not None:
         facts["delivery"] = current["delivery"]
     return facts
@@ -657,6 +669,8 @@ def apply(store, schema, actor, request, *, snapshots=None, config=None, observa
             fields = {"action", "item", "expected_rev", "expected_event"}
         elif action in ("doing", "open"):
             fields.update(("scope", "expected_event"))
+        elif action == "done" and "evidence" in request:
+            fields.add("evidence")
         elif action in ("bind", "done"):
             fields.add("snapshot_id")
         elif action in ("blocked", "wait"):
@@ -714,9 +728,16 @@ def apply(store, schema, actor, request, *, snapshots=None, config=None, observa
         row, body = thread["events"][-1]
         if action == body["status"]:
             if (type(request["expected_rev"]) is not int or request["expected_rev"] != body["rev"] - 1
-                    or (action == "done" and request["snapshot_id"] != body["snapshot"])
                     or request.get("reason") != body.get("reason")):
                 raise ValueError
+            if action == "done":
+                if "snapshot" in body:
+                    if request.get("snapshot_id") != body["snapshot"]:
+                        raise ValueError
+                else:
+                    recorded = json.loads(body["proof_bundle"])["completion_evidence"]
+                    if work_writer.canonical(request.get("evidence")) != work_writer.canonical(recorded):
+                        raise ValueError
             update_catalog(store, schema, item, lookup)
             return dict(item=item, rev=body["rev"], status=action, event=row["id"])
     if action == "resolve" and thread:
@@ -762,22 +783,31 @@ def apply(store, schema, actor, request, *, snapshots=None, config=None, observa
         elif overlay and action != "wait":
             raise ValueError
         if action == "done":
-            delivery = work_view.delivery_value(current)
-            if (config is None or config.completion_evidence.for_actor(actor) != work_writer.VERIFIED_SNAPSHOT
-                    or current["status"] != "doing" or current["holder"] != "role:" + actor
-                    or not delivery or request["snapshot_id"] != delivery["snapshot_id"]
-                    or delivery["scope_digest"] != work_view._delivery_scope_digest(current.get("scope"))):
+            if config is None or current["status"] != "doing" or current["holder"] != "role:" + actor:
                 raise ValueError
-            record = snapshots.get(request["snapshot_id"])
-            proof = passing(record)
-            if not proof:
-                project = ProjectSettings(config, store.root.name)
-                if project.root != store.root:
+            policy = config.completion_evidence
+            mode = policy.for_actor(actor)
+            if mode == HOLDER_ATTESTATION and "evidence" in request:
+                evidence = request["evidence"]
+                validate_attestation(evidence, policy.maximum_evidence_bytes)
+                result = work_writer.append_completion(store, schema, **tail, evidence=evidence)
+            elif mode == VERIFIED_SNAPSHOT and "snapshot_id" in request:
+                delivery = work_view.delivery_value(current)
+                if (not delivery or request["snapshot_id"] != delivery["snapshot_id"]
+                        or delivery["scope_digest"] != work_view._delivery_scope_digest(current.get("scope"))):
                     raise ValueError
-                proof = acceptance.effective(project, record)
-            snapshot = dict(id=record["id"], code_digest=record["code_digest"], verification=proof)
-            result = work_writer.append_completion(store, schema, **tail, snapshot=snapshot,
-                                                   snapshot_lookup=lookup, acceptance_lookup=receipt)
+                record = snapshots.get(request["snapshot_id"])
+                proof = passing(record)
+                if not proof:
+                    project = ProjectSettings(config, store.root.name)
+                    if project.root != store.root:
+                        raise ValueError
+                    proof = acceptance.effective(project, record)
+                snapshot = dict(id=record["id"], code_digest=record["code_digest"], verification=proof)
+                result = work_writer.append_completion(store, schema, **tail, snapshot=snapshot,
+                                                       snapshot_lookup=lookup, acceptance_lookup=receipt)
+            else:
+                raise ValueError
         elif action == "bind":
             snapshot_id = request["snapshot_id"]
             if (snapshots is None or not work_view.is_digest(snapshot_id)

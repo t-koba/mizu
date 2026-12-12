@@ -577,7 +577,7 @@ nothing here specially.
   reads the exact indexed item (up to 64 pages); only ordinary live open/doing
   histories with optional inline blocks or held doing wait overlays
   qualify for new transitions. Only worker-authored rehearsal threads are
-  supported, not archives, other wait kinds, completion reopen or holder attestation.
+  supported, not archives, other wait kinds or completion reopen.
   Closed tails qualify only for inspection, dependency proof and the retries below.
 
   A new `doing` claim (including a return from `blocked`) must fit the
@@ -763,7 +763,9 @@ nothing here specially.
   `doing` with a `wait` is a held overlay: use the latest `event` as
   `expected_event` and `rev` as `expected_rev` for resume or release. A read
   reserves nothing. It rechecks historical bindings and done evidence as on
-  retry, without returning proof bundles. Missing items, incomplete or invalid
+  retry. For `done`, it returns `completion_policy` and `proof` (SHA-256);
+  inspect the full `body.proof_bundle` JSON string on that `work` queue
+  event via the item index. Missing items, incomplete or invalid
   history, revoked read grants and responses over 65,536 bytes fail rather
   than returning partial facts. Reads are safe to repeat after cancellation
   or timeout; omitting `event` may then return a newer state.
@@ -816,22 +818,30 @@ nothing here specially.
   including superseded deliveries. This cannot restore an already missing
   manifest. Missing or invalid manifests stop replay before append and block GC.
 
-  From held `doing`, `action="done"` takes only `item`, exact `expected_rev`,
-  the bound `snapshot_id` and optional `reason`. The binding must still match
-  the accepted scope, not necessarily the current publication. New completions
-  require the configured worker policy `verified_snapshot_v1`. No caller
-  verdict or evidence is accepted. One transition carries the proof: passing
-  digest-matched verification from the exact manifest, otherwise effective
-  retained acceptance under current project settings. Missing proof fails
-  closed. This runs no checks. The fallback uses Project's bounded read-only
-  settings loader without constructing native stores (even the read-only
-  constructor can rebuild work indexes). Acceptance selection can take locks,
-  fingerprint configured inputs and refresh `check-inputs.json` under the
-  driver timeout. Replay checks the recorded proof against immutable facts,
-  including the exact retained receipt, scope digest and applicable CI
-  publication binding, not today's selection. Every durable CI acceptance
-  object pins its backing publication independently of snapshot rotation or
-  queue retention, since acceptance audit also needs it.
+  From held `doing`, `action="done"` takes `item`, exact `expected_rev`,
+  optional `reason` and exactly the source selected for `worker` by
+  `[completion_evidence]` (including its `by_role` override):
+
+  - `holder_attestation_v1`: `evidence` is a finite JSON object with a
+    nonblank `statement`, e.g. `{"statement":"Reviewed the release notes"}`.
+    Attachments share `maximum_evidence_bytes` (default 8192 canonical bytes
+    including final newline), depth 32 and driver request limits. The holder's
+    claim is not verification. No `snapshot_id` is accepted or binding needed;
+    any inherited delivery remains history, never proof.
+  - `verified_snapshot_v1` (default): `snapshot_id` must match the binding
+    for the accepted scope, not necessarily the current publication. No
+    caller verdict or evidence is accepted. The transition records passing
+    digest-matched verification from the exact manifest, otherwise effective
+    retained acceptance under current project settings. Missing proof fails
+    closed. This runs no checks. The fallback uses Project's bounded read-only
+    settings loader without constructing native stores (even the read-only
+    constructor can rebuild work indexes). Acceptance selection can take locks,
+    fingerprint configured inputs and refresh `check-inputs.json` under the
+    driver timeout. Replay checks the recorded proof against immutable facts,
+    including the exact retained receipt, scope digest and applicable CI
+    publication binding, not today's selection. Every durable CI acceptance
+    object pins its backing publication independently of snapshot rotation or
+    queue retention, since acceptance audit also needs it.
 
   From held `doing`, `action="blocked"` and `action="wait"` require `item`,
   `expected_rev` and
@@ -953,8 +963,9 @@ nothing here specially.
   proof of current state. Exact create retries return the seed receipt
   even after drop or completion; changed content (including omitted seed
   fields) conflicts. Exact `done` retries with the original predecessor
-  revision, snapshot and reason return the committed receipt even after a
-  policy or acceptance index change. Exact `dropped` retries likewise require
+  revision, reason and snapshot or identical canonical evidence (including
+  JSON types) return the committed receipt even after policy, byte budget
+  or acceptance index changes. Exact `dropped` retries likewise require
   the original predecessor revision and reason. Other stale transitions fail. Invalid requests and replay failures are denied. Failure, timeout
   or cancellation is not rollback: inspect the exact queue thread before
   retrying; never advance the expected revision blindly.

@@ -455,6 +455,49 @@ class WorkAction(DevelopmentWorkFixture):
         for field in ("title", "body", "origin", "scope"):
             self.assertEqual(resumed[field], original[field])
 
+    def test_attested_done(self):
+        self.install()
+        config = self.file.read_text()
+        item = self.apply(**CREATE)["item"]
+        self.apply(action="doing", item=item, expected_rev=1)
+        sid = self.project.snapshots.get()["id"]
+        self.apply(action="bind", item=item, expected_rev=2, snapshot_id=sid)
+        evidence = dict(statement="checked", detail=[True])
+        done = dict(action="done", item=item, expected_rev=3, evidence=evidence)
+        with self.assertRaises(Denied):
+            self.call(**done)
+        self.file.write_text(config.replace('# reporter = "holder_attestation_v1"',
+                                            'worker = "holder_attestation_v1"').replace(
+            'maximum_evidence_bytes = 8192', f'maximum_evidence_bytes = {len(canonical(evidence))}'))
+        before = self.messages()
+        for bad in (dict(snapshot_id=sid), dict(evidence={"statement": " "}),
+                    dict(evidence=dict(evidence, statement="checked!"))):
+            with self.subTest(bad=bad), self.assertRaises(Denied):
+                self.call(**dict(done, **bad))
+        self.assertEqual(self.messages(), before)
+        receipt = self.call(**done)
+        body = self.messages()[-1]["body"]
+        self.assertNotIn("snapshot", body)
+        self.assertEqual(work_view.checked_completion_bundle(body), dict(
+            completion_policy="holder_attestation_v1", completion_evidence=evidence,
+            delivery_schema=1, delivery=json.loads(body["delivery"])))
+        self.file.write_text(config.replace('maximum_evidence_bytes = 8192', 'maximum_evidence_bytes = 1'))
+        read = self.call(action="read", item=item, event=receipt["event"])
+        self.assertEqual((read["completion_policy"], read["proof"]), ("holder_attestation_v1", body["proof"]))
+        self.assertEqual(self.call(**dict(done, evidence=dict(detail=[True], statement="checked"))), receipt)
+        with self.assertRaises(Denied):
+            self.call(**dict(done, evidence=dict(evidence, detail=[1])))
+        with self.assertRaises(Denied):
+            self.call(action="done", item=item, expected_rev=3, snapshot_id=sid)
+        self.assertEqual(len(self.messages()), len(before) + 1)
+
+        self.file.write_text(config.replace('# reporter = "holder_attestation_v1"',
+                                            'worker = "holder_attestation_v1"'))
+        unbound = self.apply(**dict(CREATE, idempotency_key="unbound"))["item"]
+        self.apply(action="doing", item=unbound, expected_rev=1)
+        self.call(**dict(done, item=unbound, expected_rev=2))
+        self.assertNotIn("delivery", self.call(action="read", item=unbound))
+
     def test_verified_done(self):
         self.install()
         snapshots = self.project.snapshots
