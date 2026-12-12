@@ -414,14 +414,18 @@ def terminal(wait, data):
     return _terminal_rows(wait, parse_status_checks(data))
 
 
+def _exact_check(wait, rows, name):
+    matches = [row for row in rows if row["check"] == name]
+    if len(matches) == 1 and matches[0]["sha"] == wait["sha"]:
+        return matches[0]
+
+
 def _terminal_rows(wait, rows):
     selected = []
     for name in wait["checks"]:
-        matches = [row for row in rows if row["check"] == name]
-        if (len(matches) != 1 or matches[0]["sha"] != wait["sha"]
-                or matches[0]["state"] not in ("success", "failure")):
+        row = _exact_check(wait, rows, name)
+        if row is None or row["state"] not in ("success", "failure"):
             return None
-        row = matches[0]
         selected.append({"check": name, "sha": row["sha"], "state": row["state"],
                          **({"run": row["run"]} if "run" in row else {}),
                          **{key: row[key] for key in ("started_at", "completed_at", "job_seconds")
@@ -752,7 +756,8 @@ def _validate_record(subject, payload):
             or any(subject[key] != payload.get(key) for key in subject)):
         raise Denied("Invalid shared CI wait binding")
     pair = (payload.get("kind"), payload.get("trust"))
-    if pair in (("ci", "external-untrusted"), ("publication_outcome", "host-record")):
+    if pair in (("ci", "external-untrusted"), ("ci_cancelled", "external-untrusted"),
+                ("publication_outcome", "host-record")):
         return
     if pair != ("publication_recorded", "publication-record"):
         raise Denied("Invalid shared CI wait binding")
@@ -776,6 +781,11 @@ def _delivery_order(row):
 
 
 def _notice_observation(store, item, *, receipt_keys=None):
+    if item["wait"]["kind"] == "ci":
+        notice = _cancel_observation(shared_store(store), item)
+        if notice is not None and _read(store, item) is None:
+            return notice
+        return None
     event = publication_notice(store, item, receipt_keys=receipt_keys)
     if event is None:
         return None
@@ -783,6 +793,29 @@ def _notice_observation(store, item, *, receipt_keys=None):
     envelope = _envelope(item, event)
     shared._validate(envelope)
     return envelope, _existing(shared, envelope)
+
+
+def _cancellation(item, row):
+    wait = item["wait"]
+    if (row["check"] not in wait["checks"] or row["sha"] != wait["sha"]
+            or row["state"] != "cancelled" or "completed_at" not in row):
+        return None
+    return _envelope(item, {"kind": "ci_cancelled", "trust": "external-untrusted",
+                            "work_item": item["id"], "rev": item["rev"], "holder": item["holder"],
+                            "publication_id": wait["publication_id"], "branch": wait["branch"],
+                            "sha": wait["sha"], "checks": [{k: row[k] for k in
+                                ("check", "state", "sha", "completed_at", "run") if k in row}]})
+
+
+def _cancel_observation(shared, item):
+    identity = _delivery_id(item["id"], item["rev"]) + ":cancelled"
+    if shared._read(shared.record_name(identity), RECORD_BYTES) is None:
+        return None
+    envelope, computed = shared.get(identity)
+    rows = parse_status_checks({"checks": envelope["payload"].get("checks")})
+    if len(rows) != 1 or envelope != _cancellation(item, rows[0]):
+        raise Denied("Invalid CI cancellation observation")
+    return envelope, computed
 
 
 def _delivery_candidates(store, item, *, sync=False, receipt_keys=None):
@@ -826,28 +859,31 @@ def retire_waiter(store, item, *, replay=False):
     if item["status"] not in ("blocked", "doing") or (item.get("wait") or {}).get("kind") != "ci":
         return
     shared = shared_store(store)
-    identity = _delivery_id(item["id"], item["rev"])
-    # A corrupt or uncertain projection is retained, not allowed to turn a
-    # successful immutable work-item append into a rejected transition.
-    with contextlib.suppress(Denied, LimitExceeded, OSError, ValueError):
-        if shared._read(shared.record_name(identity), RECORD_BYTES) is None:
-            return
-        observed = _terminal_observation(store, item)
-        if observed is None or not isinstance(observed[1], str):
-            return
-        if replay:
-            # A visible supersession may have been interrupted before its
-            # directory sync. Make the history proof durable before deletion.
-            sync_dir(store.root / "work-items" / item["id"])
-        _, computed = observed
-        holder = item["holder"]
-        entry = Delivery(holder, identity, computed, _token(holder, identity, computed))
-        delivery_settlement.retire_ci(shared, entry)
+    for cancellation in (True, False):
+        # An uncertain projection must not reject a committed transition.
+        with contextlib.suppress(Denied, LimitExceeded, OSError, ValueError):
+            if cancellation:
+                observed = _cancel_observation(shared, item)
+            else:
+                identity = _delivery_id(item["id"], item["rev"])
+                if shared._read(shared.record_name(identity), RECORD_BYTES) is None:
+                    continue
+                observed = _terminal_observation(store, item)
+            if observed is None or not isinstance(observed[1], str):
+                continue
+            if replay:
+                sync_dir(store.root / "work-items" / item["id"])
+            envelope, computed = observed
+            holder, identity = item["holder"], envelope["id"]
+            entry = Delivery(holder, identity, computed, _token(holder, identity, computed))
+            delivery_settlement.retire_ci(shared, entry)
 
 
 def _envelope(item, event):
     identity = _delivery_id(item["id"], item["rev"])
-    if event.get("kind") == "publication_recorded":
+    if event.get("kind") == "ci_cancelled":
+        identity += ":cancelled"
+    elif event.get("kind") == "publication_recorded":
         identity += ":publication-delivered-v1"
     elif "ancestry_distance" in event:
         identity += ":snapshot-proof-v2"
@@ -1657,7 +1693,14 @@ def poll(config, project, state, *, now, interval, reader=None, changes_reader=N
                 status_rows, empty_at = response
                 rows = _terminal_rows(wait, status_rows)
                 exact_empty = empty_at is not None and candidate is None
-                if rows is None and enrollment is None and not exact_empty:
+                notice = None
+                if (rows is None and status_rows and wait["kind"] == "ci"
+                        and getattr(config.roles.get(item["holder"]), "ci_wake", False)):
+                    for name in wait["checks"]:
+                        row = _exact_check(wait, status_rows, name)
+                        if row and (notice := _cancellation(item, row)):
+                            break
+                if rows is None and enrollment is None and not exact_empty and not notice:
                     continue
                 with lock(records_lock):
                     current = project.work_items.current(item["id"])
@@ -1669,6 +1712,10 @@ def poll(config, project, state, *, now, interval, reader=None, changes_reader=N
                                        item=current, proofs=proofs) != wait:
                         continue
                     if rows is None:
+                        if notice:
+                            shared = shared_store(store)
+                            if _cancel_observation(shared, item) is None:
+                                shared.put(notice, writer="host.ci")
                         if exact_empty:
                             absences.remember(item, wait, empty_at)
                             # Recheck this absence within the existing rotating

@@ -160,6 +160,43 @@ class CiWaitTests(CiWaitFixture):
             self.assertTrue(should_run(self.project, snapshot, role_name="worker"))
             self.assertEqual(wait_due.call_count, 2)
 
+    def test_cancelled_notice_wakes_once_without_settling_receipt(self):
+        snapshot = self._idle_writer_snapshot()
+        item = self.block()
+        row = {**self.rows("cancelled")[0], "completed_at": "2026-07-20T05:03:20+00:00"}
+        worker = self.config.roles["worker"]
+        self.config.roles["worker"] = dataclasses.replace(worker, ci_wake=False)
+        self.poll([row])
+        self.assertFalse(ci_waits.pending(self.store, "worker"))
+        self.config.roles["worker"] = worker
+        wrong = {**row, "sha": "d" * 40}
+        for rows in ([row, wrong], [row, row], [wrong], self.rows("cancelled")):
+            self.poll(rows)
+            self.assertFalse(ci_waits.pending(self.store, "worker"))
+        self.assertFalse(should_run(self.project, snapshot, role_name="worker"))
+        result, reader = self.poll([row])
+        reader.assert_called_once()
+        self.assertEqual(result["observed"], 0)
+        self.assertTrue(should_run(self.project, snapshot, role_name="worker"))
+        context = self.delivery_context()
+        notice, = context.wait_events
+        self.assertEqual((notice["kind"], notice["checks"]), ("ci_cancelled", [row]))
+        self.acknowledge_delivery(context)
+        self.poll([row])
+        self.assertFalse(should_run(self.project, snapshot, role_name="worker"))
+        self.assertEqual(self.store.get(item["id"]), item)
+        self.assertIsNone(ci_waits.terminal_evidence(self.store, item))
+        self.poll()
+        self.assertTrue(should_run(self.project, snapshot, role_name="worker"))
+        success, = self.delivery_context().wait_events
+        self.assertEqual(success["publication_id"], notice["publication_id"])
+        self.assertEqual(success["conclusion"], "success")
+        self.assertNotEqual(success["ack_token"], notice["ack_token"])
+        self.store.transition(item["id"], expected_rev=2, status="open", actor="worker",
+                              reason="Replacement passed")
+        with self.assertRaises(Denied):
+            ci_waits.shared_store(self.store).get(notice["record_id"])
+
     def test_terminal_readiness_survives_ack_without_repeated_event_admission(self):
         self.config.roles["worker"] = dataclasses.replace(
             self.config.roles["worker"], on_change=True)

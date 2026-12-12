@@ -3201,6 +3201,18 @@ validated before dispatch and is applied only after at least one validated run
 from the request is recorded. The receipt-pinned wait still requires all listed
 checks, including checks from a retried workflow.
 
+For a receipt-pinned `ci` wait, the existing exact status poll also records a
+`ci_cancelled` notice when the holder has `ci_wake` enabled (default true for
+writers, false otherwise). The first qualifying check in normalized name order
+must have exactly one matching name, the pinned SHA, `state="cancelled"` and
+valid `completed_at` in a complete response. One notice per waiter revision
+coalesces subsequent cancellations. The holder receives it in `wait_events`
+with the receipt, branch, SHA and one external-untrusted check (including run
+if present). Explicit `ack_events` confirms only this notice; otherwise it
+replays until terminal evidence or waiter replacement supersedes it. It grants
+no dispatch permission, changes no work item and never settles the wait.
+A later exact terminal result has its own independent delivery and token.
+
 ## VCS dispose (final disposition after approved integration)
 
 `vcs_dispose` serves `close`/`merge` (`{"op", "id", "sha", "base", "target", "branch"}`): `branch` names the integration branch holding the approved tree, `id` names the proposal, `sha` is the exact assessed head, `base` the exact assessed base, and `target` the assessed target branch. Close is routine terminal reconciliation behind `close_grant = true` alone. Merge promotes the tree behind `merge_grant = true` plus a recorded human `GO <branch>` approval for the current `code_digest` (checked before the adapter spawns), so main/release promotion without a matching approval is refused. The merge approval must additionally bind the assessed destination and proposal endpoints with body lines `target: <branch>`, `proposal: <id>`, `sha: <head>`, and `base: <base>` naming exactly the merge arguments: a digest-only approval, or one bound to another target or other proposal content, never authorizes the merge (a moved head, moved base, or retarget refuses until the operator re-observes and re-approves). Either op then sends `{"op", "id", "sha", "base", "target"}`. The adapter must act only while the proposal is still open at all three assessed endpoints (compare-and-dispose immediately before action: a moved head, a moved base, a retargeted proposal, or an externally superseded proposal refuses) and echo `id`/`sha`/`base`/`target` with the terminal state (`close` ends `closed`, `merge` ends `merged`), else the call is `Denied`. Tree-content approval stays local to the `GO` gate: the adapter contract binds endpoint identity only, never pretended content atomicity. Disposition is explicit per action: no automatic merges, no bot rules, and the main promotion flow is untouched. A failed call implies nothing about the remote proposal; reconcile by re-observing `proposals`, which revises the recorded observation on state change. Evidence lands in a per-invocation `vcs-dispose/<uuid>.json` file named in the response `evidence` path (with the approval for merges). Safe mutation stays blocked when required evidence is unavailable: tombstoned heads carry no sha to dispose, and an incomplete enumeration never implies terminal disposition.
