@@ -42,7 +42,7 @@ import { createBeforeCompactHook, validateCompactionSummaryInstructions } from '
 const CONTRACT_EXPORTS = ['Harness', 'createRegistry', 'defineExtension', 'defineTool', 'openNodeSqliteStorage', 'ModelRuntime', 'serializeConversation', 'hook', 'CompactionTask', 'DEFAULT_COMPACTION_POLICY'];
 const MAX_SETTLEMENT_DETAIL_CHARS = 4000;
 
-/** Validate config early and preserve the raw focus for one expansion in the hook. */
+/** Validate the resolved system instruction before bridge or model work. */
 export function compactionSummaryOptions(cfg) {
   return {
     instructions: validateCompactionSummaryInstructions(cfg.compactionSummaryInstructions),
@@ -466,11 +466,6 @@ async function runOnce(cfg) {
       && cfg.cacheRetention !== 'long') {
     throw new Error('Effective configuration carries an invalid cacheRetention');
   }
-  // Operator compaction summary focus: bounded plain text, absent keeps the
-  // generic host-driven default. Invalid fails closed before any bridge or
-  // auth work. The beforeCompact hook below supplies the custom
-  // model-written summary through the metered models and falls back to the
-  // built-in summarizer on any doubt.
   const summaryOptions = compactionSummaryOptions(cfg);
   if (cfg.engine_tools?.length) throw new Error('Native host tools bypass the OCI bridge');
   const extensionResourcesConfigured = hasExtensionResources(cfg);

@@ -8,7 +8,7 @@ import { register } from './register.mjs';
 import { extensionFactories, sessionToolSelection } from './extension-factories.mjs';
 import { meterRuntime, installReselection, modelAuthority } from './model-runtime.mjs';
 import { catalog } from './catalog.mjs';
-import { resolveCompactionSummaryInstructions } from './compaction-summary.mjs';
+import { validateCompactionSummaryInstructions } from './compaction-summary.mjs';
 
 if (process.argv.includes('--check-contract')) {
   const checked = { 'ModelRuntime': ModelRuntime.create, 'createAgentSession': createAgentSession,
@@ -50,11 +50,7 @@ if (process.argv.includes('--check-contract')) {
   const authority = cfg.reselection ? modelAuthority() : null;
   const meter = meterRuntime(modelRuntime, bridge, undefined, model => authority?.check(model));
   if (cfg.resources.some(r => !['extension','skill','prompt','theme'].includes(r.kind))) throw new Error('Unsupported Pi resource kind');
-  // Operator compaction summary focus: bounded plain text, absent keeps the
-  // generic host-driven default. Invalid fails closed before any auth or
-  // model work; the mizu extension hook below supplies the custom
-  // model-written summary through the metered runtime.
-  resolveCompactionSummaryInstructions(cfg.options?.compaction_summary_instructions);
+  validateCompactionSummaryInstructions(cfg.options?.compaction_summary_instructions);
   const factories = extensionFactories(cfg, bridge, { register, createCodemodeExtension, createToolSearchExtension, createMcpExtension });
   // The SDK sends its session id as the provider prompt_cache_key and names the
   // transcript file after it. cacheKey (a digest stable per project, role,

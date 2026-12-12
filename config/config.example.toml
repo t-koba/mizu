@@ -431,7 +431,7 @@ session = "persistent"
 [profiles.primary.options]
 thinkingLevel = "off"
 # cacheRetention = "long"  # Provider prompt-cache retention: none|short|long; unset keeps the Pi default (short). long via the Pi env channel; none degrades to Pi default on pi.
-# compaction_summary_instructions = "..."  # Additional focus for model-written compaction summaries (1-4000 characters); unset uses the shared structured checkpoint format and generic source-provenance rules.
+# compaction_summary_instructions = "..."  # Replace the summary prompt (max 4000 characters); "" uses SDK defaults.
 
 [profiles.alternate]
 engine = "pi"
@@ -441,7 +441,7 @@ session = "ephemeral"
 [profiles.alternate.options]
 thinkingLevel = "off"
 # cacheRetention = "long"  # Provider prompt-cache retention: none|short|long; unset keeps the Pi default (short). long via the Pi env channel; none degrades to Pi default on pi.
-# compaction_summary_instructions = "..."  # Additional focus for model-written compaction summaries (1-4000 characters); unset uses the shared structured checkpoint format and generic source-provenance rules.
+# compaction_summary_instructions = "..."  # Replace the summary prompt (max 4000 characters); "" uses SDK defaults.
 
 # Durable execution: selectable via engine = "pi-durable" (no live switch here).
 # pi-durable reads Pi's login store (auth.json) from its own engine directory plus
@@ -461,7 +461,7 @@ thinkingLevel = "off"
 # durable_compaction_reserve_tokens = 16384      # Live-context bound: Harness compacts above contextWindow minus this (0-1073741824; omit to keep the engine default).
 # durable_compaction_keep_recent_tokens = 20000  # Verbatim recent context a summary keeps (0-1073741824; omit to keep the engine default).
 # durable_compaction_background_tokens = 32768   # Early background compaction starts this far below the blocking threshold; 0 disables background (0-1073741824; omit to keep the engine default).
-# compaction_summary_instructions = "..."  # Additional focus for model-written compaction summaries (1-4000 characters); unset uses the same generic structured checkpoint format as pi.
+# compaction_summary_instructions = "..."  # Replace the summary prompt (max 4000 characters); "" uses SDK defaults.
 
 # Native options belong to the selected engine; Mizu has no effort enum.
 # [profiles.codex]
@@ -551,6 +551,7 @@ diagnostic_bytes = 2048      # Failed adapter stderr tail sent to the model; 0 d
 # materialize = "The adapter warms the read-only dependency cache for offline builds."
 
 [roles.worker]
+# compaction_summary_instructions = ""  # Pi engines: override profile; empty delegates to the SDK.
 # Optional per-role text in full and resumed openings. Omit or set "" for facts only.
 # unit_opening = "Finish with mizu_finish and a short state."
 # work_items_doing = 2          # Optional override of [limits].work_items_doing (1-100).

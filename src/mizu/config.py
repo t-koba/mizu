@@ -979,6 +979,7 @@ class Role:
     #: default (see prompt_sections); validated at load.
     context_include: tuple[str, ...] = ()
     context_exclude: tuple[str, ...] = ()
+    compaction_summary_instructions: str | None = None
     finish_outcomes: tuple[str, ...] = FINISH_OUTCOMES
     unit_opening: str = ""
 
@@ -1735,6 +1736,7 @@ def load(file: Path) -> Config:
     data, input_files = _load_merged(file)
     keys(data, ROOT_KEYS, "root")
     data.pop("include", None)
+    from .engine_config import validate_compaction_summary_instructions
     from .host_records import configuration as kind_configuration
     kinds = kind_configuration(data.get("record_kinds", {}))
     engines = data.get("engines", {})
@@ -1979,6 +1981,7 @@ def load(file: Path) -> Config:
         if not ID.fullmatch(name):
             raise ConfigError("Invalid role name")
         keys(role, {"profile", "policy", "workspace", "capabilities", "engine_tools", "on_change",
+                    "compaction_summary_instructions",
                     "finish_outcomes", "interval_seconds", "calendar", "daemon", "selector", "attributes",
                     "work_item_events", "work_item_sources", "command_evidence_sources", "experiment_evidence_sources", "ci_wake", "check_result_wake", "held_fact_wake", "persistent_exec", "requests_per_run", "tools_per_run", "wrap_up_requests", "wrap_up_tools", "run_seconds", "work_item_events_limit", "work_items_doing", "no_progress_backoff_seconds", "cooldown_seconds", "progress_signals", "progress_outcomes", "outcome_effects", "event_poll_seconds", "event_batch_seconds", "event_wakes", "daemon_policy", "daemon_spacing_seconds", "context_sections", "unit_opening"}, f"roles.{name}")
         profile = string(role.get("profile", ""), f"roles.{name}.profile")
@@ -2189,6 +2192,9 @@ def load(file: Path) -> Config:
                            daemon_spacing_seconds=role_daemon_spacing,
                            unit_opening=_prompt_statement(role.get("unit_opening", ""),
                                                           f"roles.{name}.unit_opening", 0),
+                           compaction_summary_instructions=(validate_compaction_summary_instructions(
+                               role["compaction_summary_instructions"])
+                               if "compaction_summary_instructions" in role else None),
                            context_include=context_include,
                            context_exclude=context_exclude, **evidence_sources)
     if not roles:

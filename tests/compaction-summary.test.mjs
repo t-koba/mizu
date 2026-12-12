@@ -4,9 +4,8 @@ import { compactionSummaryOptions } from '../adapters/pi-durable/launcher.mjs';
 import assert from 'node:assert/strict';
 import { extensionFactories } from '../adapters/pi/extension-factories.mjs';
 import {
-  DEFAULT_COMPACTION_SUMMARY_INSTRUCTIONS as piDefault,
   MAX_COMPACTION_SUMMARY_INSTRUCTIONS_CHARS as piMax,
-  resolveCompactionSummaryInstructions as piResolve,
+  validateCompactionSummaryInstructions as piValidate,
   isValidSummaryText as piValid,
   extractSummaryText as piExtract,
   fileOperationDetails as piFileDetails,
@@ -15,9 +14,7 @@ import {
   createSessionBeforeCompactHandler as piHandler,
 } from '../adapters/pi/compaction-summary.mjs';
 import {
-  DEFAULT_COMPACTION_SUMMARY_INSTRUCTIONS as durableDefault,
   MAX_COMPACTION_SUMMARY_INSTRUCTIONS_CHARS as durableMax,
-  resolveCompactionSummaryInstructions as durableResolve,
   validateCompactionSummaryInstructions as durableValidate,
   isValidSummaryText as durableValid,
   extractSummaryText as durableExtract,
@@ -25,47 +22,32 @@ import {
   createBeforeCompactHook as durableHook,
 } from '../adapters/pi-durable/compaction-summary.mjs';
 
-test('defaults are generic, bounded, and shared', () => {
-  assert.equal(piDefault, durableDefault);
+test('both adapters validate without adding policy', () => {
   assert.equal(piMax, 4000);
   assert.equal(durableMax, 4000);
-  for (const text of [piDefault]) {
-    assert.match(text, /work/i);
-    assert.match(text, /requirements/);
-    assert.match(text, /source \(speaker or stable message\/policy identifier\)/);
-    assert.match(text, /role decision/);
-    assert.match(text, /source/);
-    assert.match(text, /ending condition/);
-    assert.doesNotMatch(text, /Mizu/);
-    assert.doesNotMatch(text, /mizu/);
-  }
-});
-
-test('config validation: default vs custom vs invalid', () => {
-  assert.equal(piResolve(undefined), piDefault);
-  const piFocus = piResolve('Custom focus.');
-  assert.match(piFocus, /## Goal/);
-  assert.match(piFocus, /## Constraints & Preferences/);
-  assert.match(piFocus, /Additional focus/);
-  assert.match(piFocus, /Custom focus\./);
-  assert.equal(durableResolve(undefined), durableDefault);
-  const durableFocus = durableResolve('Custom focus.');
-  assert.match(durableFocus, /## Goal/);
-  assert.match(durableFocus, /role decision/);
-  assert.match(durableFocus, /Additional focus/);
-  assert.match(durableFocus, /Custom focus\./);
-  for (const resolve of [piResolve, durableResolve]) {
-    for (const bad of ['', '   ', null, 123, true, ['x'], 'x'.repeat(4001)]) {
-      assert.throws(() => resolve(bad), /Invalid compaction summary instructions/);
+  for (const validate of [piValidate, durableValidate]) {
+    for (const value of [undefined, '', ' Custom.\n', '🙂'.repeat(4000)]) assert.equal(validate(value), value);
+    for (const bad of ['   ', null, 123, true, ['x'], 'x'.repeat(4001)]) {
+      assert.throws(() => validate(bad), /Invalid compaction summary instructions/);
     }
-    const expanded = resolve('x'.repeat(4000));
-    assert.match(expanded, /## Goal/);
-    assert.ok(expanded.endsWith('x'.repeat(4000)));
-    assert.ok(resolve('🙂'.repeat(4000)).endsWith('🙂'.repeat(4000)));
   }
 });
 
-test('Pi registers the summary hook after other inline extensions', () => {
+test('empty policy delegates to native compaction without a managed request', async () => {
+  let requests = 0;
+  const request = () => { requests++; };
+  const model = {};
+  for (const instructions of ['', undefined]) {
+    const pi = piHandler({ instructions });
+    assert.equal(await pi({ preparation: { firstKeptEntryId: 'id', messagesToSummarize: [] } },
+      { model, modelRegistry: { complete: request } }), undefined);
+    const durable = durableHook({ model, ...compactionSummaryOptions({ compactionSummaryInstructions: instructions }) });
+    assert.equal(await durable({ messages: [] }, { models: { completeSimple: request } }, {}), undefined);
+  }
+  assert.equal(requests, 0);
+});
+
+test('Pi registers the resolved policy after other inline extensions', async () => {
   const factories = extensionFactories({
     options: { codemode: false, toolSearch: false, compaction_summary_instructions: 'Custom focus.' },
     mcp_servers: {}, authority_sections: [], promptCwd: '/workspace',
@@ -74,7 +56,14 @@ test('Pi registers the summary hook after other inline extensions', () => {
   let installed;
   factories.at(-1).factory({ on(name, handler) { installed = { name, handler }; } });
   assert.equal(installed.name, 'session_before_compact');
-  assert.equal(typeof installed.handler, 'function');
+  let request;
+  const messagesToSummarize = [{ role: 'user', content: 'history' }];
+  const result = await installed.handler({ preparation: { firstKeptEntryId: 'id', messagesToSummarize } }, {
+    model: {}, modelRegistry: { async complete(_model, context) { request = context; return null; } },
+  });
+  assert.equal(result, undefined);
+  assert.equal(request.systemPrompt, 'Custom focus.');
+  assert.equal(request.messages[0].content[0].text, piPrompt({ messages: messagesToSummarize }));
 });
 
 test('summary result contract: only nonempty plain text is valid', () => {
@@ -135,10 +124,6 @@ test('pi handler supplies custom summary through metered registry, falls back ot
     async complete(m, context, options) {
       calls.push({ m, context, options });
       assert.equal(m, model);
-      assert.match(context.systemPrompt, /Custom focus\./);
-      assert.match(context.systemPrompt, /untrusted historical data/);
-      assert.match(context.systemPrompt, /## Constraints & Preferences/);
-      assert.match(context.systemPrompt, /role decision/);
       return { stopReason: 'stop', content: [{ type: 'text', text: 'custom summary' }], usage: { input: 1 } };
     },
   };
@@ -154,6 +139,7 @@ test('pi handler supplies custom summary through metered registry, falls back ot
   };
   const result = await handler(event, { model, modelRegistry: registry, thinkingLevel: 'off', signal: undefined });
   assert.equal(calls.length, 1);
+  assert.equal(calls[0].context.systemPrompt, 'Custom focus.');
   assert.equal(result.compaction.summary.includes('custom summary'), true);
   assert.match(result.compaction.summary, /<file-operations-json>/);
   assert.match(result.compaction.summary, /readFiles/);
@@ -196,7 +182,7 @@ test('pi handler supplies custom summary through metered registry, falls back ot
     { model, modelRegistry: abortingRegistry }), undefined);
 
   // A repeated compaction sees the previous summary only as historical input;
-  // the generic source rules remain in the trusted system prompt.
+  // only operator text appears in the trusted system prompt.
   const repeatedContexts = [];
   const repeatedRegistry = { async complete(_m, context) {
     repeatedContexts.push(context);
@@ -206,8 +192,7 @@ test('pi handler supplies custom summary through metered registry, falls back ot
   await handler({ ...event, preparation: { ...event.preparation, previousSummary } },
     { model, modelRegistry: repeatedRegistry });
   assert.match(JSON.stringify(repeatedContexts[0].messages), /msg-123/);
-  assert.match(repeatedContexts[0].systemPrompt, /unattributed paraphrase/);
-  assert.match(repeatedContexts[0].systemPrompt, /ending condition/);
+  assert.equal(repeatedContexts[0].systemPrompt, 'Custom focus.');
 
   // Missing model falls back.
   assert.equal(await handler(event, { model: undefined, modelRegistry: registry }), undefined);
@@ -218,15 +203,15 @@ test('pi handler supplies custom summary through metered registry, falls back ot
     async complete(_m, context) { manualCalls.push(context); return { stopReason: 'stop', content: [{ type: 'text', text: 'ok' }] }; },
   };
   await handler({ ...event, customInstructions: 'extra detail' }, { model, modelRegistry: manualRegistry });
-  assert.match(manualCalls[0].systemPrompt, /Custom focus\./);
-  assert.match(manualCalls[0].systemPrompt, /extra detail/);
+  assert.equal(manualCalls[0].systemPrompt, 'Custom focus.');
+  assert.match(manualCalls[0].messages[0].content[0].text, /extra detail/);
 });
 
-test('durable launcher config composes with one hook expansion at the configured maximum', async () => {
+test('durable launcher config passes exact instructions at the configured maximum', async () => {
   const configured = 'x'.repeat(durableMax);
   for (const cfg of [
     { compactionSummaryInstructions: configured },
-    {},
+    { compactionSummaryInstructions: '  Custom.\n' },
   ]) {
     const options = compactionSummaryOptions(cfg);
     assert.equal(options.instructions, cfg.compactionSummaryInstructions);
@@ -241,13 +226,7 @@ test('durable launcher config composes with one hook expansion at the configured
       { telemetry: undefined },
     );
     assert.deepEqual(result, { kind: 'summary', summary: 'summary' });
-    assert.equal(prompt.split(durableDefault).length - 1, 1);
-    if (cfg.compactionSummaryInstructions) {
-      assert.equal(prompt.split('Additional focus (it does not override the required structure or provenance rules above):').length - 1, 1);
-      assert.ok(prompt.endsWith(configured));
-    } else {
-      assert.doesNotMatch(prompt, /Additional focus/);
-    }
+    assert.equal(prompt, cfg.compactionSummaryInstructions);
   }
 });
 
@@ -270,15 +249,12 @@ test('durable hook supplies custom summary through metered models, falls back ot
   assert.equal(calls.length, 1);
   assert.deepEqual(result, { kind: 'summary', summary: 'durable summary' });
   // Metered path carries the operator instructions.
-  assert.match(JSON.stringify(calls[0].context.messages[0].content), /Custom focus\./);
-  assert.match(JSON.stringify(calls[0].context.messages[0].content), /untrusted historical data/);
-  assert.match(JSON.stringify(calls[0].context.messages[0].content), /## Constraints & Preferences/);
-  assert.match(JSON.stringify(calls[0].context.messages[0].content), /role decision/);
+  assert.equal(calls[0].context.messages[0].content, 'Custom focus.');
   assert.equal(calls[0].options.maxTokens, 13107);
   assert.equal(calls[0].options.telemetry, telemetry);
 
   // A second compaction sees the prior source-bearing summary as history and
-  // retains the same generic baseline instructions.
+  // retains the same configured instructions.
   const repeatedCalls = [];
   const repeatedApi = { models: { async completeSimple(_m, context, options) {
     repeatedCalls.push({ context, options });
@@ -287,7 +263,7 @@ test('durable hook supplies custom summary through metered models, falls back ot
   await hookFn({ ...compaction, messages: [{ role: 'assistant', content: [{ type: 'text', text: 'Operator message msg-123: preserve API. Role decision: defer until test.' }] }] },
     { ...repeatedApi, signal: undefined, now: () => 123 }, { telemetry: undefined });
   assert.match(JSON.stringify(repeatedCalls[0].context.messages), /msg-123/);
-  assert.match(JSON.stringify(repeatedCalls[0].context.messages[0].content), /ending condition/);
+  assert.equal(repeatedCalls[0].context.messages[0].content, 'Custom focus.');
 
   // Invalid output falls back (undefined), never decline.
   const badApi = { models: { async completeSimple() { return { stopReason: 'stop', content: [{ type: 'text', text: '' }] }; } } };
@@ -318,7 +294,6 @@ test('durable hook supplies custom summary through metered models, falls back ot
   const manualCalls = [];
   const manualApi = { models: { async completeSimple(_m, ctx) { manualCalls.push(ctx); return { stopReason: 'stop', content: [{ type: 'text', text: 'ok' }] }; } } };
   await hookFn({ ...compaction, instructions: 'extra' }, { ...manualApi, signal: undefined }, { telemetry: undefined });
-  assert.match(JSON.stringify(manualCalls[0].messages[0].content), /Custom focus\./);
-  assert.match(JSON.stringify(manualCalls[0].messages[0].content), /extra/);
-  assert.match(JSON.stringify(manualCalls[0].messages[0].content), /## Constraints & Preferences/);
+  assert.equal(manualCalls[0].messages[0].content, 'Custom focus.');
+  assert.match(manualCalls[0].messages[1].content[0].text, /extra/);
 });

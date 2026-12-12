@@ -1,9 +1,11 @@
 """Compaction summary instructions: shared bounded option with generic default."""
+from dataclasses import replace
 import json
 import unittest
 
 from support import Fixture
 from mizu import pi_durable
+from mizu.config import load
 from mizu.engine_config import (DEFAULT_COMPACTION_SUMMARY_INSTRUCTIONS,
                                 MAX_COMPACTION_SUMMARY_INSTRUCTIONS_CHARS,
                                 conversation_settings, durable_session_identity,
@@ -25,22 +27,28 @@ class CompactionSummaryInstructionsTests(Fixture):
     def test_default_constant_is_generic(self):
         self.assertEqual(MAX_COMPACTION_SUMMARY_INSTRUCTIONS_CHARS, 4000)
         default = DEFAULT_COMPACTION_SUMMARY_INSTRUCTIONS
-        self.assertIn("work", default)
-        self.assertIn("findings", default)
-        self.assertIn("decisions", default)
-        self.assertIn("next steps", default)
-        self.assertIn("standing requirements", default)
-        self.assertIn("source", default)
-        self.assertIn("reason", default)
-        self.assertIn("ending condition", default)
-        self.assertIn("role decision", default)
-        self.assertIn("speaker or stable message/policy identifier", default)
-        self.assertNotIn("Mizu", default)
-        self.assertNotIn("mizu", default)
+        self.assertIn("original sources", default)
+        self.assertIn("role decisions", default)
+        self.assertIn("ending conditions", default)
+
+    def test_role_replaces_or_removes_profile_for_both_engines(self):
+        key = "compaction_summary_instructions"
+        original = self.file.read_text()
+        for value in ("  Only facts.\n", "", "   ", 42, "x" * 4001):
+            self.file.write_text(original.replace("[roles.worker]", f"[roles.worker]\n{key} = {json.dumps(value)}"))
+            if value in ("   ", 42) or len(value) > 4000:
+                with self.assertRaises(ConfigError):
+                    load(self.file)
+                continue
+            role = load(self.file).roles["worker"]
+            for engine in ("pi", "pi-durable"):
+                profile = self._profile(engine, **{key: "Profile."})
+                self.assertEqual(effective(self.config, role, profile)["options"][key], value)
+                self.assertEqual(self.config.options(profile)[key], "Profile.")
 
     def test_validate_accepts_and_rejects(self):
-        self.assertEqual(validate_compaction_summary_instructions("focus on files"), "focus on files")
-        for bad in ("", "   ", None, 123, True, ["x"], "x" * 4001):
+        self.assertEqual(validate_compaction_summary_instructions(""), "")
+        for bad in ("   ", None, 123, True, ["x"], "x" * 4001):
             with self.assertRaises(ConfigError, msg=f"{bad!r}"):
                 validate_compaction_summary_instructions(bad)
         self.assertEqual(validate_compaction_summary_instructions("x" * 4000), "x" * 4000)
@@ -54,21 +62,21 @@ class CompactionSummaryInstructionsTests(Fixture):
 
     def test_pi_and_durable_reject_invalid(self):
         for engine in ("pi", "pi-durable"):
-            for bad in ("", "   ", 123, None, True, "x" * 4001):
+            for bad in ("   ", 123, None, True, "x" * 4001):
                 profile = self._profile(engine, compaction_summary_instructions=bad)
                 with self.assertRaises(ConfigError, msg=f"{engine}:{bad!r}"):
                     effective(self.config, self.config.roles["worker"], profile)
 
-    def test_unset_omits_and_uses_default(self):
+    def test_unset_resolves_default(self):
         for engine in ("pi", "pi-durable"):
             profile = self._profile(engine)
             settings = effective(self.config, self.config.roles["worker"], profile)
-            self.assertNotIn("compaction_summary_instructions", settings["options"])
+            self.assertEqual(settings["options"]["compaction_summary_instructions"], DEFAULT_COMPACTION_SUMMARY_INSTRUCTIONS)
         policy = pi_durable.durable_options({"options": {}})
         self.assertIsNone(policy["summary_instructions"])
         policy = pi_durable.durable_options({"options": {"compaction_summary_instructions": "Custom."}})
         self.assertEqual(policy["summary_instructions"], "Custom.")
-        for bad in ("", "x" * 4001, 123, None):
+        for bad in ("x" * 4001, 123, None):
             with self.assertRaises(ConfigError):
                 pi_durable.durable_options({"options": {"compaction_summary_instructions": bad}})
 
@@ -120,9 +128,10 @@ class CompactionSummaryInstructionsTests(Fixture):
             driver._run_once(context, settings, model, "hello", profile,
                              "run-key", Path("/tmp/store.sqlite"))
         written = json.loads((context.run_dir / "pi-durable-effective.json").read_text())
-        self.assertNotIn("compactionSummaryInstructions", written)
+        self.assertEqual(written["compactionSummaryInstructions"], DEFAULT_COMPACTION_SUMMARY_INSTRUCTIONS)
         self.config.profiles[profile]["options"] = {"compaction_summary_instructions": "Custom focus."}
-        settings = effective(self.config, context.role, profile)
+        role = replace(context.role, compaction_summary_instructions="")
+        settings = effective(self.config, role, profile)
         context2 = self.context()
         context2.handle("_hello", {})
         context2.handle("_budget", {"sequence": 1})
@@ -134,7 +143,7 @@ class CompactionSummaryInstructionsTests(Fixture):
             driver._run_once(context2, settings, model, "hello", profile,
                              "run-key", Path("/tmp/store.sqlite"))
         written2 = json.loads((context2.run_dir / "pi-durable-effective.json").read_text())
-        self.assertEqual(written2["compactionSummaryInstructions"], "Custom focus.")
+        self.assertEqual(written2["compactionSummaryInstructions"], "")
 
 
 if __name__ == "__main__":

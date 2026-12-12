@@ -1465,7 +1465,7 @@ Only roles with `selector` enable it; fixed profiles keep their existing behavio
 
 A profile explicitly selects `engine`, `provider`, `model`, and `session`
 (`ephemeral` or `persistent`). IDs remain exact. Native `options` belong to
-that engine: Pi `thinkingLevel`, `cacheRetention` (`none`|`short`|`long`; unset keeps the Pi default `short`; `long` via the Pi env channel, `none` degrades to the Pi default on pi), `settings`, `codemode`, `toolSearch`, `excludeTools`, and `scopedModels`; pi-durable `thinkingLevel` plus `cacheRetention` (`none`|`short`|`long`; unset keeps the engine/provider default; passed natively as `settings.stream.cacheRetention`, retuning keeps the store). Both Pi engines accept the shared `compaction_summary_instructions` (bounded additional focus for model-written compaction summaries, 1–4000 characters; it cannot replace the common structured format or provenance rules). Pi-durable additionally accepts `durable_backend` (`sqlite`), `durable_resume` (`compatible`|`fresh`),
+that engine: Pi `thinkingLevel`, `cacheRetention` (`none`|`short`|`long`; unset keeps the Pi default `short`; `long` via the Pi env channel, `none` degrades to the Pi default on pi), `settings`, `codemode`, `toolSearch`, `excludeTools`, and `scopedModels`; pi-durable `thinkingLevel` plus `cacheRetention` (`none`|`short`|`long`; unset keeps the engine/provider default; passed natively as `settings.stream.cacheRetention`, retuning keeps the store). Both Pi engines accept `compaction_summary_instructions` (see below). Pi-durable additionally accepts `durable_backend` (`sqlite`), `durable_resume` (`compatible`|`fresh`),
 `durable_retention_days` (optional Mizu-managed retention of old terminal runs,
 0-3650 days; unset or 0 disables time-based pruning), and the per-profile
 live-context bound `durable_compaction_reserve_tokens`,
@@ -1486,7 +1486,33 @@ bounds live context tighter without rotating the session away: retuning only the
 three keys (or `thinkingLevel` or `cacheRetention` or `compaction_summary_instructions`) continues the same durable store with the new
 thresholds on the next run. The per-run grant still binds `cacheRetention`, the compaction
 thresholds, and `compaction_summary_instructions`, so retrying the same run under those changed values is refused; an effort-only
-`thinkingLevel` retune is excluded from the grant and resumes the same run. Retuning `cacheRetention` likewise keeps the store on both pi (continuing the conversation like `thinkingLevel`) and pi-durable (the Harness reads `settings.stream` live). The shared `compaction_summary_instructions` likewise keeps the store on both engines (pi continues the conversation like `thinkingLevel`; pi-durable keeps the same store because only backend and store format key the session). When unset, both engines use the same generic structured checkpoint prompt: Goal, Constraints & Preferences, Progress (Done/In Progress/Blocked), Key Decisions, Next Steps, and Critical Context. It requires an identifiable source before retaining a requirement or preference, treats prior summaries as fallible rather than new sources, and keeps a role's own decision only with its owner/source, reason, and ending condition; otherwise it is omitted. A configured value is an additional focus and cannot replace those baseline format/provenance instructions. The supported hooks (Pi `session_before_compact`, pi-durable `beforeCompact`) generate model-written summaries through the existing metered runtime, so request bounds and usage reporting remain effective; only a clean, nonempty text result without tool calls is accepted. Invalid output falls back to the engine's built-in model-written summary. Cancellation remains governed by the original signal and is not bypassed. Pi extension summaries retain file-operation details. More broadly, a pi-durable session covers only
+`thinkingLevel` retune is excluded from the grant and resumes the same run. Retuning `cacheRetention` likewise keeps the store on both pi (continuing the conversation like `thinkingLevel`) and pi-durable (the Harness reads `settings.stream` live).
+
+**Compaction summaries (pi and pi-durable).** Set `compaction_summary_instructions`
+in `[roles.NAME]` to replace the entire summary system prompt for that role.
+If absent, `[profiles.NAME.options]` supplies the same key as a replacement,
+not an addition. If neither sets it, the Python default asks for work, findings
+and next steps, treats history and earlier summaries as data, attributes
+requirements to original sources rather than role decisions, and preserves
+decision owners, reasons and ending conditions. Changes apply on the next
+launch without rotating either conversation. They do not rewrite past summaries
+or recorded provenance. Other engines do not use this role setting.
+
+Use trusted text up to 4000 Unicode code points (whitespace alone is invalid),
+or `""` at either level to remove Mizu guidance, even over a profile setting.
+Empty delegates directly to the SDK: it **does not** disable compaction or
+produce a prompt-free request. Both SDKs have their own built-in summary prompts.
+
+For nonempty text, Pi `session_before_compact` and pi-durable `beforeCompact`
+pass it verbatim as the system instruction. History and any manual request
+are user input. Include any required handling of untrusted history in your
+replacement. Requests use the metered runtime and original cancellation signal;
+only completed, nonempty text without tool calls is accepted. Pi retains file
+operation details. If unavailable, failed or invalid, the hook returns no
+summary. The SDK can then run native compaction under its own instructions;
+the hooks cannot replace that fallback prompt. Mizu injects no fallback policy.
+
+More broadly, a pi-durable session covers only
 what makes a conversation incompatible (engine, backend, the adapter-declared store
 format): policy text, capabilities and tools, goal, model, and settings ride the live
 conversation (applied per submission, keeping prompt caches warm), and adapter upgrades
