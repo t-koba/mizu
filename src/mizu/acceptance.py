@@ -16,7 +16,7 @@ from . import platform as _platform
 from .config import MAX_CHECK_INPUT_BOUND
 from .errors import Denied, LimitExceeded
 from .check_job_index import entry_key
-from .fs import DIGEST, atomic_write, canonical, digest, loads_finite, lock, safe_read
+from .fs import DIGEST, atomic_write, canonical, digest, loads_finite, lock, safe_read, sync_dir
 
 MAX_BYTES = 1048576
 #: Request sequences fit SQLite's signed 64-bit integer storage domain.
@@ -27,6 +27,10 @@ MAX_INVALID_PRODUCER_DIAGNOSTIC_ENTRIES = 32
 #: One bounded cache diagnostic for each input/output capture phase.
 MAX_CACHE_DIAGNOSTIC_ENTRIES = 2
 _BASE = 'evidence/acceptance'
+# The original namespace remains authoritative for CI, including unindexed
+# objects. Only validated schema-1 receipts may leave it during recovery.
+_OBJECTS = f'{_BASE}/objects'
+_LOCAL = f'{_BASE}/local'
 
 
 def _digest(value):
@@ -274,6 +278,8 @@ def _directory(root, relative):
             path.mkdir()
         except FileExistsError:
             pass
+        else:
+            sync_dir(path.parent)
         if not stat.S_ISDIR(path.lstat().st_mode) or path.is_symlink():
             raise Denied('Unsafe acceptance evidence directory')
     return path
@@ -426,12 +432,25 @@ def _validate(value, receipt_id):
     return value
 
 
-def get(root, receipt_id):
-    """Resolve only an exact immutable ID; no scope/index substitution."""
+def object_name(root, receipt_id):
     if not _digest(receipt_id):
         raise Denied('Invalid acceptance receipt ID')
-    value = _validate(_read(root, f'{_BASE}/objects/{receipt_id}.json'), receipt_id)
+    original = f'{_OBJECTS}/{receipt_id}.json'
+    local = f'{_LOCAL}/{receipt_id}.json'
+    if not _present(root, original):
+        return local
+    if _present(root, local):
+        raise Denied('Duplicate acceptance object')
+    return original
+
+
+def get(root, receipt_id):
+    """Resolve only an exact immutable ID; no scope/index substitution."""
+    name = object_name(root, receipt_id)
+    value = _validate(_read(root, name), receipt_id)
     if value['schema'] == 2:
+        if not name.startswith(_OBJECTS + '/'):
+            raise Denied('Misplaced CI acceptance object')
         from .ci_acceptance import publication_matches
         publication_matches(root, value)
     return value
@@ -476,26 +495,29 @@ def retain(project, record, bound, *, producer):
 def _retain(root, value):
     receipt_id = digest(canonical(value))
     _validate(value, receipt_id)
-    name = _index(root, value['code_digest'], value['scope'])
     with lock(root / 'locks/acceptance.lock'):
-        _directory(root, f'{_BASE}/objects')
-        _directory(root, str(Path(name).parent))
-        target = root / f'{_BASE}/objects/{receipt_id}.json'
-        if target.exists() or target.is_symlink():
+        if _present(root, object_name(root, receipt_id)):
             get(root, receipt_id)
         else:
             if value['schema'] == 2:
                 # Receipt retirement holds this same lock through unlink.
                 from .ci_acceptance import publication_matches
                 publication_matches(root, value)
-            atomic_write(target, canonical(value), exclusive=True)
-        # Object is durable before index. A retry repairs this crash window.
-        if (root / name).exists() or (root / name).is_symlink():
-            selected = _selected(root, name, value['code_digest'], value['scope'])
-            # A class index may select another input. Pin this producer's
-            # exact provenance, not the selected producer's scope, in its job.
-            return receipt_id if 'cache_input_empty' in value['scope'] else selected
-        atomic_write(root / name, canonical({'schema': 1, 'receipt_id': receipt_id}), exclusive=True)
+            directory = _directory(root, _OBJECTS if value['schema'] == 2 else _LOCAL)
+            atomic_write(directory / f'{receipt_id}.json', canonical(value), exclusive=True)
+        return _select(root, receipt_id, value)
+
+
+def _select(root, receipt_id, value):
+    name = _index(root, value['code_digest'], value['scope'])
+    _directory(root, str(Path(name).parent))
+    # Object is durable before index. A retry repairs this crash window.
+    if (root / name).exists() or (root / name).is_symlink():
+        selected = _selected(root, name, value['code_digest'], value['scope'])
+        # A class index may select another input. Pin this producer's
+        # exact provenance, not the selected producer's scope, in its job.
+        return receipt_id if 'cache_input_empty' in value['scope'] else selected
+    atomic_write(root / name, canonical({'schema': 1, 'receipt_id': receipt_id}), exclusive=True)
     return receipt_id
 
 
@@ -581,9 +603,14 @@ def effective(project, snapshot):
     return effective_projection(project, snapshot)[0]
 
 
-def retained_objects(root, *, limit=None):
-    """Stream even unindexed durable objects under acceptance.lock."""
-    relative = f'{_BASE}/objects'
+def publication_pins(root, limit):
+    """Charge every CI or unclassified legacy object, indexed or not."""
+    for _, value in _objects(root, _OBJECTS, limit):
+        if value['schema'] == 2:
+            yield value['publication_id']
+
+
+def _objects(root, relative, limit=None):
     info = _present(root, relative)
     if not info:
         return
@@ -596,7 +623,7 @@ def retained_objects(root, *, limit=None):
             key = entry.name.removesuffix('.json')
             if not entry.name.endswith('.json') or not _digest(key):
                 raise Denied('Invalid acceptance object name')
-            yield get(root, key)
+            yield key, get(root, key)
 
 
 def audit(root, *, blocking=True):
@@ -605,8 +632,7 @@ def audit(root, *, blocking=True):
         return _audit(root)
 
 
-def _audit(root):
-    base = root / _BASE
+def _audit(root, recovery=None):
     if not _present(root, _BASE):
         return 0
     evidence = root / 'evidence'
@@ -618,9 +644,14 @@ def _audit(root):
             raise Denied('Unsafe acceptance evidence directory')
         return sorted(path.iterdir())
     members = {p.name for p in children(_BASE)}
-    if members - {'objects', 'index'}:
+    if members - {'objects', 'local', 'index'}:
         raise Denied('Invalid acceptance store members')
-    count = sum(1 for _ in retained_objects(root))
+    count = 0
+    for directory in (_OBJECTS, _LOCAL):
+        for key, value in _objects(root, directory):
+            count += 1
+            if recovery is not None:
+                recovery[key] = directory, value
     for directory in children(f'{_BASE}/index') if 'index' in members else ():
         if not _digest(directory.name):
             raise Denied('Invalid acceptance index source')
@@ -640,11 +671,17 @@ def recover(root):
     # Audit and enumerate under the writer's lock: temporary atomic-write
     # files are never mistaken for corrupt receipts by concurrent recovery.
     with lock(root / 'locks/acceptance.lock'):
-        _audit(root)
-        base = root / _BASE / 'objects'
-        values = [get(root, path.stem) for path in sorted(base.iterdir())] if base.exists() else []
-    for value in values:
-        _retain(root, value)
+        objects = {}
+        _audit(root, objects)
+        for key, (directory, value) in sorted(objects.items()):
+            if directory == _OBJECTS and value['schema'] == 1:
+                # Each atomic move leaves a readable store even if interrupted.
+                local = _directory(root, _LOCAL)
+                source = root / _OBJECTS / f'{key}.json'
+                source.rename(local / source.name)
+                sync_dir(local)
+                sync_dir(source.parent)
+            _select(root, key, value)
 
 
 def recover_run(project, run_id):

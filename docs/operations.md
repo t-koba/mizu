@@ -1048,7 +1048,16 @@ The writer holds publication and index locks, taking acceptance and (when
 configured) queue locks without waiting through discovery and unlink. Across
 citing queues, `name_processing_limit` bounds message and tombstone names and
 `record_limit` bounds bodies; the acceptance object scan independently uses
-both limits. Busy locks, pending queue mutations, malformed evidence or scan
+both limits. It scans `evidence/acceptance/objects` (all CI and any legacy
+local proofs), never the first-writer index or the schema-1-only `local`
+directory. New local proofs go directly to `local`. On upgrade or restore of
+an older store, pause the project and run `mizu backup PROJECT FILE --verify`
+to separate old local proofs if they consume discovery budgets. Backup recovery
+validates both directories and atomically moves each legacy local proof without
+changing its bytes, ID or index. Interrupted moves leave a readable mixed store;
+retry backup to finish. Keep both directories together on one filesystem.
+
+Busy locks, pending queue mutations, malformed evidence or scan
 overflow skip retirement; the next write retries. Keep budgets large enough
 for retained histories or receipts can accumulate. A write refuses only when its name scan
 exceeds `name_processing_limit` or the index exceeds the fixed `KEY_INDEX_BYTES`

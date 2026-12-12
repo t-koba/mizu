@@ -237,7 +237,7 @@ class WorkAction(DevelopmentWorkFixture):
                                                            'worker = "holder_attestation_v1"'))
         self.assertEqual(self.call(**done), receipt)
         self.assertEqual(self.apply(**CREATE), seed)
-        (self.project.root / acceptance._BASE / "objects" / f"{rid}.json").unlink()
+        (self.project.root / acceptance.object_name(self.project.root, rid)).unlink()
         for request in (done, CREATE):
             with self.assertRaises(convert_work.ConversionError):
                 self.apply(**request)

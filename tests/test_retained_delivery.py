@@ -112,7 +112,7 @@ class RetainedDeliveryTests(Fixture):
         with patch.object(self.store, "effective_verification", side_effect=AssertionError("reselection")):
             self.assertEqual(self.store.get(self.item["id"]), completed)
         self.assertEqual(canonical(self.project.snapshots.get(snapshot["id"])), original)
-        path = self.project.root / "evidence/acceptance/objects" / (reference["receipt_id"] + ".json")
+        path = self.project.root / "evidence/acceptance/local" / (reference["receipt_id"] + ".json")
         value = json.loads(path.read_text())
         value["scope"]["commands"] = ["other"]
         write_json(path, value)
@@ -126,7 +126,7 @@ class RetainedDeliveryTests(Fixture):
         with patch("mizu.acceptance._current_scope", return_value=scope):
             self.step("done", snapshot_id=snapshot["id"])
         return (self.project.root / "snapshots" / (snapshot["id"] + ".json"),
-                self.project.root / "evidence/acceptance/objects" / (proof["receipt_id"] + ".json"))
+                self.project.root / "evidence/acceptance/local" / (proof["receipt_id"] + ".json"))
 
     def test_wrong_code_or_scope_projection_refuses(self):
         snapshot = self.snapshot(embedded=False)
@@ -284,7 +284,7 @@ class RetainedDeliveryTests(Fixture):
         with self.assertRaises(Denied):
             self.store.get(self.item["id"])
         write_json(path, completed)
-        receipt_path = self.project.root / "evidence/acceptance/objects" / (reference["receipt_id"] + ".json")
+        receipt_path = self.project.root / "evidence/acceptance/local" / (reference["receipt_id"] + ".json")
         receipt_path.write_bytes(b"{not json")
         with self.assertRaises(Denied):
             self.store.get(self.item["id"])

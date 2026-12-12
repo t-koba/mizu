@@ -13,7 +13,7 @@ import mizu.fs
 
 from support import Fixture, bind_delivery, set_project_target
 from mizu.cli import execute, parser
-from mizu import ci_requests, ci_waits, publication_retention, work_item_resolution
+from mizu import acceptance, ci_requests, ci_waits, publication_retention, work_item_resolution
 from mizu.config import CiRequestEvidence, PublicationEvidence, load
 from mizu.ci_requests import CiRequests, request_id
 from mizu.distribution import public_source_identity
@@ -239,6 +239,36 @@ class CollectionTests(RetentionFixture):
         newest = self.record(2)
         self.assertEqual(self.ids(), {newest["publication_id"]})
         self.assertNotIn(bound["publication_id"], self.ids())
+
+    def test_local_proofs_do_not_spend_publication_discovery_budget(self):
+        scope = {"commands": ["test"], "image": "sha256:" + "a" * 64,
+                 "execution": "b" * 64, "environment": "c" * 64}
+        for n in range(self.policy.record_limit + 1):
+            run = f"{n:032x}"
+            acceptance._retain(self.root, {
+                "schema": 1, "code_digest": "d" * 64, "scope": scope, "passed": True,
+                "producer": {"kind": "verify", "id": run, "run": run},
+                "commands": [{"id": run, "exit_code": 0, "reason": "exited"}]})
+        base = self.root / "evidence/acceptance"
+        local, legacy = base / "local", base / "objects"
+        local.rename(legacy)  # Pre-partition store, including unindexed proofs.
+        first, second = self.record(1), self.record(2)
+        self.assertEqual(self.ids(), {first["publication_id"], second["publication_id"]})
+        with patch.object(acceptance, "sync_dir", side_effect=[None, OSError("interrupted")]):
+            with self.assertRaises(OSError):
+                acceptance.recover(self.root)
+        self.assertEqual(len(list(local.iterdir())), 1)
+        self.assertEqual(acceptance.audit(self.root), 4)
+        acceptance.recover(self.root)
+        self.assertEqual(len(list(local.iterdir())), 4)
+        bad = legacy / ("f" * 64 + ".json")
+        bad.write_bytes(b"{}")
+        self.record(3)
+        self.assertEqual(len(self.ids()), 3)  # Unknown dependencies keep everything.
+        bad.unlink()
+        with patch.object(acceptance, "get", side_effect=AssertionError("local proof read")):
+            latest = self.record(4)
+        self.assertEqual(self.ids(), {latest["publication_id"]})
 
     def test_repeated_no_ci_publications_leave_no_orphan_seek_proofs(self):
         records = [self.record(number) for number in range(1, 6)]

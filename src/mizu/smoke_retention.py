@@ -628,7 +628,8 @@ def collect_refs(metadata: Metadata, pairs: dict, *, roots=None,
 
         def _retained_verification(self, verification, code_digest, scope_digest, snapshot_id):
             if isinstance(verification, dict) and isinstance(verification.get("receipt_id"), str):
-                metadata.read(self.root / "evidence/acceptance/objects" / f"{verification['receipt_id']}.json")
+                from .acceptance import object_name
+                metadata.read(self.root / object_name(self.root, verification["receipt_id"]))
             return super()._retained_verification(verification, code_digest, scope_digest, snapshot_id)
 
     from .snapshot import Snapshots

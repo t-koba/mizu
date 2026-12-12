@@ -49,7 +49,7 @@ class AcceptanceTests(Fixture):
             self.skipTest('Symlinks unavailable: ' + str(exc))
 
     def object_path(self, receipt_id):
-        return self.project.root / f'evidence/acceptance/objects/{receipt_id}.json'
+        return self.project.root / f'evidence/acceptance/local/{receipt_id}.json'
 
     def test_frozen_a_finishes_after_live_b_without_collection_or_republication(self):
         ctx = self.context()
@@ -637,7 +637,7 @@ class AcceptanceTests(Fixture):
         damaged = self.root / 'bad.tar.gz'
         with tarfile.open(archive, 'r:gz') as source, tarfile.open(damaged, 'w:gz') as output:
             for entry in source:
-                if entry.name == f'evidence/acceptance/objects/{proof["receipt_id"]}.json':
+                if entry.name == f'evidence/acceptance/local/{proof["receipt_id"]}.json':
                     continue
                 data = source.extractfile(entry) if entry.isfile() else None
                 output.addfile(entry, data)

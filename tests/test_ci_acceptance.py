@@ -376,6 +376,18 @@ class CIAcceptanceTests(Fixture):
                 acceptance.get(self.project.root, changed_id)
             path.unlink()
 
+    def test_local_partition_cannot_supply_ci_proof(self):
+        receipt_id = self.retain()
+        root = self.project.root
+        path = root / acceptance.object_name(root, receipt_id)
+        local = path.parent.parent / 'local'
+        local.mkdir()
+        path.rename(local / path.name)
+        with self.assertRaises(Denied):
+            acceptance.get(root, receipt_id)
+        with self.assertRaises(Denied):
+            acceptance.audit(root)
+
     def test_retention_corruption_never_repairs_or_accepts(self):
         receipt_id = self.retain()
         path = self.project.root / f'evidence/acceptance/objects/{receipt_id}.json'

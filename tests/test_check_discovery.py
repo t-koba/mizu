@@ -493,7 +493,7 @@ class DiscoveryTests(Fixture):
         result.unlink()
         outside.replace(result)
         receipt_id = acceptance.recover_job(self.project, job['id'])
-        (self.project.root / f'evidence/acceptance/objects/{receipt_id}.json').write_bytes(b'not json')
+        (self.project.root / f'evidence/acceptance/local/{receipt_id}.json').write_bytes(b'not json')
         forget_ledger(self.project.root)  # Evidence is re-validated when the index is rebuilt.
         with self.assertRaises(Denied):
             acceptance.discover(self.project)

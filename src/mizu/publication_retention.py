@@ -405,11 +405,8 @@ def collect(store, policy, index, entries, keys, incoming):
     with ExitStack() as locks:
         try:
             locks.enter_context(lock(root / "locks/acceptance.lock", blocking=False))
-            # Audit and recovery require every object, even before index commit.
             limit = min(policy.record_limit, policy.name_processing_limit)
-            for proof in acceptance.retained_objects(root, limit=limit):
-                if proof["schema"] == 2:
-                    pinned.add(proof["publication_id"])
+            pinned.update(acceptance.publication_pins(root, limit))
             queues = QueueStore(root, store.queues)
             declared = [q for q in queues.queues.values() if q.publication_refs]
             if declared:
