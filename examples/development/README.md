@@ -560,7 +560,8 @@ nothing here specially.
   work schema, item index and `generic_write=false`. QueueStore checks role
   ACLs. A project lock serializes driver replay and append. `project_thread`
   reads the exact indexed item (up to 64 pages); only ordinary live open/doing
-  histories with optional inline deadline or item dependency blocks qualify.
+  histories with optional inline deadline, code-change or item
+  dependency blocks qualify.
   Archives, wait
   overlays, other wait kinds, delivery bindings and completion proofs are
   unsupported.
@@ -579,6 +580,11 @@ nothing here specially.
 
   - `deadline`: timezone-aware ISO timestamp, up to 64 characters, e.g.
     `2040-01-01T09:00:00+09:00` (fraction discarded, offset retained).
+  - `code_change=true`: the driver reads the current published snapshot at
+    action time and records its validated `code_digest` as the wait's `digest`.
+    No caller-supplied baseline, run input or workspace content is used.
+    Missing or invalid publication data fails before append. Replay uses
+    the recorded digest without rereading the publication.
   - `target_item`: another live item ID in the same format as `item`.
     The writer records `object_resolved` with a `work_item` subject. Under
     the same project lock it replays exact indexed histories along active
@@ -587,7 +593,7 @@ nothing here specially.
     unsupported or unreadable targets, self references, cycles and overlong
     paths fail before append.
 
-  One transition records the wait inline. Neither wait schedules a wake.
+  One transition records the wait inline. No wait schedules a wake.
   Explicit `doing` or `open` clears it without claiming resolution.
   From `doing` or `open`, `action="dropped"` requires `item`, the exact
   `expected_rev` and a nonblank `reason` with the same bounds. It accepts no

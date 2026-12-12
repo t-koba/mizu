@@ -154,6 +154,54 @@ class WorkAction(DevelopmentWorkFixture):
         for field in ("title", "body", "origin", "scope"):
             self.assertEqual(resumed[field], original[field])
 
+    def test_code_change_uses_publication_at_action_time(self):
+        self.install()
+        item, other = (self.apply(**dict(CREATE, idempotency_key=k))["item"] for k in ("a", "b"))
+        for key in (item, other):
+            self.apply(action="doing", item=key, expected_rev=1)
+        block = dict(action="blocked", item=item, expected_rev=2, code_change=True)
+        before = self.messages()
+        for bad in (dict(block, code_change=False), dict(block, code_change=1),
+                    dict(block, digest="a" * 64), dict(block, target_item=other),
+                    dict(block, deadline="2040-01-01T00:00:00Z"), dict(block, action="open")):
+            with self.subTest(request=bad), self.assertRaises(Denied):
+                self.call(**bad)
+        self.assertEqual(self.messages(), before)
+
+        snapshots = self.project.snapshots
+        app = self.project.workspace / "app.py"
+        app.write_text("VALUE = 3\n")
+        current = snapshots.create(snapshots.capture_files(self.project.workspace), goal="Goal",
+                                   state="", run="update", outcome="wait", summary="Update", verification=None)
+        snapshots.publish(current)
+        app.write_text("VALUE = 4\n")
+        receipt = self.call(**block)
+        self.assertEqual((receipt["status"], receipt["rev"]), ("blocked", 3))
+        self.assertEqual(self.thread(item)["item"]["wait"],
+                         dict(kind="code_change", digest=current["code_digest"]))
+
+        # Historical replay needs no current baseline, even on a dependency hop.
+        (self.project.root / "current.json").unlink()
+        self.call(action="blocked", item=other, expected_rev=2, target_item=item)
+        self.call(action="doing", item=item, expected_rev=3)
+        self.assertIsNone(self.thread(item)["item"].get("wait"))
+        before = self.messages()
+        with self.assertRaises(Denied):
+            self.call(**dict(block, expected_rev=4))
+        self.assertEqual(self.messages(), before)
+
+    def test_code_change_rejects_tampered_manifest(self):
+        self.install()
+        item = self.apply(**CREATE)["item"]
+        self.apply(action="doing", item=item, expected_rev=1)
+        before = self.messages()
+        current = self.project.snapshots.get()
+        manifest = self.project.root / "snapshots" / f"{current['id']}.json"
+        manifest.write_text(json.dumps(dict(current, code_digest="0" * 64)))
+        with self.assertRaises(Denied):
+            self.call(action="blocked", item=item, expected_rev=2, code_change=True)
+        self.assertEqual(self.messages(), before)
+
     def test_item_dependency(self):
         self.install()
         seed = self.apply(**CREATE)

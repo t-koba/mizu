@@ -16,6 +16,7 @@ from mizu.fs import identifier, lock
 from mizu.kernel.drivers import _loads, validate_request
 from mizu.kernel.queue_query import query_queue
 from mizu.kernel.queues import QueueStore, parse_queues
+from mizu.snapshot import open_store
 import convert_work
 import work_view
 import work_writer
@@ -47,7 +48,7 @@ def live_reader(store, schema, actor, *, seed_retry=None):
                 raise ValueError
             if status == "blocked":
                 wait = work_view.parsed_wait(body.get("wait"), schema)
-                if (rev == 1 or wait.get("kind") not in ("deadline", "object_resolved")
+                if (rev == 1 or wait.get("kind") not in ("deadline", "code_change", "object_resolved")
                         or work_writer._normalized_wait(wait) != wait):
                     raise ValueError
                 work_writer._refuse_self_object_wait(item, wait)
@@ -61,7 +62,7 @@ def live_reader(store, schema, actor, *, seed_retry=None):
     return query
 
 
-def apply(store, schema, actor, request):
+def apply(store, schema, actor, request, *, snapshots=None):
     action = request["action"]
     if action == "create":
         if set(request) - {"action", "title", "idempotency_key", "description", "origin", "scope"}:
@@ -74,8 +75,9 @@ def apply(store, schema, actor, request):
         if action in ("doing", "open"):
             fields.add("scope")
         elif action == "blocked":
-            fields.update(("deadline", "target_item"))
-            if ("deadline" in request) == ("target_item" in request):
+            choices = {"deadline", "target_item", "code_change"}
+            fields.update(choices)
+            if len(choices.intersection(request)) != 1:
                 raise ValueError
         elif action != "dropped":
             raise ValueError
@@ -105,6 +107,10 @@ def apply(store, schema, actor, request):
                 policy = Path(__file__).with_name("work_policy.toml")
                 tail.update(object_wait_query=query, object_wait_chain_limit=tomllib.loads(
                     policy.read_text(encoding="utf-8"))["object_wait_chain_limit"])
+            elif "code_change" in request:
+                if request["code_change"] is not True or snapshots is None:
+                    raise ValueError
+                wait = {"kind": "code_change", "digest": snapshots.get()["code_digest"]}
             else:
                 wait = {"kind": "deadline", "at": request["deadline"]}
             result = work_writer.append_blocked(store, schema, **tail, wait=wait)
@@ -142,7 +148,7 @@ def main(envelope):
     validate_request(driver, envelope["request"])
     with lock(root / "locks" / "work-action.lock"):
         return apply(QueueStore(root, config.queues), installed["work"]["schema"],
-                     context["role"], envelope["request"])
+                     context["role"], envelope["request"], snapshots=open_store(root, config, create_dirs=False))
 
 
 if __name__ == "__main__":
