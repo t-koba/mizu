@@ -837,7 +837,13 @@ def _requires_live(predicate: dict | None) -> bool:
 
 
 def query_queue(store: QueueStore, queue: str, actor: str, *, query: dict,
-                cursor: str | None = None) -> dict:
+                cursor: str | None = None, inspect_retained: bool = False) -> dict:
+    """Operator inspection reads retained facts without advancing housekeeping.
+
+    Derived query indexes may still be built. This is not a view after expiry.
+    """
+    if inspect_retained and actor != "operator":
+        raise Denied("Retained queue inspection requires operator access")
     declaration = store._grant(queue, actor, write=False)
     try:
         if len(canonical(query)) > MAX_QUERY_BYTES:
@@ -912,20 +918,21 @@ def query_queue(store: QueueStore, queue: str, actor: str, *, query: dict,
         unpublished = store.root / store._relative(queue, "messages", f"{head + 1:020d}.json")
         if unpublished.exists() or unpublished.is_symlink():
             raise Denied("Queue contains a message beyond its published head")
-        try:
-            migration_done, remaining = store._maintain_operations(declaration, query_now)
-            if not migration_done:
-                raise Busy("Queue identity migration is still discovering dependencies")
-            if declaration.retain_last is not None:
-                store._retain_last(queue, declaration, remaining)
-            else:
-                store._retain(queue, declaration, query_now, remaining)
-        except Busy:
-            raise
-        except Denied:
-            raise
-        except Exception as exc:
-            raise Denied("Queue retention housekeeping failed") from exc
+        if not inspect_retained:
+            try:
+                migration_done, remaining = store._maintain_operations(declaration, query_now)
+                if not migration_done:
+                    raise Busy("Queue identity migration is still discovering dependencies")
+                if declaration.retain_last is not None:
+                    store._retain_last(queue, declaration, remaining)
+                else:
+                    store._retain(queue, declaration, query_now, remaining)
+            except Busy:
+                raise
+            except Denied:
+                raise
+            except Exception as exc:
+                raise Denied("Queue retention housekeeping failed") from exc
         retention = store._retention(queue, head)
         lower, upper = _seq_window(user_where)
         bounded = upper is not None

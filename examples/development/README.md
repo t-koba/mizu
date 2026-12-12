@@ -194,6 +194,26 @@ nothing here specially.
   requires caller-supplied complete pair manifests. Filtered or incomplete
   catalogs, bad refs, missing pairs, or budget overflow refuse; this helper is
   not wired into runtime retention or an authority switch.
+  Run `python3 examples/development/verify_work_conversion.py --project-root DIR --smoke-parity [--pages N]`
+  before cutover on the quiesced managed project selected by `MIZU_CONFIG`.
+  This separate check exhausts indexed catalog evidence (1–64 pages per
+  index, default 64; normal exact thread bounds), rejects stale or incomplete
+  candidates and compares every native live ID, even unpinned ones. Item and
+  wait pin sets must match independently. It validates published pairs and
+  native records under configured smoke metadata/report budgets; each side
+  gets the configured reference budget. Exit 0 prints JSON with `project`,
+  `checked` (live items), `pins` (distinct IDs) and `smoke_parity: true`.
+  Busy locks, missing pairs, exceeded bounds or differences refuse (exit 1);
+  correct the cause and rerun from scratch.
+
+  The gate excludes smoke expiry with the apply lock, snapshots pair names
+  under the shared gate, then takes lifecycle, work-action, publication and
+  records locks in order. Keep direct queue writers and maintenance stopped:
+  operator queries lock per read, not across pages. They inspect retained
+  facts without recovery, expiry or delivery; locks, cursor state and derived query indexes
+  may be created. This is not a history audit or proof against uncatalogued
+  queue-only work; also run `--catalog-coverage` before handoff. Neither
+  check changes retention authority.
 - `work_ready.py` is an advisory, preparation-only projection; it does not
   change lifecycle authority or work-item status.
   ### Work-ready projection contract

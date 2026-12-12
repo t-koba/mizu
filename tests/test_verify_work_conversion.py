@@ -20,6 +20,7 @@ from unittest.mock import call, patch
 
 import support  # noqa: F401  (puts src on the path)
 from support import DevelopmentWorkFixture, bind_delivery, configure, write_fixture_json
+from mizu import smoke_retention
 from mizu.config import load
 from mizu.errors import Denied
 from mizu.fs import canonical
@@ -172,6 +173,36 @@ class CutoverGate(DevelopmentWorkFixture):
         root = self.project.root / "work-items"
         return {path.relative_to(root).as_posix(): hashlib.sha256(path.read_bytes()).hexdigest()
                 for path in sorted(root.rglob("*")) if path.is_file()}
+
+    def test_smoke_parity_requires_complete_live_field_ownership(self):
+        args = ["--project-root", str(self.project.root), "--smoke-parity"]
+
+        def refuse():
+            with patch.dict(os.environ, self.env()), contextlib.redirect_stderr(io.StringIO()) as err:
+                self.assertEqual(GATE.main(args), 1)
+            return err.getvalue()
+
+        pin = "a" * 32
+        smoke_retention.publish(self.config.data, pin, {
+            "status": "pass", "time": "2035-01-01T00:00:00+00:00", "result": {},
+        }, None)
+        item = self.store.create(idempotency_key="pins", title="Pins", actor="worker",
+                                 smoke_refs=[pin])["record"]["work_item"]["id"]
+        result = self.convert_chain(item)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("missing live catalog candidate", refuse())
+        self.write_catalog_candidate(item)
+        with smoke_retention.retention_apply_lock(self.config.data):
+            refuse()
+        passed = self.run_script(GATE_SCRIPT, *args)
+        self.assertEqual(passed.returncode, 0, passed.stderr)
+        self.assertEqual(json.loads(passed.stdout), {
+            "project": "sample", "checked": 1, "pins": 1, "smoke_parity": True})
+        self.store.transition(item, expected_rev=1, status="blocked", actor="worker",
+                              smoke_refs=[], wait={"kind": "deadline", "smoke_refs": [pin],
+                                                   "at": "2035-01-02T00:00:00+00:00"})
+        with patch.object(GATE.QueueStore, "_maintain_operations", side_effect=AssertionError):
+            self.assertIn("smoke pin ownership mismatch for " + item, refuse())
 
     def test_catalog_coverage_reproduces_the_mixed_store_view(self):
         opened = self.make_item("gate-open", "Open", "Open description",

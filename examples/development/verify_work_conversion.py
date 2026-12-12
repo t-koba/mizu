@@ -2,7 +2,10 @@
 
 Operator-run userland example, not a product command and not a runtime path::
 
-    python3 examples/development/verify_work_conversion.py --project-root DIR [--pages N] [--catalog-coverage]
+    python3 examples/development/verify_work_conversion.py --project-root DIR [--pages N] [--catalog-coverage | --smoke-parity]
+
+``--smoke-parity`` instead checks only current smoke pin ownership and live
+catalog coverage under locks, not history conversion. See README for limits.
 
 DIR is the managed project root; its directory name is the project name used
 for the public work-items CLI. ``--pages`` is 1-64 (default 64). Work history uses
@@ -52,6 +55,10 @@ from convert_work import (  # noqa: E402
     ITEM_ID, IDENTIFIER, ConversionError, bounded, canonical, chain_plan,
     bind_project_root, declaration, integer, read_inventory, selected_config,
 )
+import work_smoke_refs  # noqa: E402
+from mizu import smoke_retention as retention  # noqa: E402
+from mizu.fs import lock  # noqa: E402
+from mizu.smoke_refs import project_record_lock, shared_lock  # noqa: E402
 from mizu.errors import Denied, MizuError  # noqa: E402
 from mizu.kernel.queue_query import query_queue  # noqa: E402
 from mizu.kernel.queues import QueueStore  # noqa: E402
@@ -68,7 +75,10 @@ def parser() -> Parser:
                       help="Managed project root; its name is the project name")
     gate.add_argument("--pages", type=int, default=None,
                       help="Page bound for work history and each catalog index read (1-64; default: 64)")
-    gate.add_argument("--catalog-coverage", action="store_true",
+    mode = gate.add_mutually_exclusive_group()
+    mode.add_argument("--smoke-parity", action="store_true",
+                      help="Check live smoke pin ownership instead of conversion history")
+    mode.add_argument("--catalog-coverage", action="store_true",
                       help="Also verify active catalog coverage on the quiesced project")
     return gate
 
@@ -148,24 +158,24 @@ def compare_views(store_view: list[dict], queue_view: list[dict], items: list[st
         raise ConversionError("work queue view does not reproduce the stored chain view")
 
 
-def query_page(store: QueueStore, args: dict) -> dict:
+def query_page(store: QueueStore, args: dict, *, inspect_retained=False) -> dict:
     """Run one authorized, non-consuming queue query for this gate."""
     return query_queue(store, args["queue"], "operator", query=args["query"],
-                       cursor=args.get("cursor"))
+                       cursor=args.get("cursor"), inspect_retained=inspect_retained)
 
 
-def require_catalog_coverage(store: QueueStore, schema: dict, source_view: list[dict],
-                             pages: int, snapshot_lookup: FactLookup) -> None:
-    """Match exhausted, verified catalog discovery to the authoritative replay."""
+def read_catalog(store: QueueStore, schema: dict, pages: int, snapshot_lookup: FactLookup,
+                 *, inspect_retained=False) -> dict:
     def message(identifier):
         try:
-            return store.message(identifier, "operator")
+            return store.message(identifier, "operator", no_recovery=True)
         except Denied as exc:
             if exc.args != (f"No message {identifier}",):
                 raise
             return None
 
-    catalog = project_catalog(lambda args: query_page(store, args), schema,
+    catalog = project_catalog(lambda args: query_page(store, args, inspect_retained=inspect_retained),
+                              schema,
                               page_limit=pages, message_lookup=message,
                               snapshot_lookup=snapshot_lookup)
     if catalog["stale"]:
@@ -173,6 +183,13 @@ def require_catalog_coverage(store: QueueStore, schema: dict, source_view: list[
     if catalog["incomplete"]:
         gap = catalog["incomplete"][0]
         raise ConversionError(f"incomplete catalog evidence for {gap['item']}: {gap['reason']}")
+    return catalog
+
+
+def require_catalog_coverage(store: QueueStore, schema: dict, source_view: list[dict],
+                             pages: int, snapshot_lookup: FactLookup) -> None:
+    """Match exhausted, verified catalog discovery to the authoritative replay."""
+    catalog = read_catalog(store, schema, pages, snapshot_lookup)
     uncovered = {row["item"]: row for row in source_view if row["status"] not in CLOSED}
     for candidate in catalog["active"]:
         item = candidate["item"]
@@ -183,6 +200,47 @@ def require_catalog_coverage(store: QueueStore, schema: dict, source_view: list[
             raise ConversionError("catalog view does not match the source replay for " + item)
     if uncovered:
         raise ConversionError("missing live catalog candidate for " + min(uncovered))
+
+
+def smoke_parity(root: Path, schema: dict, pages: int) -> dict:
+    config = selected_config()
+    data = config.data
+    metadata = retention.Metadata(data, budgets=retention.Budgets.from_limits(config.limits))
+    identity = retention.project_identity(root)
+    locks = root / "locks"
+    with retention.retention_apply_lock(data):
+        # Published pairs are immutable; expiry is excluded throughout. Later
+        # publications cannot satisfy a missing pin in this snapshot.
+        with shared_lock(data):
+            paths = retention.entries(data / "validation/pairs", metadata.budgets.pairs, optional=True)
+        pairs = {path.name: retention.read_pair(metadata, path.name) for path in paths}
+        with (retention.project_lifecycle_lock(data, root, identity),
+              lock(locks / "work-action.lock", blocking=False),
+              lock(locks / "publication.lock", blocking=False),
+              project_record_lock(root, blocking=False)):
+            if retention.project_identity(root) != identity:
+                raise ConversionError("managed project changed during smoke scan")
+            snapshots = open_store(root, config, create_dirs=False)
+            catalog = read_catalog(QueueStore(root, config.queues), schema, pages,
+                                   snapshots.binding, inspect_retained=True)
+            pins = work_smoke_refs.collect_refs(catalog, pairs, max_refs=metadata.budgets.refs)
+            owners = {row["item"]: row["view"] for row in catalog["active"]}
+            if len(owners) != len(catalog["active"]):
+                raise ConversionError("duplicate live catalog candidate")
+
+            def compare(_, item, refs, wait_refs):
+                view = owners.pop(item, None)
+                if view is None:
+                    raise ConversionError("missing live catalog candidate for " + item)
+                if (set(view.get("smoke_refs", [])) != set(refs)
+                        or set((view.get("wait") or {}).get("smoke_refs", [])) != set(wait_refs)):
+                    raise ConversionError("smoke pin ownership mismatch for " + item)
+
+            retention.collect_refs(metadata, pairs, roots=[root], on_live=compare)
+            if owners:
+                raise ConversionError("extra live catalog candidate for " + min(owners))
+            return {"project": root.name, "checked": len(catalog["active"]),
+                    "pins": len(pins), "smoke_parity": True}
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -196,6 +254,9 @@ def main(argv: list[str] | None = None) -> int:
                         1, MAX_PAGES, "--pages")
         root = bind_project_root(supplied, name)
         schema = declaration()
+        if args.smoke_parity:
+            print(json.dumps(smoke_parity(root, schema, pages), sort_keys=True))
+            return 0
         items = [row["id"] for row in read_inventory(name)]
         source_rows = chain_rows(root, items, schema)
         config = selected_config()
@@ -213,7 +274,7 @@ def main(argv: list[str] | None = None) -> int:
             result["catalog_coverage"] = True
         print(json.dumps(result, ensure_ascii=False, sort_keys=True, allow_nan=False))
         return 0
-    except (ConversionError, MizuError) as exc:
+    except (ConversionError, MizuError, OSError) as exc:
         print("verify_work_conversion: " + bounded(str(exc)), file=sys.stderr)
         return 1
 

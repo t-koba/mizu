@@ -224,7 +224,7 @@ def project_identity(path: Path):
 
 
 @contextlib.contextmanager
-def project_scan_lock(data: Path, root: Path, expected_identity: dict):
+def project_lifecycle_lock(data: Path, root: Path, expected_identity: dict):
     """Hold a managed root's lifecycle lock before its movable record lock.
 
     ``expected_identity`` is captured while enumerating ``data/projects``.
@@ -248,6 +248,12 @@ def project_scan_lock(data: Path, root: Path, expected_identity: dict):
         if project_identity(root) != expected_identity:
             raise Denied("Managed project changed during retention scan")
         directory(root / "locks", optional=True)
+        yield
+
+
+@contextlib.contextmanager
+def project_scan_lock(data: Path, root: Path, expected_identity: dict):
+    with project_lifecycle_lock(data, root, expected_identity):
         with project_record_lock(root, blocking=False):
             directory(root / "locks")
             if project_identity(root) != expected_identity:
@@ -599,11 +605,13 @@ def _store_entries(base: Path, metadata: Metadata):
 
 
 def collect_refs(metadata: Metadata, pairs: dict, *, roots=None,
-                 ref_count: list[int] | None = None) -> set:
+                 ref_count: list[int] | None = None, on_live=None) -> set:
     """Collect live pins, charging occurrences to an optional shared ``[count]``.
 
     Omission starts a fresh count. Share the accumulator across per-root calls
     with the same budgets; charges remain consumed if a scan fails.
+    Optional on_live(root, item_id, refs, wait_refs) observes validated owners,
+    including items without pins. Discard observations on failure.
     """
     from .ledger import Ledger
     from .work_items import WorkItems
@@ -662,6 +670,8 @@ def collect_refs(metadata: Metadata, pairs: dict, *, roots=None,
             if item["status"] not in ("done", "dropped"):
                 add(refs)
                 add(wait_refs)
+                if on_live is not None:
+                    on_live(root, item_id, refs, wait_refs)
     return pinned
 
 
