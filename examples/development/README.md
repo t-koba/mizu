@@ -214,6 +214,24 @@ nothing here specially.
   may be created. This is not a history audit or proof against uncatalogued
   queue-only work; also run `--catalog-coverage` before handoff. Neither
   check changes retention authority.
+
+  **Staged Python integration — isolated fixtures only. Never run on live data.**
+  `verify_work_conversion.smoke_owner_provider(config, pages=64)` supplies
+  the trusted keyword-only `provider` for `smoke_retention.run` or `plan`.
+  It replaces native enumeration for **every** project, not just converted
+  ones. A complete index cannot reveal uncatalogued pins. Direct queue writes
+  bypass work-action validation. Apply really deletes pairs.
+  No command, automatic sweep or restore path selects this provider.
+
+  For each root it reads the retained catalog with the parity bounds above,
+  holding work-action, publication and queue locks without waiting to acquire
+  them (apply already holds lifecycle and records locks). Preview is advisory
+  and may create locks and query indexes. Catalog reads have their own bounds,
+  not the native metadata byte counter. GC validates each live owner's item
+  and wait lists against complete pairs and charges every occurrence across
+  projects. Busy locks or incomplete, stale or invalid evidence refuse the
+  scan; apply attempts pending rollback. Resolve contention or repair evidence
+  before retrying; interrupted pending admissions recover on the next apply.
 - `work_ready.py` is an advisory, preparation-only projection; it does not
   change lifecycle authority or work-item status.
   ### Work-ready projection contract

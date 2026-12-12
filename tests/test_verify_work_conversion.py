@@ -5,6 +5,7 @@ converted chains; the gate only reads them. Pure tests inject malformed
 inventory, page bounds and changed queue bodies without the CLI.
 """
 import contextlib
+import datetime as dt
 import hashlib
 import importlib.util
 import io
@@ -22,8 +23,8 @@ import support  # noqa: F401  (puts src on the path)
 from support import DevelopmentWorkFixture, bind_delivery, configure, write_fixture_json
 from mizu import smoke_retention
 from mizu.config import load
-from mizu.errors import Denied
-from mizu.fs import canonical
+from mizu.errors import Busy, Denied, LimitExceeded
+from mizu.fs import canonical, lock
 from mizu.kernel.queue_query import query_queue
 from mizu.project import Project, initialize
 from mizu.work_items import MAX_REVISIONS
@@ -173,6 +174,53 @@ class CutoverGate(DevelopmentWorkFixture):
         root = self.project.root / "work-items"
         return {path.relative_to(root).as_posix(): hashlib.sha256(path.read_bytes()).hexdigest()
                 for path in sorted(root.rglob("*")) if path.is_file()}
+
+    def test_staged_catalog_retention(self):
+        pins = ["a" * 32, "b" * 32, "e" * 32]
+        data = self.config.data
+        pairs = [Path(smoke_retention.publish(data, pin, {
+            "status": "pass", "time": "2035-01-01T00:00:00+00:00", "result": {},
+        }, None)["pair"]) for pin in pins]
+        provider = GATE.smoke_owner_provider(self.config)
+
+        def sweep(**kwargs):
+            return smoke_retention.run(data, provider=provider,
+                                       moment=dt.datetime(2036, 1, 1, tzinfo=dt.timezone.utc), **kwargs)
+
+        item = self.store.create(idempotency_key="pins", title="Pins", actor="worker",
+                                 smoke_refs=pins[:2])["record"]["work_item"]["id"]
+        self.store.transition(item, expected_rev=1, status="blocked", actor="worker",
+                              wait={"kind": "deadline", "smoke_refs": pins[1:],
+                                    "at": "2035-01-02T00:00:00+00:00"})
+        converted = self.convert_chain(item)
+        self.assertEqual(converted.returncode, 0, converted.stderr)
+        self.write_catalog_candidate(item)
+        # Release native pins only: neither GC path may fall back to them.
+        self.store.transition(item, expected_rev=2, status="doing", actor="worker", smoke_refs=[])
+        self.assertEqual(sweep()["pinned"], pins)
+        for name in ("work-action", "publication", "queues"):
+            with lock(self.project.root / "locks" / f"{name}.lock"), self.assertRaises(Busy):
+                sweep(apply=True)
+        with self.assertRaises(LimitExceeded):
+            sweep(apply=True, budgets=smoke_retention.Budgets(refs=3))
+        self.assertEqual(sweep(apply=True)["pinned"], pins)
+        self.assertTrue(all(path.is_dir() for path in pairs))
+        converted = self.convert_chain(item)
+        self.assertEqual(converted.returncode, 0, converted.stderr)
+        self.assertEqual(sorted(sweep(apply=True)["retired"]), pins)
+        self.assertFalse(any(path.exists() for path in pairs))
+
+        pair = Path(smoke_retention.publish(data, "c" * 32, {
+            "status": "pass", "time": "2035-01-01T00:00:00+00:00", "result": {},
+        }, None)["pair"])
+        seed = "d" * 32
+        self.project.kernel_queues.append("work_catalog", {
+            "kind": "active", "item": ITEM_B, "seed_event": seed,
+        }, "role:worker", id=CATALOG.catalog_id(ITEM_B, seed), refs=[])
+        for apply in (False, True):
+            with self.assertRaisesRegex(Denied, "incomplete catalog evidence"):
+                sweep(apply=apply)
+            self.assertTrue(pair.is_dir())
 
     def test_smoke_parity_requires_complete_live_field_ownership(self):
         args = ["--project-root", str(self.project.root), "--smoke-parity"]

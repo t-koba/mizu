@@ -1829,7 +1829,7 @@ CALLS = {
             'snapshot / bounded process-local matcher cache; eviction only recompiles'),
     },
     'smoke_retention.py': {
-        ('collect_refs', 'ReferenceSnapshots', 'max_bytes', 0): (
+        ('native_owners', 'ReferenceSnapshots', 'max_bytes', 0): (
             '2 ** 63 - 1', 'mechanism',
             'smoke retention / disable duplicate snapshot byte cap; outer metadata reader is bounded'),
     },

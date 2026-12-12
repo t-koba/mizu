@@ -1,13 +1,13 @@
 """Data-dir-owned shared smoke bundles: bounded preview, retirement and recovery.
 
-No provider work or workspace locks here. Expiry runs serialize on a separate
+No model work or workspace locks here. Expiry runs serialize on a separate
 nonblocking apply lock; the shared gate protects policy, pair publication,
 restore, candidate admission and commit, not project-record scans. Reference
 writers use their project lock and retention scans projects under lifecycle
 then record locks. Publication validates the isolated scratch layout; the
 scratch project is single-owner, written only by the calling smoke run before
 publication, so no in-tree lock handle is held across the rename (an open handle
-inside a renamed directory is refused on Windows). Preview is read-only,
+inside a renamed directory is refused on Windows). Native preview is read-only,
 including quarantine recovery. Unknown or incomplete metadata refuses expiry.
 """
 from __future__ import annotations
@@ -604,8 +604,49 @@ def _store_entries(base: Path, metadata: Metadata):
             if not ATOMIC_TEMPORARY.fullmatch(path.name))
 
 
+def native_owners(metadata: Metadata, root: Path):
+    """Yield live (owner, refs, wait_refs) from one bounded store replay."""
+    from .ledger import Ledger
+    from .snapshot import Snapshots
+    from .work_item_retirement import project as retire_project
+    from .work_items import WorkItems
+
+    class ReferenceItems(WorkItems):
+        def _read(self, name):
+            return metadata.read(self.root / name)
+
+        def _retained_verification(self, verification, code_digest, scope_digest, snapshot_id):
+            if isinstance(verification, dict) and isinstance(verification.get("receipt_id"), str):
+                from .acceptance import object_name
+                metadata.read(self.root / object_name(self.root, verification["receipt_id"]))
+            return super()._retained_verification(verification, code_digest, scope_digest, snapshot_id)
+
+    class ReferenceSnapshots(Snapshots):
+        def get(self, snapshot_id):
+            return self.validate_manifest(snapshot_id, metadata.read(self.root / "snapshots" / f"{snapshot_id}.json"))
+
+    _preflight(metadata, root, ("work-items",))
+    snapshots = ReferenceSnapshots(root, excludes=(), max_file=2**63-1,
+                                   max_bytes=2**63-1, max_files=metadata.budgets.entries,
+                                   create_dirs=False)
+    store = ReferenceItems(root, snapshots, Ledger(root))
+    for item_id, _, revisions in store._iter_items(recover=False):
+        item = None
+        retirement = {}
+        for item in store._iter_chain(item_id, history_revisions=revisions,
+                                      retirement=retirement):
+            pass
+        if item is None:
+            raise Denied("Missing work-item chain")
+        item = retire_project(item, retirement.get("record"))
+        refs = validate_refs(item.get("smoke_refs", []))
+        wait_refs = validate_refs((item.get("wait") or {}).get("smoke_refs", []))
+        if item["status"] not in ("done", "dropped"):
+            yield item_id, refs, wait_refs
+
+
 def collect_refs(metadata: Metadata, pairs: dict, *, roots=None,
-                 ref_count: list[int] | None = None, on_live=None) -> set:
+                 ref_count: list[int] | None = None, on_live=None, provider=native_owners) -> set:
     """Collect live pins, charging occurrences to an optional shared ``[count]``.
 
     Omission starts a fresh count. Share the accumulator across per-root calls
@@ -613,8 +654,6 @@ def collect_refs(metadata: Metadata, pairs: dict, *, roots=None,
     Optional on_live(root, item_id, refs, wait_refs) observes validated owners,
     including items without pins. Discard observations on failure.
     """
-    from .ledger import Ledger
-    from .work_items import WorkItems
     explicit_roots = roots is not None
     roots = (entries(metadata.data / "projects", metadata.budgets.projects, optional=True)
              if roots is None else roots)
@@ -630,52 +669,20 @@ def collect_refs(metadata: Metadata, pairs: dict, *, roots=None,
             raise Denied("Live smoke reference has no complete pair")
         pinned.update(refs)
 
-    class ReferenceItems(WorkItems):
-        def _read(self, name):
-            return metadata.read(self.root / name)
-
-        def _retained_verification(self, verification, code_digest, scope_digest, snapshot_id):
-            if isinstance(verification, dict) and isinstance(verification.get("receipt_id"), str):
-                from .acceptance import object_name
-                metadata.read(self.root / object_name(self.root, verification["receipt_id"]))
-            return super()._retained_verification(verification, code_digest, scope_digest, snapshot_id)
-
-    from .snapshot import Snapshots
-
-    class ReferenceSnapshots(Snapshots):
-        def get(self, snapshot_id):
-            return self.validate_manifest(snapshot_id, metadata.read(self.root / "snapshots" / f"{snapshot_id}.json"))
-
     for root in roots:
         if not explicit_roots:
             identifier(root.name)
         directory(root)
-        _preflight(metadata, root, ("work-items",))
-        snapshots = ReferenceSnapshots(root, excludes=(), max_file=2**63-1,
-                                       max_bytes=2**63-1, max_files=metadata.budgets.entries,
-                                       create_dirs=False)
-        store = ReferenceItems(root, snapshots, Ledger(root))
-        for item_id, _, revisions in store._iter_items(recover=False):
-            item = None
-            retirement = {}
-            for item in store._iter_chain(item_id, history_revisions=revisions,
-                                          retirement=retirement):
-                pass
-            if item is None:
-                raise Denied("Missing work-item chain")
-            from .work_item_retirement import project as _retire_project
-            item = _retire_project(item, retirement.get("record"))
-            refs = validate_refs(item.get("smoke_refs", []))
-            wait_refs = validate_refs((item.get("wait") or {}).get("smoke_refs", []))
-            if item["status"] not in ("done", "dropped"):
-                add(refs)
-                add(wait_refs)
-                if on_live is not None:
-                    on_live(root, item_id, refs, wait_refs)
+        for item_id, refs, wait_refs in provider(metadata, root):
+            add(refs)
+            add(wait_refs)
+            if on_live is not None:
+                on_live(root, item_id, refs, wait_refs)
     return pinned
 
 
-def plan(data: Path, days: int, moment: dt.datetime, recovery=(), metadata: Metadata | None = None):
+def plan(data: Path, days: int, moment: dt.datetime, recovery=(), metadata: Metadata | None = None,
+         *, provider=native_owners):
     metadata = metadata or Metadata(data)
     pairs = {}
     for path in entries(data / "validation" / "pairs", metadata.budgets.pairs, optional=True):
@@ -688,7 +695,7 @@ def plan(data: Path, days: int, moment: dt.datetime, recovery=(), metadata: Meta
             pairs[smoke_id] = read_pair(metadata, smoke_id, path=path)
     if len(pairs) > metadata.budgets.pairs:
         raise LimitExceeded("Smoke pair bound exceeded including pending recovery")
-    pinned = collect_refs(metadata, pairs)
+    pinned = collect_refs(metadata, pairs, provider=provider)
     cutoff = moment - dt.timedelta(days=days)
     candidates = [key for key, manifest in pairs.items()
                   if key in published and key not in pinned and timestamp(manifest["completed_at"]) < cutoff]
@@ -749,13 +756,20 @@ def audit(data: Path, smoke_id: str, action: str):
     write_json(path, {"version": 1, "events": (rows + [{"smoke_id": smoke_id, "action": action, "at": now()}])[-AUDIT_LIMIT:]})
 
 
-def run(data: Path, *, apply=False, moment=None, budgets: Budgets | None = None) -> dict:
+def run(data: Path, *, apply=False, moment=None, budgets: Budgets | None = None,
+        provider=native_owners) -> dict:
+    """Trusted provider(metadata, root) must exhaust all live owners or refuse.
+
+    Apply holds lifecycle and record locks during enumeration; preview is
+    advisory. Providers must bound their reads and raise Denied on bad data
+    or Busy on contention so admission can be rolled back.
+    """
     moment = moment or dt.datetime.now(dt.timezone.utc)
     timestamp(moment.isoformat())
     if not apply:
-        return _run_locked(data, apply=False, moment=moment, budgets=budgets)
+        return _run_locked(data, apply=False, moment=moment, budgets=budgets, provider=provider)
     with retention_apply_lock(data):
-        return _run_locked(data, apply=True, moment=moment, budgets=budgets)
+        return _run_locked(data, apply=True, moment=moment, budgets=budgets, provider=provider)
 
 
 def _rollback_pending(data: Path, smoke_ids: list[str], identities: dict[str, dict]) -> None:
@@ -832,7 +846,7 @@ def _recover_locked(data: Path, recovery, metadata: Metadata, result: dict) -> N
         audit(data, smoke_id, action)
 
 
-def _scan_refs_by_project(data: Path, metadata: Metadata, pairs: dict) -> set:
+def _scan_refs_by_project(data: Path, metadata: Metadata, pairs: dict, *, provider=native_owners) -> set:
     """Scan one root at a time; a busy project's record lock refuses the pass."""
     roots = entries(data / "projects", metadata.budgets.projects, optional=True)
     pinned = set()
@@ -840,11 +854,13 @@ def _scan_refs_by_project(data: Path, metadata: Metadata, pairs: dict) -> set:
     for root in roots:
         identity = project_identity(root)
         with project_scan_lock(data, root, identity):
-            pinned.update(collect_refs(metadata, pairs, roots=[root], ref_count=ref_count))
+            pinned.update(collect_refs(metadata, pairs, roots=[root], ref_count=ref_count,
+                                       provider=provider))
     return pinned
 
 
-def _run_apply(data: Path, *, moment: dt.datetime, budgets: Budgets | None = None) -> dict:
+def _run_apply(data: Path, *, moment: dt.datetime, budgets: Budgets | None = None,
+               provider=native_owners) -> dict:
     metadata = Metadata(data, budgets=budgets)
     result = {"days": 31, "apply": True, "candidates": [], "pinned": [],
               "recovery": [], "retired": [], "recovered": []}
@@ -897,7 +913,7 @@ def _run_apply(data: Path, *, moment: dt.datetime, budgets: Budgets | None = Non
             identities = {smoke_id: pair_identities[smoke_id] for smoke_id in age_candidates}
             admit_retirement_candidates(data, identities, budgets=metadata.budgets,
                                         expected_days=days, metadata=metadata)
-        pinned = _scan_refs_by_project(data, metadata, pairs)
+        pinned = _scan_refs_by_project(data, metadata, pairs, provider=provider)
     except (OSError, Busy, Denied, LimitExceeded):
         try:
             _rollback_pending(data, age_candidates, pair_identities)
@@ -954,17 +970,17 @@ def _run_apply(data: Path, *, moment: dt.datetime, budgets: Budgets | None = Non
 
 
 def _run_locked(data: Path, *, apply: bool, moment: dt.datetime,
-                budgets: Budgets | None = None) -> dict:
+                budgets: Budgets | None = None, provider=native_owners) -> dict:
     """Apply the two-phase admission protocol or produce an advisory preview."""
     if apply:
-        return _run_apply(data, moment=moment, budgets=budgets)
+        return _run_apply(data, moment=moment, budgets=budgets, provider=provider)
     metadata = Metadata(data, budgets=budgets)
     days = policy(data, metadata)
     recovery = quarantine(data, metadata)
     result = {"days": days, "apply": False, "candidates": [], "pinned": [],
               "recovery": [p.name for p, _, _ in recovery], "retired": [], "recovered": []}
     if days:
-        result.update(plan(data, days, moment, recovery, metadata))
+        result.update(plan(data, days, moment, recovery, metadata, provider=provider))
     audit_rows(data, metadata)
     return bounded_result(result)
 

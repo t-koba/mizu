@@ -44,6 +44,7 @@ CLI helper in ``convert_work.py``.
 from __future__ import annotations
 
 import json
+import sqlite3
 import sys
 from pathlib import Path
 
@@ -57,9 +58,9 @@ from convert_work import (  # noqa: E402
 )
 import work_smoke_refs  # noqa: E402
 from mizu import smoke_retention as retention  # noqa: E402
-from mizu.fs import lock  # noqa: E402
+from mizu.fs import lock, reuse_owned_locks  # noqa: E402
 from mizu.smoke_refs import project_record_lock, shared_lock  # noqa: E402
-from mizu.errors import Denied, MizuError  # noqa: E402
+from mizu.errors import Busy, Denied, MizuError  # noqa: E402
 from mizu.kernel.queue_query import query_queue  # noqa: E402
 from mizu.kernel.queues import QueueStore  # noqa: E402
 from mizu.snapshot import open_store  # noqa: E402
@@ -202,6 +203,52 @@ def require_catalog_coverage(store: QueueStore, schema: dict, source_view: list[
         raise ConversionError("missing live catalog candidate for " + min(uncovered))
 
 
+def retained_catalog(root, config, schema, pages):
+    snapshots = open_store(root, config, create_dirs=False)
+    catalog = read_catalog(QueueStore(root, config.queues), schema, pages,
+                           snapshots.binding, inspect_retained=True)
+    if (catalog["item_filter"] is not None or catalog["coverage_incomplete"] is not False
+            or not isinstance(catalog["active"], list)):
+        raise ConversionError("incomplete global catalog")
+    owners = {row["item"]: row["view"] for row in catalog["active"]}
+    if len(owners) != len(catalog["active"]):
+        raise ConversionError("duplicate live catalog candidate")
+    return catalog, owners
+
+
+def smoke_owner_provider(config, *, pages=MAX_PAGES):
+    """Staged GC integration for isolated fixtures, not live retention."""
+    try:
+        schema = declaration()
+        integer(pages, 1, MAX_PAGES, "pages")
+    except ConversionError as exc:
+        raise Denied(bounded(str(exc))) from exc
+
+    def owners(metadata, root):
+        if metadata.data != config.data or root.parent != config.data / "projects":
+            raise Denied("Smoke catalog outside configured data root")
+        locks = root / "locks"
+        queues = locks / "queues.lock"
+        try:
+            # Apply already owns records. Never wait for a writer holding an
+            # earlier lock. Keep all retained queries in one queue observation.
+            with (lock(locks / "work-action.lock", blocking=False),
+                  lock(locks / "publication.lock", blocking=False),
+                  lock(queues, blocking=False), reuse_owned_locks([queues])):
+                _, views = retained_catalog(root, config, schema, pages)
+            for item, view in views.items():
+                wait = view.get("wait")
+                wait_refs = [] if wait is None else wait.get("smoke_refs", [])
+                yield item, view.get("smoke_refs", []), wait_refs
+        except Busy:
+            raise
+        except (ConversionError, MizuError, OSError, ValueError, LookupError, TypeError,
+                AttributeError, RecursionError, sqlite3.Error) as exc:
+            raise Denied("Cannot establish complete smoke ownership: " + bounded(str(exc))) from exc
+
+    return owners
+
+
 def smoke_parity(root: Path, schema: dict, pages: int) -> dict:
     config = selected_config()
     data = config.data
@@ -220,13 +267,8 @@ def smoke_parity(root: Path, schema: dict, pages: int) -> dict:
               project_record_lock(root, blocking=False)):
             if retention.project_identity(root) != identity:
                 raise ConversionError("managed project changed during smoke scan")
-            snapshots = open_store(root, config, create_dirs=False)
-            catalog = read_catalog(QueueStore(root, config.queues), schema, pages,
-                                   snapshots.binding, inspect_retained=True)
+            catalog, owners = retained_catalog(root, config, schema, pages)
             pins = work_smoke_refs.collect_refs(catalog, pairs, max_refs=metadata.budgets.refs)
-            owners = {row["item"]: row["view"] for row in catalog["active"]}
-            if len(owners) != len(catalog["active"]):
-                raise ConversionError("duplicate live catalog candidate")
 
             def compare(_, item, refs, wait_refs):
                 view = owners.pop(item, None)
