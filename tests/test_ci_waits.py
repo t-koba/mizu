@@ -297,6 +297,7 @@ class CiWaitTests(CiWaitFixture):
             ([{**exact, "state": "queued"}], "nonterminal", 1, 0),
             ([{**exact, "state": "running"}], "nonterminal", 1, 0),
             ([{**exact, "sha": "d" * 40}], "wrong_sha", 1, 1),
+            ([{**exact, "state": "cancelled"}], "cancelled", 1, 0),
             ([exact], "terminal", 1, 0),
             ([{**exact, "state": "failure"}], "terminal", 1, 0),
         ]
@@ -306,12 +307,14 @@ class CiWaitTests(CiWaitFixture):
                 before = canonical([wait, data])
                 self.assertEqual(ci_waits.diagnose(wait, data), [{
                     "check": name, "observation": observation,
+                    **({"state": rows[0]["state"]} if count == 1 and not wrong else {}),
                     "exact_name_count": count, "wrong_sha_count": wrong}])
                 self.assertEqual(ci_waits.terminal(wait, data) is not None,
                                  observation == "terminal")
                 self.assertEqual(canonical([wait, data]), before)
-        self.assertEqual(ci_waits.diagnose(wait, {"checks": [exact], "branch": "other"})
-                         [0]["observation"], "branch_mismatch")
+        mismatch, = ci_waits.diagnose(wait, {"checks": [exact], "branch": "other"})
+        self.assertEqual(mismatch["observation"], "branch_mismatch")
+        self.assertNotIn("state", mismatch)
         for bad_wait, data in (({**wait, "checks": ["x"] * 65}, {"checks": []}),
                                (wait, {"checks": [{**exact, "check": "unsafe\nname"}]}),
                                (wait, {"checks": [exact] * 1025})):
@@ -329,6 +332,8 @@ class CiWaitTests(CiWaitFixture):
         rows = [{"check": "unit", "sha": SHA, "state": "success"},
                 {"check": name, "sha": "d" * 40, "state": "success"}]
         for current_rows, expected in ((rows, "wrong_sha"), (rows[:1], "absent"),
+                                       ([{**rows[1], "sha": SHA, "state": "cancelled",
+                                          "completed_at": "2026-07-20T05:03:20+00:00"}], "cancelled"),
                                        ([{**rows[1], "sha": SHA}], "terminal")):
             with self.subTest(expected=expected):
                 with patch.object(vcs, "invoke", return_value={"checks": current_rows}) as adapter:
@@ -342,9 +347,12 @@ class CiWaitTests(CiWaitFixture):
                 diagnostics = result["ci_waits"]
                 self.assertEqual(diagnostics["items"], [{"work_item": item["id"], "rev": 2,
                     "checks": [{"check": name, "observation": expected,
+                                **({"state": current_rows[0]["state"]}
+                                   if expected in ("terminal", "cancelled") else {}),
                                 "exact_name_count": int(expected != "absent"),
                                 "wrong_sha_count": int(expected == "wrong_sha")}]}])
-                self.assertEqual(diagnostics["observed_checks"], current_rows)
+                self.assertEqual(diagnostics["observed_checks"], [
+                    {key: row[key] for key in ("check", "sha", "state")} for row in current_rows])
                 self.assertNotIn(foreign["id"], canonical(diagnostics).decode())
                 self.assertNotIn(inactive["id"], canonical(diagnostics).decode())
                 self.assertEqual(read_json(reader.run_dir / observed["evidence"]), observed)

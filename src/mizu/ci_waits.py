@@ -448,6 +448,7 @@ def diagnose(wait, data):
     for name in wait["checks"]:
         matches = [row for row in rows if row["check"] == name]
         pinned = [row for row in matches if row["sha"] == wait["sha"]]
+        state = None
         if data.get("branch", wait["branch"]) != wait["branch"]:
             observation = "branch_mismatch"
         elif not matches:
@@ -456,11 +457,12 @@ def diagnose(wait, data):
             observation = "duplicate"
         elif not pinned:
             observation = "wrong_sha"
-        elif pinned[0]["state"] not in ("success", "failure"):
-            observation = "nonterminal"
         else:
-            observation = "terminal"
+            state = pinned[0]["state"]
+            observation = {"success": "terminal", "failure": "terminal",
+                           "cancelled": "cancelled"}.get(state, "nonterminal")
         result.append({"check": name, "observation": observation,
+                       **({"state": state} if state is not None else {}),
                        "exact_name_count": len(matches),
                        "wrong_sha_count": len(matches) - len(pinned)})
     return result

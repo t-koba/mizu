@@ -907,10 +907,17 @@ again.
 For a read-only explanation, call `vcs_read` with `op:"status"` and the exact
 `publication_id`. With both `vcs_read` and `work_items_read` grants, `result.ci_waits`
 explains only the caller's current blocked `ci` waits for that receipt (up to 10,
-by item ID). Each declared check reports `absent`, `duplicate`, `wrong_sha`,
-`nonterminal` or `terminal`, plus exact-name and wrong-SHA counts. A supplied
-branch mismatch reports `branch_mismatch`; the default adapter wrapper echoes
-the requested branch, so its equality is not proof of an observed branch.
+by item ID). Each declared check reports `{check, observation, exact_name_count,
+wrong_sha_count, state?}`. A supplied `branch_mismatch` takes precedence over
+`absent`, `duplicate` and `wrong_sha` (in that order). The default adapter
+wrapper echoes the requested branch, so equality is not proof of an observed branch.
+Only a unique exact-name match at the pinned SHA without a branch mismatch
+includes the validated adapter `state` (1–64 characters). Its `observation` is
+`terminal` for `success` or `failure`, `cancelled` for `cancelled`, and
+`nonterminal` otherwise. Cancellation even with `completed_at` supplies no
+terminal evidence or acknowledgement token. If a replacement run targets a
+new receipt, use the CAS transitions above to rebind to that receipt and its
+exact check names; the old wait never follows a new head.
 `observed_checks` lists up to 32 validated check/SHA/state/run identities
 from the same response, including other SHAs; both lists have truncation flags.
 A selected item with safely read malformed or invalid acknowledgement content
