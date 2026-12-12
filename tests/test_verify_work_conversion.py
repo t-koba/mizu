@@ -868,9 +868,14 @@ outside_fact_digest = {type="digest"}
         waiter = block("gate-object", {"kind": "object_resolved", "subject": {"type": "work_item", "id": target}})
         code = block("gate-code", {"kind": "code_change"})
         deadline = block("gate-deadline", {"kind": "deadline", "at": "2000-01-01T00:00:00+00:00"})
+        # target stays a native-only active item: never converted, so the
+        # retained catalog cannot prove its absence.
+        self.assertEqual(self.store.current(target)["status"], "open")
         report, reasons = inventory()
-        self.assertTrue(report["evidence_complete"])
-        self.assertEqual(report["liveness_counts"], {"due": 1, "pending": 1, "impossible": 1, "unknown": 0})
+        states = {row["item"]: row["liveness"] for row in report["items"]}
+        self.assertEqual(states, {waiter: "unknown", code: "pending", deadline: "due"})
+        self.assertFalse(report["evidence_complete"])
+        self.assertEqual(report["liveness_counts"], {"due": 1, "pending": 1, "impossible": 0, "unknown": 1})
         self.assertEqual(reasons, {waiter: "target_absent_from_catalog", code: "code_unchanged",
                                    deadline: "deadline_due"})
 

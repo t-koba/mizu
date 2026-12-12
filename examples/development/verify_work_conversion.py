@@ -359,7 +359,9 @@ def retained_liveness(wait, targets, now, published_digest, outside):
         target = object_wait_target(wait)
         if target is not None:
             if target not in targets:
-                return "impossible", "target_absent_from_catalog"
+                # Retained inventory cannot prove authoritative absence
+                # (e.g. an active native target never converted).
+                return "unknown", "target_absent_from_catalog"
             verdict = target_verdict(targets[target])
             return verdict["status"], verdict["reason"]
         if wait["kind"] == "outside_fact":
