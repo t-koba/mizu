@@ -17,7 +17,7 @@ if __name__ == "__main__":
 from mizu import acceptance, ci_waits, proposal_waits, vcs
 from mizu.config import load, wait_writer_roles
 from mizu.errors import Denied
-from mizu.fs import identifier, lock, now
+from mizu.fs import atomic_write, digest, identifier, lock, now, read_json
 from mizu.kernel.drivers import _loads, validate_request
 from mizu.kernel.queue_query import query_queue
 from mizu.kernel.queues import QueueStore, allows_authority, parse_queues
@@ -410,42 +410,64 @@ def capacity_limit(config, actor):
     return config.limits.work_items_doing if override is None else override
 
 
+class AdmissionPending(Denied):
+    """One page committed; no claim attempted."""
+
+
+def admission_record(holders, cursor):
+    state = dict(version=1, holders=sorted(holders), cursor=cursor)
+    return dict(state, checksum=digest(work_writer.canonical(state)))
+
+
 def require_capacity(store, schema, actor, config, lookup, current):
-    """Under work-action.lock, prove occupancy from work, not catalog membership."""
+    """Checkpoint committed work only, under work-action.lock, before append."""
     principal = "role:" + actor
     if work_ready.occupies_slot(current, principal):
         return
-    limit = capacity_limit(config, actor)
-    query = catalog_query(store)
-    pages = work_policy()["admission_pages"]
-    head = None
+    if principal != catalog.WORKER:
+        raise Denied("Unsupported work holder")
+    policy = work_policy()
+    bound, size = policy["admission_rows"], policy["admission_bytes"]
+    path = store.root / "work-admission.json"
+    if path.is_symlink():
+        raise Denied("Unsafe work checkpoint")
+    missing = object()
+    saved = read_json(path, missing, max_bytes=size)
+    cursor, holders = None, set()
+    if saved is not missing:
+        cursor, holders = saved["cursor"], set(saved["holders"])
+        if (not isinstance(cursor, str) or any(not convert_work.ITEM_ID.fullmatch(i) for i in holders)
+                or work_writer.canonical(saved) != work_writer.canonical(admission_record(holders, cursor))):
+            raise Denied("Invalid work checkpoint")
 
-    def history(args):
-        nonlocal head
-        # A bounded query pins the head and generation across continuations.
-        # Reject oversized queues after the first page, not after the budget.
-        request = args["query"]
-        page = query(dict(args, query=dict(request,
-            where=dict(op="le", field="seq", value=work_view.INTEGER_LIMIT),
-            select=[*request["select"], "replaces", "replaced_by"])))
-        head = page["high_water"]
-        if head > pages * work_view.PAGE_LIMIT or any(
-                row["replaces"] or row["replaced_by"] for row in page["rows"]):
-            raise Denied("Oversized or replaced work history")
-        return page
-
-    messages = work_view.read_global_messages(history, pages=pages)
-    if len(messages) != head or any(row["seq"] != seq for seq, row in enumerate(messages, 1)):
-        raise Denied("Incomplete work history")
-    views = work_view.project(messages, schema, snapshot_lookup=lookup,
-                              message_lookup=catalog_lookup(store), queue_query=query)
-    # Replay can omit obsolete inventory-only threads. Never infer free slots
-    # from missing projections or a disagreement with the indexed predecessor.
-    by_item = {view["item"]: view for view in views}
-    if (by_item.keys() != {row["body"]["item"] for row in messages}
-            or by_item.get(current["item"]) != current):
-        raise Denied("Incomplete work projection")
-    if sum(work_ready.occupies_slot(view, principal) for view in views) >= limit:
+    query = work_view._changes_replacement_guard(catalog_query(store))
+    page, rows = work_view._fixed_fence_page(query, schema, cursor=cursor, limit=bound)
+    changed = {}
+    for item, row in rows:
+        changed.setdefault(item, {})[row["seq"]] = row
+    # A resumed window excludes later appends. Never admit at an old fence.
+    complete = page["window_complete"]
+    if complete and cursor and work_view._changes_cursor_decode(cursor)["inner"]:
+        _, newer = work_view._fixed_fence_page(query, schema, cursor=page["next_cursor"], limit=bound)
+        complete = not newer
+    for item, expected in changed.items():
+        view = work_view._changes_replay_one(
+            item, page["fence"], page["generation"], page["view_at"], query, schema,
+            snapshot_lookup=lookup, message_lookup=catalog_lookup(store), expected_rows=expected)["item"]
+        if complete and item == current["item"] and view != current:
+            raise Denied("Inconsistent work projection")
+        if work_ready.occupies_slot(view, principal):
+            holders.add(item)
+        else:
+            holders.discard(item)
+    if rows:
+        data = work_writer.canonical(admission_record(holders, page["next_cursor"]))
+        if len(data) > size:
+            raise Denied("Work checkpoint exceeds byte budget")
+        atomic_write(path, data)
+    if not complete:
+        raise AdmissionPending("Work admission catching up; retry claim")
+    if current["item"] in holders or len(holders) >= capacity_limit(config, actor):
         raise Denied("Work-item doing slots full")
 
 
@@ -788,5 +810,7 @@ if __name__ == "__main__":
     try:
         result = main(_loads(sys.stdin.buffer.read().decode("utf-8")))
         sys.stdout.buffer.write(work_writer.canonical(result))
+    except AdmissionPending as exc:
+        sys.exit(str(exc))
     except Exception:
         sys.exit("Work action failed; inspect the exact queue thread before retrying")

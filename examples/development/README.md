@@ -586,15 +586,27 @@ nothing here specially.
   wait. Blocked items retain their holder but use no slot. Same-holder doing
   edits, held-wait retries and releases need no new slot or global scan.
 
-  Under the same writer lock, admission replays the entire `work` queue,
-  not the advisory catalog: even missing activations and converted holdings
-  count. There is no complete current-holder index. `admission_pages` in the
-  installed `work_policy.toml` defaults to 2 budgets of 512 events (including
-  closed history), at most that many query calls for byte-short pages.
-  An oversized head fails on the first page. Gaps, removals, replacements,
-  missing views or failed replay also refuse the claim before append. Inspect
-  the source and configuration before retrying. Only cooperating driver
-  writers are serialized; do not run imports or direct mutations alongside it.
+  Under the same writer lock, admission follows contiguous `work` changes,
+  not the advisory catalog: even uncatalogued and converted holdings count.
+  It replays the complete indexed threads of changed items and their required
+  evidence at the pinned fence, checking scanned events against the index.
+  Each attempt processes one page (`admission_rows` in `work_policy.toml`,
+  default 32, range 1–64; byte limits may shorten it). On “Work admission
+  catching up”, retry the same claim. A resumed window also checks for newer
+  appends before admitting. No partial window authorizes a claim.
+
+  The driver atomically checkpoints only committed evidence **before** append:
+  project-root `work-admission.json` holds the worker's occupying item IDs,
+  change cursor (generation, watermark and any pending continuation), format
+  version and SHA-256 checksum. `admission_bytes` defaults to 1048576 for this
+  file, independent of history length. The checksum detects damage, not forgery;
+  keep the project root host-only. Interruption leaves the previous or new
+  checkpoint; inspect the item before retrying an uncertain append. Missing
+  checkpoints rebuild page by page. Corruption, generation changes, gaps,
+  removals, replacements, missing projections and failed replay refuse admission.
+  After checking the source, or when changing page size or replay semantics,
+  stop writers and discard the checkpoint to rebuild. Do not run imports or
+  direct mutations alongside the driver; only cooperating writers serialize.
 
   `discover` and `ready` take only optional `limit` and `cursor`. Both
   require worker read access to work

@@ -89,6 +89,41 @@ class WorkAction(DevelopmentWorkFixture):
         self.apply(action="wait", item=a, expected_rev=2, deadline="2000-01-01T00:00:00Z")
         self.assertEqual(self.call(action="ready")["rows"], [dict(item=a, kind="due", status="doing")])
 
+    def test_admission_checkpoints_only_committed_changes(self):
+        store = self.project.kernel_queues
+        schema = convert_work.declaration()
+        ids = [work_writer.append_seed(store, schema, actor="worker", idempotency_key=k,
+                                       title=k)["item"]["id"] for k in "abcde"]
+        policy = dict(work_action.work_policy(), admission_rows=3)
+        checkpoint = store.root / "work-admission.json"
+        claim = dict(action="doing", item=ids[0], expected_rev=1)
+        with patch.object(work_action, "work_policy", return_value=policy), patch.object(
+                work_view, "_changes_replay_one", wraps=work_view._changes_replay_one) as replay:
+            with self.assertRaisesRegex(Denied, "catching up"):
+                self.apply(**claim)
+            # Another writer commits after the pinned head, before resumption.
+            work_writer.append_seed(store, schema, actor="worker", idempotency_key="f", title="f")
+            with self.assertRaisesRegex(Denied, "catching up"):
+                self.apply(**claim)
+            with patch.object(work_writer, "append_transition", side_effect=InterruptedError), \
+                    self.assertRaises(InterruptedError):
+                self.apply(**claim)
+            self.assertEqual(replay.call_count, 6)
+            self.assertEqual(self.apply(**claim)["status"], "doing")
+            self.assertEqual(replay.call_count, 6)
+            for previous, item in zip(ids, ids[1:]):
+                self.apply(action="open", item=previous, expected_rev=2)
+                replay.reset_mock()
+                self.apply(action="doing", item=item, expected_rev=1)
+                self.assertEqual([call.args[0] for call in replay.call_args_list], [previous])
+            with self.assertRaisesRegex(Denied, "slots full"):
+                self.apply(action="doing", item=ids[0], expected_rev=3)
+            saved = json.loads(checkpoint.read_bytes())
+            self.assertEqual(saved["holders"], ids[-1:])
+            write_json(checkpoint, dict(saved, holders=[]))
+            with self.assertRaisesRegex(Denied, "Invalid work checkpoint"):
+                self.apply(action="doing", item=ids[0], expected_rev=3)
+
     def test_admission_includes_uncatalogued_and_converted_holders(self):
         self.install(slots=2)
         store = self.project.kernel_queues

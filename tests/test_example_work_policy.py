@@ -14,7 +14,8 @@ class DevelopmentWorkPolicyTests(unittest.TestCase):
     def test_policy_fragment_defaults_to_reopen_and_accepts_manual(self):
         fragment = tomllib.loads(POLICY.read_text(encoding="utf-8"))
         self.assertEqual(fragment.pop("object_wait_chain_limit"), 64)  # userland only
-        self.assertEqual(fragment.pop("admission_pages"), 2)
+        self.assertEqual(fragment.pop("admission_rows"), 32)
+        self.assertEqual(fragment.pop("admission_bytes"), 1048576)
         for kind in ("object", "fact", "proposal", "ci"):
             self.assertEqual(fragment.pop(f"ready_{kind}_budget"), 64)
         self.assertEqual(fragment, {"work_item_wait_resolution": "reopen"})
