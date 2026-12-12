@@ -1523,6 +1523,34 @@ print((root / 'response').read_text())
             self.apply(action="open", item=item, expected_rev=5)
         self.assertEqual(self.messages(), rows)
 
+    def test_close_held_wait(self):
+        self.file.write_text(self.file.read_text().replace(
+            '# reporter = "holder_attestation_v1"', 'worker = "holder_attestation_v1"'))
+        self.install()
+        for action, proof in (("done", dict(evidence=dict(statement="checked"))),
+                              ("dropped", dict(reason="obsolete"))):
+            item = self.apply(**dict(CREATE, idempotency_key=action))["item"]
+            doing = self.apply(action="doing", item=item, expected_rev=1)
+            self.apply(action="wait", item=item, expected_rev=2, deadline="2040-01-01T00:00:00Z")
+            read = dict(action="read", item=item)
+            wait = self.apply(**read)
+            close = dict(action=action, item=item, expected_rev=2, **proof)
+            pinned = dict(close, expected_event=wait["event"])
+            stale = dict(close, expected_event=doing["event"])
+            for bad in (close, stale):
+                with self.assertRaises(ValueError):
+                    self.apply(**bad)
+            receipt = self.call(**pinned)
+            self.assertEqual(self.apply(**pinned), receipt)
+            for bad in (close, stale, dict(close, expected_event=receipt["event"])):
+                with self.assertRaises(ValueError):
+                    self.apply(**bad)
+            closed = self.apply(**read)
+            self.assertEqual((closed["status"], closed["rev"], closed["previous_event"]), (action, 3, wait["event"]))
+            self.assertNotIn("wait", closed)
+            self.assertEqual(self.apply(**read, event=wait["event"]), wait)
+            self.assertEqual(self.catalog()["active"], [])
+
     def test_held_wait(self):
         self.install()
         item = self.apply(**CREATE, scope="α", description="details")["item"]

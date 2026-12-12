@@ -304,6 +304,18 @@ def append_seed(queue, schema: dict, *, actor: str, **fields) -> dict:
     return {"item": seed, "message": message}
 
 
+def _check_tail(previous, previous_event_id, expected_rev):
+    # A doing wait is a separate same-revision overlay; the next transition
+    # must follow that wait event, not skip it. Blocked waits emitted live
+    # are inline on their transition and keep the transition tail.
+    if previous.get("status") == "doing" and previous.get("wait") is not None:
+        tail_kind = "wait"
+    else:
+        tail_kind = "item" if expected_rev == 1 else "transition"
+    if previous_event_id != _message_id(previous["item"], expected_rev, tail_kind):
+        raise ConversionError("previous event does not match the replayed revision")
+
+
 def append_transition(queue, schema: dict, *, previous: dict,
                       previous_event_id: str, expected_rev: int,
                       status: str, actor: str, reason: str | None = None,
@@ -340,15 +352,7 @@ def append_transition(queue, schema: dict, *, previous: dict,
     if (scope is not None and scope != previous.get("scope")
             and (reason is None or not reason.strip())):
         raise ConversionError("a scope change requires a reason")
-    # A doing wait is a separate same-revision overlay; the next transition
-    # must follow that wait event, not skip it. Blocked waits emitted live
-    # are inline on their transition and keep the transition tail.
-    if previous.get("status") == "doing" and previous.get("wait") is not None:
-        tail_kind = "wait"
-    else:
-        tail_kind = "item" if expected_rev == 1 else "transition"
-    if previous_event_id != _message_id(item, expected_rev, tail_kind):
-        raise ConversionError("previous event does not match the replayed revision")
+    _check_tail(previous, previous_event_id, expected_rev)
 
     record = {
         "title": previous["title"],
@@ -493,13 +497,11 @@ def append_binding(queue, schema: dict, *, previous: dict,
 
 
 def _check_close_wait(previous, actor):
-    # Only an inline block names its wait unambiguously by revision.
-    if previous.get("status") == "blocked":
-        if (actor != "worker" or previous.get("holder") != "role:worker"
-                or previous.get("kind") != "transition" or not previous.get("wait")):
-            raise ConversionError("closing blocked work requires the worker-held inline wait")
-    elif previous.get("wait") is not None:
-        raise ConversionError("doing item already has a wait")
+    if previous.get("status") == "blocked" or previous.get("wait") is not None:
+        if (previous.get("status") not in ("doing", "blocked") or actor != "worker"
+                or previous.get("holder") != "role:worker" or previous.get("kind") != "transition"
+                or not previous.get("wait")):
+            raise ConversionError("closing waiting work requires a worker-held wait")
 
 
 def append_completion(queue, schema: dict, *, previous: dict,
@@ -565,9 +567,7 @@ def append_completion(queue, schema: dict, *, previous: dict,
     if (evidence is None) == (snapshot is None):
         raise ConversionError("completion requires exactly one proof source")
     reason = _checked_reason(reason)
-    previous_kind = "item" if expected_rev == 1 else "transition"
-    if previous_event_id != _message_id(item, expected_rev, previous_kind):
-        raise ConversionError("previous event does not match the replayed revision")
+    _check_tail(previous, previous_event_id, expected_rev)
 
     body_previous = dict(previous)
     if "delivery_schema" in body_previous:
@@ -699,10 +699,10 @@ def append_completion(queue, schema: dict, *, previous: dict,
         if not matches:
             raise ConversionError(
                 "verified completion snapshot verification mismatch")
-    message = queue.append(
-        "work", body, "role:" + actor, refs=[previous_event_id],
-        id=_message_id(item, record["rev"], "transition"),
-        now=record["updated_at"],
+    message = _append_after_tail(
+        queue, item=item, rev=record["rev"], kind="transition", actor=actor,
+        previous_event_id=previous_event_id, body=body,
+        refs=[previous_event_id], now=record["updated_at"],
     )
     record["updated_at"] = _committed_timestamp(message)
     return {"item": item, "record": record, "proof": body["proof"],
@@ -746,9 +746,7 @@ def append_drop(queue, schema: dict, *, previous: dict,
     reason = _checked_reason(reason)
     if reason is None:
         raise ConversionError("dropping a work item requires a reason")
-    previous_kind = "item" if expected_rev == 1 else "transition"
-    if previous_event_id != _message_id(item, expected_rev, previous_kind):
-        raise ConversionError("previous event does not match the replayed revision")
+    _check_tail(previous, previous_event_id, expected_rev)
 
     body_previous = dict(previous)
     if "delivery_schema" in body_previous:
@@ -782,10 +780,10 @@ def append_drop(queue, schema: dict, *, previous: dict,
     if work_view.checked_completion_bundle(body) is not None:
         raise ConversionError("dropped completion cannot carry proof")
     work_view.checked_completion_delivery(previous, None)
-    message = queue.append(
-        "work", body, "role:" + actor, refs=[previous_event_id],
-        id=_message_id(item, record["rev"], "transition"),
-        now=record["updated_at"],
+    message = _append_after_tail(
+        queue, item=item, rev=record["rev"], kind="transition", actor=actor,
+        previous_event_id=previous_event_id, body=body,
+        refs=[previous_event_id], now=record["updated_at"],
     )
     record["updated_at"] = _committed_timestamp(message)
     return {"item": item, "record": record, "message": message}
@@ -822,13 +820,7 @@ def append_retirement(queue, schema: dict, *, previous: dict,
     if (type(expected_rev) is not int or expected_rev != work_view.MAX_REVISIONS
             or previous.get("rev") != expected_rev):
         raise ConversionError("retirement requires the revision ceiling")
-    # A doing wait is a separate same-revision overlay; the completion must
-    # follow that wait event, not skip it. Blocked waits emitted live are
-    # inline on their transition and keep the transition tail.
-    tail_kind = ("wait" if previous.get("status") == "doing"
-                 and previous.get("wait") is not None else "transition")
-    if previous_event_id != _message_id(item, expected_rev, tail_kind):
-        raise ConversionError("previous event does not match the replayed revision")
+    _check_tail(previous, previous_event_id, expected_rev)
     reason = _checked_reason(reason)
     if reason is None:
         raise ConversionError("retirement requires a nonblank reason")

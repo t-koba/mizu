@@ -115,7 +115,7 @@ def live_reader(store, schema, actor, *, request, selected, vcs_wait, lookup, re
                         or newer["holder"] != body.get("holder")):
                     raise ValueError
             elif newer and (newer["rev"] != rev + 1
-                            or (overlay and newer["status"] not in ("open", "doing"))):
+                            or (overlay and newer["status"] == "blocked")):
                 raise ValueError
             if (row["author"] != "role:" + actor or body["kind"] != kind
                     or (newer and newer["status"] == "blocked" and status != "doing")
@@ -749,6 +749,13 @@ def resolve(store, schema, request, thread, query, snapshots, facts):
                                          message_lookup=facts["message_lookup"])
 
 
+def check_predecessor(request, event):
+    # A same-revision doing wait must be pinned even on a terminal retry.
+    row, body = event
+    if (body["kind"] == "wait" or "expected_event" in request) and request.get("expected_event") != row["id"]:
+        raise ValueError
+
+
 def apply(store, schema, actor, request, *, snapshots=None, config=None, observation=None):
     action = request["action"]
     if action in LIST_ACTIONS:
@@ -770,9 +777,11 @@ def apply(store, schema, actor, request, *, snapshots=None, config=None, observa
             fields = {"action", "item", "expected_rev", "expected_event"}
         elif action in ("doing", "open"):
             fields.update(("scope", "expected_event"))
-        elif action == "done" and "evidence" in request:
-            fields.add("evidence")
-        elif action in ("bind", "done"):
+        elif action in work_view.TERMINAL:
+            fields.add("expected_event")
+            if action == "done":
+                fields.add("evidence" if "evidence" in request else "snapshot_id")
+        elif action == "bind":
             fields.add("snapshot_id")
         elif action in ("blocked", "wait"):
             selector = set(request) - fields
@@ -781,7 +790,7 @@ def apply(store, schema, actor, request, *, snapshots=None, config=None, observa
                                 {"snapshot_id", "checks"}):
                 raise ValueError
             fields.update(selector)
-        elif action != "dropped":
+        else:
             raise ValueError
         if (set(request) - fields
                 or not convert_work.ITEM_ID.fullmatch(request["item"])):
@@ -828,6 +837,7 @@ def apply(store, schema, actor, request, *, snapshots=None, config=None, observa
     if thread and thread["item"]["status"] in work_view.TERMINAL:
         row, body = thread["events"][-1]
         if action == body["status"]:
+            check_predecessor(request, thread["events"][-2])
             if (type(request["expected_rev"]) is not int or request["expected_rev"] != body["rev"] - 1
                     or request.get("reason") != body.get("reason")):
                 raise ValueError
@@ -877,10 +887,8 @@ def apply(store, schema, actor, request, *, snapshots=None, config=None, observa
         tail = dict(actor=actor, previous=current, previous_event_id=thread["events"][-1][0]["id"],
                     expected_rev=current["rev"], reason=request.get("reason"))
         overlay = thread["events"][-1][1]["kind"] == "wait"
-        if action in ("doing", "open"):
-            # A revision alone cannot distinguish doing from doing-with-wait.
-            if (overlay or "expected_event" in request) and request.get("expected_event") != tail["previous_event_id"]:
-                raise ValueError
+        if action in ("doing", "open") or action in work_view.TERMINAL:
+            check_predecessor(request, thread["events"][-1])
         elif overlay and action != "wait":
             raise ValueError
         if action == "done":

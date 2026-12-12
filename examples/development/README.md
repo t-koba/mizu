@@ -770,7 +770,7 @@ nothing here specially.
   are JSON strings: the stored selector (not a resolution) and snapshot
   binding (including binding revision and scope digest, possibly stale).
   `doing` with a `wait` is a held overlay: use the latest `event` as
-  `expected_event` and `rev` as `expected_rev` for resume or release. A read
+  `expected_event` and `rev` as `expected_rev` for resume, release or closure. A read
   reserves nothing. It rechecks historical bindings and done evidence as on
   retry. For `done`, it returns `completion_policy` and `proof` (SHA-256);
   inspect the full `body.proof_bundle` JSON string on that `work` queue
@@ -969,13 +969,13 @@ nothing here specially.
 
   No wait schedules a wake. Explicit `doing` (resume) or `open` (release)
   advances the revision and clears the wait without claiming resolution.
-  Only these two transitions can follow a doing wait. Both accept
-  `expected_event` (the latest receipt's 32-hex `event`), which must match
-  the current tail if supplied and **is required** for a doing wait: the
-  pre-wait revision alone cannot distinguish the two states.
-  A worker can close its `blocked` revision directly with `done` or `dropped`.
-  This clears the inline wait without proving resolution or taking a doing
-  slot. Read the block by event ID to inspect the original wait.
+  The worker may also close held `doing` or `blocked` work directly with
+  `done` or `dropped`, clearing the wait without proving resolution or
+  taking another slot. Read the predecessor by event ID to inspect the wait.
+  All four actions accept `expected_event` (the predecessor's 32-hex `event`).
+  It must match if supplied and **is required** for a doing wait, including
+  `done` and `dropped` retries: use the original wait event, not the terminal
+  receipt. The revision alone cannot distinguish a doing wait from its parent.
   From `doing`, `blocked` or `open`, `action="dropped"` requires `item`, the exact
   `expected_rev` and a nonblank `reason` with the same bounds. It accepts no
   `scope` and closes the item in one transition, preserving accepted scope

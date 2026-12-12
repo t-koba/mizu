@@ -781,12 +781,14 @@ class WorkWriterTests(DevelopmentWorkFixture):
         _seed, doing, _overlay, _view, stale_view = self._doing_with_wait_overlay(
             "stale-projection", "Stale projection")
         before = [row["id"] for row in self.messages()]
-        with self.assertRaisesRegex(
-                convert_work.ConversionError, "no longer the live tail"):
-            work_writer.append_transition(
-                self.project.kernel_queues, SCHEMA, previous=stale_view,
-                previous_event_id=doing["message"]["id"], expected_rev=2,
-                status="open", actor="worker", reason="Stale projection")
+        for append, fields in ((work_writer.append_transition, dict(status="open")),
+                               (work_writer.append_drop, {}),
+                               (work_writer.append_completion, dict(evidence={"statement": "checked"}))):
+            with self.subTest(append=append), self.assertRaisesRegex(
+                    convert_work.ConversionError, "no longer the live tail"):
+                append(self.project.kernel_queues, SCHEMA, previous=stale_view,
+                       previous_event_id=doing["message"]["id"], expected_rev=2,
+                       actor="worker", reason="Stale projection", **fields)
         self.assertEqual([row["id"] for row in self.messages()], before)
         current = work_view.project(self.messages(), SCHEMA)[0]
         self.assertEqual((current["rev"], current["status"]), (2, "doing"))
@@ -1791,8 +1793,9 @@ class WorkWriterTests(DevelopmentWorkFixture):
             actor="worker", idempotency_key="complete-att", title="Complete att",
             description="Complete att description", scope="Complete scope",
         )["record"]["work_item"]
+        wait = {"kind": "deadline", "at": "2036-01-01T00:00:00+00:00"}
         stored_doing = self.project.work_items.transition(
-            stored_seed["id"], expected_rev=1, status="doing", actor="worker")
+            stored_seed["id"], expected_rev=1, status="doing", actor="worker", wait=wait)
         stored_done = self.project.work_items.transition(
             stored_seed["id"], expected_rev=2, status="done", actor="worker",
             evidence=evidence)
@@ -1809,9 +1812,14 @@ class WorkWriterTests(DevelopmentWorkFixture):
             previous_event_id=seed["message"]["id"], expected_rev=1,
             status="doing", actor="worker", now=stored_doing["updated_at"])
         previous = work_view.project(self.messages(), SCHEMA)[0]
-        done = work_writer.append_completion(
+        overlay = work_writer.append_wait(
             self.project.kernel_queues, SCHEMA, previous=previous,
             previous_event_id=doing["message"]["id"], expected_rev=2,
+            actor="worker", wait=wait, now=stored_doing["updated_at"])
+        previous = work_view.project(self.messages(), SCHEMA)[0]
+        done = work_writer.append_completion(
+            self.project.kernel_queues, SCHEMA, previous=previous,
+            previous_event_id=overlay["message"]["id"], expected_rev=2,
             actor="worker", evidence=evidence, now=stored_done["updated_at"])
 
         expected_transition = convert_work.chain_body(
@@ -1825,9 +1833,9 @@ class WorkWriterTests(DevelopmentWorkFixture):
                          "proof_bundle": expected_completion["proof_bundle"]}
         self.assertEqual(done["message"]["body"], expected_body)
         self.assertEqual(done["message"]["author"], "role:worker")
-        self.assertEqual(done["message"]["refs"], [doing["message"]["id"]])
+        self.assertEqual(done["message"]["refs"], [overlay["message"]["id"]])
         self.assertEqual(done["proof"], expected_completion["proof"])
-        self.assertEqual(len(self.messages()), 3)
+        self.assertEqual(len(self.messages()), 4)
 
         rows = self.messages()
         view = work_view.project(rows, SCHEMA)[0]
@@ -1840,7 +1848,7 @@ class WorkWriterTests(DevelopmentWorkFixture):
 
         retry = work_writer.append_completion(
             self.project.kernel_queues, SCHEMA, previous=previous,
-            previous_event_id=doing["message"]["id"], expected_rev=2,
+            previous_event_id=overlay["message"]["id"], expected_rev=2,
             actor="worker", evidence=evidence,
             now="2036-01-01T00:00:00+00:00")
         self.assertEqual(retry["message"], done["message"])
@@ -2430,26 +2438,26 @@ class WorkWriterTests(DevelopmentWorkFixture):
         self.assertEqual(len(self.messages()), before)
 
     def test_drop_matches_store_and_replays_as_one_completion(self):
-        for suffix, state in (("open", None), ("doing", "doing"), ("blocked", "blocked")):
-            with self.subTest(state=state):
+        for suffix, state in (("open", None), ("doing", "doing"), ("wait", "doing"), ("blocked", "blocked")):
+            with self.subTest(state=suffix):
                 key = "drop-" + suffix
                 stored_seed = self.project.work_items.create(
                     actor="worker", idempotency_key=key, title="Drop title",
                     description="Drop description", scope="Drop scope",
                 )["record"]["work_item"]
+                wait = {"kind": "deadline", "at": "2035-01-01T00:00:00+00:00"}
                 stored_previous = stored_seed
                 stored_doing = None
                 if state in ("doing", "blocked"):
                     stored_doing = self.project.work_items.transition(
                         stored_seed["id"], expected_rev=1, status="doing",
-                        actor="worker", reason="Claimed")
+                        actor="worker", reason="Claimed", wait=wait if suffix == "wait" else None)
                     stored_previous = stored_doing
-                at = "2035-01-01T00:00:00+00:00"
                 if state == "blocked":
                     stored_previous = self.project.work_items.transition(
                         stored_seed["id"], expected_rev=stored_previous["rev"],
                         status="blocked", actor="worker", reason="blocked",
-                        wait={"kind": "deadline", "at": at})
+                        wait=wait)
                 reason = "No longer needed"
                 stored_drop = self.project.work_items.transition(
                     stored_seed["id"], expected_rev=stored_previous["rev"],
@@ -2474,17 +2482,17 @@ class WorkWriterTests(DevelopmentWorkFixture):
                         self.messages(), SCHEMA)
                         if view["item"] == stored_seed["id"])
                     event_id = doing["message"]["id"]
-                if state == "blocked":
-                    blocked = work_writer.append_blocked(
+                if suffix in ("blocked", "wait"):
+                    append = work_writer.append_wait if suffix == "wait" else work_writer.append_blocked
+                    waiting = append(
                         self.project.kernel_queues, SCHEMA, previous=previous,
                         previous_event_id=event_id, expected_rev=2,
-                        actor="worker", reason="blocked",
-                        wait={"kind": "deadline", "at": at},
+                        actor="worker", reason=stored_previous["reason"], wait=wait,
                         now=stored_previous["updated_at"])
                     previous = next(view for view in work_view.project(
                         self.messages(), SCHEMA)
                         if view["item"] == stored_seed["id"])
-                    event_id = blocked["message"]["id"]
+                    event_id = waiting["message"]["id"]
                 dropped = work_writer.append_drop(
                     self.project.kernel_queues, SCHEMA, previous=previous,
                     previous_event_id=event_id,
@@ -2510,7 +2518,7 @@ class WorkWriterTests(DevelopmentWorkFixture):
                 self.assertIsNone(view.get("wait"))
                 self.assertFalse(any(row["body"]["kind"] == "completion"
                                      for row in rows))
-                self.assertEqual(len(rows), {"open": 2, "doing": 3, "blocked": 4}[suffix])
+                self.assertEqual(len(rows), {"open": 2, "doing": 3, "wait": 4, "blocked": 4}[suffix])
 
                 retry = work_writer.append_drop(
                     self.project.kernel_queues, SCHEMA, previous=previous,
