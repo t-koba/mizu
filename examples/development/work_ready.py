@@ -645,7 +645,8 @@ def project_ready(catalog: dict, *, role: str, capacity_limit: int,
     """Project ready candidates with bounded, preparation-only wait evidence slices.
 
     ``local_report`` is for the installed driver: collect the entire bounded
-    selection and unknown waiter IDs for caller-side paging; never consult
+    selection, unknown waiter IDs and half-open deadline interval for
+    caller-side paging; never consult
     remote evidence providers. Both CI kinds share ci_budget for attempts
     against local_ci_due(row, wait, event), a trusted exact terminal reader.
 
@@ -976,6 +977,7 @@ def project_ready(catalog: dict, *, role: str, capacity_limit: int,
     doing_wait_outcomes = {"due": 0, "pending": 0}
 
     unknown = {}
+    latest_due = earliest_pending = None
 
     def record_wait_outcome(outcome, status):
         if local_report:
@@ -1036,11 +1038,15 @@ def project_ready(catalog: dict, *, role: str, capacity_limit: int,
                 unsupported += 1
                 continue
             if current_moment >= due_at:
+                if latest_due is None or due_at > latest_due:
+                    latest_due = due_at
                 record_wait_outcome("due", status)
                 due_row = dict(row)
                 due_row["wait"] = wait
                 select(due_row, key)
             else:
+                if earliest_pending is None or due_at < earliest_pending:
+                    earliest_pending = due_at
                 record_wait_outcome("pending", status)
             continue
         if isinstance(wait, dict) and wait.get("kind") == "code_change":
@@ -1337,7 +1343,10 @@ def project_ready(catalog: dict, *, role: str, capacity_limit: int,
     truncated = overflow > 0
     next_cursor = _cursor_token(rows[-1], role) if truncated and rows else None
     fallback = ordering_fallback_count > 0
-    return {**({"unknown": unknown} if local_report else {}),
+    local = {}
+    if local_report:
+        local = dict(unknown=unknown, deadline_window=[t and t.isoformat() for t in (latest_due, earliest_pending)])
+    return {**local,
             "items": rows, "total": total, "cursor": cursor,
             "next_cursor": next_cursor, "overflow_count": overflow,
             "truncated": truncated, "coverage_complete": unsupported == 0,

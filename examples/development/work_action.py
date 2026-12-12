@@ -557,7 +557,7 @@ def require_capacity(store, schema, actor, config, lookup, current):
 def ready_rows(store, schema, view, lookup, config, result):
     result.update(scope="catalog_advisory", coverage_complete=False, source_coverage_proved=False)
     if view["coverage_incomplete"]:
-        return []  # Even the number of occupied slots is uncertain.
+        return [], None  # Even the number of occupied slots is uncertain.
     policy = work_policy()
     current = None
     if any(entry["view"].get("wait", {}).get("kind") == "code_change" for entry in view["active"]):
@@ -585,7 +585,9 @@ def ready_rows(store, schema, view, lookup, config, result):
     rows = [dict(item=row["id"], kind="due" if "wait" in row else "ready", status=row["status"])
             for row in report["items"]]
     rows.extend(dict(item=item, kind="unknown", status=status) for item, status in report["unknown"].items())
-    return rows
+    reusable = report["coverage_complete"] and all(
+        entry["view"].get("wait", {}).get("kind") in (None, "deadline") for entry in view["active"])
+    return rows, report["deadline_window"] if reusable else None
 
 
 LIST_QUEUES = (work_view.QUEUE, *CATALOG_QUEUES)
@@ -603,15 +605,15 @@ def projection_key(store, schema, config, action):
                 raise Denied("Queue contains a message beyond its published head")
     # Bump the format version for changes to projection semantics.
     return hashlib.sha256(work_writer.canonical([
-        1, action, schema, repr(store.queues), capacity_limit(config, "worker"), heads, generations,
+        2, action, schema, repr(store.queues), capacity_limit(config, "worker"), heads, generations,
     ])).digest()
 
 
-def projection_bytes(key, pin, result, rows):
+def projection_bytes(key, pin, result, rows, window):
     # Fixed-width slots; bind each checksum to the header and absolute position.
     encoded = list(map(work_writer.canonical, rows))
     width = max(map(len, encoded))
-    header = work_writer.canonical([pin, result, len(rows), width])
+    header = work_writer.canonical([pin, result, len(rows), width, window])
     tag = hashlib.sha256(key + header).digest()
     data = bytearray(tag + header)
     for i, row in enumerate(encoded):
@@ -627,9 +629,14 @@ def projection_page(path, key, pin, start, size, budget):
             tag, header = f.read(32), f.readline(budget)
             if tag != hashlib.sha256(key + header).digest():
                 return None
-            saved, result, total, width = json.loads(header)
+            saved, result, total, width, (lower, upper) = json.loads(header)
             if saved != pin or start >= total or width > budget:
                 return None
+            if lower or upper:
+                moment = convert_work.timestamp(now(), "ready-work current_time")
+                if ((lower and moment < convert_work.timestamp(lower, "latest due"))
+                        or (upper and moment >= convert_work.timestamp(upper, "earliest pending"))):
+                    return None
             base = f.tell()
             if f.seek(0, 2) != base + total * (32 + width):
                 return None
@@ -641,7 +648,7 @@ def projection_page(path, key, pin, start, size, budget):
                     return None
                 rows.append(json.loads(slot))
             return result, rows, total
-    except (OSError, ValueError):
+    except (OSError, ValueError, convert_work.ConversionError):
         return None
 
 
@@ -687,8 +694,9 @@ def discover(store, schema, actor, request, snapshots, config):
                                    message_lookup=fact, include_tail_event=True, live_only=True)
     result = dict(scope="catalog_only", stale_count=len(view["stale"]), gap_count=len(view["incomplete"]))
     if action == "ready":
-        rows = ready_rows(store, schema, view, lookup, config, result)
+        rows, window = ready_rows(store, schema, view, lookup, config, result)
     else:
+        window = (None, None)
         rows = [dict(item=row["item"], kind=kind) for kind in ("active", "stale") for row in view[kind]]
         rows.extend(dict(item=row["item"], kind="incomplete", reason=row["reason"]) for row in view["incomplete"])
     # Pin only the visible projection, not mutable details behind exact reads.
@@ -697,9 +705,9 @@ def discover(store, schema, actor, request, snapshots, config):
         raise ValueError
     page = list_page(driver, visible, start, size, result, rows[start:start + size], len(rows))
     if ("next_cursor" in page and not lookup.consulted and not view["coverage_incomplete"]
-            and (action == "discover" or not any(entry["view"].get("wait") for entry in view["active"]))
+            and window is not None
             and key == projection_key(store, schema, config, action)):
-        atomic_write(path, projection_bytes(key, visible, result, rows))
+        atomic_write(path, projection_bytes(key, visible, result, rows, window))
     else:
         path.unlink(missing_ok=True)
     return page

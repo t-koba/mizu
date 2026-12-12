@@ -119,20 +119,25 @@ class WorkAction(DevelopmentWorkFixture):
         self.assertEqual((read["status"], read["event"]), ("dropped", stale["completion_event"]))
 
     def test_active_pages_replay_once(self):
-        self.install()
+        self.install(slots=2)
         items = [self.apply(**dict(CREATE, idempotency_key=str(i)))["item"] for i in range(8)]
-        for action in ("discover", "ready"):
-            with self.subTest(action=action), patch.object(
+        for action, pending in (("discover", False), ("ready", False), ("ready", True)):
+            if pending:
+                self.apply(action="doing", item=items[0], expected_rev=1)
+                self.apply(action="wait", item=items[0], expected_rev=2, deadline="2040-01-01T00:00:00Z")
+            with self.subTest(action=action, pending=pending), patch.object(
+                    work_action, "now", return_value="2039-01-01T00:00:00Z"), patch.object(
                     work_catalog, "project_thread", wraps=work_catalog.project_thread) as replay:
                 page = self.apply(action=action, limit=2)
                 cursor = page["next_cursor"]
+                self.assertEqual(replay.call_count, len(items))
                 seen = list(page["rows"])
                 while "next_cursor" in page:
                     page = self.apply(action=action, limit=2, cursor=page["next_cursor"])
-                    self.assertEqual(len(page["rows"]), 2)
+                    self.assertEqual(len(page["rows"]), 1 if pending and "next_cursor" not in page else 2)
+                    self.assertEqual(replay.call_count, len(items))
                     seen.extend(page["rows"])
-                self.assertCountEqual([row["item"] for row in seen], items)
-                self.assertEqual(replay.call_count, len(items))
+                self.assertCountEqual([row["item"] for row in seen], items[1:] if pending else items)
         # Removal mutates an existing sequence without advancing its head.
         candidate = work_catalog.catalog_id(items[0], work_writer._message_id(items[0]))
         self.project.kernel_queues.remove(candidate, work_catalog.WORKER)
@@ -167,7 +172,13 @@ class WorkAction(DevelopmentWorkFixture):
             self.assertEqual(self.apply(**request), expected)  # Discovery does not evaluate deadlines.
         with patch.object(work_action, "now", return_value="2039-01-01T00:00:00Z"):
             cursor = self.apply(action="ready", limit=1)["next_cursor"]
-        with patch.object(work_action, "now", return_value="2041-01-01T00:00:00Z"), self.assertRaises(ValueError):
+        with patch.object(work_action, "now", return_value="2040-01-01T00:00:00Z"):
+            with self.assertRaises(ValueError):
+                self.apply(action="ready", cursor=cursor)
+            cursor = self.apply(action="ready", limit=1)["next_cursor"]
+            with patch.object(work_catalog, "project_catalog", side_effect=AssertionError):
+                self.apply(action="ready", cursor=cursor)
+        with patch.object(work_action, "now", return_value="2039-01-01T00:00:00Z"), self.assertRaises(ValueError):
             self.apply(action="ready", cursor=cursor)
 
     def test_ready_pages(self):

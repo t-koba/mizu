@@ -766,13 +766,15 @@ nothing here specially.
   pages shrink to fit the driver byte budget. The first page always projects
   the live catalog. For complete projections without snapshot reads,
   positive message lookups or extra queue queries (and for `ready`, no
-  active waits), the driver can save one
+  active waits other than deadlines), the driver can save one
   disposable `work-<action>.page` per action in the trusted project root.
   It atomically replaces this linear-size file or discards it on a new
   successful projection. Continuations recheck grants, schema, declarations,
   capacity and queue state under the queue lock (all declared heads because
   absent abort IDs are global, plus work/catalog mutation generations), then
   seek to just the requested checksummed slots. Pending mutations block reads.
+  `ready` reuse also requires the clock to remain at or after the latest due
+  deadline and before the earliest pending deadline, where present.
   A missing or damaged page, changed inputs or dynamic evidence requires full
   replay; N pages can still cost N projections. Prefer the default page size.
   Pass `next_cursor` back as
