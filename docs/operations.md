@@ -673,7 +673,7 @@ proposal observation whose head matches the receipt branch and published SHA;
 it pins both repo/ref/SHA endpoints. A partial page or a changed endpoint never
 registers or releases the wait. Only a complete enumeration that observes the
 same proposal in state `merged` records the immutable, external-untrusted
-shared evidence for that blocked revision. The holder receives an `ack_token` (full token shown; a unique per-unit prefix of at least 4 lowercase-hex characters may select it)
+shared evidence for that blocked revision. The holder receives an `ack_token`
 in `wait_events`; an explicit `finish.ack_events` selection consumes it after a
 successful unit. Observing the merge and acknowledging it never change the work
 item's status or holder.
@@ -789,10 +789,9 @@ indexes. Writers wait for the audit.
   restore. These are current exact receipt counts, not lifetime totals across
   subscription settings. The role-effective `work_item_events_limit` bounds terminal delivery (a role
   override when set, else the project `[limits]` default). Delivered terminal
-  work-item rows carry `ack_token` (full token always shown; a unique lowercase-hex prefix of at least 4 characters, e.g. the first 8, may be used as a short handle with per-unit uniqueness); select only handled rows in
+  work-item rows carry `ack_token`; select only handled rows in
   `finish.ack_events`. Finishing alone acknowledges none. Unselected rows replay
-  oldest-first; the batch limit bounds prompt size, not handling. CI waits
-  sharing `wait_events` have no token and retain their current behavior.
+  oldest-first; the batch limit bounds prompt size, not handling.
   The 10-ID samples here are display bounds on a read-only diagnostic, not
   dispatch batches. Open, closed and event-delivery pages are
   individually bounded to 1 MiB (whole document at most 3 MiB plus field names).
@@ -892,7 +891,7 @@ declared check's start, its completion and the derived job time, so the
 wall time of the wait is readable from the durable record; the times stay
 external-untrusted and the product recomputes the job time itself. Neither changes work-item status. Missing/pending/ambiguous
 checks remain unresolved even if the branch has moved. Select the delivered
-exact `ack_token` (or its unique per-unit prefix of at least 4 lowercase-hex characters) in `finish.ack_events` to acknowledge handling at successful
+exact `ack_handle` or `ack_token` in `finish.ack_events` to acknowledge handling at successful
 finish; omitted tokens replay. The repository's `finish` path acknowledges
 the exact already-delivered event from its frozen role/token/record-digest
 manifest, even if the waiter's revision, holder or wait changes; current source

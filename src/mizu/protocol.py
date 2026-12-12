@@ -264,7 +264,7 @@ def finish_definition(outcomes: tuple[str, ...], *, review_verdict: bool = True,
         + _writer_continuation_contract(outcomes, config, role)
         + "\n\nUse release_checks to cancel obsolete check subscriptions on a successful finish; "
         "other subscribers are unaffected. "
-        "ack_events requires unique ack_tokens delivered to this role in this unit (exact 64-character tokens or unique lowercase-hex prefixes of at least 4 characters, e.g. the first 8 characters; ambiguous or unknown handles fail without guessing); invalid selections fail "
+        "ack_events requires unique ack_tokens delivered to this role in this unit (use exact 16-hex ack_handle or full 64-hex ack_token, never prefixes); invalid selections fail "
         "before intent. Omitted events stay pending; omitted queue messages remain unacknowledged.\n\n"
         "CI/proposal waits: success records receipts only for selected tokens; bounds and check waits suppress "
         "receipts. Acknowledgement checks frozen record digests, not later item changes, and never transitions "
@@ -283,7 +283,7 @@ def finish_definition(outcomes: tuple[str, ...], *, review_verdict: bool = True,
         "wait_for_check": {**text(64), "description": (
             "Selects a check job owned by this unit; requires check_job.")},
         "release_checks": array(text(64), 32),
-        "ack_events": array({"type": "string", "minLength": 4, "maxLength": 64, "pattern": "^[0-9a-f]{4,64}$"}, 512),
+        "ack_events": array(text(64), 512),
         "wait_seconds": {"type": "integer", "minimum": 1, "maximum": MAX_WAIT_SECONDS,
                          "description": _wait_deadline_fact(config, role, field=True)},
         "next_step": {**text(4096), "minLength": 1,

@@ -12,6 +12,7 @@ import time
 
 from support import Fixture, ScriptDriver
 from mizu import held_fact_events as routing
+from mizu.shared_records import ack_handle
 from mizu.config import DEFAULT_EVENT_WAKE_KINDS, EVENT_WAKE_KINDS, load
 from mizu.errors import ConfigError, Denied, LimitExceeded
 from mizu.fs import canonical, digest, read_json, write_json
@@ -310,7 +311,9 @@ class HeldFactRoutingTests(Fixture):
         def work(ctx, prompt, *_):
             seen.extend(ctx.held_fact_events)
             opening = json.loads(prompt)
-            self.assertEqual(opening["held_fact_events"], ctx.held_fact_events)
+            expected = [{**row, "ack_handle": ack_handle(ctx, row["ack_token"])}
+                        for row in ctx.held_fact_events]
+            self.assertEqual(opening["held_fact_events"], expected)
             ctx.handle("finish", {"outcome": "wait", "summary": "Handled the verdict", "state": "Handled the verdict",
                                   "ack_events": [ctx.held_fact_events[0]["ack_token"]]})
 
@@ -539,7 +542,9 @@ class HeldSnapshotFactDispatchTests(Fixture):
 
         def work(ctx, prompt, *_):
             seen.extend(ctx.held_fact_events)
-            self.assertEqual(json.loads(prompt)["held_fact_events"], ctx.held_fact_events)
+            expected = [{**row, "ack_handle": ack_handle(ctx, row["ack_token"])}
+                        for row in ctx.held_fact_events]
+            self.assertEqual(json.loads(prompt)["held_fact_events"], expected)
             ctx.handle("finish", {"outcome": "wait", "summary": "Handled the fact",
                                   "state": "Handled the fact",
                                   "ack_events": [ctx.held_fact_events[0]["ack_token"]]})

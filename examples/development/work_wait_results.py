@@ -355,7 +355,7 @@ def read_current_results(queue_query: Callable[[dict], dict], message_read: Call
     results = []
     for candidate, detail in pairs:
         delivery = message_read(candidate["id"])
-        if (not isinstance(delivery, dict) or set(delivery) != _MESSAGE_FIELDS | {"ack_token"}
+        if (not isinstance(delivery, dict) or set(delivery) != _MESSAGE_FIELDS | {"ack_token", "ack_handle"}
                 or "removed" in delivery
                 or any(delivery.get(key) != value for key, value in candidate.items())):
             raise ValueError("exact wait result delivery is unavailable or differs from the query")

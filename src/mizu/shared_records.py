@@ -35,6 +35,7 @@ is safe, and callers must not interpret a failed call as a complete batch.
 from __future__ import annotations
 
 import datetime as dt
+import json
 import os
 import re
 import stat
@@ -161,6 +162,17 @@ class Delivery:
     record_id: str
     record_digest: str
     ack_token: str
+
+
+def wait_page_bytes(events) -> int:
+    # Account for the fixed-width display aliases before the run is known.
+    rows = [{**event, "ack_handle": "0" * 16} for event in events]
+    return len(json.dumps({"wait_events": rows}, ensure_ascii=True).encode("utf-8"))
+
+
+def ack_handle(context, token: str) -> str:
+    """Display alias only; durable bindings always use the full token."""
+    return digest(canonical(["ack-handle-v1", context.run_dir.name, context.role.name, token]))[:16]
 
 
 def _token(role: str, record_id: str, record_digest: str) -> str:
@@ -447,6 +459,19 @@ class SharedRecords:
                 raise Denied("Invalid frozen shared record manifest")
             allowed[entry.ack_token] = entry
         return allowed
+
+    def selected(self, context, manifest, tokens, family):
+        """Validate frozen envelopes, not current waiter/source eligibility."""
+        allowed = self._manifest(context.role.name, manifest)
+        if len(set(tokens)) != len(tokens) or any(token not in allowed for token in tokens):
+            raise Denied(f"{family} token is not in this unit's manifest")
+        entries = [allowed[token] for token in tokens]
+        for entry in entries:
+            try:
+                self.received(context.role.name, entry.record_id, entry.record_digest)
+            except Denied as exc:
+                raise Denied(f"{family} ack_handle {ack_handle(context, entry.ack_token)}: {exc}") from exc
+        return entries
 
     def received(self, role: str, record_id: str, record_digest: str) -> bool:
         """Check exact receipt; unsafe/corrupt data raises, never counts as ack."""

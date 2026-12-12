@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import contextlib
 import heapq
-import json
 import os
 import uuid
 from dataclasses import asdict
@@ -22,7 +21,7 @@ from .errors import Busy, ConfigError, Denied, LimitExceeded, MissingPublication
 from .fs import (DIGEST, MAX_FRAME, PREVIEW_BYTES, canonical, digest, identifier, loads_finite, lock,
                  mkdir, reuse_owned_locks, safe_read, sync_dir, touch_directory, write_json)
 from .fs import now as observed_now
-from .shared_records import RECORD_BYTES, RECEIPT_BYTES, Delivery, KindPolicy, SharedRecords, _token
+from .shared_records import RECORD_BYTES, RECEIPT_BYTES, Delivery, KindPolicy, SharedRecords, _token, wait_page_bytes as _page_bytes
 from .publication import Publication, SHA
 from .snapshot import SnapshotNotDescendant, SnapshotProofWindow
 from .vcs import _reject_terminal_controls, parse_status_checks
@@ -1024,14 +1023,6 @@ def _shared_ack_corrupt(store, item):
     return False
 
 
-def _page_bytes(events) -> int:
-    # Actual prompt serialization for the wait_events contribution, not
-    # canonical list framing. prompt_for uses json.dumps with the default
-    # ensure_ascii=True, so emoji and framing measure larger here than in
-    # canonical bytes; the generic 1 MiB frame is the only aggregate bound.
-    return len(json.dumps({"wait_events": events}, ensure_ascii=True).encode("utf-8"))
-
-
 def _shared_page(store, role, *, limit=10, persist):
     identifier(role)
     if type(limit) is not int or not 1 <= limit <= 100:
@@ -1084,16 +1075,7 @@ def delivery(store, role, *, limit=10):
 
 def _selected(context, tokens):
     shared = shared_store(context.project.work_items)
-    allowed = shared._manifest(context.role.name, context.ci_wait_manifest)
-    if len(set(tokens)) != len(tokens) or any(token not in allowed for token in tokens):
-        raise Denied("CI token is not in this unit's manifest")
-    selected = [allowed[token] for token in tokens]
-    # Acknowledgement records receipt of the exact host-delivered envelope.
-    # Current waiter/source checks belong to resolution and new-delivery paths,
-    # not to settlement after the holder has acted on this event.
-    for entry in selected:
-        shared.received(context.role.name, entry.record_id, entry.record_digest)
-    return shared, selected
+    return shared, shared.selected(context, context.ci_wait_manifest, tokens, "CI")
 
 
 def validate_selection(context, tokens):

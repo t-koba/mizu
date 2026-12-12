@@ -409,9 +409,10 @@ class ProposalWaitTests(Fixture):
         def finish(ctx, prompt, profile=None):
             rows = [e for e in json.loads(prompt)["wait_events"]
                     if e["kind"] == "proposal_merged"]
+            handle = rows[0].pop("ack_handle")
             self.assertEqual(rows, before)
             ctx.handle("finish", {"outcome": "wait", "summary": "Observed exact merge",
-                                  "ack_events": [rows[0]["ack_token"]]})
+                                  "ack_events": [handle]})
 
         def fail_result(path, value, **kwargs):
             if path.name == "result.json" and value.get("status") == "completed":

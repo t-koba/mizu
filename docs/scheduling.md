@@ -1025,14 +1025,13 @@ a new decision. Terminal work items are the only subscribed ledger route:
 `work_item_events` selects `done`/`dropped` rows and `work_item_sources`
 selects `own` (items this role created) or `any` (every matching item), for both
 `_role_events_due` readiness and the dispatch page. Structured due-wait rows
-carry exact registration identities and role/source/payload-bound `ack_token`s (full tokens always shown; a unique per-unit prefix of at least 4 lowercase-hex characters may select one)
+carry exact registration identities and role/source/payload-bound `ack_token`s
 in full/delta prompts. Only handled tokens explicitly selected in
 `finish.ack_events` are consumed/receipted after durable successful result and
 writer publication; unselected rows replay oldest-first, and a re-registration
 survives selection of the prior identity. Progress records keep a constant
 `obligations_digest` (the digest of an empty identity list) for schema
-continuity; there are no delivered obligation rows. CI waits sharing
-`wait_events` have no token and keep their existing acknowledgement behavior.
+continuity; there are no delivered obligation rows.
 See [the receipt contract](configuration.md) for bounds and failure behavior.
 
 CI-wake default: `ci_wake` defaults to true for `write` roles and false

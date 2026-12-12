@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import datetime as dt
-import re
 
 from . import (check_jobs, ci_waits, failure_events, held_fact_events,
                proposal_waits, reviews, work_item_events)
@@ -10,6 +9,7 @@ from .config import FINISH_OUTCOMES, outcome_effects, role_progress_signals
 from .errors import Busy, Denied, LimitExceeded
 from .fs import DIGEST, canonical, digest, now, write_json
 from .protocol import _writer_continuation_contract
+from .shared_records import ack_handle
 from .snapshot import (MAX_READY_INVENTORY_BYTES, PROGRESS_SIGNALS,
                        validate_next_step, validate_progress)
 from .work_items import MAX_OPEN_PAGE_ROWS
@@ -26,74 +26,42 @@ _NO_OBLIGATIONS_DIGEST = digest(canonical([]))
 _READY_WORK_UNSET: object = object()
 
 
-#: Minimum handle characters for an ack_events prefix. Full tokens are 64
-#: lowercase hex; any unique prefix of at least this length resolves within
-#: the unit's delivered manifest. Uniqueness is per-unit: a handle must match
-#: exactly one delivered token in this unit, never a global token.
-ACK_HANDLE_MIN_CHARS = 4
-#: Maximum entries and characters mirror the finish schema bounds.
-ACK_HANDLE_MAX_CHARS = 64
-ACK_EVENTS_MAX_ENTRIES = 512
-_HANDLE_RE = re.compile(r"[0-9a-f]{4,64}\Z")
-
-
-def _resolve_ack_handles(handles: list, delivered) -> list[str]:
-    """Resolve exact tokens or unique per-unit prefixes to full tokens.
-
-    Uniqueness is scoped to ``delivered``: the set of full ack_tokens handed
-    to this role in this unit. A handle matching zero delivered tokens is
-    unknown (stale, foreign-role, or foreign-unit); matching more than one
-    is ambiguous and refused without guessing. Returns the full tokens in
-    input order; raises Denied without side effects.
-    """
-    if not isinstance(handles, list):
-        raise Denied(
-            "ack_events must select unique event tokens delivered to this role in this unit: expected a list of handles")
-    if len(handles) > ACK_EVENTS_MAX_ENTRIES:
-        raise Denied(
-            "ack_events must select at most 512 unique event tokens delivered to this role in this unit")
-    delivered_set = set(delivered)
-    resolved: list[str] = []
-    for index, handle in enumerate(handles):
-        if not isinstance(handle, str):
-            raise Denied(
-                "ack_events must select unique event tokens delivered to this role in this unit: "
-                f"entry at index {index} must be a string handle")
-        if len(handle) > ACK_HANDLE_MAX_CHARS:
-            raise Denied(
-                "ack_events must select unique event tokens delivered to this role in this unit: "
-                f"handle {handle!r} exceeds 64 characters")
-        if len(handle) < ACK_HANDLE_MIN_CHARS:
-            raise Denied(
-                "ack_events must select unique event tokens delivered to this role in this unit: "
-                f"handle {handle!r} is too short; provide at least 4 characters")
-        if _HANDLE_RE.fullmatch(handle) is None:
-            raise Denied(
-                "ack_events must select unique event tokens delivered to this role in this unit: "
-                f"handle {handle!r} is not a lowercase hex prefix of 4-64 characters")
-        matches = [token for token in delivered_set if token.startswith(handle)]
-        if not matches:
-            raise Denied(
-                "ack_events must select unique event tokens delivered to this role in this unit: "
-                f"handle {handle!r} matches 0 delivered tokens")
-        if len(matches) > 1:
-            raise Denied(
-                "ack_events must select unique event tokens delivered to this role in this unit: "
-                f"handle {handle!r} matches {len(matches)} delivered tokens; provide a longer unique prefix")
-        resolved.append(matches[0])
-    if len(set(resolved)) != len(resolved):
-        seen: dict[str, str] = {}
-        for handle, full in zip(handles, resolved):
-            if full in seen:
-                raise Denied(
-                    f"ack_events handles {seen[full]!r} and {handle!r} resolve to the same delivered token; "
-                    "ack_events must select unique event tokens delivered to this role in this unit")
-            seen[full] = handle
-        raise Denied(
-            "ack_events must select unique event tokens delivered to this role in this unit: "
-            "duplicate selection resolves to the same delivered token")
+def _resolve_ack_handles(context, selections, delivered) -> list[str]:
+    """Resolve against this delivery only, before any intent or settlement."""
+    requirement = "ack_events must select unique event tokens delivered to this role in this unit"
+    if not isinstance(selections, list) or len(selections) > 512:
+        raise Denied(f"{requirement}: expected a list of at most 512 entries")
+    aliases = {}
+    if any(isinstance(value, str) and len(value) == 16 for value in selections):
+        for token in delivered:
+            handle = ack_handle(context, token)
+            aliases[handle] = None if handle in aliases else token
+    resolved = []
+    unknown, ambiguous, duplicates = [], [], set()
+    first = {}
+    for index, value in enumerate(selections):
+        if not isinstance(value, str) or len(value) not in (16, 64):
+            unknown.append(index)
+            continue
+        if value in delivered:
+            token = value
+        elif value not in aliases:
+            unknown.append(index)
+            continue
+        elif (token := aliases[value]) is None:
+            ambiguous.append(index)
+            continue
+        if token in first:
+            duplicates.update((first[token], index))
+        else:
+            first[token] = index
+        resolved.append(token)
+    issues = [f"{kind} {indices}" for kind, indices in (
+        ("unknown", unknown), ("ambiguous (use full tokens)", ambiguous),
+        ("duplicate", sorted(duplicates))) if indices]
+    if issues:
+        raise Denied(f"{requirement}; zero-based indices: " + "; ".join(issues))
     return resolved
-
 
 
 def _progress_input_unchanged(previous: dict, signals: dict,
@@ -410,13 +378,9 @@ class ContextFinishMixin:
         proposal_tokens = {entry.ack_token for entry in self.proposal_wait_manifest}
         delivered = (terminal.keys() | routed_failures.keys() | held_facts.keys()
                      | ci_tokens | proposal_tokens | self.message_acks.delivered)
-        # Resolve exact tokens or unique per-unit prefixes before any
-        # settlement: ambiguous or unknown handles fail atomically with no
-        # acknowledgement. Resolved full tokens rewrite the args so upstream
-        # settlement keeps exact tokens.
-        tokens = _resolve_ack_handles(raw_handles, delivered)
+        tokens = _resolve_ack_handles(self, raw_handles, delivered)
         if "ack_events" in args:
-            args = {**args, "ack_events": list(tokens)}
+            args = {**args, "ack_events": tokens}
         selected_ci = [token for token in tokens if token in ci_tokens]
         if selected_ci:
             ci_waits.validate_selection(self, selected_ci)

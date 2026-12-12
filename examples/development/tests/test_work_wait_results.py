@@ -254,7 +254,7 @@ class DeclaredWaitResults(unittest.TestCase):
 
     def delivery_reader(self):
         handoffs = UnitHandoffs()
-        context = SimpleNamespace(config=SimpleNamespace(queues=self.queues), role=SimpleNamespace(name="worker"))
+        context = SimpleNamespace(run_dir=Path("unit"), config=SimpleNamespace(queues=self.queues), role=SimpleNamespace(name="worker"))
 
         def read(identifier):
             message = self.store.message(identifier, WORKER, unit="replay-results")
@@ -298,6 +298,7 @@ class DeclaredWaitResults(unittest.TestCase):
         for (message, detail), row in zip(results, reversed(live), strict=True):
             binding = Source(QUEUE, row["id"], digest(canonical(row["body"])),
                              digest(canonical(row["refs"])), ACK_QUEUE)
+            self.assertRegex(message.pop("ack_handle"), r"^[0-9a-f]{16}$")
             self.assertEqual(message, {**row, "ack_token": binding.token("worker")})
             self.assertIn(message["ack_token"], handoffs.delivered)
             self.assertTrue(self.store.delivered(QUEUE, row["seq"], WORKER))

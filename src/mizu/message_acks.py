@@ -4,7 +4,7 @@ from dataclasses import asdict, dataclass
 from .errors import Denied
 from .fs import canonical, digest
 from .kernel.queues import NAME, ExpectedReferenceUnavailable, _DIGEST, _id, allows
-from .shared_records import MANIFEST_ROWS
+from .shared_records import MANIFEST_ROWS, ack_handle
 
 READS = frozenset({"queue_read", "message_read", "message_refs"})
 
@@ -99,6 +99,7 @@ class UnitHandoffs:
             return
         offered[token] = source
         message["ack_token"] = token
+        message["ack_handle"] = ack_handle(context, token)
 
     @staticmethod
     def _opening_messages(queues):

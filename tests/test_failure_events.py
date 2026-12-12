@@ -307,7 +307,7 @@ class FailureEventRoutingTests(Fixture):
             seen.append(json.loads(prompt)["failure_events"])
             context.handle("finish", {"outcome": "wait", "summary": "Observed a failure",
                                       "state": "Next: watch for another failure",
-                                      "ack_events": [seen[0][0]["ack_token"]]})
+                                      "ack_events": [seen[0][0]["ack_handle"]]})
 
         engine = Engine(self.config, driver=ScriptDriver(dispose))
         self.assertEqual(engine.run(self.project, "reviewer")["status"], "completed")

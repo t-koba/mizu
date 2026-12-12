@@ -8,6 +8,7 @@ from test_ci_waits import CiWaitFixture, SHA
 from test_host_records import DECLARATION, KIND
 from support import ScriptDriver, forget_ledger
 from mizu import ci_waits, host_records, protocol, shared_records
+from mizu.shared_records import ack_handle
 from mizu.config import load
 from mizu.errors import ConfigError, Denied, LimitExceeded
 from mizu.fs import MAX_FRAME, PREVIEW_BYTES, canonical, digest
@@ -255,8 +256,10 @@ class SharedCiWaitTests(CiWaitFixture):
         raw = record.read_bytes()
         record.write_bytes(b'not json')
         self.assertEqual([e["work_item"] for e in self.pending()], [b["id"]])
-        with self.assertRaises(Denied):
-            self.complete(context, [entry.ack_token for entry in entries.values()])
+        with self.assertRaisesRegex(Denied, ack_handle(context, entries[a["id"]].ack_token)):
+            context._op_finish({"outcome": "wait", "summary": "CI handled", "state": "Next step",
+                                "ack_events": [entry.ack_token for entry in entries.values()]})
+        self.assertIsNone(context.finished)
         self.assertEqual(record.read_bytes(), b'not json')
         record.write_bytes(raw)
         receipt = self.store.root / shared._receipt_name("worker", entries[a["id"]].record_id)
@@ -479,7 +482,7 @@ class SharedCiWaitTests(CiWaitFixture):
         def selected(context, prompt, profile):
             event = json.loads(prompt)["wait_events"][0]
             context.handle("finish", {"outcome": "wait", "summary": "CI inspected", "state": "Next step",
-                                      "ack_events": [event["ack_token"]]})
+                                      "ack_events": [event["ack_handle"]]})
             self.assertEqual(self.receipts(), [])  # intent alone is not completion
         engine.driver = ScriptDriver(selected)
         result = engine.run(self.project, "reviewer")
@@ -501,7 +504,9 @@ class SharedCiWaitTests(CiWaitFixture):
         for render in (prompt_for, prompt_delta_for):
             self.assertNotIn("wait_delivery", json.loads(render(empty)))
             opening = json.loads(render(mixed))
-            self.assertEqual(opening["wait_events"], mixed.wait_events)
+            expected = [{**row, "ack_handle": ack_handle(mixed, row["ack_token"])}
+                        for row in mixed.wait_events]
+            self.assertEqual(opening["wait_events"], expected)
             self.assertEqual(opening["wait_delivery"],
                              {"sources": ["ci", "proposal"], "trust": "external-untrusted"})
             self.assertNotIn("ci_wait_delivery", opening)

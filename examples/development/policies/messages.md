@@ -1030,7 +1030,7 @@ or `--outside-fact-resolution-plan`.
 
 When handling a result by resolving a wait, the worker must write the
 resolution transition referencing that exact result before selecting the
-result's delivered `ack_token` in `mizu_finish.ack_events`. A result handled
+result's `ack_handle` or full `ack_token` in `mizu_finish.ack_events`. A result handled
 without a resolution (for example, a publication notice) needs no transition.
 Seeing or querying a result, hitting a harness bound, or waiting for a
 check is not an acknowledgement; a successful `blocked` finish acknowledges its

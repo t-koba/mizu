@@ -11,6 +11,7 @@ from mizu.kernel import parse_queues
 from mizu.project import Project
 from mizu.runtime import Engine
 from mizu.storage import prune
+from mizu.shared_records import ack_handle
 
 ACTOR = "role:worker"
 ACK_SCHEMA = {
@@ -63,6 +64,36 @@ class MessageAckTests(Fixture):
         # Host-authored acks credit the host on append, so an undelivered
         # read would skip them; page history explicitly. Delivery is not ack.
         return self.store.read("handled", "host", cursor=0)["messages"]
+
+    def test_issued_handles_refuse_mixed_batch_then_settle_exact_tokens(self):
+        sources = [self.seed(str(i)) for i in range(10)]
+
+        def act(ctx, prompt, *_):
+            rows = next(q["messages"] for q in json.loads(prompt)["queues"] if q["queue"] == "source")
+            rows.extend(ctx.handle("message_read", {"id": src["id"]}) for src in sources[len(rows):])
+            tokens = [row["ack_token"] for row in rows]
+            handles = [row["ack_handle"] for row in rows]
+            self.assertEqual(tokens, list(map(token, sources)))
+            self.assertEqual(len(set(handles)), 10)
+            for handle in handles:
+                self.assertRegex(handle, r"^[0-9a-f]{16}$")
+            other_role = dataclasses.replace(ctx.role, name="searcher")
+            with patch.object(ctx, "role", other_role):
+                foreign = ack_handle(ctx, tokens[0])
+            stale = self.context().handle("message_read", {"id": sources[0]["id"]})["ack_handle"]
+            bad = [handles[0], stale, foreign, tokens[0], tokens[1][:16], handles[2], handles[2], tokens[3][:4]]
+            with self.assertRaises(Denied) as error:
+                ctx.handle("finish", dict(FINISH, ack_events=bad))
+            self.assertIn("unknown [1, 2, 4, 7]", str(error.exception))
+            self.assertIn("duplicate [0, 3, 5, 6]", str(error.exception))
+            self.assertIsNone(ctx.finished)
+            self.assertFalse((ctx.run_dir / "finish-intent.json").exists())
+            self.assertEqual(self.acks(), [])
+            ctx.handle("finish", dict(FINISH, ack_events=handles))
+            self.assertEqual(ctx.finished["ack_events"], tokens)
+
+        self.assertEqual(self.run_role(act)["status"], "completed")
+        self.assertCountEqual([row["body"]["ack_token"] for row in self.acks()], map(token, sources))
 
     def test_visible_sources_only_and_exact_binding(self):
         ctx = self.context()
@@ -134,7 +165,7 @@ class MessageAckTests(Fixture):
             self.assertEqual(self.acks(), [])
             events = prompt["work_item_events"]
             self.assertEqual(len(events), 1)
-            ctx.handle("finish", dict(FINISH, ack_events=[read["ack_token"], events[0]["ack_token"]]))
+            ctx.handle("finish", dict(FINISH, ack_events=[read["ack_handle"], events[0]["ack_handle"]]))
             self.assertEqual(self.acks(), [])
 
         result = self.run_role(act)

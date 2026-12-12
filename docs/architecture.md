@@ -736,7 +736,7 @@ project roles are seeded at project start or settings refresh from validated
 terminal history and exact receipts. Per-role exact
 terminal-identity receipts live outside the immutable work-item records and
 outside decision timestamp cursors. Each delivered terminal row has a
-role/payload-bound `ack_token` (full token shown; exact token or unique per-unit prefix of at least 4 lowercase-hex characters selects it); only the tokens explicitly selected in
+role/payload-bound `ack_token`; only the tokens explicitly selected in
 `finish.ack_events` are acknowledged after a durable successful result and,
 for writers, publication. Empty/omitted selections acknowledge none, regardless
 of outcome or check wait. Tokens are validated before finish intent and never

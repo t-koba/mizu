@@ -149,7 +149,13 @@ message must have been returned across pages. The tracker retains at most
 and accepts at most 1,024 disjoint byte ranges per cursor; re-read the message
 or follow contiguous pages if needed.
 
-Select unique handled tokens in `finish.ack_events`: exact 64-character `ack_token`s or unique lowercase-hex prefixes of at least 4 characters (e.g. the first 8 characters shown alongside each full token). Handle uniqueness is per-unit: a prefix must match exactly one token delivered to this role in this unit; ambiguous or unknown handles are refused without guessing, and the full token is still displayed. A token alone is not
+Each actionable delivery includes its full `ack_token` (64 hex) and an opaque
+`ack_handle` (16 hex) derived from the run, authenticated role and token.
+In `finish.ack_events`, select up to 512 handled events by either exact value,
+never by prefix. Only deliveries to this role in this unit qualify. Unknown,
+ambiguous or duplicate selections refuse the entire finish before intent;
+correct the reported zero-based indices and retry, using full tokens for any
+handle collisions. Settlement uses only full tokens. A token alone is not
 proof of delivery; it must match the current unit's handoff. Omitted tokens
 are not acknowledged, and neither failure, a harness bound, nor joining a
 check appends an acknowledgement. A successfully handled `blocked` finish

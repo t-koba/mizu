@@ -178,6 +178,7 @@ def _fit_queues_to_driver_cap(context, driver, decoded, prompt):
                 if "ack_token" in slot:
                     before = size(slot)
                     slot.pop("ack_token", None)
+                    slot.pop("ack_handle", None)
                     current += size(slot) - before
                     # Bodyless rows keep no delivery credit; their stale field
                     # is stripped without retiring a candidate that another
@@ -232,6 +233,7 @@ def _fit_queues_to_driver_cap(context, driver, decoded, prompt):
                 if "ack_token" in message:
                     before = size(message)
                     message.pop("ack_token", None)
+                    message.pop("ack_handle", None)
                     current_bytes += size(message) - before
                     # Stale fields on bodyless rows are stripped without
                     # retiring a candidate still used by a bodyful row.
@@ -241,6 +243,7 @@ def _fit_queues_to_driver_cap(context, driver, decoded, prompt):
             if "ack_token" in message:
                 before_stale = size(message)
                 message.pop("ack_token", None)
+                message.pop("ack_handle", None)
                 current_bytes += size(message) - before_stale
             before = size(message)
             handoffs.project(context, message, active)

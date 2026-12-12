@@ -60,6 +60,7 @@ class CappedDriver(ScriptDriver):
             for index, message in enumerate(reversed(queue_facts.prompt_budget_slots(target))):
                 if index < self.keep:
                     message["ack_token"] = token(message)
+                    message["ack_handle"] = "0" * 16
                 else:
                     queue_facts.omit_body_for_prompt_budget(message)
             self.queue_bytes = size(target)
@@ -551,7 +552,7 @@ class PromptBudgetTrimTests(QueuePromptBudgetFixture):
         # Leave room for the pending message's acknowledgement token and
         # operator exact-ID stub, but not its preview.
         cap = len(prompt.encode("utf-8")) - 500
-        context = SimpleNamespace(config=self.config,
+        context = SimpleNamespace(run_dir=self.project.root, config=self.config,
                                   role=SimpleNamespace(name="worker"),
                                   message_acks=UnitHandoffs())
         fitted, tokens = _fit_queues_to_driver_cap(context, CappedDriver(cap=cap),
@@ -574,7 +575,7 @@ class PromptBudgetTrimTests(QueuePromptBudgetFixture):
         prompt = json.dumps(decoded, ensure_ascii=False)
         cap = len(prompt.encode("utf-8")) - 50
         handoffs = UnitHandoffs()
-        context = SimpleNamespace(config=self.config,
+        context = SimpleNamespace(run_dir=self.project.root, config=self.config,
                                   role=SimpleNamespace(name="worker"),
                                   message_acks=handoffs)
         fitted, tokens = _fit_queues_to_driver_cap(context, CappedDriver(cap=cap),
@@ -601,7 +602,7 @@ class PromptBudgetTrimTests(QueuePromptBudgetFixture):
             for index in range(4)
         })
         config = dataclasses.replace(self.config, queues=queue_decls)
-        context = SimpleNamespace(config=config,
+        context = SimpleNamespace(run_dir=self.project.root, config=config,
                                   role=SimpleNamespace(name="worker"),
                                   message_acks=handoffs)
         newer_at = "2026-01-02T00:00:00+00:00"
@@ -629,7 +630,7 @@ class PromptBudgetTrimTests(QueuePromptBudgetFixture):
 
         preview_opening = fresh_opening()
         preview_handoffs = UnitHandoffs()
-        preview_context = SimpleNamespace(config=config,
+        preview_context = SimpleNamespace(run_dir=self.project.root, config=config,
                                           role=SimpleNamespace(name="worker"),
                                           message_acks=preview_handoffs)
         preview_handoffs.preview_opening(preview_context, preview_opening)
@@ -675,7 +676,7 @@ class PromptBudgetTrimTests(QueuePromptBudgetFixture):
         # bodies sit between the ref and top-level candidates in trim order.
         import copy
         handoffs = UnitHandoffs()
-        context = SimpleNamespace(config=self.config,
+        context = SimpleNamespace(run_dir=self.project.root, config=self.config,
                                   role=SimpleNamespace(name="worker"),
                                   message_acks=handoffs)
         target_seq = 601
@@ -712,7 +713,7 @@ class PromptBudgetTrimTests(QueuePromptBudgetFixture):
 
         preview_opening = fresh_opening()
         preview_handoffs = UnitHandoffs()
-        preview_context = SimpleNamespace(config=self.config,
+        preview_context = SimpleNamespace(run_dir=self.project.root, config=self.config,
                                           role=SimpleNamespace(name="worker"),
                                           message_acks=preview_handoffs)
         preview_handoffs.preview_opening(preview_context, preview_opening)

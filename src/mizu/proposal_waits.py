@@ -10,7 +10,6 @@ work item: the holder decides what the merge means.
 from __future__ import annotations
 
 import heapq
-import json
 import re
 from dataclasses import asdict
 
@@ -20,7 +19,7 @@ from .fs import MAX_FRAME, DIGEST, canonical, digest, identifier, lock, read_jso
 from .kernel.queues import QueueStore
 from .publication import Publication
 from .shared_records import (RECORD_BYTES, RECEIPT_BYTES, KindPolicy,
-                             SharedRecords, _token)
+                             SharedRecords, _token, wait_page_bytes as _page_bytes)
 from .smoke_refs import validate_refs
 from .work_items import MAX_REVISIONS, _timestamp_order
 from . import vcs
@@ -239,10 +238,6 @@ def _event(role, envelope, computed):
             "ack_token": _token(role, envelope["id"], computed)}
 
 
-def _page_bytes(events) -> int:
-    return len(json.dumps({"wait_events": events}, ensure_ascii=True).encode("utf-8"))
-
-
 def _candidates(store, role, *, limit):
     shared = shared_store(store)
     selected = []
@@ -329,16 +324,7 @@ def readiness_events(state):
 def _selected(context, tokens):
     store = context.project.work_items
     shared = shared_store(store)
-    allowed = shared._manifest(context.role.name, context.proposal_wait_manifest)
-    if len(set(tokens)) != len(tokens) or any(token not in allowed for token in tokens):
-        raise Denied("Proposal token is not in this unit's manifest")
-    entries = [allowed[token] for token in tokens]
-    # Acknowledgement records receipt of the exact host-delivered envelope.
-    # Current waiter/source checks belong to resolution and new-delivery paths,
-    # not to settlement after the holder has acted on this event.
-    for entry in entries:
-        shared.received(context.role.name, entry.record_id, entry.record_digest)
-    return shared, entries
+    return shared, shared.selected(context, context.proposal_wait_manifest, tokens, "Proposal")
 
 
 def validate_selection(context, tokens):

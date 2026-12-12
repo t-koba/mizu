@@ -27,6 +27,7 @@ import time
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from .shared_records import ack_handle
 from . import acceptance, check_jobs, prompt_sections, reaction_rules, reviews
 from .head_state_observation import ci_head_state_facts
 from .ci_observation import MAX_CI_WAKE_ROWS, _valid_ci_summary_fact
@@ -660,6 +661,17 @@ def _external_check_wake(context: Context) -> dict:
     return {"facts": facts, "details": details}
 
 
+def _event_sections(context, opening):
+    """Decorate prompt copies only, never the frozen rows used for settlement."""
+    for name, rows in (("work_item_events", opening["work_item_events"]),
+                       ("failure_events", getattr(context, "failure_events", ())),
+                       ("held_fact_events", getattr(context, "held_fact_events", ())),
+                       ("wait_events", opening["wait_events"])):
+        if rows or name == "wait_events":
+            yield name, [{**row, "ack_handle": ack_handle(context, row["ack_token"])}
+                         if "ack_token" in row else row for row in rows]
+
+
 def _validate_opening(payload: dict) -> dict:
     """Fail closed if nested per-check external observations reach an opening.
 
@@ -739,13 +751,7 @@ def prompt_for(context: Context) -> str:
                        "queues": list(getattr(context, "queues", [])),
                        "operator_messages": _operator_messages_projection(context),
                        "open_work_items": open_work_items,
-                       **({"work_item_events": opening["work_item_events"]}
-                          if opening["work_item_events"] else {}),
-                       **({"failure_events": list(getattr(context, "failure_events", []))}
-                          if getattr(context, "failure_events", []) else {}),
-                       **({"held_fact_events": list(getattr(context, "held_fact_events", []))}
-                          if getattr(context, "held_fact_events", []) else {}),
-                       "wait_events": opening["wait_events"],
+                       **dict(_event_sections(context, opening)),
                        **_wait_delivery(context),
                        "ready_work": opening["ready_work"],
                        **checks,
@@ -847,13 +853,7 @@ def prompt_delta_for(context: Context, *, grant_transition: dict | None = None,
                        "queues": list(getattr(context, "queues", [])),
                        "operator_messages": _operator_messages_projection(context),
                        "open_work_items": open_work_items,
-                       **({"work_item_events": opening["work_item_events"]}
-                          if opening["work_item_events"] else {}),
-                       **({"failure_events": list(getattr(context, "failure_events", []))}
-                          if getattr(context, "failure_events", []) else {}),
-                       **({"held_fact_events": list(getattr(context, "held_fact_events", []))}
-                          if getattr(context, "held_fact_events", []) else {}),
-                       "wait_events": opening["wait_events"],
+                       **dict(_event_sections(context, opening)),
                        **_wait_delivery(context),
                        "research_state": _prompt_research_state(context),
                        "capture_limit": _prompt_capture_limit(context),

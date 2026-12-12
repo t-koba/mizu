@@ -24,6 +24,7 @@ with patch.object(sys, "path", [str(ROOT / "tests"), str(ROOT),
     )
 
 from mizu import ci_waits, proposal_waits
+from mizu.shared_records import ack_handle
 from mizu.distribution import public_source_identity
 from mizu.errors import Denied
 from mizu.fs import canonical, digest
@@ -388,7 +389,7 @@ class Stage3WaitResultIntegrationTests(DeclaredWorkQueues, CiWaitFixture):
         for message, detail in results:
             row, observation, binding = sources[message["id"]]
             token = binding.token("worker")
-            self.assertEqual(message, {**row, "ack_token": token})
+            self.assertEqual(message, {**row, "ack_token": token, "ack_handle": ack_handle(self.ctx, token)})
             self.assertEqual(detail, observation)
             self.assertTrue(self.queues.delivered(QUEUE, row["seq"], WORKER))
             # Only the exact queue handoff is ackable here, not its legacy record token.
@@ -740,7 +741,7 @@ class QueueOnlyReceiptWaitTests(DeclaredWorkQueues, Fixture):
                     binding = Source(QUEUE, row["id"], digest(canonical(row["body"])),
                                      digest(canonical(row["refs"])), ACK_QUEUE)
                     token = binding.token("worker")
-                    self.assertEqual(message, {**row, "ack_token": token})
+                    self.assertEqual(message, {**row, "ack_token": token, "ack_handle": ack_handle(self.ctx, token)})
                     selected = self.ctx.message_acks.selected({"ack_events": [detail["ack_token"], token]})
                     self.assertEqual(selected, [asdict(binding)])
                     self.assertTrue(Source(**selected[0]).append(self.queues, "worker", token))

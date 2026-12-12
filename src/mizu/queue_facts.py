@@ -368,9 +368,11 @@ def omit_body_for_prompt_budget(message) -> bool:
         return False
     if "body" not in message:
         message.pop("ack_token", None)
+        message.pop("ack_handle", None)
         return False
     message.pop("body")
     message.pop("ack_token", None)
+    message.pop("ack_handle", None)
     message["body_omitted"] = PROMPT_BUDGET_OMISSION
     return True
 
