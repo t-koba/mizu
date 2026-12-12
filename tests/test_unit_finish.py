@@ -256,3 +256,86 @@ class UnitFinishTests(Fixture):
             ctx._op_finish({"outcome": "done", "summary": "Finished",
                             "state": "Work complete"})
         self.assertIsNone(ctx.finished)
+
+
+class AckHandleTests(Fixture):
+    """ack_events accepts exact tokens or unique per-unit prefixes."""
+
+    TOK_A = "abcdef01" + "0" * 56
+    TOK_B = "abcdef02" + "0" * 56
+
+    def ctx_with(self, tokens):
+        ctx = self.context()
+        ctx.message_acks.delivered.update(tokens)
+        return ctx
+
+    def finish(self, ctx, handles):
+        return ctx._op_finish({"outcome": "wait", "summary": "Handled events",
+                               "state": "Next step is explicit.", "ack_events": handles})
+
+    def test_exact_token_accepted(self):
+        ctx = self.ctx_with([self.TOK_A, self.TOK_B])
+        self.assertEqual(self.finish(ctx, [self.TOK_A]), {"sealed": True})
+        self.assertEqual(ctx.finished["ack_events"], [self.TOK_A])
+
+    def test_unique_prefix_accepted_and_resolves_to_full(self):
+        ctx = self.ctx_with([self.TOK_A, self.TOK_B])
+        prefix = self.TOK_A[:8]
+        self.assertEqual(prefix, "abcdef01")
+        self.assertEqual(self.finish(ctx, [prefix]), {"sealed": True})
+        self.assertEqual(ctx.finished["ack_events"], [self.TOK_A])
+
+    def test_ambiguous_prefix_refused_naming_matches(self):
+        ctx = self.ctx_with([self.TOK_A, self.TOK_B])
+        handle = "abcdef0"
+        with self.assertRaisesRegex(Denied, f"{handle}.*matches 2") as caught:
+            self.finish(ctx, [handle])
+        self.assertIn("delivered to this role", str(caught.exception))
+        self.assertIsNone(ctx.finished)
+        self.assertFalse((ctx.run_dir / "finish-intent.json").exists())
+
+    def test_unknown_prefix_refused(self):
+        ctx = self.ctx_with([self.TOK_A])
+        handle = "deadbeef"
+        with self.assertRaisesRegex(Denied, f"{handle}.*matches 0") as caught:
+            self.finish(ctx, [handle])
+        self.assertIn("delivered to this role", str(caught.exception))
+        self.assertIsNone(ctx.finished)
+        self.assertFalse((ctx.run_dir / "finish-intent.json").exists())
+
+    def test_full_plus_prefix_duplicate_refused(self):
+        ctx = self.ctx_with([self.TOK_A])
+        with self.assertRaisesRegex(Denied, "same delivered token|unique") as caught:
+            self.finish(ctx, [self.TOK_A, self.TOK_A[:8]])
+        self.assertIn("delivered to this role", str(caught.exception))
+        self.assertIsNone(ctx.finished)
+        self.assertFalse((ctx.run_dir / "finish-intent.json").exists())
+
+    def test_foreign_token_refused(self):
+        ctx = self.ctx_with([self.TOK_A])
+        foreign = "f" * 64
+        with self.assertRaisesRegex(Denied, f"{foreign}.*matches 0") as caught:
+            self.finish(ctx, [foreign])
+        self.assertIn("delivered to this role", str(caught.exception))
+        self.assertIsNone(ctx.finished)
+        self.assertFalse((ctx.run_dir / "finish-intent.json").exists())
+
+    def test_settlement_receives_full_tokens(self):
+        from mizu import work_item_events as tev
+        rec = self.project.work_items.create(
+            idempotency_key="term-settle", title="Settle", actor="worker")["record"]["work_item"]
+        self.project.work_items.transition(
+            rec["id"], expected_rev=1, status="dropped", actor="worker", reason="Obsolete")
+        page = tev.pending(self.project.work_items, "worker", ("dropped",), sources="own", limit=10)
+        delivered = tev.delivery("worker", page)
+        self.assertEqual(len(delivered["events"]), 1)
+        full = delivered["events"][0]["ack_token"]
+        self.assertEqual(len(full), 64)
+        prefix = full[:8]
+        ctx = self.context()
+        ctx.work_item_events = list(delivered["events"])
+        self.assertEqual(self.finish(ctx, [prefix]), {"sealed": True})
+        self.assertEqual(ctx.finished["ack_events"], [full])
+        selected = [e for e in ctx.work_item_events
+                    if e["ack_token"] in set(ctx.finished.get("ack_events", []))]
+        self.assertEqual([e["ack_token"] for e in selected], [full])

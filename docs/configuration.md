@@ -1395,7 +1395,7 @@ comparable to a work-item event token. The kernel never interprets the error
 text. An unsubscribed role sees no failure rows. An `--event` run admits on a
 pending fact only when the kind is subscribed; scheduled, daemon and explicit
 runs simply see pending facts in their opening. Acknowledgement is per observer
-and source: only a token listed in `ack_events` of a completed unit advances
+and source: only a token listed in `ack_events` (exact token or unique per-unit prefix of at least 4 lowercase-hex characters) of a completed unit advances
 that source's acknowledged generation, replay of a token is idempotent, and a
 stale token never acknowledges a newer fact. Delivery is separate from
 acknowledgement: when an opening carrying the fact reaches the model, that
@@ -3277,7 +3277,7 @@ must have exactly one matching name, the pinned SHA, `state="cancelled"` and
 valid `completed_at` in a complete response. One notice per waiter revision
 coalesces subsequent cancellations. The holder receives it in `wait_events`
 with the receipt, branch, SHA and one external-untrusted check (including run
-if present). Explicit `ack_events` confirms only this notice; otherwise it
+if present). Explicit `ack_events` (exact token or unique per-unit prefix of at least 4 lowercase-hex characters) confirms only this notice; otherwise it
 replays until terminal evidence or waiter replacement supersedes it. It grants
 no dispatch permission, changes no work item and never settles the wait.
 A later exact terminal result has its own independent delivery and token.

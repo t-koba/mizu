@@ -1025,7 +1025,7 @@ a new decision. Terminal work items are the only subscribed ledger route:
 `work_item_events` selects `done`/`dropped` rows and `work_item_sources`
 selects `own` (items this role created) or `any` (every matching item), for both
 `_role_events_due` readiness and the dispatch page. Structured due-wait rows
-carry exact registration identities and role/source/payload-bound `ack_token`s
+carry exact registration identities and role/source/payload-bound `ack_token`s (full tokens always shown; a unique per-unit prefix of at least 4 lowercase-hex characters may select one)
 in full/delta prompts. Only handled tokens explicitly selected in
 `finish.ack_events` are consumed/receipted after durable successful result and
 writer publication; unselected rows replay oldest-first, and a re-registration

@@ -98,7 +98,7 @@ evidence. There is no inference from silence, elapsed time, another snapshot or
 branch head. When the declaration enables wake, writes touch the existing
 `waits` platform-watch hint; admission rechecks exact eligibility. Only the
 current holder wakes. Unselected receipts replay; `finish.ack_events` acknowledges
-only the exact delivered token, never a work-item transition or completion.
+only the exact delivered token (or its unique per-unit prefix of at least 4 lowercase-hex characters), never a work-item transition or completion.
 `wake = false` suppresses outcome delivery and the platform hint without deleting
 the permanent source record.
 
@@ -216,7 +216,7 @@ Keep each kind's existing event-time meaning, including the blocked revision's `
 
 | Family | Authority and authenticated writer | Delivery and acknowledgement | Bounds and retention |
 |---|---|---|---|
-| Receipt-pinned CI waits | `ci_waits` owns the current blocked work item, immutable wait evidence and receipt validation; `host.ci` writes `ci.wait` records. | Only the matching current holder receives a due terminal result or exact publication notice. The host freezes a role/record/digest manifest; `finish.ack_events` selects exact tokens after a durable successful result. Waking never transitions the item or closes a wait. | Wait evidence is create-only and capped at 128 KiB; pages are bounded to ten rows (API maximum 100) or the 1 MiB frame. Work-item history and source evidence remain; retired receipt-pinned delivery envelopes and their holder receipts are removed. |
+| Receipt-pinned CI waits | `ci_waits` owns the current blocked work item, immutable wait evidence and receipt validation; `host.ci` writes `ci.wait` records. | Only the matching current holder receives a due terminal result or exact publication notice. The host freezes a role/record/digest manifest; `finish.ack_events` selects exact tokens (or unique per-unit prefixes of at least 4 lowercase-hex characters) after a durable successful result. Waking never transitions the item or closes a wait. | Wait evidence is create-only and capped at 128 KiB; pages are bounded to ten rows (API maximum 100) or the 1 MiB frame. Work-item history and source evidence remain; retired receipt-pinned delivery envelopes and their holder receipts are removed. |
 | Declared host publisher outcomes | `host_records` validates declared `record_kinds` variants; `publisher.cli` is the only authorized writer. | Envelope identity binds the exact snapshot and outcome; no model grant or role route is involved. | Declarations require permanent retention; records are create-only and bounded by the kind declaration. |
 | Exact acknowledgement receipts | The host store holds `{role, record_id, record_digest, acknowledged_at}` receipts. | Acknowledgement is explicit, role-bound and replay-safe; reading a record never acknowledges it. | Receipt files are bounded to 2 KiB and retained with the records they acknowledge. |
 
@@ -368,7 +368,7 @@ empty page. If the next oldest row exceeds remaining page space, the page ends
 there; after the delivered prefix is receipted, replay starts at that row rather
 than skipping ahead.
 
-A host-frozen manifest grants only exact current-holder token selections from
+A host-frozen manifest grants only exact current-holder token selections (exact tokens or unique per-unit prefixes of at least 4 lowercase-hex characters) from
 `finish.ack_events`. Selection is checked before intent and again after
 successful completion under the WorkItems lifecycle lock. Current full history,
 blocked revision/holder, exact Publication receipt/wait digest, declared unique
