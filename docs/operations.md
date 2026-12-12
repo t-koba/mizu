@@ -1058,9 +1058,12 @@ timestamps, field schema or citation declarations) requires a complete bounded
 scan before retirement. This includes upgrades and interrupted mutations.
 Allow names for stale candidates plus message and tombstone names, and records
 for all retained bodies. If necessary raise both budgets for one successful
-rebuild. Never edit message files in place. An inconsistent index blocks
-retirement; with the project stopped, move the derived `citations.sqlite3` and
-any journal aside together to force a rebuild.
+rebuild. Never edit message files in place. A SQLite failure in citation
+maintenance does not block queue appends, replay or removal. Unsafe paths
+still fail closed. Later writes cannot extend coverage past a missed append.
+An unreadable or inconsistent index blocks retirement. With the project
+stopped, move the derived `citations.sqlite3` and any journal aside together
+to force a rebuild.
 
 The acceptance object scan independently uses both limits. It scans `evidence/acceptance/objects` (all CI and any legacy
 local proofs), never the first-writer index or the schema-1-only `local`

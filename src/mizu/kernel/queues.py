@@ -761,6 +761,10 @@ _AUTHOR_PREFIX_BYTES = 4096
 _MESSAGE_SUFFIX_BYTES = 32768
 
 
+class _CandidateUnavailable(Denied):
+    """Database failure, distinct from unsafe paths and queue validation."""
+
+
 @dataclasses.dataclass(frozen=True)
 class _AuthorKeys:
     """Maintained author candidates for body-free metadata-only queue queries."""
@@ -1133,9 +1137,11 @@ class QueueStore:
                     sync_dir(path.parent.parent)
                     version = 1
                 if version != 1:
-                    raise Denied("Unknown queue candidate index format")
+                    raise _CandidateUnavailable("Unknown queue candidate index format")
                 yield db
-        except (sqlite3.Error, OSError) as exc:
+        except sqlite3.Error as exc:
+            raise _CandidateUnavailable(f"Queue {kind} unavailable") from exc
+        except OSError as exc:
             raise Denied(f"Queue {kind} unavailable") from exc
 
     def _index_author(self, message: Mapping, *, append: bool) -> None:
@@ -2098,7 +2104,10 @@ class QueueStore:
     def _update_citations(self, declaration, row, before, *, append):
         """Never advance across a gap. An interrupted mutation forces bounded rebuild."""
         queue, seq = row["queue"], row["seq"]
-        with self._candidate_index(queue, "citations", create=append and seq == 1) as db:
+        # Let SQLite roll back candidates and coverage together before ignoring
+        # failure. The old stamp cannot cover a skipped append's new head.
+        with (contextlib.suppress(_CandidateUnavailable),
+              self._candidate_index(queue, "citations", create=append and seq == 1) as db):
             if db is None:
                 return
             with db:
@@ -2107,6 +2116,8 @@ class QueueStore:
                     removed = db.execute("DELETE FROM candidates WHERE seq=?", (seq,)).rowcount
                 if state and state[0] == before:
                     total = state[1]
+                    if type(total) is not int or total < 0 or (append and total >= seq):
+                        raise _CandidateUnavailable("Invalid queue citation count")
                 elif append and seq == 1 and not state and before is None:
                     total = 0
                 else:

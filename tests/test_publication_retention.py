@@ -240,6 +240,31 @@ class CollectionTests(RetentionFixture):
         publish(7)
         self.assertEqual(self.ids(), {_publication_id(7)})
 
+    def test_unavailable_citations_do_not_block_queue_writes(self):
+        queues = self.project.kernel_queues
+        queues.queues["other"] = dataclasses.replace(queues.queues["work"], name="other")
+        first = self.record(1)["publication_id"]
+        item = {"kind": "item"}
+        old = queues.append("work", item, "host")
+        index = self.root / "queues/work/citations.sqlite3"
+        stale = index.read_bytes()
+        index.write_bytes(b"not a database")
+        queues.append("work", {"kind": "transition", "wait": json.dumps({"publication_id": first})}, "host")
+        queues.remove(old["id"], "host")
+        queues.append("other", item, "host")
+        self.assertFalse((self.root / "queues/intent.json").exists())
+        self.record(2, queues=queues.queues)
+        self.assertEqual(len(self.ids()), 2)
+
+        index.write_bytes(stale)
+        for _ in range(3):
+            queues.append("work", item, "host")
+        self.record(3, queues=queues.queues)  # four retained bodies exceed the rebuild budget
+        self.assertEqual(len(self.ids()), 3)
+        self.policy = PublicationEvidence(record_limit=10)
+        self.record(4, queues=queues.queues)
+        self.assertEqual(self.ids(), {first, _publication_id(4)})
+
     def test_interrupted_append_cannot_skip_citation_on_replay(self):
         queues = self.project.kernel_queues
         first = self.record(1)["publication_id"]
