@@ -792,8 +792,12 @@ nothing here specially.
   doing/open, bind, blocked, done or dropped (except retirement) is an ordered
   array of 0–64 unique 32-digit lowercase hex smoke IDs. Supply the whole
   replacement list, `[]` to clear, or omit to inherit. Resolution, retirement
-  and doing wait overlays only inherit. These are item IDs, not independent
-  `wait.smoke_refs` (supported in archives, not by this action).
+  and doing wait overlays only inherit. For any `blocked` or `wait` selector,
+  `wait_smoke_refs` takes the same array format independently. It appears
+  as `smoke_refs` inside the returned wait JSON and counts toward the whole
+  wait's 4096 canonical bytes and evidence digest. It never inherits or
+  changes item IDs. Clearing a wait drops its references; retry a current
+  overlay with the same ordered list (omission differs from `[]`).
   Before a new seed's activation intent or a new live write, the driver checks
   complete pairs for the effective IDs in the installed project's shared data
   store. Missing pairs deny inheritance. Replace or clear expiring references

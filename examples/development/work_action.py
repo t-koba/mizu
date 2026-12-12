@@ -149,7 +149,7 @@ def live_reader(store, schema, actor, *, request, selected, vcs_wait, lookup, re
                         or work_writer.canonical(work_writer._normalized_wait(wait)) != payload.encode() + b"\n"):
                     raise ValueError
                 if wait["kind"] in VCS_WAITS:
-                    vcs_wait(wait, stored=True)
+                    vcs_wait(work_writer.wait_selector(wait), stored=True)
                 elif wait["kind"] == "outside_fact":
                     check_fact_source(store, actor, wait)
                 work_writer._refuse_self_object_wait(item, wait)
@@ -414,7 +414,7 @@ def recorded_ci_reader(store, snapshots, config):
         if wait["kind"] == "publication_ci":
             if wait["branch"] != config.vcs["ci_branch"]:
                 raise ValueError
-            ci_waits.normalize_publication(wait, snapshots=snapshots, stored=True)
+            ci_waits.normalize_publication(work_writer.wait_selector(wait), snapshots=snapshots, stored=True)
         item = dict(id=row["id"], rev=row["rev"], holder="worker", wait=wait)
         native = ci_waits._evidence(source, item, sync=False, receipt_keys=keys)
         if pin:
@@ -792,6 +792,7 @@ def apply(store, schema, actor, request, *, snapshots=None, config=None, observa
         elif action == "bind":
             fields.add("snapshot_id")
         elif action in ("blocked", "wait"):
+            fields.add("wait_smoke_refs")
             selector = set(request) - fields
             if selector not in ({"deadline"}, {"target_item"}, {"code_change"}, {"queue", "observation"},
                                 {"publication_id", "proposal_id"}, {"publication_id", "checks"},
@@ -960,6 +961,8 @@ def apply(store, schema, actor, request, *, snapshots=None, config=None, observa
             result = work_writer.append_binding(store, schema, **tail, snapshot=snapshot,
                                                 snapshot_lookup=lookup)
         elif action in ("blocked", "wait"):
+            if not overlay and "wait_smoke_refs" in request:
+                require_pairs(store.root, request["wait_smoke_refs"])
             if "target_item" in request:
                 wait = {"kind": "object_resolved",
                         "subject": {"type": "work_item", "id": request["target_item"]}}
@@ -1001,11 +1004,17 @@ def apply(store, schema, actor, request, *, snapshots=None, config=None, observa
                     wait = {"kind": "code_change", "digest": snapshots.get()["code_digest"]}
             else:
                 wait = {"kind": "deadline", "at": request["deadline"]}
+            # Rebuild metadata from the request even when reusing immutable
+            # derived pins. Omission and an explicit empty list are distinct.
+            wait = work_writer.wait_selector(wait)
+            if "wait_smoke_refs" in request:
+                wait["smoke_refs"] = request["wait_smoke_refs"]
             if overlay:
                 # Replay merges only the wait. Reconstruct its predecessor so
                 # QueueStore compares the complete deterministic retry.
                 previous = current.copy()
                 del previous["wait"]
+                previous["reason"] = thread["events"][-2][1].get("reason")
                 tail.update(previous=previous, previous_event_id=thread["events"][-2][0]["id"])
             append = work_writer.append_wait if action == "wait" else work_writer.append_blocked
             result = append(store, schema, **tail, wait=wait)

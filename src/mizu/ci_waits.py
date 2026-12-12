@@ -89,6 +89,12 @@ def _resolved(store, wait, observed_snapshot=None, *, receipt_cache=None, wait_d
     if wait["kind"] == "ci":
         if observed_snapshot is not None or ancestry_distance is not None or resumed is not None:
             raise Denied("Receipt-pinned CI evidence cannot carry snapshot ancestry")
+        # The receipt authenticates CI fields; the evidence digest binds the
+        # complete stored wait, including independent smoke references.
+        if "smoke_refs" in wait:
+            from .smoke_refs import validate_refs
+            wait = wait.copy()
+            validate_refs(wait.pop("smoke_refs"))
         return normalize(store.root, wait, stored=True)
     target = wait
     if observed_snapshot is not None:

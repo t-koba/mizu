@@ -56,11 +56,13 @@ class WorkAction(DevelopmentWorkFixture):
         ready = work_ready.project_ready(catalog, role="role:worker", capacity_limit=1)
         self.assertEqual([row["id"] for row in ready["items"]], [item])
         self.apply(action="doing", item=item, expected_rev=1)
-        wait = self.call(action="wait", item=item, expected_rev=2, deadline="2040-01-01T00:00:00Z")
+        wait = self.call(action="wait", item=item, expected_rev=2, wait_smoke_refs=[],
+                         deadline="2040-01-01T00:00:00Z")
         catalog = self.catalog()
         held, = catalog["active"]
         self.assertEqual(held["tail_event"], wait["event"])
         self.assertEqual(held["view"]["wait"]["kind"], "deadline")
+        self.assertEqual(held["view"]["wait"]["smoke_refs"], [])
         due = work_ready.project_ready(catalog, role="role:worker", capacity_limit=1,
                                        current_time="2041-01-01T00:00:00Z")
         self.assertEqual(due["items"][0]["wait"], held["view"]["wait"])
@@ -401,9 +403,11 @@ class WorkAction(DevelopmentWorkFixture):
     def messages(self):
         return self.project.kernel_queues.read("work", "host", cursor=0)["messages"]
 
-    def test_smoke_refs_survive_pair_expiry(self):
+    def smoke_pair(self, key):
         from mizu.smoke_retention import publish
+        return publish(self.config.data, key, dict(status="pass", time=now(), result={}), None)["pair"]
 
+    def test_smoke_refs_survive_pair_expiry(self):
         self.install()
         key = "a" * 32
         create = dict(CREATE, smoke_refs=[key])
@@ -411,7 +415,7 @@ class WorkAction(DevelopmentWorkFixture):
             self.call(**create)
         self.assertFalse(self.messages())
         self.assertFalse(self.catalog()["coverage_incomplete"])
-        pair = publish(self.config.data, key, dict(status="pass", time=now(), result={}), None)
+        pair = self.smoke_pair(key)
         seed = self.call(**create)
         item = seed["item"]
         doing = self.apply(action="doing", item=item, expected_rev=1)
@@ -419,7 +423,7 @@ class WorkAction(DevelopmentWorkFixture):
         change = dict(action="doing", item=item, expected_rev=2)
         with self.assertRaises(convert_work.ConversionError):
             self.apply(**change, smoke_refs=[key])  # no effect
-        shutil.rmtree(pair["pair"])
+        shutil.rmtree(pair)
         with self.assertRaises(Denied):
             self.apply(action="open", item=item, expected_rev=2)  # expired inheritance
         cleared = self.call(**change, smoke_refs=[])
@@ -427,9 +431,9 @@ class WorkAction(DevelopmentWorkFixture):
         drop = dict(action="dropped", item=item, expected_rev=3, reason="obsolete")
         with self.assertRaises(Denied):
             self.apply(**drop, smoke_refs=[other])
-        pair = publish(self.config.data, other, dict(status="pass", time=now(), result={}), None)
+        pair = self.smoke_pair(other)
         closed = self.apply(**drop, smoke_refs=[other])
-        shutil.rmtree(pair["pair"])
+        shutil.rmtree(pair)
         self.assertEqual(self.call(**drop, smoke_refs=[other]), closed)
         with self.assertRaises(ValueError):
             self.apply(**drop)  # would inherit []
@@ -1104,7 +1108,15 @@ class WorkAction(DevelopmentWorkFixture):
         self.install()
         item = self.apply(**CREATE)["item"]
         self.apply(action="doing", item=item, expected_rev=1)
-        blocked = self.apply(action="blocked", item=item, expected_rev=2, code_change=True)
+        item_id, wait_id = "a" * 32, "b" * 32
+        self.smoke_pair(item_id)
+        block = dict(action="blocked", item=item, expected_rev=2, code_change=True,
+                     smoke_refs=[item_id], wait_smoke_refs=[wait_id])
+        with self.assertRaises(Denied):
+            self.call(**block)
+        pair = self.smoke_pair(wait_id)
+        blocked = self.call(**block)
+        shutil.rmtree(pair)
         resolve = dict(action="resolve", item=item, expected_rev=3, expected_event=blocked["event"])
         with self.assertRaises(Denied):
             self.call(**resolve)
@@ -1116,6 +1128,11 @@ class WorkAction(DevelopmentWorkFixture):
         receipt = self.call(**resolve)
         body = self.messages()[-1]["body"]
         self.assertIn(changed["id"], self.config.queues["work"].reference_ids(body))
+        self.assertEqual(body["smoke_refs"], [item_id])
+        self.assertNotIn("wait", body)
+        history = self.call(action="read", item=item, event=blocked["event"])
+        self.assertEqual(history["smoke_refs"], [item_id])
+        self.assertEqual(json.loads(history["wait"])["smoke_refs"], [wait_id])
         (self.project.root / "current.json").unlink()
         self.assertEqual(self.call(**resolve), receipt)
 
@@ -1126,11 +1143,11 @@ class WorkAction(DevelopmentWorkFixture):
         b, c = (self.apply(**dict(CREATE, idempotency_key=k))["item"] for k in ("b", "c"))
         for item in (a, b, c):
             self.apply(action="doing", item=item, expected_rev=1)
-        block = dict(action="blocked", item=a, expected_rev=2, target_item=b)
+        block = dict(action="blocked", item=a, expected_rev=2, target_item=b, wait_smoke_refs=[])
         receipt = self.call(**block)
         self.assertEqual((receipt["status"], receipt["rev"]), ("blocked", 3))
         self.assertEqual(self.thread(a)["item"]["wait"],
-                         dict(kind="object_resolved", subject=dict(type="work_item", id=b)))
+                         dict(kind="object_resolved", subject=dict(type="work_item", id=b), smoke_refs=[]))
         self.assertEqual(self.apply(**CREATE), seed)
         self.apply(**dict(block, item=b, target_item=c))
         cycle = dict(block, action="wait", item=c, target_item=a)
@@ -1195,7 +1212,7 @@ print((root / 'response').read_text())
         item = self.apply(**CREATE)["item"]
         self.apply(action="doing", item=item, expected_rev=1)
         wait = self.call(action="wait", item=item, expected_rev=2, checks=["build"],
-                         snapshot_id=self.project.snapshots.get()["id"])
+                         snapshot_id=self.project.snapshots.get()["id"], wait_smoke_refs=[])
         pin = dict(action="pin_ci", item=item, expected_rev=2, expected_event=wait["event"])
         self.assertEqual(self.call(action="ready")["unknown_count"], 1)
         inspect = dict(pin, action="ci_result")
@@ -1450,11 +1467,11 @@ print((root / 'response').read_text())
         item = self.apply(**CREATE)["item"]
         self.apply(action="doing", item=item, expected_rev=1)
         text = "  Release α installed\n"
-        block = dict(action="blocked", item=item, expected_rev=2, queue="notices", observation=text)
+        block = dict(action="blocked", item=item, expected_rev=2, queue="notices", observation=text, wait_smoke_refs=[])
         blocked = self.call(**block)
         self.assertEqual(blocked["rev"], 3)
         self.assertEqual(self.thread(item)["item"]["wait"],
-                         dict(kind="outside_fact", queue="notices", observation=text))
+                         dict(kind="outside_fact", queue="notices", observation=text, smoke_refs=[]))
         self.assertEqual(self.call(action="ready")["unknown_count"], 1)
         store = self.project.kernel_queues
         fact = store.append("notices", dict(body=text, outside_fact_digest=hashlib.sha256(text.encode()).hexdigest()),
@@ -1484,6 +1501,13 @@ print((root / 'response').read_text())
             with self.assertRaises((Denied, convert_work.ConversionError)):
                 self.apply(action="blocked", item=other, expected_rev=2, target_item=item)
         self.apply(action="open", item=item, expected_rev=5, expected_event=held["event"])
+
+    def test_wait_refs_count_toward_canonical_bound(self):
+        wait = dict(kind="outside_fact", queue="notices", observation="α", smoke_refs=["a" * 32])
+        wait["observation"] += "x" * (convert_work.MAX_WAIT_BYTES - len(canonical(wait)))
+        self.assertEqual(work_writer._normalized_wait(wait), wait)
+        with self.assertRaisesRegex(convert_work.ConversionError, "byte bound"):
+            work_writer._normalized_wait(dict(wait, observation=wait["observation"] + "x"))
 
     def test_refuse_outside_fact(self):
         self.install_fact_sources()
@@ -1551,7 +1575,9 @@ print((root / 'response').read_text())
             with self.subTest(request=bad), self.assertRaises((Denied, ValueError)):
                 self.apply(**bad)
         self.assertEqual(self.messages(), before)
-        expected = dict(kind="proposal_merged", publication_id=key, proposal_id="42", head=head, base=base)
+        block["wait_smoke_refs"] = []
+        expected = dict(kind="proposal_merged", publication_id=key, proposal_id="42", head=head, base=base,
+                        smoke_refs=[])
         blocked = self.call(**block)
         self.assertEqual(self.thread(item)["item"]["wait"], expected)
         self.assertEqual(self.call(action="ready")["pending_count"], 1)
@@ -1614,6 +1640,8 @@ print((root / 'response').read_text())
         inventory.unlink()
         self.assertEqual(self.call(action="ready")["unknown_count"], 1)
         self.assertEqual(self.apply(**held), result)
+        with self.assertRaises(Denied):
+            self.call(**{k: v for k, v in held.items() if k != "wait_smoke_refs"})
         with self.assertRaises(ValueError):
             self.apply(**dict(held, proposal_id="43"))
         self.assertEqual(self.messages(), rows)
@@ -1638,7 +1666,7 @@ print((root / 'response').read_text())
         item = self.apply(**CREATE)["item"]
         self.apply(action="doing", item=item, expected_rev=1)
         base = dict(action="blocked", item=item, expected_rev=2)
-        block = dict(base, publication_id=key, checks=["unit / β", "build"])
+        block = dict(base, publication_id=key, checks=["unit / β", "build"], wait_smoke_refs=[])
         before = self.messages()
         with self.assertRaises(Denied):
             self.call(**block)
@@ -1657,7 +1685,8 @@ print((root / 'response').read_text())
                 self.apply(**bad)
         self.assertEqual(self.messages(), before)
         self.call(**block)
-        expected = dict(kind="ci", publication_id=key, branch="topic", sha="c" * 40, checks=["build", "unit / β"])
+        expected = dict(kind="ci", publication_id=key, branch="topic", sha="c" * 40,
+                        checks=["build", "unit / β"], smoke_refs=[])
         self.assertEqual(self.thread(item)["item"]["wait"], expected)
         path, record = self.record_ci(item, publication)
         inspect = dict(action="ci_result", item=item, expected_rev=3, expected_event=self.call(action="read", item=item)["event"])
@@ -1763,10 +1792,22 @@ print((root / 'response').read_text())
         with self.assertRaises(ValueError):
             self.apply(**request)
         wait = dict(action="wait", item=item, expected_rev=4, code_change=True)
-        held = self.apply(**wait)
+        key = "a" * 32
+        pair = self.smoke_pair(key)
+        for bad in (dict(wait, smoke_refs=[]), dict(wait, wait_smoke_refs=[key, key]),
+                    dict(wait, wait_smoke_refs=["b" * 32]), dict(resume, expected_rev=4, wait_smoke_refs=[])):
+            with self.assertRaises(Denied):
+                self.call(**bad)
+        original = wait
+        wait = dict(wait, wait_smoke_refs=[key])
+        held = self.call(**wait)
+        shutil.rmtree(pair)
         self.assertEqual(json.loads(self.messages()[-1]["body"]["body"])["digest"], snapshot["code_digest"])
         (self.project.root / "current.json").unlink()
-        self.assertEqual(self.apply(**wait), held)
+        self.assertEqual(self.call(**wait), held)
+        for changed in (original, dict(wait, wait_smoke_refs=[])):
+            with self.assertRaises(Denied):
+                self.call(**changed)
         self.apply(action="open", item=item, expected_rev=4, expected_event=held["event"])
         self.assertEqual(self.messages()[-1]["refs"], [held["event"]])
         self.apply(action="doing", item=item, expected_rev=5)

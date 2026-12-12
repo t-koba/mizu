@@ -41,7 +41,6 @@ from convert_work import (
     IDENTIFIER,
     ITEM_ID,
     MAX_REVISIONS,
-    MAX_WAIT_BYTES,
     MESSAGE_ID,
     RESERVED_TRANSITION_REASONS,
     WAIT_RESOLUTION_REASON,
@@ -52,6 +51,7 @@ from convert_work import (
     text_field,
     timestamp,
     validate_seed,
+    wait_field,
 )
 from work_completion_evidence import (
     HOLDER_ATTESTATION,
@@ -146,19 +146,23 @@ def _checked_reason(reason: str | None) -> str | None:
     return text_field(reason, "work-item reason")
 
 
+def wait_selector(wait: dict) -> dict:
+    """Keep independent smoke metadata out of strict selector validators."""
+    return {key: value for key, value in wait.items() if key != "smoke_refs"}
+
+
 def _normalized_wait(wait: object) -> dict:
     """Normalize a wait and enforce the stored canonical byte bound."""
-    normalized = _normalized_wait_shape(wait)
-    try:
-        size = len(canonical(normalized))
-    except (TypeError, ValueError, RecursionError, UnicodeError) as exc:
-        raise ConversionError("work-item wait cannot be encoded: " + str(exc)) from None
-    if size > MAX_WAIT_BYTES:
-        raise ConversionError("Stored work-item wait exceeds its bound")
+    if not isinstance(wait, dict):
+        raise ConversionError("a work-item wait must be an object")
+    normalized = _normalized_wait_shape(wait_selector(wait))
+    if "smoke_refs" in wait:
+        normalized["smoke_refs"] = wait["smoke_refs"]
+    wait_field(normalized)
     return normalized
 
 
-def _normalized_wait_shape(wait: object) -> dict:
+def _normalized_wait_shape(wait: dict) -> dict:
     """Normalize the waits this writer supports before byte-bound validation.
 
     A code-change baseline is a trusted projection of the currently published
@@ -166,8 +170,6 @@ def _normalized_wait_shape(wait: object) -> dict:
     writer validates shape; snapshot retention stays the store's authority while
     the writer checks target history and cycles through the caller's trusted query.
     """
-    if not isinstance(wait, dict):
-        raise ConversionError("a work-item wait must be an object")
     kind = wait.get("kind")
     if kind == "deadline":
         if set(wait) != {"kind", "at"}:
