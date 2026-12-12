@@ -225,7 +225,7 @@ def _validate_proposal_merged_wait(wait):
     return normalized
 
 
-def _proposal_merged_verdict(wait, row, evidence):
+def _proposal_merged_verdict(wait, row, evidence, *, local_report):
     """Assess complete proposal facts and the exact host-recorded merge result."""
     fields = {"work_item", "rev", "holder", "wait_digest", "observation_id",
               "proposal", "merge_record", "complete", "truncated", "scan_stopped", "cursor"}
@@ -260,7 +260,10 @@ def _proposal_merged_verdict(wait, row, evidence):
     if not isinstance(envelope, dict) or set(envelope) != {
             "schema", "id", "kind", "created_at", "writer", "subject", "payload"}:
         return None
-    expected_subject = {"work_item": row["id"], "rev": row["rev"], "holder": row["holder"]}
+    # Native host records use role names, not queue principals. Never rewrite
+    # the envelope or digest supplied by the installed reader.
+    holder = row["holder"].removeprefix("role:") if local_report else row["holder"]
+    expected_subject = {"work_item": row["id"], "rev": row["rev"], "holder": holder}
     expected_payload = {**expected_subject, "kind": "proposal_merged",
                         "trust": "external-untrusted", "wait": wait, "state": "merged"}
     if (type(envelope.get("schema")) is not int or envelope["schema"] != 1
@@ -269,6 +272,7 @@ def _proposal_merged_verdict(wait, row, evidence):
             or envelope.get("writer") != "host.vcs"
             or envelope.get("subject") != expected_subject
             or envelope.get("payload") != expected_payload
+            or type(envelope["payload"]["rev"]) is not int
             or not _is_digest(record_digest)):
         return None
     try:
@@ -833,9 +837,11 @@ def project_ready(catalog: dict, *, role: str, capacity_limit: int,
             if status in ("blocked", "doing"):
                 has_code_change = True
             continue
-        if local_report and isinstance(wait_value, dict) and wait_value.get("kind") in (
-                "ci", "publication_ci", "proposal_merged"):
-            continue  # Unvalidated remote waits count as unsupported below.
+        if local_report and isinstance(wait_value, dict):
+            kind = wait_value.get("kind")
+            if kind in ("ci", "publication_ci") or (kind == "proposal_merged" and (
+                    proposal_merged_status_lookup is None or not proposal_merged_budget)):
+                continue  # No local reader: keep this waiter unknown.
         if isinstance(wait_value, dict) and wait_value.get("kind") == "ci":
             if status in ("blocked", "doing"):
                 try:
@@ -1195,7 +1201,7 @@ def project_ready(catalog: dict, *, role: str, capacity_limit: int,
             except Exception:
                 unsupported += 1
                 continue
-            verdict = _proposal_merged_verdict(validated_wait, row, evidence)
+            verdict = _proposal_merged_verdict(validated_wait, row, evidence, local_report=local_report)
             if verdict == "due":
                 record_wait_outcome("due", status)
                 due_row = dict(row)

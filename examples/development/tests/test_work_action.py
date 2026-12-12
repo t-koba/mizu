@@ -18,7 +18,7 @@ with patch.object(sys, "path", [str(ROOT / "tests"), str(DEV), *sys.path]):
     import work_view
     import work_writer
 
-from mizu import acceptance, vcs
+from mizu import acceptance, proposal_waits, vcs
 from mizu.fs import write_json
 from mizu.config import load
 from mizu.distribution import public_source_identity
@@ -782,9 +782,9 @@ class WorkAction(DevelopmentWorkFixture):
         base = dict(repo="owner/repo", ref="main", sha="d" * 40)
         inventory = self.project.root / "vcs-poll.json"
 
-        def observe(sha):
-            row = dict(id="42", state="open", draft=False, head=dict(head, sha=sha), base=base)
-            event = vcs.record_proposal_state(self.project, row, enumeration_complete=True)
+        def observe(sha, state="open", *, complete=True, target=base):
+            row = dict(id="42", state=state, draft=False, head=dict(head, sha=sha), base=target)
+            event = vcs.record_proposal_state(self.project, row, enumeration_complete=complete)
             write_json(inventory, {"proposal_complete_messages": {"42": event["id"]}})
 
         observe("e" * 40)
@@ -807,9 +807,28 @@ class WorkAction(DevelopmentWorkFixture):
         expected = dict(kind="proposal_merged", publication_id=key, proposal_id="42", head=head, base=base)
         self.call(**block)
         self.assertEqual(self.thread(item)["item"]["wait"], expected)
+        self.assertEqual(self.call(action="ready")["pending_count"], 1)
+        policy = dict(work_action.work_policy(), ready_proposal_budget=0)
+        with patch.object(work_action, "work_policy", return_value=policy):
+            self.assertEqual(self.apply(action="ready")["unknown_count"], 1)
+        self.file.write_text(original)
+        self.assertEqual(self.call(action="ready")["unknown_count"], 1)
+        self.file.write_text(granted)
+        with patch.dict(queues, proposals=private):
+            self.assertEqual(self.apply(action="ready")["unknown_count"], 1)
+        for options in (dict(complete=False), dict(target=dict(base, ref="other")), dict(state="merged")):
+            observe(head["sha"], **options)
+            self.assertEqual(self.apply(action="ready")["unknown_count"], 1)
+        native = dict(id=item, rev=3, holder="worker", wait=expected, updated_at=self.messages()[-1]["at"])
+        shared = proposal_waits.shared_store(self.project)
+        shared.put(proposal_waits._envelope(native), writer="host.vcs")
+        self.assertEqual(self.call(action="ready")["rows"], [dict(item=item, kind="due", status="blocked")])
+        observe(head["sha"])
+        self.assertEqual(self.call(action="ready")["unknown_count"], 1)
         self.apply(action="doing", item=item, expected_rev=3)
         held = dict(block, action="wait", expected_rev=4)
         result = self.call(**held)
+        self.assertEqual(self.call(action="ready")["pending_count"], 1)
         self.assertEqual(self.thread(item)["item"]["wait"], expected)
         rows = self.messages()
         pins = [pin for row in rows for pin in queues["work"].reference_ids(row["body"], publications=True)]
@@ -817,6 +836,7 @@ class WorkAction(DevelopmentWorkFixture):
         observe("e" * 40)
         self.assertEqual(self.call(**held), result)
         inventory.unlink()
+        self.assertEqual(self.call(action="ready")["unknown_count"], 1)
         self.assertEqual(self.apply(**held), result)
         with self.assertRaises(ValueError):
             self.apply(**dict(held, proposal_id="43"))

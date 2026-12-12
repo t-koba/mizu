@@ -413,12 +413,12 @@ nothing here specially.
   endpoints. The lookup revalidates the current stored item and immutable
   publication receipt, then reads the current complete proposal inventory and
   observation without delivery. `merge_record=null` is valid only when
-  `proposal_waits.evidence` reports clean absence; corruption or unavailable
+  `proposal_waits.merge_record` reports clean absence; corruption or unavailable
   evidence must be unsupported, not treated as absence. Only complete
   `open`/`closed` state with that clean absence proves pending. A `merged`
   observation is due only when `merge_record` is exactly
   `{envelope, record_digest}` and the host envelope is the current
-  `proposal_waits.evidence` record: `schema=1`, id `proposal-wait:<item>:<rev>`,
+  shared record used by `proposal_waits.evidence`: `schema=1`, id `proposal-wait:<item>:<rev>`,
   kind `proposal.wait`, writer `host.vcs`, exact subject and payload binding
   item/revision/holder/wait, `state=merged`, and a digest matching canonical
   envelope bytes. The payload retains `trust=external-untrusted`; host record
@@ -600,12 +600,23 @@ nothing here specially.
     A sole project writer's unchanged blocked code wait may project as
     open while its wait still counts as pending. Use `read` for actual state.
   - `due`: host-clock deadline, changed published code digest, terminal
-    direct dependency or single indexed, readable, exact live host/operator
-    fact match (a candidate, not proof of truth).
+    direct dependency, exact proposal merge (below), or single indexed,
+    readable, exact live host/operator fact match (a candidate, not proof of truth).
   - `unknown` follows selected rows. Missing or ambiguous evidence, exhausted
-    budgets and CI or proposal waits without status evidence are not pending.
-    No remote reads or dispatch. `work_policy.toml` sets per-call object and
-    fact waiter budgets (64 each) and the object chain hop limit (64).
+    budgets and CI waits are not pending. `work_policy.toml` sets independent
+    per-call object, fact and proposal waiter budgets (64 each, including
+    `ready_proposal_budget`) and the object chain hop limit (64).
+
+  With worker `vcs_read` and read access to the configured observation queue,
+  `ready` checks the publication receipt and latest complete host inventory
+  locally, not remote freshness. Only an exact, live host message marked
+  complete with matching proposal ID and both pinned endpoints qualifies.
+  Open/closed with no merge record is pending. Merged requires the existing
+  host record for this item, revision, holder (native `worker` for queue
+  `role:worker`) and full wait. The original envelope and digest are checked
+  without translation. Missing grants, conflicting evidence or a merged
+  message alone mean unknown. Native polling still targets native items;
+  rehearsal never polls, manufactures records, delivers or acknowledges.
 
   `ready_count` includes due rows. `pending_count` counts known pending
   waits, not normally listed. `unknown_count` above zero means

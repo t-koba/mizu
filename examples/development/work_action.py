@@ -250,6 +250,29 @@ def work_policy():
     return tomllib.loads(Path(__file__).with_name("work_policy.toml").read_text(encoding="utf-8"))
 
 
+def proposal_source(store, config, actor, *, inspect):
+    if inspect:
+        store._grant(config.vcs["observation_queue"], "role:" + actor, write=False)
+    return SimpleNamespace(root=store.root, queues=store.queues, vcs=config.vcs)
+
+
+def proposal_status(store, config, request):
+    """Bounded local lookup for one replayed worker wait; no poll or delivery."""
+    if request["holder"] != catalog.WORKER or "vcs_read" not in config.roles["worker"].capabilities:
+        raise Denied("Worker proposal inspection is unavailable")
+    source = proposal_source(store, config, "worker", inspect=True)
+    pins = {key: request[key] for key in ("publication_id", "proposal_id", "head", "base")}
+    proposal_waits.normalize(source, dict(kind=proposal_waits.KIND, **pins), stored=True)
+    item = dict(id=request["work_item"], rev=request["rev"], holder="worker")
+    with lock(store.root / "locks" / "records.lock"):
+        message, state, endpoints = proposal_waits.observation(source, pins["proposal_id"], actor=catalog.WORKER)
+        observed = proposal_waits.merge_record(source, item)
+    binding = {key: request[key] for key in ("work_item", "rev", "holder", "wait_digest")}
+    return dict(**binding, observation_id=message, complete=True, truncated=False, scan_stopped=False,
+                cursor=None, proposal=dict(id=pins["proposal_id"], state=state, **endpoints),
+                merge_record=None if observed is None else dict(envelope=observed[0], record_digest=observed[1]))
+
+
 def ready_rows(store, schema, view, snapshots, config, result):
     result.update(scope="catalog_advisory", coverage_complete=False, source_coverage_proved=False)
     if view["coverage_incomplete"]:
@@ -268,6 +291,8 @@ def ready_rows(store, schema, view, snapshots, config, result):
         queue_query=catalog_query(store), schema=schema, queue_declarations=store.queues,
         snapshot_lookup=snapshots.binding, message_lookup=catalog_lookup(store),
         current_snapshot_id=current, current_time=now(), writer_roles=wait_writer_roles(config, project.roles),
+        proposal_merged_status_lookup=lambda request: proposal_status(store, config, request),
+        proposal_merged_budget=policy["ready_proposal_budget"],
         replay_budget=policy["ready_object_budget"], outside_fact_budget=policy["ready_fact_budget"],
         object_wait_chain_limit=policy["object_wait_chain_limit"])
     result.update(coverage_complete=report["coverage_complete"], capacity_limit=report["capacity_limit"],
@@ -358,9 +383,7 @@ def apply(store, schema, actor, request, *, snapshots=None, config=None):
         if action != "read":
             store._grant(work_view.QUEUE, "role:" + actor, write=True)
         if value["kind"] == proposal_waits.KIND:
-            if not stored or action == "read":
-                store._grant(config.vcs["observation_queue"], "role:" + actor, write=False)
-            source = SimpleNamespace(root=store.root, queues=store.queues, vcs=config.vcs)
+            source = proposal_source(store, config, actor, inspect=not stored or action == "read")
             return proposal_waits.normalize(source, value, stored=stored)
         if value["kind"] == "publication_ci":
             if snapshots is None:

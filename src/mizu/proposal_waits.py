@@ -50,13 +50,15 @@ def _facts(body: str) -> dict:
     return found
 
 
-def _observation(store, proposal_id: str) -> dict:
+def observation(store, proposal_id: str, *, actor=None):
     """Read the latest complete observation by its fact-derived message id.
 
     The poll publishes one bounded proposal-id -> message-id inventory for each
     complete enumeration before writing any row. Registration reads that exact
     id, then the host-authored message it names; a missing, foreign, misplaced
-    or edited body cannot pin a wait. No observation store is invented here.
+    or edited body cannot pin a wait. Actor inspection additionally requires
+    readable, due, unreplaced facts with explicit identity and completeness;
+    it never consumes a message or recovers a pending operation.
     """
     queue = store.vcs.get("observation_queue")
     if not isinstance(queue, str) or not queue or queue not in store.queues:
@@ -75,11 +77,12 @@ def _observation(store, proposal_id: str) -> dict:
     except (OSError, ValueError, TypeError) as exc:
         raise Denied("Complete proposal inventory is unavailable") from exc
     message_id = complete.get(proposal_id)
-    if message_id is None:
+    if message_id is None or (actor is not None and list(complete.values()).count(message_id) != 1):
         raise Denied("Proposal merge wait requires a complete proposal observation")
     messages = QueueStore(store.root, store.queues)
-    message = messages._message_by_id(message_id)
-    if (message is None or message.get("id") != message_id
+    message = (messages._message_by_id(message_id) if actor is None else
+               messages.message(message_id, actor, no_recovery=True))
+    if (message is None or "replaced_by" in message or message.get("id") != message_id
             or message.get("queue") != queue or message.get("author") != "host"):
         raise Denied("Proposal observation is not a host-recorded complete message")
     body = message.get("body")
@@ -88,8 +91,20 @@ def _observation(store, proposal_id: str) -> dict:
         raise Denied("Proposal observation body is unavailable")
     if vcs._proposal_message_id(proposal_id, body["title"], body["body"]) != message_id:
         raise Denied("Proposal observation id differs from its facts")
-    return {"id": message_id, "title": body["title"], "body": body["body"],
-            "facts": _facts(body["body"])}
+    facts = _facts(body["body"])
+    if actor is not None and (facts.get("id") != proposal_id or facts.get("enumeration") != "complete"):
+        raise Denied("Expected the exact complete proposal observation")
+    state = facts.get("state")
+    title = f"Proposal {proposal_id} {state}"[:vcs.MAX_PROPOSAL_TITLE_CHARS]
+    if state not in vcs.PROPOSAL_STATES or body["title"] != title:
+        raise Denied("Proposal observation is not a complete proposal fact")
+    endpoints = {}
+    for key in ("head", "base"):
+        parts = facts.get(key, "").rsplit(" ", 2)
+        if len(parts) != 3:
+            raise Denied("Unpinned proposal endpoint")
+        endpoints[key] = vcs._check_endpoint(dict(zip(("repo", "ref", "sha"), parts)))
+    return message_id, state, endpoints
 
 
 def normalize(store, value, *, stored=False):
@@ -104,18 +119,7 @@ def normalize(store, value, *, stored=False):
             raise Denied("Proposal wait requires pinned head and base endpoints")
     receipt = Publication.read_receipt(store.root, value["publication_id"])
     if not stored:
-        observation = _observation(store, proposal_id)
-        facts = observation["facts"]
-        state = facts.get("state")
-        title = f"Proposal {proposal_id} {state}"[:vcs.MAX_PROPOSAL_TITLE_CHARS]
-        if (state not in vcs.PROPOSAL_STATES or observation["title"] != title):
-            raise Denied("Proposal observation is not a complete proposal fact")
-        endpoints = {}
-        for key in ("head", "base"):
-            parts = facts.get(key, "").rsplit(" ", 2)
-            if len(parts) != 3:
-                raise Denied("Unpinned proposal endpoint")
-            endpoints[key] = vcs._check_endpoint(dict(zip(("repo", "ref", "sha"), parts)))
+        _, _, endpoints = observation(store, proposal_id)
     if any(set(endpoint) != {"repo", "ref", "sha"} for endpoint in endpoints.values()):
         raise Denied("Proposal wait requires pinned head and base endpoints")
     if (vcs._short_branch_name(endpoints["head"]["ref"])
@@ -202,6 +206,16 @@ def evidence(store, item):
     Only the complete-enumeration poll writes this envelope. Callers hold the
     item lock; neither proposal facts nor an acknowledgement proves a merge.
     """
+    observed = merge_record(store, item)
+    if observed is None:
+        return None
+    if observed[0] != _envelope(item):
+        raise Denied("Proposal evidence binding changed")
+    return observed
+
+
+def merge_record(store, item):
+    """Read by revision before delivery filtering; caller must bind the envelope."""
     shared = shared_store(store)
     record_id = _record_id(item)
     # Distinguish absence from unsafe/corrupt evidence; never repair it.
@@ -209,10 +223,7 @@ def evidence(store, item):
         if shared._read(shared._receipt_name(item["holder"], record_id), RECEIPT_BYTES) is not None:
             raise Denied("Proposal receipt has no record")
         return None
-    envelope, computed = shared.get(record_id)
-    if envelope != _envelope(item):
-        raise Denied("Proposal evidence binding changed")
-    return envelope, computed
+    return shared.get(record_id)
 
 
 def _event(role, envelope, computed):
