@@ -132,12 +132,15 @@ class ObjectWaitRegistrationTests(_WorkQueueCase):
         self.assertEqual(self.check(A, max_hops=3), [A, B, C])
         self.assert_reads(A, B, C)
 
-    def test_stops_at_nonblocked_or_other_wait(self):
+    def test_follows_held_doing_but_stops_at_other_wait(self):
         self.waiting(A, object_wait(WAITER), status="doing")
         self.waiting(B, {"kind": "code_change"})
         self.waiting(C, {"kind": "object_resolved",
                         "subject": {"type": "queue", "id": WAITER}})
-        for item in (A, B, C):
+        with self.assertRaisesRegex(ConversionError, "cycle"):
+            self.check(A, max_hops=1)
+        self.assert_reads(A)
+        for item in (B, C):
             with self.subTest(item=item):
                 self.assertEqual(self.check(item, max_hops=1), [item])
                 self.assert_reads(item)

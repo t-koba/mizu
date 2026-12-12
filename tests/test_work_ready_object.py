@@ -586,7 +586,7 @@ class BlockedChainTests(ReadyQueueCase):
 
     def test_longer_cycle_back_to_waiter_is_unsupported(self):
         self.waiting(WAITER, object_wait(TARGET_A))
-        self.waiting(TARGET_A, object_wait(TARGET_B))
+        self.waiting(TARGET_A, object_wait(TARGET_B), status="doing")
         self.waiting(TARGET_B, object_wait(TARGET_C))
         self.waiting(TARGET_C, object_wait(WAITER))
         catalog = self.catalog([self.view_for_catalog(WAITER)])
@@ -635,7 +635,7 @@ class BlockedChainTests(ReadyQueueCase):
 
     def test_indirect_terminal_chain_is_pending(self):
         self.waiting(WAITER, object_wait(TARGET_A))
-        self.waiting(TARGET_A, object_wait(TARGET_B))
+        self.waiting(TARGET_A, object_wait(TARGET_B), status="doing")
         self.close(TARGET_B, "dropped")
         catalog = self.catalog([self.view_for_catalog(WAITER)])
         self.reads.clear()
@@ -652,7 +652,7 @@ class BlockedChainTests(ReadyQueueCase):
 
     def test_exact_chain_limit_bounds_targets_including_first(self):
         self.waiting(WAITER, object_wait(TARGET_A))
-        self.waiting(TARGET_A, object_wait(TARGET_B))
+        self.waiting(TARGET_A, object_wait(TARGET_B), status="doing")
         self.append(TARGET_B, "item", 1, "open")
         catalog = self.catalog([self.view_for_catalog(WAITER)])
         self.reads.clear()

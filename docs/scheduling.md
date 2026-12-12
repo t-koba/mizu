@@ -519,7 +519,9 @@ work-item-only `object_resolved` wait supports one durable subject:
 - `{type:"work_item", id}` is due only on validated target history with status
   `done` or `dropped` (including explicit exhausted-chain retirement). Self
   references and dependency cycles are refused before writing; missing or
-  uncertain traversal cannot authorize a new edge.
+  uncertain traversal cannot authorize a new edge. Cycle checks follow current
+  waits on both `blocked` and held `doing` items because either pending wait
+  hides work from readiness. Cleared waits and terminal items add no edges.
 
 Missing targets are impossible only when absence is established; corrupt or
 unavailable targets are unknown. Only work-item subjects are registered now;

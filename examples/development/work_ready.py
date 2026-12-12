@@ -24,7 +24,7 @@ from work_wait_shapes import (
     validate_deadline_wait,
     validate_outside_fact_wait,
 )
-from work_object_waits import exact_work_reader, object_wait_target
+from work_object_waits import current_object_target, exact_work_reader, object_wait_target
 from work_outside_fact_liveness import (
     _wait_observation,
     observe_outside_fact_wait,
@@ -620,15 +620,15 @@ def project_ready(catalog: dict, *, role: str, capacity_limit: int,
 
     Self-referential ``object_resolved`` waits are unsupported without replay;
     registration forbids the self-dependency and an exact lookup of the waiter
-    itself cannot establish a pending condition. Longer blocked
+    itself cannot establish a pending condition. Longer
     ``object_resolved`` work-item chains are followed exactly: only current
-    ``blocked`` waits of that exact form contribute edges, each target is
+    ``blocked`` and held ``doing`` object waits contribute edges. Each target is
     replayed once through the same exact non-consuming reader, and readiness
     waits for the immediate subject itself to become terminal. Only the direct
     terminal ``done``/``dropped`` target is due; further hops only validate the
     chain has no cycle. Traversal stops at the direct terminal
-    ``done``/``dropped`` target (due), the first active target that is
-    non-``blocked`` or carries no further work-item edge (pending when its
+    ``done``/``dropped`` target (due), the first active target
+    with no further work-item edge (pending when its
     status is known), a later terminal ``done``/``dropped`` target (pending
     when its status is known after confirming no cycle), or an unsupported
     condition (cycle including back to the waiter,
@@ -1228,7 +1228,7 @@ def project_ready(catalog: dict, *, role: str, capacity_limit: int,
             if replay_target != target:
                 unsupported += 1
                 continue
-            # Bounded blocked chain mirroring check_object_wait_registration:
+            # Bounded wait chain mirroring check_object_wait_registration:
             # one exact replay per target, no re-reads, one replay_budget unit
             # per waiter regardless of chain length.
             seen = {row["id"]}
@@ -1253,29 +1253,13 @@ def project_ready(catalog: dict, *, role: str, capacity_limit: int,
                     break
                 target_hops += 1
                 target_status = target_view.get("status")
-                if target_status in work_view.TERMINAL:
-                    if target_hops == 1:
-                        record_wait_outcome("due", status)
-                        due_row = dict(row)
-                        due_row["wait"] = wait
-                        select(due_row, key)
-                    elif (isinstance(target_status, str)
-                          and target_status in object_statuses):
-                        record_wait_outcome("pending", status)
-                    else:
-                        unsupported += 1
+                if target_hops == 1 and target_status in work_view.TERMINAL:
+                    record_wait_outcome("due", status)
+                    due_row = dict(row)
+                    due_row["wait"] = wait
+                    select(due_row, key)
                     break
-                if target_status != "blocked":
-                    if isinstance(target_status, str) and target_status in object_statuses:
-                        record_wait_outcome("pending", status)
-                    else:
-                        unsupported += 1
-                    break
-                try:
-                    follow = object_wait_target(target_view.get("wait"))
-                except ConversionError:
-                    unsupported += 1
-                    break
+                follow = current_object_target(target_view)
                 if follow is None:
                     if isinstance(target_status, str) and target_status in object_statuses:
                         record_wait_outcome("pending", status)

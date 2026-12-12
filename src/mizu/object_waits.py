@@ -57,7 +57,7 @@ def require_acyclic(store, waiter, subject):
             raise Denied('Work-item waits cannot depend on themselves or form cycles')
         seen.add(current)
         item = target(store, current)  # Missing/unsafe traversal cannot authorize a new edge.
-        if item['status'] != 'blocked' or not item.get('wait'):
+        if item['status'] not in ('blocked', 'doing') or not item.get('wait'):
             return
         next_subject = subject_of(store._stored_wait(item['wait']))
         if next_subject is None or next_subject['type'] != 'work_item':

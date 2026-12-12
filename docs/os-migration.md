@@ -523,10 +523,10 @@ binds the target's selected terminal revision, state and canonical digest
 registration check.
 
 The queue-side `examples/development/work_object_waits.py` registration helper
-is preparation-only and has no runtime caller. It replays targets through
+is used by the example writer. It replays targets through
 `work_view.project_thread` using exact `work.body.item` queries plus the exact
 `work_lineage.body.source_event` index needed for continuation proofs, and
-follows only current blocked waits with exact work-item subjects. Continued
+follows current blocked and held doing waits with exact work-item subjects. Continued
 items remain active and cannot make an object wait due. Callers supply the
 `object_wait_chain_limit` development policy (default 64 target hops) as
 `max_hops`. Self-edges, cycles, malformed active work-item waits, missing or

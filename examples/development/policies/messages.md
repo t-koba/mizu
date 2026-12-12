@@ -418,7 +418,7 @@ rules. It is non-atomic, read-only, and not runtime readiness.
 
 ### Object-wait registration
 
-Before a future queue-side registration, use
+Before queue-side registration, the example writer uses
 `work_object_waits.check_object_wait_registration(queue_query, waiter_id, wait,
 schema, max_hops=..., snapshot_lookup=..., message_lookup=...)` with the declared
 `work` schema, an authorized non-consuming reader, and (when earlier resolutions
@@ -428,9 +428,10 @@ The proposed wait must be exactly
 The helper refuses a self-edge before reading. It replays each target using
 exact `work.body.item` queries plus the exact `work_lineage.body.source_event`
 index needed to validate continuation proofs, passes the same fact lookups to
-each target-thread replay, and follows only current `blocked` waits of that exact
-form. It refuses other lineage indexes and broad queries. A nonblocked item,
-absent wait, or other wait ends the chain; a malformed active work-item wait
+each target-thread replay, and follows current `blocked` and held `doing` object
+waits because both can suppress readiness. It refuses other lineage indexes and
+broad queries. A terminal item, absent wait, or other wait ends the chain;
+a malformed active work-item wait
 refuses the check. Replay may read exact work history for earlier proofs, but
 refuses a target if necessary evidence is unavailable.
 
@@ -440,9 +441,8 @@ first. This is not a current `project.toml` setting. Success returns the ordered
 target IDs checked. A self-edge, cycle, missing or invalid thread, unavailable
 evidence, or need for another hop beyond the bound raises `ConversionError`
 without returning a partial path. Retry from the start. The check is
-preparation-only, with no runtime caller and no queue writes. Its reads are not
-an atomic snapshot or a proof of terminal resolution; live registration still
-uses the dedicated work store.
+read-only. Its reads alone are not an atomic snapshot or a proof of terminal
+resolution. The example writer holds the project lock through append.
 
 ### Current object-wait diagnosis
 
@@ -474,12 +474,12 @@ registration cycles nor the historical revision, state and digest needed to
 prove a resolution at a particular transition. Even `due` is not a resolution
 proof: there are no queue writes, wake or reopen actions, or readiness
 changes. Separately, `work_ready.py` includes a blocked or held-doing
-object-resolved waiter only when an exact, non-consuming blocked-chain replay
+object-resolved waiter only when an exact, non-consuming wait-chain replay
 within an explicit `replay_budget` (one unit per waiter) and an explicit
 caller-supplied `object_wait_chain_limit` (at most that many target hops
 including the first; development policy value 64, no default invented)
 validates only a direct terminal `done`/`dropped` target as due; a chain
-ending at a validated active non-`blocked` target, at a `blocked` target with no
+ending at a validated active target with no
 further work-item edge, or at a later terminal target after confirming no cycle
 is pending when that status is known; cycles (including
 back to the waiter), missing/malformed/unavailable evidence, or needing another

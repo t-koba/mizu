@@ -118,6 +118,17 @@ class ObjectWaitTests(Fixture):
         self.assertEqual(opened['wait_resolution']['evidence']['rev'], 256)
         resolution.validate(self.store, waiter, opened)
 
+    def test_held_doing_wait_blocks_cycle_until_cleared(self):
+        a, b = self.create('a'), self.create('b')
+        a = self.store.transition(a['id'], expected_rev=a['rev'], status='doing', actor='worker',
+            wait={'kind': 'object_resolved', 'subject': self.subject(b)})
+        self.assertEqual(self.state(a), 'pending')
+        with self.assertRaisesRegex(Denied, 'cycles'):
+            self.block(b, self.subject(a))
+        self.assertEqual(list(self.store.history(b['id'])), [b])
+        self.store.transition(a['id'], expected_rev=a['rev'], status='open', actor='worker')
+        self.assertEqual(self.state(self.block(b, self.subject(a))), 'pending')
+
     def test_self_cycles_and_uncertain_traversal_write_nothing(self):
         a, b, c = [self.create(key) for key in ('a', 'b', 'c')]
         with self.assertRaises(Denied):

@@ -30,6 +30,13 @@ def object_wait_target(wait: object) -> str | None:
     return subject["id"]
 
 
+def current_object_target(item: dict) -> str | None:
+    """Pending waits hide both blocked and held doing work from readiness."""
+    if item.get("status") not in ("blocked", "doing"):
+        return None
+    return object_wait_target(item.get("wait"))
+
+
 def exact_work_reader(queue_query: work_view.QueueQuery) -> work_view.QueueQuery:
     """Allow only exact work-item and continuation-proof indexed queries."""
     work_select = ["seq", "queue", "id", "author", "at", "removed", "message"]
@@ -78,8 +85,8 @@ def check_object_wait_registration(queue_query: work_view.QueueQuery, waiter_id:
     Use an authorized, non-consuming queue reader and the declared work schema.
     The optional trusted, authorized, non-consuming snapshot and message lookups
     replay prior resolutions in each traversed target thread. Only current blocked
-    object waits contribute edges. This reads no consistent multi-thread snapshot,
-    makes no writes, and is not a resolution proof.
+    and held doing object waits contribute edges. This reads no consistent
+    multi-thread snapshot, makes no writes, and is not a resolution proof.
     """
     if type(max_hops) is not int or max_hops < 1:
         raise ConversionError("object wait max_hops must be a positive integer")
@@ -109,6 +116,5 @@ def check_object_wait_registration(queue_query: work_view.QueueQuery, waiter_id:
             raise ConversionError(f"object wait target missing: {target}")
         path.append(target)
         seen.add(target)
-        item = thread["item"]
-        target = object_wait_target(item.get("wait")) if item["status"] == "blocked" else None
+        target = current_object_target(thread["item"])
     return path

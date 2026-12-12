@@ -235,12 +235,12 @@ nothing here specially.
   alter target evaluation. Waiter and each chained target replay use
   `work_view.project_thread` with injected trusted, authorized,
   non-consuming `queue_query`, `snapshot_lookup` and `message_lookup`: only
-  current `blocked` waits of that exact form contribute edges, each target is
+  current `blocked` and held `doing` object waits contribute edges. Each target is
   read once, and the caller-supplied `object_wait_chain_limit` bounds target
   hops including the first (development policy value 64; no default is
   invented). Only a validated terminal `done`/`dropped` direct target is due
   and included preserving the recorded `blocked`/`doing` status; a chain ending
-  at a validated active target that is non-`blocked` or carries no further
+  at a validated active target with no further
   work-item edge, or at a later terminal target after confirming no cycle, is
   known pending and excluded; a cycle (including
   back to the waiter), an absent, malformed, unavailable or ambiguous replay,
@@ -625,7 +625,7 @@ nothing here specially.
   - `target_item`: another live item ID in the same format as `item`.
     The writer records `object_resolved` with a `work_item` subject. Under
     the same project lock it replays exact indexed histories along active
-    dependency edges (only current `blocked` object waits extend the path),
+    dependency edges (current `blocked` and held `doing` object waits),
     up to `object_wait_chain_limit` in the installed
     `work_policy.toml` (64 targets including the first). Missing, closed,
     unsupported or unreadable targets, self references, cycles and overlong

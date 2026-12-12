@@ -1,7 +1,8 @@
 # Current project.toml setting (not shared daemon configuration).
 work_item_wait_resolution = "reopen" # alternative: "manual"
 
-# Stage-3 preparation only; pass explicitly as check_object_wait_registration
+# The example writer and readiness projection use this bound for registration
+# and replay. Pass explicitly as check_object_wait_registration
 # max_hops and work_ready project_ready object_wait_chain_limit (target hops
 # including the first; each ready waiter still costs one replay_budget unit).
 # The projection invents no default; pass this value from the caller.
