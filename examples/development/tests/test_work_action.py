@@ -983,6 +983,26 @@ class WorkAction(DevelopmentWorkFixture):
         blocked = self.apply(action="blocked", item=item, expected_rev=2, target_item=target)
         return dict(action="resolve", item=item, expected_rev=3, expected_event=blocked["event"])
 
+    def test_resolve_byte_split_target_then_correct_drop(self):
+        self.file.write_text(self.file.read_text().replace(
+            '# reporter = "holder_attestation_v1"', 'worker = "holder_attestation_v1"'))
+        target, resolve = self.blocked_dependency()
+        self.apply(action="doing", item=target, expected_rev=1)
+        self.apply(action="open", item=target, expected_rev=2, reason="release")
+        self.apply(action="dropped", item=target, expected_rev=3, reason="obsolete")
+        # One row per page: the single dependency grows from four to five pages.
+        with patch.multiple(work_view, MAX_ROWS=1, MAX_PAGES=1, MAX_DEPENDENCY_THREADS=1,
+                            MAX_THREAD_PAGES=5):
+            receipt = self.apply(**resolve)
+            self.apply(action="done", item=target, expected_rev=4,
+                       evidence=dict(statement="checked"), reason="already delivered")
+            with patch.object(work_view, "MAX_THREAD_PAGES", 4), self.assertRaisesRegex(
+                    convert_work.ConversionError, "exceeds 4 pages"):
+                self.thread(resolve["item"])
+            self.assertEqual(self.apply(**resolve), receipt)
+            active, = self.catalog()["active"]
+            self.assertEqual(active["tail_event"], receipt["event"])
+
     def test_resolve_transitive_dependency_budget(self):
         first, resolve = self.blocked_dependency()
         self.apply(action="dropped", item=first, expected_rev=1, reason="obsolete")
@@ -990,11 +1010,16 @@ class WorkAction(DevelopmentWorkFixture):
         last = self.block_on(middle, "last")
         self.apply(action="dropped", item=middle, expected_rev=4, reason="obsolete")
         before = self.messages()
-        with patch.object(work_view, "MAX_PAGES", 1):
+        with patch.object(work_view, "MAX_DEPENDENCY_THREADS", 1):
+            with self.assertRaisesRegex(convert_work.ConversionError, "dependency thread limit"):
+                self.apply(**last)
+            self.assertEqual(self.messages(), before)
+        # Seven dependency pages plus one correction slot for each drop.
+        with patch.multiple(work_view, MAX_ROWS=1, MAX_DEPENDENCY_THREADS=2, MAX_THREAD_PAGES=6):
             with self.assertRaisesRegex(convert_work.ConversionError, "dependency page limit"):
                 self.apply(**last)
             self.assertEqual(self.messages(), before)
-        with patch.object(work_view, "MAX_PAGES", 2):
+        with patch.multiple(work_view, MAX_ROWS=1, MAX_DEPENDENCY_THREADS=2, MAX_THREAD_PAGES=7):
             receipt = self.apply(**last)
             current = self.apply(action="read", item=last["item"])
             self.assertEqual((current["status"], current["event"]), ("open", receipt["event"]))

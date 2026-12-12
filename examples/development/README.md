@@ -1154,7 +1154,11 @@ nothing here specially.
   pages: one per state and companion for 256 revisions, plus retirement at
   the last revision. The 256 KiB response limit can split a valid history
   across more than 64 pages. An unexhausted thread fails closed. Transitive
-  dependencies still share 64 pages per replay. Item mode does not scan all
+  object-resolution dependencies may span up to 64 distinct additional
+  threads per replay, each with the same 513-page bound. They share 577 pages,
+  including one reserved per dropped dependency below the revision ceiling
+  for a correction to done. Audited reopens or new dependencies may require
+  reassessing whether the proof fits. Item mode does not scan all
   work messages or record queue deliveries. Add `--deliveries` to also report
   the operator's own delivery booleans for exact selected replay events, with
   explicit actor and coverage labels; it preserves the thread output. This is a
@@ -1500,9 +1504,8 @@ nothing here specially.
   operator open-request planner; it inherits current `smoke_refs` pins unless
   an explicit replacement (including `[]`) is supplied. A worker closes as
   `continued` with unchanged scope and content, an immediate proof-free receipt,
-  and an outgoing edge naming the exact transition. By-ID reads replay
-  object-resolution target histories within a shared 64-page dependency
-  budget; overflow refuses.
+  and an outgoing edge naming the exact transition. The separate `project_by_id` lineage reader retains a shared
+  dependency budget of 64 pages by default; overflow refuses.
   Continued work cannot reopen or satisfy `object_resolved`.
   The userland `project_by_id` helper returns the item and one validated
   incoming or outgoing page using only indexed queries. See the

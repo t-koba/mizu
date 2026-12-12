@@ -528,8 +528,13 @@ digest. It uses exact `body.item` work reads and the same trusted, authorized,
 non-consuming snapshot and message lookups for prior waiter and target
 resolutions. Before append it replays the proposed dependency together with the
 waiter's history. The target and both histories' transitive resolution dependencies
-share the same 64-page dependency budget as a subsequent indexed waiter read;
-shared threads count once. Overflow refuses the plan and leaves the wait intact.
+may span up to 64 distinct additional threads, just as in subsequent indexed
+waiter reads and catalog replay. Each thread is fetched only once across both preflight passes.
+Dependencies share 577 pages, at most 513 per thread. Each dropped dependency
+below the revision ceiling reserves one of those pages for a correction to done.
+Audited reopens or new dependencies can require reassessing the proof budget.
+Overflow refuses the plan and leaves the wait intact. The separate `project_by_id`
+lineage reader instead shares a [page budget](#work_lineage) across dependencies.
 It returns `{"body": ..., "refs": [wait_event_id]}` without
 appending anything. It refuses
 an absent, malformed or unreplayable waiter or target, a nonterminal target, or

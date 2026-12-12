@@ -583,6 +583,7 @@ else:
 QUEUE = "work"
 PAGE_LIMIT = 512
 MAX_PAGES = 64
+MAX_DEPENDENCY_THREADS = 64
 # A byte-limited query may return just one event per page. Allow a state
 # and companion per revision plus a final same-revision retirement.
 MAX_THREAD_PAGES = 2 * MAX_REVISIONS + 1
@@ -2483,15 +2484,18 @@ def _require_continuations(events: StateEvents, queue_query: QueueQuery | None, 
 def _indexed_threads(queue_query, schema, *, snapshot_lookup, message_lookup,
                      dependency_page_limit, include_selected_events=False):
     """Reuse the same indexed work reads for dependencies and lineage endpoints."""
-    if type(dependency_page_limit) is not int or not 0 <= dependency_page_limit <= MAX_PAGES:
-        raise ConversionError(f"dependency page limit must be 0-{MAX_PAGES}")
     raw_threads = {}
-    dependency_pages = 0
+    normal = dependency_page_limit is None
+    remaining_pages = MAX_THREAD_PAGES + MAX_DEPENDENCY_THREADS if normal else dependency_page_limit
+    remaining_threads = MAX_DEPENDENCY_THREADS
+
+    def charge_page():
+        nonlocal remaining_pages
+        if not remaining_pages:
+            raise ConversionError("object-resolution dependency page limit exceeded")
+        remaining_pages -= 1
 
     def thread_rows(endpoint, *, dependency):
-        nonlocal dependency_pages
-        if endpoint in raw_threads:
-            return raw_threads[endpoint]
         args = {"queue": QUEUE, "query": {
             "scope": {"field": "body.item", "value": endpoint},
             "select": ["seq", "queue", "id", "author", "at", "removed", "message"],
@@ -2499,27 +2503,32 @@ def _indexed_threads(queue_query, schema, *, snapshot_lookup, message_lookup,
         }}
 
         def read_page(request):
-            nonlocal dependency_pages
             if dependency:
-                dependency_pages += 1
-                if dependency_pages > dependency_page_limit:
-                    raise ConversionError("lineage object-resolution dependency page limit exceeded")
+                charge_page()
             return queue_query(request)
 
-        rows = _query_rows(_query_pages(read_page, args, MAX_THREAD_PAGES), endpoint, schema,
+        return _query_rows(_query_pages(read_page, args, MAX_THREAD_PAGES), endpoint, schema,
                            require_queue=True)
-        raw_threads[endpoint] = rows
-        return rows
 
     @cache
     def thread(endpoint, prospective=None):
+        nonlocal remaining_threads
+        new_dependencies = set()
         pending, scheduled, histories = [endpoint], {endpoint}, {}
         if prospective is not None and prospective != endpoint:
             pending.append(prospective)
             scheduled.add(prospective)
         while pending:
             current = pending.pop()
-            rows = thread_rows(current, dependency=current != endpoint)
+            if current not in raw_threads:
+                dependency = current != endpoint
+                if normal and dependency:
+                    if not remaining_threads:
+                        raise ConversionError("object-resolution dependency thread limit exceeded")
+                    remaining_threads -= 1
+                    new_dependencies.add(current)
+                raw_threads[current] = thread_rows(current, dependency=dependency)
+            rows = raw_threads[current]
             histories[current] = rows
             for row in rows:
                 body = row["body"]
@@ -2533,9 +2542,16 @@ def _indexed_threads(queue_query, schema, *, snapshot_lookup, message_lookup,
                     scheduled.add(target)
         messages = sorted((row for rows in histories.values() for row in rows),
                           key=lambda row: row["seq"])
-        return _replay(messages, schema, snapshot_lookup=snapshot_lookup,
-                       message_lookup=message_lookup,
-                       include_selected_events=include_selected_events)
+        replay = _replay(messages, schema, snapshot_lookup=snapshot_lookup,
+                         message_lookup=message_lookup,
+                         include_selected_events=include_selected_events)
+        # A prepended correction can add one page. Reserve it once per
+        # newly fetched dependency, using the validated current state.
+        for view in replay[0]:
+            if (view["item"] in new_dependencies and view["status"] == "dropped"
+                    and view["rev"] < MAX_REVISIONS):
+                charge_page()
+        return replay
 
     def lookup_event(endpoint, event):
         return thread(endpoint)[1].get(event)
@@ -2560,7 +2576,7 @@ def project_with_dependency(queue_query, item, schema, *, snapshot_lookup, messa
     """Replay a thread and optionally its proposed resolution dependency together."""
     thread, lookup_event = _indexed_threads(
         queue_query, schema, snapshot_lookup=snapshot_lookup, message_lookup=message_lookup,
-        dependency_page_limit=MAX_PAGES, include_selected_events=True)
+        dependency_page_limit=None, include_selected_events=True)
 
     def selected_thread(replay):
         views, _, selected, seal_events = replay
@@ -3757,6 +3773,8 @@ def project_by_id(queue_query: QueueQuery, item: str, schema: dict, *,
     cursor continues the same direction and limit; callers reach inherited
     origins by following incoming pages per predecessor.
     """
+    if type(dependency_page_limit) is not int or not 0 <= dependency_page_limit <= MAX_PAGES:
+        raise ConversionError(f"dependency page limit must be 0-{MAX_PAGES}")
     thread, lookup_event = _indexed_threads(
         queue_query, schema, snapshot_lookup=snapshot_lookup, message_lookup=message_lookup,
         dependency_page_limit=dependency_page_limit)
