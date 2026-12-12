@@ -2,7 +2,8 @@
 [drivers.work_action]
 command = ["/usr/bin/python3", "-I", "-S", "/opt/mizu/release/examples/development/work_action.py"]
 timeout_seconds = 15
-max_bytes = 65536
+# Allow escaped multi-event reads and full-size attestation requests with context.
+max_bytes = 131072
 diagnostic_bytes = 128 # Show the bounded catch-up retry notice.
 [drivers.work_action.tool]
 roles = ["worker"]

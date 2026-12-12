@@ -426,15 +426,35 @@ class WorkAction(DevelopmentWorkFixture):
             self.call(**request)
         self.assertEqual(self.messages(), rows)
 
-    def test_read_refuses_oversized_response(self):
+    def test_driver_envelope(self):
+        self.file.write_text(self.file.read_text().replace(
+            '# reporter = "holder_attestation_v1"', 'worker = "holder_attestation_v1"').replace(
+            'maximum_evidence_bytes = 8192', 'maximum_evidence_bytes = 65536'))
         self.install()
-        # All three fields fit individually; JSON escaping pushes their sum over 64 KiB.
+        # Separate writes assemble a row larger than 64 KiB after JSON escaping.
         text = "x" + "\x01" * 3999
-        seed = self.apply(**CREATE, description=text, scope=text)
-        item = seed["item"]
-        self.apply(action="doing", item=item, expected_rev=1, reason=text)
+        item = self.call(**CREATE, description=text, scope=text)["item"]
+        doing = self.call(action="doing", item=item, expected_rev=1, reason=text)
+        request = dict(action="read", item=item, event=doing["event"])
+        page = self.call(**request)
+        chunks = [page["page"]]
+        while "continue" in page:
+            page = self.ctx.handle("result_read", {k: page["continue"][k] for k in ("cursor", "offset")})
+            chunks.append(page["page"])
+        row = json.loads("".join(chunks))
+        self.assertEqual((row["description"], row["scope"], row["reason"]), (text,) * 3)
+
+        evidence = dict(statement="")
+        evidence["statement"] = "x" * (65536 - len(canonical(evidence)))
+        done = self.call(action="done", item=item, expected_rev=2, reason=text, evidence=evidence)
+        self.assertEqual(done["status"], "done")
+
+        driver = self.config.drivers["work_action"]
+        self.config = replace(self.config, drivers={"work_action": replace(driver, max_bytes=65536)})
+        self.project = Project(self.config, self.project.name)
+        self.ctx = self.context()
         with self.assertRaisesRegex(Denied, "response exceeds byte limit"):
-            self.call(action="read", item=item)
+            self.call(**request)
 
     def test_actions(self):
         seed = self.apply(**CREATE)

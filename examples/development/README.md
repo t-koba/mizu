@@ -570,10 +570,15 @@ nothing here specially.
   configuration includes this fragment.
 
   Call `mizu_driver_work_action` via `driver_call` only. The script trusts the
-  host, not a standalone caller, to supply context and enforce the 65,536-byte
-  envelope and 15-second timeout. It rechecks worker, configured project root,
-  work schema, item index and `generic_write=false`. QueueStore checks role
-  ACLs. A project lock serializes driver replay and append. `project_thread`
+  host, not a standalone caller, to supply context and enforce the 15-second
+  timeout and `max_bytes` separately on request and response. The example
+  uses 128 KiB: a read can combine description, scope and reason from
+  separate calls (up to 72,000 JSON bytes at six per character), plus
+  metadata and selectors. A done request can carry 65,536 canonical bytes
+  of evidence plus a 24,000-byte escaped reason and host context. Smaller
+  envelopes can reject otherwise valid calls. The script rechecks worker,
+  configured project root, work schema, item index and `generic_write=false`.
+  QueueStore checks role ACLs. A project lock serializes driver replay and append. `project_thread`
   reads the exact indexed item (up to 513 pages); only ordinary live open/doing
   histories with optional inline blocks or held doing wait overlays
   qualify for new transitions. Only worker-authored rehearsal threads are
@@ -775,8 +780,10 @@ nothing here specially.
   retry. For `done`, it returns `completion_policy` and `proof` (SHA-256);
   inspect the full `body.proof_bundle` JSON string on that `work` queue
   event via the item index. Missing items, incomplete or invalid
-  history, revoked read grants and responses over 65,536 bytes fail rather
-  than returning partial facts. Reads are safe to repeat after cancellation
+  history, revoked read grants and responses over `max_bytes` fail rather
+  than returning partial facts. For a successful paged tool result, follow
+  `continue` with `mizu_result_read` and concatenate the `page` strings
+  before decoding JSON. Reads are safe to repeat after cancellation
   or timeout; omitting `event` may then return a newer state.
 
   Request `action="create"` requires nonblank `title` (1–200 characters)
