@@ -731,7 +731,7 @@ def list_page(driver, pin, start, size, summary, rows, total):
     raise ValueError
 
 
-def event_queue(store, current, request):
+def event_queue(store, current, request, *, retirement=False):
     """Guard only the writer's final append, not proof or target lookups."""
     item = validate_refs(request.get("smoke_refs", current.get("smoke_refs", [])))
     wait = validate_refs(request.get("wait_smoke_refs", []))
@@ -740,7 +740,9 @@ def event_queue(store, current, request):
 
     def append(*args, **kwargs):
         with project_record_lock(store.root):
-            require_pairs(store.root, item)
+            # Retirement writes only a completion; the item IDs remain history.
+            if not retirement:
+                require_pairs(store.root, item)
             require_pairs(store.root, wait)
             return store.append(*args, **kwargs)
 
@@ -947,8 +949,10 @@ def apply(store, schema, actor, request, *, snapshots=None, config=None, observa
             check_predecessor(request, thread["events"][-1])
         elif overlay and action != "wait":
             raise ValueError
+        retirement = action == "dropped" and current["rev"] == work_view.MAX_REVISIONS
         # An overlay retry compares the committed event, even after expiry.
-        queue = store if overlay and action == "wait" else event_queue(store, current, request)
+        queue = store if overlay and action == "wait" else event_queue(
+            store, current, request, retirement=retirement)
         if "smoke_refs" in request:
             tail["smoke_refs"] = request["smoke_refs"]
         if action == "done":
@@ -1045,8 +1049,7 @@ def apply(store, schema, actor, request, *, snapshots=None, config=None, observa
             append = work_writer.append_wait if action == "wait" else work_writer.append_blocked
             result = append(queue, schema, **tail, wait=wait)
         elif action == "dropped":
-            append = (work_writer.append_retirement if current["rev"] == work_view.MAX_REVISIONS
-                      else work_writer.append_drop)
+            append = work_writer.append_retirement if retirement else work_writer.append_drop
             result = append(queue, schema, **tail)
         else:
             if action == "doing":

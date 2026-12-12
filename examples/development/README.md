@@ -888,9 +888,10 @@ nothing here specially.
   overlay with the same ordered list (omission differs from `[]`).
   Before a new seed's activation intent or a new live write, the driver checks
   complete pairs for the effective IDs in the installed project's shared data
-  store. Missing pairs deny inheritance. Replace or clear expiring references
-  before entering revision 256: retirement cannot change them and will
-  fail if the pairs are gone.
+  store. Ordinary `done` and `dropped` transitions also write a new revision:
+  replace or clear expired IDs to close. At revision 256, `dropped` writes
+  only a retirement completion. It releases the holder and catalog slot even
+  after expiry and preserves the item’s last smoke references as history.
   Committed retries and historical or terminal `read` need no pair lookup;
   terminal retries must reproduce the effective list. Reads show the IDs in
   force at the selected event, including an explicit empty list.

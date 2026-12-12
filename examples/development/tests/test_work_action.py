@@ -684,7 +684,9 @@ class WorkAction(DevelopmentWorkFixture):
 
     def test_revision_ceiling(self):
         self.install(slots=1)
-        item = self.apply(**CREATE)["item"]
+        key = "a" * 32
+        pair = self.smoke_pair(key)
+        item = self.apply(**CREATE, smoke_refs=[key])["item"]
         doing = self.apply(action="doing", item=item, expected_rev=1)
         wait = dict(action="wait", item=item, expected_rev=2, deadline="2040-01-01T00:00:00Z")
         work_action.validate_request(self.config.drivers["work_action"], dict(
@@ -698,8 +700,9 @@ class WorkAction(DevelopmentWorkFixture):
         claim = dict(action="doing", item=other, expected_rev=1)
         with self.assertRaisesRegex(Denied, "slots full"):
             self.apply(**claim)
+        shutil.rmtree(pair)
         with patch.object(work_view, "MAX_REVISIONS", 2):
-            for bad in (drop, dict(drop, reason="  "), dict(drop, action="open"),
+            for bad in (dict(drop, reason="obsolete", smoke_refs=[]), drop, dict(drop, reason="  "), dict(drop, action="open"),
                         dict(drop, reason="obsolete", expected_event=doing["event"])):
                 with self.assertRaises((ValueError, convert_work.ConversionError)):
                     self.apply(**bad)
@@ -713,6 +716,7 @@ class WorkAction(DevelopmentWorkFixture):
             closed = self.apply(**read)
             self.assertEqual((closed["rev"], closed["previous_event"], closed["reason"]),
                              (2, overlay["event"], "obsolete"))
+            self.assertEqual(closed["smoke_refs"], [key])
             self.assertNotIn("wait", closed)
             self.assertIn("wait", self.apply(**read, event=overlay["event"]))
             self.assertEqual(self.catalog()["stale"], [])
