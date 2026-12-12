@@ -943,7 +943,7 @@ def _scan_refs_by_project(data: Path, metadata: Metadata, pairs: dict, *, provid
 
 
 def _run_apply(data: Path, *, moment: dt.datetime, budgets: Budgets | None = None,
-               providers=None) -> dict:
+               providers=None, skip_scan_when_empty: bool = False) -> dict:
     metadata = Metadata(data, budgets=budgets)
     result = {"days": 31, "apply": True, "candidates": [], "pinned": [],
               "recovery": [], "retired": [], "recovered": []}
@@ -996,7 +996,9 @@ def _run_apply(data: Path, *, moment: dt.datetime, budgets: Budgets | None = Non
             identities = {smoke_id: pair_identities[smoke_id] for smoke_id in age_candidates}
             admit_retirement_candidates(data, identities, budgets=metadata.budgets,
                                         expected_days=days, metadata=metadata)
-        pinned = _scan_refs_by_project(data, metadata, pairs, providers=providers)
+        # Only manual callers need the pin inventory when nothing can retire.
+        pinned = (set() if skip_scan_when_empty and not age_candidates else
+                  _scan_refs_by_project(data, metadata, pairs, providers=providers))
     except (OSError, Busy, Denied, LimitExceeded):
         try:
             _rollback_pending(data, age_candidates, pair_identities)
@@ -1053,10 +1055,12 @@ def _run_apply(data: Path, *, moment: dt.datetime, budgets: Budgets | None = Non
 
 
 def _run_locked(data: Path, *, apply: bool, moment: dt.datetime,
-                budgets: Budgets | None = None, providers=None) -> dict:
+                budgets: Budgets | None = None, providers=None,
+                skip_scan_when_empty: bool = False) -> dict:
     """Apply the two-phase admission protocol or produce an advisory preview."""
     if apply:
-        return _run_apply(data, moment=moment, budgets=budgets, providers=providers)
+        return _run_apply(data, moment=moment, budgets=budgets, providers=providers,
+                           skip_scan_when_empty=skip_scan_when_empty)
     metadata = Metadata(data, budgets=budgets)
     days = policy(data, metadata)
     recovery = quarantine(data, metadata)
@@ -1118,7 +1122,10 @@ def _automatic_smoke_due(data: Path, instant: int, interval: int) -> bool:
 def maintain_automatic_smoke_retention(project) -> dict:
     """Best-effort global cadence; call before any project execution locks.
 
-    The nonblocking apply lock serializes cadence and manual sweeps. Short
+    When no pair is expiry-eligible the automatic sweep skips the per-project
+    reference scan after recovery/validation; manual apply still reports pins
+    when expiry is enabled. The nonblocking apply
+    lock serializes cadence and manual sweeps. Short
     shared gates protect pair admission/commit; project record scans are
     nonblocking. Busy does not consume the cadence. Only a due attempt writes a bounded
     result; refused plans consume the interval to avoid repeated costly scans.
@@ -1150,7 +1157,8 @@ def maintain_automatic_smoke_retention(project) -> dict:
             try:
                 outcome = _run_locked(data, apply=True,
                                       moment=dt.datetime.now(dt.timezone.utc), budgets=budgets,
-                                      providers=configured_providers(project.config))
+                                      providers=configured_providers(project.config),
+                                      skip_scan_when_empty=True)
                 if outcome.get("complete") is True:
                     result.update(status="completed", days=outcome["days"],
                                   retired_total=outcome["retired_total"],

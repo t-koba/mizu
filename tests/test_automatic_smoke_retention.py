@@ -79,6 +79,16 @@ class AutomaticSmokeRetentionTests(unittest.TestCase):
             self.assertEqual((root / name).read_bytes(), b"synthetic immutable evidence")
         self.assertFalse((root / "control.json").exists())  # No pause/quiescence required.
 
+    def test_only_manual_apply_scans_owners_without_expiry_candidates(self):
+        self.pair(age=31)
+        root = self.data / "projects/owner"
+        WorkItems(root, None, Ledger(root)).create(
+            idempotency_key="live", title="Live", actor="worker", smoke_refs=["a" * 32])
+        with project_record_lock(root):
+            self.assertEqual(self.maintain(), self.completed())
+        manual = retention.run(self.data, apply=True, moment=self.moment)
+        self.assertEqual(manual["pinned"], ["a" * 32])
+
     def test_shared_cadence_and_exact_due_boundary(self):
         self.assertEqual(self.maintain()["status"], "completed")
         another = SimpleNamespace(config=SimpleNamespace(data=self.data, limits=SimpleNamespace(
