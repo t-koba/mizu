@@ -549,15 +549,65 @@ class WorkAction(DevelopmentWorkFixture):
         with self.assertRaises(ValueError):
             self.apply(**dict(done, item=other, expected_rev=4))
 
+    def test_correct_interrupted_drop(self):
+        evidence = dict(statement="checked")
+        self.file.write_text(self.file.read_text().replace(
+            '# reporter = "holder_attestation_v1"', 'worker = "holder_attestation_v1"').replace(
+            'maximum_evidence_bytes = 8192', f'maximum_evidence_bytes = {len(canonical(evidence))}'))
+        self.install()
+        item = self.apply(**CREATE)["item"]
+        store = self.project.kernel_queues
+        with patch.object(store, "remove", side_effect=InterruptedError), self.assertRaises(InterruptedError):
+            self.apply(action="dropped", item=item, expected_rev=1, reason="obsolete")
+        drop = self.messages()[-1]["id"]
+        done = dict(action="done", item=item, expected_rev=2, evidence=evidence, reason="already delivered")
+        for bad, error in ((dict(reason=None), convert_work.ConversionError),
+                           (dict(reason=" "), convert_work.ConversionError),
+                           (dict(expected_rev=1), ValueError),
+                           (dict(evidence=dict(statement="checked!")), work_writer.CompletionEvidenceError)):
+            with self.assertRaises(error):
+                self.apply(**dict(done, **bad))
+        receipt = self.apply(**done)
+        self.assertEqual(self.apply(**done), receipt)
+        self.assertEqual(self.apply(action="read", item=item, event=drop)["reason"], "obsolete")
+        self.assertFalse(self.catalog()["stale"])
+        retirement, = store.read(work_catalog.RETIREMENTS_QUEUE, "host", cursor=0)["messages"]
+        self.assertEqual(retirement["body"]["completion"], drop)
+
+    def test_correct_drop_despite_embedded_pass(self):
+        self.retained_done(correction=True)
+
     def test_retained_done_replays_immutable_receipt(self):
+        self.retained_done(correction=False)
+
+    def retained_done(self, *, correction):
         self.file.write_text(self.file.read_text().replace('check_reuse = false', 'check_reuse = true'))
         self.install()
         snapshot = self.project.snapshots.get()
+        if correction:
+            snapshots = self.project.snapshots
+            snapshot = snapshots.create(snapshots.capture_files(self.project.workspace), goal="Goal",
+                                        state="", run="next", outcome="wait", summary="Next",
+                                        verification=dict(passed=True, code_digest=snapshot["code_digest"]))
+            snapshots.publish(snapshot)
         seed = self.apply(**CREATE)
         item = seed["item"]
         self.apply(action="doing", item=item, expected_rev=1)
         self.apply(action="bind", item=item, expected_rev=2, snapshot_id=snapshot["id"])
         done = dict(action="done", item=item, expected_rev=3, snapshot_id=snapshot["id"])
+        if correction:
+            drop = self.apply(action="dropped", item=item, expected_rev=3, reason="obsolete")
+            done.update(expected_rev=4, reason="delivered")
+            schema = convert_work.declaration()
+            previous, = work_view.project(self.messages(), schema, snapshot_lookup=snapshots.binding)
+            tail = dict(previous=previous, previous_event_id=drop["event"], expected_rev=4, reason="delivered")
+            with self.assertRaisesRegex(convert_work.ConversionError, "worker"):
+                work_writer.append_completion(self.project.kernel_queues, schema, **tail, actor="reviewer",
+                                              evidence=dict(statement="checked"))
+            embedded = {key: snapshot[key] for key in ("id", "code_digest", "verification")}
+            with self.assertRaisesRegex(convert_work.ConversionError, "retained acceptance"):
+                work_writer.append_completion(self.project.kernel_queues, schema, **tail, actor="worker",
+                                              snapshot=embedded, snapshot_lookup=snapshots.binding)
         with self.assertRaises(Denied):
             self.call(**done)
         bound = acceptance.scope(self.project, producer=True)
@@ -566,6 +616,9 @@ class WorkAction(DevelopmentWorkFixture):
                       dependencies_unchanged=True, code_digest=snapshot["code_digest"], image=bound["image"],
                       run=run, commands=[dict(id="a" * 32, reason="exited", exit_code=0)])
         rid = acceptance.retain(self.project, record, bound, producer=dict(kind="verify", run=run, id=run))
+        if correction:
+            with self.assertRaises(Denied):
+                self.call(**dict(done, reason=None))
         receipt = self.call(**done)
         rows = self.messages()
         bundle = work_view.checked_completion_bundle(rows[-1]["body"])

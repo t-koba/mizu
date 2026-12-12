@@ -44,8 +44,10 @@ def passing(record):
         return proof
 
 
-def check_done(body, lookup, receipt):
+def check_done(body, lookup, receipt, *, correction):
     # Validate immutable facts, not today's acceptance selection or policy.
+    if correction and not work_writer._checked_reason(body.get("reason")):
+        raise ValueError
     bundle = work_view.checked_completion_bundle(body)
     delivery = work_view.delivery_value(body)
     if bundle.get("completion_policy") == HOLDER_ATTESTATION:
@@ -62,7 +64,7 @@ def check_done(body, lookup, receipt):
     code = delivery["code_digest"]
     expected = dict(delivery=delivery, delivery_schema=1, delivered_tree=code,
                     completion_policy=VERIFIED_SNAPSHOT)
-    proof = passing(lookup(sid))
+    proof = None if correction else passing(lookup(sid))
     if proof is None or proof.get("source") == "retained_acceptance":
         rid = bundle["verification"]["receipt_id"]
         _, expected["verification_scope"] = work_writer._trusted_acceptance(receipt, rid, code, sid)
@@ -116,12 +118,14 @@ def live_reader(store, schema, actor, *, request, selected, vcs_wait, lookup, re
                             or (overlay and newer["status"] not in ("open", "doing"))):
                 raise ValueError
             if (row["author"] != "role:" + actor or body["kind"] != kind
-                    or (newer and newer["status"] in ("blocked", "done") and status != "doing")
+                    or (newer and newer["status"] == "blocked" and status != "doing")
                     or row["id"] != work_writer._message_id(item, rev, kind)
                     or (rev == 1 and work_view.delivery_value(body) is not None)):
                 raise ValueError
-            if newer and newer["status"] == "done" and body.get("holder") != row["author"]:
-                raise ValueError
+            if newer and newer["status"] == "done":
+                if status != "dropped" and (status != "doing" or body.get("holder") != row["author"]):
+                    raise ValueError
+                check_done(newer, lookup, receipt, correction=status == "dropped")
             if body.get("reason") == convert_work.WAIT_RESOLUTION_REASON:
                 evidence = work_view.checked_proof_bundle(body)["evidence"]
                 if body.get("snapshot") != evidence.get("snapshot_id"):
@@ -143,15 +147,15 @@ def live_reader(store, schema, actor, *, request, selected, vcs_wait, lookup, re
             elif "wait" in body:
                 raise ValueError
             elif status not in ("open", "doing"):
-                if newer or rev == 1 or status not in ("done", "dropped"):
+                if rev == 1 or status not in work_view.TERMINAL:
                     raise ValueError
-                if item == selected and action not in ("read", "create", status):
+                if newer and (status, newer["status"]) != ("dropped", "done"):
+                    raise ValueError
+                if not newer and item == selected and action not in ("read", "create", "done", status):
                     raise ValueError
                 if item == request.get("target_item"):
                     # Replay terminal proof dependencies, but don't register a closed target.
                     raise ValueError
-                if status == "done":
-                    check_done(body, lookup, receipt)
                 if status == "dropped" and (not work_writer._checked_reason(body.get("reason"))
                                             or {"proof", "proof_bundle", "snapshot"}.intersection(body)):
                     raise ValueError
@@ -783,7 +787,9 @@ def apply(store, schema, actor, request, *, snapshots=None, config=None, observa
         elif overlay and action != "wait":
             raise ValueError
         if action == "done":
-            if config is None or current["status"] != "doing" or current["holder"] != "role:" + actor:
+            correction = current["status"] == "dropped"
+            held = current["status"] == "doing" and current.get("holder") == "role:" + actor
+            if config is None or not (held or correction):
                 raise ValueError
             policy = config.completion_evidence
             mode = policy.for_actor(actor)
@@ -797,7 +803,7 @@ def apply(store, schema, actor, request, *, snapshots=None, config=None, observa
                         or delivery["scope_digest"] != work_view._delivery_scope_digest(current.get("scope"))):
                     raise ValueError
                 record = snapshots.get(request["snapshot_id"])
-                proof = passing(record)
+                proof = None if correction else passing(record)
                 if not proof:
                     project = ProjectSettings(config, store.root.name)
                     if project.root != store.root:

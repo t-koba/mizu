@@ -843,6 +843,16 @@ nothing here specially.
     object pins its backing publication independently of snapshot rotation or
     queue retention, since acceptance audit also needs it.
 
+  To correct `dropped` to `done`, the acting worker uses the same `done`
+  request with the exact dropped revision and a **required nonblank reason**.
+  Attestation uses the same configured limits. Verified correction requires
+  the existing current-scope binding and independently retained acceptance
+  selected under current settings, even if the snapshot passes on its own.
+  Correction appends one revision without reopening or claiming the item.
+  Read the original drop by event ID. A retirement receipt naming that drop
+  remains valid; correction finishes interrupted retirement without creating
+  another candidate or duplicating a receipt.
+
   From held `doing`, `action="blocked"` and `action="wait"` require `item`,
   `expected_rev` and
   exactly one of the following, with optional `reason` but no `scope`:
@@ -965,7 +975,7 @@ nothing here specially.
   fields) conflicts. Exact `done` retries with the original predecessor
   revision, reason and snapshot or identical canonical evidence (including
   JSON types) return the committed receipt even after policy, byte budget
-  or acceptance index changes. Exact `dropped` retries likewise require
+  or acceptance index changes. While the drop is current, exact `dropped` retries require
   the original predecessor revision and reason. Other stale transitions fail. Invalid requests and replay failures are denied. Failure, timeout
   or cancellation is not rollback: inspect the exact queue thread before
   retrying; never advance the expected revision blindly.

@@ -501,6 +501,8 @@ def append_completion(queue, schema: dict, *, previous: dict,
                       snapshot_lookup=None, acceptance_lookup=None) -> dict:
     """Append one done transition carrying its completion proof inline.
 
+    A dropped completion may be corrected by the worker with a reason;
+    snapshot corrections require independently retained acceptance.
     Exactly one completion source selects the policy: ``evidence`` for holder
     attestation, or ``snapshot`` for verified snapshot. The snapshot projection
     carries ``id``, ``code_digest`` and ``verification`` from a trusted retained
@@ -533,14 +535,18 @@ def append_completion(queue, schema: dict, *, previous: dict,
         raise ConversionError("previous work item has no identity")
     if not isinstance(previous.get("title"), str):
         raise ConversionError("previous work item has no title")
-    if previous.get("kind") not in ("item", "transition"):
-        raise ConversionError("previous work item is not an item or transition view")
-    if previous.get("status") != "doing":
-        raise ConversionError("completion requires a doing item")
+    correction = previous.get("status") == "dropped"
     if not isinstance(actor, str) or IDENTIFIER.fullmatch(actor) is None:
         raise ConversionError("invalid work-item actor")
-    if previous.get("holder") != "role:" + actor:
-        raise ConversionError("completion must be written by the current holder")
+    if correction:
+        if (previous.get("kind") != "completion" or previous.get("holder") is not None
+                or actor != "worker" or reason is None):
+            raise ConversionError("dropped correction requires the worker and a reason")
+    else:
+        if previous.get("kind") not in ("item", "transition") or previous.get("status") != "doing":
+            raise ConversionError("completion requires a doing item")
+        if previous.get("holder") != "role:" + actor:
+            raise ConversionError("completion must be written by the current holder")
     if previous.get("wait") is not None:
         raise ConversionError("doing item already has a wait")
     if type(expected_rev) is not int or expected_rev < 1:
@@ -613,7 +619,9 @@ def append_completion(queue, schema: dict, *, previous: dict,
         if (delivery.get("snapshot_id") != snapshot_id
                 or delivery.get("code_digest") != code_digest):
             raise ConversionError("completion snapshot does not match the delivery binding")
-        if isinstance(verification, dict) and verification.get("source") == "retained_acceptance":
+        if correction and verification.get("source") != "retained_acceptance":
+            raise ConversionError("dropped correction requires independently retained acceptance")
+        if verification.get("source") == "retained_acceptance":
             if (set(verification) != {"source", "receipt_id", "passed", "code_digest"}
                     or verification.get("source") != "retained_acceptance"
                     or verification.get("passed") is not True
@@ -668,7 +676,7 @@ def append_completion(queue, schema: dict, *, previous: dict,
         previous, {"author": "role:" + actor}, body)
     work_view.check_transition_effect(previous, body)
     checked_bundle = work_view.checked_completion_bundle(body)
-    work_view.checked_completion_delivery(previous, checked_bundle)
+    work_view.checked_completion_delivery(body, checked_bundle)
     if (snapshot_id is not None
             and verification is not None
             and verification.get("source") != "retained_acceptance"
