@@ -5,14 +5,14 @@ import sys
 import tomllib
 
 if __name__ == "__main__":
-    if not (sys.flags.isolated and sys.flags.no_site and len(sys.argv) == 1):
+    if not (sys.flags.isolated and sys.flags.no_site):
         sys.exit("Use the isolated smoke ownership command")
     HERE = Path(__file__).resolve().parent
     sys.dont_write_bytecode = True
     sys.path.extend((str(HERE.parents[1] / "src"), str(HERE)))
 
 from convert_work import SCHEMA_FILE
-from verify_work_conversion import smoke_owner_provider
+from verify_work_conversion import Parser, add_page_arguments, smoke_owner_provider
 from mizu.config import load
 from mizu.fs import identifier
 from mizu.kernel.drivers import _loads, MAX_BYTES_MAX
@@ -20,7 +20,7 @@ from mizu.kernel.queues import parse_queues
 from mizu.smoke_retention import Metadata
 
 
-def scan(request):
+def scan(request, *, pages, history_pages):
     context = request["context"]
     fields = {"config_file", "project", "project_root", "provider"}
     staged = "restore_stage" in context
@@ -45,7 +45,8 @@ def scan(request):
                  "work_catalog_activation_aborts", "work_catalog_retirements"):
         if config.queues.get(name) != expected[name]:
             raise ValueError
-    owners = smoke_owner_provider(config, staged=staged)(Metadata(config.data), root)
+    provider = smoke_owner_provider(config, pages=pages, history_pages=history_pages, staged=staged)
+    owners = provider(Metadata(config.data), root)
     return {"context": context, "complete": True,
             "owners": [{"item": item, "refs": refs, "wait_refs": wait}
                        for item, refs, wait in owners]}
@@ -53,9 +54,12 @@ def scan(request):
 
 if __name__ == "__main__":
     try:
+        parser = Parser(allow_abbrev=False, add_help=False)
+        add_page_arguments(parser)
+        args = parser.parse_args()
         raw = sys.stdin.buffer.read(MAX_BYTES_MAX + 2)
         if len(raw) > MAX_BYTES_MAX + 1:
             raise ValueError
-        print(json.dumps(scan(_loads(raw.decode("utf-8"))), separators=(",", ":")))
+        print(json.dumps(scan(_loads(raw.decode("utf-8")), **vars(args)), separators=(",", ":")))
     except Exception:
         sys.exit("Cannot establish complete catalog smoke ownership")

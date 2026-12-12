@@ -194,7 +194,7 @@ nothing here specially.
   requires caller-supplied complete pair manifests. Filtered or incomplete
   catalogs, bad refs, missing pairs, or budget overflow refuse; this helper is
   not wired into runtime retention or an authority switch.
-  Run `python3 examples/development/verify_work_conversion.py --project-root DIR --smoke-parity [--pages N]`
+  Run `python3 examples/development/verify_work_conversion.py --project-root DIR --smoke-parity [--pages N] [--history-pages H]`
   before cutover on the quiesced managed project selected by `MIZU_CONFIG`.
   This separate check exhausts indexed catalog evidence (1–64 pages per
   index, default 64; normal exact thread bounds), rejects stale or incomplete
@@ -213,6 +213,10 @@ nothing here specially.
   needs known IDs, so it cannot establish coverage. These scans (not writes)
   also replay work from sequence 1 through the published head, requiring the
   catalog to reproduce every live view exactly, including seeds and reopens.
+  In all verification modes and the isolated ownership command, `--pages N`
+  bounds each catalog index (1–64, default 64). `--history-pages H` overrides
+  only the global work budget (default N). H must be positive; H × 512 must
+  fit `sys.maxsize` and H × 512 + 1 the signed 64-bit query integer range.
   Each budget page allows 512 work positions and up to 512 query pages of at
   most 64 rows each (default maximum 32,768 positions per project). Closed
   history counts toward this bound but needs no active candidate. Gaps,
@@ -228,8 +232,10 @@ nothing here specially.
   source tree for manual and automatic scans. It reloads the supplied config,
   checks the configured project name and canonical root, requires the example
   work, open request/result, wait result/ack and four catalog declarations
-  exactly, and calls `verify_work_conversion.smoke_owner_provider` with the
-  default 64 pages. A single bounded reply must fit all owners; contention
+  exactly, and calls `verify_work_conversion.smoke_owner_provider`. Append
+  e.g. `"--history-pages", "128"` to the configured command argv for up to
+  65,536 positions. Budget for full replay memory and lock time; indexed
+  threads are checked independently, sharing only snapshot binding reads. A single bounded reply must fit all owners; contention
   or overflow fails the invocation. No role can invoke it through this grant.
   Only a fixture root with `smoke-ownership.json` containing exactly
   `{"version":1,"provider":"catalog"}` selects the catalog grant. Only an
@@ -1632,12 +1638,12 @@ nothing here specially.
   revision; read its deterministic outcome with
   `python3 examples/development/work_view.py PROJECT --open-request-result REQUEST_ID`.
 - `verify_work_conversion.py` is the operator-run pre-cutover gate:
-  `python3 examples/development/verify_work_conversion.py --project-root DIR [--pages N] [--catalog-coverage]`.
+  `python3 examples/development/verify_work_conversion.py --project-root DIR [--pages N] [--history-pages H] [--catalog-coverage]`.
   It requires DIR to resolve to the same managed project selected by the CLI
   configuration. It requires a complete, consistent source index audit (or
   proven empty source) and exhausts both open and closed cursors, at most 100
   rows per page, on the quiesced source. Work history is read through the
-  non-consuming queue-query interface (up to 512 rows per `--pages` budget
+  non-consuming queue-query interface (up to 512 rows per `--history-pages` budget
   page); optional catalog checks use the same non-consuming interface. Neither
   path records delivery facts. The gate does not append work messages or mutate
   the source store. It replays each stored chain into the same declared current
@@ -1664,9 +1670,9 @@ nothing here specially.
   Missing, extra, stale or duplicate candidates, incomplete evidence and
   unexhausted pages cause exit 1. A tombstone cannot count as coverage and a
   surviving tombstone without valid retirement proof is refused.
-  `--pages` bounds the work history and each catalog index read to 1–64 pages
-  (default 64), with up to 512 messages per work history page and 64 rows per
-  catalog page; exact work-thread reads retain their own bounds. Success in
+  `--pages` bounds each catalog index read to 1–64 pages of up to 64 rows
+  (default 64). `--history-pages` defaults to that count but may be larger
+  (512 work rows per page); exact work-thread reads retain their own bounds. Success in
   this mode adds `"catalog_coverage": true` to the usual result. Coverage
   reads do not record deliveries; normal kernel read housekeeping still
   applies. The gate writes no work items or queue messages and performs no

@@ -2,13 +2,14 @@
 
 Operator-run userland example, not a product command and not a runtime path::
 
-    python3 examples/development/verify_work_conversion.py --project-root DIR [--pages N] [--catalog-coverage | --smoke-parity]
+    python3 examples/development/verify_work_conversion.py --project-root DIR [--pages N] [--history-pages H] [--catalog-coverage | --smoke-parity]
 
 ``--smoke-parity`` instead checks only current smoke pin ownership and live
 catalog coverage under locks, not history conversion. See README for limits.
 
 DIR is the managed project root; its directory name is the project name used
 for the public work-items CLI. ``--pages`` is 1-64 (default 64). Work history uses
+``--history-pages`` (positive, defaults to ``--pages``), with
 at most 512 rows per budget page, fetched as up to 512 non-consuming query
 pages per budget page (each up to 64 rows and subject to the 256 KiB response
 limit). The gate first
@@ -29,7 +30,7 @@ restricted to inventoried ids, refusing queue items absent from the store.
 
 With ``--catalog-coverage``, also prove that the declared catalog has exactly
 one valid live candidate for each active source item and nothing stale, extra
-or incomplete. The same page count bounds each catalog index read (64 rows
+or incomplete. ``--pages`` bounds each catalog index read (64 rows
 per page); exact work-thread reads keep their own bounds. Global work history
 and optional catalog checks use non-consuming queue queries and record no
 delivery facts. Keep the source, work queue and catalog evidence quiesced
@@ -43,6 +44,7 @@ CLI helper in ``convert_work.py``.
 """
 from __future__ import annotations
 
+from functools import cache
 import json
 import sqlite3
 import sys
@@ -62,21 +64,38 @@ from mizu import smoke_retention as retention  # noqa: E402
 from mizu.fs import lock, reuse_owned_locks  # noqa: E402
 from mizu.smoke_refs import project_record_lock, shared_lock  # noqa: E402
 from mizu.errors import Busy, Denied, MizuError  # noqa: E402
+from mizu.kernel.query import INTEGER_LIMIT  # noqa: E402
 from mizu.kernel.queue_query import query_queue  # noqa: E402
 from mizu.kernel.queues import QueueStore  # noqa: E402
 from mizu.snapshot import open_store  # noqa: E402
 from work_catalog import project_catalog  # noqa: E402
 from work_view import (  # noqa: E402
-    CLOSED, MAX_PAGES, PAGE_LIMIT, FactLookup, Parser, project, read_global_messages,
+    CLOSED, MAX_PAGES, MAX_QUERY_PAGES_PER_BUDGET, PAGE_LIMIT, FactLookup, Parser, project, read_global_messages,
 )
 
 
+# Reserve one sequence beyond the replay budget for the retained head probe.
+MAX_HISTORY_PAGES = min((INTEGER_LIMIT - 1) // PAGE_LIMIT,
+                        sys.maxsize // MAX_QUERY_PAGES_PER_BUDGET)
+
+
+def add_page_arguments(parser):
+    parser.add_argument("--pages", type=int, default=MAX_PAGES,
+                        help="Pages per catalog index and default history budget (1-64; default: 64)")
+    parser.add_argument("--history-pages", type=int,
+                        help="Positive work history budget in 512-row pages (default: --pages)")
+
+
+def history_budget(pages, history_pages):
+    integer(pages, 1, MAX_PAGES, "--pages")
+    return pages if history_pages is None else integer(history_pages, 1, MAX_HISTORY_PAGES, "--history-pages")
+
+
 def parser() -> Parser:
-    gate = Parser(description=__doc__.splitlines()[0])
+    gate = Parser(allow_abbrev=False, description=__doc__.splitlines()[0])
     gate.add_argument("--project-root", required=True, metavar="DIR",
                       help="Managed project root; its name is the project name")
-    gate.add_argument("--pages", type=int, default=None,
-                      help="Page bound for work history and each catalog index read (1-64; default: 64)")
+    add_page_arguments(gate)
     mode = gate.add_mutually_exclusive_group()
     mode.add_argument("--smoke-parity", action="store_true",
                       help="Check live smoke pin ownership instead of conversion history")
@@ -256,22 +275,26 @@ def retained_work(store, schema, pages, snapshot_lookup):
     return views
 
 
-def retained_catalog(root, config, schema, pages):
+def retained_catalog(root, config, schema, pages, history_pages=None):
+    history_pages = history_budget(pages, history_pages)
     snapshots = open_store(root, config, create_dirs=False)
     store = QueueStore(root, config.queues)
     queues = root / "locks/queues.lock"
     with lock(queues, blocking=False), reuse_owned_locks([queues]):
-        catalog = read_catalog(store, schema, pages, snapshots.binding, inspect_retained=True)
-        views = retained_work(store, schema, pages, snapshots.binding)
+        # Share only immutable binding facts under publication + queue locks.
+        # Indexed threads and complete history must still be read independently.
+        binding = cache(snapshots.binding)
+        catalog = read_catalog(store, schema, pages, binding, inspect_retained=True)
+        views = retained_work(store, schema, history_pages, binding)
         owners = require_catalog_coverage(catalog, views)
     return catalog, owners
 
 
-def smoke_owner_provider(config, *, pages=MAX_PAGES, staged=False):
+def smoke_owner_provider(config, *, pages=MAX_PAGES, history_pages=None, staged=False):
     """Staged GC integration for isolated fixtures, not live retention."""
     try:
         schema = declaration()
-        integer(pages, 1, MAX_PAGES, "pages")
+        history_budget(pages, history_pages)
     except ConversionError as exc:
         raise Denied(bounded(str(exc))) from exc
 
@@ -286,7 +309,7 @@ def smoke_owner_provider(config, *, pages=MAX_PAGES, staged=False):
             # earlier lock. Keep all retained queries in one queue observation.
             with (lock(locks / "work-action.lock", blocking=False),
                   lock(locks / "publication.lock", blocking=False)):
-                _, views = retained_catalog(root, config, schema, pages)
+                _, views = retained_catalog(root, config, schema, pages, history_pages)
             for item, view in views.items():
                 wait = view.get("wait")
                 wait_refs = [] if wait is None else wait.get("smoke_refs", [])
@@ -300,7 +323,7 @@ def smoke_owner_provider(config, *, pages=MAX_PAGES, staged=False):
     return owners
 
 
-def smoke_parity(root: Path, schema: dict, pages: int) -> dict:
+def smoke_parity(root: Path, schema: dict, pages: int, history_pages=None) -> dict:
     config = selected_config()
     data = config.data
     metadata = retention.Metadata(data, budgets=retention.Budgets.from_limits(config.limits))
@@ -318,7 +341,7 @@ def smoke_parity(root: Path, schema: dict, pages: int) -> dict:
               project_record_lock(root, blocking=False)):
             if retention.project_identity(root) != identity:
                 raise ConversionError("managed project changed during smoke scan")
-            catalog, owners = retained_catalog(root, config, schema, pages)
+            catalog, owners = retained_catalog(root, config, schema, pages, history_pages)
             pins = work_smoke_refs.collect_refs(catalog, pairs, max_refs=metadata.budgets.refs)
 
             def compare(_, item, refs, wait_refs):
@@ -343,12 +366,11 @@ def main(argv: list[str] | None = None) -> int:
         name = supplied.name
         if not IDENTIFIER.fullmatch(name):
             raise ConversionError("invalid project name")
-        pages = integer(args.pages if args.pages is not None else MAX_PAGES,
-                        1, MAX_PAGES, "--pages")
+        history_pages = history_budget(args.pages, args.history_pages)
         root = bind_project_root(supplied, name)
         schema = declaration()
         if args.smoke_parity:
-            print(json.dumps(smoke_parity(root, schema, pages), sort_keys=True))
+            print(json.dumps(smoke_parity(root, schema, args.pages, history_pages), sort_keys=True))
             return 0
         items = [row["id"] for row in read_inventory(name)]
         source_rows = chain_rows(root, items, schema)
@@ -357,13 +379,13 @@ def main(argv: list[str] | None = None) -> int:
         snapshot_lookup = snapshots.binding
         expected = project(source_rows, schema, snapshot_lookup=snapshot_lookup)
         store = QueueStore(root, config.queues)
-        queue_rows = read_global_messages(lambda request: query_page(store, request), pages)
+        queue_rows = read_global_messages(lambda request: query_page(store, request), history_pages)
         actual = project(queue_rows, schema, snapshot_lookup=snapshot_lookup)
         require_chain_rows(source_rows, queue_rows)
         compare_views(expected, actual, items)
         result = {"project": name, "checked": len(items), "matched": True}
         if args.catalog_coverage:
-            require_catalog_coverage(read_catalog(store, schema, pages, snapshot_lookup), expected)
+            require_catalog_coverage(read_catalog(store, schema, args.pages, snapshot_lookup), expected)
             result["catalog_coverage"] = True
         print(json.dumps(result, ensure_ascii=False, sort_keys=True, allow_nan=False))
         return 0

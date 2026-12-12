@@ -582,11 +582,13 @@ Before a stage-3 authority cutover, an operator can check that the declared
 queue reproduces the dedicated store with another read-only userland gate:
 
 ```sh
-python3 examples/development/verify_work_conversion.py --project-root DIR [--pages N]
+python3 examples/development/verify_work_conversion.py --project-root DIR [--pages N] [--history-pages H]
 ```
 
 `DIR` is the managed project root (its name is the project name) and `--pages`
-is 1-64 for the queue (default 64); each budget page covers up to 512 work
+is 1-64 per catalog index (default 64). The positive `--history-pages` work
+budget defaults to `--pages`; H × 512 must fit `sys.maxsize` and H × 512 + 1
+must fit a signed 64-bit integer. Each budget page covers up to 512 work
 rows through at most 512 non-consuming `query_queue` pages of up to 64 rows,
 subject to the 256 KiB response-byte limit. The gate records no delivery facts.
 It exhausts both work-item inventories in

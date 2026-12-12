@@ -202,6 +202,12 @@ class CutoverGate(DevelopmentWorkFixture):
         self.file.write_text(original)
         self.assertNotIn("catalog", self.grant_catalog().drivers)
 
+    def test_configured_history_budget(self):
+        config = self.grant_catalog([sys.executable, "-I", "-S", str(GATE_SCRIPT.with_name("smoke_ownership.py")),
+                                     "--pages", "1", "--history-pages", "65"])
+        owners = smoke_retention.configured_providers(config)["catalog"]
+        self.assertEqual(list(owners(smoke_retention.Metadata(config.data), self.project.root)), [])
+
     def test_command_refusal_rolls_back_pending(self):
         self.staged_providers()
         script = self.root / "scan.py"
@@ -445,7 +451,8 @@ class CutoverGate(DevelopmentWorkFixture):
             self.assertTrue(pair.is_dir())
 
     def test_smoke_parity_requires_complete_live_field_ownership(self):
-        args = ["--project-root", str(self.project.root), "--smoke-parity"]
+        args = ["--project-root", str(self.project.root), "--smoke-parity",
+                "--pages", "1", "--history-pages", "65"]
 
         def refuse():
             with patch.dict(os.environ, self.env()), contextlib.redirect_stderr(io.StringIO()) as err:
@@ -983,12 +990,28 @@ class GateRules(unittest.TestCase):
             with self.assertRaisesRegex(GATE.ConversionError, "duplicate converted message id"):
                 GATE.chain_rows(root, [ITEM_A], SCHEMA)
 
+    def test_retained_head_probe(self):
+        for pages in (1, 65, GATE.MAX_HISTORY_PAGES):
+            probe = pages * GATE.PAGE_LIMIT + 1
+            with patch.object(GATE, "query_page", return_value={"high_water": probe}) as query:
+                with self.assertRaisesRegex(GATE.ConversionError, "over-budget retained work head"):
+                    GATE.retained_work(None, SCHEMA, pages, None)
+                self.assertEqual(query.call_args.args[1]["query"]["where"]["value"], probe)
+                self.assertLessEqual(probe, GATE.INTEGER_LIMIT)
+        self.assertEqual(GATE.history_budget(1, None), 1)
+        for invalid in (True, 0, -1, GATE.MAX_HISTORY_PAGES + 1):
+            with self.assertRaises(Denied):
+                GATE.smoke_owner_provider(None, history_pages=invalid)
+
     def test_gate_argument_bounds_fail_closed(self):
         root = ROOT / "sample"
         cases = (
             (["--pages", "1"], "argument error"),
             (["--project-root", str(root), "--pages", "0"], "--pages must be an integer"),
             (["--project-root", str(root), "--pages", "65"], "--pages must be an integer"),
+            (["--project-root", str(root), "--history-pages", "0"], "--history-pages must be an integer"),
+            (["--project-root", str(root), "--history-pages", str(GATE.MAX_HISTORY_PAGES + 1)],
+             "--history-pages must be an integer"),
             (["--project-root", str(ROOT / "Bad.Name")], "invalid project name"),
         )
         for args, expected in cases:
