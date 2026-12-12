@@ -640,7 +640,7 @@ def project_ready(catalog: dict, *, role: str, capacity_limit: int,
     ``local_report`` is for the installed driver: collect the entire bounded
     selection and unknown waiter IDs for caller-side paging; never consult
     remote evidence providers. Both CI kinds share ci_budget for attempts
-    against local_ci_due(row, wait), a trusted exact terminal reader.
+    against local_ci_due(row, wait, event), a trusted exact terminal reader.
 
     Self-referential ``object_resolved`` waits are unsupported without replay;
     registration forbids the self-dependency and an exact lookup of the waiter
@@ -1133,7 +1133,7 @@ def project_ready(catalog: dict, *, role: str, capacity_limit: int,
                 remaining_ci -= 1
                 try:
                     validate = _validate_ci_wait if wait["kind"] == "ci" else _validate_publication_ci_wait
-                    due = validate(wait) == wait and local_ci_due(row, wait) is True
+                    due = validate(wait) == wait and local_ci_due(row, wait, event) is True
                 except Exception:
                     due = False
                 if due:

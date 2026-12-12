@@ -638,6 +638,56 @@ class WorkAction(DevelopmentWorkFixture):
         write_json(path, record)
         return path, record
 
+    def test_pin_ci(self):
+        self.install()
+        stub = self.root / "status.py"
+        calls = self.root / "calls"
+        response = self.root / "response"
+        stub.write_text('''import fcntl, json, sys
+from pathlib import Path
+root = Path(__file__).parent
+for name in ('publication.lock', 'work-action.lock'):
+    with (Path(sys.argv[1]) / name).open() as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+with (root / 'calls').open('a') as log:
+    print(json.dumps(json.load(sys.stdin)), file=log)
+print((root / 'response').read_text())
+''')
+        command = json.dumps([sys.executable, str(stub), str(self.project.root / 'locks')])
+        enabled = self.file.read_text().replace('"driver_tools"', '"driver_tools", "vcs_read"', 1).replace(
+            'ci_branch = ""', 'ci_branch = "topic"').replace('command = []', 'command = ' + command, 1)
+        self.file.write_text(enabled)
+        publication = self.publication()
+        item = self.apply(**CREATE)["item"]
+        self.apply(action="doing", item=item, expected_rev=1)
+        wait = self.call(action="wait", item=item, expected_rev=2, checks=["build"],
+                         snapshot_id=self.project.snapshots.get()["id"])
+        pin = dict(action="pin_ci", item=item, expected_rev=2, expected_event=wait["event"])
+        self.assertEqual(self.call(action="ready")["unknown_count"], 1)
+        for request in (dict(pin, checks=["build"]), dict(pin, expected_event="0" * 32)):
+            with self.assertRaises(Denied):
+                self.call(**request)
+        self.file.write_text(enabled.replace('publication_refs = ["publication_id"]', 'publication_refs = []'))
+        with self.assertRaises(Denied):
+            self.call(**pin)
+        self.assertFalse(calls.exists())
+        self.file.write_text(enabled)
+        sha = publication["published_sha"]
+        row = dict(check="build", sha=sha, state="success")
+        for bad in (dict(complete=False, checks=[row]), dict(checks=[row, dict(row, sha="a" * 40)])):
+            response.write_text(json.dumps(bad))
+            with self.assertRaises(Denied):
+                self.call(**pin)
+        response.write_text(json.dumps(dict(checks=[row])))
+        self.assertEqual(self.call(**pin), wait)
+        self.assertEqual(self.call(**pin), wait)
+        self.assertEqual(self.call(action="ready")["rows"], [dict(item=item, kind="due", status="doing")])
+        self.assertEqual([json.loads(line) for line in calls.read_text().splitlines()],
+                         [dict(op="status", branch="topic", sha=sha)] * 3)
+        path, _ = self.record_ci(item, publication)  # conflicting native failure
+        self.assertEqual(self.call(action="ready")["unknown_count"], 1)
+        path.unlink()
+
     def test_ready_publication_outcomes(self):
         self.install()
         granted = self.file.read_text().replace('"driver_tools"', '"driver_tools", "vcs_read"', 1)
@@ -886,7 +936,7 @@ class WorkAction(DevelopmentWorkFixture):
         self.assertEqual(self.call(**pin), result)
         self.assertEqual(self.apply(**pin), result)
         store = self.project.kernel_queues
-        pointer = store.message(work_action.merge_pointer(store, result["event"]), "role:worker")
+        pointer = store.message(work_action.pin_key(store, "work_merge_refs", result["event"]), "role:worker")
         self.assertEqual(pointer["author"], "role:worker")
         self.assertEqual(pointer["refs"], [result["event"], pointer["body"]["observation_id"]])
         latest = observe(head["sha"], state="merged", mergeable=True)
@@ -954,6 +1004,8 @@ class WorkAction(DevelopmentWorkFixture):
         expected = dict(kind="ci", publication_id=key, branch="topic", sha="c" * 40, checks=["build", "unit / β"])
         self.assertEqual(self.thread(item)["item"]["wait"], expected)
         path, record = self.record_ci(item, publication)
+        self.call(action="pin_ci", item=item, expected_rev=3, expected_event=self.call(action="read", item=item)["event"])
+        path.unlink()  # The producer reused the native result without an adapter.
         self.assertEqual(self.call(action="ready")["rows"], [dict(item=item, kind="due", status="blocked")])
         with patch.object(work_action, "work_policy", return_value=dict(work_action.work_policy(), ready_ci_budget=0)):
             self.assertEqual(self.apply(action="ready")["unknown_count"], 1)

@@ -1,4 +1,5 @@
 """Pre-cutover worker action; stdin is the trusted host's driver_call envelope."""
+from dataclasses import dataclass
 import hashlib
 import json
 from pathlib import Path
@@ -13,7 +14,7 @@ if __name__ == "__main__":
     sys.dont_write_bytecode = True
     sys.path.extend((str(HERE.parents[1] / "src"), str(HERE)))
 
-from mizu import acceptance, ci_waits, proposal_waits
+from mizu import acceptance, ci_waits, proposal_waits, vcs
 from mizu.config import load, wait_writer_roles
 from mizu.errors import Denied
 from mizu.fs import identifier, lock, now
@@ -21,6 +22,7 @@ from mizu.kernel.drivers import _loads, validate_request
 from mizu.kernel.queue_query import query_queue
 from mizu.kernel.queues import QueueStore, allows_authority, parse_queues
 from mizu.project import ProjectSettings
+from mizu.publication import Publication
 from mizu.snapshot import open_store
 import convert_work
 import work_catalog as catalog
@@ -257,23 +259,34 @@ def proposal_source(store, config, actor, *, inspect):
 
 
 MERGE_REFS = "work_merge_refs"
+CI_REFS = "work_ci_refs"
 
 
-def merge_pointer(store, event):
-    policy = store._grant(MERGE_REFS, catalog.WORKER, write=False)
+def pin_key(store, queue, event):
+    policy = store._grant(queue, catalog.WORKER, write=False)
     if (policy.generic_write is not False or policy.remove or policy.replace or policy.wake
             or policy.retain_days or policy.retain_last is not None or policy.ack_queue):
-        raise Denied("Merge references require immutable retained non-waking storage")
-    return hashlib.sha256(work_writer.canonical([MERGE_REFS, event])).hexdigest()[:32]
+        raise Denied("Wait references require immutable retained non-waking storage")
+    if queue == CI_REFS and "publication_id" not in policy.publication_refs:
+        raise Denied("Missing receipt retention")
+    return hashlib.sha256(work_writer.canonical([queue, event])).hexdigest()[:32]
 
 
-def pin_merge(store, config, current, event):
-    wait = current.get("wait") or {}
-    if (current["status"] not in ("doing", "blocked") or current.get("holder") != catalog.WORKER
-            or wait.get("kind") != proposal_waits.KIND):
+def pinned(store, queue, key, event):
+    pointer = work_view.optional_message(lambda k: store.message(k, catalog.WORKER, no_recovery=True), key)
+    if pointer is not None:
+        body = pointer["body"]
+        refs = [event, body["observation_id"]] if queue == MERGE_REFS else [event]
+        if (pointer["queue"] != queue or pointer["id"] != key or pointer["author"] != catalog.WORKER
+                or pointer["refs"] != refs or "replaced_by" in pointer or "removed" in pointer):
+            raise Denied("Conflicting wait reference")
+        return body
+
+
+def pin_merge(store, config, row, wait, event):
+    if wait["kind"] != proposal_waits.KIND:
         raise ValueError
-    key = merge_pointer(store, event)
-    row = dict(id=current["item"], rev=current["rev"], holder=current["holder"])
+    key = pin_key(store, MERGE_REFS, event)
     request = dict(work_ready.proposal_request(row, wait), wait_event=event)
     facts = proposal_status(store, config, request)
     body = dict(wait_event=event, wait_digest=request["wait_digest"], observation_id=facts["observation_id"])
@@ -282,7 +295,6 @@ def pin_merge(store, config, current, event):
     if work_ready._proposal_merged_verdict(wait, row, facts, local_report=True, event=event) != "due":
         raise Denied("No matching complete merge observation")
     store.append(MERGE_REFS, body, catalog.WORKER, id=key, refs=[event, facts["observation_id"]])
-    return dict(item=row["id"], rev=row["rev"], status=current["status"], event=event)
 
 
 def proposal_status(store, config, request):
@@ -299,13 +311,10 @@ def proposal_status(store, config, request):
     binding = {key: request[key] for key in ("work_item", "rev", "holder", "wait_digest")}
     if MERGE_REFS in store.queues:
         event = request["wait_event"]
-        key = merge_pointer(store, event)
-        pointer = work_view.optional_message(lambda k: store.message(k, catalog.WORKER, no_recovery=True), key)
+        key = pin_key(store, MERGE_REFS, event)
+        pointer = pinned(store, MERGE_REFS, key, event)
         if pointer is not None:
-            original = pointer["body"]["observation_id"]
-            if (pointer["queue"] != MERGE_REFS or pointer["id"] != key or pointer["author"] != catalog.WORKER
-                    or pointer["refs"] != [event, original] or "replaced_by" in pointer or "removed" in pointer):
-                raise Denied("Conflicting proposal reference")
+            original = pointer["observation_id"]
             # Checks and reviews can change the fact ID without changing the merge.
             # Report the retained ID only if both messages attest the same pins.
             if original != message:
@@ -313,10 +322,16 @@ def proposal_status(store, config, request):
                     source, pins["proposal_id"], original, actor=catalog.WORKER)
                 if (prior_state, prior_endpoints) != (state, endpoints):
                     raise Denied("Conflicting proposal observations")
-            binding["merge_ref"] = pointer["body"]
+            binding["merge_ref"] = pointer
     return dict(**binding, observation_id=message, complete=True, truncated=False, scan_stopped=False,
                 cursor=None, proposal=dict(id=pins["proposal_id"], state=state, **endpoints),
                 merge_record=None if observed is None else dict(envelope=observed[0], record_digest=observed[1]))
+
+
+@dataclass(frozen=True)
+class StatusRead:
+    binding: dict
+    target: dict
 
 
 def recorded_ci_reader(store, snapshots, config):
@@ -326,17 +341,50 @@ def recorded_ci_reader(store, snapshots, config):
                              publication_evidence=config.publication_evidence)
     keys = ci_waits._receipt_keys(source)
 
-    def due(row, wait):
-        if row["holder"] != catalog.WORKER:
-            return False
+    def due(row, wait, event, *, pin=False, observation=None):
+        if row["holder"] != catalog.WORKER or wait["kind"] not in ("ci", "publication_ci"):
+            raise ValueError
         if wait["kind"] == "publication_ci":
             if wait["branch"] != config.vcs["ci_branch"]:
-                return False
+                raise ValueError
             ci_waits.normalize_publication(wait, snapshots=snapshots, stored=True)
         item = dict(id=row["id"], rev=row["rev"], holder="worker", wait=wait)
-        event = ci_waits._evidence(source, item, sync=False, receipt_keys=keys)
-        return event is not None and (event.get("snapshot_relation") != "strict_descendant"
-                                      or config.vcs["ci_wait_descendants"])
+        native = ci_waits._evidence(source, item, sync=False, receipt_keys=keys)
+        if pin:
+            store._grant(CI_REFS, catalog.WORKER, write=True)
+        body = None
+        if CI_REFS in store.queues:
+            key = pin_key(store, CI_REFS, event)
+            body = pinned(store, CI_REFS, key, event)
+        if not pin and body is None:
+            return native is not None and (native.get("snapshot_relation") != "strict_descendant"
+                                           or config.vcs["ci_wait_descendants"])
+
+        exact = ci_waits._resolved(source, wait, receipt_keys=keys)
+        if exact is None or (native and (native["kind"] != "ci"
+                                         or native.get("snapshot_relation") == "strict_descendant")):
+            raise Denied("Expected exact CI publication")
+        receipt = Publication.read_receipt(store.root, exact["publication_id"])
+        binding = dict(wait_event=event, wait_digest=hashlib.sha256(work_writer.canonical(wait)).hexdigest(),
+                       publication_id=exact["publication_id"], code_digest=receipt["code_digest"])
+        request = StatusRead(binding, dict(branch=exact["branch"], sha=exact["sha"]))
+        if observation is not None:
+            previous, data = observation
+            checks = ci_waits.terminal(exact, data)
+            if previous != request:
+                raise Denied("CI pins changed during status read")
+        elif body is not None:
+            checks = ci_waits.terminal(exact, dict(checks=json.loads(body["checks"])))
+        elif native is not None:
+            checks = native["checks"]
+        else:
+            return request
+        proposed = dict(binding, checks=work_writer.canonical(checks).decode())
+        if (not checks or (native and native["checks"] != checks) or (body is not None and body != proposed)):
+            raise Denied("Invalid or conflicting CI observation")
+        if pin:
+            store.append(CI_REFS, proposed, catalog.WORKER, id=key, refs=[event])
+        return True
 
     return due
 
@@ -408,7 +456,7 @@ def discover(store, schema, actor, request, snapshots, config):
     raise ValueError
 
 
-def apply(store, schema, actor, request, *, snapshots=None, config=None):
+def apply(store, schema, actor, request, *, snapshots=None, config=None, observation=None):
     action = request["action"]
     if action in LIST_ACTIONS:
         return discover(store, schema, actor, request, snapshots, config)
@@ -425,7 +473,7 @@ def apply(store, schema, actor, request, *, snapshots=None, config=None):
         fields = {"action", "item", "expected_rev", "reason"}
         if action == "read":
             fields = {"action", "item", "event"}
-        elif action == "pin_merge":
+        elif action in ("pin_merge", "pin_ci"):
             fields = {"action", "item", "expected_rev", "expected_event"}
         elif action in ("doing", "open"):
             fields.update(("scope", "expected_event"))
@@ -494,11 +542,24 @@ def apply(store, schema, actor, request, *, snapshots=None, config=None):
             return read_event(thread, request, schema, lookup)
         if type(request["expected_rev"]) is not int or current["rev"] != request["expected_rev"]:
             raise ValueError
-        if action == "pin_merge":
+        if action in ("pin_merge", "pin_ci"):
             event = thread["events"][-1][0]["id"]
             if actor != "worker" or request["expected_event"] != event:
                 raise ValueError
-            return pin_merge(store, config, current, event)
+            if current["status"] not in ("doing", "blocked") or current.get("holder") != catalog.WORKER:
+                raise ValueError
+            row = dict(id=item, rev=current["rev"], holder=current["holder"])
+            wait = current["wait"]
+            if action == "pin_merge":
+                pin_merge(store, config, row, wait, event)
+            else:
+                reader = recorded_ci_reader(store, snapshots, config)
+                if reader is None:
+                    raise Denied("CI inspection unavailable")
+                result = reader(row, wait, event, pin=True, observation=observation)
+                if isinstance(result, StatusRead):
+                    return result
+            return dict(item=item, rev=row["rev"], status=current["status"], event=event)
         tail = dict(actor=actor, previous=current, previous_event_id=thread["events"][-1][0]["id"],
                     expected_rev=current["rev"], reason=request.get("reason"))
         overlay = thread["events"][-1][1]["kind"] == "wait"
@@ -633,10 +694,21 @@ def main(envelope):
                     or not set(expected.query_live_indexes).issubset(actual.query_live_indexes)):
                 raise ValueError
     locks = root / "locks"
-    with lock(locks / "work-action.lock"), lock(locks / "publication.lock"):
-        result = apply(QueueStore(root, config.queues), installed["work"]["schema"],
-                       context["role"], envelope["request"], config=config,
-                       snapshots=open_store(root, config, create_dirs=False))
+
+    def replay(observation=None):
+        with lock(locks / "work-action.lock"), lock(locks / "publication.lock"):
+            return apply(QueueStore(root, config.queues), installed["work"]["schema"],
+                         context["role"], envelope["request"], config=config, observation=observation,
+                         snapshots=open_store(root, config, create_dirs=False))
+
+    result = replay()
+    if isinstance(result, StatusRead):
+        # Never hold project locks across the adapter. Recheck the entire tail and receipt on return.
+        settings = ProjectSettings(config, root.name).vcs_settings()
+        data = vcs.read_via(settings, "status", result.target, preserve_status_rows=True)
+        if not ci_waits._complete_status(result.target, data):
+            raise Denied("Incomplete CI observation")
+        result = replay((result, data))
     # The driver schema describes both shapes but cannot express a union.
     fields = ({"scope", "rows", "stale_count", "gap_count"} if envelope["request"]["action"] in LIST_ACTIONS
               else {"item", "rev", "status", "event"})

@@ -556,8 +556,8 @@ nothing here specially.
   into host configuration with absolute paths to trusted Python and the
   installed script (`-I -S`, no cwd/project imports), grants `driver_tools`
   to `worker` and uses the `queues.toml` work and four `work_catalog*`
-  declarations here. The fragment itself declares `work_merge_refs` for
-  rehearsal only. All actions require `retain_days = 0` on `work`.
+  declarations here. The fragment declares `work_merge_refs` and `work_ci_refs`
+  for rehearsal only. All actions require `retain_days = 0` on `work`.
   Discover, ready, create, done and dropped also require it on all four catalog
   queues except `work_catalog_retirements`, where age expiry is allowed only
   with `expire_with_ref_targets = ["work_catalog"]` to protect retirement
@@ -621,8 +621,33 @@ nothing here specially.
   publication; proven strict descendants qualify only with `ci_wait_descendants`.
   An exact wake-enabled `publication_wait` publisher record can instead prove
   refusal or supersession with a validated replacement. Conflicting sources,
-  stale results or a receipt alone leave the wait unknown. There is no live
-  status check or dispatch; native polling does not enroll queue-only waits.
+  stale results or a receipt alone leave the wait unknown. `ready` never
+  contacts the adapter; native polling does not enroll queue-only waits.
+
+  `pin_ci` takes only `item`, `expected_rev`, `expected_event` from `read`
+  for a current worker-held blocked or doing CI wait. Requires `vcs_read`
+  and worker read/write grants on `work` and `work_ci_refs`. It reuses an
+  exact native terminal result or existing pin. Otherwise it makes one
+  configured VCS `status` read by receipt branch and SHA, outside the action
+  and publication locks. Branch caches and ordinary tool logs can be capped
+  or filtered and are not evidence. Like native polling, it preserves all
+  status rows, rejects explicit partial or mismatched metadata, and requires
+  exactly one success or failure at that SHA per requested name. No CI
+  dispatch, descendant selection, native writes, delivery or acknowledgement.
+
+  After any adapter read the driver replays the tail and publication under
+  lock before appending. The immutable, non-waking queue uses the `pin_merge`
+  ID rule below with `work_ci_refs` instead. The sole ref is the wait event;
+  `{wait_event, wait_digest, publication_id, code_digest, checks}` retains
+  the receipt via `publication_refs` and stores canonical terminal rows
+  (JSON string, at most 65536 characters). The work event retains the snapshot
+  for publication waits. Success returns unchanged `item`, `rev`, `status`,
+  `event`. Retry while current: committed pins need no adapter call; concurrent
+  or interrupted attempts before commit can repeat a read. Adapter byte and
+  timeout limits and the outer driver timeout apply. Incomplete observations
+  fail without a pin. `ready` rechecks the exact binding and rows locally,
+  including agreement with any native evidence; conflicts mean unknown.
+  Pins record external-untrusted observations, not current remote freshness.
 
   With worker `vcs_read` and read access to the configured observation queue,
   `ready` checks the publication receipt and latest complete host inventory
