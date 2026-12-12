@@ -526,7 +526,11 @@ revision and canonical digest, the target's terminal revision, state and
 canonical digest as evidence, and the canonical `proof_bundle` with its `proof`
 digest. It uses exact `body.item` work reads and the same trusted, authorized,
 non-consuming snapshot and message lookups for prior waiter and target
-resolutions. It returns `{"body": ..., "refs": [wait_event_id]}` without
+resolutions. Before append it replays the proposed dependency together with the
+waiter's history. The target and both histories' transitive resolution dependencies
+share the same 64-page dependency budget as a subsequent indexed waiter read;
+shared threads count once. Overflow refuses the plan and leaves the wait intact.
+It returns `{"body": ..., "refs": [wait_event_id]}` without
 appending anything. It refuses
 an absent, malformed or unreplayable waiter or target, a nonterminal target, or
 a waiter without both a current blocked work-item wait and holder `role:worker`.

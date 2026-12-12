@@ -20,30 +20,28 @@ def build_object_wait_resolution(queue_query: work_view.QueueQuery, waiter_id: s
     lookups replay both the waiter and target, including their prior resolutions.
     The waiter must be blocked on an exact work-item subject whose current target
     projection is terminal, and the current holder must be ``role:worker``. The
-    result is a planned transition, not a write: it
-    does not append, wake, reopen or change status, and its two thread reads are
-    not an atomic snapshot.
+    proposed dependency shares the waiter replay budget. Planning does not
+    append, wake, reopen or change status; reads are not an atomic snapshot.
     """
-    read_item = exact_work_reader(queue_query)
-    waiter = work_view.project_thread(read_item, waiter_id, schema,
-                                      snapshot_lookup=snapshot_lookup,
-                                      message_lookup=message_lookup)
-    if waiter is None:
-        raise ConversionError("object wait waiter thread absent")
-    item = waiter["item"]
-    if item["status"] != "blocked":
-        raise ConversionError("object wait waiter is not blocked")
-    wait_row = work_transitions.resolution_wait_row(waiter)
-    target = object_wait_target(item.get("wait"))
-    if target is None:
-        raise ConversionError("object wait requires an exact work-item subject")
+    def prospective_target(waiter):
+        if waiter is None:
+            raise ConversionError("object wait waiter thread absent")
+        item = waiter["item"]
+        if item["status"] != "blocked":
+            raise ConversionError("object wait waiter is not blocked")
+        work_transitions.resolution_wait_row(waiter)
+        target = object_wait_target(item.get("wait"))
+        if target is None:
+            raise ConversionError("object wait requires an exact work-item subject")
+        return target
 
-    thread = work_view.project_thread(read_item, target, schema,
-                                      snapshot_lookup=snapshot_lookup,
-                                      message_lookup=message_lookup)
-    if thread is None:
+    waiter, target_view = work_view.project_with_dependency(
+        exact_work_reader(queue_query), waiter_id, schema, snapshot_lookup=snapshot_lookup,
+        message_lookup=message_lookup, prospective_target=prospective_target)
+    item = waiter["item"]
+    wait_row = work_transitions.resolution_wait_row(waiter)
+    if target_view is None:
         raise ConversionError("object wait target thread absent")
-    target_view = thread["item"]
     if target_view["status"] not in work_view.TERMINAL:
         raise ConversionError("object wait target is not terminal")
 
@@ -51,7 +49,7 @@ def build_object_wait_resolution(queue_query: work_view.QueueQuery, waiter_id: s
         "wait_rev": item["rev"],
         "wait_digest": hashlib.sha256(canonical(item["wait"])).hexdigest(),
         "evidence": {
-            "event": target,
+            "event": target_view["item"],
             "digest": work_view.terminal_digest_of(target_view),
             "rev": target_view["rev"],
             "state": target_view["status"],

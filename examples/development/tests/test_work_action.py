@@ -669,10 +669,29 @@ class WorkAction(DevelopmentWorkFixture):
     def blocked_dependency(self):
         self.install()
         target = self.apply(**CREATE)["item"]
-        item = self.apply(**dict(CREATE, idempotency_key="waiter"))["item"]
+        return target, self.block_on(target, "waiter")
+
+    def block_on(self, target, key):
+        item = self.apply(**dict(CREATE, idempotency_key=key))["item"]
         self.apply(action="doing", item=item, expected_rev=1)
         blocked = self.apply(action="blocked", item=item, expected_rev=2, target_item=target)
-        return target, dict(action="resolve", item=item, expected_rev=3, expected_event=blocked["event"])
+        return dict(action="resolve", item=item, expected_rev=3, expected_event=blocked["event"])
+
+    def test_resolve_transitive_dependency_budget(self):
+        first, resolve = self.blocked_dependency()
+        self.apply(action="dropped", item=first, expected_rev=1, reason="obsolete")
+        middle = self.apply(**resolve)["item"]
+        last = self.block_on(middle, "last")
+        self.apply(action="dropped", item=middle, expected_rev=4, reason="obsolete")
+        before = self.messages()
+        with patch.object(work_view, "MAX_PAGES", 1):
+            with self.assertRaisesRegex(convert_work.ConversionError, "dependency page limit"):
+                self.apply(**last)
+            self.assertEqual(self.messages(), before)
+        with patch.object(work_view, "MAX_PAGES", 2):
+            receipt = self.apply(**last)
+            current = self.apply(action="read", item=last["item"])
+            self.assertEqual((current["status"], current["event"]), ("open", receipt["event"]))
 
     def test_resolve_dependency(self):
         target, resolve = self.blocked_dependency()

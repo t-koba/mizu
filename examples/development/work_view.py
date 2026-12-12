@@ -2507,8 +2507,11 @@ def _indexed_threads(queue_query, schema, *, snapshot_lookup, message_lookup,
         return rows
 
     @cache
-    def thread(endpoint):
+    def thread(endpoint, prospective=None):
         pending, scheduled, histories = [endpoint], {endpoint}, {}
+        if prospective is not None and prospective != endpoint:
+            pending.append(prospective)
+            scheduled.add(prospective)
         while pending:
             current = pending.pop()
             rows = thread_rows(current, dependency=current != endpoint)
@@ -2543,16 +2546,35 @@ def project_thread(queue_query: QueueQuery, item: str, schema: dict, *,
     ``seal_event`` is the exact seal ID only when it directly seals the selected
     event tail; a live descendant or an unsealed view returns None.
     """
+    return project_with_dependency(queue_query, item, schema, snapshot_lookup=snapshot_lookup,
+                                   message_lookup=message_lookup)[0]
+
+
+def project_with_dependency(queue_query, item, schema, *, snapshot_lookup, message_lookup,
+                            prospective_target: Callable[[dict | None], str] | None = None):
+    """Replay a thread and optionally its proposed resolution dependency together."""
     thread, lookup_event = _indexed_threads(
         queue_query, schema, snapshot_lookup=snapshot_lookup, message_lookup=message_lookup,
         dependency_page_limit=MAX_PAGES, include_selected_events=True)
-    views, events, selected, seal_events = thread(item)
-    _require_continuations(events, queue_query, lookup_event)
-    for view in views:
-        if view["item"] == item:
-            return {"item": view, "events": selected[item],
-                    "seal_event": seal_events.get(item)}
-    return None
+
+    def selected_thread(replay):
+        views, _, selected, seal_events = replay
+        for view in views:
+            if view["item"] == item:
+                return {"item": view, "events": selected[item],
+                        "seal_event": seal_events.get(item)}
+        return None
+
+    replay = thread(item)
+    target_view = None
+    if prospective_target is not None:
+        # Discover the proposed edge before lineage reads can cache its endpoint
+        # outside the dependency budget. Reuse the indexed rows for both passes.
+        target = prospective_target(selected_thread(replay))
+        replay = thread(item, target)
+        target_view = next((v for v in replay[0] if v["item"] == target), None)
+    _require_continuations(replay[1], queue_query, lookup_event)
+    return selected_thread(replay), target_view
 
 
 def thread_audit_report(thread: dict | None, item: str) -> dict:
