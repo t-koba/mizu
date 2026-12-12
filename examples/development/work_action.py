@@ -11,7 +11,7 @@ if __name__ == "__main__":
     sys.dont_write_bytecode = True
     sys.path.extend((str(HERE.parents[1] / "src"), str(HERE)))
 
-from mizu import acceptance
+from mizu import acceptance, ci_waits
 from mizu.config import load
 from mizu.fs import identifier, lock
 from mizu.kernel.drivers import _loads, validate_request
@@ -53,7 +53,7 @@ def check_done(body, lookup, receipt):
         raise ValueError
 
 
-def live_reader(store, schema, actor, *, action, selected):
+def live_reader(store, schema, actor, *, action, selected, ci_wait):
     """Restrict every indexed replay (including dependency hops) to live events."""
     # Exact indexed pages arrive newest first, one complete thread at a time.
     newer = None
@@ -90,9 +90,11 @@ def live_reader(store, schema, actor, *, action, selected):
                 raise ValueError
             if overlay or status == "blocked":
                 wait = work_view.parsed_wait(body.get("body" if overlay else "wait"), schema)
-                if (rev == 1 or wait.get("kind") not in ("deadline", "code_change", "object_resolved")
+                if (rev == 1 or wait.get("kind") not in ("deadline", "code_change", "object_resolved", "ci")
                         or work_writer._normalized_wait(wait) != wait):
                     raise ValueError
+                if wait["kind"] == "ci":
+                    ci_wait(wait, stored=True)
                 work_writer._refuse_self_object_wait(item, wait)
             else:
                 closed_retry = (newer is None and item == selected and (
@@ -121,9 +123,10 @@ def apply(store, schema, actor, request, *, snapshots=None, config=None):
         elif action in ("bind", "done"):
             fields.add("snapshot_id")
         elif action in ("blocked", "wait"):
-            choices = {"deadline", "target_item", "code_change"}
-            fields.update(choices)
-            if len(choices.intersection(request)) != 1:
+            choices = {"deadline", "target_item", "code_change", "publication_id"}
+            fields.update(choices, {"checks"})
+            if (len(choices.intersection(request)) != 1
+                    or ("publication_id" in request) != ("checks" in request)):
                 raise ValueError
         elif action != "dropped":
             raise ValueError
@@ -135,12 +138,18 @@ def apply(store, schema, actor, request, *, snapshots=None, config=None):
     if action == "done":
         store._grant(work_view.QUEUE, "role:" + actor, write=True)
 
+    def ci_wait(value, *, stored=False):
+        if config is None or "vcs_read" not in config.roles[actor].capabilities:
+            raise ValueError
+        store._grant(work_view.QUEUE, "role:" + actor, write=True)
+        return ci_waits.normalize(store.root, value, stored=stored)
+
     def receipt(key):
         return acceptance.get(store.root, key)
 
     # Replay checks exact manifests, not the mutable publication window.
     lookup = snapshots.binding if snapshots is not None else None
-    query = live_reader(store, schema, actor, action=action, selected=item)
+    query = live_reader(store, schema, actor, action=action, selected=item, ci_wait=ci_wait)
     thread = work_view.project_thread(query, item, schema, snapshot_lookup=lookup)
 
     if thread and thread["item"]["status"] == "done":
@@ -207,6 +216,8 @@ def apply(store, schema, actor, request, *, snapshots=None, config=None):
                 limits = tomllib.loads(policy.read_text(encoding="utf-8"))
                 tail.update(object_wait_query=query, object_wait_snapshot_lookup=lookup,
                             object_wait_chain_limit=limits["object_wait_chain_limit"])
+            elif "publication_id" in request:
+                wait = ci_wait(dict(kind="ci", publication_id=request["publication_id"], checks=request["checks"]))
             elif "code_change" in request:
                 if request["code_change"] is not True or snapshots is None:
                     raise ValueError

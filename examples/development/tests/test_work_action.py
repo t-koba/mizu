@@ -17,7 +17,9 @@ with patch.object(sys, "path", [str(ROOT / "tests"), str(DEV), *sys.path]):
 
 from mizu import acceptance
 from mizu.config import load
+from mizu.distribution import public_source_identity
 from mizu.errors import Denied
+from mizu.publication import Publication
 from mizu.kernel.queue_query import query_queue
 from mizu.project import Project
 
@@ -412,6 +414,51 @@ class WorkAction(DevelopmentWorkFixture):
         self.apply(action="blocked", item=b, expected_rev=4, target_item=c)
         self.apply(action="dropped", item=a, expected_rev=4, reason="obsolete")
         self.assertEqual(self.apply(**cycle), held)
+
+    def test_receipt_ci_waits(self):
+        self.install()
+        snapshot = self.project.snapshots.get()
+        publication = Publication.record_external(
+            self.project.root, branch="topic", published_sha="c" * 40,
+            code_digest=snapshot["code_digest"], approval="operator-review",
+            projection=public_source_identity(snapshot["files"]))
+        key = publication["publication_id"]
+        item = self.apply(**CREATE)["item"]
+        self.apply(action="doing", item=item, expected_rev=1)
+        base = dict(action="blocked", item=item, expected_rev=2)
+        block = dict(base, publication_id=key, checks=["unit / β", "build"])
+        before = self.messages()
+        with self.assertRaises(Denied):
+            self.call(**block)
+        original = self.file.read_text()
+        self.file.write_text(original.replace('"driver_tools"', '"driver_tools", "vcs_read"', 1))
+        self.config = load(self.file)
+        for bad in (dict(base, checks=["build"]), dict(base, publication_id=key),
+                    dict(block, code_change=True), dict(block, branch="topic"), dict(block, sha="c" * 40),
+                    dict(block, publication_id="0" * 64), dict(block, checks=["x", "x"]),
+                    dict(block, checks=["bad\n"]), dict(block, checks=[str(i) * 256 for i in range(8)])):
+            with self.subTest(request=bad), self.assertRaises((Denied, ValueError)):
+                self.apply(**bad)
+        self.assertEqual(self.messages(), before)
+        self.call(**block)
+        expected = dict(kind="ci", publication_id=key, branch="topic", sha="c" * 40, checks=["build", "unit / β"])
+        self.assertEqual(self.thread(item)["item"]["wait"], expected)
+        self.apply(action="doing", item=item, expected_rev=3)
+        held = dict(block, action="wait", expected_rev=4)
+        result = self.call(**held)
+        self.assertEqual(self.thread(item)["item"]["wait"], expected)
+        self.assertEqual(self.apply(**dict(held, checks=expected["checks"])), result)
+        with self.assertRaises((Denied, convert_work.ConversionError)):
+            self.apply(**dict(held, checks=["build"]))
+        self.apply(action="doing", item=item, expected_rev=4, expected_event=result["event"])
+        rows = self.messages()
+        with patch.object(Publication, "read_receipt", return_value=dict(publication, branch="other")):
+            with self.assertRaises(Denied):
+                self.apply(action="open", item=item, expected_rev=5)
+        (self.project.root / "evidence/publications" / (key + ".external.json")).unlink()
+        with self.assertRaises(Denied):
+            self.apply(action="open", item=item, expected_rev=5)
+        self.assertEqual(self.messages(), rows)
 
     def test_held_wait(self):
         self.install()

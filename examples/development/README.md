@@ -622,6 +622,22 @@ nothing here specially.
     No caller-supplied baseline, run input or workspace content is used.
     Missing or invalid publication data fails before append. Replay uses
     the recorded digest without rereading the publication.
+  - `publication_id` **and** `checks`: select a completed local publication
+    receipt by its 64 lowercase hex ID (see `vcs_read` op `publications`).
+    Requires worker `vcs_read` in addition to driver and queue grants.
+    The driver records `kind="ci"` with branch and SHA derived only from
+    the validated receipt. Supply 1–64 unique exact check names, each 1–256
+    characters without terminal controls (canonical list ≤2048 UTF-8 bytes;
+    complete wait ≤4096 bytes). Order is normalized, including on retry.
+    No adapter call, polling, CI dispatch or result is implied.
+
+    Every replay, including dependency histories and cleared waits, requires
+    the grant and revalidates the receipt and stored binding. This example
+    queue does **not** pin publication evidence: native receipt collection
+    considers native work history, not these events. Use a disposable project
+    where receipts remain available throughout rehearsal. Missing, retired,
+    invalid or conflicting evidence stops replay before append, even for
+    resume or retry; there is no branch-head fallback.
   - `target_item`: another live item ID in the same format as `item`.
     The writer records `object_resolved` with a `work_item` subject. Under
     the same project lock it replays exact indexed histories along active
