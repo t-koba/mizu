@@ -34,6 +34,7 @@ from work_code_change_resolutions import build_code_change_resolution
 from work_outside_fact_resolutions import build_outside_fact_resolution
 from work_wait_resolutions import build_object_wait_resolution
 from work_outside_fact_liveness import LIVE_AUTHORS, outside_fact_queue_supported
+import work_open_requests
 import work_ready
 import work_view
 import work_writer
@@ -126,9 +127,13 @@ def live_reader(store, schema, actor, *, request, selected, vcs_wait, lookup, re
             elif newer and (newer["rev"] != rev + 1
                             or (overlay and newer["status"] == "blocked")):
                 raise ValueError
+            link = dict(author=row["author"], refs=row["message"]["refs"])
+            open_link = work_open_requests.is_request_transition(link, body)
+            expected = (work_open_requests.transition_id(link["refs"][1]) if open_link
+                        else work_writer._message_id(item, rev, kind))
             if (row["author"] != "role:" + actor or body["kind"] != kind
                     or (newer and newer["status"] == "blocked" and status != "doing")
-                    or row["id"] != work_writer._message_id(item, rev, kind)
+                    or row["id"] != expected
                     or (rev == 1 and work_view.delivery_value(body) is not None)):
                 raise ValueError
             if newer and newer["status"] == "done":
@@ -136,7 +141,7 @@ def live_reader(store, schema, actor, *, request, selected, vcs_wait, lookup, re
                                             or body.get("holder") != row["author"]):
                     raise ValueError
                 check_done(newer, lookup, receipt, correction=status == "dropped")
-            if body.get("reason") == convert_work.WAIT_RESOLUTION_REASON:
+            if not open_link and body.get("reason") == convert_work.WAIT_RESOLUTION_REASON:
                 evidence = work_view.checked_proof_bundle(body)["evidence"]
                 if body.get("snapshot") != evidence.get("snapshot_id"):
                     raise ValueError
@@ -173,7 +178,7 @@ def live_reader(store, schema, actor, *, request, selected, vcs_wait, lookup, re
                         raise ValueError
                     if rev > work_view.MAX_REOPEN_REV:
                         raise ValueError
-                if not newer and item == selected and action not in ("read", "create", "done", "reopen", status):
+                if not newer and item == selected and action not in ("read", "create", "done", "reopen", "open_request", status):
                     raise ValueError
                 if item == request.get("target_item"):
                     # Replay terminal proof dependencies, but don't register a closed target.
@@ -187,7 +192,7 @@ def live_reader(store, schema, actor, *, request, selected, vcs_wait, lookup, re
     return query
 
 
-def read_event(thread, request, schema, lookup):
+def read_event(thread, request, schema, lookups):
     events = thread["events"]
     index = len(events) - 1
     current = thread["item"]
@@ -200,7 +205,7 @@ def read_event(thread, request, schema, lookup):
             raise ValueError
         if index + 1 < len(events):
             # The full thread already proved every resolution, including cross-item claims.
-            current = work_view.replay_item(events[:index + 1], schema, set(), snapshot_lookup=lookup,
+            current = work_view.replay_item(events[:index + 1], schema, set(), **lookups,
                                             verify_resolution=lambda *_: None)
     row, tail = events[index]
     facts = {key: current[key] for key in ("item", "rev", "status", "title", "scope", "holder", "smoke_refs")
@@ -809,6 +814,45 @@ def resolve(store, schema, request, thread, query, snapshots, facts):
                                          message_lookup=facts["message_lookup"])
 
 
+def open_result(store, operator, thread):
+    """Check the exact result slot before writing work, then its recoverable receipt."""
+    worker = catalog.WORKER
+    key = work_open_requests.result_id(operator["id"])
+    store._grant(work_open_requests.RESULTS, worker, write=False)
+    try:
+        result = store.message(key, worker)
+        if not isinstance(result, dict) or result.get("id") != key:
+            raise ValueError
+    except Denied as exc:
+        if exc.args != (f"No message {key}",):
+            raise
+        # A withheld or lost body can also produce No message. Only an
+        # unoccupied id permits a new work transition.
+        with store._locked(migrate=False):
+            if store._id_pointer(key) is not None:
+                raise
+        result = None
+    work, receipt = work_open_requests.plan_open_request(operator, thread, result=result)
+    if receipt:
+        store._grant(work_open_requests.RESULTS, worker, write=True)
+        if work:
+            queue = event_queue(store, thread["item"], {})
+            if queue.append(work_view.QUEUE, actor=worker, **work)["id"] != work["id"]:
+                raise ValueError
+        result = store.append(work_open_requests.RESULTS, actor=worker, **receipt)
+        if result["id"] != key:
+            raise ValueError
+    body = result["body"]
+    request = operator["body"]
+    response = dict(request_id=operator["id"], result=key, item=request["item"], outcome=body["outcome"])
+    if "observed_rev" in body:
+        response["observed_rev"] = body["observed_rev"]
+    if "transition" in body:
+        response.update(transition=body["transition"], event=body["transition"],
+                        rev=request["expected_rev"] + 1, status="open")
+    return response
+
+
 def check_predecessor(request, event):
     # A same-revision doing wait must be pinned even on a terminal retry.
     row, body = event
@@ -820,7 +864,15 @@ def apply(store, schema, actor, request, *, snapshots=None, config=None, observa
     action = request["action"]
     if action in LIST_ACTIONS:
         return discover(store, schema, actor, request, snapshots, config)
-    if action == "create":
+    if action == "open_request":
+        if actor != "worker" or set(request) != {"action", "request_id"}:
+            raise ValueError
+        key = work_open_requests.check_request_id(request["request_id"])
+        operator = catalog_lookup(store)(key)
+        if not isinstance(operator, dict) or operator.get("id") != key:
+            raise ValueError
+        item = work_open_requests.check_request(operator)["item"]
+    elif action == "create":
         if set(request) - {"action", "title", "idempotency_key", "description", "origin", "scope", "smoke_refs"}:
             raise ValueError
         key = convert_work.text_field(request["idempotency_key"], "key", limit=128)
@@ -906,6 +958,9 @@ def apply(store, schema, actor, request, *, snapshots=None, config=None, observa
     facts = dict(snapshot_lookup=lookup, message_lookup=catalog_lookup(store))
     thread = work_view.project_thread(query, item, schema, **facts)
 
+    if action == "open_request":
+        return open_result(store, operator, thread)
+
     if thread and thread["item"]["status"] in work_view.TERMINAL:
         row, body = thread["events"][-1]
         if action == body["status"]:
@@ -951,7 +1006,7 @@ def apply(store, schema, actor, request, *, snapshots=None, config=None, observa
             raise ValueError
         current = thread["item"]
         if action == "read":
-            return read_event(thread, request, schema, lookup)
+            return read_event(thread, request, schema, facts)
         if type(request["expected_rev"]) is not int or current["rev"] != request["expected_rev"]:
             raise ValueError
         if action in ("pin_merge", "pin_ci", "ci_result"):
@@ -975,9 +1030,12 @@ def apply(store, schema, actor, request, *, snapshots=None, config=None, observa
                 if isinstance(result, StatusRead):
                     return result
             return facts
-        tail = dict(actor=actor, previous=current, previous_event_id=thread["events"][-1][0]["id"],
+        row, body = thread["events"][-1]
+        tail = dict(actor=actor, previous=current, previous_event_id=row["id"],
                     expected_rev=current["rev"], reason=request.get("reason"))
-        overlay = thread["events"][-1][1]["kind"] == "wait"
+        if action in ("doing", "open", "dropped") and work_open_requests.is_request_transition(row, body):
+            tail["replayed_open"] = row
+        overlay = body["kind"] == "wait"
         if action in ("doing", "open") or action in work_view.TERMINAL:
             check_predecessor(request, thread["events"][-1])
         elif overlay and action != "wait":
@@ -1129,7 +1187,13 @@ def main(envelope):
         raise ValueError
     convert_work.check_work_policy(root, policy, required)
     validate_request(driver, envelope["request"])
-    if envelope["request"]["action"] in (*LIST_ACTIONS, "create", "reopen", "done", "dropped"):
+    action = envelope["request"]["action"]
+    if action == "open_request":
+        for name in (work_open_requests.REQUESTS, work_open_requests.RESULTS):
+            actual = config.queues[name]
+            if actual.retain_last is not None or actual.retain_days != 0 or actual.fields != declared[name].fields:
+                raise ValueError
+    elif action in (*LIST_ACTIONS, "create", "reopen", "done", "dropped"):
         for name in CATALOG_QUEUES:
             actual, expected = config.queues[name], declared[name]
             if (actual.retain_last is not None
@@ -1155,9 +1219,13 @@ def main(envelope):
         if not ci_waits._complete_status(result.target, data):
             raise Denied("Incomplete CI observation")
         result = replay((result, data))
-    # The driver schema describes both shapes but cannot express a union.
-    fields = ({"scope", "rows", "stale_count", "gap_count"} if envelope["request"]["action"] in LIST_ACTIONS
-              else {"item", "rev", "status", "event"})
+    # The driver schema describes multiple shapes but cannot express a union.
+    if action in LIST_ACTIONS:
+        fields = {"scope", "rows", "stale_count", "gap_count"}
+    elif action == "open_request":
+        fields = {"request_id", "result", "item", "outcome"}
+    else:
+        fields = {"item", "rev", "status", "event"}
     if not fields.issubset(result):
         raise ValueError
     return result

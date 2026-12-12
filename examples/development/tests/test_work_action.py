@@ -17,6 +17,7 @@ with patch.object(sys, "path", [str(ROOT / "tests"), str(DEV), *sys.path]):
     import verify_work_conversion
     import work_action
     import work_catalog
+    import work_open_requests
     import work_ready
     import work_view
     import work_writer
@@ -2183,3 +2184,157 @@ print((root / 'response').read_text())
         shutil.rmtree(pair)
         with self.assertRaises(Denied):
             self.apply(action="doing", item=smoked_item, expected_rev=4)
+
+    def install_open_requests(self):
+        policy = (DEV / "queues.toml").read_text()
+        fragment = policy[policy.index("[queues.work_open_requests]"):policy.index("[queues.work_wait_results]")]
+        self.file.write_text(self.file.read_text() + fragment)
+        self.install()
+
+    def open_thread(self, item):
+        return work_view.project_thread(
+            lambda args: query_queue(self.project.kernel_queues, actor="role:worker", **args),
+            item, convert_work.declaration(),
+            snapshot_lookup=self.project.snapshots.binding,
+            message_lookup=work_action.catalog_lookup(self.project.kernel_queues))
+
+    def test_open_request_marked_and_unmarked_via_installed_writer(self):
+        self.install_open_requests()
+        store = self.project.kernel_queues
+        seed = self.apply(**CREATE)
+        item = seed["item"]
+        self.apply(action="doing", item=item, expected_rev=1)
+        self.apply(action="blocked", item=item, expected_rev=2, deadline="2040-01-01T00:00:00Z")
+        request_id = "ab" * 16
+        store.append(work_open_requests.REQUESTS,
+                     work_open_requests.request_body(item, 3, "please reopen"),
+                     "operator", id=request_id)
+        direct = self.apply(action="open_request", request_id=request_id)
+        self.assertEqual(direct["outcome"], "opened")
+        self.assertEqual((direct["item"], direct["rev"], direct["status"]), (item, 4, "open"))
+        self.assertEqual(direct["event"], direct["transition"])
+        thread = self.open_thread(item)
+        self.assertEqual((thread["item"]["rev"], thread["item"]["status"]), (4, "open"))
+        result = store.message(work_open_requests.result_id(request_id), "role:worker")
+        self.assertEqual(result["body"]["outcome"], "opened")
+        again = self.call(action="open_request", request_id=request_id)
+        self.assertEqual(again, direct)
+        with self.assertRaisesRegex(convert_work.ConversionError, "previous event"):
+            work_writer.append_transition(store, convert_work.declaration(), previous=thread["item"],
+                                          previous_event_id="f" * 32, expected_rev=4,
+                                          actor="worker", status="doing")
+        self.apply(action="dropped", item=item, expected_rev=4, reason="closed")
+        self.assertEqual(self.apply(action="open_request", request_id=request_id), direct)
+        self.assertEqual(self.apply(action="read", item=item, event=direct["event"])["status"], "open")
+        write_json(self.project.root / "smoke-ownership.json", {"version": 1, "provider": "catalog"})
+        self.lock_work_queue()
+        key = "cd" * 16
+        pair = self.smoke_pair(key)
+        smoked = self.apply(**dict(CREATE, idempotency_key="smoked", smoke_refs=[key]))["item"]
+        self.apply(action="doing", item=smoked, expected_rev=1)
+        self.apply(action="blocked", item=smoked, expected_rev=2, deadline="2040-01-01T00:00:00Z")
+        marked_id = "ef" * 16
+        store.append(work_open_requests.REQUESTS,
+                     work_open_requests.request_body(smoked, 3, "marked reopen"),
+                     "operator", id=marked_id)
+        shutil.rmtree(pair)
+        with self.assertRaises(Denied):
+            self.apply(action="open_request", request_id=marked_id)
+        self.smoke_pair(key)
+        marked = self.call(action="open_request", request_id=marked_id)
+        self.assertEqual(marked["outcome"], "opened")
+        self.assertEqual(self.open_thread(smoked)["item"].get("smoke_refs"), [key])
+
+    def test_open_request_negative_and_recovery(self):
+        self.install_open_requests()
+        store = self.project.kernel_queues
+        seed = self.apply(**CREATE)
+        item = seed["item"]
+        self.apply(action="doing", item=item, expected_rev=1)
+        self.apply(action="blocked", item=item, expected_rev=2, deadline="2040-01-01T00:00:00Z")
+        request_id = "11" * 16
+        store.append(work_open_requests.REQUESTS,
+                     work_open_requests.request_body(item, 3, "please reopen"),
+                     "operator", id=request_id)
+        with self.assertRaises(ValueError):
+            work_action.apply(store, convert_work.declaration(), "operator",
+                              {"action": "open_request", "request_id": request_id},
+                              snapshots=self.project.snapshots, config=self.config)
+        for bad in ({"action": "open_request"}, {"action": "open_request", "request_id": request_id, "item": item},
+                    {"action": "open_request", "request": request_id},
+                    {"action": "open_request", "request_id": request_id, "reason": "extra"}):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                self.apply(**bad)
+        with self.assertRaises(ValueError):
+            self.apply(action="open_request", request_id="22" * 16)
+        with self.assertRaises(convert_work.ConversionError):
+            self.apply(action="open_request", request_id="short")
+        store.remove(request_id, "operator")
+        with self.assertRaises((ValueError, Denied, convert_work.ConversionError)):
+            self.apply(action="open_request", request_id=request_id)
+        # An occupied result id is never an empty slot, even without a readable body.
+        conflict = "33" * 16
+        slot = work_open_requests.result_id(conflict)
+        body = work_open_requests.request_body(item, 3, "conflict")
+        store.append(work_open_requests.REQUESTS, body, "operator", id=conflict)
+        store.append(work_open_requests.REQUESTS, body, "operator", id=slot)
+        before = self.messages()
+        with self.assertRaises(convert_work.ConversionError):
+            self.apply(action="open_request", request_id=conflict)
+        store.remove(slot, "operator")
+        with self.assertRaises(convert_work.ConversionError):
+            self.apply(action="open_request", request_id=conflict)
+        self.assertEqual(self.messages(), before)
+        stale_req = "44" * 16
+        store.append(work_open_requests.REQUESTS,
+                     work_open_requests.request_body(item, 9, "wrong rev"),
+                     "operator", id=stale_req)
+        stale = self.apply(action="open_request", request_id=stale_req)
+        self.assertEqual(stale["outcome"], "stale")
+        self.assertEqual(stale["observed_rev"], 3)
+        missing_req = "55" * 16
+        missing_item = "wi_" + "ee" * 16
+        store.append(work_open_requests.REQUESTS,
+                     work_open_requests.request_body(missing_item, 1, "absent"),
+                     "operator", id=missing_req)
+        missing = self.apply(action="open_request", request_id=missing_req)
+        self.assertEqual(missing["outcome"], "missing")
+        key = "66" * 16
+        store.append(work_open_requests.REQUESTS,
+                     work_open_requests.request_body(item, 3, convert_work.WAIT_RESOLUTION_REASON),
+                     "operator", id=key)
+        results = work_open_requests.RESULTS
+        grant, append = store._grant, store.append
+
+        def deny_result(queue, actor, *, write):
+            if queue == results and write:
+                raise Denied("no result write")
+            return grant(queue, actor, write=write)
+
+        before = self.messages()
+        message = store.message
+
+        def unavailable(identifier, actor):
+            if identifier == work_open_requests.result_id(key):
+                raise Denied("Message is not due yet")
+            return message(identifier, actor)
+
+        with patch.object(store, "message", side_effect=unavailable), self.assertRaises(Denied):
+            self.apply(action="open_request", request_id=key)
+        with patch.object(store, "_grant", side_effect=deny_result), self.assertRaises(Denied):
+            self.apply(action="open_request", request_id=key)
+        self.assertEqual(self.messages(), before)
+
+        def interrupt(queue, *args, **kwargs):
+            if queue == results:
+                raise Busy("interrupted")
+            return append(queue, *args, **kwargs)
+
+        with patch.object(store, "append", side_effect=interrupt), self.assertRaises(Busy):
+            self.apply(action="open_request", request_id=key)
+        transition = self.apply(action="read", item=item)["event"]
+        self.apply(action="doing", item=item, expected_rev=4)
+        exact = self.apply(action="open_request", request_id=key)
+        self.assertEqual(exact["outcome"], "opened")
+        self.assertEqual(exact["transition"], transition)
+        self.assertEqual(self.apply(action="open_request", request_id=key), exact)

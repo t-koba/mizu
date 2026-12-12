@@ -61,6 +61,7 @@ from work_completion_evidence import (
     validate_attestation,
 )
 import work_object_waits
+import work_open_requests
 import work_view
 
 
@@ -313,7 +314,7 @@ def append_seed(queue, schema: dict, *, actor: str, **fields) -> dict:
     return {"item": seed, "message": message}
 
 
-def _check_tail(previous, previous_event_id, expected_rev):
+def _check_tail(previous, previous_event_id, expected_rev, replayed_open=None):
     # A doing wait is a separate same-revision overlay; the next transition
     # must follow that wait event, not skip it. Blocked waits emitted live
     # are inline on their transition and keep the transition tail.
@@ -321,7 +322,17 @@ def _check_tail(previous, previous_event_id, expected_rev):
         tail_kind = "wait"
     else:
         tail_kind = "item" if expected_rev == 1 else "transition"
-    if previous_event_id != _message_id(previous["item"], expected_rev, tail_kind):
+    expected = _message_id(previous["item"], expected_rev, tail_kind)
+    if replayed_open is not None:
+        # Only a fully replayed operator link can change the predecessor id.
+        row = work_view.check_row(replayed_open, 0, require_author=True)
+        body = row["body"]
+        if (tail_kind != "transition" or previous["status"] != "open"
+                or body["item"] != previous["item"] or body["rev"] != expected_rev
+                or row["id"] != previous_event_id or not work_open_requests.is_request_transition(row, body)):
+            raise ConversionError("invalid replayed open request tail")
+        expected = work_open_requests.transition_id(row["refs"][1])
+    if previous_event_id != expected:
         raise ConversionError("previous event does not match the replayed revision")
 
 
@@ -333,7 +344,7 @@ def _item_refs(record, previous, smoke_refs=None):
 
 
 def append_transition(queue, schema: dict, *, previous: dict,
-                      previous_event_id: str, expected_rev: int,
+                      previous_event_id: str, expected_rev: int, replayed_open=None,
                       status: str, actor: str, smoke_refs=None, reason: str | None = None,
                       scope: str | None = None, now: str | None = None) -> dict:
     """Append one nonterminal transition after an exact replayed predecessor.
@@ -368,7 +379,7 @@ def append_transition(queue, schema: dict, *, previous: dict,
     if (scope is not None and scope != previous.get("scope")
             and (reason is None or not reason.strip())):
         raise ConversionError("a scope change requires a reason")
-    _check_tail(previous, previous_event_id, expected_rev)
+    _check_tail(previous, previous_event_id, expected_rev, replayed_open)
 
     record = {
         "title": previous["title"],
@@ -809,7 +820,7 @@ def append_completion(queue, schema: dict, *, previous: dict,
 
 
 def append_drop(queue, schema: dict, *, previous: dict,
-                previous_event_id: str, expected_rev: int, actor: str, smoke_refs=None,
+                previous_event_id: str, expected_rev: int, replayed_open=None, actor: str, smoke_refs=None,
                 reason: str, now: str | None = None) -> dict:
     """Append one dropped transition that is its own completion.
 
@@ -845,7 +856,7 @@ def append_drop(queue, schema: dict, *, previous: dict,
     reason = _checked_reason(reason)
     if reason is None:
         raise ConversionError("dropping a work item requires a reason")
-    _check_tail(previous, previous_event_id, expected_rev)
+    _check_tail(previous, previous_event_id, expected_rev, replayed_open)
 
     body_previous = dict(previous)
     if "delivery_schema" in body_previous:
@@ -888,7 +899,7 @@ def append_drop(queue, schema: dict, *, previous: dict,
 
 
 def append_retirement(queue, schema: dict, *, previous: dict,
-                      previous_event_id: str, expected_rev: int, actor: str,
+                      previous_event_id: str, expected_rev: int, replayed_open=None, actor: str,
                       reason: str, now: str | None = None) -> dict:
     """Append the terminal completion that retires an exhausted item.
 
@@ -918,7 +929,7 @@ def append_retirement(queue, schema: dict, *, previous: dict,
     if (type(expected_rev) is not int or expected_rev != work_view.MAX_REVISIONS
             or previous.get("rev") != expected_rev):
         raise ConversionError("retirement requires the revision ceiling")
-    _check_tail(previous, previous_event_id, expected_rev)
+    _check_tail(previous, previous_event_id, expected_rev, replayed_open)
     reason = _checked_reason(reason)
     if reason is None:
         raise ConversionError("retirement requires a nonblank reason")

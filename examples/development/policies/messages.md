@@ -706,7 +706,11 @@ is at or before the query's stable `view_at` and the query exposes the exact
 body; a future delayed row remains a refusal until a later read. The same due
 condition is checked against the transition timestamp during replay.
 The queue's single-reference tail guard cannot guard this two-reference
-append; without per-item serialization do not apply a request.
+append; without per-item serialization do not apply a request. The `work_action.py`
+`open_request` action takes only `request_id` from the worker. It checks the
+result slot and write access before appending work, revalidates inherited smoke
+pins at append, and leaves catalog membership unchanged. An exact retry can
+recover the missing result even after later successors.
 
 Only an item currently `blocked` at `expected_rev` can be opened. The request
 is written first. The worker then appends an ordinary `transition` to `open`

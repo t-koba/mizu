@@ -1700,8 +1700,15 @@ nothing here specially.
   reopening. The explicit 32-hex id makes retries byte-identical; the same
   id with different content is refused without writing. This does not replace
   the store-backed `mizu work-items open` command or change queue/runtime
-  authority. The worker still applies the request at the exact expected
-  revision; read its deterministic outcome with
+  authority. The worker-only `work_action` accepts `action: open_request`
+  with only `request_id`. Under the action locks it reads the exact due operator
+  request and deterministic result slot and replays the indexed item. Invalid,
+  removed, unavailable or not-yet-due records stop processing. Only a matching
+  blocked revision opens, retaining and checking inherited smoke pins before
+  append. The worker then writes the `opened` receipt; `missing`, `stale`,
+  `nonblocked` and `exhausted` write only a refusal. Retry the same ID after
+  interruption: replay recovers a missing receipt even after successors and
+  returns an existing outcome without repeating the transition. Inspect with
   `python3 examples/development/work_view.py PROJECT --open-request-result REQUEST_ID`.
 - `verify_work_conversion.py` is the operator-run pre-cutover gate:
   `python3 examples/development/verify_work_conversion.py --project-root DIR [--pages N] [--history-pages H] [--catalog-coverage]`.

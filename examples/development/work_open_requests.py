@@ -59,7 +59,7 @@ def result_id(request_id: str) -> str:
     return _identity("work-open-result-v1", request_id)
 
 
-def _transition_id(request_id: str) -> str:
+def transition_id(request_id: str) -> str:
     return _identity("work-open-transition-v1", request_id)
 
 
@@ -77,7 +77,7 @@ def transition_args(request: dict, current: dict, tail: str) -> dict:
     if (current["item"] != body["item"] or current["rev"] != body["expected_rev"]
             or current["status"] != "blocked" or not _id(tail) or tail == request["id"]):
         raise ConversionError("open request does not match the blocked work revision")
-    return {"id": _transition_id(request["id"]), "refs": [tail, request["id"]],
+    return {"id": transition_id(request["id"]), "refs": [tail, request["id"]],
             "body": transition_body(current, status="open", reason=body["reason"])}
 
 
@@ -310,11 +310,11 @@ def plan_open_request(request: dict, thread: dict | None, *, result: dict | None
     opened = None
     if view is not None:
         events = thread["events"]
-        transition_id = _transition_id(request_id)
+        expected_id = transition_id(request_id)
         if (view["item"] != body["item"] or not 1 <= len(events) <= 2 * MAX_REVISIONS):
             raise ConversionError("open request requires its bounded replayed work thread")
         for index, (row, event) in enumerate(events):
-            if row["id"] != transition_id:
+            if row["id"] != expected_id:
                 continue
             # Complete replay has already proved the prior state, including scope and content.
             if (not index or not is_request_transition(row, event)
