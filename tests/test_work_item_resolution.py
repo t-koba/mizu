@@ -272,6 +272,10 @@ class WaitResolutionTests(Fixture):
         snapshot = self.snapshot()
         self.reconcile()
         opened = self.store.get(item['id'])
+        from mizu.work_items import history_id
+        from support import history_message
+        self.assertEqual(history_message(self.project, item['id'], opened['rev'])['refs'],
+                         [history_id(item['id'], item['rev'])])
         proof = opened['wait_resolution']
         self.assertEqual((opened['status'], opened['holder'], opened['scope']),
                          ('open', 'worker', item['scope']))
@@ -918,3 +922,30 @@ class WaitResolutionTests(Fixture):
         self.snapshot('later')
         report = audit(self.project)
         self.assertGreaterEqual(report['references']['work_item_snapshots'], 1)
+
+    def test_code_change_baseline_stays_current_through_append_and_holder_can_resume(self):
+        from mizu.errors import Busy
+        from mizu.fs import lock
+        append = self.store._append_history
+
+        def guarded(item_id, ordinal, record):
+            if record.get('wait'):
+                with self.assertRaises(Busy), lock(self.project.root / 'locks/publication.lock', blocking=False):
+                    self.fail('Publish could race baseline registration')
+            return append(item_id, ordinal, record)
+
+        with patch.object(self.store, '_append_history', side_effect=guarded):
+            item = self.block()
+            self.assertEqual(item['wait']['digest'], self.baseline['code_digest'])
+            resumed = self.store.transition(item['id'], expected_rev=item['rev'], status='doing',
+                                            actor='worker', reason='Resume before change')
+            self.assertEqual((resumed['holder'], resumed['wait']), ('worker', None))
+            self.assertNotIn('wait_resolution', resumed)
+            pinned = self.store.transition(item['id'], expected_rev=resumed['rev'], status='doing',
+                                           actor='worker', wait={'kind': 'code_change', 'smoke_refs': []})
+            self.assertEqual(pinned['wait']['digest'], self.baseline['code_digest'])
+        with patch.object(self.project.snapshots, 'get', return_value={'code_digest': 'bad'}):
+            with self.assertRaisesRegex(Denied, 'published snapshot baseline'):
+                self.store.transition(item['id'], expected_rev=pinned['rev'], status='blocked',
+                                      actor='worker', wait={'kind': 'code_change'})
+        self.assertEqual(self.store.get(item['id']), pinned)

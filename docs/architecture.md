@@ -521,9 +521,12 @@ links still fail closed. Delivery is an explicit same-status `doing` revision ca
 for other statuses.
 It validates the exact immutable manifest and retained published membership
 under the snapshot store's `locks/publication.lock`
-then `records.lock`, holding both through append. `Snapshots.publish` takes only
+then `records.lock`, holding both through append. A `code_change` wait pins the
+current published digest the same way, including waits carrying `smoke_refs`;
+a malformed baseline fails closed. `Snapshots.publish` takes only
 the publication lock, never the records lock. Thus eviction either precedes the
-binding and refuses it, or follows a committed binding.
+binding and refuses it, or follows a committed binding, and a publish cannot slip
+between a `code_change` baseline read and its history append.
 
 New transition records carry `delivery_schema: 1`, `delivery` (null before a
 binding), and `verification_scope` (null except for retained acceptance).

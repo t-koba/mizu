@@ -578,7 +578,7 @@ class WorkItems:
         """Current published code digest: the baseline of a new code_change wait."""
         current = self.snapshots.get()
         value = current.get("code_digest") if isinstance(current, dict) else None
-        if not isinstance(value, str) or not value:
+        if not isinstance(value, str) or DIGEST.fullmatch(value) is None:
             raise ValueError("No published code digest")
         return value
 
@@ -1784,7 +1784,8 @@ class WorkItems:
         holder attestation instead records a bounded inline attachment. A doing
         transition carrying snapshot_id records that delivery binding (event
         snapshot_id stays null); done carrying snapshot_id must equal it.
-        Delivery binding validates retained membership under publication.lock
+        Delivery binding and a code_change baseline validate retained
+        membership under publication.lock
         and the owning project's record lock. Completion
         copies valid embedded proof or
         pins an independently retained acceptance receipt by immutable ID.
@@ -1811,7 +1812,7 @@ class WorkItems:
         # project's record lock, so no machine-wide lock belongs on this write.
         binding_request = (status == "doing" and snapshot_id is not None)
         publication_wait = (status in ("blocked", "doing") and isinstance(wait, dict)
-                            and wait.get("kind") == "publication_ci")
+                            and wait.get("kind") in ("publication_ci", "code_change"))
         # Peek at the target alone before locking: a held CI waiter needs an
         # adapter answer, and that answer must be gathered without records.lock.
         # The peek never scans other items or repairs the index. An unavailable
@@ -1819,7 +1820,8 @@ class WorkItems:
         # cannot silently mistake a held waiter for a pending one.
         ci_unreachable = self._transition_ci_unreachable(item_id)
         publication = (lock(self.snapshots.root / "locks" / "publication.lock")
-                       if binding_request or publication_wait or _resolve_wait else contextlib.nullcontext())
+                       if binding_request or publication_wait or _resolve_wait
+                       else contextlib.nullcontext())
         with publication, record_lock(self.root):
             commit = self.committing([item_id])
             work_notices.recover_locked(self)
