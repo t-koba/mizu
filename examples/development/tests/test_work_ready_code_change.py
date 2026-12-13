@@ -130,7 +130,7 @@ class PendingTests(unittest.TestCase):
         self.assertEqual(result["total"], 0)
         self.assertEqual(result["items"], [])
 
-    def test_pending_blocked_wait_is_held_open_for_sole_writer(self):
+    def test_pending_blocked_wait_remains_blocked_for_sole_writer(self):
         wait = code_change_wait(digest=DIGEST_NEW)
         lookup = lookup_for({CURRENT_ID: binding(digest=DIGEST_NEW)})
         result = ready([entry_for(WAITER, wait=wait)], lookup,
@@ -142,9 +142,9 @@ class PendingTests(unittest.TestCase):
             "due": 0, "pending": 1, "unsupported": 0,
         })
         self.assertEqual(result["total"], 1)
-        self.assertEqual(result["items"][0]["status"], "open")
+        self.assertEqual(result["items"][0]["status"], "blocked")
         self.assertEqual(result["items"][0]["holder"], WORKER)
-        self.assertNotIn("wait", result["items"][0])
+        self.assertEqual(result["items"][0]["wait"], wait)
         self.assertFalse(result["runtime_parity"])
         self.assertFalse(result["source_coverage_proved"])
 
