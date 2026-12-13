@@ -2430,14 +2430,14 @@ print((root / 'response').read_text())
         self.assertEqual(self.open_thread(item)["item"]["holder"], "role:auditor")
         self.assert_import_refused(dict(request, scope="other", reason="change"))
 
-    def test_doing_update_refuses_other_wait(self):
-        target = self.import_chain("open", key="other-target")[0]
-        wait = dict(kind="object_resolved", subject=dict(type="work_item", id=target))
-        item, request = self.imported_work("doing", wait=wait)
-        self.assert_import_refused(request)
+    def test_doing_update_refuses_scope_change(self):
+        item, request = self.imported_work(
+            "doing", wait=dict(kind="deadline", at="2040-01-01T00:00:00+00:00"))
+        self.assert_import_refused(dict(request, scope="other", reason="change"))
         self.assert_import_refused(dict(request, action="resolve"))
-        # A direct queue append must not make the same successor readable.
-        body = dict(self.open_thread(item)["events"][-2][1], rev=3)
+        # A direct queue append with an unsealed scope change must not make
+        # the same successor readable.
+        body = dict(self.open_thread(item)["events"][-2][1], rev=3, scope="other", reason="change")
         self.project.kernel_queues.append("work", body, "role:worker", refs=[request["expected_event"]],
                                           id=work_writer._message_id(item, 3, "transition"))
         self.assertNotIn("wait", self.open_thread(item)["item"])
@@ -2463,19 +2463,20 @@ print((root / 'response').read_text())
         self.assertEqual(liveness(native, current["wait"], snapshot, item=current)["state"],
                          "due" if deadline else "pending")
         self.assertIsNone(observe(native, current))
-        catalog = self.catalog()
-        times = (("2019-12-31T23:59:59+00:00", 0), (wait["at"], 1)) if deadline else ((None, 0),)
-        for at, total in times:
-            ready = work_ready.project_ready(catalog, role="role:worker", capacity_limit=1, current_time=at,
-                                             current_snapshot_id=snapshot["id"], snapshot_lookup=self.project.snapshots.binding)
-            self.assertEqual((ready["coverage_complete"], ready["total"]), (True, total))
+        if wait["kind"] in ("deadline", "code_change"):
+            catalog = self.catalog()
+            times = (("2019-12-31T23:59:59+00:00", 0), (wait["at"], 1)) if deadline else ((None, 0),)
+            for at, total in times:
+                ready = work_ready.project_ready(catalog, role="role:worker", capacity_limit=1, current_time=at,
+                                                 current_snapshot_id=snapshot["id"], snapshot_lookup=self.project.snapshots.binding)
+                self.assertEqual((ready["coverage_complete"], ready["total"]), (True, total))
 
-        missing = dict(action="doing", item=item, expected_rev=2)
-        stale = dict(request, expected_event=convert_work.chain_message_id_v5(item, 2, "transition"))
-        for bad in (missing, stale, dict(request, scope="other", reason="change"), dict(request, action="resolve"),
-                    dict(request, action="bind", snapshot_id=snapshot["id"]),
-                    dict(request, action="done", snapshot_id=snapshot["id"])):
-            self.assert_import_refused(bad)
+            missing = dict(action="doing", item=item, expected_rev=2)
+            stale = dict(request, expected_event=convert_work.chain_message_id_v5(item, 2, "transition"))
+            for bad in (missing, stale, dict(request, scope="other", reason="change"), dict(request, action="resolve"),
+                        dict(request, action="bind", snapshot_id=snapshot["id"]),
+                        dict(request, action="done", snapshot_id=snapshot["id"])):
+                self.assert_import_refused(bad)
         before = self.messages()
         resumed = self.call(**request)
         self.assertEqual((resumed["status"], resumed["rev"]), ("doing", 3))
@@ -2483,9 +2484,34 @@ print((root / 'response').read_text())
         current = self.open_thread(item)["item"]
         self.assertEqual((current["holder"], current["smoke_refs"]), ("role:worker", [pin]))
         self.assertNotIn("wait", current)
-        self.assert_import_refused(stale)
+        if wait["kind"] in ("deadline", "code_change"):
+            self.assert_import_refused(stale)
         self.assertEqual(self.call(**request), resumed)
         self.assertEqual(len(self.messages()), len(before) + 1)
+
+    def test_installed_sealed_object_resume(self):
+        target = self.import_chain("open", key="other-target")[0]
+        self.check_held_resume(
+            dict(kind="object_resolved", subject=dict(type="work_item", id=target)))
+
+    def enable_ci_polling(self):
+        original = self.file.read_text()
+        enabled = original.replace('poll_enabled = false', 'poll_enabled = true').replace(
+            'command = []', 'command = ["true"]').replace('ci_branch = ""', 'ci_branch = "topic"')
+        self.file.write_text(enabled)
+        self.config = load(self.file)
+        self.project = Project(self.config, self.project.name)
+
+    def test_installed_sealed_publication_ci_resume(self):
+        self.enable_ci_polling()
+        snapshot = self.project.snapshots.get()
+        self.check_held_resume(
+            dict(kind="publication_ci", snapshot_id=snapshot["id"], checks=["build"]))
+
+    def test_installed_sealed_ci_resume(self):
+        self.enable_ci_polling()
+        key = self.publication()["publication_id"]
+        self.check_held_resume(dict(kind="ci", publication_id=key, checks=["build"]))
 
     def test_installed_sealed_code_change_resolution(self):
         item, request = self.imported_work("blocked", wait={"kind": "code_change"})

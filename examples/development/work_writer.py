@@ -317,13 +317,11 @@ def append_seed(queue, schema: dict, *, actor: str, **fields) -> dict:
 
 SEALED_RESOLUTIONS = ("code_change", "object_resolved")
 
-SEALED_DOING_RESUMES = ("deadline", "code_change")
-
 
 def sealed_overlay(status, wait):
-    if (_normalized_wait(wait) != wait or not (
-            (status == "doing" and wait["kind"] in SEALED_DOING_RESUMES)
-            or (status == "blocked" and wait["kind"] in SEALED_RESOLUTIONS))):
+    # The holder can cancel a wait without claiming its condition is met.
+    if _normalized_wait(wait) != wait or not (
+            status == "doing" or (status == "blocked" and wait["kind"] in SEALED_RESOLUTIONS)):
         raise ConversionError("invalid sealed wait overlay")
     return status, canonical(wait).decode().removesuffix("\n")
 

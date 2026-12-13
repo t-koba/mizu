@@ -712,10 +712,11 @@ nothing here specially.
   a blocked import. Unheld open and worker-held doing imports without waits
   accept `doing`. Without a wait, worker-held doing imports also accept
   `bind` or, if already bound, direct verified-snapshot `done` without
-  inline attestation. For a held `doing` deadline or code-change wait,
-  resume with `doing` at unchanged scope and pin `expected_event` to the
-  wait overlay, not its same-revision transition. Pending or due, the wait
-  clears without `resolve`.
+  inline attestation. For a held `doing` wait of any canonical kind
+  (deadline, code-change, object or VCS), resume with `doing` at unchanged
+  scope and pin `expected_event` to the wait overlay, not its same-revision
+  transition. Pending or due, the wait clears without `resolve`; a `doing`
+  wait never resolves.
   For worker-held blocked `code_change` or `object_resolved` imports, use
   `resolve` with the blocked `expected_rev` and the split wait’s `expected_event`.
   Code changes require a published snapshot with a different code digest.
