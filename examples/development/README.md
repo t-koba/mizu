@@ -1213,6 +1213,13 @@ nothing here specially.
   open a different item. After interruption inspect the catalog and exact
   threads before retrying. Neither `discover` nor `ready` triggers a pulse.
 
+  In isolated rehearsals, after local `snapshots.publish` the trusted host
+  can call `work_publication_pulse.publication_pulse(context, prior_snapshot)`
+  with its live worker context and the previous validated snapshot. Unchanged
+  code returns `same-code` without a driver call. A change hints `work_action`
+  to `reconcile` once via `driver_call`; the driver rechecks current code
+  under lock. No VCS publication, polling or scheduler hook is required.
+
   No wait schedules a wake. Explicit `doing` (resume) or `open` (release)
   advances the revision and clears the wait without claiming resolution.
   The worker may also close held `doing` or `blocked` work directly with

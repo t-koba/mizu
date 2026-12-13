@@ -18,6 +18,7 @@ with patch.object(sys, "path", [str(ROOT / "tests"), str(DEV), *sys.path]):
     import work_action
     import work_catalog
     import work_open_requests
+    from work_publication_pulse import publication_pulse
     import work_ready
     import work_transitions
     import work_view
@@ -1301,6 +1302,22 @@ class WorkAction(DevelopmentWorkFixture):
             self.assertEqual(len(self.messages()), before + n)
         (self.project.root / "current.json").unlink()
         self.assert_import_refused(dict(action="reconcile"))
+
+    def test_publication_pulse(self):
+        item, _ = self.imported_work("blocked", wait={"kind": "code_change"})
+        prior = self.project.snapshots.get()
+        with patch.object(self.ctx, "handle") as handle:
+            self.assertEqual(publication_pulse(self.ctx, prior)["outcome"], "same-code")
+            handle.assert_not_called()
+
+        self.project.snapshots.publish(self.changed_snapshot())
+        before = self.messages()
+        with self.assertRaises(Denied):
+            publication_pulse(self.context("searcher"), prior)
+        self.assertEqual(self.messages(), before)
+        result = publication_pulse(self.ctx, prior)
+        self.assertEqual((result["outcome"], result["item"]), ("opened", item))
+        self.assertEqual(self.call(action="read", item=item)["status"], "open")
 
     def test_item_dependency(self):
         self.install(slots=3)
