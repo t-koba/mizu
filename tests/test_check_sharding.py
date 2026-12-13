@@ -15,7 +15,7 @@ from test_check_offline import CHECK, CHILD, ROOT
 
 
 RUNNER = ROOT / 'scripts/check_unittest.py'
-SHARDS = [(shard, count) for count in (2, 3, 4) for shard in range(count)]
+SHARDS = [(shard, count) for count in (2, 3, 4, 6) for shard in range(count)]
 
 
 def expected_ids(ids, shard, count):
@@ -39,7 +39,9 @@ def shard_flags(shard, count):
 
 
 def write_fixture(root):
-    names = sorted([*(f'test_{i}' for i in range(8)), 'test_10'])  # Give shard 2 a member.
+    # Twenty sequential cases cover every shard of every validated count
+    # (2, 3, 4, 6), including each shard of an all-but-first subset.
+    names = sorted(f'test_{i}' for i in range(20))
     tests = root / 'tests'
     tests.mkdir()
     (tests / 'test_sample.py').write_text(
@@ -125,7 +127,7 @@ class TestIdShardTests(unittest.TestCase):
         self.assertEqual(len(ids), len(set(ids)))
         self.assertEqual(len(canons), len(set(canons)))
         reversed_suite = unittest.TestSuite(reversed(cases))
-        for count in (2, 3, 4):
+        for count in (2, 3, 4, 6):
             seen = set()
             for shard in range(count):
                 with self.subTest(count=count, shard=shard):
@@ -333,12 +335,13 @@ class WindowsShardWorkflowTests(unittest.TestCase):
         full_windows = re.findall(r'- os: windows-latest\n            python: "([\d.]+)"\n'
                                   r'            shard: "(\d)"\n', core_matrix)
         self.assertEqual(full_windows, [('3.14', '0'), ('3.14', '1'),
-                                           ('3.14', '2'), ('3.14', '3')])
-        self.assertEqual(core_matrix.count('windows-latest'), 4)
+                                           ('3.14', '2'), ('3.14', '3'),
+                                           ('3.14', '4'), ('3.14', '5')])
+        self.assertEqual(core_matrix.count('windows-latest'), 6)
         self.assertEqual(re.findall(r'- os: macos-latest\n            python: "([\d.]+)"', core_matrix),
                          ['3.14'])
         self.assertNotIn('--suite-child-timeout', core)
-        self.assertIn("format('--test-shard {0} --test-shard-count 4 ', matrix.shard)", core)
+        self.assertIn("format('--test-shard {0} --test-shard-count 6 ', matrix.shard)", core)
         self.assertNotIn('continue-on-error', core)
 
         compat_matrix = compatibility.split('      matrix:\n', 1)[1].split('    steps:\n', 1)[0]
