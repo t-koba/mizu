@@ -302,12 +302,13 @@ class RetainedDeliveryTests(Fixture):
         # two-slot chain instead of deleting tail queue messages.
         legacy_seed = self.store.create(actor="worker", idempotency_key="unscoped-legacy",
                                         title="No scope")["record"]["work_item"]
-        self.store.transition(legacy_seed["id"], expected_rev=1, status="doing", actor="worker")
-        legacy = copy.deepcopy(self.item)
-        legacy["id"] = legacy_seed["id"]
+        legacy = self.store.transition(legacy_seed["id"], expected_rev=1, status="doing", actor="worker")
+        for key in ("status", "holder", "snapshot_id", "verification", "delivered_tree",
+                    "completion_policy", "completion_evidence"):
+            legacy[key] = self.item[key]
         for field in ("delivery_schema", "delivery", "verification_scope"):
             legacy.pop(field, None)
-        legacy.update(rev=2, scope="Historical initial scope", reason="Original scope",
+        legacy.update(scope="Historical initial scope", reason="Original scope",
                       transition={"from": "open", "to": "done"})
         corrupt_history_record(self.project, legacy_seed["id"], 2, record=legacy)
         self.assertEqual(history_ordinals(self.project, legacy_seed["id"]), [1, 2])
