@@ -214,9 +214,12 @@ class IdleWithOpenWorkTests(Fixture):
                   {'wait_resolution_tokens': [token]},
                   {'wait_resolution_high_water': boundary})
         for schema, extra in enumerate(fields, start=1):
-            args.update(extra)
-            progress = _progress_record({}, 'worker', (),
-                {name: False for name in PROGRESS_SIGNALS}, 'wait', **args)
+            if schema <= 3:
+                args.update(extra)
+                progress = _progress_record({}, 'worker', (),
+                    {name: False for name in PROGRESS_SIGNALS}, 'wait', **args)
+            else:
+                progress = {**progress, 'schema': schema, **extra}  # historical receipt
             self.assertEqual(progress['schema'], schema)
             validate_progress(progress)
             progress_projection(progress)
@@ -235,8 +238,8 @@ class IdleWithOpenWorkTests(Fixture):
             validate_progress({key: value for key, value in progress.items()
                                if key != 'wait_resolution_high_water'})
         with self.assertRaises(Denied):
-            _progress_record({}, 'worker', (), {name: False for name in PROGRESS_SIGNALS},
-                             'wait', wait_resolution_high_water=boundary)
+            validate_progress({key: value for key, value in progress.items()
+                               if key != 'wait_resolution_tokens'})
 
     def test_finish_fact_fields_validate_and_project(self):
         base = _progress_record({}, "worker", (),

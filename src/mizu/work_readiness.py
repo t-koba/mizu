@@ -25,55 +25,39 @@ def _has_ready_work(project, role=None) -> bool:
         return False
 
 
-def _ready_work_observation(project, record, role=None, *, work_items=None) -> tuple[bool, bool, bool]:
-    """Return ready-set change, presence and a new underlying wait fact.
+def _ready_work_observation(project, record, role=None, *, work_items=None) -> tuple[bool, bool]:
+    """Return ready-set change and presence.
 
-    Current store/read or malformed progress errors close all three facts.
-    The full signature is an observation only. Resolution wakes require an
-    exact holder-owned proof token not recorded as delivered in prior progress;
-    legacy progress starts with an empty receipt set, so an extant proof is
-    surfaced once and then recorded by the next successful delivery.
+    Current store/read or malformed progress errors close both facts.
+    The full signature is an observation only. Newly resolved waits wake
+    through their durable native queue notice, never through this probe.
     An aggregate ready-set change neither authorizes nor renews the wake.
     """
     if role is not None and "work_items_transition" not in role.capabilities:
-        return False, False, False
+        return False, False
     try:
         previous = record.get("progress")
         if previous is not None:
             validate_progress(previous)
         store = project.work_items if work_items is None else work_items
         ready_args = {"limit": 1}
-        resolution_delivery = (role is not None and getattr(role, "workspace", None) == "write"
-                              and {"work_order", "work_items_transition"} <= set(role.capabilities))
         if role is not None:
-            scoped = previous if previous is not None and previous["role"] == role.name else {}
-            ready_args.update(role_name=role.name,
-                              _delivered_wait_resolution_tokens=scoped.get(
-                                  "wait_resolution_tokens", []))
-            if resolution_delivery and "wait_resolution_high_water" in scoped:
-                ready_args["_wait_resolution_high_water"] = scoped["wait_resolution_high_water"]
+            ready_args.update(role_name=role.name)
         page = store.page_ready(**ready_args)
         signature = page.get("signature")
         total = page.get("total")
         if (not isinstance(signature, str) or not DIGEST.fullmatch(signature)
                 or type(total) is not int or total < 0):
-            return False, False, False
+            return False, False
         present = total > 0
-        pending = page.get("_wait_resolution_pending", False)
-        if type(pending) is not bool:
-            return False, False, False
         if (previous is None or previous.get("ready_work_signature") is None
                 or role is not None and previous["role"] != role.name):
             changed = present
         else:
             changed = signature != previous["ready_work_signature"]
-        resolution_changed = (page.get("_wait_resolution_undelivered", False)
-                              if resolution_delivery else False)
-        if type(resolution_changed) is not bool:
-            return False, False, False
-        return changed, present, resolution_changed
+        return changed, present
     except Exception:
-        return False, False, False
+        return False, False
 
 
 def _ready_work_changed(project, record, role=None, *, work_items=None) -> bool:

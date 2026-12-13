@@ -67,8 +67,6 @@ DELIVERY_EVENT_FIELDS = SCOPED_EVENT_FIELDS | {"delivery_schema", "delivery", "v
 MAX_EVENT_BYTES = PREVIEW_BYTES + MAX_RESOLUTION_BYTES
 MAX_PROJECTION_BYTES = MAX_EVENT_BYTES + 256
 MAX_OPEN_PAGE_ROWS = 100
-# Prior progress plus the current open page can contribute the dispatch set.
-MAX_DELIVERED_WAIT_RESOLUTION_TOKENS = 3 * MAX_OPEN_PAGE_ROWS
 MAX_OPEN_CURSOR_CHARS = 128
 MAX_OPEN_ROW_BYTES = 8192
 OPEN_STATUS_ORDER = {"doing": 0, "blocked": 1, "open": 2}
@@ -80,7 +78,6 @@ MAX_CLOSED_PAGE_BYTES = MAX_OPEN_PAGE_BYTES
 _TEMP_NAME = re.compile(r"\.new-[A-Za-z0-9_]{8}\Z")
 _REVISION_NAME = re.compile(r"(?:[2-9]|[1-9][0-9]{1,2})\.json\Z")
 _DECISION_EVENT_NAME = re.compile(r"[0-9a-f]{32}\.json\Z")
-_WAIT_RESOLUTION_TOKEN = re.compile(r"wi_[0-9a-f]{32}:[1-9][0-9]{0,2}\Z")
 # One index supplies status, wait kind and holder; the hint pre-scan must
 # seek blocked and held doing CI waits instead of visiting unrelated work.
 _CI_HINT_QUERY = (
@@ -91,80 +88,6 @@ _HISTORY_UNSET = object()
 _OPEN_CURSOR_TIME = re.compile(r"-?(?:0|[1-9][0-9]{0,17})\Z")
 _CLOSED_CURSOR_TIME = re.compile(r"-?(?:0|[1-9][0-9]{0,17})\Z")
 _CLOSED_STATUSES = frozenset({"done", "dropped"})
-
-
-class _WaitDelivery:
-    """Bounded selection and receipts for one kind of eligible wait fact."""
-
-    def __init__(self, kind, role_name, delivered, high_water):
-        self.kind = kind
-        self.role_name = role_name
-        self.delivered = frozenset(delivered)
-        self.boundary = high_water["token"] if high_water is not None else None
-        self.boundary_current = self.boundary is None
-        self.current = set()
-        self.undelivered = False
-        self.token_sum = 0
-        self.count = 0
-        self.last = None
-
-    def observe(self, token):
-        self.token_sum = (self.token_sum + int(digest(
-            f"{self.kind}-token-v1\0{token}".encode()), 16)) % (1 << 256)
-        self.count += 1
-        self.last = max(self.last or token, token)
-        self.boundary_current |= token == self.boundary
-        if token in self.delivered:
-            self.current.add(token)
-        elif self.boundary is None or token > self.boundary:
-            self.undelivered = True
-            return token
-        return None
-
-    def high_water(self, shown):
-        return {
-            "signature": digest(canonical([f"{self.kind}-set-v1", self.role_name,
-                                           self.count, f"{self.token_sum:064x}"])),
-            "token": max(shown, default=self.boundary) if self.undelivered else self.last,
-        }
-
-
-def wait_resolution_token(item: dict) -> str:
-    """Identify one immutable wait resolution, distinct across item waits."""
-    item_id = item.get("id") if isinstance(item, dict) else None
-    if not isinstance(item_id, str) or ITEM_ID.fullmatch(item_id) is None:
-        raise Denied("Invalid wait-resolution item identity")
-    proof = item.get("wait_resolution")
-    wait_rev = proof.get("wait_rev") if isinstance(proof, dict) else None
-    if type(wait_rev) is not int or not 1 <= wait_rev <= MAX_REVISIONS:
-        raise Denied("Invalid wait-resolution revision")
-    return f"{item_id}:{wait_rev}"
-
-
-def wait_resolution_tokens(*pages, role_name: str, retained=(),
-                           maximum_tokens=2 * MAX_OPEN_PAGE_ROWS) -> list[str]:
-    """Capture shown proofs and still-current delivered proofs within one bound."""
-    if (type(maximum_tokens) is not int or not 0 <= maximum_tokens <= 2 * MAX_OPEN_PAGE_ROWS
-            or not isinstance(retained, (list, tuple, set, frozenset))
-            or len(retained) > maximum_tokens
-            or any(not isinstance(token, str)
-                   or _WAIT_RESOLUTION_TOKEN.fullmatch(token) is None
-                   or not 1 <= int(token.rsplit(":", 1)[1]) <= MAX_REVISIONS
-                   for token in retained)
-            or len(set(retained)) != len(retained)):
-        raise Denied("Invalid retained wait-resolution tokens")
-    tokens = set(retained)
-    for page in pages:
-        if not isinstance(page, dict) or not isinstance(page.get("items"), list):
-            raise Denied("Invalid wait-resolution delivery page")
-        for item in page["items"]:
-            if not isinstance(item, dict):
-                raise Denied("Invalid wait-resolution delivery row")
-            if item.get("holder") == role_name and "wait_resolution" in item:
-                tokens.add(wait_resolution_token(item))
-                if len(tokens) > maximum_tokens:
-                    raise Denied("Wait-resolution delivery exceeds progress bound")
-    return sorted(tokens)
 
 
 def _reject_json_constant(value: str):
@@ -1224,9 +1147,7 @@ class WorkItems:
             return self._page_open_impl(cursor=None, limit=limit, readonly=False,
                                         order_fingerprint=True)
 
-    def page_ready(self, *, limit=25, role_name=None, writer_roles=None,
-                   _delivered_wait_resolution_tokens=None,
-                   _wait_resolution_high_water=None) -> dict:
+    def page_ready(self, *, limit=25, role_name=None, writer_roles=None) -> dict:
         """Return open/doing work and blocked work needing replanning.
 
         Same bounds, ordering, recovery, lock and fail-closed contract as
@@ -1234,18 +1155,8 @@ class WorkItems:
         O(limit) retained rows: blocked rows cannot hide ready work. ``signature``
         is a fixed 64-hex fingerprint of the full eligible ID set and terminal
         evidence and wait-resolution proof bindings (not just the selected page),
-        after role filtering. ``_wait_resolution_pending`` reports a validated
-        holder-owned resolution anywhere in that set, not a delivery receipt.
-        Host dispatch may supply its bounded exact delivered-token set; then
-        ``_wait_resolution_undelivered`` reports a current eligible proof new to
-        that input, ``_wait_resolution_delivered_current`` returns only supplied
-        tokens still present in the full eligible scan, and unseen proof rows sort
-        first in exact token order. A private high-water receipt covers a shown
-        prefix only while its role-eligible resolution-token-set signature matches;
-        a mismatch or missing boundary retries selection without that prefix under
-        the same lock. The returned high water is prospective: persist it only
-        when these pages have actually been delivered. Ordinary read pages omit
-        these private delivery fields and keep their normal ordering.
+        after role filtering. Delivery of newly resolved waits is through
+        durable native queue notices; this page carries no delivery receipts.
         It is independent of scan order, other row metadata and limit, with
         constant extra memory. It is change detection evidence, not authorization or a collision-free set proof. No state
         transitions are performed. Held doing items and blocked
@@ -1278,26 +1189,12 @@ class WorkItems:
         # other work-item I/O can still proceed, never under records.lock.
         ci_unreachable = self._ci_unreachable_hints(role_name=role_name)
         with lock(self.root / "locks" / "records.lock"):
-            if _wait_resolution_high_water is not None:
-                from .snapshot import validate_wait_high_water
-                validate_wait_high_water(_wait_resolution_high_water)
-                if _delivered_wait_resolution_tokens is None or role_name is None:
-                    raise Denied("Wait-resolution high water requires scoped delivery tokens")
             if writer_roles is None and self.writer_roles_lookup is not None:
                 writer_roles = self.writer_roles_lookup()
-            args = dict(cursor=None, limit=limit, readonly=False, ready_only=True,
-                        role_name=role_name, writer_roles=writer_roles,
-                        delivered_wait_resolution_tokens=_delivered_wait_resolution_tokens,
-                        ci_unreachable=ci_unreachable)
-            prior = _wait_resolution_high_water
-            result = self._page_open_impl(**args, wait_resolution_high_water=prior)
-            if prior is not None and (
-                    result["_wait_resolution_high_water"]["signature"] != prior["signature"]
-                    or not result["_wait_resolution_boundary_current"]):
-                # A prefix from another token set cannot skip new rows.
-                result = self._page_open_impl(**args)
-            result.pop("_wait_resolution_boundary_current", None)
-            return result
+            return self._page_open_impl(cursor=None, limit=limit, readonly=False,
+                                        ready_only=True, role_name=role_name,
+                                        writer_roles=writer_roles,
+                                        ci_unreachable=ci_unreachable)
 
 
     @staticmethod
@@ -1471,9 +1368,7 @@ class WorkItems:
     def _page_open_impl(self, *, cursor, limit, readonly: bool, ready_only: bool = False,
                         role_name: str | None = None, order_fingerprint: bool = False,
                         blocked_only: bool = False, include_open_count: bool = False, writer_roles=None,
-                        wait_resolution_role: str | None = None, _active_transform=None,
-                        delivered_wait_resolution_tokens=None, wait_resolution_high_water=None,
-                        ci_unreachable=None):
+                        _active_transform=None, ci_unreachable=None):
         """Collect the bounded open page from the index.
 
         Callers hold records.lock when ``readonly`` is False; the read-only
@@ -1488,18 +1383,6 @@ class WorkItems:
         if _active_transform is not None and not readonly:
             raise Denied("Lifecycle transform requires an unlocked read-only scan")
         cursor_key = _open_cursor_key(cursor)
-        resolutions = None
-        if delivered_wait_resolution_tokens is not None:
-            if (not isinstance(delivered_wait_resolution_tokens, (list, tuple, set, frozenset))
-                    or len(delivered_wait_resolution_tokens) > MAX_DELIVERED_WAIT_RESOLUTION_TOKENS
-                    or any(not isinstance(token, str)
-                           or _WAIT_RESOLUTION_TOKEN.fullmatch(token) is None
-                           or not 1 <= int(token.rsplit(":", 1)[1]) <= MAX_REVISIONS
-                           for token in delivered_wait_resolution_tokens)
-                    or len(set(delivered_wait_resolution_tokens)) != len(delivered_wait_resolution_tokens)):
-                raise Denied("Invalid delivered wait-resolution tokens")
-            resolutions = _WaitDelivery("wait-resolution", role_name,
-                                        delivered_wait_resolution_tokens, wait_resolution_high_water)
         if type(limit) is not int or not 1 <= limit <= MAX_OPEN_PAGE_ROWS:
             raise Denied("Work-item page limit must be an integer in [1, 100]")
         active = self._active_rows(locked=not readonly)
@@ -1513,7 +1396,6 @@ class WorkItems:
         eligible = 0
         unknown_blocked = 0
         ready_sum = 0
-        wait_resolution_pending = False
         order_sum = 0
         for entry in active:
             item, since = self._decode(*entry)
@@ -1525,10 +1407,6 @@ class WorkItems:
                     continue
             state = None
             wait_state = None
-            unseen_resolution = None
-            if (wait_resolution_role is not None and item["status"] == "open"
-                    and "wait_resolution" in item and item.get("holder") == wait_resolution_role):
-                wait_resolution_pending = True
             view = {"item": item, **self._hold_projection(since), **blocked_age(item)}
             if len(canonical(view)) > MAX_PROJECTION_BYTES:
                 raise LimitExceeded("Work-item projection exceeds byte bound")
@@ -1593,12 +1471,6 @@ class WorkItems:
                     leaf += canonical(state["evidence"])
                 if "wait_resolution" in item:
                     leaf += b"\0wait-resolution-v1\0" + canonical(item["wait_resolution"])
-                    holder = item.get("holder")
-                    if (item["status"] == "open" and holder is not None
-                            and (role_name is None or holder == role_name)):
-                        wait_resolution_pending = True
-                        if resolutions is not None:
-                            unseen_resolution = resolutions.observe(wait_resolution_token(item))
                 ready_sum = (ready_sum + int(digest(leaf), 16)) % (1 << 256)
             total += 1
             sort_key, row = self._open_row(item, view, wait_liveness=(
@@ -1607,12 +1479,10 @@ class WorkItems:
                 sort_key = (state["state"] in ("pending", "receipt_bound"), *sort_key)
                 row = {key: item[key] for key in ("id", "rev", "holder")}
                 row.update(state)
-            if resolutions is not None:
-                sort_key = (0, unseen_resolution) if unseen_resolution else (1, *sort_key)
             if cursor_key is not None and sort_key <= cursor_key:
                 continue
             eligible += 1
-            candidate = (_ReverseKey(sort_key), sort_key, row, unseen_resolution)
+            candidate = (_ReverseKey(sort_key), sort_key, row)
             if len(selected) < limit:
                 heapq.heappush(selected, candidate)
             elif sort_key < selected[0][1]:
@@ -1631,15 +1501,6 @@ class WorkItems:
                     "coverage_complete": complete, "diagnostic": None if complete else "incomplete"}
             if include_open_count:
                 result["open_count"] = open_count
-        if ready_only or wait_resolution_role is not None:
-            result["_wait_resolution_pending"] = wait_resolution_pending
-        if resolutions is not None:
-            # Only selected unseen rows extend a contiguous delivered prefix.
-            result["_wait_resolution_undelivered"] = resolutions.undelivered
-            result["_wait_resolution_delivered_current"] = sorted(resolutions.current)
-            result["_wait_resolution_high_water"] = resolutions.high_water(
-                entry[3] for entry in selected if entry[3] is not None)
-            result["_wait_resolution_boundary_current"] = resolutions.boundary_current
         if ready_only:
             complete = unknown_blocked == 0
             result["unknown_blocked"] = unknown_blocked
@@ -2162,7 +2023,8 @@ class WorkItems:
             if len(canonical(record)) > (MAX_EVENT_BYTES if resolution is not None else PREVIEW_BYTES):
                 raise LimitExceeded("Work-item event exceeds byte bound")
             notices = (work_notices.committing(self, previous, record)
-                       if status in work_notices.TERMINALS else contextlib.nullcontext())
+                       if status in work_notices.TERMINALS or "wait_resolution" in record
+                       or "wait_resolution" in previous else contextlib.nullcontext())
             with notices, commit:
                 write_json(self.root / "work-items" / item_id / f"{record['rev']}.json",
                            record, exclusive=True)

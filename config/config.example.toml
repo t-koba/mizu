@@ -157,6 +157,36 @@ delivery = {type = "string", max = 1024}
 # A transition carries its same-revision wait as canonical JSON.
 wait = {type = "string", max = 32768}
 
+# Wait-resolution notices: only the holder's own open resolution heads wake worker.
+[queues.worker_resolutions]
+write = ["host"]
+read = ["host", "role:worker"]
+wake = ["role:worker"]
+remove = ["host"]
+replace = []
+retain_days = 0
+until_ack = true
+ack_queue = "resolution_acks"
+[queues.worker_resolutions.schema]
+item = {type = "string", max = 35, required = true}
+rev = {type = "integer", required = true}
+work_resolution = {type = "string", max = 8192, required = true}
+holder = {type = "string", values = ["worker"], required = true}
+
+[queues.resolution_acks]
+write = ["host"]
+read = ["host"]
+remove = ["host"]
+replace = []
+retain_days = 0
+[queues.resolution_acks.schema]
+source_queue = {type = "string", required = true}
+source_id = {type = "id", required = true}
+source_digest = {type = "digest", required = true}
+source_refs_digest = {type = "digest", required = true}
+ack_token = {type = "digest", required = true}
+principal = {type = "principal", required = true}
+
 [queues.notices]         # operator and host facts for the roles
 write = ["operator", "host"]
 read = ["role:*", "operator"]

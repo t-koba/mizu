@@ -44,3 +44,5 @@ not-reproduced and settle the item unless a fresh reproduction keeps the
 hypothesis live. Checking recurrence uses CI status, logs and experiments
 you can fetch with your own tools, so it is actionable work rather than an
 external condition.
+
+Acknowledge wait-resolution queue messages explicitly: a `worker_resolutions`-style `until_ack` message keeps waking its holder until listed in `finish.ack_events`. Claim the reopened item through the normal work order; readiness alone is never the wake.

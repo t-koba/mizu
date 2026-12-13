@@ -42,6 +42,10 @@ Transferred (shipped runtime, authoritative):
   [Role policy](operations.md#active-work-holds-and-review-age) replaces the
   native stale label without changing holder authority or scheduling.
 
+- Wait-resolution delivery: [holder queues](configuration.md#work-item-wait-resolution)
+  replace progress receipts and the separate proof wake. Admission and dispatch
+  still use native wait proof producers.
+
 Next: move code-change waits to queue messages while preserving direct holder
 resumption as distinct from automatic resolution.
 

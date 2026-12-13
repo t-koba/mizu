@@ -252,17 +252,14 @@ def _capture_opening(context) -> dict:
         project = context.project
         config = context.config
         limit_open = config.limits.work_items_prompt
-        from .work_item_resolution import reconcile
-        if {"work_order", "work_items_transition"} <= caps:
-            open_work_items, order_inventory = reconcile(project, context.role.name, limit=limit_open)
-        elif "work_order" in caps:
-            open_work_items, order_inventory = project.work_items.page_open_for_order(limit=limit_open)
+        if "work_order" in caps:
+            # Only the locked dispatch capture is reusable, never preflight.
+            order_page = getattr(context, "_order_page", None)
+            open_work_items, order_inventory = (
+                order_page or project.work_items.page_open_for_order(limit=limit_open))
         else:
             open_work_items = project.work_items.page_open(limit=limit_open)
             order_inventory = None
-        # Scheduler-only proof metadata is not part of the prompt or order hash.
-        if isinstance(open_work_items, dict):
-            open_work_items.pop("_wait_resolution_pending", None)
         if (not isinstance(open_work_items, dict)
                 or not isinstance(open_work_items.get("items"), list)
                 or not isinstance(open_work_items.get("total"), int)):
@@ -276,32 +273,7 @@ def _capture_opening(context) -> dict:
                 or not isinstance(open_work_items.get("items"), list)
                 or not isinstance(open_work_items.get("total"), int)):
             raise Denied("Invalid open-work page")
-        records_resolution_delivery = (
-            context.role.workspace == "write"
-            and {"work_order", "work_items_transition"} <= caps)
-        ready_args = {"limit": limit_open, "role_name": context.role.name}
-        scoped = {}
-        if records_resolution_delivery:
-            from .snapshot import validate_progress
-            previous_progress = context.snapshot.get("progress")
-            if previous_progress is not None:
-                validate_progress(previous_progress)
-            scoped = (previous_progress if previous_progress is not None
-                      and previous_progress["role"] == context.role.name else {})
-        if records_resolution_delivery:
-            from .snapshot import MAX_WAIT_DELIVERY_TOKENS
-            from .work_items import wait_resolution_tokens
-            previous_tokens = scoped.get("wait_resolution_tokens", [])
-            if "wait_resolution_high_water" in scoped:
-                ready_args["_wait_resolution_high_water"] = scoped["wait_resolution_high_water"]
-            # The open-work page has already shown these proof rows. Prefer
-            # other unseen proofs in the bounded ready-work page so overflow
-            # advances within this same prompt instead of repeating a no-op.
-            opening_tokens = wait_resolution_tokens(
-                open_work_items, role_name=context.role.name)
-            ready_args["_delivered_wait_resolution_tokens"] = sorted(
-                set(previous_tokens) | set(opening_tokens))
-        raw_ready = project.work_items.page_ready(**ready_args)
+        raw_ready = project.work_items.page_ready(limit=limit_open, role_name=context.role.name)
         if (not isinstance(raw_ready, dict)
                 or not isinstance(raw_ready.get("signature"), str)
                 or DIGEST.fullmatch(raw_ready["signature"]) is None):
@@ -309,16 +281,6 @@ def _capture_opening(context) -> dict:
         ready_signature = raw_ready["signature"]
         from .unit_prompts import _ready_work_projection
         ready_work = _ready_work_projection(raw_ready, context=context)
-        if records_resolution_delivery:
-            shown_tokens = wait_resolution_tokens(
-                open_work_items, raw_ready, role_name=context.role.name)
-            # Keep bounded exact receipts, including out-of-order open-page
-            # proofs. The prefix covers overflow; discarding an exact receipt
-            # may replay a shown proof after a set change, never skip an unseen one.
-            context.wait_resolution_tokens = sorted(
-                set(raw_ready["_wait_resolution_delivered_current"]) | set(shown_tokens)
-            )[:MAX_WAIT_DELIVERY_TOKENS]
-            context.wait_resolution_high_water = raw_ready["_wait_resolution_high_water"]
         from .ci_observation import wake_ci_facts
         ci_current_summary = wake_ci_facts(project, context.config)
         queues = list(getattr(context, "queues", []) or [])

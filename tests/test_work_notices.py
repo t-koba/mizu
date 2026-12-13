@@ -263,6 +263,184 @@ class NoticeTests(unittest.TestCase):
             store.transition(seed["id"], expected_rev=1, status="dropped", actor="worker", reason="bye")
         self.assertFalse((store.root / notices.INTENT_NAME).exists())
 
+class ResolutionNoticeTests(unittest.TestCase):
+    def make_store(self, queues):
+        from types import SimpleNamespace
+        tmp = tempfile.TemporaryDirectory(prefix="mizu-resolutions-")
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        (root / "locks").mkdir(parents=True, exist_ok=True)
+        ledger = Ledger(root)
+        return WorkItems(root, SimpleNamespace(root=root), ledger, queues=queues)
+
+    def res_queues(self, holder="worker", qname="rq", aname="rack", extra=None, bad=None):
+        schema = {
+            "item": {"type": "string", "required": True},
+            "rev": {"type": "integer", "required": True},
+            "work_resolution": {"type": "string", "required": True, "max": 8192},
+            "holder": {"type": "string", "required": True, "values": [holder]},
+        }
+        if extra:
+            schema.update(extra)
+        spec = {"write": ["host"], "read": ["host", f"role:{holder}"], "wake": [f"role:{holder}"],
+                "retain_days": 0, "replace": [], "remove": ["host"],
+                "until_ack": True, "ack_queue": aname, "schema": schema}
+        if bad:
+            spec.update(bad)
+        raw = {qname: spec,
+               aname: {"write": ["host"], "read": ["host", f"role:{holder}"],
+                        "retain_days": 0, "remove": ["host"], "schema": ACK_SCHEMA}}
+        return parse_queues(raw)
+
+    def block_object_wait(self, store, key, subject_id, actor="worker"):
+        waiter = store.create(idempotency_key=key, title="W", actor=actor)["record"]["work_item"]
+        return store.transition(waiter["id"], expected_rev=1, status="blocked", actor=actor,
+                                wait={"kind": "object_resolved",
+                                      "subject": {"type": "work_item", "id": subject_id}})
+
+    def drop_subject(self, store, key="subj"):
+        subj = store.create(idempotency_key=key, title="S", actor="worker")["record"]["work_item"]
+        return store.transition(subj["id"], expected_rev=1, status="dropped", actor="worker", reason="bye")
+
+    def auto_resolve(self, store, blocked, reason="auto"):
+        return store.transition(blocked["id"], expected_rev=blocked["rev"], status="open",
+                                actor=blocked["holder"], reason=reason, _resolve_wait=True)
+
+    def test_publish_and_deterministic_helper(self):
+        store = self.make_store(self.res_queues())
+        subj = self.drop_subject(store)
+        blocked = self.block_object_wait(store, "w1", subj["id"])
+        opened = self.auto_resolve(store, blocked)
+        self.assertEqual(opened["status"], "open")
+        self.assertIn("wait_resolution", opened)
+        qs = QueueStore(store.root, store.queues)
+        mid = notices.message_id("rq", opened["id"], opened["rev"])
+        self.assertIsNotNone(qs._message_by_id(mid))
+        body = qs._message_by_id(mid)["body"]
+        self.assertEqual((body["item"], body["rev"], body["holder"]),
+                         (opened["id"], opened["rev"], "worker"))
+        from mizu.fs import canonical
+        self.assertEqual(body["work_resolution"], canonical(opened["wait_resolution"]).decode())
+        self.assertEqual(json.loads(body["work_resolution"]), opened["wait_resolution"])
+        self.assertFalse((store.root / notices.INTENT_NAME).exists())
+
+    def test_fail_closed_without_matching_route(self):
+        # No routes at all: automatic resolution must fail, record stays blocked.
+        store = self.make_store({})
+        subj = self.drop_subject(store)
+        blocked = self.block_object_wait(store, "w1", subj["id"])
+        with self.assertRaises(Denied):
+            self.auto_resolve(store, blocked)
+        self.assertEqual(store.current(blocked["id"])["rev"], blocked["rev"])
+        self.assertFalse((store.root / notices.INTENT_NAME).exists())
+        # Wrong holder route: no match for the resolving holder.
+        store = self.make_store(self.res_queues(holder="reviewer"))
+        subj = self.drop_subject(store, key="s2")
+        blocked = self.block_object_wait(store, "w2", subj["id"], actor="worker")
+        with self.assertRaises(Denied):
+            self.auto_resolve(store, blocked)
+        self.assertEqual(store.current(blocked["id"])["rev"], blocked["rev"])
+        self.assertFalse((store.root / notices.INTENT_NAME).exists())
+        # Unrelated terminal transition without a proof never fails.
+        item = store.create(idempotency_key="u1", title="U", actor="worker")["record"]["work_item"]
+        dropped = store.transition(item["id"], expected_rev=1, status="dropped", actor="worker", reason="bye")
+        self.assertEqual(dropped["status"], "dropped")
+        self.assertFalse((store.root / notices.INTENT_NAME).exists())
+
+    def test_withdrawn_on_next_transition(self):
+        store = self.make_store(self.res_queues())
+        subj = self.drop_subject(store)
+        blocked = self.block_object_wait(store, "w1", subj["id"])
+        opened = self.auto_resolve(store, blocked)
+        qs = QueueStore(store.root, store.queues)
+        mid = notices.message_id("rq", opened["id"], opened["rev"])
+        self.assertIsNotNone(qs._message_by_id(mid))
+        doing = store.transition(opened["id"], expected_rev=opened["rev"], status="doing", actor="worker")
+        self.assertEqual(doing["status"], "doing")
+        self.assertIsNone(qs._message_by_id(mid))
+        self.assertFalse((store.root / notices.INTENT_NAME).exists())
+
+    def test_crash_restart_replays_and_clears(self):
+        store = self.make_store(self.res_queues())
+        subj = self.drop_subject(store)
+        blocked = self.block_object_wait(store, "w1", subj["id"])
+        real_append = QueueStore.append
+        def crash_once(self, queue, body, actor, **kwargs):
+            if queue == "rq":
+                raise Denied("simulated crash before publish")
+            return real_append(self, queue, body, actor, **kwargs)
+        with patch.object(QueueStore, "append", crash_once):
+            with self.assertRaises(Denied):
+                self.auto_resolve(store, blocked)
+        opened = store.current(blocked["id"])
+        self.assertEqual(opened["status"], "open")
+        self.assertIn("wait_resolution", opened)
+        self.assertTrue((store.root / notices.INTENT_NAME).exists())
+        mid = notices.message_id("rq", opened["id"], opened["rev"])
+        self.assertIsNone(QueueStore(store.root, store.queues)._message_by_id(mid))
+        notices.recover(store)
+        self.assertIsNotNone(QueueStore(store.root, store.queues)._message_by_id(mid))
+        self.assertFalse((store.root / notices.INTENT_NAME).exists())
+
+    def test_preflight_before_commit(self):
+        bad_queues = [
+            self.res_queues(bad={"write": ["role:worker", "host"]}),
+            self.res_queues(extra={"work_resolution": {"type": "string", "required": True, "max": 100}}),
+            self.res_queues(extra={"holder": {"type": "string", "required": True}}),
+            self.res_queues(extra={"holder": {"type": "string", "required": True,
+                                              "values": ["worker", "reviewer"]}}),
+            self.res_queues(bad={"read": ["host", "role:worker", "role:reviewer"]}),
+            self.res_queues(bad={"retain_days": 1}),
+        ]
+        for queues in bad_queues:
+            store = self.make_store(self.res_queues())
+            subj = self.drop_subject(store)
+            blocked = self.block_object_wait(store, "k", subj["id"])
+            store.queues = queues
+            with self.assertRaises(Denied):
+                self.auto_resolve(store, blocked)
+            self.assertEqual(store.current(blocked["id"])["rev"], blocked["rev"])
+            self.assertFalse((store.root / notices.INTENT_NAME).exists())
+        # Duplicate holder routes are rejected together.
+        dup = {**self.res_queues(qname="rq1", aname="rack1"),
+               **self.res_queues(qname="rq2", aname="rack2")}
+        store = self.make_store(self.res_queues())
+        subj = self.drop_subject(store)
+        blocked = self.block_object_wait(store, "k", subj["id"])
+        store.queues = dup
+        with self.assertRaises(Denied):
+            self.auto_resolve(store, blocked)
+        self.assertFalse((store.root / notices.INTENT_NAME).exists())
+
+    def test_no_seed_read_when_only_resolutions(self):
+        store = self.make_store(self.res_queues())
+        subj = self.drop_subject(store)
+        blocked = self.block_object_wait(store, "w1", subj["id"])
+        with patch.object(notices, "_creator", side_effect=AssertionError):
+            opened = self.auto_resolve(store, blocked)
+        self.assertIn("wait_resolution", opened)
+        qs = QueueStore(store.root, store.queues)
+        self.assertIsNotNone(qs._message_by_id(notices.message_id("rq", opened["id"], opened["rev"])))
+
+    def test_retirement_withdraws_resolution(self):
+        from mizu import work_items as wi
+        store = self.make_store(self.res_queues())
+        subj = self.drop_subject(store)
+        blocked = self.block_object_wait(store, "w1", subj["id"])
+        with patch.object(wi, "MAX_REVISIONS", 3):
+            resealed = self.auto_resolve(store, blocked)
+            self.assertEqual(resealed["rev"], 3)
+            qs = QueueStore(store.root, store.queues)
+            mid = notices.message_id("rq", resealed["id"], resealed["rev"])
+            self.assertIsNotNone(qs._message_by_id(mid))
+            retired = store.transition(resealed["id"], expected_rev=3, status="dropped",
+                                       actor="worker", reason="exhausted")
+            self.assertEqual(retired["status"], "dropped")
+            self.assertIsNone(qs._message_by_id(mid))
+            self.assertFalse((store.root / notices.INTENT_NAME).exists())
+
+
+
 
 if __name__ == "__main__":
     unittest.main()

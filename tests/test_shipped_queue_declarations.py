@@ -9,7 +9,7 @@ import support  # noqa: F401  (puts src on the path)
 from mizu.kernel import parse_queues
 
 ROOT = Path(__file__).resolve().parents[1]
-NAMES = {"proposals", "questions", "notices", "work"}
+NAMES = {"proposals", "questions", "notices", "work", "worker_resolutions", "resolution_acks"}
 
 
 def declarations(path):
@@ -29,6 +29,8 @@ class ShippedQueueDeclarations(unittest.TestCase):
 
         # Questions are threads: the operator may answer, with no wake list.
         self.assertEqual(shipped["questions"], example["questions"])
+        self.assertEqual(shipped["worker_resolutions"], example["worker_resolutions"])
+        self.assertEqual(shipped["resolution_acks"], example["resolution_acks"])
         # The development example adds continued only to userland work policy.
         self.assertEqual(shipped["work"].fields["status"].values,
                          ("open", "doing", "blocked", "done", "dropped"))

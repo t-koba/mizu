@@ -153,33 +153,42 @@ def validate(store, previous, record, *, allow_missing_proof=False):
 MAX_RESOLUTION_BYTES = 521
 
 
-def reconcile(project, role_name, *, limit, on_resolution=None):
-    """Capture the open/order projection, resolving proven waits in that scan.
+def authorized(role):
+    return (role is not None and role.workspace == 'write' and 'queue' in role.event_wakes
+            and {'work_order', 'work_items_transition', 'queues'} <= set(role.capabilities))
 
-    The private transform runs only on validated active records, outside read
-    locks. Public read APIs never supply it. Pending/unknown evidence consumes
-    no transition budget; each append repeats proof under publication/record
-    locks and CAS. ``on_resolution`` is an in-process scheduling hint called
-    after each durable reopening; it does not alter proof or authority. No extra
-    ledger scan, candidate list, cursor or assignment.
+
+def reconcile(project, role_name, *, limit):
+    """Resolve proven waits during open/order capture, or skip without a scan.
+
+    Only an assigned writer with a deliverable holder route may auto-resolve.
+    Pending evidence consumes no transition budget; each append repeats proof
+    under publication/record locks and CAS. Delivery is solely via the queue.
     """
-    policy = project.settings.get('work_item_wait_resolution', 'reopen')
-    if policy == 'manual':
-        return project.work_items.page_open_for_order(limit=limit)
-    if policy != 'reopen':
-        raise Denied('Invalid wait resolution policy')
+    from . import queue_facts, work_notices
     from .work_items import MAX_REVISIONS, MAX_OPEN_PAGE_ROWS
     if type(limit) is not int or not 1 <= limit <= MAX_OPEN_PAGE_ROWS:
         raise Denied('Invalid wait reconciliation limit')
+    policy = project.settings.get('work_item_wait_resolution', 'reopen')
+    if policy == 'manual':
+        return None
+    if policy != 'reopen':
+        raise Denied('Invalid wait resolution policy')
+    if role_name not in project.roles or not authorized(project.config.roles.get(role_name)):
+        return None
     store = project.work_items
-    resolved = 0
+    waking = queue_facts.waking(project.config, role_name)
+    if not any(name in waking and decl.fields['holder'].values == (role_name,)
+               for name, decl in work_notices.resolution_queues(store).items()):
+        return None
+    attempts = 0
     from .ci_waits import _receipt_keys
     receipt_cache = {}  # Call-local advisory reuse, capped by snapshot history_index.
     receipt_keys = _receipt_keys(store)
 
     def resolve(item):
-        nonlocal resolved
-        if (resolved == limit or item['status'] != 'blocked'
+        nonlocal attempts
+        if (attempts == limit or item['status'] != 'blocked'
                 or item['holder'] != role_name or item['rev'] == MAX_REVISIONS
                 or (item.get('wait') or {}).get('kind') not in ('code_change', 'publication_ci', 'object_resolved')):
             return item
@@ -190,19 +199,17 @@ def reconcile(project, role_name, *, limit, on_resolution=None):
             return item
         if proof is None:
             return item
+        # Even an uncertain write may have committed. Bound all CAS attempts.
+        attempts += 1
         try:
-            opened = store.transition(
+            return store.transition(
                 item['id'], expected_rev=item['rev'], status='open', actor=role_name,
                 reason='Automatically resolved recorded wait', _resolve_wait=True)
         except (Busy, ConfigError, Denied, LimitExceeded, OSError, ValueError, TypeError, KeyError, RecursionError):
             # CAS refusal or an uncertain write may follow a competing append;
             # use a fresh validated projection, never the scanned stale record.
             return store.get(item['id'])
-        resolved += 1
-        if on_resolution is not None:
-            on_resolution()
-        return opened
 
     return store._page_open_impl(cursor=None, limit=limit, readonly=True,
-                                 order_fingerprint=True, wait_resolution_role=role_name,
+                                 order_fingerprint=True,
                                  _active_transform=resolve)

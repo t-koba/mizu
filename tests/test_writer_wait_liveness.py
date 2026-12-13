@@ -638,7 +638,7 @@ class WriterParkingTests(Fixture):
             self.assertEqual(progress["ready_work_signature"], before["signature"])
             self.assertEqual(progress["no_progress_count"], count)
             self.assertEqual(_ready_work_observation(
-                self.project, parked, self.config.roles["worker"]), (False, False, False))
+                self.project, parked, self.config.roles["worker"]), (False, False))
             self.assertFalse(should_run(self.project, parked, role_name="worker"))
         self.assertTrue(no_progress_recovery_due(progress, "wait", self.config, "worker"))
         idle = idle_with_open_work(parked)
@@ -775,8 +775,8 @@ class WriterParkingTests(Fixture):
             progress = _progress_record(
                 base, "worker", self.config.limits.progress_signals,
                 {name: False for name in PROGRESS_SIGNALS}, "wait", ready_work=True,
-                ready_work_signature=signature, wait_resolution_tokens=[])
-            progress.update(schema=schema, wait_conversion=conversion)
+                ready_work_signature=signature)
+            progress.update(schema=schema, wait_resolution_tokens=[], wait_conversion=conversion)
             self.assertEqual(validate_progress(progress)["schema"], schema)
             with self.assertRaises(Denied):
                 validate_progress({**progress, "wait_conversion": {**conversion, "backoff_seconds": 0}})

@@ -34,8 +34,6 @@ class DaemonFacts:
     # evaluator returns which fact to collect, preserving short-circuit I/O.
     goal_changed: bool | None = None
     operator_woke: bool | None = None
-    # Newly observed exact wait proof.
-    wait_fact_due: bool | None = None
     # Ready-set change is an admission fact only for observer roles.
     ready_work_changed: bool | None = None
     ci_wait_due: bool | None = None
@@ -139,10 +137,6 @@ def evaluate_daemon(facts: DaemonFacts) -> DaemonDecision:
         return DaemonDecision(ready=None, reason="collecting", needed="operator_woke")
     if facts.operator_woke:
         return DaemonDecision(ready=True, reason="operator")
-    if facts.wait_fact_due is None:
-        return DaemonDecision(ready=None, reason="collecting", needed="wait_fact_due")
-    if facts.wait_fact_due:
-        return DaemonDecision(ready=True, reason="wait")
     if facts.ready_work_changed is None:
         return DaemonDecision(ready=None, reason="collecting", needed="ready_work_changed")
     if facts.ready_work_changed:

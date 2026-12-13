@@ -30,20 +30,17 @@ if TYPE_CHECKING:
 
 
 def _reconcile_work_item_waits(project, role, config):
-    """Return whether reconciliation ran and its holder-owned proof observation."""
-    if (role is None or role.name not in project.roles or role.workspace != "write"
-            or not {"work_order", "work_items_transition"} <= set(role.capabilities)):
-        return False, False
-    from .work_item_resolution import reconcile
+    """Produce notices before queue capture; return any fresh order projection."""
+    from .work_item_resolution import authorized, reconcile
     try:
-        page, _ = reconcile(project, role.name, limit=config.limits.work_items_prompt)
-        pending = page.get("_wait_resolution_pending")
-        return (True, pending) if type(pending) is bool else (False, None)
+        if authorized(role):
+            return reconcile(project, role.name, limit=config.limits.work_items_prompt)
     except (MizuError, OSError, ValueError, TypeError, KeyError, AttributeError,
             OverflowError, RecursionError):
         # A failed proof/read cannot reopen a waiter or suppress other wakes.
         # Any successful append before the failure remains durably discoverable.
-        return False, None
+        return None
+
 
 def _progress_self_admits(record, config, role_name, current_time=None) -> bool:
     """Only validated, role-specific continuation evidence can self-admit."""
@@ -187,8 +184,8 @@ def should_run(project: Project, snapshot: dict, current_time: float | None = No
     """Collect daemon signals lazily, following the pure due evaluator's order.
 
     The evaluator names one next fact at a time. This preserves the
-    short-circuit contract: absent exact wait-resolution and receipt-pinned CI
-    evidence, done does not read events/general CI/progress. Due messages in a queue
+    short-circuit contract: absent receipt-pinned CI evidence, done does not
+    read events/general CI/progress. Due messages in a queue
     that wakes the role are checked before done. A higher-priority wake does
     not probe lower-priority stores. Named roles only see role-eligible ready work;
     observers use their own completion cursor, never the writer's progress.
@@ -224,19 +221,8 @@ def should_run(project: Project, snapshot: dict, current_time: float | None = No
             value = not observer and digest(project.goal.encode()) != snapshot["goal_digest"]
         elif needed == "operator_woke":
             value = _operator_woke(control, role_record, observer=observer)
-        elif needed == "wait_fact_due":
-            changed = False
-            value = False
-            if role_name is not None and role is not None:
-                capabilities = set(role.capabilities)
-                if {"work_order", "work_items_transition"} <= capabilities:
-                    _reconcile_work_item_waits(project, role, effective)
-                if "work_items_transition" in capabilities:
-                    changed, _, value = _ready_work_observation(project, role_record, role)
-            # Read-only observers retain their configured readiness policy;
-            # writers are admitted only by an underlying wait or subscribed fact.
-            facts = dataclasses.replace(
-                facts, ready_work_changed=bool(changed and observer))
+        elif needed == "ready_work_changed":
+            value = observer and _ready_work_observation(project, role_record, role)[0]
         elif needed == "ci_wait_due":
             names = [role_name] if role_name in project.roles else [
                 name for name in project.roles
@@ -263,7 +249,13 @@ def should_run(project: Project, snapshot: dict, current_time: float | None = No
                      [name for name in project.roles
                       if name in project.config.roles
                       and project.config.roles[name].workspace == "write"])
-            value = any(queue_facts.due(project, name) for name in names)
+            value = False
+            for name in names:
+                if effective is not None:
+                    _reconcile_work_item_waits(project, effective.roles.get(name), effective)
+                if queue_facts.due(project, name):
+                    value = True
+                    break
         elif needed == "outcome":
             value = role_record.get("outcome", "wait")
             if observer and value not in ALLOWED_PROGRESS_OUTCOMES:

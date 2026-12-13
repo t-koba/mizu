@@ -1,25 +1,9 @@
-"""Terminal work-item notices via declared native queues (producer only).
+"""Publish terminal heads and held wait-resolution proofs on declared queues.
 
-WorkItems stays authoritative; each terminal head is fanned out to every
-opt-in queue declaration. A queue opts in by declaring the five required
-schema fields ``item`` (string), ``rev`` (integer), ``work_terminal``
-(string with values subset of done/dropped), ``creator`` (string; values
-restrict by seed creator, ':unknown' for imported, absent values allow any)
-and ``detail`` (string holding the canonical JSON of the bounded closed-row
-payload including verified evidence). The declaration must also require an
-explicit host-only writer, ``retain_days = 0`` with no ``retain_last``,
-host-only ``remove``, no ``replace``, ``until_ack`` with a durable
-host ``ack_queue`` that is host-write-only, host-readable and host-removable,
-and a non-empty role ``read``/``wake`` recipient set. No role settings are
-consulted.
-
-Message identity is deterministic by queue, item and revision so a stopped
-migration or diagnostic builds the identical body with :func:`message_for`.
-Exactly one pending intent (``work-notices-intent.json``) is staged before a
-terminal record commit and cleared after the queue publish; recovery replays
-the committed item, removes the superseded predecessor notice via host
-removal, then withdraws only its exact deterministic host ``AckSource``-bound
-receipts. Notices are never minted before commit.
+The single records-locked intent binds the before/after records, routes and
+messages. Recovery publishes only a committed head, withdrawing superseded
+notices and their exact acknowledgements. Stopped conversion uses the same
+routing, body and identity functions.
 """
 from __future__ import annotations
 
@@ -43,31 +27,22 @@ TERMINALS = ("done", "dropped")
 UNKNOWN = ":unknown"
 FIELDS = {"item": "string", "rev": "integer", "work_terminal": "string",
           "creator": "string", "detail": "string"}
+RESOLUTION_FIELDS = {"item": "string", "rev": "integer", "work_resolution": "string",
+                     "holder": "string"}
 
 
-def notice_queues(store) -> dict:
-    """The reserved work_terminal field opts in. Native parsing checks ack grants/schema."""
-    from .work_items import MAX_CLOSED_ROW_BYTES, MAX_REVISIONS
-    found = {}
+def _routes(store, marker, required, payload, minimum):
+    from .work_items import MAX_REVISIONS
     for name, decl in store.queues.items():
         fields = decl.fields
-        if "work_terminal" not in fields:
+        if marker not in fields:
             continue
-        if ({k: f.type for k, f in fields.items() if f.required} != FIELDS
+        if ({k: f.type for k, f in fields.items() if f.required} != required
                 or decl.name != name or decl.snapshot_refs or decl.publication_refs):
             raise Denied(f"Invalid work-notice schema for {name}")
-        statuses = fields["work_terminal"].values
-        if not statuses or not set(statuses).issubset(TERMINALS):
-            raise Denied(f"Queue {name} work_terminal must list done/dropped")
-        for status in statuses:
-            fields["work_terminal"].validate(status)
-        for creator in fields["creator"].values:
-            fields["creator"].validate(creator)
-            if creator != UNKNOWN:
-                identifier(creator)
         fields["rev"].validate(2)
         fields["rev"].validate(MAX_REVISIONS)
-        for key, size in (("item", len("wi_") + 32), ("detail", MAX_CLOSED_ROW_BYTES)):
+        for key, size in (("item", len("wi_") + 32), (payload, minimum)):
             field = fields[key]
             if field.values or (field.max is not None and field.max < size):
                 raise Denied(f"Invalid work-notice {key} constraints for {name}")
@@ -78,11 +53,46 @@ def notice_queues(store) -> dict:
                 or ack.write != ("host",) or "host" not in ack.read
                 or ack.remove != ("host",)):
             raise Denied(f"Queue {name} requires durable host-only notices and acknowledgements")
+        yield name, decl
+
+
+def notice_queues(store) -> dict:
+    from .work_items import MAX_CLOSED_ROW_BYTES
+    routes = dict(_routes(store, "work_terminal", FIELDS, "detail", MAX_CLOSED_ROW_BYTES))
+    for name, decl in routes.items():
+        fields = decl.fields
+        statuses = fields["work_terminal"].values
+        if not statuses or not set(statuses).issubset(TERMINALS):
+            raise Denied(f"Queue {name} work_terminal must list done/dropped")
+        for status in statuses:
+            fields["work_terminal"].validate(status)
+        for creator in fields["creator"].values:
+            fields["creator"].validate(creator)
+            if creator != UNKNOWN:
+                identifier(creator)
         if not decl.wake or any(not role.startswith("role:") or role == "role:*"
                                 or not allows(decl.read, role) for role in decl.wake):
             raise Denied(f"Queue {name} must wake concrete reader roles")
-        found[name] = decl
-    return found
+    return routes
+
+
+def resolution_queues(store) -> dict:
+    from .work_item_resolution import MAX_RESOLUTION_BYTES
+    routes = dict(_routes(store, "work_resolution", RESOLUTION_FIELDS, "work_resolution", MAX_RESOLUTION_BYTES))
+    holders = set()
+    for name, decl in routes.items():
+        field = decl.fields["holder"]
+        if len(field.values) != 1:
+            raise Denied(f"Queue {name} holder must name exactly one role")
+        holder = identifier(field.values[0])
+        field.validate(holder)
+        if holder in holders:
+            raise Denied(f"Duplicate work-resolution route for {holder}")
+        holders.add(holder)
+        expected = f"role:{holder}"
+        if set(decl.read) != {"host", expected} or decl.wake != (expected,):
+            raise Denied(f"Queue {name} must read host plus {expected} and wake exactly it")
+    return routes
 
 
 def message_id(queue: str, item_id: str, rev: int) -> str:
@@ -162,6 +172,23 @@ def message_for(store, queue: str, item: dict):
                      item, _creator(store, item)).get(queue)
 
 
+def _has_resolution(item) -> bool:
+    return (isinstance(item, dict) and item.get("status") == "open"
+            and "wait_resolution" in item)
+
+
+def _resolution_messages(queues, routes, item):
+    if _has_resolution(item):
+        holder = item["holder"]
+        for name, decl in routes.items():
+            if decl.fields["holder"].values == (holder,):
+                body = {"item": item["id"], "rev": item["rev"], "holder": holder,
+                        "work_resolution": canonical(item["wait_resolution"]).decode()}
+                queues._body(decl, body)
+                return {name: (message_id(name, item["id"], item["rev"]), body)}
+    return {}
+
+
 def _request(name, mid, body):
     return dict(queue=name, id=mid, author="host", body=body, refs=[])
 
@@ -198,18 +225,24 @@ def _publish(queues, old, new):
 
 
 def _plan(store, previous, current):
-    routes = notice_queues(store)
-    if not routes:
-        return None
     queues = QueueStore(store.root, store.queues)
-    creator = _creator(store, current)
-    old = _messages(store, queues, routes, previous, creator)
-    new = _messages(store, queues, routes, current, creator)
+    terminal = notice_queues(store) if any(i["status"] in TERMINALS for i in (previous, current)) else {}
+    creator = _creator(store, current) if terminal else None
+
+    def messages(item):
+        if _has_resolution(item):
+            result = _resolution_messages(queues, resolution_queues(store), item)
+            if not result and item is current:
+                raise Denied("Wait resolution has no matching delivery route")
+            return result
+        return _messages(store, queues, terminal, item, creator)
+
+    old, new = messages(previous), messages(current)
     if not old and not new:
         return None
-    # Bind each shared body once, not once per subscribed queue.
+    # Each head has one payload regardless of subscriber count.
     recipients = {name: (decl.read, decl.wake, decl.ack_queue, name in old, name in new)
-                  for name, decl in routes.items() if name in old or name in new}
+                  for name, decl in store.queues.items() if name in old or name in new}
     bodies = [next(iter(group.values()))[1] for group in (old, new) if group]
     intent = {"id": current["id"], "before": digest(canonical(previous)),
               "after": digest(canonical(current)), "plan": digest(canonical([bodies, recipients]))}

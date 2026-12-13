@@ -1,12 +1,9 @@
 """Focused owner tests for bounded role-admission facts and their runtime seam."""
-import contextlib
 import types
 import unittest
-from pathlib import Path
 from unittest.mock import patch
 
 from mizu import role_admission, runtime
-from mizu.fs import digest
 from mizu.snapshot import PROGRESS_SIGNALS, validate_progress
 
 OWNED = ('_reconcile_work_item_waits', '_progress_self_admits', '_on_change_observed',
@@ -61,22 +58,18 @@ class RoleAdmissionOwnerTests(unittest.TestCase):
                     self.assertTrue(
                         role_admission._progress_self_admits(record, None, 'writer'))
 
-    def test_reconcile_skips_read_only_roles(self):
-        observer = types.SimpleNamespace(name='searcher', workspace='read', capabilities=())
-        project = types.SimpleNamespace(roles={'searcher': observer})
-        with patch('mizu.work_item_resolution.reconcile',
-                   side_effect=AssertionError('reconcile must not run')):
-            self.assertEqual(role_admission._reconcile_work_item_waits(project, observer, None),
-                             (False, False))
-        # A writability-qualified holder with no bool proof reports no observation.
-        writer = types.SimpleNamespace(
-            name='writer', workspace='write',
-            capabilities=('work_order', 'work_items_transition'))
-        project.roles['writer'] = writer
+    def test_reconciliation_requires_writer_grants_and_queue_subscription(self):
+        grants = {'work_order', 'work_items_transition', 'queues'}
+        writer = dict(name='writer', workspace='write', capabilities=grants, event_wakes=('queue',))
         config = types.SimpleNamespace(limits=types.SimpleNamespace(work_items_prompt=1))
-        with patch('mizu.work_item_resolution.reconcile', return_value=({}, None)):
-            self.assertEqual(role_admission._reconcile_work_item_waits(project, writer, config),
-                             (False, None))
+        with patch('mizu.work_item_resolution.reconcile') as reconcile:
+            for missing in [{'workspace': 'read'}, {'event_wakes': ()},
+                            *({'capabilities': grants - {grant}} for grant in grants)]:
+                role = types.SimpleNamespace(**{**writer, **missing})
+                self.assertIsNone(role_admission._reconcile_work_item_waits(None, role, config))
+            reconcile.assert_not_called()
+            role_admission._reconcile_work_item_waits(None, types.SimpleNamespace(**writer), config)
+            reconcile.assert_called_once_with(None, 'writer', limit=1)
 
 
 if __name__ == '__main__':

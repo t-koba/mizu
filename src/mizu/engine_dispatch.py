@@ -37,7 +37,7 @@ class EngineDispatchMixin:
         return prepare(self, project, role, project.snapshots.get(), attributes, preview=True)
 
     def _dispatch_state(self, project, role_name, role, *, event_trigger, continuation=False,
-                        prior_wait_resolution_pending=False, reconcile_waits=True):
+                        reconcile=True):
         """Recompute scheduling inputs; a skipped attempt never claims execution.
 
         Used before queueing and again under dispatch locks. No events or
@@ -51,13 +51,9 @@ class EngineDispatchMixin:
             cursor, snapshot, exact_snapshot=review_holder,
             project=project if review_holder else None,
             config=self.config if review_holder else None, role_name=role_name)
+        order_page = _reconcile_work_item_waits(project, role, self.config) if reconcile else None
         queues = queue_facts.opening(project, role_name)
         message_due = queue_facts.due(project, role_name)
-        # Like daemon readiness, authoritative dispatch prepares waiters before
-        # projections. Public reads never resolve; each append rechecks proof.
-        waits_reconciled, pending_resolution = (
-            _reconcile_work_item_waits(project, role, self.config) if reconcile_waits
-            else (False, prior_wait_resolution_pending))
         work_items = project.work_items
         subscribed_failures = "unit_failure" in role.event_wakes
         retry = failure_reaction(self.config).get("retry_seconds", 0)
@@ -96,8 +92,7 @@ class EngineDispatchMixin:
         has_wait = bool(wait_events or check_jobs.wake_ready(project, role_name))
         # Event-triggered dispatch (platform file triggers) admits only on a
         # due message in a queue that wakes the role,
-        # an unacknowledged routed unit failure, a due wait, CI, or an
-        # undelivered role-owned exact wait-resolution proof. Otherwise it
+        # an unacknowledged routed unit failure, a due wait, or CI. Otherwise it
         # exits before allocating a run
         # directory or model use, like unchanged-code admission. Periodic
         # timers invoke without the flag, so scheduled discovery still runs
@@ -122,24 +117,10 @@ class EngineDispatchMixin:
         autonomous = bool(role.daemon or role.interval_seconds or role.calendar)
         unscheduled = not bool(role.daemon or role.interval_seconds or role.calendar)
         has_code_event = bool(role.on_change and unscheduled and not code_unchanged)
-        wait_fact_due = False
         ready_work_changed = False
-        if not event_trigger or autonomous:
-            ready_work_changed, _, wait_fact_due = _ready_work_observation(
-                project, snapshot if role.workspace == "write" else cursor, role,
-                work_items=work_items)
-        elif (role.workspace == "write" and "work_items_transition" in role.capabilities
-              and pending_resolution is not False):
-            # Explicit-only event roles do not self-admit from ready-set
-            # changes. Reconciliation may expose an exact undelivered
-            # wait-resolution.
-            _, _, wait_fact_due = _ready_work_observation(
-                project, snapshot, role, work_items=work_items)
-        ready_work_changed = bool(ready_work_changed and role.workspace != "write")
-        wait_fact_due = bool(
-            wait_fact_due and role.workspace == "write"
-            and "work_items_transition" in role.capabilities)
-        has_wait = has_wait or wait_fact_due
+        if role.workspace != "write" and (not event_trigger or autonomous):
+            ready_work_changed, _ = _ready_work_observation(
+                project, cursor, role, work_items=work_items)
         # Only publishers consume snapshot-wide generations. Observers consume
         # operator wakes independently, even when no new code is published.
         wake_base = snapshot if role.workspace == "write" else cursor
@@ -214,15 +195,14 @@ class EngineDispatchMixin:
         if _dispatch.skipped == "unchanged":
             return {"skip": {"skipped": "unchanged", "snapshot": snapshot["id"],
                     "code_digest": snapshot["code_digest"]}}
-        return {'next_task': next_task, 'ci_manifest': ci_manifest,
+        return {'order_page': order_page, 'next_task': next_task, 'ci_manifest': ci_manifest,
                 'proposal_manifest': proposal_manifest, 'queues': queues, 'snapshot': snapshot,
                 'failure_events': failure_events_rows, 'failure_page': failure_page,
                 'held_fact_events': held_fact_rows, 'held_fact_page': held_page,
                 'held_fact_unavailable': held_fact_unavailable,
-                'wait_events': wait_events, 'ci_present': ci_present, 'ci_failures': ci_failures, 'prior_wait_expired': prior_wait_expired, '_wait_fact_due': wait_fact_due,
+                'wait_events': wait_events, 'ci_present': ci_present, 'ci_failures': ci_failures, 'prior_wait_expired': prior_wait_expired,
                 'external_check_wake_facts': external_check_wake_facts,
-                '_pending_wait_resolution': pending_resolution,
-                '_waits_reconciled': waits_reconciled, '_dispatch': _dispatch}
+                '_dispatch': _dispatch}
 
     def run(self, project: Project, role_name: str, *, attributes=None, retry_busy: bool = False,
                 enqueue_busy: bool = False, event_trigger: bool = False, probes_serviced: bool = False) -> dict:

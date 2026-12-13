@@ -1966,4 +1966,5 @@ then `--apply`, retry unchanged, legacy receipts kept as
 `--report` (add `--item ID` for one chain). See [terminal work
 notices](../../docs/configuration.md#terminal-work-notices) and the
 [upgrade](../../docs/configuration.md#terminal-notice-upgrade) (after the scope
-and reminder conversions).
+and reminder conversions). Use `--resolutions` separately for the
+[holder queue upgrade](../../docs/operations.md#wait-resolution-delivery-upgrade).

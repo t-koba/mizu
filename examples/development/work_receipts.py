@@ -1,4 +1,4 @@
-"""Backfill terminal notices on a stopped project, or report live queue receipts.
+"""Backfill terminal or wait-resolution notices on a stopped project, or report live queue receipts.
 
 Pause and stop all writers, back up the project, configure the destination
 queues (see work_notices.toml), then preview with --config CONFIG --project-root
@@ -6,6 +6,11 @@ DATA/projects/NAME. Repeat with --apply and keep stopped until verified. Retry
 interrupted applies unchanged. Only matching current heads inherit receipts;
 work-item-receipts becomes work-item-receipts.backup for audit, never input
 again. Repeat the backfill when adding queues; new lanes start unacknowledged.
+
+--resolutions leaves terminal receipts alone. It migrates held open resolution
+heads using the current published snapshot's exact delivery tokens and any
+still-valid covered prefix. Under reopen, configure a waking resolution queue
+for each assigned work-order writer before migrating.
 
 --report needs no pause. It checks native identities only, never consumes or
 repairs, and refuses pending recovery. Counts are per role and routed queue
@@ -22,11 +27,11 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
 
-from mizu import work_item_retirement, work_notices as notices  # noqa: E402
+from mizu import queue_facts, work_item_resolution, work_item_retirement, work_notices as notices  # noqa: E402
 from mizu.config import load  # noqa: E402
 from mizu.errors import Denied, MizuError  # noqa: E402
-from mizu.fs import (PREVIEW_BYTES, identifier, lock, rename_exclusive, reuse_owned_locks,  # noqa: E402
-                     safe_read, sync_dir)
+from mizu.fs import (PREVIEW_BYTES, canonical, digest, identifier, lock, rename_exclusive,  # noqa: E402
+                     reuse_owned_locks, safe_read, sync_dir)
 from mizu.kernel.queues import MAX_MESSAGE_BYTES, QueueStore  # noqa: E402
 from mizu.message_acks import Source  # noqa: E402
 from mizu.project import Project  # noqa: E402
@@ -60,7 +65,7 @@ def _receipts(directory):
     return by_event
 
 
-def _heads(items, receipts, selected):
+def _heads(items, receipts, selected, resolutions):
     if selected is None:
         histories = items._iter_items(recover=False)
     else:
@@ -69,10 +74,13 @@ def _heads(items, receipts, selected):
         retirement = {}
         roles = ()
         for head in items._iter_chain(key, history_revisions=revisions, retirement=retirement):
-            if head["status"] in notices.TERMINALS:
+            if not resolutions and head["status"] in notices.TERMINALS:
                 roles = receipts.pop(f"{notices.SOURCE}:{key}:{head['rev']}", ())
         head = work_item_retirement.project(head, retirement["record"])
-        if head["status"] in notices.TERMINALS:
+        if resolutions:
+            if notices._has_resolution(head) and head["holder"] is not None:
+                yield head, ()
+        elif head["status"] in notices.TERMINALS:
             if retirement["record"] is not None:
                 roles = receipts.pop(f"{notices.SOURCE}:{key}:{head['rev']}", ())
             yield head, roles
@@ -86,7 +94,7 @@ def _exists(queues, queue, mid, body, refs):
     if found is None:
         return False
     if "body" not in found or "replaced_by" in found or "replaces" in found:
-        raise Denied("Terminal notice or acknowledgement is no longer live")
+        raise Denied("Work notice or acknowledgement is no longer live")
     return True
 
 
@@ -120,12 +128,18 @@ def _scan(items, queues, routes, heads, selected, apply):
     if selected:
         result.update(item=selected, acknowledgements={})
     for head, received in heads:
-        creator = notices._creator(items, head)
-        if creator is None:
-            for actor in {actor for decl in routes.values() for actor in decl.wake
-                          if head["status"] in decl.fields["work_terminal"].values}:
-                roles[actor.removeprefix("role:")]["unknown_routing"] += 1
-        for name, (mid, body) in notices._messages(items, queues, routes, head, creator).items():
+        if notices._has_resolution(head):
+            routed = notices._resolution_messages(queues, routes, head)
+            if not routed:
+                raise Denied(f"Configure a work-resolution queue for holder {head['holder']!r}")
+        else:
+            creator = notices._creator(items, head)
+            if creator is None:
+                for actor in {actor for decl in routes.values() for actor in decl.wake
+                              if head["status"] in decl.fields["work_terminal"].values}:
+                    roles[actor.removeprefix("role:")]["unknown_routing"] += 1
+            routed = notices._messages(items, queues, routes, head, creator)
+        for name, (mid, body) in routed.items():
             present = exists(name, mid, body, [])
             if not present:
                 plan["messages"] += 1
@@ -140,7 +154,7 @@ def _scan(items, queues, routes, heads, selected, apply):
                 queues._body(queues._decl(decl.ack_queue), receipt)
                 ack = exists(decl.ack_queue, token[:32], receipt, [mid], role in received)
                 if ack and not present:
-                    raise Denied("Acknowledgement without a live terminal notice")
+                    raise Denied("Acknowledgement without a live work notice")
                 if not ack and role in received:
                     plan["acknowledgements"] += 1
                     if apply:
@@ -158,12 +172,56 @@ def _scan(items, queues, routes, heads, selected, apply):
     return result, plan, messages, acks
 
 
-def run(items, *, apply=False, report=False, item=None):
+def _resolution_routes(project):
+    routes = notices.resolution_queues(project.work_items)
+    if project.settings.get("work_item_wait_resolution", "reopen") == "manual":
+        return routes
+    by_holder = {decl.fields["holder"].values[0]: name for name, decl in routes.items()}
+    for name in project.roles:
+        role = project.config.roles[name]
+        if role.workspace != "write" or not {"work_order", "work_items_transition"} <= set(role.capabilities):
+            continue
+        if name not in by_holder:
+            raise Denied(f"Configure a work-resolution queue for assigned writer {name!r}")
+        if (not work_item_resolution.authorized(role)
+                or by_holder[name] not in queue_facts.waking(project.config, name)):
+            raise Denied(f"Enable queues capability, queues prompt and queue wake for assigned writer {name!r}")
+    return routes
+
+
+def _delivery(heads, progress):
+    # Schema 4 exact receipts survive set changes. Only the compact overflow
+    # prefix requires the entire current holder set and a still-live boundary.
+    role = progress.get("role")
+    exact = set(progress.get("wait_resolution_tokens", ()))
+    high = progress.get("wait_resolution_high_water", {})
+    boundary = high.get("token")
+    current = {}
+    for head, _ in heads:
+        if head["holder"] != role:
+            yield head, ()
+            continue
+        token = f"{head['id']}:{head['wait_resolution']['wait_rev']}"
+        if boundary is None:
+            yield head, (role,) if token in exact else ()
+        else:
+            current[token] = head
+    if boundary in current:
+        total = sum(int(digest(f"wait-resolution-token-v1\0{token}".encode()), 16) for token in current)
+        signature = digest(canonical(["wait-resolution-set-v1", role, len(current), f"{total % (1 << 256):064x}"]))
+        if signature == high["signature"]:
+            exact.update(token for token in current if token <= boundary)
+    for token, head in current.items():
+        yield head, (role,) if token in exact else ()
+
+
+def run(project, *, apply=False, report=False, item=None, resolutions=False):
+    items = project.work_items
     if (apply and report) or (item is not None and not report):
         raise Denied("Invalid receipt mode")
     root = items.root
-    routes = notices.notice_queues(items)
-    if not routes:
+    routes = _resolution_routes(project) if resolutions else notices.notice_queues(items)
+    if not resolutions and not routes:
         raise Denied("Configure work-notice queues first")
     queues = QueueStore(root, items.queues)
     with ExitStack() as stack:
@@ -186,12 +244,15 @@ def run(items, *, apply=False, report=False, item=None):
             control = json.loads(safe_read(root, "control.json", PREVIEW_BYTES), object_pairs_hook=_unique)
             if not isinstance(control, dict) or control.get("paused") is not True:
                 raise Denied("Pause the project and stop all writers first")
-            if _directory(legacy):
+            if not resolutions and _directory(legacy):
                 if _present(backup):
                     raise Denied("Receipt backup already exists")
                 receipts = _receipts(legacy)
         count = sum(map(len, receipts.values()))
-        heads = _heads(items, receipts, item)
+        heads = _heads(items, receipts, item, resolutions)
+        if resolutions and not report:
+            # SnapshotStore.get validates the manifest and progress before use.
+            heads = _delivery(heads, items.snapshots.get().get("progress", {}))
         result, plan, messages, acks = _scan(items, queues, routes, heads, item, apply)
         # A fresh project may not have used either store yet. Never create a
         # lock for diagnostics; refuse a concurrent first writer instead.
@@ -202,7 +263,8 @@ def run(items, *, apply=False, report=False, item=None):
                 stack.enter_context(lock(path, blocking=False))
         if report:
             return result
-        plan["legacy_receipts"] = count
+        if not resolutions:
+            plan["legacy_receipts"] = count
         if not apply:
             return dict(planned=plan, **result)
         # Native append recovers its journal under the same queue lock.
@@ -210,14 +272,14 @@ def run(items, *, apply=False, report=False, item=None):
             queues.append(name, body, "host", id=mid)
         for source, role, token in acks:
             if not source.append(queues, role, token):
-                raise Denied("Terminal notice changed during migration")
+                raise Denied("Work notice changed during migration")
         for name, mid, body in messages:
             if not _exists(queues, name, mid, body, []):
                 raise Denied("Missing migrated notice")
         for source, role, token in acks:
             if not _exists(queues, source.ack_queue, token[:32], source.body("role:" + role, token), [source.id]):
                 raise Denied("Missing migrated acknowledgement")
-        if _directory(legacy):
+        if not resolutions and _directory(legacy):
             rename_exclusive(legacy, backup)
             sync_dir(root)
         return dict(migrated=plan, verified=True)
@@ -230,6 +292,7 @@ def main(argv=None):
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--apply", action="store_true")
     mode.add_argument("--report", action="store_true")
+    parser.add_argument("--resolutions", action="store_true", help="Backfill open wait-resolution notices instead of terminal notices")
     parser.add_argument("--item")
     args = parser.parse_args(argv)
     if args.item is not None and not args.report:
@@ -238,10 +301,11 @@ def main(argv=None):
         root = args.project_root
         if root.is_symlink() or args.config.is_symlink() or not args.config.is_file():
             raise Denied("Use a real project directory and configuration file")
-        project = Project(load(args.config), root.name, read_only=True)
+        cfg = load(args.config)
+        project = Project(cfg, root.name, read_only=True)
         if project.root.resolve(strict=True) != root.resolve(strict=True):
             raise Denied("Project root does not match configuration")
-        result = run(project.work_items, apply=args.apply, report=args.report, item=args.item)
+        result = run(project, apply=args.apply, report=args.report, item=args.item, resolutions=args.resolutions)
         print(json.dumps(dict(project=project.name, **result)))
         return 0
     except (MizuError, OSError, ValueError, RecursionError) as exc:

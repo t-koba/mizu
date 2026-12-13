@@ -532,7 +532,8 @@ class ReadySetChangeTests(Fixture):
             ['skip']['skipped'], 'no-event')
         self.delivered_ready_base()
         self.assertFalse(should_run(self.project, self.project.snapshots.get(), role_name='worker'))
-    def test_blocked_wait_satisfaction_admits_from_exact_resolution_proof(self):
+
+    def test_blocked_wait_satisfaction_admits_once_via_holder_queue(self):
         blocked = self.item('waiting', 'blocked', external_wait(self.project))
         engine = self.engine()
         self.assertEqual(engine.run(self.project, 'worker')['status'], 'completed')
@@ -544,6 +545,15 @@ class ReadySetChangeTests(Fixture):
         self.project.work_items.transition(target_id, expected_rev=target['rev'], actor='maintainer',
                                            status='dropped', reason='Resolved the waited-on object')
         self.assertTrue(should_run(self.project, snapshot, role_name='worker'))
+
+        def acknowledge(context, prompt, _):
+            [message] = next(q['messages'] for q in json.loads(prompt)['queues']
+                             if q['queue'] == 'worker_resolutions')
+            self.assertEqual(message['body']['item'], blocked['id'])
+            context.handle('finish', {'outcome': 'wait', 'summary': 'Observed resolution',
+                                      'state': 'Wait resolved', 'ack_events': [message['ack_token']]})
+
+        engine.driver = ScriptDriver(acknowledge)
         delivered = engine.run(self.project, 'worker', event_trigger=True)
         self.assertEqual(delivered['status'], 'completed')
         resolved = self.project.work_items.get(blocked['id'])
@@ -593,7 +603,9 @@ class ReadySetChangeTests(Fixture):
         self.engine().run(self.project, 'worker')
         progress = self.project.snapshots.get()['progress']
         self.assertEqual(progress_projection(progress)['ready_work_signature'], self.signature())
-        self.assertEqual(progress_projection(progress)['wait_resolution_tokens'], [])
+        self.assertNotIn('wait_resolution_tokens', progress_projection(progress))
+        progress = {**progress, 'wait_resolution_tokens': []}  # historical writer record
+        validate_progress(progress)
         for tokens in (['bad'], ['wi_' + 'a' * 32 + ':0'],
                        ['wi_' + 'a' * 32 + ':257'], ['wi_' + 'a' * 32 + ':1'] * 2,
                        [f'wi_{index:032x}:1' for index in range(201)]):

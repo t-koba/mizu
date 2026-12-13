@@ -65,8 +65,7 @@ def _resolve_ack_handles(context, selections, delivered) -> list[str]:
 
 
 def _progress_input_unchanged(previous: dict, signals: dict,
-                              ready_work, ready_work_signature, wait_resolution_tokens,
-                              wait_resolution_high_water) -> bool:
+                              ready_work, ready_work_signature) -> bool:
     """Whether a finish observes the same bounded input facts as ``previous``.
 
     Outcome is deliberately absent: a wait or blocked finish carries the same
@@ -85,13 +84,6 @@ def _progress_input_unchanged(previous: dict, signals: dict,
     if ("ready_work_signature" in previous and ready_work_signature is not _READY_WORK_UNSET
             and previous["ready_work_signature"] != ready_work_signature):
         return False
-    if ("wait_resolution_tokens" in previous and wait_resolution_tokens is not _READY_WORK_UNSET
-            and previous["wait_resolution_tokens"] != list(wait_resolution_tokens)):
-        return False
-    if ("wait_resolution_high_water" in previous
-            and wait_resolution_high_water is not _READY_WORK_UNSET
-            and previous["wait_resolution_high_water"] != dict(wait_resolution_high_water)):
-        return False
     return True
 
 
@@ -99,8 +91,6 @@ def _progress_record(snapshot: dict, role_name: str, selected: tuple[str, ...],
                     signals: dict[str, bool], outcome: str, *,
                     ready_work: bool | None | object = _READY_WORK_UNSET,
                     ready_work_signature: str | None | object = _READY_WORK_UNSET,
-                    wait_resolution_tokens: list[str] | object = _READY_WORK_UNSET,
-                    wait_resolution_high_water: dict | object = _READY_WORK_UNSET,
                     ready_inventory: dict | object = _READY_WORK_UNSET,
                     parked_with_undelivered_facts: int | None | object = _READY_WORK_UNSET) -> dict:
     """Build compact unit evidence and its bounded consecutive no-progress count.
@@ -118,8 +108,10 @@ def _progress_record(snapshot: dict, role_name: str, selected: tuple[str, ...],
     observation. Schema 3 adds ``ready_work_signature`` for the ready-set event
     baseline. It normally reflects the unit input; a complete empty finish-time
     page may reanchor it so the unit's own dispositions do not trigger a redundant
-    wake. Schemas 4–5 add exact wait-resolution delivery receipts. Schemas 6–7
-    remain readable; new finish records do not carry wait-conversion diagnostics.
+    wake. Schemas 4–5 historically carried exact wait-resolution delivery
+    receipts; new finish records use the ordinary ready signature without
+    delivery fields. Schemas 6–7 remain readable; new finish records do not
+    carry wait-conversion diagnostics.
     """
     obligations_digest = _NO_OBLIGATIONS_DIGEST
     has_progress = any(signals.get(name, False) for name in selected)
@@ -130,8 +122,7 @@ def _progress_record(snapshot: dict, role_name: str, selected: tuple[str, ...],
             validate_progress(previous)
             if (previous["role"] == role_name and set(previous["selected"]) == set(selected)
                     and _progress_input_unchanged(
-                        previous, signals, ready_work, ready_work_signature,
-                        wait_resolution_tokens, wait_resolution_high_water)):
+                        previous, signals, ready_work, ready_work_signature)):
                 previous_count = previous["no_progress_count"]
         except Denied:
             # Snapshot loading validates persisted records; direct callers with
@@ -140,12 +131,6 @@ def _progress_record(snapshot: dict, role_name: str, selected: tuple[str, ...],
     # 101 is one above the largest allowed continuation policy and is
     # sufficient to preserve the parked disposition without unbounded growth.
     count = 0 if has_progress else min(101, previous_count + 1)
-    if (wait_resolution_high_water is not _READY_WORK_UNSET
-            and wait_resolution_tokens is _READY_WORK_UNSET):
-        raise Denied("Wait-resolution high water requires exact delivery tokens")
-    if (wait_resolution_tokens is not _READY_WORK_UNSET
-            and ready_work_signature is _READY_WORK_UNSET):
-        raise Denied("Wait-resolution delivery requires a ready-work observation")
     has_finish_facts = (ready_inventory is not _READY_WORK_UNSET
                         or parked_with_undelivered_facts is not _READY_WORK_UNSET)
     if ((ready_work_signature is not _READY_WORK_UNSET or has_finish_facts)
@@ -170,10 +155,6 @@ def _progress_record(snapshot: dict, role_name: str, selected: tuple[str, ...],
               "ready_work": ready_work}
     if ready_work_signature is not _READY_WORK_UNSET:
         record.update(schema=3, ready_work_signature=ready_work_signature)
-    if wait_resolution_tokens is not _READY_WORK_UNSET:
-        record.update(schema=4, wait_resolution_tokens=wait_resolution_tokens)
-    if wait_resolution_high_water is not _READY_WORK_UNSET:
-        record.update(schema=5, wait_resolution_high_water=wait_resolution_high_water)
     if has_finish_facts:
         record.update(
             schema=8,
@@ -223,15 +204,6 @@ def _writer_next_task(project, snapshot, role_name) -> str | None:
     return _writer_handoff(project, snapshot, role_name)[0]
 
 
-def _resolved_wait_row(row) -> bool:
-    """Whether one ready row carries an externally resolved wait."""
-    if not isinstance(row, dict) or row.get("wait_satisfied") is True:
-        return True
-    liveness = row.get("wait_liveness") if isinstance(row, dict) else None
-    return (isinstance(liveness, dict)
-            and liveness.get("state") in ("due", "terminal"))
-
-
 class ContextFinishMixin:
     def _handoff_refusal(self, reason: str) -> str:
         """Name the invalid handoff and the resolved finish-effect contract."""
@@ -259,8 +231,6 @@ class ContextFinishMixin:
              "input": self.progress_input}, finished["outcome"],
             ready_work=ready_work,
             ready_work_signature=getattr(self, "ready_work_signature", None),
-            wait_resolution_tokens=getattr(self, "wait_resolution_tokens", _READY_WORK_UNSET),
-            wait_resolution_high_water=getattr(self, "wait_resolution_high_water", _READY_WORK_UNSET),
             ready_inventory=getattr(self, "finish_ready_inventory", _READY_WORK_UNSET),
             parked_with_undelivered_facts=getattr(self, "parked_with_undelivered_facts", _READY_WORK_UNSET))
 
@@ -335,11 +305,7 @@ class ContextFinishMixin:
             "signature": page["signature"],
             "coverage_complete": page["coverage_complete"],
             "unknown_blocked": page["unknown_blocked"]}
-        # A resolved wait is an independent wake: its liveness is new
-        # evidence even when ready membership is unchanged.
-        if page["total"] and any(_resolved_wait_row(row) for row in page["items"]):
-            self.ready_work_signature = None
-        elif not page["total"]:
+        if not page["total"]:
             # Anchor the next event probe to the validated finish-time empty
             # set, not the opening set whose removals were handled by this run.
             self.ready_work_signature = page["signature"]

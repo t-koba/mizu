@@ -1,5 +1,6 @@
 """Stopped receipt upgrade and non-consuming terminal queue diagnostics."""
 import contextlib
+from dataclasses import replace
 import io
 import json
 import sys
@@ -7,11 +8,15 @@ from pathlib import Path
 from unittest.mock import patch
 
 from support import Fixture, bind_delivery
+from mizu import work_item_resolution
 from mizu.config import load
-from mizu.fs import lock, write_json
+from mizu.errors import Denied
+from mizu.fs import canonical, digest, lock, write_json
 from mizu.kernel.queues import QueueStore
 from mizu.message_acks import Source
 from mizu.project import Project
+from mizu.snapshot import PROGRESS_SIGNALS
+from mizu.unit_finish import _progress_record
 from mizu.work_notices import message_for
 
 DEV = Path(__file__).resolve().parents[1] / "examples/development"
@@ -172,3 +177,74 @@ class ReceiptTests(Fixture):
         self.store.reopen(seed["id"], expected_rev=4, reason="Reassess", actor="operator")
         self.assertEqual(self.cli("--apply")["migrated"], dict(messages=0, acknowledgements=0, legacy_receipts=1))
         self.assertEqual((self.base / "work-item-receipts.backup" / "worker" / path.name).read_bytes(), raw)
+    def publish(self, progress=None):
+        snapshots = self.project.snapshots
+        snapshots.publish(snapshots.create(snapshots.capture_files(self.project.workspace),
+            goal="Goal", state="State", run=None, outcome="wait", summary="change", progress=progress))
+
+    def resolutions(self, count):
+        ids = []
+        for n in range(count):
+            key = f"wait-{n}"
+            item = self.store.create(actor="worker", idempotency_key=key, title=key)["record"]["work_item"]
+            self.store.transition(item["id"], expected_rev=1, status="blocked", actor="worker",
+                                  wait={"kind": "code_change"})
+            ids.append(item["id"])
+        (self.project.workspace / "change.txt").write_text("change")
+        self.publish()
+        # Reproduce histories written before the notice producer was installed.
+        with patch("mizu.work_notices._plan", return_value=None):
+            work_item_resolution.reconcile(self.project, "worker", limit=count)
+        return sorted(f"{key}:{self.store.get(key)['wait_resolution']['wait_rev']}" for key in ids)
+
+    def prior(self, exact, high=None, role="worker"):
+        progress = _progress_record(self.project.snapshots.get(), role, self.config.limits.progress_signals,
+            {name: False for name in PROGRESS_SIGNALS}, "wait", ready_work=True, ready_work_signature="c" * 64)
+        progress.update(schema=4, wait_resolution_tokens=exact)
+        if high is not None:
+            progress.update(schema=5, wait_resolution_high_water=high)
+        self.publish(progress)
+
+    def test_resolution_exact_and_overflow(self):
+        tokens = self.resolutions(4)
+        first, boundary, pending, exact = tokens
+        total = sum(int(digest(f"wait-resolution-token-v1\0{t}".encode()), 16) for t in tokens)
+        signature = digest(canonical(["wait-resolution-set-v1", "worker", 4, f"{total % (1 << 256):064x}"]))
+        high = dict(signature=signature, token=boundary)
+        self.prior([exact], role="reviewer")
+        self.assertEqual(self.cli("--resolutions")["planned"]["acknowledgements"], 0)
+        self.prior([exact])
+        self.assertEqual(self.cli("--resolutions")["planned"]["acknowledgements"], 1)
+        for stale in (dict(high, signature="0" * 64), dict(high, token=boundary[:-1] + "1")):
+            self.prior([exact], stale)
+            self.assertEqual(self.cli("--resolutions")["planned"]["acknowledgements"], 1)
+        self.prior([exact], high)
+        legacy = self.receipt(self.drop())
+        before = self.tree()
+        plan = self.cli("--resolutions")["planned"]
+        self.assertEqual(plan, dict(messages=4, acknowledgements=3))
+        self.assertEqual(before, self.tree())
+        with patch.object(QueueStore, "_publish", side_effect=OSError("interrupted")):
+            self.cli("--resolutions", "--apply", error="interrupted")
+        self.cli("--resolutions", "--report", error="awaits recovery")
+        self.assertEqual(self.cli("--resolutions", "--apply")["migrated"], plan)
+        self.assertEqual(legacy.read_bytes(), before[legacy])
+        self.assertEqual(self.cli("--resolutions", "--apply")["migrated"], dict(messages=0, acknowledgements=0))
+        self.project.set_control(paused=False)
+        for token in (first, boundary, pending, exact):
+            detail = self.cli("--resolutions", "--report", "--item", token.split(":")[0])
+            self.assertEqual(detail["acknowledgements"], {"worker": {"worker_resolutions": token != pending}})
+
+    def test_resolution_route_preflight(self):
+        worker = self.config.roles["worker"]
+        for role in (replace(worker, event_wakes=()),
+                     replace(worker, capabilities=tuple(c for c in worker.capabilities if c != "queues"))):
+            with patch.dict(self.config.roles, worker=role), self.assertRaisesRegex(Denied, "queue wake"):
+                work_receipts.run(self.project, resolutions=True)
+        config = self.file.read_text()
+        start, end = config.index("[queues.worker_resolutions]"), config.index("[queues.notices]")
+        self.file.write_text(config[:start] + config[end:])
+        self.cli("--resolutions", error="work-resolution queue for assigned writer 'worker'")
+        settings = self.base / "project.toml"
+        settings.write_text('work_item_wait_resolution = "manual"\n' + settings.read_text())
+        self.assertEqual(self.cli("--resolutions")["planned"], dict(messages=0, acknowledgements=0))

@@ -71,7 +71,7 @@ class EventWakesGateTests(Fixture):
             "held_fact": ("worker", [patch("mizu.engine_dispatch.held_fact_events.delivery",
                                            return_value={"events": [{"x": 1}]})]),
             "ready_work": ("reviewer", [patch("mizu.engine_dispatch._ready_work_observation",
-                                               return_value=(True, True, False))]),
+                                               return_value=(True, True))]),
         }
 
     def _state(self, role_name, **kw):

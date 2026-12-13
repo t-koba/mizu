@@ -3,12 +3,10 @@ import copy
 import dataclasses
 import json
 import unittest
-from pathlib import Path
-from types import SimpleNamespace
 from unittest.mock import patch
 
 from support import Fixture, ScriptDriver, bind_delivery, index_items, forget_ledger
-from mizu import work_item_resolution as resolution, work_order
+from mizu import queue_facts, work_item_resolution as resolution, work_order
 from mizu.distribution import public_source_identity
 from mizu.errors import (Busy, ConfigError, Denied, LimitExceeded,
                          MissingPublicationPrerequisite, MissingPublicationReceipt)
@@ -59,7 +57,7 @@ class WaitResolutionTests(Fixture):
         return publication.complete(intent, 'b' * 40)
 
     def reconcile(self, *, role='worker', limit=20):
-        resolution.reconcile(self.project, role, limit=limit)
+        return resolution.reconcile(self.project, role, limit=limit)
 
     def recorded_publication_supersession(self, key):
         item = self.block(key=key, kind='publication_ci')
@@ -70,15 +68,27 @@ class WaitResolutionTests(Fixture):
         self.assertEqual(opened['status'], 'open')
         return item, target, receipt, opened
 
-    def progress_handoff(self):
-        """A valid immediate handoff lets delivery tests retain ready work."""
-        def finish(context, *_):
-            marker = context.workspace / 'test-handoff.txt'
-            marker.write_text(context.run_dir.name)
-            context.handle('finish', {'outcome': 'continue', 'summary': 'Delivered wait evidence',
-                                      'state': context.snapshot['state'],
-                                      'next_step': f"Reassess ready work from {context.snapshot['id'][:8]}"})
-        return ScriptDriver(finish)
+    def dispatch_notice(self, *, ack):
+        from mizu.runtime import Engine
+        notices = []
+
+        def finish(context, prompt, *_):
+            queues = json.loads(prompt)['queues']
+            [message] = next(q['messages'] for q in queues if q['queue'] == 'worker_resolutions')
+            notices.append(message)
+            context.handle('finish', {'outcome': 'wait', 'summary': 'Reviewed wait evidence',
+                                      'state': 'Await more evidence',
+                                      'ack_events': [message['ack_token']] if ack else []})
+
+        result = Engine(self.config, driver=ScriptDriver(finish)).run(
+            self.project, 'worker', event_trigger=True)
+        self.assertEqual(result['status'], 'completed', result)
+        [message] = notices
+        body = message['body']
+        opened = self.store.get(body['item'])
+        self.assertEqual((body['holder'], body['rev'], json.loads(body['work_resolution'])),
+                         ('worker', opened['rev'], opened['wait_resolution']))
+        return message
 
     def test_reconcile_and_replay_supersession_from_an_exact_receipt_outside_history(self):
         item = self.block(kind='publication_ci')
@@ -243,7 +253,7 @@ class WaitResolutionTests(Fixture):
         original = path.read_text()
         path.write_text('work_item_wait_resolution = "manual"\n' + original)
         self.project.refresh_settings()
-        self.reconcile()
+        self.assertIsNone(self.reconcile())
         self.assertEqual(self.store.get(item['id']), item)
         path.write_text(original)
         self.project.refresh_settings()
@@ -288,6 +298,7 @@ class WaitResolutionTests(Fixture):
         self.store.page_ready(role_name='worker')
         self.store.page_open()
         self.store.page_open_readonly()
+        prompt_for(self.context())
         self.store.explain(item['id'])
         self.context().handle('work_items_read', {'id': item['id']})
         after = {p.name: p.read_bytes() for p in (self.project.root / 'work-items' / item['id']).iterdir()}
@@ -300,11 +311,11 @@ class WaitResolutionTests(Fixture):
         self.snapshot()
         context = self.context()
         with patch.object(self.store, 'transition', wraps=self.store.transition) as transition:
-            dispatch = Engine(self.config)._dispatch_state(
+            Engine(self.config)._dispatch_state(
                 self.project, 'worker', context.role, event_trigger=False)
             opening = json.loads(prompt_for(context))
             prompt_for(context)
-        self.assertTrue(dispatch['_wait_fact_due'])
+        self.assertTrue(queue_facts.due(self.project, 'worker'))
         self.assertEqual(transition.call_count, 1)
         self.assertEqual(opening['open_work_items']['items'][0]['status'], 'open')
         self.assertEqual(opening['ready_work']['items'][0]['id'], item['id'])
@@ -315,7 +326,7 @@ class WaitResolutionTests(Fixture):
         context = self.context()
         context.role = dataclasses.replace(context.role, capabilities=tuple(
             c for c in context.role.capabilities if c != 'work_items_transition'))
-        prompt_for(context)
+        Engine(self.config)._dispatch_state(self.project, 'worker', context.role, event_trigger=False)
         self.assertEqual(self.store.get(second['id'])['status'], 'blocked')
 
     def parked(self, signature, *, outcome='done'):
@@ -350,7 +361,7 @@ class WaitResolutionTests(Fixture):
         page = self.store.page_ready(role_name='worker', limit=1)
         self.assertEqual(page['items'][0]['id'], filler['id'])
         self.assertEqual(page['total'], 2)
-        self.assertTrue(page['_wait_resolution_pending'])
+        self.assertTrue(queue_facts.due(self.project, 'worker'))
 
     def test_daemon_unproven_wait_and_reconciliation_failure_preserve_other_wakes(self):
         from mizu.runtime import should_run
@@ -369,76 +380,75 @@ class WaitResolutionTests(Fixture):
             self.assertTrue(should_run(self.project, parked, role_name='worker'))
         self.assertEqual(self.store.get(item['id']), item)
 
-    def test_daemon_reconciliation_requires_writer_and_both_existing_grants(self):
+    def test_missing_holder_route_skips_reconciliation_without_scanning(self):
+        item = self.block()
+        self.snapshot()
+        saved = (self.config, self.project, self.store)
+        try:
+            queues = dict(self.config.queues)
+            del queues['worker_resolutions']
+            self.config = dataclasses.replace(self.config, queues=queues)
+            self.project = Project(self.config, 'sample')
+            self.store = self.project.work_items
+            with patch.object(self.store, '_active_rows') as scan:
+                self.assertIsNone(self.reconcile())
+                scan.assert_not_called()
+        finally:
+            self.config, self.project, self.store = saved
+        self.assertEqual(self.store.get(item['id']), item)
+
+    def test_daemon_reconciliation_requires_writer_and_work_and_queue_grants(self):
         from mizu.runtime import should_run
         item = self.block(kind='publication_ci')
         self.receipt(self.snapshot())
         parked = self.parked(self.store.page_ready(role_name='worker')['signature'])
         original = self.config.roles['worker']
-        for missing in ('work_order', 'work_items_transition'):
+        for missing in ('work_order', 'work_items_transition', 'queues'):
             self.config.roles['worker'] = dataclasses.replace(original, capabilities=tuple(
                 cap for cap in original.capabilities if cap != missing))
+            self.assertIsNone(self.reconcile())
             self.assertFalse(should_run(self.project, parked, role_name='worker'))
             self.assertEqual(self.store.get(item['id']), item)
         self.config.roles['worker'] = dataclasses.replace(original, workspace='read')
         should_run(self.project, parked, role_name='worker')
         self.assertEqual(self.store.get(item['id']), item)
 
-    def test_resolution_high_water_resets_for_changed_proofs_and_prunes(self):
-        first = self.block('boundary-first')
-        second = self.block('boundary-second')
-        self.snapshot('both due')
-        self.reconcile(limit=2)
-        from mizu.work_items import wait_resolution_token
-        proofs = sorted((self.store.get(item['id']) for item in (first, second)),
-                        key=wait_resolution_token)
-        earliest, latest = map(wait_resolution_token, proofs)
-        # One out-of-order shown proof cannot cover an unseen earlier proof.
-        page = self.store.page_ready(role_name='worker', limit=1,
-                                    _delivered_wait_resolution_tokens=[latest])
-        self.assertEqual(wait_resolution_token(page['items'][0]), earliest)
-        boundary = page['_wait_resolution_high_water']
-        self.assertEqual(boundary['token'], earliest)
-        # A structurally valid but absent boundary cannot authorize skipping.
-        absent = self.store.page_ready(role_name='worker', limit=1,
-            _delivered_wait_resolution_tokens=[latest],
-            _wait_resolution_high_water={**boundary, 'token': 'wi_' + 'f' * 32 + ':1'})
-        self.assertEqual(wait_resolution_token(absent['items'][0]), earliest)
-        complete = self.store.page_ready(role_name='worker', limit=1,
-            _delivered_wait_resolution_tokens=[earliest, latest],
-            _wait_resolution_high_water=boundary)
-        self.assertFalse(complete['_wait_resolution_undelivered'])
-        boundary = complete['_wait_resolution_high_water']
-        self.assertEqual(boundary['token'], latest)
-        # Same ID, new wait revision: even a token below the previous boundary
-        # must be offered. Keep the boundary item eligible to test set binding,
-        # not just the boundary-membership safeguard.
-        item = proofs[0]
+    def test_bounded_notices_resume_after_omission_without_losing_overflow(self):
+        self.config = dataclasses.replace(self.config, limits=dataclasses.replace(
+            self.config.limits, queue_opening_messages=1))
+        self.project = Project(self.config, 'sample')
+        self.store = self.project.work_items
+        pending = {self.block(str(n))['id'] for n in range(3)}
+        self.snapshot()
+        first = self.dispatch_notice(ack=False)
+        self.assertFalse(queue_facts.due(self.project, 'reviewer'))
+        self.assertEqual(self.project.kernel_queues.read('resolution_acks', 'host', cursor=0)['messages'], [])
+        self.project = Project(self.config, 'sample')
+        self.store = self.project.work_items
+        tokens = set()
+        for _ in range(3):
+            self.assertTrue(queue_facts.due(self.project, 'worker'))
+            message = self.dispatch_notice(ack=True)
+            pending.remove(message['body']['item'])
+            tokens.add(message['ack_token'])
+        self.assertFalse(pending)
+        self.assertIn(first['ack_token'], tokens)
+        receipts = self.project.kernel_queues.read('resolution_acks', 'host', cursor=0)['messages']
+        self.assertCountEqual([row['body']['ack_token'] for row in receipts], tokens)
+        self.assertFalse(queue_facts.due(self.project, 'worker'))
+
+        # A fresh wait on the same head needs a distinct acknowledgement.
+        item = self.store.get(first['body']['item'])
         self.store.transition(item['id'], expected_rev=item['rev'], status='blocked',
                               actor='worker', wait={'kind': 'code_change'})
         self.snapshot('new wait due')
-        self.reconcile(limit=1)
-        replacement = wait_resolution_token(self.store.get(item['id']))
-        self.assertNotEqual(replacement, earliest)
-        page = self.store.page_ready(role_name='worker', limit=1,
-            _delivered_wait_resolution_tokens=[earliest, latest],
-            _wait_resolution_high_water=boundary)
-        self.assertTrue(page['_wait_resolution_undelivered'])
-        self.assertEqual(wait_resolution_token(page['items'][0]), replacement)
-        self.assertNotEqual(page['_wait_resolution_high_water']['signature'], boundary['signature'])
-        self.assertEqual(page['_wait_resolution_delivered_current'], [latest])
-        # Losing holder eligibility prunes both the stale exact token and the
-        # prefix binding. An empty proof set has no boundary.
-        for proof in proofs:
-            current = self.store.get(proof['id'])
-            self.store.transition(current['id'], expected_rev=current['rev'],
-                                  status='dropped', actor='worker', reason='Prune resolved cause')
-        empty = self.store.page_ready(role_name='worker', limit=1,
-            _delivered_wait_resolution_tokens=[replacement, latest],
-            _wait_resolution_high_water=page['_wait_resolution_high_water'])
-        self.assertFalse(empty['_wait_resolution_undelivered'])
-        self.assertEqual(empty['_wait_resolution_delivered_current'], [])
-        self.assertIsNone(empty['_wait_resolution_high_water']['token'])
+        replacement = self.dispatch_notice(ack=False)
+        self.assertEqual(replacement['body']['item'], item['id'])
+        self.assertNotIn(replacement['ack_token'], tokens)
+        current = self.store.get(item['id'])
+        self.store.transition(item['id'], expected_rev=current['rev'], status='dropped',
+                              actor='worker', reason='Retire resolved work')
+        self.assertFalse(queue_facts.due(self.project, 'worker'))
 
     def test_held_open_visibility_authorization_and_ordinary_release(self):
         item = self.block()
@@ -622,16 +632,18 @@ class WaitResolutionTests(Fixture):
     @unittest.skipIf(IS_WINDOWS, 'Projection reuse is disabled on Windows')
     def test_missing_finish_probe_does_not_rotate_for_another_roles_held_open_work(self):
         from mizu.runtime import session_prompt
-        item = self.block(actor='reviewer')
+        item = self.block()
         self.snapshot()
-        self.reconcile(role='reviewer')
-        context = self.context()
-        write_json(self.project.root / 'health/worker.json', {'consecutive_missing_finish': 2})
+        self.reconcile()
+        self.assertEqual(self.store.get(item['id'])['status'], 'open')
+        context = self.context('reviewer')
+        context.role = dataclasses.replace(self.config.roles['worker'], name='reviewer')
+        write_json(self.project.root / 'health/reviewer.json', {'consecutive_missing_finish': 2})
         run_dir = context.run_dir
         with patch('mizu.unit_prompts.prompt_for', return_value='prompt'):
             self.assertIsNone(session_prompt(context, context.role, run_dir)[3])
             opened = self.store.get(item['id'])
-            self.store.transition(item['id'], expected_rev=opened['rev'], status='open', actor='reviewer')
+            self.store.transition(item['id'], expected_rev=opened['rev'], status='open', actor='worker')
             rotation = session_prompt(context, context.role, run_dir)[3]
         self.assertIn('missing-finish', rotation['reason'])
 
@@ -663,6 +675,7 @@ class WaitResolutionTests(Fixture):
         self.assertEqual(current['rev'], item['rev'] + 1)
         self.assertIsNone(current['holder'])
         self.assertNotIn('wait_resolution', current)
+        self.assertFalse(queue_facts.due(self.project, 'worker'))
         row = next(row for row in page['items'] if row['id'] == item['id'])
         self.assertEqual((row['status'], row['rev'], row['holder']),
                          ('open', current['rev'], None))

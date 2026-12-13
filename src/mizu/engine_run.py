@@ -38,7 +38,7 @@ from .fs import canonical, digest, mkdir
 from .run_health import (_capture_cause, _clear_missing_finish_streak,
                          _record_health_failure, _record_missing_finish_only,
                          emit_success_event, observed_facts)
-from .unit_finish import _READY_WORK_UNSET, _progress_record
+from .unit_finish import _progress_record
 from .wake_evidence import _operator_woke, _role_cursor, _wake_generation_digest
 
 if TYPE_CHECKING:  # pragma: no cover - annotations only, never a runtime cycle.
@@ -355,16 +355,12 @@ class EngineRunMixin:
                       if role.workspace == "write" else None)
             lock_diagnostics.phase("editor-ingestion")
             editor.ingest(project)
-            pre_dispatch_wait_reconciliation = False
-            pre_dispatch_wait_resolution_pending = False
             lock_diagnostics.phase("pre-admission-dispatch")
-            if (event_trigger or role.on_change) and not (
-                    role.workspace == "write" and safe_point.pending_hint(project.snapshots)):
+            preflight = (event_trigger or role.on_change) and not (
+                role.workspace == "write" and safe_point.pending_hint(project.snapshots))
+            if preflight:
                 dispatch_state = self._dispatch_state(project, role_name, role, event_trigger=event_trigger,
                                                       continuation=intent is not None)
-                pre_dispatch_wait_reconciliation = bool(dispatch_state.get("_waits_reconciled"))
-                pre_dispatch_wait_resolution_pending = bool(
-                    dispatch_state.get("_pending_wait_resolution"))
                 if dispatch_state.get("skip"):
                     return dispatch_state["skip"]
             # Bounded run-local evidence, not a scheduling input. Keep the
@@ -436,9 +432,9 @@ class EngineRunMixin:
                     capabilities=tuple(c for c in role.capabilities if c in ("files", "read", "diff", "finish")))
             dispatch_state = self._dispatch_state(
                 project, role_name, role, event_trigger=event_trigger,
-                continuation=continuation is not None or recovery is not None,
-                prior_wait_resolution_pending=pre_dispatch_wait_resolution_pending,
-                reconcile_waits=not pre_dispatch_wait_reconciliation)
+                # Recheck queue state after waiting for locks, not the append budget.
+                reconcile=not preflight,
+                continuation=continuation is not None or recovery is not None)
             if dispatch_state.get("skip"):
                 return dispatch_state["skip"]
             snapshot = dispatch_state['snapshot']
@@ -588,6 +584,7 @@ class EngineRunMixin:
                         project.snapshots.materialize(snapshot, workspace)
                 context = Context(self.config, project, role, run_dir, snapshot, workspace,
                                   stop=self.stop, consult=self.consult, delegate=self.delegate)
+                context._order_page = dispatch_state['order_page']
                 context.external_check_wake_facts = [
                     dict(fact) for fact in dispatch_state["external_check_wake_facts"]]
                 if role.workspace == "write":
@@ -1086,11 +1083,7 @@ class EngineRunMixin:
                                 role_cursor, role_name, tuple(role_progress_signals(self.config, role)),
                                 signals, finished["outcome"],
                                 ready_work=None,
-                                ready_work_signature=getattr(context, "ready_work_signature", None),
-                                wait_resolution_tokens=getattr(
-                                    context, "wait_resolution_tokens", _READY_WORK_UNSET),
-                                wait_resolution_high_water=getattr(
-                                    context, "wait_resolution_high_water", _READY_WORK_UNSET)))
+                                ready_work_signature=getattr(context, "ready_work_signature", None)))
                     if role.workspace == "write":
                         write_json(project.root / "observed" / f"{role_name}.json", observed)
                 delivery_settlement.begin(context, finished)

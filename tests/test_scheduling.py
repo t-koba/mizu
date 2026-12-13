@@ -18,7 +18,7 @@ from mizu.scheduling import (
 def _daemon(**overrides):
     base = {
         "armed": True, "paused": False, "draining": False,
-        "goal_changed": False, "operator_woke": False, "wait_fact_due": False,
+        "goal_changed": False, "operator_woke": False,
         "ready_work_changed": False, "ci_wait_due": False, "outcome": "continue",
         "messages_due": False, "routed_events_due": False, "ci_due": False,
         "wait_expired": False, "progress_admits": True,
@@ -72,9 +72,6 @@ class DaemonEvaluatorTests(unittest.TestCase):
         decision = evaluate_daemon(facts)
         self.assertEqual((decision.ready, decision.needed), (None, "operator_woke"))
         facts = dataclasses.replace(facts, operator_woke=False)
-        decision = evaluate_daemon(facts)
-        self.assertEqual((decision.ready, decision.needed), (None, "wait_fact_due"))
-        facts = dataclasses.replace(facts, wait_fact_due=False)
         decision = evaluate_daemon(facts)
         self.assertEqual((decision.ready, decision.needed), (None, "ready_work_changed"))
         facts = dataclasses.replace(facts, ready_work_changed=False)
@@ -241,6 +238,74 @@ class DispatchEvaluatorTests(unittest.TestCase):
 
 
 class SchedulingParityTests(Fixture):
+    def resolved_dependency(self):
+        store = self.project.work_items
+        target, waiter = [store.create(actor="worker", idempotency_key=key,
+            title=key)["record"]["work_item"]["id"] for key in ("target", "waiter")]
+        store.transition(waiter, actor="worker", expected_rev=1, status="blocked",
+                         wait={"kind": "object_resolved",
+                               "subject": {"type": "work_item", "id": target}})
+        store.transition(target, actor="worker", expected_rev=1, status="dropped", reason="Ended")
+        return waiter
+
+    def test_done_produces_notice_before_queue_probe_only_with_route(self):
+        from mizu.project import Project
+        waiter = self.resolved_dependency()
+        parked = dict(self.project.snapshots.get(), outcome="done",
+                      wake_generation=self.project.control()["wake_generation"])
+        saved = (self.config, self.project)
+        try:
+            queues = dict(self.config.queues)
+            queues.pop("worker_resolutions", None)
+            queues.pop("resolution_acks", None)
+            self.config = dataclasses.replace(self.config, queues=queues)
+            self.project = Project(self.config, self.project.name)
+            self.assertFalse(should_run(self.project, parked, role_name="worker"))
+            self.assertEqual(self.project.work_items.get(waiter)["status"], "blocked")
+        finally:
+            self.config, self.project = saved
+        self.assertTrue(should_run(self.project, parked, role_name="worker"))
+        self.assertEqual(self.project.work_items.get(waiter)["status"], "open")
+        from mizu.errors import Denied
+        with patch("mizu.work_item_resolution.reconcile", side_effect=Denied("unavailable")):
+            self.assertTrue(should_run(self.project, parked, role_name="worker"))
+
+    def test_missing_queue_grant_allows_order_read_and_direct_resume(self):
+        waiter = self.resolved_dependency()
+        role = self.config.roles["worker"]
+        self.config.roles["worker"] = dataclasses.replace(
+            role, capabilities=tuple(c for c in role.capabilities if c != "queues"))
+        driver = ScriptDriver()
+        Engine(self.config, driver=driver).run(self.project, "worker")
+        self.assertIn(waiter, driver.calls[0][1])
+        store = self.project.work_items
+        current = store.get(waiter)
+        self.assertEqual(current["status"], "blocked")
+        resumed = store.transition(waiter, actor="worker", expected_rev=current["rev"], status="doing")
+        self.assertEqual(resumed["status"], "doing")
+
+    def test_event_dispatch_produces_once_before_opening(self):
+        from mizu import work_item_resolution
+        waiter = self.resolved_dependency()
+        driver = ScriptDriver()
+        with patch.object(work_item_resolution, "reconcile", wraps=work_item_resolution.reconcile) as scan:
+            Engine(self.config, driver=driver).run(self.project, "worker", event_trigger=True)
+        scan.assert_called_once()
+        context, prompt, _ = driver.calls[0]
+        self.assertEqual(context.admission, "queue")
+        self.assertIn("worker_resolutions", prompt)
+        self.assertIn(waiter, prompt)
+
+
+    def test_locked_dispatch_reuses_bounded_order_scan_for_prompt(self):
+        self.resolved_dependency()
+        store = self.project.work_items
+        with patch.object(store, "_page_open_impl", wraps=store._page_open_impl) as scan:
+            Engine(self.config, driver=ScriptDriver()).run(self.project, "worker")
+        order = [call.kwargs for call in scan.call_args_list if call.kwargs.get("order_fingerprint")]
+        self.assertEqual(len(order), 1)
+        self.assertEqual(order[0]["limit"], self.config.limits.work_items_prompt)
+
     def test_event_trigger_no_event_creates_no_run(self):
         Engine(self.config, driver=ScriptDriver()).run(self.project, "searcher")
         before = {path.name for path in (self.project.root / "runs").iterdir()} if (

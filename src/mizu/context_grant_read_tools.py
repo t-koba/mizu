@@ -34,8 +34,7 @@ class ContextGrantReadToolsMixin:
             raise Denied("Ready-work read requires a work capability")
         page = self.project.work_items.page_ready(
             limit=args.get("limit", 25), role_name=self.role.name)
-        # A tool read is not opening-page delivery: do not retain signatures,
-        # consume resolution tokens or advance the prompt high-water receipt.
+        # Only the opening page records the delivered ready-set signature.
         return _ready_work_projection(page)
 
     def _op_work_order_read(self, args: dict) -> dict:

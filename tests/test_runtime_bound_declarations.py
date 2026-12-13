@@ -67,11 +67,11 @@ ceilings are mechanism or safety bounds; protocol integers and wait-seconds
 retain their format ranges.
 The `web_worker.py` include-envelope bound derives from the fixed include
 byte ceiling. `lineage.py`'s full-ref length derives from its fixed prefix and
-branch-name format bound. `work_items.py` page, cursor, row, projection,
-revision and delivered-token bounds are fixed mechanism or safety
-contracts; its delivered-token set covers prior progress plus one opening page,
-and its page-byte aliases are inventoried against shared declared bases rather
-than treated as new independent numeric policies.
+branch-name format bound. `work_items.py` page, cursor, row, projection and revision bounds are fixed
+mechanism or safety contracts; its page-byte aliases are inventoried against
+shared declared bases rather than treated as new independent numeric policies.
+Wait-resolution delivery is through durable native queue notices, not a
+bespoke token set.
 The configured `[limits].wait_events_limit` applies independently to each
 structured wait/obligation delivery page; readiness existence probes still need
 only one candidate and the fixed 100-row route ceilings remain unchanged.
@@ -816,9 +816,6 @@ DECLARATIONS = {
             'work items / reserves four appends for reopen/claim/bind/close before the 256-revision ceiling'),
         'MAX_OPEN_PAGE_ROWS': (
             '100', 'mechanism', 'work items / public open-page row contract'),
-        'MAX_DELIVERED_WAIT_RESOLUTION_TOKENS': (
-            '3 * MAX_OPEN_PAGE_ROWS', 'mechanism',
-            'work items / prior 200-token progress bound plus one 100-row opening page'),
         'MAX_OPEN_CURSOR_CHARS': (
             '128', 'mechanism', 'work items / opaque cursor format bound'),
         'MAX_OPEN_ROW_BYTES': (
@@ -2804,16 +2801,10 @@ COMPARISON_BOUND_ARGUMENTS = {
         '200', 'format', 'work items / legacy title matches the public title field limit'),
     ('work_items.py', 'WorkItems._legacy_resolution', 1, 0): (
         '4000', 'format', 'work items / stored reconciliation reason matches the public reason field limit'),
-    ('work_items.py', 'WorkItems.reconcile', 1, 0): (
-        '32', 'format', 'work items / decision event identity is exactly 32 hexadecimal characters'),
-    ('work_items.py', 'WorkItems.reconcile', 1, 2): (
-        '4000', 'format', 'work items / reconciliation request reason matches the public reason field limit'),
+
     ('work_items.py', 'WorkItems._submitter_item_status', 1, 0): (
         '4096', 'safety', 'work items / cap canonical submitter-status projection bytes'),
-    ('work_items.py', 'wait_resolution_token', 0, 0): (
-        '1', 'format', 'wait-resolution identity / token revision is a positive work-item revision'),
-    ('work_items.py', 'wait_resolution_tokens', 0, 0): (
-        '1', 'format', 'retained wait-resolution token / parsed revision is positive'),
+
     ('work_items.py', 'WorkItems.__init__', 0, 0): (
         '1', 'configured policy', 'history-temporary cleanup / [limits].history_temporaries is a positive cap'),
     ('work_items.py', 'WorkItems._create_id', 0, 0): (
@@ -2824,8 +2815,7 @@ COMPARISON_BOUND_ARGUMENTS = {
         '1', 'format', 'keyed decision / bound insight revision is positive'),
     ('work_items.py', 'WorkItems._legacy_seed', 0, 0): (
         '1', 'format', 'legacy work-item title / the public title field is nonempty'),
-    ('work_items.py', 'WorkItems.reconcile', 1, 1): (
-        '1', 'format', 'legacy reconciliation / the expected event revision is positive'),
+
     ('work_items.py', 'WorkItems.page_legacy', 0, 0): (
         '1', 'mechanism', 'legacy audit page / a bounded page must request at least one event'),
     ('work_items.py', 'WorkItems._seed', 1, 0): (
@@ -3435,7 +3425,6 @@ SYMBOLIC_BOUNDS = {
             'work notices / bounded pending-intent read before terminal fan-out'),
     },
     'work_items.py': {
-        'MAX_DELIVERED_WAIT_RESOLUTION_TOKENS': frozenset({'MAX_OPEN_PAGE_ROWS'}),
         'MAX_EVENT_BYTES': frozenset({'PREVIEW_BYTES', 'MAX_RESOLUTION_BYTES'}),
         'MAX_PROJECTION_BYTES': frozenset({'MAX_EVENT_BYTES'}),
         'MAX_HISTORY_PAGE_BYTES': frozenset({'MAX_OPEN_PAGE_BYTES'}),

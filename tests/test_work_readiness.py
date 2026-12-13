@@ -64,23 +64,20 @@ class WorkReadinessOwnerTests(unittest.TestCase):
                          {'limit': 1, 'role_name': 'worker'})
 
     def test_observation_fails_closed_on_malformed_progress(self):
-        project = FakeProject({'signature': 'a' * 64, 'total': 1,
-                               '_wait_resolution_pending': False})
+        project = FakeProject({'signature': 'a' * 64, 'total': 1})
         self.assertEqual(work_readiness._ready_work_observation(
-            project, {'progress': {'schema': 3}}, FakeRole()), (False, False, False))
+            project, {'progress': {'schema': 3}}, FakeRole()), (False, False))
         self.assertEqual(project.work_items.calls, [])
 
     def test_observation_scopes_prior_receipts_to_the_current_role(self):
         progress = _progress(
             'reporter', schema=4, ready_work=False, ready_work_signature='1' * 64,
             wait_resolution_tokens=['wi_' + 'a' * 32 + ':1'])
-        project = FakeProject({'signature': 'b' * 64, 'total': 1,
-                               '_wait_resolution_pending': False})
+        project = FakeProject({'signature': 'b' * 64, 'total': 1})
         self.assertEqual(work_readiness._ready_work_observation(
-            project, {'progress': progress}, FakeRole()), (True, True, False))
+            project, {'progress': progress}, FakeRole()), (True, True))
         self.assertEqual(project.work_items.calls,
-                         [{'limit': 1, 'role_name': 'worker',
-                           '_delivered_wait_resolution_tokens': []}])
+                         [{'limit': 1, 'role_name': 'worker'}])
 
     def test_writer_wait_liveness_only_delegates(self):
         project, role, releases = object(), FakeRole(), ('wi_1',)

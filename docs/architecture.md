@@ -415,9 +415,10 @@ with its ledger age. The no-progress park applies only when no eligible ready
 item exists, and writer-daemon cooldown still applies. Read-only on-change
 roles use per-role completion cursors for progress and one-shot operator wakes;
 they do not inherit publisher inbox/goal/run-wait generations or its progress
-record. Event-triggered dispatch admits role-routed decision/work-item/wait/CI
-events, eligible ready work, a role-cursored read-only operator wake, or an
-unobserved code change where subscribed; generic snapshot wakes and
+record. Event-triggered dispatch admits subscribed queue messages, wait or CI
+results, eligible observer ready changes, a role-cursored read-only operator
+wake or a subscribed code change. Wait-resolution notices use ordinary queue
+delivery, not a writer ready-set wake. Generic snapshot wakes and
 progress-only continuation remain outside the event probe. See
 [scheduling](scheduling.md) for the complete ordering.
 

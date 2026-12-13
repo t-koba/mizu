@@ -107,10 +107,7 @@ and receipt-bound waits stay held. A doing-to-doing transition can register a
 wait while keeping its delivery binding, and a doing wait keeps its slot.
 Automatic wait reopening retains the holder; see
 [project wait-resolution policy](configuration.md#work-item-wait-resolution).
-The authoritative daemon `should_run` gate reconciles supported exact waits
-before collecting ready-work change for a named writer with both `work_order`
-and `work_items_transition`. This lets a proven superseded publication wait
-restore readiness even though the blocked item was excluded from `page_ready`.
+The authoritative daemon `should_run` gate reconciles supported exact waits at admission/dispatch. A proven superseded publication wait can reopen the holder's item, but readiness alone never wakes a writer; the wake is the holder's resolution-queue message below.
 Reconciliation failure supplies no proof and does not suppress unrelated wakes.
 Public status, ready/open pages and read tools remain side-effect free.
 Satisfied or dead blocked and held doing waits below are ready
@@ -118,8 +115,7 @@ for their holder, or claimable by any transition-capable role when unheld.
 Another role's held work never admits it. Readiness is not a writer wake: a
 changed eligible set (including terminal evidence bindings below) cannot admit
 a writer, even after `done`, an unexpired run-level `wait`, or a no-progress
-park. Writers still wake through exact subscribed events, exact wait-resolution
-proofs, due reminder messages, goal/operator wakes and declared handoffs. Read-only
+park. Writers still wake through exact subscribed events, declared wait-resolution queue messages, due reminder messages, goal/operator wakes and declared handoffs. Read-only
 observer roles retain their configured `ready_work` admission. This distinction
 is independent of role/holder filtering before page selection and counting;
 unnamed diagnostic callers retain the aggregate project view.
@@ -134,44 +130,20 @@ for membership or exact terminal evidence. This probabilistic fingerprint is cha
 authorization or collision-free set proof, and retains constant extra memory.
 Full and resumed/delta inputs capture that scan's signature when the ready
 projection is built. Writer finish records store it in progress schema 8,
-retaining the schema-3 signature and schema-4/5 resolution-delivery receipts
-when present; observer
+retaining the schema-3 signature; schema-4/5 resolution-delivery receipts remain readable history but new records carry no delivery fields; observer
 completion cursors store schema 3's `ready_work_signature` (64 lowercase hex,
 or null for no delivered input). Every writer finish reads the bounded role-scoped
 ready page and stores its complete raw rows, total, signature and coverage in
 progress, or an explicit unknown inventory when evidence is incomplete. Ready
 work never refuses a finish. When the page is complete and empty, its signature
 anchors the next ready-set probe; when rows remain, the prompt-bound signature
-stays intact except that a newly resolved wait resets it. The raw finish-time
+stays intact. The raw finish-time
 inventory is independent of that comparison. Finish-time `ready_work` is True
 or False from the complete inventory and null when evidence is unknown. The
 signature is diagnostic for writers; it cannot admit from generic readiness.
-Wait-resolution proofs have their own undelivered-token test.
+Wait-resolution proofs are delivered only as `until_ack` queue messages on the holder's resolution queue; a pending unacknowledged message wakes its holder until `finish.ack_events` acknowledges it.
 Read-only observers may use readiness changes as their configured
 admission signal.
-
-A writable role with both `work_order` and `work_items_transition` records
-schema-5-compatible resolution-delivery receipts. `wait_resolution_tokens` holds
-at most 200 exact `item_id:wait_rev` keys actually shown in its opening pages,
-carried forward while still eligible. `wait_resolution_high_water` is an exact
-`{signature, token}` object: a 64-lowercase-hex fingerprint of only the current
-role-eligible holder-owned open resolution-token set, and a nullable exact token
-boundary. It covers the contiguous shown prefix in lexicographic token order.
-The fingerprint uses domain-separated SHA-256 leaves summed modulo 2**256 and
-hashed with role and cardinality, like the ready signature; it is change-detection
-evidence, not authorization or a collision-free set proof.
-
-The ready page prioritizes the earliest proofs absent from both receipts and
-not already shown by the open page. Only actually shown rows extend the prefix;
-out-of-order shown rows remain bounded exact receipts. More than 200 current
-proofs therefore advance across bounded pages without growing progress. A proof
-set change or absent boundary invalidates the prefix and retries selection from
-the beginning under the same ledger lock. Stale exact receipts are pruned.
-This conservative reset can replay previously shown overflow after a proof-set
-change, but cannot skip an unseen proof. Unrelated ready work does not change
-the resolution fingerprint and cannot repeat an explicit-only resolution wake.
-The extra scan is needed only on invalidation; retained scan memory stays bounded
-by the prompt pages and exact receipts, not the full proof set.
 
 Clock reminders use ordinary delayed queue messages, not `ready_work` tokens
 or ledger waits. On a configured `<holder>_reminders` queue, independent
@@ -509,7 +481,7 @@ Missing targets are impossible only when absence is established; corrupt or
 unavailable targets are unknown. Only work-item subjects are registered now;
 older object subjects stay as inert stored history and never resolve on their
 own. Exact `dependency` revision/action waits keep their existing semantics. Read tools never reopen items. Under project
-`work_item_wait_resolution = "reopen"`, unit-opening reconciliation may reopen
+`work_item_wait_resolution = "reopen"`, admission reconciliation may reopen
 only the waiting item's holder with immutable proof binding the exact subject,
 revision and resolving state. It never mutates or completes the target. Manual
 policy leaves reopening to the holder's explicit CAS transition. See
@@ -521,23 +493,10 @@ prompt, but readiness alone does not admit a writer. Record an item as blocked
 when it is not actionable; otherwise it remains available on the next
 independent writer wake. Cache-affinity ordering is separate.
 
-An already reopened, holder-owned item with a validated `wait_resolution`
-also supplies an exact event cause for its writer (with both reconciliation
-grants), including a non-autonomous writer. Pre-admission dispatch compares
-current eligible proof identities (`item_id:wait_rev`) with that role's exact
-receipts and, in schema 5, resolution-only shown-prefix receipt described above.
-A previously unseen resolution admits; an unrelated ready-set change cannot
-revive a delivered proof. Progress before schema 4 retains conservative
-signature-change behavior until a new input is successfully delivered. No generic ready-work event admission is
-enabled for explicit-only roles without a new resolution proof; subscriptions
-and defaults are unchanged.
-
-Pre-admission dispatch and its locked recheck derive this cause from durable
-ledger proof, not an in-process transition callback. A busy admission, failure
-before delivery, or restart leaves it discoverable. Successful completion binds
-the input tokens in the existing immutable progress record; a later change to
-the ready set alone does not repeat the event. No separate event store or
-acknowledgement is introduced.
+Dispatch and its locked recheck consult pending queue messages, including for
+explicit-only writers. Busy admission, restart or a finish omitting the
+acknowledgement leaves a current resolution notice eligible for delivery.
+Manual transitions create no automatic proof or resolution notice.
 
 ### Blocked-work liveness status
 

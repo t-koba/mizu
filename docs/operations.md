@@ -501,7 +501,28 @@ messages. If interrupted, rerun unchanged. On validation failure keep the
 project stopped and resolve the reported inconsistency or restore the backup.
 Require `verified: true` before [migrating reminders](../examples/development/README.md)
 then [backfilling terminal notices](configuration.md#terminal-notice-upgrade)
-for subscribers. Verify both before restarting. No live reader translates the old delivery format.
+for subscribers. Complete the following check before restarting.
+
+### Wait-resolution delivery upgrade
+
+With writers paused, stopped and backed up, copy the `worker_resolutions`
+and `resolution_acks` declarations from `config/config.example.toml`. Adapt
+[the grants and route](configuration.md#work-item-wait-resolution) for each
+assigned work-order writer. Preview checks the `reopen` requirements even
+without current proofs. `manual` skips automation but existing held proofs
+still need a destination.
+
+```sh
+python3 examples/development/work_receipts.py --config config.toml --project-root DATA/projects/NAME --resolutions
+```
+
+Review the plan, repeat with `--apply` and require `verified: true`. Retry
+interrupted writes unchanged. For current held open proofs the converter
+honors the current snapshot's exact holder receipts and a covered prefix only
+when its set fingerprint and boundary still match. Other notices start pending.
+Old snapshot delivery fields are historical evidence, not live wake state.
+Use `--resolutions --report` instead to inspect without consuming, even after
+restart; add `--item ID` for one chain.
 
 ### Queue conversion
 

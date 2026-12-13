@@ -90,7 +90,7 @@ class FinishOutcomeContractTests(Fixture):
         role = replace(self.config.roles["consult"], workspace="write")
         contract = _writer_continuation_contract(role.finish_outcomes, self.config, role)
         base = dict(armed=True, outcome="done", continuation_ready=False,
-                    goal_changed=False, operator_woke=False, wait_fact_due=False,
+                    goal_changed=False, operator_woke=False,
                     ready_work_changed=False, ci_wait_due=False, messages_due=False)
         closed = evaluate_daemon(DaemonFacts(**base))
         self.assertIs(closed.ready, False)

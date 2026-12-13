@@ -3,7 +3,6 @@
 The three handlers keep their grants, defaults, dispatch keys and patch seams
 while reaching their owning modules with the trusted Context.
 """
-import inspect
 import unittest
 from unittest.mock import Mock, patch
 
@@ -96,16 +95,6 @@ class ContextGrantReadToolsTests(unittest.TestCase):
         allowed.assert_called_once_with("report_read", context.role.capabilities)
         previous.assert_called_once_with(context.project)
         self.assertEqual(result, {"previous_report": {"body": "prior"}})
-
-    def test_ready_work_read_keeps_the_no_delivery_comment(self):
-        source = inspect.getsource(ContextGrantReadToolsMixin._op_ready_work_read)
-        self.assertIn(
-            "# A tool read is not opening-page delivery: do not retain signatures,",
-            source)
-        self.assertIn(
-            "# consume resolution tokens or advance the prompt high-water receipt.",
-            source)
-
 
 if __name__ == "__main__":
     raise SystemExit(unittest.main())
