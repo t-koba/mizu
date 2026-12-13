@@ -717,7 +717,14 @@ Without a wait, unheld open and worker-held doing imports accept a first
 direct verified-snapshot `done` without holder attestation. A worker-held
 `doing` deadline instead permits only `doing` at unchanged scope, pinning
 `expected_event` to the same-revision wait overlay even on retry. Pending
-or due, the wait clears without resolution evidence. The direct seal and host
+or due, the wait clears without resolution evidence.
+For a worker-held blocked `code_change` import, `resolve` pins the converted
+host wait event, not the same-revision transition (live blocks stay inline).
+The published snapshot must differ from the baseline in code digest. Replay
+checks the exact wait proof and snapshot binding even after later transitions.
+The resulting held `open` accepts an exact resolution retry or a normal
+`doing` claim. Other sealed waits cannot use this resolution path.
+The direct seal and host
 tail come from `work_view.appendable_tail`, the live suffix must still be
 empty, and the ordinary tail check keeps its exact predecessor rule for all
 other calls. The claim preserves holder, delivery and pins under the same

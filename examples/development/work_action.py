@@ -118,22 +118,27 @@ def live_reader(store, schema, actor, *, config, request, selected, vcs_wait, lo
                 # events. work_view proves its manifest and the operator link.
                 if sealed_prefix:
                     # Check the converted holder beneath any overlay, not the
-                    # holderless seal. A deadline permits only a plain resume.
+                    # holderless seal. Only a split code wait may lead to a
+                    # resolution; project_thread authenticates its proof.
                     if newer and not newer_open:
-                        holder = catalog.WORKER if body["status"] == "doing" else None
+                        resolving = newer["status"] == "open"
+                        holder = catalog.WORKER if body["status"] in ("doing", "blocked") else None
                         if (body.get("holder") != holder or "wait" in body
                                 or (newer["kind"] == "wait" and newer.get("scope") != body.get("scope"))):
                             raise ValueError
                         if body["kind"] == "wait":
                             wait = work_view.parsed_wait(body.get("body"), schema)
                             delivery = work_view.delivery_value(newer)
-                            if (holder != catalog.WORKER or newer["status"] != "doing"
+                            expected = "blocked" if resolving else "doing"
+                            if (newer["status"] not in ("open", "doing")
                                     or newer.get("scope") != body.get("scope")
                                     or (delivery and delivery["binding_rev"] == newer["rev"])
-                                    or work_writer.deadline_payload(wait) != body["body"]):
+                                    or work_writer.sealed_overlay(body["status"], wait) != (expected, body["body"])):
                                 raise ValueError
                             newer = body  # Check the underlying transition on the next row.
                         else:
+                            if resolving:  # A converted block must have a split wait.
+                                raise ValueError
                             if newer["status"] == "done":
                                 if holder != catalog.WORKER or "snapshot" not in newer:
                                     raise ValueError
@@ -148,8 +153,12 @@ def live_reader(store, schema, actor, *, config, request, selected, vcs_wait, lo
                             or body.get("reason") != convert_work.CHAIN_SEAL_REASON):
                         raise ValueError
                     if status == "blocked":
-                        if ((newer is None and action not in ("read", "open_request"))
-                                or (newer and (not newer_open or newer["rev"] != rev + 1))):
+                        if newer is None:
+                            if action not in ("read", "open_request", "resolve"):
+                                raise ValueError
+                        elif newer["rev"] != rev + 1 or not (newer_open or (
+                                newer["kind"] == "transition" and newer["status"] == "open"
+                                and newer.get("reason") == convert_work.WAIT_RESOLUTION_REASON)):
                             raise ValueError
                     else:
                         # The writer checks holder and wait on the replayed prefix.
@@ -845,13 +854,19 @@ def resolve(store, schema, request, thread, query, snapshots, facts):
         raise ValueError
     if retry:
         # Retry the proved transition, not today's (possibly different) observation.
-        if (work_view.parsed_wait(body["wait"], schema)["kind"] in VCS_WAITS
+        payload = body["body" if body["kind"] == "wait" else "wait"]
+        if (work_view.parsed_wait(payload, schema)["kind"] in VCS_WAITS
                 and "source_digest" not in current["wait_resolution"]["evidence"]):
             raise ValueError
         return {"message": thread["events"][-1][0]}
     queue = event_queue(store, current, request)
     kind = current["wait"]["kind"]
     item = current["item"]
+    seal_event = thread.get("seal_event")
+    if seal_event is not None:
+        if kind != "code_change":
+            raise ValueError
+        require_sealed_activation(store, schema, thread, event, facts)
     if kind == "publication_ci":
         return work_writer.append_resolution(queue, schema, previous=current, previous_event_id=event,
                                              expected_rev=rev, actor="worker", evidence=None, **facts)
@@ -873,7 +888,7 @@ def resolve(store, schema, request, thread, query, snapshots, facts):
     evidence = work_view.checked_proof_bundle(plan["body"])["evidence"]
     return work_writer.append_resolution(queue, schema, previous=current, previous_event_id=event,
                                          expected_rev=rev, actor="worker", evidence=evidence,
-                                         message_lookup=facts["message_lookup"])
+                                         seal_event=seal_event, **facts)
 
 
 def require_sealed_activation(store, schema, thread, tail_id, facts):

@@ -315,10 +315,11 @@ def append_seed(queue, schema: dict, *, actor: str, **fields) -> dict:
     return {"item": seed, "message": message}
 
 
-def deadline_payload(wait):
-    if _normalized_wait(wait) != wait or wait["kind"] != "deadline":
-        raise ConversionError("sealed resume requires a normalized deadline")
-    return canonical(wait).decode().removesuffix("\n")
+def sealed_overlay(status, wait):
+    if (_normalized_wait(wait) != wait or (status, wait["kind"]) not in
+            (("doing", "deadline"), ("blocked", "code_change"))):
+        raise ConversionError("invalid sealed wait overlay")
+    return status, canonical(wait).decode().removesuffix("\n")
 
 
 def _check_tail(previous, previous_event_id, expected_rev, replayed_open=None, seal_event=None, *, resume=False):
@@ -396,9 +397,9 @@ def append_transition(queue, schema: dict, *, previous: dict,
     if seal_event is not None and (status != "doing" or actor != "worker"):
         raise ConversionError("sealed claims only support doing transitions")
     _check_tail(previous, previous_event_id, expected_rev, replayed_open, seal_event, resume=True)
-    deadline = None
+    overlay = None
     if seal_event is not None and "wait" in previous:
-        deadline = deadline_payload(previous["wait"])
+        overlay = sealed_overlay(previous["status"], previous["wait"])
         if scope is not None and scope != previous.get("scope"):
             raise ConversionError("sealed deadline resume preserves scope")
 
@@ -430,7 +431,7 @@ def append_transition(queue, schema: dict, *, previous: dict,
     work_view.check_transition_effect(previous, body)
     message = _append_after_tail(
         queue, item=item, rev=record["rev"], kind="transition", actor=actor,
-        previous_event_id=previous_event_id, body=body, seal_event=seal_event, deadline=deadline,
+        previous_event_id=previous_event_id, body=body, seal_event=seal_event, overlay=overlay,
         refs=[previous_event_id], now=record["updated_at"],
     )
     record["updated_at"] = _committed_timestamp(message)
@@ -988,7 +989,7 @@ def append_retirement(queue, schema: dict, *, previous: dict,
     return {"item": item, "record": record, "message": message}
 
 
-def _tail_guard(queue, tail_id: str, actor: str, seal_event=None, deadline=None) -> dict:
+def _tail_guard(queue, tail_id: str, actor: str, seal_event=None, overlay=None) -> dict:
     """Return the live tail/refs guards binding the exact predecessor."""
     holder = "role:" + actor
     try:
@@ -1015,22 +1016,19 @@ def _tail_guard(queue, tail_id: str, actor: str, seal_event=None, deadline=None)
         body = seal["body"]
         status = body.get("status")
         event_body = event["body"]
-        if deadline is not None:
-            if status != "doing" or event_body.get("kind") != "wait" or event_body.get("body") != deadline:
-                raise ConversionError("invalid sealed deadline tail")
-        elif event_body.get("kind") not in ("item", "transition"):
+        if overlay is not None:
+            if event_body.get("kind") != "wait" or (status, event_body.get("body")) != overlay:
+                raise ConversionError("invalid sealed wait tail")
+        elif status not in ("open", "doing") or event_body.get("kind") not in ("item", "transition"):
             raise ConversionError("invalid sealed claim")
         if (seal["author"] != "host" or seal["id"] != seal_event or event.get("author") != "host"
-                or status not in ("open", "doing") or event_body.get("status") != status
+                or event_body.get("status") != status
                 or any(body.get(k) != event_body.get(k) for k in ("item", "rev", "title"))
                 or work_view.checked_seal(seal, body)["last"] != tail_id
                 or body.get("kind") != "transition"
                 or "wait" in body or "wait" in event_body):
             raise ConversionError("invalid sealed claim")
-        if status == "open":
-            if body.get("holder") is not None or event_body.get("holder") is not None:
-                raise ConversionError("invalid sealed claim")
-        elif body.get("holder") is not None or event_body.get("holder") != holder:
+        if body.get("holder") is not None or event_body.get("holder") != (None if status == "open" else holder):
             raise ConversionError("invalid sealed claim")
         guard["_expected_referrers"] = ("work", tail_id, (seal_event,))
     return guard
@@ -1054,7 +1052,7 @@ def _existing_live_event(queue, item: str, rev: int, kind: str, actor: str):
 
 def _append_after_tail(queue, *, item: str, rev: int, kind: str, actor: str,
                       previous_event_id: str, body: dict, refs: list,
-                      now: str, seal_event=None, deadline=None) -> dict:
+                      now: str, seal_event=None, overlay=None) -> dict:
     """Append after an exact tail, preserving deterministic retries.
 
     The queue guard checks the source fingerprint and exact same-queue
@@ -1066,7 +1064,7 @@ def _append_after_tail(queue, *, item: str, rev: int, kind: str, actor: str,
     event_id = _message_id(item, rev, kind)
 
     def append(*, guarded: bool) -> dict:
-        extra = _tail_guard(queue, previous_event_id, actor, seal_event, deadline) if guarded else {}
+        extra = _tail_guard(queue, previous_event_id, actor, seal_event, overlay) if guarded else {}
         return queue.append(
             "work", body, "role:" + actor, refs=refs, id=event_id, now=now,
             **extra,
@@ -1197,14 +1195,7 @@ def append_wait(queue, schema: dict, *, previous: dict,
     cross-item target history and cycles through a caller-supplied trusted
     exact work-history query; without it object waits fail closed. Receipt
     selection and retention stay the store's authority until cutover; an
-    object wait cannot target its own item. For outside-fact and receipt waits the writer
-    reuses the replay predicates before the first queue append, checking the
-    exact current wait event and deterministic refs plus the exact trusted
-    host fact identity, body binding and availability through trusted
-    authorized lookups. A missing or unavailable lookup fails closed and
-    caller evidence is never trusted; code-change and object waits keep
-    their shape-only writer check. A refused first attempt appends nothing
-    so a corrected retry can succeed.
+    object wait cannot target its own item.
     """
     if not isinstance(previous, dict):
         raise ConversionError("invalid previous work item")
@@ -1342,8 +1333,8 @@ def append_resolution(queue, schema: dict, *, previous: dict,
                       previous_event_id: str, expected_rev: int, actor: str,
                       evidence: dict | None, now: str | None = None,
                       message_lookup=None, snapshot_lookup=None,
-                      wait_event_lookup=None) -> dict:
-    """Resolve one inline blocked wait as a single open transition.
+                      wait_event_lookup=None, seal_event=None) -> dict:
+    """Resolve one live inline or sealed split blocked wait as a single open transition.
 
     Code-change, object, outside-fact and receipt-routed waits are accepted.
     The caller supplies the exact evidence projection: a changed published
@@ -1360,9 +1351,9 @@ def append_resolution(queue, schema: dict, *, previous: dict,
     exact current wait event and deterministic refs plus the exact trusted
     host fact identity, body binding and availability through trusted
     authorized lookups. A missing or unavailable lookup fails closed and
-    caller evidence is never trusted; code-change and object waits keep
-    their shape-only writer check. A refused first attempt appends nothing
-    so a corrected retry can succeed.
+    caller evidence is never trusted. A sealed code-change resolution also
+    requires the trusted snapshot binding and exact host wait overlay.
+    A refused first attempt appends nothing so a corrected retry can succeed.
     """
     if not isinstance(previous, dict):
         raise ConversionError("invalid previous work item")
@@ -1389,13 +1380,17 @@ def append_resolution(queue, schema: dict, *, previous: dict,
         raise ConversionError("invalid work-item actor")
     if previous.get("holder") != "role:" + actor:
         raise ConversionError("wait resolution must be written by the current holder")
-    if previous_event_id != _message_id(item, expected_rev, "transition"):
-        raise ConversionError("previous event does not match the replayed revision")
-    normalized = _normalized_wait(wait)
-    _refuse_self_object_wait(item, normalized)
-    if normalized != wait:
-        raise ConversionError("wait resolution does not match an exact local wait")
-    wait = normalized
+    overlay = None
+    if seal_event is not None:
+        if actor != "worker" or previous_event_id != chain_message_id_v5(item, expected_rev, "wait"):
+            raise ConversionError("invalid sealed resolution predecessor")
+        overlay = sealed_overlay(previous["status"], wait)
+    else:
+        if previous_event_id != _message_id(item, expected_rev, "transition"):
+            raise ConversionError("previous event does not match the replayed revision")
+        if _normalized_wait(wait) != wait:
+            raise ConversionError("wait resolution does not match an exact local wait")
+        _refuse_self_object_wait(item, wait)
     superseded = evidence is None and wait["kind"] == "publication_ci"
     if superseded:
         evidence = work_view.supersession_evidence(snapshot_lookup, previous, wait, previous_event_id)
@@ -1446,6 +1441,9 @@ def append_resolution(queue, schema: dict, *, previous: dict,
     elif wait["kind"] in ("ci", "publication_ci", "proposal_merged"):
         refs.append(evidence["result_id"])
     guard = {}
+    if seal_event is not None:
+        _trusted_snapshot(snapshot_lookup, evidence["snapshot_id"], evidence["code_digest"], "sealed resolution")
+        guard = _tail_guard(queue, previous_event_id, actor, seal_event, overlay)
     if wait["kind"] in ("outside_fact", "ci", "publication_ci", "proposal_merged"):
         existing = _existing_live_event(
             queue, item, record["rev"], "transition", actor)

@@ -708,14 +708,19 @@ nothing here specially.
   and worker-held blocked or doing imports. The selected thread must start with exactly one host v5
   `chain_plan` generation and its matching seal, without other archival rows.
   The first write requires one verified active candidate matching the same
-  view and tail in the scoped catalog. A blocked import requires a verified
-  `open_request`; unheld open and worker-held doing imports without waits
+  view and tail in the scoped catalog. A verified `open_request` can reopen
+  a blocked import. Unheld open and worker-held doing imports without waits
   accept `doing`. Without a wait, worker-held doing imports also accept
   `bind` or, if already bound, direct verified-snapshot `done` without
   inline attestation. With a wait, only the worker holding a doing deadline
   can resume: use `doing` with unchanged scope and `expected_event` set to
   the wait overlay, not its same-revision transition. The deadline affects
   readiness, not permission to resume. Resume clears it without `resolve`.
+  For a worker-held blocked `code_change` import, use `resolve` with the
+  blocked `expected_rev` and the split wait’s `expected_event`. Only a
+  published snapshot with a different code digest can reopen it. An exact
+  retry at `open` returns the same event; claim it with `doing` and continue
+  normally. A `doing` code-change wait permits neither resume nor resolution.
   Updating held work uses its existing slot and carries the delivery binding.
   The write references the converted tail and requires
   its seal to be the only work referrer under the append lock. Terminal retries
