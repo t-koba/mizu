@@ -3,16 +3,14 @@ import concurrent.futures
 import copy
 import dataclasses
 import hashlib
-import json
 import os
 from unittest.mock import patch
 
-from support import Fixture, forget_ledger
-from mizu import work_item_retirement
-from mizu import work_items as work_items_module
+from support import (Fixture, corrupt_history_record, forget_ledger, history_message_path,
+                     history_record, remove_history_message)
+from mizu import work_item_retirement, work_notices
 from mizu.errors import Denied
 from mizu.fs import canonical, digest
-from support import history_write_json as write_json
 from mizu.storage import audit
 from mizu.work_items import MAX_REVISIONS
 
@@ -26,8 +24,10 @@ class RetirementTests(Fixture):
             origin="0" * 32, scope="Keep accepted scope",
             description="Retain immutable description")["record"]["work_item"]
         self.item_id = self.seed["id"]
-        self.directory = self.project.root / "work-items" / self.item_id
-        self.path = self.directory / "retirement.json"
+        self.directory = history_message_path(self.project, self.item_id, 1).parent
+
+    def retirement(self):
+        return history_record(self.project, self.item_id, 257)
 
     def change(self, status="dropped", expected_rev=MAX_REVISIONS, **kwargs):
         return self.store.transition(self.item_id, expected_rev=expected_rev, status=status,
@@ -35,22 +35,25 @@ class RetirementTests(Fixture):
                                      reason=kwargs.pop("reason", "Retire exhausted tracking; not completion"),
                                      **kwargs)
 
-    def exhaust(self, *, blocked=False):
+    def exhaust(self, *, blocked=False, smoke_refs=None):
         # Bulk-write only valid ordinary fixture history, as the revision-bound
         # test does. Exercise the real last CAS from 255 to 256, not 256 CASes.
-        self.change("doing", expected_rev=1)
+        first = self.change("doing", expected_rev=1, smoke_refs=smoke_refs)
+        if smoke_refs:
+            self.assertEqual(first["smoke_refs"], smoke_refs)
         snapshot = self.project.snapshots.get()
         template = self.change("doing", expected_rev=2, snapshot_id=snapshot["id"])
+        if smoke_refs:
+            self.assertEqual(template["smoke_refs"], smoke_refs)
         previous = template
         for rev in range(4, MAX_REVISIONS):
             status = "open" if rev % 2 == 0 else "doing"
             record = {**template, "rev": rev, "status": status,
                       "holder": "worker" if status == "doing" else None,
                       "transition": {"from": previous["status"], "to": status}}
-            path = self.directory / f"{rev}.json"
-            with path.open("xb") as stream:
-                stream.write(canonical(record))
+            self.store._append_history(self.item_id, rev, record)
             previous = record
+        forget_ledger(self.project.root)
         if blocked:
             self.last = self.change("blocked", expected_rev=MAX_REVISIONS - 1,
                                     wait={"kind": "code_change"})
@@ -59,7 +62,7 @@ class RetirementTests(Fixture):
                                     snapshot_id=snapshot["id"])
         self.assertEqual(self.last["rev"], 256)
         self.assertEqual(self.store.get(self.item_id), self.last)
-        self.assertFalse(self.path.exists())
+        self.assertIsNone(self.retirement())
         return self.last
 
     def test_handoff_refuses_retirement(self):
@@ -67,7 +70,7 @@ class RetirementTests(Fixture):
         (self.project.root / "smoke-ownership.json").touch()
         with self.assertRaisesRegex(Denied, "Smoke ownership marker"):
             self.change()
-        self.assertFalse(self.path.exists())
+        self.assertIsNone(self.retirement())
 
     def test_retirement_reason_character_edges(self):
         request = work_item_retirement.request
@@ -86,9 +89,9 @@ class RetirementTests(Fixture):
         other = self.store.create(idempotency_key="next", title="Next work", actor="worker")["record"]["work_item"]
         claimed = self.store.transition(other["id"], expected_rev=1, status="doing", actor="worker")
         before = self.tree()
-        with patch.object(self.store, "_publish_wake", wraps=self.store._publish_wake) as wake:
+        with patch.object(work_notices, "committing", wraps=work_notices.committing) as wake:
             retired = self.change(reason="  Retire exhausted tracking; not completion  ")
-        wake.assert_called_once_with()
+        wake.assert_called_once_with(self.store, self.last, retired)
         self.assertEqual(retired["status"], "dropped")
         self.assertEqual(retired["rev"], MAX_REVISIONS)
         self.assertIsNone(retired["holder"])
@@ -96,12 +99,12 @@ class RetirementTests(Fixture):
         for field in ("origin", "scope", "delivery", "description", "title", "created_at"):
             self.assertEqual(retired[field], self.last[field])
         after = self.tree()
-        self.assertEqual({k: v for k, v in after.items() if k != "retirement.json"}, before)
-        self.assertNotIn("257.json", after)
+        terminal_path = history_message_path(self.project, self.item_id, 257)
+        self.assertEqual({k: v for k, v in after.items() if k != terminal_path.name}, before)
         self.assertEqual(self.store.get(self.item_id), retired)
-        terminal = json.loads(self.path.read_bytes())
+        terminal = self.retirement()
         expected_hash = hashlib.sha256()
-        for record in [self.seed] + [json.loads(before[f"{rev}.json"]) for rev in range(2, 257)]:
+        for record in [self.seed] + [history_record(self.project, self.item_id, rev) for rev in range(2, 257)]:
             expected_hash.update(canonical(record) + b"\n")
         self.assertEqual(terminal["chain_sha256"], expected_hash.hexdigest())
         self.assertEqual(terminal["request_sha256"], digest(canonical(terminal["request"])))
@@ -130,17 +133,17 @@ class RetirementTests(Fixture):
     def test_exact_retry_and_concurrent_conflicts_are_immutable(self):
         self.exhaust()
         # A response may be lost after the exclusive publication has committed.
-        from mizu.work_item_retirement import write_json as original_write
+        original_write = self.store._append_history
         def uncertain(*args, **kwargs):
             original_write(*args, **kwargs)
             raise OSError("response lost")
-        with patch("mizu.work_item_retirement.write_json", side_effect=uncertain):
+        with patch.object(self.store, "_append_history", side_effect=uncertain):
             with self.assertRaisesRegex(OSError, "response lost"):
                 self.change()
         frozen = self.tree()
         expected = self.store.get(self.item_id)
-        with patch("mizu.work_item_retirement.write_json", side_effect=AssertionError("retry wrote")), \
-                patch.object(self.store, "_publish_wake", side_effect=AssertionError("retry woke")):
+        with patch.object(self.store, "_append_history", side_effect=AssertionError("retry wrote")), \
+                patch.object(work_notices, "committing", side_effect=AssertionError("retry woke")):
             with concurrent.futures.ThreadPoolExecutor(max_workers=3) as pool:
                 results = list(pool.map(lambda _: self.change(), range(3)))
         self.assertTrue(all(r == expected for r in results))
@@ -163,7 +166,7 @@ class RetirementTests(Fixture):
         self.assertEqual(sum(r is not None for r in results), 1)
         winner = next(r for r in results if r)
         self.assertEqual(self.change(reason=winner["reason"]), winner)
-        self.assertFalse((self.directory / "257.json").exists())
+        self.assertEqual(self.retirement()["request"]["reason"], winner["reason"])
 
     def test_blocked_retirement_clears_wait_and_hold(self):
         self.exhaust(blocked=True)
@@ -184,15 +187,15 @@ class RetirementTests(Fixture):
                                                               if c != "work_items_transition"))
         with self.assertRaisesRegex(Denied, "no capability"):
             ctx.handle("work_items_transition", args)
-        self.assertFalse(self.path.exists())
+        self.assertIsNone(self.retirement())
         ctx.role = role
         self.assertEqual(ctx.handle("work_items_transition", args)["actor"], "worker")
 
     def assert_invalid_readonly(self):
         forget_ledger(self.project.root)  # Only a rebuild reads the retired history.
         frozen = self.tree()
-        with patch("mizu.work_items.os.unlink", side_effect=AssertionError("read-only recovery")), \
-                patch("mizu.work_items.write_json", side_effect=AssertionError("read-only write")):
+        with patch("os.unlink", side_effect=AssertionError("read-only recovery")), \
+                patch("mizu.kernel.queues.atomic_write", side_effect=AssertionError("read-only write")):
             for read in (lambda: list(self.store._iter_chain(self.item_id)),
                          self.store.page_open_readonly, self.store.page_closed_readonly):
                 with self.assertRaises(Denied):
@@ -203,12 +206,12 @@ class RetirementTests(Fixture):
             self.change()
         self.assertEqual(self.tree(), frozen)
 
-    def test_malformed_sidecars_and_wrong_or_gapped_chains_fail_closed(self):
+    def test_malformed_retirements_and_wrong_or_gapped_chains_fail_closed(self):
         self.exhaust()
         self.change()
         cold = self.store.page_ready()
         self.assertEqual(self.store.page_ready(), cold)
-        original = json.loads(self.path.read_bytes())
+        original = self.retirement()
         mutations = [{}, {**original, "schema": True}, {**original, "schema": 2},
                      {**original, "chain_sha256": "0" * 64},
                      {**original, "request_sha256": "0" * 64},
@@ -223,24 +226,23 @@ class RetirementTests(Fixture):
             mutations.append(record)
         for index, record in enumerate(mutations):
             with self.subTest(record=record):
-                write_json(self.path, record)
+                corrupt_history_record(self.project, self.item_id, 257, record=record)
                 # Cover all reader, transition and audit routes once; each other
                 # mutation still fails a public read of the full 256-event chain.
                 if index == 0:
                     self.assert_invalid_readonly()
                 with self.assertRaises(Denied):
                     self.store.page_ready()
-        self.path.write_text('{"schema":', encoding="utf-8")
-        forget_ledger(self.project.root)
+        corrupt_history_record(self.project, self.item_id, 257, raw='{"schema":')
         with self.assertRaises(Denied):
             self.store.page_ready()
-        write_json(self.path, original)
+        corrupt_history_record(self.project, self.item_id, 257, record=original)
         self.store.page_ready()  # Warm the exact retirement chain hash again.
-        changed_path = self.directory / "4.json"
+        changed_path = history_message_path(self.project, self.item_id, 4)
         saved = changed_path.read_bytes()
-        record = json.loads(saved)
+        record = history_record(self.project, self.item_id, 4)
         record["reason"] = "Otherwise valid, but not the chain retired"
-        write_json(changed_path, record)
+        corrupt_history_record(self.project, self.item_id, 4, record=record)
         self.assert_invalid_readonly()
         with self.assertRaises(Denied):
             self.store.page_ready()
@@ -256,28 +258,33 @@ class RetirementTests(Fixture):
         self.assertEqual(self.store.get(self.item_id)["status"], "dropped")
         self.assertEqual(audit(self.project)["work_item_events_skipped"], 0)
         self.store.page_ready()
-        self.path.unlink()
-        forget_ledger(self.project.root)
-        # Absence is an ordinary exhausted nonterminal chain, not a retirement.
-        self.assertEqual(self.store.page_ready()["total"], 1)
+        remove_history_message(self.project, self.item_id, 257)
+        # Missing committed retirement is damage, not a return to ready work.
+        with self.assertRaises(Denied):
+            self.store.page_ready()
 
-    def test_only_exhausted_nonterminal_chains_can_retire(self):
-        # A fabricated early sidecar must never be ignored by a normal CAS.
+    def test_early_retirement_message_cannot_be_ignored(self):
+        from mizu.kernel import QueueStore
+        from mizu.work_items import HISTORY_QUEUE, history_id
         early = {"schema": 1,
                  "request": {"id": self.item_id, "expected_rev": 256, "status": "dropped",
                              "actor": "worker", "reason": "Not completion"},
                  "chain_sha256": digest(canonical(self.seed) + b"\n"),
                  "created_at": self.seed["updated_at"]}
         early["request_sha256"] = digest(canonical(early["request"]))
-        write_json(self.path, early)
+        QueueStore(self.project.root, self.store.queues).append(
+            HISTORY_QUEUE, {"item": self.item_id, "ordinal": 257, "record": canonical(early).decode()},
+            actor="host", id=history_id(self.item_id, 257), refs=[history_id(self.item_id, 1)])
+        forget_ledger(self.project.root)
         with self.assertRaises(Denied):
             self.store.get(self.item_id)
         with self.assertRaises(Denied):
             self.change("doing", expected_rev=1)
-        self.path.unlink()
+
+    def test_only_exhausted_nonterminal_chains_can_retire(self):
         with self.assertRaises(Denied):
             self.change()  # Actual current revision is still 1, not 256.
-        self.assertFalse(self.path.exists())
+        self.assertIsNone(self.retirement())
         self.exhaust()
         # Neither arbitrary continuation nor completion is an exhaustion escape.
         for changes in ({"status": "done"}, {"status": "open"}, {"status": "blocked"},
@@ -286,66 +293,52 @@ class RetirementTests(Fixture):
                         {"snapshot_id": self.project.snapshots.get()["id"]}):
             with self.subTest(changes=changes), self.assertRaises(Denied):
                 self.change(**changes)
-        self.assertFalse(self.path.exists())
+        self.assertIsNone(self.retirement())
         # A terminal ordinary revision at the boundary is already closed, and
         # cannot gain another terminal event or bypass completion verification.
         terminal = {**self.last, "status": "dropped", "holder": None,
-                    "delivery": self.store._read(f"work-items/{self.item_id}/255.json")["delivery"],
+                    "delivery": history_record(self.project, self.item_id, 255)["delivery"],
                     "transition": {"from": "doing", "to": "dropped"}}
-        write_json(self.directory / "256.json", terminal)
+        corrupt_history_record(self.project, self.item_id, 256, record=terminal)
         self.assertEqual(self.store.get(self.item_id)["status"], "dropped")
         with self.assertRaises(Denied):
             self.change()
-        self.assertFalse(self.path.exists())
+        self.assertIsNone(self.retirement())
 
-    def test_unsafe_sidecars_and_recognized_temporary_recovery(self):
+    def test_unsafe_retirement_messages_fail_closed(self):
         self.exhaust()
-        self.change()
-        content = self.path.read_bytes()
-        orphan = self.directory / ".new-abcdefgh"
-        orphan.write_text("uncommitted", encoding="utf-8")
-        with patch("mizu.work_items.os.unlink", side_effect=AssertionError("read-only recovery")):
-            self.assertEqual(self.store.page_closed_readonly()["items"][0]["id"], self.item_id)
-            self.assertEqual(audit(self.project)["work_item_events_skipped"], 1)
-        self.assertTrue(orphan.exists())
-        forget_ledger(self.project.root)
-        self.store.get(self.item_id)
-        self.assertFalse(orphan.exists())
-        try:
-            os.link(self.path, orphan)
-        except (OSError, NotImplementedError):
-            self.skipTest("Hard links unavailable")
-        # An old post-link atomic-write alias is a recognized committed target;
-        # read-only views must not fix it. The locked read removes only alias.
-        forget_ledger(self.project.root)
+        with patch("mizu.kernel.QueueStore._publish", side_effect=OSError("interrupted")):
+            with self.assertRaises(OSError):
+                self.change()
+        intent = self.project.root / "queues/intent.json"
+        pending = intent.read_bytes()
         with self.assertRaises(Denied):
             self.store.page_closed_readonly()
-        self.assertTrue(orphan.exists())
-        forget_ledger(self.project.root)
+        self.assertEqual(intent.read_bytes(), pending)
         self.assertEqual(self.store.get(self.item_id)["status"], "dropped")
-        self.assertFalse(orphan.exists())
-        self.assertEqual(self.path.read_bytes(), content)
+        self.assertFalse(intent.exists())
+        path = history_message_path(self.project, self.item_id, 257)
         outside = self.project.root / "retirement-copy.json"
-        os.link(self.path, outside)
+        try:
+            os.link(path, outside)
+        except (OSError, NotImplementedError):
+            self.skipTest("Hard links unavailable")
         forget_ledger(self.project.root)
         with self.assertRaises(Denied):
-            forget_ledger(self.project.root)
             self.store.get(self.item_id)
         outside.unlink()
-        self.path.unlink()
+        path.unlink()
         try:
-            os.symlink(outside, self.path)
+            os.symlink(outside, path)
         except (OSError, NotImplementedError):
             self.skipTest("Symlinks unavailable")
         forget_ledger(self.project.root)
         with self.assertRaises(Denied):
-            forget_ledger(self.project.root)
             self.store.get(self.item_id)
-        self.path.unlink()
-        self.path.mkdir()
+        path.unlink()
+        path.mkdir()
         forget_ledger(self.project.root)
         with self.assertRaises(Denied):
-            forget_ledger(self.project.root)
             self.store.get(self.item_id)
 
     def test_retired_exhausted_item_releases_smoke_pins_like_dropped(self):
@@ -355,49 +348,30 @@ class RetirementTests(Fixture):
         data = self.project.config.data
         smoke_retention.publish(data, smoke_id, {"status": "pass", "time": now(),
                                                  "result": {"synthetic": True}}, None)
-        # Exhaust with item-level smoke pins: the first CAS sets them, the rest inherit.
-        first = self.store.transition(self.item_id, expected_rev=1, status="doing",
-                                      actor="worker", smoke_refs=[smoke_id])
-        self.assertEqual(first["smoke_refs"], [smoke_id])
-        snapshot = self.project.snapshots.get()
-        template = self.store.transition(self.item_id, expected_rev=2, status="doing",
-                                         actor="worker", snapshot_id=snapshot["id"])
-        self.assertEqual(template["smoke_refs"], [smoke_id])
-        previous = template
-        for rev in range(4, MAX_REVISIONS):
-            status = "open" if rev % 2 == 0 else "doing"
-            record = {**template, "rev": rev, "status": status,
-                      "holder": "worker" if status == "doing" else None,
-                      "transition": {"from": previous["status"], "to": status}}
-            write_json(self.directory / f"{rev}.json", record, exclusive=True)
-            previous = record
-        self.last = self.store.transition(self.item_id, expected_rev=MAX_REVISIONS - 1,
-                                          status="doing", actor="worker",
-                                          snapshot_id=snapshot["id"])
-        self.assertEqual(self.last["rev"], MAX_REVISIONS)
+        self.exhaust(smoke_refs=[smoke_id])
         self.assertEqual(self.last["smoke_refs"], [smoke_id])
         # The live exhausted item pins its refs through the read-only inventory.
         self.assertIn(smoke_id, smoke_retention.run(data)["pinned"])
         # The read-only inventory performs no recovery or writes.
-        with patch("mizu.work_items.os.unlink", side_effect=AssertionError("read-only recovery")), \
-                patch("mizu.work_items.write_json", side_effect=AssertionError("read-only write")):
+        with patch("os.unlink", side_effect=AssertionError("read-only recovery")), \
+                patch("mizu.kernel.queues.atomic_write", side_effect=AssertionError("read-only write")):
             self.assertIn(smoke_id, smoke_retention.run(data)["pinned"])
         retired = self.change()
         self.assertEqual(retired["status"], "dropped")
         self.assertIsNone(retired["holder"])
         self.assertIsNone(retired["wait"])
         self.assertEqual(self.store.get(self.item_id)["status"], "dropped")
-        # The committed sidecar itself stays within the shared safe-read bound,
+        # The committed retirement itself stays within the shared safe-read bound,
         # so what the write committed remains readable; the projection does too.
         from mizu.fs import PREVIEW_BYTES
-        sidecar = json.loads(self.path.read_bytes())
-        self.assertLessEqual(len(canonical(sidecar)), PREVIEW_BYTES)
+        retirement = self.retirement()
+        self.assertLessEqual(len(canonical(retirement)), PREVIEW_BYTES)
         self.assertLessEqual(len(canonical(retired)), PREVIEW_BYTES)
         # Historical delivery stays replayable via the storage audit.
         self.assertEqual(audit(self.project)["work_item_events_skipped"], 0)
         # After retirement the effective dropped state pins nothing, read-only.
-        with patch("mizu.work_items.os.unlink", side_effect=AssertionError("read-only recovery")), \
-                patch("mizu.work_items.write_json", side_effect=AssertionError("read-only write")):
+        with patch("os.unlink", side_effect=AssertionError("read-only recovery")), \
+                patch("mizu.kernel.queues.atomic_write", side_effect=AssertionError("read-only write")):
             self.assertNotIn(smoke_id, smoke_retention.run(data)["pinned"])
         self.assertNotIn(smoke_id, smoke_retention.run(data)["pinned"])
         # An ordinary dropped item carrying the same refs releases identically.

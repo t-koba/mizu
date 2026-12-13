@@ -3,6 +3,7 @@ import contextlib
 import hashlib
 import io
 import json
+import shutil
 import sys
 import unittest
 from pathlib import Path
@@ -11,12 +12,12 @@ from unittest.mock import patch
 DEVELOPMENT = Path(__file__).resolve().parents[1]
 with patch.object(sys, "path", [str(DEVELOPMENT.parents[1] / "tests"), str(DEVELOPMENT), *sys.path]):
     import support
-    import migrate_scope as mig
+    import migrate_history as mig
 
-from mizu import work_item_resolution
+from mizu import work_item_resolution, work_item_retirement
 from mizu.errors import Denied
 from mizu.fs import canonical, digest, write_json as real_write_json
-from mizu.work_items import MAX_REVISIONS
+from mizu.work_items import MAX_REVISIONS, history_inventory
 
 SCOPE_A = "Keep the CI cell timeout at 30 minutes."
 SCOPE_B = "Raise the CI cell timeout to 60 minutes."
@@ -55,10 +56,25 @@ class MigrateScope(support.Fixture):
         return self.project.root / "work-items" / item
 
     def files(self, item):
+        if not self.directory(item).exists():
+            slots = history_inventory(self.store.root, self.store.queues)[item]
+            return {mig.NAMES[i]: canonical(self.store._history_record(item, i)) for i in slots}
         return {path.name: path.read_bytes() for path in self.directory(item).iterdir()}
+
+    def export(self):
+        root = self.store.root
+        contents = {item: self.files(item) for item in history_inventory(root, self.store.queues)}
+        for item, files in contents.items():
+            self.directory(item).mkdir(parents=True)
+            for name, raw in files.items():
+                (self.directory(item) / name).write_bytes(raw)
+        shutil.rmtree(root / "queues")
+        support.forget_ledger(root)
 
     def legacy(self, item):
         """Return the exact expected files, then restore previous delivery fields."""
+        if not self.directory(item).exists():
+            self.export()
         expected = self.files(item)
         for name, raw in expected.items():
             record = json.loads(raw)
@@ -66,7 +82,6 @@ class MigrateScope(support.Fixture):
                 scope = json.loads(expected[f"{delivery['binding_rev']}.json"]).get("scope")
                 delivery["scope_digest"] = digest(canonical(scope)) if scope is not None else None
                 real_write_json(self.directory(item) / name, record)
-        support.forget_ledger(self.project.root)
         return expected
 
     def cli(self, *args, fails=False):
@@ -76,6 +91,49 @@ class MigrateScope(support.Fixture):
         self.assertEqual(code, int(fails), err.getvalue())
         if not fails:
             return json.loads(out.getvalue())
+
+    def test_stopped_history_prefix_intent_and_conflict(self):
+        item, _ = self.bound()
+        self.export()
+        root = self.store.root
+        original = self.files(item)
+        self.cli("--max-records", "2", "--apply", fails=True)
+        link = self.directory(item) / "3.json"
+        link.unlink()
+        link.symlink_to("2.json")
+        self.cli("--apply", fails=True)
+        link.unlink()
+        link.write_bytes(original[link.name])
+        self.assertEqual(self.cli()["records"], 3)
+        self.assertFalse((root / "queues").exists())
+
+        publish = mig.QueueStore._publish
+
+        def interrupt(store, message, *args, **kwargs):
+            if store.root == root and message["seq"] == 2:
+                raise Denied("interrupted")
+            return publish(store, message, *args, **kwargs)
+
+        with patch.object(mig.QueueStore, "_publish", interrupt):
+            self.cli("--apply", fails=True)
+        intent = root / "queues/intent.json"
+        pending = intent.read_bytes()
+        self.cli(fails=True)
+        self.assertEqual(intent.read_bytes(), pending)
+        with patch.object(mig.Destination, "_append_history", side_effect=Denied("stop before next append")):
+            self.cli("--apply", fails=True)
+        self.assertEqual(self.cli()["existing"], 2)
+        for name, raw in original.items():
+            record = json.loads(raw)
+            record.get("work_item", record)["title"] = "Different valid title"
+            real_write_json(self.directory(item) / name, record)
+        self.cli("--apply", fails=True)
+        self.assertTrue(self.directory(item).exists())
+        for name, raw in original.items():
+            (self.directory(item) / name).write_bytes(raw)
+        self.assertEqual(self.cli("--apply")["existing"], 2)
+        self.assertEqual(self.files(item), original)
+        self.assertEqual(self.cli("--apply")["existing"], 3)
 
     def test_preview_and_round_trip(self):
         scoped, snapshot = self.bound()
@@ -87,12 +145,12 @@ class MigrateScope(support.Fixture):
         before = {item: self.files(item) for item in expected}
         preview = self.cli()
         self.assertEqual({p["item"]: p["revisions"] for p in preview["planned"]}, {scoped: 2, unscoped: 1})
-        self.assertTrue(preview["repair_index"])
+        self.assertEqual(preview["existing"], 0)
         self.assertEqual({item: self.files(item) for item in expected}, before)
-        self.assertEqual(self.cli("--apply")["migrated"], {"items": 2, "revisions": 3, "retirements": 0})
+        self.assertTrue(self.cli("--apply")["verified"])
         self.assertEqual({item: self.files(item) for item in expected}, expected)
         self.assertTrue(self.store.audit()["consistent"])
-        self.assertEqual(self.cli(), {"project": self.project.name, "planned": [], "repair_index": False})
+        self.assertEqual(self.cli()["existing"], preview["records"])
 
     def test_resolution_rehash_and_retry_in_either_order(self):
         waiter, _ = self.bound(SCOPE_B)
@@ -115,6 +173,8 @@ class MigrateScope(support.Fixture):
         original = {target: before, waiter: self.files(waiter)}
         self.assertEqual(sum(p["revisions"] for p in self.cli()["planned"]), 5)
         for first in (target, waiter):
+            if first == waiter:
+                (self.store.root / "work-items.archive").rename(self.store.root / "work-items")
             for item in expected:
                 for name, raw in (expected if item == first else original)[item].items():
                     (self.directory(item) / name).write_bytes(raw)
@@ -155,7 +215,7 @@ class MigrateScope(support.Fixture):
             real_write_json(path, damaged)
             self.cli("--apply", fails=True)
         real_write_json(path, inherited)
-        self.assertEqual(self.cli("--apply")["migrated"]["revisions"], 3)
+        self.assertEqual(self.cli("--apply")["planned"][0]["revisions"], 3)
         self.assertEqual(self.files(item), expected)
 
     def test_interruption_after_last_revision_before_index_repair(self):
@@ -163,21 +223,17 @@ class MigrateScope(support.Fixture):
         expected = self.legacy(item)
         with patch.object(mig.WorkItems, "audit", side_effect=Denied("interrupted")):
             self.cli("--apply", fails=True)
-        temporary = self.directory(item) / ".new-abcdefgh"
-        temporary.touch()
-        self.assertEqual(self.cli(), {"project": self.project.name, "planned": [], "repair_index": True})
-        self.assertTrue(temporary.exists())
-        self.assertEqual(self.cli("--apply")["migrated"], {"items": 0, "revisions": 0, "retirements": 0})
+        self.assertEqual(self.cli()["existing"], 3)
+        self.assertTrue(self.cli("--apply")["verified"])
         self.assertEqual(self.files(item), expected)
         self.assertTrue(self.store.audit()["consistent"])
 
     def retire(self, item, snapshot, start=3):
-        directory = self.directory(item)
-        template = json.loads((directory / f"{start}.json").read_bytes())
+        template = self.store._history_record(item, start)
         previous = "doing"
         for rev in range(start + 1, MAX_REVISIONS):
             status = "open" if previous == "doing" else "doing"
-            real_write_json(directory / f"{rev}.json", {**template, "rev": rev, "status": status,
+            self.store._append_history(item, rev, {**template, "rev": rev, "status": status,
                             "holder": "worker" if status == "doing" else None,
                             "transition": {"from": previous, "to": status}})
             previous = status
@@ -218,11 +274,10 @@ class MigrateScope(support.Fixture):
         retirement = self.retirement(middle)
         real_write_json(self.directory(middle) / "retirement.json", retirement)
         last = json.loads(self.files(middle)[f"{MAX_REVISIONS}.json"])
-        legacy_proof(outer, 3, mig.work_item_retirement.project(last, retirement))
+        legacy_proof(outer, 3, work_item_retirement.project(last, retirement))
         self.assertTrue(self.cli("--apply")["verified"])
         self.assertEqual({item: self.files(item) for item in expected}, expected)
-        real_write_json(self.directory(middle) / "retirement.json", retirement)
-        self.assertEqual(self.cli("--apply")["migrated"], {"items": 1, "revisions": 0, "retirements": 1})
+
 
     def test_retirement_validation_and_interrupted_hash_update(self):
         item, snapshot = self.bound()
@@ -237,15 +292,11 @@ class MigrateScope(support.Fixture):
         self.assertEqual(self.cli()["planned"],
                          [{"item": item, "revisions": MAX_REVISIONS - 2, "retirement": True}])
 
-        def interrupt(target, value):
-            if target == path:
-                raise Denied("interrupted")
-            real_write_json(target, value)
-
-        with patch.object(mig, "write_json", side_effect=interrupt):
-            self.cli("--apply", fails=True)
-        self.assertEqual(self.cli()["planned"], [{"item": item, "revisions": 0, "retirement": True}])
-        self.assertEqual(self.cli("--apply")["migrated"], {"items": 1, "revisions": 0, "retirements": 1})
+        # Simulate interruption of the former in-place scope migration.
+        for name, raw in expected.items():
+            if name != "retirement.json":
+                (path.parent / name).write_bytes(raw)
+        self.assertEqual(self.cli("--apply")["planned"], [{"item": item, "revisions": 0, "retirement": True}])
         self.assertEqual(self.files(item), expected)
 
     def complete_retained(self, item, rev, snapshot):

@@ -12,7 +12,7 @@ from mizu.kernel import parse_queues
 from mizu.kernel.queue_query import query_queue
 from mizu.kernel.queues import QueueStore
 from mizu.ledger import Ledger
-from mizu.work_items import WorkItems
+from mizu.work_items import WorkItems, HISTORY_QUEUE, _HISTORY_DECL
 from test_work_view import ITEM_A, ITEM_B, QUEUES, SCHEMA, row
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -84,7 +84,7 @@ class WorkSmokeReferenceProjection(unittest.TestCase):
             self.query, SCHEMA, message_lookup=self.message)
 
     def source_refs(self):
-        store = WorkItems(self.project, None, Ledger(self.project))
+        store = WorkItems(self.project, None, Ledger(self.project), queues={HISTORY_QUEUE: _HISTORY_DECL})
         other = store.create(idempotency_key="open", title="Open", actor="worker",
                      smoke_refs=[self.ids["a"], self.ids["b"]])["record"]["work_item"]
         blocked = store.create(idempotency_key="blocked", title="Blocked", actor="worker",

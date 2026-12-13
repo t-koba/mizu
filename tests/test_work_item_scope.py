@@ -136,7 +136,7 @@ class WorkItemScopeTests(Fixture):
         self.assertEqual(self.store.get(item_id)["scope"], scope)
 
     def test_old_delivery_shape_with_scope_digest_is_refused(self):
-        from support import history_write_json as write_json
+        from support import corrupt_history_record
         from mizu.fs import canonical, digest
         scope = "Keep the CI cell timeout at 30 minutes."
         decision = self.decide(scope=scope)
@@ -145,10 +145,9 @@ class WorkItemScopeTests(Fixture):
         snapshot = self.snapshot()
         bound = self.change(item_id, 2, snapshot_id=snapshot["id"])
         self.assertNotIn("scope_digest", bound["delivery"])
-        path = self.project.root / "work-items" / item_id / "3.json"
         legacy = {**bound, "delivery": {**bound["delivery"],
                                         "scope_digest": digest(canonical(scope))}}
-        write_json(path, legacy)
+        corrupt_history_record(self.project, item_id, 3, record=legacy)
         for read in (lambda: self.store.get(item_id), self.store.page_open_readonly,
                      lambda: self.store.explain(item_id)):
             with self.assertRaises(Denied):

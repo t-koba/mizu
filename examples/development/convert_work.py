@@ -43,8 +43,9 @@ not expose one. Every row is validated before the first append;
 a malformed row, invalid JSON or a CLI failure stops the run with a bounded
 error.
 
-Chain mode converts one item's whole stored revision chain, including its
-creation record and a retirement sidecar if one exists::
+Chain mode converts one item's whole durable ``work_history`` chain: the
+ordinal-1 creation record, one state per numbered ordinal, and the
+ordinal-257 retirement record if one exists::
 
     python3 examples/development/convert_work.py \\
         --project-root DIR --item wi_<32hex> [--dry-run]
@@ -61,8 +62,8 @@ fields with a declared counterpart are carried in full: there are no previews,
 no skipped declared fields and no guessed values; a field absent from a source
 record stays absent from the message. Values are checked against both the
 store's durable shape and the declared schema before any append. Revisions
-must be contiguous from 2 to the highest numbered file, with no unknown or
-unsafe directory entries, matching the store's fail-closed replay rule. Ids
+must occupy contiguous ordinals after the seed, with validated queue links
+and canonical source records. Ids
 are SHA-256 over compact JSON ``[chain tag, item id, revision, kind]`` (first
 32 hex characters). All new chains use the v5 tag because the seed alone
 carries the source ``created_at``. This preserves the retry fingerprints of
@@ -101,7 +102,7 @@ the declared `proof_bundle` string, bounded to the durable event ceiling, so a
 reader can inspect what was attested after the dedicated store is retired.
 
 Inventory mode also reads the declared queue through a non-consuming indexed
-query; chain mode reads one stored history. Both require the development work
+query; chain mode reads one durable history queue. Both require the development work
 queue declaration and append only host-authored
 archival messages and change no runtime authority: the dedicated work-item store
 remains authoritative until cutover. There is no runtime dual-write or product
@@ -110,13 +111,13 @@ migration command.
 from __future__ import annotations
 
 import argparse
+from contextlib import contextmanager
 from dataclasses import replace
 import datetime as dt
 import hashlib
 import json
 import os
 import re
-import stat
 import subprocess
 import sys
 import tomllib
@@ -151,7 +152,6 @@ MAX_WAIT_BYTES = 4096
 MAX_SMOKE_REFS = 64
 # Canonical source wait-resolution record bound, including its proof envelope.
 MAX_WAIT_RESOLUTION_BYTES = 521
-MAX_DIRECTORY_ENTRIES = MAX_REVISIONS + 3
 MAX_TEXT = 4000
 MAX_TITLE = 200
 
@@ -162,8 +162,6 @@ IDENTIFIER = re.compile(r"[a-z0-9][a-z0-9_-]{0,62}\Z")
 PRINCIPAL = re.compile(r"(?:role:(?:\*|[a-z][a-z0-9_-]{0,62})|host|operator)\Z")
 DIGEST = re.compile(r"[0-9a-f]{64}\Z")
 SMOKE_ID = re.compile(r"[0-9a-f]{32}\Z")
-REVISION_FILE = re.compile(r"(?:[2-9]|[1-9][0-9]{1,2})\.json\Z")
-TEMP_FILE = re.compile(r"\.new-[A-Za-z0-9_]{8}\Z")
 STATUSES = frozenset({"open", "doing", "blocked", "done", "dropped"})
 CHAIN_EVENT_KINDS = frozenset({"item", "transition", "wait", "completion"})
 MAX_ORIGIN_CHARS = 512
@@ -175,6 +173,8 @@ if str(SOURCE) not in sys.path:
     sys.path.insert(0, str(SOURCE))
 from mizu import platform as _platform  # noqa: E402
 from mizu.config import load as _load_config  # noqa: E402
+from mizu.work_items import (HISTORY_QUEUE, HISTORY_RETIREMENT_ORDINAL, _HISTORY_DECL,  # noqa: E402
+                             _queue_read_stable, history_get, history_inventory)
 from mizu.errors import MizuError  # noqa: E402
 from mizu.kernel.queue_query import MAX_CURSOR_CHARS, MAX_ROWS, query_queue  # noqa: E402
 from mizu.kernel.queues import MAX_REFS, QueueStore  # noqa: E402
@@ -606,7 +606,7 @@ def _source_index_count(project: str) -> int:
     count = audit.get("items")
     # ``consistent`` also covers optional check-job state and strict store
     # replay. The source count plus zero divergence establish ID coverage;
-    # chain mode separately validates every indexed chain in its legacy shape.
+    # chain mode separately validates every indexed chain in its stored shape.
     corrupt_count = audit.get("corrupt_count")
     corrupt = audit.get("corrupt")
     divergent_count = audit.get("divergent_count")
@@ -705,110 +705,26 @@ def read_inventory(project: str, *, limit: int = INVENTORY_PAGE_ROWS,
 
 # ---- Chain mode: bounded, read-only replay of one item's stored records ----
 
-def _reparse(info: os.stat_result) -> bool:
-    return bool(getattr(info, "st_file_attributes", 0) & 0x400)
-
-
-def pinned_store_directory(root: Path, item: str) -> Path:
-    """Refuse any symlink or reparse component from the root to the item."""
-    directory = root / "work-items" / item
-    components = (root, root / "work-items", directory)
+@contextmanager
+def history_reader(root, queues):
+    """Validate coverage once per replay, without recovery or index access."""
     try:
-        infos = [component.lstat() for component in components]
-    except OSError:
-        raise ConversionError("work item is missing or unreadable") from None
-    for info in infos:
-        if (not stat.S_ISDIR(info.st_mode) or stat.S_ISLNK(info.st_mode)
-                or _reparse(info)):
-            raise ConversionError("work item path is not a pinned store directory")
-    return directory
+        with _queue_read_stable(root):
+            inventory = history_inventory(root, queues)
 
+            def read(item, ordinal):
+                if ordinal not in inventory.get(item, ()):
+                    raise ConversionError("work item is missing or unreadable")
+                record = history_get(root, queues, item, ordinal)
+                if record is None:
+                    raise ConversionError("gapped work-item history")
+                if ordinal in (1, HISTORY_RETIREMENT_ORDINAL) and len(canonical(record)) > MAX_FILE_BYTES:
+                    raise ConversionError("work-item record exceeds its byte bound")
+                return record
 
-def read_store_file(root: Path, item: str, name: str, maximum: int) -> dict:
-    """Read one pinned regular store file, refusing paths, links and oversize."""
-    path = pinned_store_directory(root, item) / name
-    try:
-        info = path.lstat()
-    except OSError:
-        raise ConversionError(f"{name} is missing or unreadable") from None
-    if (not stat.S_ISREG(info.st_mode) or stat.S_ISLNK(info.st_mode)
-            or _reparse(info) or info.st_nlink != 1):
-        raise ConversionError(f"{name} is not a regular store file")
-    if info.st_size > maximum:
-        raise ConversionError(f"{name} exceeds its byte bound")
-    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0)
-    try:
-        fd = os.open(path, flags)
-    except OSError:
-        raise ConversionError(f"{name} cannot be opened") from None
-    with os.fdopen(fd, "rb") as stream:
-        raw = stream.read(maximum + 1)
-        after = os.fstat(stream.fileno())
-    if len(raw) > maximum or after.st_size > maximum or not stat.S_ISREG(after.st_mode):
-        raise ConversionError(f"{name} exceeds its byte bound")
-    try:
-        value = json.loads(raw, parse_constant=reject_constant)
-    except (ValueError, UnicodeError, RecursionError):
-        raise ConversionError(f"{name} is not valid JSON") from None
-    if not isinstance(value, dict):
-        raise ConversionError(f"{name} is not an object")
-    return value
-
-
-def revision_numbers(root: Path, item: str) -> list[int]:
-    """Enumerate contiguous regular revisions, ignoring recognized temporaries."""
-    directory = pinned_store_directory(root, item)
-    try:
-        with os.scandir(directory) as entries:
-            names = sorted(entry.name for entry in entries)
-    except OSError:
-        raise ConversionError("work item directory cannot be scanned") from None
-    if len(names) > MAX_DIRECTORY_ENTRIES:
-        raise ConversionError("work item directory exceeds its entry bound")
-    revisions, temporaries, committed = [], [], []
-    for name in names:
-        if name in ("create.json", "retirement.json"):
-            try:
-                info = (directory / name).lstat()
-            except OSError:
-                continue  # read_store_file reports the required creation record.
-            if stat.S_ISREG(info.st_mode):
-                committed.append((info.st_dev, info.st_ino))
-            continue
-        if TEMP_FILE.fullmatch(name):
-            temporaries.append(name)
-            continue
-        if REVISION_FILE.fullmatch(name) is None:
-            raise ConversionError("unexpected work-item directory entry")
-        revision = int(name[:-5])
-        if revision > MAX_REVISIONS:
-            raise ConversionError("work-item history exceeds its revision bound")
-        try:
-            info = (directory / name).lstat()
-        except OSError:
-            raise ConversionError("work-item revision is unreadable") from None
-        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
-            raise ConversionError("work-item revision is not a regular file")
-        committed.append((info.st_dev, info.st_ino))
-        revisions.append(revision)
-    # Match the store's ordinary read: a lone regular temporary is an
-    # uncommitted leftover, and a second link is accepted only when exactly one
-    # committed record identifies the same inode. Anything else fails closed.
-    for name in temporaries:
-        try:
-            info = (directory / name).lstat()
-        except OSError:
-            raise ConversionError("unrecognized work-item temporary") from None
-        if not stat.S_ISREG(info.st_mode) or _reparse(info):
-            raise ConversionError("unrecognized work-item temporary")
-        if info.st_nlink == 1:
-            continue
-        if info.st_nlink == 2 and committed.count((info.st_dev, info.st_ino)) == 1:
-            continue
-        raise ConversionError("unrecognized work-item temporary")
-    if sorted(revisions) != list(range(2, len(revisions) + 2)):
-        raise ConversionError("gapped work-item history")
-    return sorted(revisions)
+            yield inventory, read
+    except (MizuError, OSError) as exc:
+        raise ConversionError("work-item history is missing or unreadable") from exc
 
 
 def text_field(value: object, where: str, *, limit: int = MAX_TEXT) -> str:
@@ -906,36 +822,36 @@ def checks_field(value: object) -> None:
 
 def validate_seed(seed: object, item: str, *, imported: bool) -> dict:
     if not isinstance(seed, dict):
-        raise ConversionError("create.json has no work item")
+        raise ConversionError("creation record has no work item")
     keys = frozenset(seed)
     allowed = SEED_KEYS | SEED_OPTIONAL | ({"wait"} if imported else set())
     if not SEED_KEYS <= keys or not keys <= allowed or PREVIEW_KEYS & keys:
-        raise ConversionError("create.json has an unexpected work-item shape")
+        raise ConversionError("creation record has an unexpected work-item shape")
     blocked = imported and "wait" in seed
     if seed["id"] != item or not ITEM_ID.fullmatch(item):
-        raise ConversionError("create.json item identity is invalid")
+        raise ConversionError("creation record item identity is invalid")
     if type(seed["rev"]) is not int or seed["rev"] != 1:
-        raise ConversionError("create.json revision is invalid")
+        raise ConversionError("creation record revision is invalid")
     if seed["status"] != ("blocked" if blocked else "open"):
-        raise ConversionError("create.json status is invalid")
+        raise ConversionError("creation record status is invalid")
     if seed["holder"] is not None:
-        raise ConversionError("create.json holder must be null")
+        raise ConversionError("creation record holder must be null")
     if not isinstance(seed["title"], str) or not 1 <= len(seed["title"]) <= MAX_TITLE:
-        raise ConversionError("create.json title is invalid")
+        raise ConversionError("creation record title is invalid")
     if "description" in seed:
-        text_field(seed["description"], "create.json description")
+        text_field(seed["description"], "creation record description")
     if "scope" in seed:
-        text_field(seed["scope"], "create.json scope")
+        text_field(seed["scope"], "creation record scope")
     if "checks" in seed:
         checks_field(seed["checks"])
     if "smoke_refs" in seed:
-        smoke_refs_field(seed["smoke_refs"], "create.json smoke_refs")
+        smoke_refs_field(seed["smoke_refs"], "creation record smoke_refs")
     if "wait" in seed:
         wait_field(seed["wait"])
     origin_field(seed["origin"])
-    timestamp(seed["created_at"], "create.json created_at")
+    timestamp(seed["created_at"], "creation record created_at")
     if seed["updated_at"] != seed["created_at"]:
-        raise ConversionError("create.json timestamps disagree")
+        raise ConversionError("creation record timestamps disagree")
     return seed
 
 
@@ -943,16 +859,16 @@ def validate_creation(creation: dict, item: str) -> dict:
     kind = creation.get("kind")
     keys = frozenset(creation)
     if kind == "direct" and keys not in (DIRECT_KEYS, DIRECT_KEYS | {"requested_smoke_refs"}):
-        raise ConversionError("create.json has an unexpected direct shape")
+        raise ConversionError("creation record has an unexpected direct shape")
     if kind == "imported" and keys != IMPORTED_KEYS:
-        raise ConversionError("create.json has an unexpected imported shape")
+        raise ConversionError("creation record has an unexpected imported shape")
     if kind not in ("direct", "imported"):
-        raise ConversionError("create.json has an unknown kind")
+        raise ConversionError("creation record has an unknown kind")
     if kind == "direct":
         if (not isinstance(creation["actor"], str) or not IDENTIFIER.fullmatch(creation["actor"])
                 or not isinstance(creation["idempotency_key"], str)
                 or not 1 <= len(creation["idempotency_key"]) <= 128):
-            raise ConversionError("create.json request is malformed")
+            raise ConversionError("creation record request is malformed")
     return validate_seed(creation["work_item"], item, imported=kind == "imported")
 
 
@@ -1089,7 +1005,7 @@ def validate_revision(record: dict, previous: dict, item: str, rev: int) -> None
 
 def validate_retirement(record: object, chain: list[dict], item: str) -> dict:
     if not isinstance(record, dict) or frozenset(record) != RETIREMENT_KEYS:
-        raise ConversionError("retirement.json has an unexpected shape")
+        raise ConversionError("retirement record has an unexpected shape")
     request = record["request"]
     if not isinstance(request, dict) or frozenset(request) != RETIREMENT_REQUEST_KEYS:
         raise ConversionError("retirement request has an unexpected shape")
@@ -1122,23 +1038,20 @@ def validate_retirement(record: object, chain: list[dict], item: str) -> dict:
     return request
 
 
-def load_chain(root: Path, item: str) -> tuple[list[dict], dict | None, str | None]:
-    creation = read_store_file(root, item, "create.json", MAX_FILE_BYTES)
-    seed = validate_creation(creation, item)
+def load_chain(history, item: str) -> tuple[list[dict], dict | None, str | None]:
+    inventory, read = history
+    creation = read(item, 1)
+    chain = [validate_creation(creation, item)]
     creator = creation["actor"] if creation["kind"] == "direct" else None
-    chain = [seed]
-    previous = seed
-    for rev in revision_numbers(root, item):
-        record = read_store_file(root, item, f"{rev}.json", MAX_EVENT_BYTES)
-        validate_revision(record, previous, item, rev)
-        chain.append(record)
-        previous = record
-    try:
-        (pinned_store_directory(root, item) / "retirement.json").lstat()
-    except OSError:
-        return chain, None, creator
-    retirement = read_store_file(root, item, "retirement.json", MAX_FILE_BYTES)
-    return chain, validate_retirement(retirement, chain, item), creator
+    retirement = None
+    for ordinal in inventory[item][1:]:
+        record = read(item, ordinal)
+        if ordinal == HISTORY_RETIREMENT_ORDINAL:
+            retirement = validate_retirement(record, chain, item)
+        else:
+            validate_revision(record, chain[-1], item, ordinal)
+            chain.append(record)
+    return chain, retirement, creator
 
 
 def chain_body(record: dict, item: str, rev: int, kind: str, schema: dict,
@@ -1280,7 +1193,7 @@ def queue_record(record: dict, chain: list[dict]) -> dict:
     return {**record, "delivery": {**native, "scope_digest": digest}}
 
 
-def chain_plan(root: Path, item: str, schema: dict) -> tuple[str, list[dict]]:
+def chain_plan(root: Path, item: str, schema: dict, *, history=None) -> tuple[str, list[dict]]:
     if not isinstance(item, str) or not ITEM_ID.fullmatch(item):
         raise ConversionError("--item must be wi_ plus 32 lowercase hex characters")
     if not isinstance(root, Path) or not root.is_dir() or root.is_symlink():
@@ -1288,7 +1201,11 @@ def chain_plan(root: Path, item: str, schema: dict) -> tuple[str, list[dict]]:
     project = root.name
     if not IDENTIFIER.fullmatch(project):
         raise ConversionError("--project-root name is not a project name")
-    chain, retirement, creator = load_chain(root, item)
+    if history is None:
+        with history_reader(root, {HISTORY_QUEUE: _HISTORY_DECL}) as source:
+            chain, retirement, creator = load_chain(source, item)
+    else:
+        chain, retirement, creator = load_chain(history, item)
     messages = []
     reopens = []
     previous_id = None
@@ -1405,7 +1322,8 @@ def main(argv: list[str] | None = None) -> int:
             root = Path(args.project_root)
             project = root.name
             root = bind_project_root(root, project)
-            project, messages = chain_plan(root, args.item, schema)
+            with history_reader(root, selected_config().queues) as history:
+                project, messages = chain_plan(root, args.item, schema, history=history)
         else:
             if args.project is None:
                 raise ConversionError("a project name or --project-root is required")

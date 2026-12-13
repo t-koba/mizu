@@ -158,6 +158,17 @@ delivery = {type = "string", max = 1024}
 wait = {type = "string", max = 32768}
 
 # Wait-resolution notices: only the holder's own open resolution heads wake worker.
+[queues.work_history]   # immutable work-item history; the live authority
+write = ["host"]
+read = ["host"]
+retain_days = 0         # durable; explicit history only, never aged out
+replace = []
+remove = []
+[queues.work_history.schema]
+item = {type = "string", max = 35, required = true}
+ordinal = {type = "integer", min = 1, max = 257, required = true}
+record = {type = "string", max = 131593, required = true}
+
 [queues.worker_resolutions]
 write = ["host"]
 read = ["host", "role:worker"]
@@ -307,7 +318,6 @@ check_pending = 32             # Unfinished check jobs retained per project (1-1
 # Check evidence is released by source/input changes and terminal acknowledgement,
 # never by a retention count or TTL; typed references and immutable receipts survive.
 prior_role_report_preview_bytes = 4000 # UTF-8 bytes per continuation summary/state; 0 disables text (0-128000).
-history_temporaries = 64       # Work-item history crash-leftover recovery budget (1-4096); excess fails closed without cleanup.
 queue_observations = 8          # Contended-admission observations in started.json (0-100); also trimmed to the 64 KiB read cap, tracking omitted.
 admission_wait_seconds = 0    # Keep the FIFO ticket until dispatch or cancellation; positive values opt into a deadline.
 busy_retry_seconds = 300      # Separate timed provider-selection recovery window; 0 disables recovery waiting.

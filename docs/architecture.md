@@ -72,7 +72,7 @@ inputs. The trusted host adapter never executes model-provided host commands.
 | `snapshot.py` | Content objects, immutable manifests, published pointer | Semantic correctness |
 | `shared_records.py` | Bounded canonical records, exact role/record/digest receipts and manifest-scoped paged reads | Source eligibility, route policy, lifecycle, or cutover |
 | `host_records.py` | Declared publisher-outcome validation and host-only exact-snapshot record route | Publisher observation, generic record storage, work-item lifecycle or completion |
-| `work_items.py` | Append-audited records, CAS lifecycle, bounded open pages and by-ID history | Work-item scheduling and policy |
+| `work_items.py` | Durable `queues/work_history` records, CAS lifecycle, ledger-indexed reads, bounded open pages and by-ID history | Work-item scheduling and policy |
 | `work_order.py` | Writer's bounded atomic current plan with CAS, run receipt, and review-gated display only | Item status/scope/evidence, scheduling, admission, or priority |
 | `web.py` | Allowed retrieval, policy-bounded protocol observation, and external source receipts | Scientific truth |
 | `materialize.py` | Generic offline-input adapter (spec in, digest-bound content out) plus retained-receipt apply validation (spec/result output equality, digest, path safety) | Ecosystem resolution, cache policy |
@@ -496,17 +496,17 @@ with the index. It reports corrupt chains and divergent rows without changing
 anything; `--repair` rebuilds the index when every chain validates. Reads
 never revalidate history.
 
-Direct creation calls a lock-held `WorkItems.create_seed` preflight: title,
+Direct creation calls a lock-held `WorkItems.create` preflight: title,
 optional description and scope, opaque origin validation, safe empty item slot
-and exact ID binding. New seeds recover a recognized regular orphan temporary
-(removed without promotion) and then refuse any pre-existing direct record,
-imported sidecar, numeric history, unknown entry, or unsafe/ambiguous temporary.
-Preflight writes no seed; direct creation commits `create.json`. Committed
+and exact ID binding. Preflight writes no seed; a leftover `work-items/`
+directory is refused (stopped `migrate_history.py` only). Direct creation appends
+ordinal 1 to `queues/work_history`; a pre-existing queue record for the ID is
+refused. Committed
 retries use a shared storage/chain validator.
 
 Mutations share `locks/records.lock` with seed creation. A positive non-bool expected revision must match against a full
-replay of the item's chain; each change exclusively atomically appends the
-full state to `work-items/<item-id>/<next-rev>.json` and updates its index row.
+replay of the item's queue chain; each change atomically appends the
+full state to `queues/work_history` at the next ordinal and updates its ledger index row.
 Reconstruction requires consecutive revisions, with at most 256 revisions
 including the seed and 128 KiB per seed/event record. Omitted scope inherits
 its prior value. A scope edit needs no reason and may stand alone, accompany
@@ -514,11 +514,8 @@ a delivery binding or be recorded at closure. The compact page rows
 carry the scope in force as a bounded preview. Unsafe links, unknown IDs,
 malformed/oversized records, gaps and exhausted bounds fail closed; a stale
 CAS writes nothing and must be re-read, not blindly retried. Writes and index
-builds recover under the shared lock by removing only recognized
-regular `.new-<8-char>` atomic-write leftovers; an uncommitted temporary is
-never promoted, and a post-link alias
-is removed only when it matches one committed revision, direct creation record,
-or legacy sidecar inode. Unknown names and unsafe
+builds recover interrupted queue appends through the queue intent; no temporary
+file is promoted and no alias is recovered. Unknown queue gaps and unsafe
 links still fail closed. Delivery is an explicit same-status `doing` revision carrying `snapshot_id` with normal revision CAS; it accepts any scope in force, and a scope change needs no separate reason. The binding event stores
 `snapshot_id` as null and persists the delivery object; `snapshot_id` is refused
 for other statuses.
@@ -647,8 +644,8 @@ written and never interpreted. A local I/O error propagates; the origin is
 provenance only and grants no routing, lifecycle or dependency semantics.
 
 The actor-scoped ID is `wi_` plus the first 32 hex characters of SHA-256 over
-canonical JSON `["direct-work-item", actor, idempotency_key]`. The immutable
-`work-items/<id>/create.json` contains exactly `kind: "direct"`, `actor`,
+canonical JSON `["direct-work-item", actor, idempotency_key]`. The immutable ordinal-1 queue body
+for the item contains exactly `kind: "direct"`, `actor`,
 `idempotency_key`, and `work_item` (the revision-1 seed). Direct creation uses the shared seed constructor and shape validator.
 A seed without `description` retains the exact v1 field set;
 a supplied `description` adds only that field (v2), with no version marker.
@@ -957,8 +954,7 @@ recomputes that manifest from the Git publication tree and rejects mismatch,
 and never filters Git ignored state while claiming an exact whole-snapshot
 match. Schema-1/2 records stay readable and are never rewritten.
 
-Under one `records.lock` section, the reader scans committed
-`decision-history/*.json`, validates and reconstructs every seeded item
+Under one `records.lock` section, the reader replays the durable `queues/work_history` queue (exact `[queues.work_history]` declaration, host-only, `retain_days = 0`), validates every immutable seed and CAS chain
 (including closed states), and returns only
 `open`/`doing`/`blocked` rows ordered by status (`doing`, `blocked`, `open`),
 oldest creation timestamp, then ID. Its bounded opaque cursor carries that full
@@ -968,26 +964,13 @@ after the input cursor and beyond this page; `truncated` is exactly whether that
 count is positive. Rows include a structured wait for blocked items and an optional reason preview
 of at most 1024 UTF-8 bytes. Limits are 1–100 rows,
 8192 canonical bytes per row, and 1 MiB for the complete response; selection
-uses O(limit) row memory plus temporary/alias metadata bounded to at most the
-configured `limits.history_temporaries` entries of each type (default 64, range
-1–4096). This is a
-recovery work budget, independent of normal history length and retention.
-`MAX_HISTORY_TEMPORARIES = 4096` is a separate absolute metadata safety ceiling,
-not a format limit. A synthetic validation of 4,096 recognized names used about
-3,421,734 bytes of Python peak allocation and 149 ms on the measured host; this is not a
-native-platform timing claim. The configured threshold fails closed before
-cleanup when exceeded. It bounds neither the full `os.scandir` name enumeration
-nor normal decision-history length. The temporary-name pass precedes the
-O(decision-history) enumeration under the shared lock, and stats only
-recognized temporary files. Event inode
-matching is done only when a post-link alias is found, before any origin
-projection is read. No list index is maintained.
-Unsafe or malformed committed history, seeds, or state fail closed. Recognized
-regular `.new-<8-char>` orphan temporaries are removed, never promoted. A
-post-link hard-link alias is removed only when exactly one regular committed
-event filename has the same inode; unmatched aliases, unexpected names, and
-unsafe temporaries fail closed. Recognized per-item atomic-write leftovers are
-also recovered under the lock. Paging is a live view across calls, not a
+uses O(limit) row memory over the `queues/work_history` inventory; there is no
+temporary-file scan and no `limits.history_temporaries`. Interrupted queue
+appends are recovered through the queue intent before validation. Unsafe or
+malformed committed queue history, seeds, or state fail closed. No orphan file
+is promoted and no alias is recovered; a leftover `work-items/` directory is
+refused and moved only by the stopped `examples/development/migrate_history.py`
+procedure. No list index is maintained. Paging is a live view across calls, not a
 transaction snapshot. The exclusive last-key cursor avoids offset shifts when
 an earlier row closes, but new IDs that sort at or before the cursor may be
 absent from that continuation; an

@@ -75,8 +75,6 @@ MAX_USAGE_RUNS_SCANNED = MAX_USAGE_POLICY_COUNT - 1
 #: Absolute recovery metadata ceiling; the active per-project work budget is
 #: configurable below this value. A synthetic 4,096-entry scan remained below
 #: 3.5 MiB of Python allocations on the measured host.
-MAX_HISTORY_TEMPORARIES = 4096
-DEFAULT_HISTORY_TEMPORARIES = 64
 #: Run-local contended-admission observations are an operator-selected
 #: evidence sample. The row ceiling is an upper bound; runtime also trims the
 #: sample to the started.json retained-read cap (64 KiB or lower `file_bytes`),
@@ -552,8 +550,6 @@ class Limits:
     #: Retained records including subscriptions; only safe acknowledged jobs evict.
     #: UTF-8 bytes per prior-role continuation summary/state preview; 0 disables text.
     prior_role_report_preview_bytes: int = 4000
-    #: Crash-leftover work-item history temporary scan budget; default 64.
-    history_temporaries: int = DEFAULT_HISTORY_TEMPORARIES
     #: Contended-admission observations retained in started.json, additionally
     #: trimmed to its retained-read cap (64 KiB or lower `file_bytes`); discarded
     #: observations increment `omitted` without changing scheduling.
@@ -683,7 +679,6 @@ _LIMIT_RANGES = {"selection_max_interval_seconds": (1, TOML_INTEGER_MAX),
                  "probe_executable_bytes": (1, TOML_INTEGER_MAX),
                  "parallel_checks": (1, 64), "check_pending": (1, 1024),
                  "prior_role_report_preview_bytes": (0, MAX_PRIOR_ROLE_REPORT_PREVIEW_BYTES),
-                 "history_temporaries": (1, MAX_HISTORY_TEMPORARIES),
                  "queue_observations": (0, MAX_QUEUE_OBSERVATIONS),
                  "history_index": (8, 1000000), "prompt_snapshots": (1, 64),
                  "delegate_wrap_up_requests": (0, 2),
@@ -1343,7 +1338,14 @@ def publication_policy(raw: dict) -> PublicationPolicy:
 
 def _kernel_queues(raw):
     from .kernel import parse_queues
-    return parse_queues(raw)
+    from .work_items import HISTORY_QUEUE, _history_decl
+    queues = parse_queues(raw)
+    if HISTORY_QUEUE in queues:
+        try:
+            _history_decl(queues)
+        except Denied as exc:
+            raise ConfigError(str(exc)) from exc
+    return queues
 
 
 def _kernel_persistent(raw):

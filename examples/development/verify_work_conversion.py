@@ -67,7 +67,7 @@ if _EXAMPLE_DIR not in sys.path:
     sys.path.insert(0, _EXAMPLE_DIR)
 
 from convert_work import (  # noqa: E402
-    ITEM_ID, IDENTIFIER, INVENTORY_PAGE_ROWS, ConversionError, bounded, canonical, chain_plan,
+    ITEM_ID, IDENTIFIER, INVENTORY_PAGE_ROWS, ConversionError, bounded, canonical, chain_plan, history_reader,
     CHAIN_SEAL_REASON, bind_project_root, chain_event_version, declaration, integer,
     read_inventory, selected_config, SCHEMA_FILE, check_work_policy, timestamp,
 )
@@ -125,13 +125,13 @@ def parser() -> Parser:
     return gate
 
 
-def chain_rows(root: Path, items: list[str], schema: dict) -> list[dict]:
+def chain_rows(root: Path, items: list[str], schema: dict, *, history=None) -> list[dict]:
     """Convert every stored chain into kernel rows with deterministic sequences."""
     rows, seen = [], set()
     for item in items:
         if not isinstance(item, str) or not ITEM_ID.fullmatch(item):
             raise ConversionError("malformed inventory row: invalid work item id")
-        converted_project, messages = chain_plan(root, item, schema)
+        converted_project, messages = chain_plan(root, item, schema, history=history)
         if converted_project != root.name:
             raise ConversionError("chain conversion named a different project")
         if not isinstance(messages, list):
@@ -577,8 +577,9 @@ def main(argv: list[str] | None = None) -> int:
             print(json.dumps(result, ensure_ascii=False, sort_keys=True, allow_nan=False))
             return 0
         items = [row["id"] for row in read_inventory(name)]
-        source_rows = chain_rows(root, items, schema)
         config = selected_config()
+        with history_reader(root, config.queues) as history:
+            source_rows = chain_rows(root, items, schema, history=history)
         snapshots = open_store(root, config, create_dirs=False)
         snapshot_lookup = snapshots.binding
         expected = project(source_rows, schema, snapshot_lookup=snapshot_lookup)

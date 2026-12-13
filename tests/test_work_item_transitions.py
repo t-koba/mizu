@@ -3,7 +3,7 @@ import dataclasses
 import json
 from unittest.mock import Mock, patch
 
-from support import Fixture, bind_delivery, forget_ledger, history_write_json
+from support import Fixture, bind_delivery, corrupt_history_record, forget_ledger
 from mizu import acceptance, storage
 from mizu.completion_evidence import HOLDER_ATTESTATION, VERIFIED_SNAPSHOT, MAX_EVIDENCE_BYTES
 from mizu.config import CompletionEvidence
@@ -94,7 +94,7 @@ class CompletionContractTests(Fixture):
         self.assert_replay_denied(tampered)
 
     def assert_replay_denied(self, record):
-        history_write_json(self.project.root / "work-items" / record["id"] / f'{record["rev"]}.json', record)
+        corrupt_history_record(self.project, record["id"], record["rev"], record=record)
         with self.assertRaises(Denied):
             self.project.work_items.get(record["id"])
 
@@ -113,7 +113,7 @@ class CompletionContractTests(Fixture):
             tampered = dict(done)
             del tampered[key]
             self.assert_replay_denied(tampered)
-        history_write_json(self.project.root / "work-items" / done["id"] / f'{done["rev"]}.json', done)
+        corrupt_history_record(self.project, done["id"], done["rev"], record=done)
         self.assertEqual(self.project.work_items.get(done["id"]), done)
 
     def test_replay_uses_recorded_contract_not_new_policy_or_smaller_budget(self):
@@ -159,10 +159,9 @@ class CompletionContractTests(Fixture):
         oversized = {**done, "completion_evidence": {"statement": "x" * MAX_EVIDENCE_BYTES}}
         self.assert_replay_denied(oversized)
         self.assert_replay_denied({**done, "completion_evidence": {"statement": "Checked", "x": nested}})
-        path = self.project.root / "work-items" / done["id"] / f'{done["rev"]}.json'
         # Nonfinite JSON must fail closed even before contract replay.
-        path.write_text(json.dumps({**done, "completion_evidence": {"statement": "Checked", "x": float("nan")}}))
-        forget_ledger(self.project.root)
+        invalid = {**done, "completion_evidence": {"statement": "Checked", "x": float("nan")}}
+        corrupt_history_record(self.project, done["id"], done["rev"], raw=json.dumps(invalid))
         with self.assertRaises(Denied):
             self.project.work_items.get(done["id"])
 
@@ -211,7 +210,7 @@ class CompletionContractTests(Fixture):
         self.assertEqual(self.project.work_items.explain(done["id"])["item"], done)
         legacy = dict(done)
         del legacy["completion_policy"], legacy["completion_evidence"]
-        history_write_json(self.project.root / "work-items" / done["id"] / f'{done["rev"]}.json', legacy)
+        corrupt_history_record(self.project, done["id"], done["rev"], record=legacy)
         self.configure(default=HOLDER_ATTESTATION)
         self.assertEqual(self.project.work_items.get(done["id"]), legacy)
         self.project.work_items.audit()

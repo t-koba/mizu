@@ -4,11 +4,10 @@ import multiprocessing
 from pathlib import Path
 from unittest.mock import patch
 
-from support import Fixture, forget_ledger
+from support import Fixture, corrupt_history_record, history_record
 from mizu.config import load
 from mizu.errors import ConfigError, Denied
-from mizu.fs import canonical, read_json, text_preview
-from support import history_write_json as write_json
+from mizu.fs import canonical, text_preview
 from mizu.ledger import Ledger
 from mizu.project import Project
 from mizu.runtime import prompt_delta_for, prompt_for
@@ -20,9 +19,9 @@ CHILD_WAIT_SECONDS = 60
 CHILD_RELEASE_SECONDS = 600
 
 
-def claim(root, item_id, actor, ready, release, results):
+def claim(root, item_id, actor, ready, release, results, config_file):
     root = Path(root)
-    store = WorkItems(root, None, Ledger(root))
+    store = WorkItems(root, None, Ledger(root), queues=load(Path(config_file)).queues)
     ready.put(actor)
     if not release.wait(CHILD_RELEASE_SECONDS):
         results.put((actor, "timeout"))
@@ -60,7 +59,7 @@ class WorkItemHoldTests(Fixture):
         release = context.Event()
         items = [self.item(f"race-{index}") for index in range(len(actors))]
         children = [context.Process(target=claim, args=(str(self.project.root), item_id, actor,
-                                                       ready, release, results))
+                                                       ready, release, results, str(self.file)))
                     for item_id, actor in zip(items, actors)]
         try:
             for child in children:
@@ -125,8 +124,7 @@ class WorkItemHoldTests(Fixture):
             self.store.transition(first, expected_rev=before - 1, status="open",
                                   actor="worker")
         self.assertEqual(self.store.get(first)["rev"], before)
-        self.assertFalse((self.project.root / "work-items" / first
-                          / f"{before + 1}.json").exists())
+        self.assertIsNone(history_record(self.project, first, before + 1))
 
     def test_many_holdings_allowed_and_same_doing_revisions(self):
         items = [self.item(f"legacy-{i}") for i in range(4)]
@@ -243,16 +241,15 @@ class WorkItemHoldTests(Fixture):
         first, second = self.item("bad-history"), self.item("new-claim")
         self.change(first)
         self.change(first, scope="Revised", reason="Clarify")
-        path = self.project.root / "work-items" / first / "2.json"
-        original = read_json(path)
+        original = history_record(self.project, first, 2)
         for timestamp in ("bad", "2030-01-01T00:00:00", None, 5):
-            write_json(path, {**original, "updated_at": timestamp})
+            corrupt_history_record(self.project, first, 2, record={**original, "updated_at": timestamp})
             for read in (lambda: self.store.explain(first), self.store.page_open,
                          self.store.page_open_readonly, lambda: self.change(second)):
                 with self.subTest(timestamp=timestamp), self.assertRaises(Denied):
                     read()
-            self.assertFalse((self.project.root / "work-items" / second / "2.json").exists())
-        write_json(path, original)
+            self.assertIsNone(history_record(self.project, second, 2))
+        corrupt_history_record(self.project, first, 2, record=original)
 
     def test_config_defaults_bounds_overrides_and_threshold(self):
         self.assertFalse(hasattr(self.config.limits, "work_items_doing"))

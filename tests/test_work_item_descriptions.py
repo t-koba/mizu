@@ -2,10 +2,9 @@
 import copy
 import json
 
-from support import Fixture
+from support import Fixture, corrupt_history_record, history_message_path, history_record
 from mizu.errors import Denied, LimitExceeded
 from mizu.fs import PREVIEW_BYTES, canonical
-from support import history_write_json as write_json
 from mizu.project import Project
 from mizu.protocol import DEFINITIONS, validate
 from mizu.runtime import prompt_for, prompt_delta_for
@@ -39,9 +38,9 @@ class WorkItemDescriptionTests(Fixture):
         seed = first["record"]["work_item"]
         self.assertEqual(seed["description"], description)
         self.assertEqual(set(seed), SEED_FIELDS | {"description"})
-        path = self.project.root / "work-items" / seed["id"] / "create.json"
+        path = history_message_path(self.project, seed["id"], 1)
         original = path.read_bytes()
-        self.assertEqual(json.loads(original), first["record"])
+        self.assertEqual(history_record(self.project, seed["id"], 1), first["record"])
         self.store.transition(seed["id"], expected_rev=1, status="doing", actor="worker")
         self.assertEqual(self.create(description=description), {"record": first["record"], "created": False})
         for args in ({}, {"description": description.strip()}, {"description": "Another scope"}):
@@ -55,10 +54,11 @@ class WorkItemDescriptionTests(Fixture):
         seed = first["record"]["work_item"]
         self.assertEqual(set(seed), SEED_FIELDS)
         self.assertEqual(make_seed(seed["id"], "Work", None, seed["created_at"]), seed)
-        path = self.project.root / "work-items" / seed["id"] / "create.json"
+        path = history_message_path(self.project, seed["id"], 1)
         original = path.read_bytes()
         doing = self.store.transition(seed["id"], expected_rev=1, status="doing", actor="worker")
-        history_bytes = (path.parent / "2.json").read_bytes()
+        event = history_message_path(self.project, seed["id"], 2)
+        history_bytes = event.read_bytes()
         self.assertEqual(self.event_fields(doing), DELIVERY_EVENT_FIELDS)
         blocked = self.store.transition(seed["id"], expected_rev=2, status="blocked", actor="worker",
                 wait={"kind": "code_change"})
@@ -68,7 +68,7 @@ class WorkItemDescriptionTests(Fixture):
         with self.assertRaisesRegex(Denied, "Conflicting"):
             self.create(description="Cannot upgrade an immutable v1 seed")
         self.assertEqual(path.read_bytes(), original)
-        self.assertEqual((path.parent / "2.json").read_bytes(), history_bytes)
+        self.assertEqual(event.read_bytes(), history_bytes)
         self.assertNotIn("description_preview", self.store.page_open()["items"][0])
 
     def test_description_limits_in_protocol_store_and_seed_validator(self):
@@ -104,19 +104,18 @@ class WorkItemDescriptionTests(Fixture):
                 self.assertEqual(self.event_fields(blocked), DELIVERY_EVENT_FIELDS | ({"description"} if version == 2 else set()))
                 if version == 2:
                     self.assertEqual(blocked["description"], "Scope")
-                path = self.project.root / "work-items" / item_id / "2.json"
                 mutations = [dict(doing, description="Changed"), dict(doing, description=None)]
                 if version == 2:
                     removed = copy.deepcopy(doing)
                     del removed["description"]
                     mutations.append(removed)
                 for tampered in mutations:
-                    write_json(path, tampered)
+                    corrupt_history_record(self.project, item_id, 2, record=tampered)
                     for read in (lambda: self.store.get(item_id), self.store.page_open_readonly,
                                  lambda: self.store.explain(item_id)):
                         with self.assertRaises(Denied):
                             read()
-                write_json(path, doing)
+                corrupt_history_record(self.project, item_id, 2, record=doing)
                 self.assertEqual(self.store.get(item_id), blocked)
 
     def test_runtime_omitted_description_keeps_v1_seed_shape(self):

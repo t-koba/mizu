@@ -21,7 +21,9 @@ from pathlib import Path
 from unittest.mock import patch
 
 import support  # noqa: F401  (puts src on the path)
-from support import Fixture, bind_delivery, capture_main, write_fixture_json
+from support import (Fixture, bind_delivery, capture_main, corrupt_history_record, forget_ledger,
+                     extend_history, history_fingerprint, history_message_path, history_record,
+                     remove_history_message)
 from mizu import acceptance
 from mizu.cli import main as cli_main
 from mizu.config import load
@@ -80,7 +82,6 @@ class WorkConversion(Fixture):
         super().setUp()
         self.store = self.project.work_items
 
-
     def env(self):
         variables = dict(os.environ)
         variables["MIZU_CONFIG"] = str(self.file)
@@ -133,11 +134,6 @@ class WorkConversion(Fixture):
             summary="Snapshot", verification=verification)
         self.project.snapshots.publish(snapshot)
         return snapshot
-
-    def seed_fingerprint(self):
-        root = self.project.root / "work-items"
-        return {path.relative_to(root).as_posix(): hashlib.sha256(path.read_bytes()).hexdigest()
-                for path in sorted(root.rglob("*")) if path.is_file()}
 
     def test_open_and_closed_items_become_exact_declared_messages(self):
         opened = self.make_item("open", "Open item", "Open description", scope="Open scope")
@@ -278,11 +274,11 @@ class WorkConversion(Fixture):
 
     def test_conversion_does_not_change_the_work_item_store(self):
         self.make_item("open", "Open item", "Open description")
-        before_files = self.seed_fingerprint()
+        before_files = history_fingerprint(self.project)
         before_records = self.store.current_items()
         result = self.convert()
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(self.seed_fingerprint(), before_files)
+        self.assertEqual(history_fingerprint(self.project), before_files)
         self.assertEqual(self.store.current_items(), before_records)
         audit = self.store.audit()
         self.assertTrue(audit["consistent"])
@@ -372,13 +368,13 @@ class WorkConversion(Fixture):
         self.converted_item("doing")
         self.converted_item("dropped")
         self.assertNotIn("work_catalog", self.project.config.queues)
-        before = self.seed_fingerprint()
+        before = history_fingerprint(self.project)
 
         ordinary = self.verify_conversion_in_process()
         self.assertEqual(ordinary.returncode, 0, ordinary.stderr)
         self.assertEqual(json.loads(ordinary.stdout),
                          {"project": "sample", "checked": 3, "matched": True})
-        self.assertEqual(self.seed_fingerprint(), before)
+        self.assertEqual(history_fingerprint(self.project), before)
 
     def test_catalog_coverage_refuses_extra_candidate_without_work(self):
         extra = "wi_" + "e" * 32
@@ -614,10 +610,10 @@ class WorkConversion(Fixture):
         self.assertEqual(gate.returncode, 0, gate.stderr)
         self.assertTrue(json.loads(gate.stdout)["matched"])
 
-        revision_path = self.project.root / "work-items" / item / f"{reopened['rev']}.json"
-        corrupted = json.loads(revision_path.read_text(encoding="utf-8"))
-        corrupted["reopen"]["reason_digest"] = "0" * 64
-        revision_path.write_bytes(canonical(corrupted))
+        original = history_record(self.project, item, reopened["rev"])
+        corrupt_history_record(
+            self.project, item, reopened["rev"],
+            record={**original, "reopen": {**original["reopen"], "reason_digest": "0" * 64}})
         before = self.messages_in_process()
         refused = self.convert_chain_in_process(item)
         self.assertNotEqual(refused.returncode, 0)
@@ -647,25 +643,31 @@ class WorkConversion(Fixture):
         self.assertEqual(resolution["evidence"], {
             "snapshot_id": snapshot["id"], "code_digest": snapshot["code_digest"]})
 
-        revision_path = self.project.root / "work-items" / item / f"{opened['rev']}.json"
-        original_revision = revision_path.read_bytes()
+        original_revision = history_record(self.project, item, opened["rev"])
         corruptions = (
-            ("wait digest", lambda value: value.update(wait_digest="0" * 64),
+            ("wait digest",
+             lambda value: {**value, "wait_resolution": {
+                 **value["wait_resolution"], "wait_digest": "0" * 64}},
              "wait resolution binding"),
-            ("resolution kind", lambda value: value.update(kind="superseded"),
+            ("resolution kind",
+             lambda value: {**value, "wait_resolution": {
+                 **value["wait_resolution"], "kind": "superseded"}},
              "wait resolution evidence"),
         )
         for label, corrupt, expected in corruptions:
             with self.subTest(corruption=label):
-                corrupted = json.loads(original_revision)
-                corrupt(corrupted["wait_resolution"])
-                revision_path.write_bytes(canonical(corrupted))
+                corrupt_history_record(self.project, item, opened["rev"], corrupt)
                 refused = self.convert_chain_in_process(item, "--dry-run")
                 self.assertNotEqual(refused.returncode, 0)
                 self.assertIn(expected, refused.stderr)
-        revision_path.write_bytes(original_revision)
+                corrupt_history_record(self.project, item, opened["rev"], record=original_revision)
+        # Corruption helpers drop the derived index; rebuild it from the
+        # restored history before the gate requires a complete audit. The
+        # repair call reports the pre-rebuild snapshot, so recheck after it.
+        self.assertTrue(self.store.audit(repair=True)["repaired"])
+        self.assertTrue(self.store.audit()["consistent"])
 
-        before_files = self.seed_fingerprint()
+        before_files = history_fingerprint(self.project)
         result = self.convert_chain_in_process(item, "--dry-run")
         self.assertEqual(result.returncode, 0, result.stderr)
         rows = [json.loads(line) for line in result.stdout.splitlines()]
@@ -717,7 +719,7 @@ class WorkConversion(Fixture):
         self.assertEqual(gate.returncode, 0, gate.stderr)
         self.assertEqual(json.loads(gate.stdout), {
             "project": self.project.name, "checked": 1, "matched": True})
-        self.assertEqual(self.seed_fingerprint(), before_files)
+        self.assertEqual(history_fingerprint(self.project), before_files)
 
     def test_dropped_to_done_correction_roundtrips_through_userland_gate(self):
         item = self.make_item("corrected", "Corrected item", "Correction description")
@@ -779,10 +781,14 @@ class WorkConversion(Fixture):
         for delivery in ({"snapshot_id": snapshot["id"], "code_digest": snapshot["code_digest"]},
                          {**record["delivery"], "scope_digest": None}):
             with self.subTest(delivery=delivery):
-                path = self.project.root / "work-items" / item / "3.json"
-                path.write_bytes(canonical({**record, "delivery": delivery}))
-                with self.assertRaisesRegex(module.ConversionError, "delivery binding.*shape"):
-                    module.chain_plan(self.project.root, item, SCHEMA)
+                original = history_record(self.project, item, 3)
+                corrupt_history_record(self.project, item, 3,
+                                       record={**record, "delivery": delivery})
+                try:
+                    with self.assertRaisesRegex(module.ConversionError, "delivery binding.*shape"):
+                        module.chain_plan(self.project.root, item, SCHEMA)
+                finally:
+                    corrupt_history_record(self.project, item, 3, record=original)
 
     def test_scope_history_preserves_binding_through_closure(self):
         item = self.make_item("scope-history", "Scope history item",
@@ -902,7 +908,7 @@ class WorkConversion(Fixture):
         bind_delivery(self.project, item, snapshot["id"], expected_rev=4)
         self.store.transition(item, expected_rev=5, status="done", actor="worker",
                               reason=completion_reason, snapshot_id=snapshot["id"])
-        before_files = self.seed_fingerprint()
+        before_files = history_fingerprint(self.project)
 
         result = self.convert_chain_in_process(item)
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -945,14 +951,14 @@ class WorkConversion(Fixture):
         self.assertEqual(view["snapshot"], by_event[(6, "transition")]["snapshot"])
         self.assertEqual(view["created_at"], created)
         # A source revision may not substitute another valid creation time.
-        revision = self.project.root / "work-items" / item / "2.json"
-        original = revision.read_bytes()
-        revision.write_bytes(canonical({**json.loads(original), "created_at": "2030-01-01T00:00:00Z"}))
+        original = history_record(self.project, item, 2)
+        corrupt_history_record(self.project, item, 2, lambda value: {
+            **value, "created_at": "2030-01-01T00:00:00Z"})
         try:
             with self.assertRaisesRegex(convert_work.ConversionError, "immutable creation data"):
                 convert_work.chain_plan(self.project.root, item, SCHEMA)
         finally:
-            revision.write_bytes(original)
+            corrupt_history_record(self.project, item, 2, record=original)
         self.assertEqual(by_event[(2, "transition")]["holder"], "role:worker")
         self.assertNotIn("holder", by_event[(6, "completion")])
         for row in rows:
@@ -971,12 +977,12 @@ class WorkConversion(Fixture):
         for index, row in enumerate(rows):
             expected_refs = [] if index == 0 else [rows[index - 1]["id"]]
             self.assertEqual(row.get("refs", []), expected_refs)
-        self.assertEqual(self.seed_fingerprint(), before_files)
+        self.assertEqual(history_fingerprint(self.project), before_files)
 
         retry = self.convert_chain_in_process(item)
         self.assertEqual(retry.returncode, 0, retry.stderr)
         self.assertEqual(self.messages_in_process(), rows)
-        self.assertEqual(self.seed_fingerprint(), before_files)
+        self.assertEqual(history_fingerprint(self.project), before_files)
 
     def test_v5_chain_is_selected_over_immutable_inventory_and_v1_projections(self):
         item = self.make_item("migration", "Migration", "Full description")
@@ -1018,7 +1024,7 @@ class WorkConversion(Fixture):
             ["sample", "--item", item, "--project-root", root],
             ["--project-root", root, "--item", "wi_bad"],
         )
-        before_files = self.seed_fingerprint()
+        before_files = history_fingerprint(self.project)
         for args in cases:
             with self.subTest(args=args):
                 result = self.convert(*args)
@@ -1026,62 +1032,94 @@ class WorkConversion(Fixture):
                 self.assertLessEqual(len(result.stderr), 1024)
                 self.assertNotIn(root, result.stderr)
         self.assertEqual(self.messages(), [])
-        self.assertEqual(self.seed_fingerprint(), before_files)
+        self.assertEqual(history_fingerprint(self.project), before_files)
 
-    def test_chain_conversion_refuses_malformed_oversized_and_missing_files(self):
+    def test_chain_body_carries_declared_checks(self):
+        # The product no longer replays stored checks, but the converter still
+        # carries a declared checks list from a retained record into its body.
+        module = load_script()
+        item = self.make_item("checks-carried", "Checks item", "Stored description")
+        seed = history_record(self.project, item, 1)["work_item"]
+        body = module.chain_body({**seed, "checks": ["gate-check"]}, item, 1,
+                                 "item", SCHEMA, creator="worker")
+        self.assertEqual(body["checks"], ["gate-check"])
+        self.store.transition(item, expected_rev=1, status="doing", actor="worker",
+                              reason="Claimed")
+        record = history_record(self.project, item, 2)
+        transition = module.chain_body({**record, "checks": ["gate-check"]}, item, 2,
+                                       "transition", SCHEMA, previous=seed)
+        self.assertEqual(transition["checks"], ["gate-check"])
+
+    def test_chain_conversion_refuses_malformed_oversized_and_missing_records(self):
         item = self.make_item("chain-bad", "Chain item", "Stored description")
         self.store.transition(item, expected_rev=1, status="doing", actor="worker",
                               reason="Claimed")
-        directory = self.project.root / "work-items" / item
-        backup = {path.name: path.read_bytes() for path in directory.iterdir()}
+        seed_path = history_message_path(self.project, item, 1)
+        rev_path = history_message_path(self.project, item, 2)
+        backup = {seed_path: seed_path.read_bytes(), rev_path: rev_path.read_bytes()}
 
         def restore():
-            for path in directory.iterdir():
-                path.unlink()
-            for name, data in backup.items():
-                (directory / name).write_bytes(data)
+            for path, data in backup.items():
+                path.write_bytes(data)
+            forget_ledger(self.project.root)
 
         cases = (
-            ("missing seed", lambda: (directory / "create.json").unlink(),
-             "create.json is missing"),
-            ("oversized seed", lambda: (directory / "create.json").write_bytes(b"x" * 131073),
-             "byte bound"),
+            ("missing seed",
+             lambda: remove_history_message(self.project, item, 1),
+             "missing or unreadable"),
+            ("oversized seed",
+             lambda: corrupt_history_record(self.project, item, 1, raw="x" * 131073),
+             "missing or unreadable"),
             ("unexpected seed field",
-             lambda: (directory / "create.json").write_text(json.dumps(
-                 {**json.loads((directory / "create.json").read_text()), "extra": 1})),
+             lambda: corrupt_history_record(
+                 self.project, item, 1,
+                 record={**history_record(self.project, item, 1), "extra": 1}),
              "unexpected direct shape"),
-            ("preview seed field", lambda: (directory / "create.json").write_text(json.dumps(
-                 {**json.loads((directory / "create.json").read_text()),
-                  "work_item": {**json.loads((directory / "create.json").read_text())["work_item"],
-                                "description_preview": "short"}})),
+            ("preview seed field",
+             lambda: corrupt_history_record(
+                 self.project, item, 1, lambda value: {
+                     **value, "work_item": {
+                         **value["work_item"], "description_preview": "short"}}),
              "unexpected work-item shape"),
-            ("malformed revision", lambda: (directory / "2.json").write_text("{"),
-             "not valid JSON"),
-            ("oversized revision", lambda: (directory / "2.json").write_bytes(b" " * 131594),
-             "byte bound"),
-            ("gapped revisions", lambda: (directory / "2.json").rename(directory / "4.json"),
-             "gapped work-item history"),
-            ("unexpected entry", lambda: (directory / "notes.json").write_text("{}"),
-             "unexpected work-item directory entry"),
+            ("malformed revision",
+             lambda: corrupt_history_record(self.project, item, 2, raw="{"),
+             "missing or unreadable"),
+            ("oversized revision",
+             lambda: corrupt_history_record(self.project, item, 2, raw=" " * 131594),
+             "missing or unreadable"),
         )
+        before_files = history_fingerprint(self.project)
         for label, mutate, expected in cases:
             with self.subTest(case=label):
                 restore()
                 mutate()
-                before_files = self.seed_fingerprint()
                 result = self.convert_chain_in_process(item)
                 self.assertEqual(result.returncode, 1, result.stderr)
                 self.assertIn(expected, result.stderr)
                 self.assertLessEqual(len(result.stderr), 1024)
                 self.assertNotIn(str(self.project.root), result.stderr)
                 self.assertEqual(self.messages_in_process(), [])
-                self.assertEqual(self.seed_fingerprint(), before_files)
-        restore()
+                restore()
+        self.assertEqual(history_fingerprint(self.project), before_files)
+
+    def test_chain_conversion_refuses_linked_history(self):
+        item = self.make_item("linked", "Linked item", "Stored description")
+        directory = history_message_path(self.project, item, 1).parent
+        moved = directory.with_name("moved")
+        directory.rename(moved)
+        try:
+            directory.symlink_to(moved, target_is_directory=True)
+        except OSError as exc:
+            self.skipTest(f"symlink creation unavailable: {exc}")
+        result = self.convert_chain_in_process(item)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertNotIn(str(self.project.root), result.stderr)
+        self.assertEqual(self.messages_in_process(), [])
 
     def test_chain_conversion_accepts_imported_seeds_with_and_without_waits(self):
         item = self.make_item("imported", "Imported item", "Stored description")
-        directory = self.project.root / "work-items" / item
-        seed = json.loads((directory / "create.json").read_text())["work_item"]
+        creation = history_record(self.project, item, 1)
+        seed = creation["work_item"]
         wait = {"kind": "code_change", "digest": "a" * 64}
         cases = (
             ({"status": "open"}, ["item"], "open"),
@@ -1089,10 +1127,9 @@ class WorkConversion(Fixture):
         )
         for changes, kinds, status in cases:
             with self.subTest(status=status):
-                (directory / "create.json").unlink()
-                write_fixture_json(directory / "create.json",
-                                   {"kind": "imported", "work_item": {**seed, **changes}})
-                before_files = self.seed_fingerprint()
+                corrupt_history_record(self.project, item, 1, record={
+                    "kind": "imported", "work_item": {**seed, **changes}})
+                before_files = history_fingerprint(self.project)
                 result = self.convert_chain(item, "--dry-run")
                 self.assertEqual(result.returncode, 0, result.stderr)
                 rows = [json.loads(line) for line in result.stdout.splitlines()]
@@ -1100,64 +1137,16 @@ class WorkConversion(Fixture):
                 self.assertEqual(rows[-1]["body"]["reason"], "chain-seal-v1")
                 self.assertEqual(rows[0]["body"]["status"], status)
                 self.assertNotIn("creator", rows[0]["body"])
-                self.assertEqual(self.seed_fingerprint(), before_files)
-
-    def test_chain_conversion_ignores_only_recognized_temporary_entries(self):
-        item = self.make_item("chain-temporary", "Temporary item", "Stored description")
-        self.store.transition(item, expected_rev=1, status="doing", actor="worker",
-                              reason="Claimed")
-        directory = self.project.root / "work-items" / item
-        temporary = directory / ".new-Ab_12345"
-        temporary.write_text("{}", encoding="utf-8")
-
-        result = self.convert_chain_in_process(item, "--dry-run")
-        self.assertEqual(result.returncode, 0, result.stderr)
-        rows = [json.loads(line) for line in result.stdout.splitlines()]
-        self.assertEqual([row["body"]["kind"] for row in rows[:-1]], ["item", "transition"])
-        self.assertEqual(rows[-1]["body"]["reason"], "chain-seal-v1")
-        self.assertEqual(self.messages_in_process(), [])
-
-        temporary.unlink()
-        (directory / ".new-short").write_text("{}", encoding="utf-8")
-        result = self.convert_chain_in_process(item, "--dry-run")
-        self.assertEqual(result.returncode, 1, result.stderr)
-        self.assertIn("unexpected work-item directory entry", result.stderr)
-        (directory / ".new-short").unlink()
-
-        (directory / ".new-abcdefgh").mkdir()
-        result = self.convert_chain_in_process(item, "--dry-run")
-        self.assertEqual(result.returncode, 1, result.stderr)
-        self.assertIn("unrecognized work-item temporary", result.stderr)
-        (directory / ".new-abcdefgh").rmdir()
-        self.assertEqual(self.messages_in_process(), [])
-
-    def test_chain_conversion_refuses_symlinked_work_items_directory(self):
-        item = self.make_item("chain-link", "Linked item", "Stored description")
-        store_directory = self.project.root / "work-items"
-        real_directory = self.project.root / "work-items-real"
-        store_directory.rename(real_directory)
-        try:
-            os.symlink("work-items-real", store_directory)
-        except OSError as exc:
-            real_directory.rename(store_directory)
-            self.skipTest(f"symlink creation unavailable: {exc}")
-        try:
-            result = self.convert_chain(item)
-            self.assertEqual(result.returncode, 1, result.stderr)
-            self.assertIn("pinned store directory", result.stderr)
-            self.assertNotIn(str(self.project.root), result.stderr)
-            self.assertEqual(self.messages(), [])
-        finally:
-            store_directory.unlink()
-            real_directory.rename(store_directory)
+                self.assertEqual(history_fingerprint(self.project), before_files)
+        corrupt_history_record(self.project, item, 1, record=creation)
 
     def test_chain_conversion_rejects_retirement_before_revision_exhaustion(self):
         item = self.make_item("early-retirement", "Not exhausted", "Stored description")
         self.store.transition(item, expected_rev=1, status="doing", actor="worker",
                               reason="Claimed")
-        directory = self.project.root / "work-items" / item
-        seed = json.loads((directory / "create.json").read_text())["work_item"]
-        last = json.loads((directory / "2.json").read_text())
+        seed = history_record(self.project, item, 1)["work_item"]
+        last = history_record(self.project, item, 2)
+        chain = [seed, last]
         chain_digest = hashlib.sha256(canonical(seed) + b"\n" + canonical(last) + b"\n")
         request = {"id": item, "expected_rev": 2, "status": "dropped",
                    "actor": "worker", "reason": "Retire too soon"}
@@ -1165,13 +1154,12 @@ class WorkConversion(Fixture):
                       "request_sha256": hashlib.sha256(canonical(request)).hexdigest(),
                       "chain_sha256": chain_digest.hexdigest(),
                       "created_at": "2030-01-01T00:00:00+00:00"}
-        write_fixture_json(directory / "retirement.json", retirement)
-        before_files = self.seed_fingerprint()
-
-        result = self.convert_chain(item, "--dry-run")
-        self.assertEqual(result.returncode, 1, result.stderr)
-        self.assertIn("retirement does not bind the exhausted revision", result.stderr)
-        self.assertEqual(self.seed_fingerprint(), before_files)
+        module = load_script()
+        before_files = history_fingerprint(self.project)
+        with self.assertRaisesRegex(module.ConversionError,
+                                    "retirement does not bind the exhausted revision"):
+            module.validate_retirement(retirement, chain, item)
+        self.assertEqual(history_fingerprint(self.project), before_files)
         self.assertEqual(self.messages(), [])
 
     def test_chain_conversion_includes_a_valid_retirement_completion(self):
@@ -1179,17 +1167,8 @@ class WorkConversion(Fixture):
         item = self.make_item("retired", "Retired item", "Stored description")
         self.store.transition(item, expected_rev=1, status="doing", actor="worker",
                               reason="Claimed")
-        directory = self.project.root / "work-items" / item
-        template = json.loads((directory / "2.json").read_text())
-        previous = template
-        for rev in range(3, MAX_REVISIONS):
-            status = "open" if rev % 2 else "doing"
-            record = {**template, "rev": rev, "status": status,
-                      "holder": "worker" if status == "doing" else None,
-                      "transition": {"from": previous["status"], "to": status}}
-            write_fixture_json(directory / f"{rev}.json", record)
-            previous = record
-        self.assertTrue(self.store.audit(repair=True)["repaired"])
+        template = history_record(self.project, item, 2)
+        extend_history(self.store, item, template)
         self.store.transition(item, expected_rev=MAX_REVISIONS - 1, status="doing",
                               actor="worker")
         retired = self.store.transition(item, expected_rev=MAX_REVISIONS, status="dropped",
@@ -1197,7 +1176,7 @@ class WorkConversion(Fixture):
         self.assertEqual((retired["status"], retired["rev"], retired["reason"]),
                          ("dropped", MAX_REVISIONS, reason))
         self.assertTrue(self.store.audit()["consistent"])
-        before_files = self.seed_fingerprint()
+        before_files = history_fingerprint(self.project)
 
         result = self.convert_chain_in_process(item, "--dry-run")
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -1229,7 +1208,7 @@ class WorkConversion(Fixture):
         self.assertEqual(gate.returncode, 0, gate.stderr)
         self.assertEqual(json.loads(gate.stdout), {
             "project": self.project.name, "checked": 1, "matched": True})
-        self.assertEqual(self.seed_fingerprint(), before_files)
+        self.assertEqual(history_fingerprint(self.project), before_files)
 
 
 class InventoryQueryRules(unittest.TestCase):

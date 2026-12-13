@@ -7,7 +7,7 @@ import sys
 from pathlib import Path
 from unittest.mock import patch
 
-from support import Fixture, bind_delivery
+from support import Fixture, bind_delivery, corrupt_history_record, history_record
 from mizu import work_item_resolution
 from mizu.config import load
 from mizu.errors import Denied
@@ -17,6 +17,7 @@ from mizu.message_acks import Source
 from mizu.project import Project
 from mizu.snapshot import PROGRESS_SIGNALS
 from mizu.unit_finish import _progress_record
+from mizu.work_items import HISTORY_RETIREMENT_ORDINAL
 from mizu.work_notices import message_for
 
 DEV = Path(__file__).resolve().parents[1] / "examples/development"
@@ -104,6 +105,15 @@ class ReceiptTests(Fixture):
         self.assertEqual(self.cli("--report", "--item", head["id"])["acknowledgements"],
                          {"worker": {QUEUE: True, "another": False}})
 
+    def test_apply_refuses_unrelated_interrupted_append(self):
+        mid, body = message_for(self.native, QUEUE, self.drop())
+        with patch.object(QueueStore, "_publish", side_effect=OSError("interrupted")):
+            with self.assertRaises(OSError):
+                self.queues.append(QUEUE, {**body, "detail": "other"}, "host", id=mid)
+        before = self.tree()
+        self.cli("--apply", error="awaits recovery")
+        self.assertEqual(self.tree(), before)
+
     def test_preflight_refuses_invalid_receipts_and_conflicts(self):
         head = self.drop()
         self.drop("b")
@@ -139,8 +149,9 @@ class ReceiptTests(Fixture):
 
     def test_unknown_creator_and_sample_bound(self):
         head = self.drop()
-        seed = self.base / "work-items" / head["id"] / "create.json"
-        write_json(seed, dict(kind="imported", work_item=json.loads(seed.read_bytes())["work_item"]))
+        creation = history_record(self.project, head["id"], 1)
+        corrupt_history_record(self.project, head["id"], 1, record={
+            "kind": "imported", "work_item": creation["work_item"]})
         for i in range(11):
             self.drop(str(i))
         role = self.cli("--report")["roles"]["worker"]
@@ -152,13 +163,14 @@ class ReceiptTests(Fixture):
             self.store.transition(seed["id"], expected_rev=1, status="doing", actor="worker")
             head = self.store.transition(seed["id"], expected_rev=2, status="dropped", actor="worker", reason="bye")
             self.receipt(head)
-            path = self.base / "work-items" / head["id"] / "retirement.json"
-            original = path.read_bytes()
-            write_json(path, {**json.loads(original), "chain_sha256": "f" * 64})
+            original = history_record(self.project, head["id"], HISTORY_RETIREMENT_ORDINAL)
+            corrupt_history_record(self.project, head["id"], HISTORY_RETIREMENT_ORDINAL,
+                                   lambda value: {**value, "chain_sha256": "f" * 64})
             before = self.tree()
             self.cli("--apply", error="retirement binding")
             self.assertEqual(self.tree(), before)
-            path.write_bytes(original)
+            corrupt_history_record(self.project, head["id"], HISTORY_RETIREMENT_ORDINAL,
+                                   record=original)
             self.assertEqual(self.cli("--apply")["migrated"]["acknowledgements"], 1)
 
     def test_reopened_completion_receipt_only_archived(self):

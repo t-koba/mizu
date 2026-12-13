@@ -593,6 +593,26 @@ def publish(data: Path, smoke_id: str, report: dict, project: Path | None) -> di
 def _preflight(metadata, root, names, *, require_clean=False):
     """Bound enumeration before store replay (including permanent seed history)."""
     for name in names:
+        if name in ("work-items", "queues/work_history"):
+            # Queue authority: no runtime old history. A legacy directory
+            # fails closed; the durable work_history queue is the only source.
+            if (root / "work-items").exists():
+                raise Denied("Legacy work-items/ directory requires stopped migration")
+            from .work_items import HISTORY_QUEUE, _HISTORY_DECL, history_inventory
+            if require_clean and (root / "queues" / "intent.json").exists():
+                raise Denied("Unrecovered queue operation")
+            inventory = history_inventory(root, {HISTORY_QUEUE: _HISTORY_DECL},
+                                          name_limit=metadata.budgets.entries)
+            metadata.entries += sum(len(ordinals) for ordinals in inventory.values())
+            if inventory:
+                # Queue bodies carry smoke references inside an encoded record
+                # string, so the generic metadata reader cannot see them.
+                # Any history forces full validation instead of the
+                # no-reference fast path; empty history keeps legacy semantics.
+                metadata.has_refs = True
+            if metadata.entries + metadata.count > metadata.budgets.entries:
+                raise LimitExceeded("Smoke reference store entry bound exceeded")
+            continue
         base = root / name
         for path in entries(base, metadata.budgets.entries, optional=True):
             metadata.entries += 1
@@ -624,9 +644,6 @@ def native_owners(metadata: Metadata, root: Path, *, require_clean=False):
     from .work_items import WorkItems
 
     class ReferenceItems(WorkItems):
-        def _read(self, name):
-            return metadata.read(self.root / name)
-
         def _retained_verification(self, verification, code_digest, scope_digest, snapshot_id):
             if isinstance(verification, dict) and isinstance(verification.get("receipt_id"), str):
                 from .acceptance import object_name
@@ -637,11 +654,13 @@ def native_owners(metadata: Metadata, root: Path, *, require_clean=False):
         def get(self, snapshot_id):
             return self.validate_manifest(snapshot_id, metadata.read(self.root / "snapshots" / f"{snapshot_id}.json"))
 
-    _preflight(metadata, root, ("work-items",), require_clean=require_clean)
+    _preflight(metadata, root, ("queues/work_history",), require_clean=require_clean)
     snapshots = ReferenceSnapshots(root, excludes=(), max_file=2**63-1,
                                    max_bytes=2**63-1, max_files=metadata.budgets.entries,
                                    create_dirs=False)
-    store = ReferenceItems(root, snapshots, Ledger(root))
+    from .work_items import HISTORY_QUEUE, _HISTORY_DECL
+    store = ReferenceItems(root, snapshots, Ledger(root),
+                           queues={HISTORY_QUEUE: _HISTORY_DECL})
     for item_id, _, revisions in store._iter_items(recover=False):
         item = None
         retirement = {}
@@ -1220,7 +1239,7 @@ def validate_restored_refs(data: Path, root: Path, *, budgets: Budgets | None = 
     """Caller holds the global lock through publication of the restored root."""
     metadata = Metadata(data, budgets=budgets)
     _owner_provider(metadata, root)  # Native restore accepts only unmarked roots.
-    _preflight(metadata, root, ("work-items",))
+    _preflight(metadata, root, ("queues/work_history",))
     # Importing no smoke references must not change legacy restore semantics
     # (notably identity-only tombstones whose bodies predate archival). Such
     # incomplete state still refuses any later global expiry scan.

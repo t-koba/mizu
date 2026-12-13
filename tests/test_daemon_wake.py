@@ -33,6 +33,8 @@ class DaemonWakeTests(unittest.TestCase):
         self.assertNotEqual(daemon_wake.fingerprint(self.root), baseline)
 
     def test_nested_pause_and_success_event_changes_are_watched(self):
+        self.assertIn("queues/work_history", daemon_wake.WATCHED_DIRS)
+        self.assertNotIn("work-items", daemon_wake.WATCHED_DIRS)
         self.assertIn("health/pauses", daemon_wake.WATCHED_DIRS)
         self.assertIn("health/events", daemon_wake.WATCHED_DIRS)
         self.assertIn("health/events/success", daemon_wake.WATCHED_DIRS)
@@ -165,8 +167,8 @@ class DaemonWakeTests(unittest.TestCase):
         os.utime(directory, ns=(st.st_atime_ns, st.st_mtime_ns + 2_000_000_000))
 
     def test_touch_directory_publishes_portable_hint_and_refuses_symlinks(self):
-        watched = self.root / "work-items"
-        watched.mkdir()
+        watched = self.root / "queues" / "work_history"
+        watched.mkdir(parents=True)
         before = watched.stat().st_mtime_ns
         real_utime = os.utime
 
@@ -181,7 +183,7 @@ class DaemonWakeTests(unittest.TestCase):
         utime.assert_called_once()
         self.assertNotIn("follow_symlinks", utime.call_args.kwargs)
 
-        link = self.root / "work-items-link"
+        link = self.root / "queues-work_history-link"
         try:
             link.symlink_to(watched, target_is_directory=True)
         except OSError:  # Windows may require symlink privilege.
@@ -196,8 +198,8 @@ class DaemonWakeTests(unittest.TestCase):
         self.assertEqual(watched.stat().st_mtime_ns, target_before)
 
     def test_fingerprint_detects_writer_hints_but_not_project_root(self):
-        watched = self.root / "work-items"
-        watched.mkdir()
+        watched = self.root / "queues" / "work_history"
+        watched.mkdir(parents=True)
         stable = daemon_wake.fingerprint(self.root)
         # The project root churns with ledger journal files. Watching it makes
         # the daemon wake itself on every pass, so its mtime must be ignored.

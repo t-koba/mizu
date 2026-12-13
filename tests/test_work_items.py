@@ -1,24 +1,22 @@
 """Internal work-item seeds, append-only CAS, evidence and fail-closed reads."""
 import concurrent.futures
-import contextlib
 import copy
-import dataclasses
-import datetime as dt
 import json
 import os
 import threading
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import patch
 
-from support import Fixture, forget_ledger, history_write_json as write_json
-from mizu import acceptance, work_items as work_items_module
-from mizu.config import MAX_HISTORY_TEMPORARIES
+from support import (Fixture, corrupt_history_body, corrupt_history_record, forget_ledger,
+                     history_message, history_message_path, history_ordinals, history_record,
+                     remove_history_message)
+from support import history_write_json as write_json
 from mizu.errors import Denied, LimitExceeded, SnapshotConflict
 from mizu.fs import PREVIEW_BYTES, canonical
 from mizu.work_items import (
-    MAX_HISTORY_PAGE_BYTES, MAX_OPEN_CURSOR_CHARS, MAX_OPEN_ROW_BYTES,
+    MAX_EVENT_BYTES, MAX_HISTORY_PAGE_BYTES, MAX_OPEN_CURSOR_CHARS, MAX_OPEN_ROW_BYTES,
     MAX_PROJECTION_BYTES, MAX_REVISIONS,
-    WorkItems, _entry_stat, _timestamp_order,
+    WorkItems, _timestamp_order,
 )
 
 
@@ -29,13 +27,11 @@ class WorkItemTests(Fixture):
         self.seed = self.store.create(idempotency_key="bounded", title="Bounded lifecycle",
                                       actor="worker")["record"]["work_item"]
         self.item_id = self.seed["id"]
-        self.seed_path = self.project.root / "work-items" / self.item_id / "create.json"
-        self.directory = self.project.root / "work-items" / self.item_id
         self.serial = 0
 
-    def revision_names(self):
-        """Revision files beside the immutable creation record."""
-        return sorted(p.name for p in self.directory.iterdir() if p.name != "create.json")
+    def ordinals(self):
+        """All slots including the immutable seed."""
+        return history_ordinals(self.project, self.item_id)
 
     def change(self, status="doing", expected_rev=1, **kwargs):
         return self.store.transition(self.item_id, expected_rev=expected_rev, status=status,
@@ -63,17 +59,16 @@ class WorkItemTests(Fixture):
                 self.store.blocked_liveness_readonly, self.store.page_open_for_order)
 
     def test_nonterminal_revision_bumps_watched_directory_mtime(self):
-        watched = self.project.root / "work-items"
+        watched = self.project.root / "queues" / "work_history" / "messages"
         old = watched.stat().st_mtime_ns - 1_000_000_000
         os.utime(watched, ns=(old, old))
         self.assertEqual(self.change("doing")["status"], "doing")
         self.assertGreater(watched.stat().st_mtime_ns, old)
 
-    def test_readonly_page_detects_changed_revision_file(self):
+    def test_readonly_rebuild_detects_changed_revision_message(self):
         self.change("doing")
         self.store.page_open_readonly(limit=100)
-        (self.directory / "2.json").write_text("{")
-        forget_ledger(self.project.root)
+        corrupt_history_record(self.project, self.item_id, 2, raw="{")
         with self.assertRaises(Denied):
             self.store.page_open_readonly(limit=100)
 
@@ -111,7 +106,7 @@ class WorkItemTests(Fixture):
                     self.assertEqual(reader(), result)
         # A rebuild validates the current delivery against its exact manifest.
         forget_ledger(self.project.root)
-        fresh = WorkItems(self.project.root, self.project.snapshots, self.project.ledger)
+        fresh = WorkItems(self.project.root, self.project.snapshots, self.project.ledger, queues=self.project.config.queues)
         with patch.object(fresh.snapshots, "binding", side_effect=Denied("snapshot unavailable")) as get:
             with self.assertRaisesRegex(Denied, "snapshot unavailable"):
                 fresh.page_open_readonly(limit=100)
@@ -122,13 +117,12 @@ class WorkItemTests(Fixture):
                 self.change("done", expected_rev=5, snapshot_id=current_snapshot["id"])
             get.assert_called_once_with(historical["id"])
         self.assertEqual(self.store.get(self.item_id), blocked)
-        self.assertFalse((self.directory / "6.json").exists())
+        self.assertNotIn(6, self.ordinals())
 
     def test_status_projections_still_validate_delivery_and_transition_fields(self):
         self.change("doing")
         self.bind(self.snapshot("valid"))
-        path = self.directory / "3.json"
-        binding = json.loads(path.read_text())
+        binding = history_record(self.project, self.item_id, 3)
         corruptions = [dict(binding, title="Rewritten seed"),
                        dict(binding, transition={"from": "open", "to": "doing"}),
                        dict(binding, unexpected=True)]
@@ -137,8 +131,7 @@ class WorkItemTests(Fixture):
                              ("binding_rev", 2), ("scope_digest", "0" * 64)):
             corruptions.append({**binding, "delivery": {**binding["delivery"], field: value}})
         for index, corrupt in enumerate(corruptions):
-            write_json(path, corrupt)
-            forget_ledger(self.project.root)
+            corrupt_history_record(self.project, self.item_id, 3, record=corrupt)
             for reader in self.status_readers():
                 with self.subTest(corruption=index, reader=reader.__name__):
                     if reader == self.store.blocked_liveness_readonly:
@@ -150,25 +143,23 @@ class WorkItemTests(Fixture):
                         with self.assertRaises(Denied):
                             reader()
         mismatch = {**binding, "delivery": {**binding["delivery"], "code_digest": "0" * 64}}
-        write_json(path, mismatch)
-        forget_ledger(self.project.root)
+        corrupt_history_record(self.project, self.item_id, 3, record=mismatch)
         with self.assertRaisesRegex(Denied, "Delivery does not match its immutable snapshot"):
             self.store.count_open_readonly()
-        write_json(path, binding)
+        corrupt_history_record(self.project, self.item_id, 3, record=binding)
         # The newest transition is checked too, not just the binding revision.
-        write_json(self.directory / "4.json", {**binding, "rev": 4})
-        forget_ledger(self.project.root)
+        latest = self.change("doing", expected_rev=3, scope="Revised", reason="Recheck newest")
+        corrupt_history_record(self.project, self.item_id, 4, record={**latest, "rev": 3})
         with self.assertRaises(Denied):
             self.store.count_open_readonly()
 
-    def test_entry_stat_uses_full_windows_link_metadata(self):
-        entry = Mock(path=r"C:\store\entry", stat=Mock())
-        expected = object()
-        with patch("mizu.work_items.IS_WINDOWS", True), \
-                patch("mizu.work_items.os.stat", return_value=expected) as path_stat:
-            self.assertIs(_entry_stat(entry), expected)
-        path_stat.assert_called_once_with(entry.path, follow_symlinks=False)
-        entry.stat.assert_not_called()
+    def test_history_message_has_expected_queue_envelope(self):
+        from mizu.work_items import HISTORY_QUEUE, history_id
+        message = history_message(self.project, self.item_id, 1)
+        self.assertEqual(message["queue"], HISTORY_QUEUE)
+        self.assertEqual(message["id"], history_id(self.item_id, 1))
+        self.assertEqual(message["author"], "host")
+        self.assertEqual(set(message["body"]), {"item", "ordinal", "record"})
 
     def test_explain_pages_seed_and_terminal_done_evidence(self):
         self.change("doing", reason="Started")
@@ -240,10 +231,9 @@ class WorkItemTests(Fixture):
 
         # A valid-format mismatch in an unselected historical binding does not
         # poison a page that returns later evidence, but is rejected if selected.
-        old_path = self.directory / "3.json"
-        old = json.loads(old_path.read_text())
+        old = history_record(self.project, self.item_id, 3)
         old["delivery"]["code_digest"] = "0" * 64
-        write_json(old_path, old)
+        corrupt_history_record(self.project, self.item_id, 3, record=old)
         with patch.object(self.store.snapshots, "binding", wraps=self.store.snapshots.binding) as get:
             page = self.store.explain(self.item_id, after_rev=3, limit=1)
             self.assertEqual([row["rev"] for row in page["history"]], [4])
@@ -287,10 +277,8 @@ class WorkItemTests(Fixture):
 
         # This final revision lies beyond the retained page. A by-ID read must
         # still replay it and reject the broken chain rather than return a page.
-        final_path = self.directory / "11.json"
-        final_record = json.loads(final_path.read_text())
-        final_record["actor"] = "invalid actor"
-        write_json(final_path, final_record)
+        corrupt_history_record(self.project, self.item_id, 11,
+                               lambda row: {**row, "actor": "invalid actor"})
         with self.assertRaises(Denied):
             self.store.explain(self.item_id, limit=100)
 
@@ -302,12 +290,12 @@ class WorkItemTests(Fixture):
 
     def test_stale_and_invalid_revisions_write_nothing(self):
         self.change()
-        original = (self.directory / "2.json").read_bytes()
+        original = history_message_path(self.project, self.item_id, 2).read_bytes()
         for revision in (1, 0, -1, True, False, 2.0, "2", None):
             with self.subTest(revision=revision), self.assertRaises(Denied):
                 self.change("open", expected_rev=revision)
-        self.assertEqual(self.revision_names(), ["2.json"])
-        self.assertEqual((self.directory / "2.json").read_bytes(), original)
+        self.assertEqual(self.ordinals(), [1, 2])
+        self.assertEqual(history_message_path(self.project, self.item_id, 2).read_bytes(), original)
 
     def test_done_rejects_missing_unpublished_unverified_failed_and_mismatched_evidence(self):
         candidates = [None, "bad", "f" * 64, self.snapshot("valid", publish=False)["id"],
@@ -317,7 +305,7 @@ class WorkItemTests(Fixture):
         for sid in candidates:
             with self.subTest(sid=sid), self.assertRaises(Denied):
                 self.change("done", snapshot_id=sid)
-        self.assertEqual(self.revision_names(), [])
+        self.assertEqual(self.ordinals(), [1])
 
     def test_done_binds_the_published_tree_that_carries_the_delivery(self):
         self.change("doing", reason="Start the work item")
@@ -337,7 +325,7 @@ class WorkItemTests(Fixture):
         with self.assertRaises(Denied):
             self.change("done", expected_rev=2, snapshot_id=snapshot["id"])
         self.assertEqual(self.store.get(self.item_id)["status"], "doing")
-        self.assertEqual(self.revision_names(), ["2.json"])
+        self.assertEqual(self.ordinals(), [1, 2])
 
     def test_done_accepts_an_older_published_snapshot_carrying_the_same_tree(self):
         self.change("doing", reason="Start the work item")
@@ -350,22 +338,21 @@ class WorkItemTests(Fixture):
         self.assertEqual(completed["delivered_tree"], older["code_digest"])
 
     def test_done_refuses_a_closure_without_a_delivery_binding(self):
-        store = WorkItems(self.project.root, self.project.snapshots, self.project.ledger)
+        store = WorkItems(self.project.root, self.project.snapshots, self.project.ledger, queues=self.project.config.queues)
         snapshot = self.snapshot("valid")
         with self.assertRaises(Denied):
             store.transition(self.item_id, expected_rev=1, status="done", actor="worker",
                              snapshot_id=snapshot["id"])
-        self.assertEqual(self.revision_names(), [])
+        self.assertEqual(self.ordinals(), [1])
 
     def test_done_record_must_name_the_tree_its_snapshot_carries(self):
         snapshot = self.snapshot("valid")
         self.change()
         self.bind(snapshot)
         completed = self.change("done", expected_rev=3, snapshot_id=snapshot["id"])
-        path = self.directory / "4.json"
         tampered = copy.deepcopy(completed)
         tampered["delivered_tree"] = "a" * 64
-        write_json(path, tampered)
+        corrupt_history_record(self.project, self.item_id, 4, record=tampered)
         with self.assertRaises(Denied):
             self.store.get(self.item_id)
         # A record written before the claim existed stays readable history.
@@ -373,13 +360,16 @@ class WorkItemTests(Fixture):
         for key in ("delivered_tree", "delivery_schema", "delivery", "verification_scope",
                     "completion_policy", "completion_evidence"):
             del legacy[key]
-        legacy["rev"] = 2
+        corrupt_history_record(self.project, self.item_id, 4, record=completed)
+        seed = self.store.create(idempotency_key="legacy", title=self.seed["title"],
+                                 actor="worker")["record"]["work_item"]
+        legacy.update(id=seed["id"], created_at=seed["created_at"], updated_at=seed["created_at"], rev=2)
         legacy["transition"]["from"] = "open"
-        (self.directory / "3.json").unlink()
-        path.unlink()
-        write_json(self.directory / "2.json", legacy)
-        self.assertIsNone(self.store.get(self.item_id).get("delivered_tree"))
-        row = self.store.page_closed_readonly(limit=10)["items"][0]
+        self.store._append_history(seed["id"], 2, legacy)
+        forget_ledger(self.project.root)
+        self.assertIsNone(self.store.get(seed["id"]).get("delivered_tree"))
+        rows = self.store.page_closed_readonly(limit=10)["items"]
+        row = next(row for row in rows if row["id"] == seed["id"])
         self.assertIsNone(row["delivered_tree"])
 
     def test_done_requires_retained_history_not_just_an_existing_manifest(self):
@@ -389,7 +379,7 @@ class WorkItemTests(Fixture):
         self.assertEqual(self.project.snapshots.get(old["id"]), old)
         with self.assertRaises(Denied):
             self.change("done", snapshot_id=old["id"])
-        self.assertEqual(self.revision_names(), [])
+        self.assertEqual(self.ordinals(), [1])
 
     def test_sibling_snapshot_conflict_preserves_winner_and_done_evidence(self):
         snapshots = self.project.snapshots
@@ -456,21 +446,20 @@ class WorkItemTests(Fixture):
         for status in ("open", "doing", "blocked", "done", "dropped"):
             with self.subTest(status=status), self.assertRaises(Denied):
                 self.change(status, expected_rev=4, reason="Reopen")
-        self.assertEqual(self.revision_names(), ["2.json", "3.json", "4.json"])
+        self.assertEqual(self.ordinals(), [1, 2, 3, 4])
 
     def test_reconstruction_rejects_completion_copy_mismatched_to_snapshot(self):
         snapshot = self.snapshot("valid")
         self.change()
         self.bind(snapshot)
         completed = self.change("done", expected_rev=3, snapshot_id=snapshot["id"])
-        path = self.directory / "4.json"
         tampered = copy.deepcopy(completed)
         tampered["verification"]["code_digest"] = "a" * 64
-        write_json(path, tampered)
+        corrupt_history_record(self.project, self.item_id, 4, record=tampered)
         with self.assertRaises(Denied):
             self.store.get(self.item_id)
         # The actual manifest is also revalidated on reconstruction.
-        write_json(path, completed)
+        corrupt_history_record(self.project, self.item_id, 4, record=completed)
         manifest = self.project.snapshots.root / "snapshots" / f"{snapshot['id']}.json"
         saved = json.loads(manifest.read_bytes())
         for evidence in ({**saved, "summary": "tampered"}, None):
@@ -489,7 +478,7 @@ class WorkItemTests(Fixture):
         for reason in (None, "", " \n", 1):
             with self.subTest(reason=reason), self.assertRaises(Denied):
                 self.change("dropped", reason=reason)
-        self.assertEqual(self.revision_names(), [])
+        self.assertEqual(self.ordinals(), [1])
         dropped = self.change("dropped", reason="Superseded by a smaller goal")
         self.assertIsNone(dropped["holder"])
         self.assertEqual(dropped["reason"], "Superseded by a smaller goal")
@@ -504,12 +493,12 @@ class WorkItemTests(Fixture):
                      {"wait": {"kind": "unknown"}}, {"snapshot_id": self.project.snapshots.get()["id"]}):
             with self.subTest(args=args), self.assertRaises(Denied):
                 self.change(**args)
-        self.assertEqual(self.revision_names(), [])
+        self.assertEqual(self.ordinals(), [1])
 
     def test_oversized_transition_writes_nothing(self):
         with self.assertRaises(LimitExceeded):
             self.change(reason="x" * PREVIEW_BYTES)
-        self.assertEqual(self.revision_names(), [])
+        self.assertEqual(self.ordinals(), [1])
 
     def test_status_shares_one_open_scan_for_open_count_and_blocked_work(self):
         calls = []
@@ -526,46 +515,47 @@ class WorkItemTests(Fixture):
         self.assertTrue(calls[0]["include_open_count"])
         self.assertEqual(status["blocked_work"]["total"], 0)
 
-    def test_history_gap_bad_names_malformed_and_oversized_events_fail_closed(self):
+    def test_history_gap_bad_ordinal_malformed_and_oversized_events_fail_closed(self):
         event = self.change()
-        path = self.directory / "2.json"
         mutations = [{**event, "rev": True}, {**event, "rev": 3}, {**event, "title": "changed"},
                      {**event, "holder": None}, {**event, "transition": {}},
                      {**event, "origin": "changed origin"},
                      {**event, "status": "blocked", "wait": {}}, {"rev": 2}, []]
         for record in mutations:
             with self.subTest(record=record):
-                write_json(path, record)
+                corrupt_history_record(self.project, self.item_id, 2, record=record)
                 with self.assertRaises(Denied):
                     self.store.get(self.item_id)
                 with self.assertRaises(Denied):
                     self.change("open", expected_rev=2)
-        path.write_bytes(b" " * (PREVIEW_BYTES + 1))
-        with self.assertRaises(LimitExceeded):
+        corrupt_history_record(self.project, self.item_id, 2, record={**event, "reason": "x" * MAX_EVENT_BYTES})
+        with self.assertRaises(Denied):
             self.store.get(self.item_id)
-        path.unlink()
-        for name in ("3.json", "257.json", "02.json", "current.json", ".new-temp"):
-            with self.subTest(name=name):
-                write_json(self.directory / name, event)
-                with self.assertRaises(Denied):
-                    self.store.get(self.item_id)
-                (self.directory / name).unlink()
+        corrupt_history_record(self.project, self.item_id, 2, record=event)
+        corrupt_history_body(self.project, self.item_id, 2, lambda body: {**body, "ordinal": 3})
+        with self.assertRaises(Denied):
+            self.store.get(self.item_id)
+        remove_history_message(self.project, self.item_id, 2)
+        with self.assertRaises(Denied):
+            self.change("open", expected_rev=2)
 
     def test_revision_bound_includes_seed(self):
         template = self.change()
-        previous = self.seed
-        for rev in range(2, MAX_REVISIONS + 1):
+        previous = template
+        for rev in range(3, MAX_REVISIONS + 1):
             status = "doing" if rev % 2 == 0 else "open"
             event = {**template, "rev": rev, "status": status,
                      "holder": "worker" if status == "doing" else None,
                      "transition": {"from": previous["status"], "to": status}}
-            write_json(self.directory / f"{rev}.json", event)
+            self.store._append_history(self.item_id, rev, event)
             previous = event
+        forget_ledger(self.project.root)
         self.assertEqual(self.store.get(self.item_id)["rev"], MAX_REVISIONS)
         with self.assertRaises(Denied):
             self.change("open", expected_rev=MAX_REVISIONS)
-        self.assertFalse((self.directory / f"{MAX_REVISIONS + 1}.json").exists())
-        write_json(self.directory / f"{MAX_REVISIONS + 1}.json", template)
+        self.assertNotIn(MAX_REVISIONS + 1, self.ordinals())
+        self.store._append_history(self.item_id, MAX_REVISIONS + 1, template)
+        forget_ledger(self.project.root)
         with self.assertRaises(Denied):
             self.store.get(self.item_id)
 
@@ -575,43 +565,28 @@ class WorkItemTests(Fixture):
         except (OSError, NotImplementedError):
             self.skipTest("Symlink creation unavailable")
 
-    def test_interrupted_orphan_temporary_is_removed_without_promoting_it(self):
-        self.directory.mkdir(parents=True, exist_ok=True)
-        temporary = self.directory / ".new-leftover"
-        temporary.write_bytes(b"incomplete write")
-        forget_ledger(self.project.root)  # Found by a rebuild; a write to the item recovers it too.
-        self.assertEqual(self.store.get(self.item_id), self.seed)
-        self.assertFalse(temporary.exists())
-        self.assertEqual(self.change()["status"], "doing")
+    def test_interrupted_transition_recovers_from_publish_intent(self):
+        intent = self.project.root / "queues/intent.json"
+        with patch("mizu.kernel.QueueStore._publish", side_effect=OSError("interrupted")):
+            with self.assertRaises(OSError):
+                self.change()
+        pending = json.loads(intent.read_bytes())["message"]
+        self.assertEqual(self.store.get(self.item_id), json.loads(pending["body"]["record"]))
+        self.assertFalse(intent.exists())
+        self.assertEqual(self.ordinals(), [1, 2])
 
-    def test_interrupted_post_link_temporary_is_removed_before_read(self):
-        committed = self.change()
-        event_path = self.directory / "2.json"
-        temporary = self.directory / ".new-leftover"
-        try:
-            os.link(event_path, temporary)
-        except (OSError, NotImplementedError):
-            self.skipTest("Hard links unavailable")
-        self.assertEqual(event_path.stat().st_nlink, 2)
-        forget_ledger(self.project.root)
-        self.assertEqual(self.store.get(self.item_id), committed)
-        self.assertFalse(temporary.exists())
-        self.assertEqual(event_path.stat().st_nlink, 1)
-
-    def test_atomic_temporary_symlink_fails_closed(self):
-        self.directory.mkdir(parents=True, exist_ok=True)
-        temporary = self.directory / ".new-leftover"
-        target = self.project.root / "saved-temporary"
+    def test_symlink_intent_fails_closed(self):
+        target = self.project.root / "saved-intent"
         target.write_bytes(b"outside")
-        self.symlink(target, temporary)
+        self.symlink(target, self.project.root / "queues/intent.json")
         forget_ledger(self.project.root)
         with self.assertRaises(Denied):
             self.store.get(self.item_id)
-        self.assertTrue(target.is_file())
+        self.assertEqual(target.read_bytes(), b"outside")
 
     def test_symlink_transition_fails_closed(self):
         self.change()
-        path = self.directory / "2.json"
+        path = history_message_path(self.project, self.item_id, 2)
         target = self.project.root / "saved-transition.json"
         path.rename(target)
         self.symlink(target, path)
@@ -624,7 +599,9 @@ class WorkItemTests(Fixture):
     def test_symlink_history_directory_fails_closed(self):
         target = self.project.root / "other-items"
         target.mkdir()
-        self.symlink(target, self.directory.parent, target_is_directory=True)
+        directory = history_message_path(self.project, self.item_id, 1).parent
+        directory.rename(self.project.root / "saved-messages")
+        self.symlink(target, directory, target_is_directory=True)
         forget_ledger(self.project.root)
         with self.assertRaises(Denied):
             self.store.get(self.item_id)
@@ -662,7 +639,7 @@ class WorkItemTests(Fixture):
         barrier = threading.Barrier(2)
 
         def attempt(actor):
-            store = WorkItems(self.project.root, self.project.snapshots, self.project.ledger)
+            store = WorkItems(self.project.root, self.project.snapshots, self.project.ledger, queues=self.project.config.queues)
             barrier.wait(timeout=5)
             try:
                 return store.transition(self.item_id, expected_rev=1, status="doing", actor=actor)
@@ -674,7 +651,7 @@ class WorkItemTests(Fixture):
         winners = [result for result in results if result is not None]
         self.assertEqual(len(winners), 1)
         self.assertEqual(self.store.get(self.item_id), winners[0])
-        self.assertEqual(self.revision_names(), ["2.json"])
+        self.assertEqual(self.ordinals(), [1, 2])
 
 
     def test_continued_doing_sidecar_is_removed_and_exact(self):
@@ -688,7 +665,7 @@ class WorkItemTests(Fixture):
         self.assertEqual(second["updated_at"], "2031-01-02T00:00:00+00:00")
         sidecar = self.project.root / "work-item-state" / f"{self.item_id}.json"
         self.assertFalse(sidecar.exists())
-        fresh = WorkItems(self.project.root, self.project.snapshots, self.project.ledger)
+        fresh = WorkItems(self.project.root, self.project.snapshots, self.project.ledger, queues=self.project.config.queues)
         page = fresh.page_open_readonly(limit=100)
         row = next(row for row in page["items"] if row["id"] == self.item_id)
         self.assertEqual((row["status"], row["rev"]), ("doing", 3))
@@ -701,7 +678,7 @@ class WorkItemTests(Fixture):
                               reason="Wait for evidence",
                               wait={"kind": "code_change"})
         expected = self.store.get(self.item_id)
-        fresh = WorkItems(self.project.root, self.project.snapshots, self.project.ledger)
+        fresh = WorkItems(self.project.root, self.project.snapshots, self.project.ledger, queues=self.project.config.queues)
         page = fresh.page_open_readonly(limit=100)
         row = next(row for row in page["items"] if row["id"] == self.item_id)
         self.assertEqual((row["status"], row["rev"]), ("blocked", 3))
@@ -723,7 +700,7 @@ class WorkItemTests(Fixture):
         self.change("doing")
         sidecar = self.project.root / "work-item-state" / f"{self.item_id}.json"
         sidecar.unlink(missing_ok=True)
-        fresh = WorkItems(self.project.root, self.project.snapshots, self.project.ledger)
+        fresh = WorkItems(self.project.root, self.project.snapshots, self.project.ledger, queues=self.project.config.queues)
         page = fresh.page_open_readonly(limit=100)
         row = next(row for row in page["items"] if row["id"] == self.item_id)
         self.assertEqual((row["status"], row["rev"]), ("doing", 2))

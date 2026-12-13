@@ -3,7 +3,8 @@
 Pause and stop all writers, back up the project, configure the destination
 queues (see work_notices.toml), then preview with --config CONFIG --project-root
 DATA/projects/NAME. Repeat with --apply and keep stopped until verified. Retry
-interrupted applies unchanged. Only matching current heads inherit receipts;
+interrupted applies unchanged. A temporary work-receipt-append.json binds
+the exact queue operation eligible for recovery before history replay. Only matching current heads inherit receipts;
 work-item-receipts becomes work-item-receipts.backup for audit, never input
 again. Repeat the backfill when adding queues; new lanes start unacknowledged.
 
@@ -31,7 +32,7 @@ from mizu import queue_facts, work_item_resolution, work_item_retirement, work_n
 from mizu.config import load  # noqa: E402
 from mizu.errors import Denied, MizuError  # noqa: E402
 from mizu.fs import (PREVIEW_BYTES, canonical, digest, identifier, lock, rename_exclusive,  # noqa: E402
-                     reuse_owned_locks, safe_read, sync_dir)
+                     reuse_owned_locks, safe_read, sync_dir, write_json)
 from mizu.kernel.queues import MAX_MESSAGE_BYTES, QueueStore  # noqa: E402
 from mizu.message_acks import Source  # noqa: E402
 from mizu.project import Project  # noqa: E402
@@ -69,7 +70,7 @@ def _heads(items, receipts, selected, resolutions):
     if selected is None:
         histories = items._iter_items(recover=False)
     else:
-        histories = [(selected, None, items._history_revisions(selected, recover=False))]
+        histories = [(selected, None, items._history_revisions_locked(selected, recover=False))]
     for key, _, revisions in histories:
         retirement = {}
         roles = ()
@@ -98,26 +99,20 @@ def _exists(queues, queue, mid, body, refs):
     return True
 
 
-def _scan(items, queues, routes, heads, selected, apply):
-    # Only resume an exact interrupted migration append, never an unrelated
-    # mutation. The id pointer itself may still be under construction.
+def _scan(items, queues, routes, heads, selected, apply, marker):
+    # History refuses pending queue mutations. Only recover an append that
+    # this stopped migration already preflighted, never an unrelated intent.
     intent = queues._retention_json("queues/intent.json", "Invalid queue intent", MAX_MESSAGE_BYTES)
     pending = None
     if intent is not None:
         pending = intent.get("message")
         if (not apply or intent.get("kind", "append") != "append" or intent.get("id_generated") is not False
-                or not isinstance(pending, dict) or not {"queue", "id"} <= pending.keys()):
+                or not isinstance(pending, dict) or not {"queue", "id"} <= pending.keys()
+                or pending["queue"] not in (*routes, *(decl.ack_queue for decl in routes.values()))
+                or not _present(marker)
+                or safe_read(items.root, marker.name, PREVIEW_BYTES) != canonical(queues._fingerprint(pending))):
             raise Denied("Queue mutation awaits recovery")
-
-    def exists(queue, mid, body, refs, migrating=True):
-        nonlocal pending
-        if pending is not None and pending["id"] == mid:
-            request = dict(queue=queue, id=mid, body=body, refs=refs, author="host")
-            if not migrating or queues._fingerprint(pending) != queues._fingerprint(request):
-                raise Denied("Conflicting queue intent")
-            pending = None
-            return False
-        return _exists(queues, queue, mid, body, refs)
+        queues._recover()
 
     plan = dict(messages=0, acknowledgements=0)
     messages, acks = [], []
@@ -140,7 +135,10 @@ def _scan(items, queues, routes, heads, selected, apply):
                     roles[actor.removeprefix("role:")]["unknown_routing"] += 1
             routed = notices._messages(items, queues, routes, head, creator)
         for name, (mid, body) in routed.items():
-            present = exists(name, mid, body, [])
+            present = _exists(queues, name, mid, body, [])
+            if pending and pending["id"] == mid and present:
+                plan["messages"] += 1
+                pending = None
             if not present:
                 plan["messages"] += 1
                 if apply:
@@ -152,7 +150,10 @@ def _scan(items, queues, routes, heads, selected, apply):
                 token = source.token(role)
                 receipt = source.body(actor, token)
                 queues._body(queues._decl(decl.ack_queue), receipt)
-                ack = exists(decl.ack_queue, token[:32], receipt, [mid], role in received)
+                ack = _exists(queues, decl.ack_queue, token[:32], receipt, [mid])
+                if pending and pending["id"] == token[:32] and ack and role in received:
+                    plan["acknowledgements"] += 1
+                    pending = None
                 if ack and not present:
                     raise Denied("Acknowledgement without a live work notice")
                 if not ack and role in received:
@@ -253,7 +254,8 @@ def run(project, *, apply=False, report=False, item=None, resolutions=False):
         if resolutions and not report:
             # SnapshotStore.get validates the manifest and progress before use.
             heads = _delivery(heads, items.snapshots.get().get("progress", {}))
-        result, plan, messages, acks = _scan(items, queues, routes, heads, item, apply)
+        marker = root / "work-receipt-append.json"
+        result, plan, messages, acks = _scan(items, queues, routes, heads, item, apply, marker)
         # A fresh project may not have used either store yet. Never create a
         # lock for diagnostics; refuse a concurrent first writer instead.
         for path in absent:
@@ -267,12 +269,21 @@ def run(project, *, apply=False, report=False, item=None, resolutions=False):
             plan["legacy_receipts"] = count
         if not apply:
             return dict(planned=plan, **result)
-        # Native append recovers its journal under the same queue lock.
+
+        def prepare(queue, mid, body, refs):
+            request = dict(queue=queue, id=mid, body=body, refs=refs, author="host")
+            write_json(marker, queues._fingerprint(request))
+
         for name, mid, body in messages:
+            prepare(name, mid, body, [])
             queues.append(name, body, "host", id=mid)
         for source, role, token in acks:
+            prepare(source.ack_queue, token[:32], source.body("role:" + role, token), [source.id])
             if not source.append(queues, role, token):
                 raise Denied("Work notice changed during migration")
+        if _present(marker):
+            marker.unlink()
+            sync_dir(root)
         for name, mid, body in messages:
             if not _exists(queues, name, mid, body, []):
                 raise Denied("Missing migrated notice")

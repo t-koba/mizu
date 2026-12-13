@@ -151,6 +151,17 @@ nothing here specially.
   policies. The `work` queue is a projection until the stage-3 work-item
   lifecycle cutover; `work_lineage` and the four catalog queues remain
   evidence or advisory indexes, never lifecycle authority.
+   The live work-item authority is the durable `queues/work_history` queue
+   (exact `[queues.work_history]` declaration in `config/config.example.toml`
+   and `queues.toml`: host-only, `retain_days = 0`, no replacement; schema
+   `item`/`ordinal`/`record`). A leftover `work-items/` directory is refused;
+   migrate it stopped with `migrate_history.py` (see `docs/operations.md`):
+   pause, back up with the previous release, stop writers, install the exact
+   queue declaration, remove `history_temporaries`, migrate legacy reminders, then preview and `--apply`
+   (`--max-records` default 100000; needs `locks/records.lock`; refuses
+   temporaries). Direct seeds use `work_items_create` (`title`,
+   `idempotency_key`, opaque `origin`); `imported` ordinal-1 records are
+   host-written history produced only by that migration.
 - `convert_work.py` is an operator-run, userland-only procedure with two
   mutually exclusive modes. Inventory mode (`PROJECT [--limit N] [--closed N]`)
   pages through every open and closed work item before appending deterministic
@@ -174,8 +185,9 @@ nothing here specially.
   those tombstones visible. If the plan reuses the old id or exceeds the refs
   bound, keep the existing row: removing it first can expose older state after
   its tombstone expires. This does not replace chain conversion or change
-  authority. Chain mode (`--project-root DIR
-  --item wi_<32hex>`) replays one stored item's creation record, numbered
+  authority. Stage 3 is not complete: `queues/work_history` stays the live
+  authority and the `work` queue stays a projection. Chain mode (`--project-root DIR
+  --item wi_<32hex>`) replays one legacy stopped item's creation record, numbered
   revisions and optional retirement sidecar into declared `item`, `transition`,
   `wait` and `completion` messages,
   carrying full text with no previews or skipped declared fields, including the
@@ -249,7 +261,7 @@ nothing here specially.
   <a id="ownership-handoff"></a>
   **Smoke handoff (isolated development only):** Stop all writers, runners
   and sweeps. Keep the project paused and unarmed and the config stable.
-  Finish native recovery (including work-item temporaries) before proceeding.
+  Finish native recovery before proceeding.
   Use `queues.toml` as shipped for host conversion, `--catalog-coverage` and
   `--smoke-parity`. Install the trusted ownership command above. Then edit
   `[queues.work]` and add `replace` (its implicit default grants the author):
@@ -667,7 +679,7 @@ nothing here specially.
   appending; mixing the two modes' options fails closed.
 - **Native delivery upgrade.** Before opening an upgraded project, follow the
   [stopped migration](../../docs/operations.md#native-delivery-upgrade).
-  Run it before migrating reminders. Native delivery now records only
+  Migrate reminders before importing history. Native delivery now records only
   `snapshot_id`, `code_digest` and `binding_rev`. Queue bindings and proof
   bundles keep `scope_digest` as a fourth field for audit, not authorization.
 - **Native work reminders.** Replace work-item deadline waits with delayed
@@ -690,8 +702,8 @@ nothing here specially.
   item keeps its smoke pins, followed by any new `wait.smoke_refs` in order.
   Malformed pins or a union over 64 distinct IDs stop migration before any
   reminder append or tail rewrite; resolve the pin conflict before retrying.
-  After interruption rerun unchanged: message IDs are idempotent and ledger
-  intents protect tail updates.
+  After interruption rerun unchanged: message IDs are idempotent and the legacy
+  tail is replaced atomically. Run before `migrate_history.py`.
 - `work_action.toml` is an **opt-in rehearsal in a disposable deployment**,
   not a cutover. Never mix its real queue writes (and possible wakes) with
   operational data or conversion. Native work tools remain authoritative;
@@ -1284,7 +1296,7 @@ nothing here specially.
   Other stale transitions fail. Invalid requests and replay failures are denied. Failure, timeout
   or cancellation is not rollback: inspect the exact queue thread before
   retrying; never advance the expected revision blindly.
-- `work_writer.py` is the first live-writer slice. `append_seed(queue, schema,
+- `work_writer.py` is the first live-writer slice over `queues/work_history`. `append_seed(queue, schema,
   actor=..., idempotency_key=..., title=..., ...)` validates a new seed with
   the converter's rules, derives the same actor-scoped item identity as the
   store, omits the host-only `created_at` field from the live event, and

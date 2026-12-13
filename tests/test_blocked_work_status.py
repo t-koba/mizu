@@ -2,8 +2,7 @@
 import json
 
 from support import Fixture
-from mizu.fs import read_json
-from support import history_write_json as write_json
+from support import corrupt_history_record, history_message_path, history_record
 from mizu.runtime import prompt_for
 
 
@@ -19,7 +18,7 @@ class BlockedWorkStatusTests(Fixture):
     def test_absence_is_actionable_without_implicit_transition(self):
         store = self.project.work_items
         blocked = self.block("absent")
-        path = self.project.root / "work-items" / blocked["id"] / "2.json"
+        path = history_message_path(self.project, blocked["id"], 2)
         before = path.read_bytes()
         row = self.view()["items"][0]
         self.assertEqual((row["state"], row["reason"]), ("absent", "no_wait"))
@@ -35,13 +34,12 @@ class BlockedWorkStatusTests(Fixture):
 
     def test_incomplete_ledger_invalidates_whole_projection_without_repair(self):
         blocked = self.block("broken-chain")
-        path = self.project.root / "work-items" / blocked["id"] / "2.json"
-        record = read_json(path)
+        record = history_record(self.project, blocked["id"], 2)
         record["rev"] = 4
-        write_json(path, record)
+        corrupt_history_record(self.project, blocked["id"], 2, record=record)
         view = self.view()
         self.assertEqual(view["diagnostic"], "unreadable")
         self.assertIsNone(view["total"])
         self.assertIsNone(view["truncated"])
         self.assertFalse(view["coverage_complete"])
-        self.assertEqual(read_json(path), record)
+        self.assertEqual(history_record(self.project, blocked["id"], 2), record)

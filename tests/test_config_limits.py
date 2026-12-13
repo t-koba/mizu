@@ -9,7 +9,6 @@ import unittest
 
 from support import Fixture
 from mizu.config import (DEFAULT_PROBE_EXECUTABLE_BYTES, DEFAULT_PROGRESS_OUTCOMES,
-                         MAX_HISTORY_TEMPORARIES,
                          MAX_QUEUE_OBSERVATIONS,
                          MAX_PROJECT_GOAL_BYTES, MAX_CHECK_INPUT_BOUND, TOML_INTEGER_MAX,
                          MAX_STORAGE_RUN_ENTRIES,
@@ -533,25 +532,6 @@ class HostRecordReferenceScanLimitTests(Fixture):
                     self.assertEqual(load(self.file).limits.host_record_reference_scan_entries, int(value))
                 else:
                     with self.assertRaisesRegex(ConfigError, f'limits.{key}'):
-                        load(self.file)
-
-
-class HistoryTemporariesConfigTests(Fixture):
-    def test_default_and_absolute_range(self):
-        self.assertEqual(MAX_HISTORY_TEMPORARIES, 4096)
-        self.assertEqual(Limits().history_temporaries, 64)
-        original = re.sub(r'(?m)^history_temporaries = .*\n', '', self.file.read_text())
-        self.file.write_text(original)
-        self.assertEqual(load(self.file).limits.history_temporaries, 64)
-        for value in ('1', '64', '65', '4096', '0', '-1', '4097',
-                      'true', 'false', '1.5', '"1"', '[]', '{}'):
-            with self.subTest(value=value):
-                self.file.write_text(original.replace(
-                    '\n[limits]\n', f'\n[limits]\nhistory_temporaries = {value}\n'))
-                if value in ('1', '64', '65', '4096'):
-                    self.assertEqual(load(self.file).limits.history_temporaries, int(value))
-                else:
-                    with self.assertRaisesRegex(ConfigError, 'limits.history_temporaries'):
                         load(self.file)
 
 

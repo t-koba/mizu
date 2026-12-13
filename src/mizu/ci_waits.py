@@ -877,7 +877,7 @@ def retire_waiter(store, item, *, replay=False):
             if observed is None or not isinstance(observed[1], str):
                 continue
             if replay:
-                sync_dir(store.root / "work-items" / item["id"])
+                pass  # history is queue-durable; no directory flush
             envelope, computed = observed
             holder, identity = item["holder"], envelope["id"]
             entry = Delivery(holder, identity, computed, _token(holder, identity, computed))

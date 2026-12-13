@@ -37,6 +37,18 @@ class _Items(Domain):
     """Entries are item rows."""
     resumable = True
 
+    def check_source(self, source):
+        source.check_source()
+
+    def witness(self, ledger, key):
+        """A previously indexed revision is a lower bound, never a substitute for replay."""
+        with ledger._connect(create=False) as db:
+            if db is not None and ledger._usable(db, self):
+                found = rows(db, "SELECT rev FROM items WHERE id=?", (key,))
+                if found:
+                    return found[0][0]
+        return 0
+
     def done(self, db) -> set:
         return {row[0] for row in db.execute("SELECT id FROM items")}
 
@@ -45,6 +57,9 @@ class _Items(Domain):
         if kind == "item":
             previous = db.execute(
                 f"SELECT {', '.join(COLUMNS)} FROM items WHERE id=?", (value[0],)).fetchone()
+            if previous and (previous[1] > value[1] or (
+                    previous[1] == value[1] and previous[2] == "dropped" and value[2] != "dropped")):
+                raise Denied("Work-item history lost an indexed revision")
             if previous != tuple(value):
                 db.execute("UPDATE item_changes SET seq=seq+1")
                 db.execute(_INSERT, value)
@@ -52,13 +67,8 @@ class _Items(Domain):
             raise Denied("Invalid work-item index entry")
 
     def replace(self, db, key, entries) -> None:
-        entries = list(entries)
-        if not any(kind == "item" for kind, _ in entries):
-            removed = db.execute("DELETE FROM items WHERE id=?", (key,)).rowcount
-            if removed:
-                # Retained source rows do not normally disappear. If repair
-                # removes one, no old cursor may silently omit that deletion.
-                db.execute("UPDATE item_changes SET token_key=randomblob(32)")
+        if not entries and db.execute("SELECT 1 FROM items WHERE id=?", (key,)).fetchone():
+            raise Denied("Work-item history lost an indexed seed")
         for entry in entries:
             self.put(db, entry)
 
@@ -106,4 +116,4 @@ class _Items(Domain):
 
 
 #: Bump when the derived rows change shape; the next locked use rebuilds them.
-ITEMS = _Items("items", 7, _TABLES)
+ITEMS = _Items("items", 9, _TABLES)

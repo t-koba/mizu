@@ -82,6 +82,17 @@ delivery = {type = "string", max = 1024}
 # canonical wait payload, so the state and its wait cannot be split by a crash.
 wait = {type = "string", max = 32768}
 
+[queues.work_history]   # immutable work-item history; the live authority
+write = ["host"]
+read = ["host"]
+retain_days = 0         # durable; explicit history only, never aged out
+replace = []
+remove = []
+[queues.work_history.schema]
+item = {type = "string", max = 35, required = true}
+ordinal = {type = "integer", min = 1, max = 257, required = true}
+record = {type = "string", max = 131593, required = true}
+
 [queues.work_open_requests] # operator input for Stage-3 blocked-to-open
 write = ["operator"]
 read = ["role:worker", "operator", "host"]

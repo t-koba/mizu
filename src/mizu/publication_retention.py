@@ -276,7 +276,7 @@ def _references(store, policy, candidates):
     """Return IDs that must be retained, or raise ``Uncertain``."""
     from .ledger import Ledger
     from .publication import _check_snapshot_binding, _snapshot_store
-    from .work_items import WorkItems
+    from .work_items import HISTORY_QUEUE, _HISTORY_DECL, WorkItems
     project_root = Path(store.root).parent.parent
     pinned = {candidate["id"] for candidate in candidates if candidate["incoming"]}
     pinned.update(candidate["id"] for candidate in candidates if not candidate["valid"])
@@ -299,7 +299,9 @@ def _references(store, policy, candidates):
                                [candidate["id"] for candidate in candidates]))
 
     wait_keys, anchors, checkers = set(), {}, {}
-    items = WorkItems(project_root, snapshots, Ledger(project_root), publication_evidence=policy)
+    items = WorkItems(project_root, snapshots, Ledger(project_root),
+                      queues={HISTORY_QUEUE: _HISTORY_DECL},
+                      publication_evidence=policy)
     for kind, value in _waits(items, policy):
         if kind == "id":
             pinned.add(value)

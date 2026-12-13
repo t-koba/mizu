@@ -18,8 +18,7 @@ There are no dual formats or converted/adopted runtime variants.
 Transferred (shipped runtime, authoritative):
 
 - Scope: edits no longer constrain delivery or completion. Follow the
-  [stopped upgrade](operations.md#native-delivery-upgrade) before migrating
-  reminders. Only the development queue retains the binding-time scope
+  [stopped upgrade](operations.md#native-delivery-upgrade) including reminders. Only the development queue retains the binding-time scope
   digest as audit provenance.
 - Deadlines: native deadline waits are retired. Stored deadlines are inert
   history, not timers. The [offline migration](../examples/development/README.md)
@@ -46,11 +45,11 @@ Transferred (shipped runtime, authoritative):
   replace progress receipts and the separate proof wake. Admission and dispatch
   still use native wait proof producers.
 
-Next: move the immutable revision log to a declared append-only queue and
-remove directory-based history discovery, writes and recovery. A subscription
-must name the exact revision it depends on: a separate request beside a
-file-backed block would leave two commit points. Keep the ledger as a derived
-index, not a second writer. Then move code-change waits to referring messages,
+- Revision persistence: the host appends seeds, transitions and retirement
+  records to `work_history`. The ledger is a derived index. Native transition
+  validation still applies; the rehearsal `work` queue is not the writer.
+
+Next: move code-change waits to messages referring to exact revisions,
 preserving direct holder resumption as distinct from automatic resolution.
 
 ## Why

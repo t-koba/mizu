@@ -43,10 +43,8 @@ DEFAULT_RESTORE_MEMBER_COUNT = 100000
 MEMBERS = (
     "smoke-ownership.json", "project.toml", "PROJECT.md", "control.json", "current.json", "safe-point.json",
     "snapshots", "objects",
-    "histories", "queues", "work-items", "work-item-receipts", "work-item-receipts.backup",
-    "work-notices-intent.json", "work-item-events-index.json", "work-item-events-heads",
-    # The former single-file name stays allowed so older archives still restore.
-    "work-item-events-heads.json",
+    "histories", "queues", "work-item-receipts", "work-item-receipts.backup",
+    "work-notices-intent.json",
     "shared-records", "shared-record-receipts", "delivery-settlements", "runs", "sessions",
     "evidence", "artifacts", "health", "role-state", "observed", "maintenance", "spool", "selection",
 )
@@ -129,6 +127,8 @@ def backup(project: Project, destination: Path, *, verify: bool = False) -> dict
     # Deliberately exclude project .git/hooks, active sockets/locks, caches and the
     # mutable worktree. A separate sealed snapshot captures uncommitted work.
     with quiescent(project):
+        # Never silently omit pre-conversion records from a queue-only archive.
+        project.work_items.check_source()
         invalid = acceptance.recover_producers(project, include_runs=True)
         if invalid:
             raise Denied('Backup refused: unresolved invalid acceptance producers: ' +
@@ -884,51 +884,64 @@ def _snapshot_ancestry(manifests: dict[str, dict], roots: set[str],
 
 
 def _work_item_references(project: Project):
-    """Pin immutable history, but only project live waits onto receipt ancestry."""
+    """Pin immutable history, but only project live waits onto receipt ancestry.
+
+    Read-only queue replay: no locks, no recovery, no writes. Any corrupt,
+    gapped or unreadable history fails closed into ``skipped`` so reclaim
+    cannot authorize a removal that hides a reference.
+    """
     from .work_item_retirement import project as project_current
+    from .work_items import HISTORY_RETIREMENT_ORDINAL, history_inventory
 
     ids: set[str] = set()
     pending: dict[str, set[str]] = {}
     resolved: dict[str, set[str]] = {}
     skipped: set[Path] = set()
     store = project.work_items
+    queue_path = project.root / "queues" / "work_history"
     try:
-        for path in store.item_paths():
-            try:
-                references = set()
-                retirement = {}
-                current = None
-                for record in store.history(path.name, retirement=retirement):
-                    evidence = (record.get("wait_resolution") or {}).get("evidence", {})
-                    if "snapshot_id" in evidence:
-                        references.add(evidence["snapshot_id"])
-                        if ("publication_id" in evidence and current and current.get("delivery")
-                                and (current.get("wait") or {}).get("kind") == "publication_ci"):
-                            resolved.setdefault(evidence["publication_id"], set()).update(
-                                (current["wait"]["snapshot_id"], current["delivery"]["snapshot_id"]))
-                    wait = record.get("wait") or {}
-                    if wait.get("kind") == "publication_ci":
-                        references.add(wait["snapshot_id"])
-                    if record.get("delivery"):
-                        references.add(record["delivery"]["snapshot_id"])
-                    if record["status"] == "done" and recorded_policy(record) == VERIFIED_SNAPSHOT:
-                        snapshot = _audit_digest(record.get("snapshot_id"))
-                        if snapshot is None:
-                            raise Denied("Invalid completed snapshot reference")
-                        references.add(snapshot)
-                    current = record
-                current = project_current(current, retirement["record"])
-                wait = current.get("wait") or {}
-                if current["status"] in ("blocked", "doing") and wait.get("kind") == "publication_ci":
-                    anchors = pending.setdefault(wait["branch"], set())
-                    anchors.add(wait["snapshot_id"])
-                    if current.get("delivery"):
-                        anchors.add(current["delivery"]["snapshot_id"])
-                ids.update(references)
-            except (Denied, LimitExceeded, OSError, ValueError):
-                skipped.add(path)
-    except (Denied, OSError):
-        skipped.add(project.root / "work-items")
+        inventory = history_inventory(project.root, project.config.queues)
+    except (Denied, LimitExceeded, OSError, ValueError):
+        return ids, pending, resolved, {queue_path}
+    for item_id in sorted(inventory):
+        try:
+            references = set()
+            retirement: dict = {}
+            current = None
+            revisions = set(inventory[item_id]) - {1, HISTORY_RETIREMENT_ORDINAL}
+            for record in store._iter_chain(item_id, history_revisions=revisions,
+                                            retirement=retirement):
+                evidence = (record.get("wait_resolution") or {}).get("evidence", {})
+                if "snapshot_id" in evidence:
+                    references.add(evidence["snapshot_id"])
+                    if ("publication_id" in evidence and current and current.get("delivery")
+                            and (current.get("wait") or {}).get("kind") == "publication_ci"):
+                        resolved.setdefault(evidence["publication_id"], set()).update(
+                            (current["wait"]["snapshot_id"], current["delivery"]["snapshot_id"]))
+                wait = record.get("wait") or {}
+                if wait.get("kind") == "publication_ci":
+                    references.add(wait["snapshot_id"])
+                if record.get("delivery"):
+                    references.add(record["delivery"]["snapshot_id"])
+                if record["status"] == "done" and recorded_policy(record) == VERIFIED_SNAPSHOT:
+                    snapshot = _audit_digest(record.get("snapshot_id"))
+                    if snapshot is None:
+                        raise Denied("Invalid completed snapshot reference")
+                    references.add(snapshot)
+                current = record
+            current = project_current(current, retirement["record"])
+            wait = current.get("wait") or {}
+            if current["status"] in ("blocked", "doing") and wait.get("kind") == "publication_ci":
+                anchors = pending.setdefault(wait["branch"], set())
+                anchors.add(wait["snapshot_id"])
+                if current.get("delivery"):
+                    anchors.add(current["delivery"]["snapshot_id"])
+            ids.update(references)
+        except (Denied, LimitExceeded, OSError, ValueError):
+            skipped.add(queue_path)
+            # A corrupt chain must not contribute partial references, but a
+            # single bad item must not hide the failure either.
+            continue
     return ids, pending, resolved, skipped
 
 

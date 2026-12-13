@@ -2,7 +2,7 @@
 import copy
 from unittest.mock import patch
 
-from support import Fixture, bind_delivery, history_write_json as write_json
+from support import Fixture, bind_delivery, history_message_path
 from mizu.errors import Denied
 from mizu.fs import canonical, digest
 from mizu import object_waits, work_item_resolution as resolution
@@ -37,8 +37,7 @@ class ObjectWaitTests(Fixture):
         blocked = self.block(self.create('waiter'), self.subject(item))
         fake = {**blocked, 'wait': {'kind': 'object_resolved', 'subject': {'type': 'work_item', 'id': 'wi_' + 'f' * 32}}}
         self.assertEqual(self.state(fake), 'impossible')
-        path = self.store.root / 'work-items' / item['id'] / 'create.json'
-        path.write_text('{')
+        history_message_path(self.project, item['id'], 1).write_text('{')
         self.assertEqual(self.state(blocked), 'unknown')
         self.reconcile()
         self.assertEqual(self.store.get(blocked['id']), blocked)
@@ -111,7 +110,7 @@ class ObjectWaitTests(Fixture):
         for rev in range(3, 257):
             exhausted = {**exhausted, 'rev': rev, 'scope': f'Scope {rev}', 'reason': 'Refine scope',
                          'transition': {'from': 'doing', 'to': 'doing'}}
-            write_json(self.store.root / 'work-items' / exhausted['id'] / f'{rev}.json', exhausted)
+            self.store._append_history(exhausted['id'], rev, exhausted)
         self.store.transition(exhausted['id'], expected_rev=256, actor='worker', status='dropped', reason='Retired')
         self.reconcile()
         opened = self.store.get(waiter['id'])

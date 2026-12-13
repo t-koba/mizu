@@ -1,13 +1,14 @@
 """Append-audited work-item store with bounded indexed reads; no scheduling.
 
-Seeds are immutable creation records in ``work-items/<id>/create.json``: a
-``direct`` record created by a role (its ID is bound to the actor and
-idempotency key), or an ``imported`` record written by host tooling. Each
-successful CAS appends one full state under records.lock, never a pointer,
-after replaying and validating the item's whole chain. Current-state reads
-come only from the ledger index (:mod:`mizu.ledger`), which every write
-updates in its critical section; no read replays history. Full-chain
-validation runs at write time, when the index is built from the files, and in
+Seeds are immutable creation records in the durable ``work_history`` queue
+(ordinal 1): a ``direct`` record created by a role (its ID is bound to the
+actor and idempotency key), or an ``imported`` record written by host
+tooling. Each successful CAS appends one full state to ``work_history``
+under records.lock, never a pointer, after replaying and validating the
+item's whole chain. Current-state reads come only from the ledger index
+(:mod:`mizu.ledger`), which every write updates in its critical section; no
+read replays history. Full-chain validation runs at write time, when the
+index is built from the queue, and in
 :meth:`WorkItems.audit`. Hold ages and wait liveness are computed from current
 records on every read. An item's origin is an opaque reference and is never
 interpreted. Retrying a committed CAS requires a re-read. Same-status events
@@ -22,7 +23,6 @@ import datetime as dt
 import hashlib
 import heapq
 import json
-import os
 import re
 import stat
 from pathlib import Path
@@ -34,14 +34,14 @@ from .work_item_waits import (normalize_wait, stored_wait, liveness, blocked_sta
                               blocked_age, ci_wait_identity,
                               visible_to_role)
 from .work_item_resolution import MAX_RESOLUTION_BYTES
-from .config import (DEFAULT_HISTORY_TEMPORARIES, MAX_HISTORY_TEMPORARIES,
-                     CompletionEvidence, PublicationEvidence)
+from .config import CompletionEvidence, PublicationEvidence
 from .completion_evidence import (VERIFIED_SNAPSHOT, HOLDER_ATTESTATION, recorded_policy,
                                   validate_attestation)
 from .errors import Denied, LimitExceeded, MissingPublicationReceipt
 from .fs import (DIGEST, PREVIEW_BYTES, canonical, digest, identifier, lock, now,
-                 safe_read, sync_dir, text_preview, touch_directory, write_json)
-from .platform import IS_WINDOWS
+                 shared_lock, text_preview)
+from .kernel import Queue, QueueField, QueueStore
+from .kernel.queues import MAX_MESSAGE_BYTES
 from .ledger import rows as _rows
 from . import check_job_index
 from .work_item_index import ITEMS
@@ -75,9 +75,164 @@ MAX_HISTORY_PAGE_BYTES = MAX_OPEN_PAGE_BYTES
 MAX_CLOSED_PAGE_ROWS = 100
 MAX_CLOSED_ROW_BYTES = MAX_OPEN_ROW_BYTES
 MAX_CLOSED_PAGE_BYTES = MAX_OPEN_PAGE_BYTES
-_TEMP_NAME = re.compile(r"\.new-[A-Za-z0-9_]{8}\Z")
-_REVISION_NAME = re.compile(r"(?:[2-9]|[1-9][0-9]{1,2})\.json\Z")
-_DECISION_EVENT_NAME = re.compile(r"[0-9a-f]{32}\.json\Z")
+
+HISTORY_QUEUE = "work_history"
+HISTORY_DOMAIN = "work-history-v1"
+HISTORY_RETIREMENT_ORDINAL = 257
+_HISTORY_DECL = Queue(HISTORY_QUEUE, ("host",), ("host",), retain_days=0, replace=(), fields={
+    "item": QueueField("item", "string", required=True, max=35),
+    "ordinal": QueueField("ordinal", "integer", required=True, min=1, max=HISTORY_RETIREMENT_ORDINAL),
+    "record": QueueField("record", "string", required=True, max=MAX_EVENT_BYTES)})
+
+
+def history_id(item_id: str, ordinal: int) -> str:
+    """Deterministic domain-separated queue id for one item and ordinal."""
+    if not isinstance(item_id, str) or ITEM_ID.fullmatch(item_id) is None:
+        raise Denied("Invalid work-item ID")
+    if type(ordinal) is not int or not 1 <= ordinal <= HISTORY_RETIREMENT_ORDINAL:
+        raise Denied("Invalid work-item history ordinal")
+    return digest(canonical([HISTORY_DOMAIN, item_id, ordinal]))[:32]
+
+
+def _history_decl(queues):
+    """Only this immutable host log may back the work-item index."""
+    decl = queues.get(HISTORY_QUEUE)
+    if decl is None:
+        raise Denied("Work history queue is not declared")
+    if decl != _HISTORY_DECL:
+        raise Denied("Queue work_history requires immutable host-only history and the exact history schema")
+    return decl
+
+
+@contextlib.contextmanager
+def _queue_read_stable(root: Path):
+    """Hold the queue lock shared across one read-only history view.
+
+    Writers hold the same file exclusively for the whole append/recover
+    window, so head, id pointers, bodies, refs and the tail guard stay a
+    single committed state. Read-only: never creates lock files and never
+    runs queue recovery; a missing lock file means no writer ever locked.
+    Crashed intents still fail closed via the queue boundary checks.
+    Lock order stays records -> queues -> ledger: locked writers already
+    serialize on records, and this shared scope never holds the ledger file
+    transaction while waiting (Ledger releases it before private replay).
+    """
+    path = root / "locks" / "queues.lock"
+    if _present(path):
+        with shared_lock(path, create=False):
+            yield
+    else:
+        yield
+
+
+def _check_source(root, queues):
+    if _present(root / "work-items"):
+        raise Denied("Legacy work-items/ directory requires stopped migration with migrate_history.py")
+    if HISTORY_QUEUE in queues or _present(root / "queues" / HISTORY_QUEUE):
+        _history_decl(queues)
+    elif _present(root / "queues/intent.json"):
+        # The first durable append intent may precede its queue directory.
+        intent = QueueStore(root, queues)._retention_json(
+            "queues/intent.json", "Corrupt queue operation intent", MAX_MESSAGE_BYTES)
+        if intent and (not isinstance(intent.get("message"), dict)
+                       or intent["message"].get("queue") == HISTORY_QUEUE):
+            raise Denied("Undeclared or malformed pending queue operation")
+
+
+def _predecessors(item_id, ordinal):
+    if ordinal == 1:
+        return []
+    previous = MAX_REVISIONS if ordinal == HISTORY_RETIREMENT_ORDINAL else ordinal - 1
+    return [history_id(item_id, previous)]
+
+
+def _pointer(store, hid):
+    pointer = store._id_pointer(hid)
+    if pointer is None:
+        return None
+    if HISTORY_QUEUE not in store.queues or pointer["queue"] != HISTORY_QUEUE or "removal" in pointer:
+        raise Denied("Unsafe work-item history pointer")
+    return pointer["seq"]
+
+
+def _link(message, hid, seq):
+    body = message["body"]
+    item, ordinal = body.get("item"), body.get("ordinal")
+    if (history_id(item, ordinal) != hid or message["id"] != hid or message["seq"] != seq
+            or message["author"] != "host" or message.get("replaces") or message.get("deliver_at")
+            or message["refs"] != _predecessors(item, ordinal)
+            or set(body) != {"item", "ordinal", "record"} or not isinstance(body["record"], str)):
+        raise Denied("Broken work-item history link")
+    return body
+
+
+def _record(store, item_id, ordinal):
+    hid = history_id(item_id, ordinal)
+    seq = _pointer(store, hid)
+    if seq is None:
+        return None
+    body = _link(store._retained_row(HISTORY_QUEUE, seq), hid, seq)
+    raw = body["record"]
+    try:
+        value = json.loads(raw, parse_constant=_reject_json_constant)
+        encoded = canonical(value)
+    except (ValueError, RecursionError) as exc:
+        raise Denied("Malformed work-item history record") from exc
+    if (body["item"] != item_id or body["ordinal"] != ordinal or not isinstance(value, dict)
+            or len(encoded) > MAX_EVENT_BYTES or encoded.decode() != raw):
+        raise Denied("Invalid or noncanonical work-item history record")
+    return value
+
+
+def history_get(root, queues, item_id: str, ordinal: int):
+    """Read an individual immutable slot, without replay or recovery."""
+    _check_source(root, queues)
+    store = QueueStore(root, queues)
+    record = _record(store, item_id, ordinal)
+    if record is None:
+        if _present(root / "queues/intent.json"):
+            raise Denied("Pending queue operation")
+        for previous in _predecessors(item_id, ordinal):
+            store._check_expected_tail(HISTORY_QUEUE, previous)
+    return record
+
+
+def history_inventory(root, queues, *, name_limit=None) -> dict:
+    """Validate physical coverage and links, leaving record replay to the caller."""
+    _check_source(root, queues)
+    if HISTORY_QUEUE not in queues:
+        return {}
+    return _queue_inventory(QueueStore(root, queues), name_limit=name_limit)
+
+
+def _queue_inventory(store, *, name_limit=None):
+    head, prefix = store._history(HISTORY_QUEUE) or (0, 0)
+    if prefix:
+        raise Denied("Work history cannot be pruned")
+    if name_limit is not None and head > name_limit:
+        raise LimitExceeded("Work-item history scan exceeded its name bound")
+    names = None if name_limit is None else iter(range(name_limit))
+    found = {}
+    count = 0
+    for message in store._retained_rows(HISTORY_QUEUE, head, prefix, names=names):
+        hid = message["id"]
+        body = _link(message, hid, _pointer(store, hid))
+        found.setdefault(body["item"], {})[body["ordinal"]] = message["seq"]
+        count += 1
+    if count != head:
+        raise Denied("Unexplained work-item history gap")
+    for item, slots in found.items():
+        previous = 0
+        ordinals = sorted(slots)
+        for index, ordinal in enumerate(ordinals, 1):
+            expected = HISTORY_RETIREMENT_ORDINAL if index == MAX_REVISIONS + 1 else index
+            if index > MAX_REVISIONS + 1 or ordinal != expected or slots[ordinal] <= previous:
+                raise Denied("Gapped or unordered work-item history")
+            previous = slots[ordinal]
+        found[item] = ordinals
+    return found
+
+
 # One index supplies status, wait kind and holder; the hint pre-scan must
 # seek blocked and held doing CI waits instead of visiting unrelated work.
 _CI_HINT_QUERY = (
@@ -167,34 +322,22 @@ class _ReverseKey:
         return isinstance(other, _ReverseKey) and self.value == other.value
 
 
-def _entry_stat(entry):
-    """Get non-following metadata, including inode/link fields on Windows."""
-    if IS_WINDOWS:
-        # Windows DirEntry.stat() deliberately returns zero for st_dev/ino/nlink.
-        return os.stat(entry.path, follow_symlinks=False)
-    return entry.stat(follow_symlinks=False)
-
-
-def _directory(path: Path) -> bool:
-    """Screen store-owned directories before enumeration or append."""
+def _directory(path) -> bool:
     try:
         info = path.lstat()
     except FileNotFoundError:
         return False
-    if (not stat.S_ISDIR(info.st_mode) or stat.S_ISLNK(info.st_mode)
-            or getattr(info, "st_file_attributes", 0) & 0x400):
-        raise Denied("Unsafe work-item directory")
+    if not stat.S_ISDIR(info.st_mode) or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+        raise Denied("Unsafe record directory")
     return True
 
 
-def _present(path: Path) -> bool:
-    """A directory entry is present even if it is a dangling symlink."""
+def _present(path) -> bool:
     try:
         path.lstat()
     except FileNotFoundError:
         return False
     return True
-
 
 
 class WorkItems:
@@ -203,8 +346,7 @@ class WorkItems:
                  effective_verification_projection=None, writer_roles_lookup=None,
                  ci_wait_settings=None, ci_request_roles=None,
                  publication_evidence: PublicationEvidence | None = None,
-                 completion_evidence: CompletionEvidence | None = None,
-                 history_temporaries: int = DEFAULT_HISTORY_TEMPORARIES):
+                 completion_evidence: CompletionEvidence | None = None):
         self.root, self.snapshots = root, snapshots
         self.writer_roles_lookup = writer_roles_lookup
         self.ci_wait_settings = ci_wait_settings
@@ -221,19 +363,48 @@ class WorkItems:
         # Optional proof+diagnostic callback; legacy proof-only callers keep
         # their existing contract. The selected callback runs once per attempt.
         self.effective_verification_projection = effective_verification_projection
-        if (type(history_temporaries) is not int
-                or not 1 <= history_temporaries <= MAX_HISTORY_TEMPORARIES):
-            raise Denied(f"Work-item history temporary limit must be in [1, {MAX_HISTORY_TEMPORARIES}]")
-        self.history_temporaries = history_temporaries
         self._ledger = ledger
         self._ledger.attach(ITEMS, self)
-
 
     def _hold_projection(self, since: str | None) -> dict:
         """Visibility only; future starts clamp to zero."""
         elapsed = None if since is None else _timestamp_order(now()) - _timestamp_order(since)
         return {"doing_since": since,
                 "doing_age_seconds": None if elapsed is None else max(0, elapsed) // 1_000_000}
+
+    def check_source(self):
+        _check_source(self.root, self.queues)
+
+    def _recover_history(self) -> None:
+        self.check_source()
+        if _present(self.root / "queues/intent.json"):
+            with QueueStore(self.root, self.queues)._locked(migrate=False):
+                pass
+
+    def _history_record(self, item_id: str, ordinal: int):
+        return history_get(self.root, self.queues, item_id, ordinal)
+
+    def _append_history(self, item_id: str, ordinal: int, record: dict) -> None:
+        self.check_source()
+        _history_decl(self.queues)
+        hid = history_id(item_id, ordinal)
+        encoded = canonical(record)
+        if len(encoded) > MAX_EVENT_BYTES:
+            raise LimitExceeded("Work-item event exceeds byte bound")
+        body = {"item": item_id, "ordinal": ordinal, "record": encoded.decode()}
+        store = QueueStore(self.root, self.queues)
+        refs = _predecessors(item_id, ordinal)
+        guard = {}
+        if refs:
+            seq = _pointer(store, refs[0])
+            if seq is None:
+                raise Denied("Missing work-item history predecessor")
+            prev = store._retained_row(HISTORY_QUEUE, seq)
+            _link(prev, refs[0], seq)
+            guard = {"_expected_ref": (HISTORY_QUEUE, digest(canonical(prev["body"])),
+                                       digest(canonical(prev["refs"]))),
+                     "_expected_tail": (HISTORY_QUEUE, refs[0])}
+        store.append(HISTORY_QUEUE, body, actor="host", refs=refs, id=hid, **guard)
 
     def _count_open(self, *, locked: bool) -> int:
         with self._ledger.read("items", locked=locked) as db:
@@ -247,21 +418,6 @@ class WorkItems:
         """Count seeded open/doing/blocked work without taking the lock or writing."""
         return self._count_open(locked=False)
 
-    def _read(self, name: str) -> dict:
-        event = name.startswith("work-items/") and _REVISION_NAME.fullmatch(Path(name).name)
-        raw = safe_read(self.root, name, MAX_EVENT_BYTES if event else PREVIEW_BYTES)
-        try:
-            value = json.loads(raw, parse_constant=_reject_json_constant)
-        except (ValueError, UnicodeError, RecursionError) as exc:
-            if len(raw) > PREVIEW_BYTES:
-                raise LimitExceeded("Work-item event exceeds byte bound") from exc
-            raise Denied("Malformed work-item record") from exc
-        if not isinstance(value, dict):
-            raise Denied("Malformed work-item record")
-        if event and len(raw) > (MAX_EVENT_BYTES if "wait_resolution" in value else PREVIEW_BYTES):
-            raise LimitExceeded("Work-item event exceeds byte bound")
-        return value
-
     @staticmethod
     def _create_id(actor: str, key: str) -> str:
         identifier(actor)
@@ -270,13 +426,11 @@ class WorkItems:
         return "wi_" + hashlib.sha256(canonical(["direct-work-item", actor, key])).hexdigest()[:32]
 
     def _creation_record(self, item_id: str) -> dict | None:
-        """Read and validate one item's immutable creation record, if present."""
-        directory = self.root / "work-items" / item_id
-        if not _directory(directory.parent) or not _directory(directory):
+        record = self._history_record(item_id, 1)
+        if record is None:
+            if self._history_revisions(item_id) is not None:
+                raise Denied("Missing work-item history seed")
             return None
-        if not _present(directory / "create.json"):
-            return None
-        record = self._read(f"work-items/{item_id}/create.json")
         if record.get("kind") == "imported":
             if set(record) != {"kind", "work_item"}:
                 raise Denied("Invalid imported work-item creation record")
@@ -298,65 +452,30 @@ class WorkItems:
 
     def _create_seed(self, item_id: str, title: str, origin, stamp: str, *,
                      description=DESCRIPTION_UNSET, scope=SCOPE_UNSET, smoke_refs=None) -> dict:
-        """Preflight a new immutable seed while the caller holds records.lock.
-
-        Validate an empty safe storage slot and the optional description and
-        scope. Recognized regular orphan temporaries are recovered (removed
-        without promotion) before the emptiness check; any numeric revision
-        history, creation record, unknown entry, or unsafe/ambiguous temporary
-        still fails closed. This does not commit.
-        """
         if smoke_refs is not None:
             validate_refs(smoke_refs)
         seed = make_seed(item_id, title, origin, stamp, description=description, scope=scope,
                          smoke_refs=smoke_refs)
         if smoke_refs is not None:
             require_pairs(self.root, smoke_refs)
-        directory = self.root / "work-items" / item_id
-        if _directory(directory.parent) and _directory(directory):
-            revisions = self._history_revisions(item_id, recover=True)
-            if revisions or _present(directory / "create.json"):
-                raise Denied("Work-item creation has pre-existing history")
         return seed
 
     def _validate_seed_replay(self, seed: dict) -> None:
-        """Validate a committed seed and its chain under records.lock.
-
-        Recognized atomic-write leftovers may be recovered as on normal reads.
-        Valid transitions never alter the immutable creation result.
-        """
         item_id = seed["id"]
-        revisions = self._recover_temporary_writes(item_id)
-        for index, record in enumerate(self._iter_chain(item_id, history_revisions=revisions)):
+        for index, record in enumerate(self._iter_chain(item_id)):
             if index == 0 and record != seed:
                 raise Denied("Conflicting work-item seed replay")
 
     def create(self, *, idempotency_key, title, actor, origin=None,
                description=DESCRIPTION_UNSET, scope=SCOPE_UNSET, smoke_refs=None) -> dict:
-        """Commit one immutable seed; exact retries return the original record.
-
-        Keys are actor-scoped, 1-128 characters. The optional origin,
-        description and scope are part of that immutable request. Caller holds
-        no lock; runtime binds actor.
-        """
         item_id = self._create_id(actor, idempotency_key)
         validate_origin(origin)
         with lock_diagnostics.operation("write"), record_lock(self.root):
             commit = self.committing([item_id])
-            directory = self.root / "work-items" / item_id
-            existing = None
-            if _directory(directory.parent) and _directory(directory):
-                try:
-                    (directory / "create.json").lstat()
-                except FileNotFoundError:
-                    pass
-                else:
-                    # Recover post-link aliases only for an already committed seed.
-                    self._recover_temporary_writes(item_id)
-                    existing = self._creation_record(item_id)
-                    if existing is not None and existing["kind"] != "direct":
-                        raise Denied("Conflicting work-item creation retry")
+            existing = self._creation_record(item_id)
             if existing is not None:
+                if existing.get("kind") != "direct":
+                    raise Denied("Conflicting work-item creation retry")
                 seed = make_seed(item_id, title, origin, existing["work_item"]["created_at"],
                                  description=description, scope=scope, smoke_refs=smoke_refs)
                 record = {"kind": "direct", "actor": actor, "idempotency_key": idempotency_key,
@@ -369,39 +488,21 @@ class WorkItems:
                                      scope=scope, smoke_refs=smoke_refs)
             record = {"kind": "direct", "actor": actor, "idempotency_key": idempotency_key,
                       "work_item": seed}
-            directory.mkdir(parents=True, exist_ok=True)
             with commit:
-                write_json(directory / "create.json", record, exclusive=True)
+                self._append_history(item_id, 1, record)
             return {"record": record, "created": True}
 
-    def item_paths(self, *, name_limit: int | None = None):
-        """Yield unvalidated entries, including unseeded directories."""
-        directory = self.root / "work-items"
-        if not _directory(directory):
-            return
-        with os.scandir(directory) as entries:
-            for count, entry in enumerate(entries, 1):
-                if name_limit is not None and count > name_limit:
-                    raise LimitExceeded("Work-item directory scan exceeded its name bound")
-                yield directory / entry.name
-
-    def _iter_items(self, *, recover: bool, name_limit: int | None = None):
-        """Yield (item id, creation record, validated revisions) for every seeded item."""
-        for path in self.item_paths(name_limit=name_limit):
-            if ITEM_ID.fullmatch(path.name) is None or not _directory(path):
-                raise Denied("Invalid work-item directory entry")
-            revisions = self._history_revisions(path.name, recover=recover)
-            creation = self._creation_record(path.name)
+    def _iter_items(self, *, recover: bool = False, name_limit: int | None = None):
+        if recover:
+            self._recover_history()
+        inventory = history_inventory(self.root, self.queues, name_limit=name_limit)
+        for item_id in sorted(inventory):
+            creation = self._creation_record(item_id)
             if creation is None:
-                # A failed first create can leave only a temporary or empty
-                # directory. Validate/recover it, but never invent a seed.
-                if revisions:
-                    raise Denied("Work-item history has no immutable seed")
-                continue
-            yield path.name, creation, revisions
+                raise Denied("Work-item history has no immutable seed")
+            yield item_id, creation, set(inventory[item_id]) - {1, HISTORY_RETIREMENT_ORDINAL}
 
     def _seed(self, item_id: str) -> dict:
-        """Validate and return an item's immutable seed."""
         if not isinstance(item_id, str) or ITEM_ID.fullmatch(item_id) is None:
             raise Denied("Invalid work-item ID")
         record = self._creation_record(item_id)
@@ -409,115 +510,46 @@ class WorkItems:
             raise Denied("Work item has no immutable seed")
         return record["work_item"]
 
-    def _history_revisions(self, item_id: str, *, recover: bool, require_clean=False) -> set[int] | None:
-        """Validate per-item history names, optionally recovering leftovers.
+    def _history_revisions(self, item_id: str, *, recover: bool = False) -> set[int] | None:
+        """Follow only this chain; a missing pointer must also be a proven tail."""
+        if recover:
+            return self._history_revisions_locked(item_id, recover=True)
+        with _queue_read_stable(self.root):
+            return self._history_revisions_locked(item_id, recover=False)
 
-        Single scan shared by locked and read-only readers. With
-        ``recover=True`` (caller holds records.lock) recognized regular
-        orphan temporaries and post-link aliases are unlinked and the
-        directory synced; with ``recover=False`` they are only validated and
-        ignored, never deleted or synced. A safe orphan (``st_nlink == 1``)
-        is uncommitted, and a post-link alias (``st_nlink == 2``) is accepted
-        only when exactly one regular committed target identifies the same inode.
-        The single fixed retirement sidecar is separate from the unchanged
-        ordinary-name/temporary budget; it never consumes a revision.
-        Anything else, including unsafe temporaries and unexpected names,
-        fails closed. Returns the validated revision set, or None when the
-        item directory is absent. The storage auditor requires a clean directory
-        and refuses even recognized leftovers until a locked read recovers them.
-        """
-        if not isinstance(item_id, str) or ITEM_ID.fullmatch(item_id) is None:
-            raise Denied("Invalid work-item ID")
-        directory = self.root / "work-items" / item_id
-        if not _directory(directory.parent) or not _directory(directory):
-            return None
-        temporary_entries = []
-        revision_inodes = []
-        revisions = set()
-        with os.scandir(directory) as entries:
-            for count, entry in enumerate(entry for entry in entries if entry.name != "retirement.json"):
-                if count >= MAX_REVISIONS + 1:
-                    raise Denied("Work-item directory exceeds recovery bound")
-                if _TEMP_NAME.fullmatch(entry.name):
-                    temporary_entries.append(entry)
-                    continue
-                if entry.name == "create.json":
-                    info = _entry_stat(entry)
-                    if (not stat.S_ISREG(info.st_mode)
-                            or getattr(info, "st_file_attributes", 0) & 0x400):
-                        raise Denied("Unsafe work-item creation record")
-                    revision_inodes.append((info.st_dev, info.st_ino, entry))
-                    continue
-                if len(revisions) >= MAX_REVISIONS - 1:
-                    raise Denied("Work-item history exceeds revision bound")
-                if _REVISION_NAME.fullmatch(entry.name) is None:
-                    raise Denied("Invalid work-item history entry")
-                revision = int(entry.name[:-5])
-                if revision > MAX_REVISIONS:
-                    raise Denied("Work-item history exceeds revision bound")
-                revisions.add(revision)
-                try:
-                    info = _entry_stat(entry)
-                except OSError as exc:
-                    raise Denied("Unstable work-item revision entry") from exc
-                if (stat.S_ISREG(info.st_mode)
-                        and not getattr(info, "st_file_attributes", 0) & 0x400):
-                    revision_inodes.append((info.st_dev, info.st_ino, entry))
-        retirement_path = directory / "retirement.json"
-        try:
-            info = retirement_path.lstat()
-        except FileNotFoundError:
-            pass
+    def _history_revisions_locked(self, item_id: str, *, recover: bool = False) -> set[int] | None:
+        """Follow only this chain; a missing pointer must also be a proven tail."""
+        if recover:
+            self._recover_history()
         else:
-            if (not stat.S_ISREG(info.st_mode)
-                    or getattr(info, "st_file_attributes", 0) & 0x400):
-                raise Denied("Unsafe work-item retirement")
-            revision_inodes.append((info.st_dev, info.st_ino, retirement_path))
-        if require_clean and temporary_entries:
-            raise Denied("Unrecovered work-item temporary")
-        if recover and temporary_entries:
-            self.require_native_writer()
-        removed = False
-        for entry in temporary_entries:
-            try:
-                info = _entry_stat(entry)
-            except FileNotFoundError:
-                continue  # A concurrent writer finished its atomic write.
-            except OSError as exc:
-                raise Denied("Unsafe work-item temporary") from exc
-            if (not stat.S_ISREG(info.st_mode)
-                    or getattr(info, "st_file_attributes", 0) & 0x400):
-                raise Denied("Unsafe work-item temporary")
-            if info.st_nlink == 1:
-                pass  # An uncommitted temporary; never promote it to a revision.
-            elif info.st_nlink == 2:
-                matches = [(dev, ino, revision) for dev, ino, revision in revision_inodes
-                           if dev == info.st_dev and ino == info.st_ino]
-                if len(matches) != 1:
-                    raise Denied("Unrecognized work-item temporary hard link")
-            else:
-                raise Denied("Unrecognized work-item temporary link count")
-            if not recover:
-                continue
-            try:
-                os.unlink(entry.path)
-            except FileNotFoundError:
-                continue
-            removed = True
-        if recover and removed:
-            sync_dir(directory)
+            self.check_source()
+        store = QueueStore(self.root, self.queues)
+        hid = history_id(item_id, 1)
+        head, prefix = store._history(HISTORY_QUEUE) or (0, 0)
+        seq = _pointer(store, hid)
+        witness = ITEMS.witness(self._ledger, item_id)
+        if seq is None:
+            if witness or store._refs_to(hid):
+                raise Denied("Missing work-item history seed")
+            return None
+        revisions = set()
+        if prefix or seq > head:
+            raise Denied("Invalid work-item history boundary")
+        for index in range(2, MAX_REVISIONS + 2):
+            ordinal = index if index <= MAX_REVISIONS else HISTORY_RETIREMENT_ORDINAL
+            successor = history_id(item_id, ordinal)
+            following = _pointer(store, successor)
+            if following is None:
+                break
+            if not seq < following <= head:
+                raise Denied("Unordered work-item history")
+            if ordinal != HISTORY_RETIREMENT_ORDINAL:
+                revisions.add(ordinal)
+            seq, hid = following, successor
+        store._check_expected_tail(HISTORY_QUEUE, hid)
+        if witness > len(revisions) + 1:
+            raise Denied("Work-item history lost an indexed revision")
         return revisions
-
-    def _recover_temporary_writes(self, item_id: str) -> set[int] | None:
-        """Recover atomic-write leftovers and return validated revision names.
-
-        Locked entry point sharing validation with the read-only scan.
-        A regular orphan temporary is uncommitted. On POSIX, a crash after
-        link() can leave a .new-* alias beside its committed revision; remove
-        it only when exactly one regular revision name identifies the same
-        inode. The returned set lets the locked reader reuse this bounded scan.
-        """
-        return self._history_revisions(item_id, recover=True)
 
     def _stored_wait(self, value) -> dict:
         """Validate normalized waits without rebasing stored code-change evidence."""
@@ -758,31 +790,17 @@ class WorkItems:
 
     def _iter_chain(self, item_id: str, *, history_revisions=_HISTORY_UNSET, retirement=None,
                     verify_snapshots: bool = True, superseded_ci=None):
-        """Replay and validate one append-only chain, yielding one record at a time.
-
-        The seed and each revision are immutable full-state records. Callers may
-        retain only the current record or a bounded page; replay itself never
-        materializes the complete history. On exhaustion, validate the terminal
-        sidecar separately; never yield it as an invented revision. Optional
-        retirement collects that validated record and the full chain hash.
-        Optional superseded_ci collects just the prior receipt-pinned waiters;
-        writers may use it only after the replay succeeds in full.
-        Status-only callers may skip superseded delivery snapshot reads, not
-        chain/field validation or the current active binding. Done completion
-        proofs always validate their recorded versioned contract.
-        """
+        if history_revisions is _HISTORY_UNSET:
+            history_revisions = self._history_revisions(item_id)
         current = self._seed(item_id)
         chain_hash = hashlib.sha256()
         chain_hash.update(canonical(current) + b"\n")
         blocked_since = blocked_start(None, current)
         yield current
-        # The auditor uses the same safe scan, without recovery or writes.
-        revisions = (self._history_revisions(item_id, recover=False, require_clean=True)
-                     if history_revisions is _HISTORY_UNSET else history_revisions) or set()
-        if revisions != set(range(2, len(revisions) + 2)):
-            raise Denied("Gapped work-item history")
-        for revision in range(2, len(revisions) + 2):
-            record = self._read(f"work-items/{item_id}/{revision}.json")
+        for ordinal in sorted(history_revisions or ()):
+            record = self._history_record(item_id, ordinal)
+            if record is None:
+                raise Denied("Gapped work-item history")
             self._validate_transition(current, record, verify_snapshots=verify_snapshots,
                                       allow_missing_proof=True)
             blocked_since = blocked_start(blocked_since, record)
@@ -802,20 +820,11 @@ class WorkItems:
 
     def _get(self, item_id: str, *, history_revisions=_HISTORY_UNSET, verify_snapshots: bool = True,
              verify_current_delivery: bool = False) -> dict:
-        """Replay one item's current record from its revision files."""
-        return self._current_hold(item_id, history_revisions=history_revisions,
-                                  verify_snapshots=verify_snapshots,
+        return self._current_hold(item_id, history_revisions=history_revisions, verify_snapshots=verify_snapshots,
                                   verify_current_delivery=verify_current_delivery)[0]
 
     def _current_hold(self, item_id: str, *, history_revisions=_HISTORY_UNSET, verify_snapshots: bool = True,
                       verify_current_delivery: bool = False, blocked_waiter=None, superseded_ci=None) -> tuple:
-        """Replay a chain into (current record, doing start, blocked start).
-
-        The optional waiter receives the current blocked record with its
-        derived start, so a writer cannot hide a stale prior waiter. Optional
-        superseded_ci collects earlier receipt-pinned wait revisions for a
-        transition writer to replay after validating the complete chain.
-        """
         since = None
         blocked_since = None
         current = None
@@ -844,13 +853,13 @@ class WorkItems:
         return (work_item_retirement.project(current, terminal),
                 None if terminal else since, blocked_since)
 
-    # Index source: the only code that turns revision files into index rows.
-
-    def _ledger_row(self, item_id, revisions, *, strict=False) -> tuple:
-        creator = self._creation_record(item_id).get("actor")
+    def _ledger_row(self, item_id, revisions=_HISTORY_UNSET, *, strict=False) -> tuple:
+        creation = self._creation_record(item_id)
+        if creation is None:
+            raise Denied("Work item has no immutable seed")
+        creator = creation.get("actor")
         item, since, blocked_since = self._current_hold(
-            item_id, history_revisions=revisions,
-            verify_snapshots=strict, verify_current_delivery=True)
+            item_id, history_revisions=revisions, verify_snapshots=strict, verify_current_delivery=True)
         origin = item["origin"]
         return (item["id"], item["rev"], item["status"], item["holder"],
                 _timestamp_order(item["created_at"]), _timestamp_order(item["updated_at"]),
@@ -858,30 +867,34 @@ class WorkItems:
                 creator, (item.get("wait") or {}).get("kind"), since, blocked_since,
                 canonical(item).decode())
 
-    def ledger_entries(self, *, recover: bool, skip=frozenset(), strict=False, errors=None):
-        """Yield every index entry, replayed and validated from the files.
+    def ledger_entries(self, *, recover: bool = False, skip=frozenset(), strict=False, errors=None):
+        if recover:
+            self._recover_history()
+            yield from self._ledger_entries_stable(skip=skip, strict=strict, errors=errors)
+        else:
+            with _queue_read_stable(self.root):
+                yield from self._ledger_entries_stable(skip=skip, strict=strict, errors=errors)
 
-        With ``errors`` (a list), an item whose chain fails validation is
-        reported there as ``(item_id, exception)`` instead of aborting.
-        """
-        for item_id, _, revisions in self._iter_items(recover=recover):
+    def _ledger_entries_stable(self, *, skip=frozenset(), strict=False, errors=None):
+        inventory = history_inventory(self.root, self.queues)
+        for item_id in sorted(inventory):
             if item_id in skip:
                 continue
             try:
+                revisions = set(inventory[item_id]) - {1, HISTORY_RETIREMENT_ORDINAL}
                 yield ("item", self._ledger_row(item_id, revisions, strict=strict))
             except (Denied, LimitExceeded) as exc:
                 if errors is None:
                     raise
                 errors.append((item_id, exc))
 
-    def ledger_item(self, item_id: str, hint, *, recover: bool) -> list:
-        """Replay the index entries of one item (none when it has no seed)."""
-        if not isinstance(item_id, str) or ITEM_ID.fullmatch(item_id) is None:
-            raise Denied("Invalid work-item ID")
-        if self._creation_record(item_id) is None:
-            return []
-        revisions = self._history_revisions(item_id, recover=recover)
-        return [("item", self._ledger_row(item_id, revisions))]
+    def ledger_item(self, item_id: str, hint, *, recover: bool = False) -> list:
+        if recover:
+            revisions = self._history_revisions(item_id, recover=True)
+            return [] if revisions is None else [("item", self._ledger_row(item_id, revisions))]
+        with _queue_read_stable(self.root):
+            revisions = self._history_revisions_locked(item_id, recover=False)
+            return [] if revisions is None else [("item", self._ledger_row(item_id, revisions))]
 
     def require_native_writer(self):
         # Selection belongs to retention. Even a broken marker excludes native writes.
@@ -889,14 +902,10 @@ class WorkItems:
             raise Denied("Smoke ownership marker prohibits native work-item writes")
 
     def committing(self, item_ids):
-        """Check ownership before any side effects; enter the intent only at commit.
-
-        Caller holds records.lock from this call through context exit.
-        """
         self.require_native_writer()
+        _history_decl(self.queues)
+        self._recover_history()
         return self._ledger.write("items", item_ids)
-
-    # Current state: every read below comes from the index, never from history.
 
     @staticmethod
     def _decode(raw, since=None, blocked_since=None):
@@ -951,7 +960,6 @@ class WorkItems:
         return self._page_closed_impl(limit=limit, readonly=True, include_items=True)
 
     def history(self, item_id: str, *, retirement=None):
-        """Replay and validate one item's committed chain from its revision files."""
         return self._iter_chain(item_id, retirement=retirement)
 
     def audit(self, *, repair: bool = False) -> dict:
@@ -966,7 +974,7 @@ class WorkItems:
         with lock_diagnostics.operation("write"), record_lock(self.root):
             errors = []
             files = {}
-            for kind, value in self.ledger_entries(recover=False, strict=True, errors=errors):
+            for kind, value in self.ledger_entries(recover=repair, strict=True, errors=errors):
                 if kind != "item":
                     raise Denied("Invalid work-item index entry")
                 files[value[0]] = value
@@ -1027,7 +1035,7 @@ class WorkItems:
             raise Denied("Work-item history limit must be an integer in [1, 100]")
 
         with lock(self.root / "locks" / "records.lock"):
-            history_revisions = self._recover_temporary_writes(item_id)
+            self._recover_history()
             history = []
             history_bytes = 0
             stopped_for_bytes = False
@@ -1040,7 +1048,7 @@ class WorkItems:
             previous = None
             last_transition = None
             retirement = {}
-            for record in self._iter_chain(item_id, history_revisions=history_revisions,
+            for record in self._iter_chain(item_id,
                                           retirement=retirement, verify_snapshots=False):
                 if previous is not None:
                     last_transition = (previous, record)
@@ -1746,8 +1754,7 @@ class WorkItems:
         with record_lock(self.root):
             commit = self.committing([item_id])
             work_notices.recover_locked(self)
-            revisions = self._recover_temporary_writes(item_id)
-            current = self._get(item_id, history_revisions=revisions)
+            current = self._get(item_id)
             if current["rev"] != expected_rev:
                 raise Denied("Work item changed; re-read before reopening")
             if current["status"] != "done":
@@ -1770,9 +1777,7 @@ class WorkItems:
             if len(canonical(record)) > PREVIEW_BYTES:
                 raise LimitExceeded("Work-item event exceeds byte bound")
             with work_notices.committing(self, current, record), commit:
-                write_json(self.root / "work-items" / item_id / f"{record['rev']}.json",
-                           record, exclusive=True)
-            self._publish_wake()
+                self._append_history(item_id, record["rev"], record)
             return record
 
     def transition(self, item_id: str, *, expected_rev, status, actor, reason=None,
@@ -1827,18 +1832,17 @@ class WorkItems:
         with publication, record_lock(self.root):
             commit = self.committing([item_id])
             work_notices.recover_locked(self)
-            history_revisions = self._recover_temporary_writes(item_id)
             if expected_rev == MAX_REVISIONS:
                 if _resolve_wait:
                     raise Denied("Automatic resolution cannot retire an item")
                 return work_item_retirement.retire(
                     self, item_id, commit=commit, expected_rev=expected_rev, status=status, actor=actor, reason=reason,
-                    history_revisions=history_revisions, wait=wait, snapshot_id=snapshot_id,
+                    wait=wait, snapshot_id=snapshot_id,
                     scope=scope, smoke_refs=smoke_refs)
             blocked_waiter = {}
             superseded_ci = []
             current, _, blocked = self._current_hold(
-                item_id, history_revisions=history_revisions, blocked_waiter=blocked_waiter,
+                item_id, blocked_waiter=blocked_waiter,
                 superseded_ci=superseded_ci)
             previous = current
             if blocked is not None:
@@ -2013,15 +2017,8 @@ class WorkItems:
                        if status in work_notices.TERMINALS or "wait_resolution" in record
                        or "wait_resolution" in previous else contextlib.nullcontext())
             with notices, commit:
-                write_json(self.root / "work-items" / item_id / f"{record['rev']}.json",
-                           record, exclusive=True)
+                self._append_history(item_id, record["rev"], record)
             retire_waiter(self, current)
             for waiter in superseded_ci:
                 retire_waiter(self, waiter, replay=True)
-            self._publish_wake()
             return record
-
-    def _publish_wake(self):
-        # Non-authoritative hint for non-recursive directory watches. Admission
-        # and event delivery always read committed state, never metadata.
-        touch_directory(self.root / "work-items")

@@ -12,11 +12,10 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from support import ROOT, Fixture, forget_ledger
+from support import ROOT, Fixture, forget_ledger, history_record
 from mizu import ledger as ledger_module
 from mizu.work_item_index import COLUMNS, ITEMS
 from mizu.errors import Denied
-from mizu.fs import write_json
 from mizu.work_items import MAX_REVISIONS, WorkItems
 
 
@@ -108,10 +107,10 @@ class LedgerTests(Fixture):
                                  actor="reviewer")["record"]["work_item"]
 
     def rebuilt(self):
-        """Rows of a fresh index built from the files, in a separate store."""
+        """Compare incremental rows with a fresh replay of queue history."""
         expected = index_rows(self.project.root)
         forget_ledger(self.project.root)
-        WorkItems(self.project.root, self.project.snapshots, self.project.ledger).count_open()
+        WorkItems(self.project.root, self.project.snapshots, self.project.ledger, queues=self.store.queues).count_open()
         return expected, index_rows(self.project.root)
 
     def test_rebuild_equals_incremental_index_on_random_history(self):
@@ -239,7 +238,7 @@ class LedgerTests(Fixture):
         self.assertEqual(copied_rows, index_rows(self.project.root)[0])
 
     def crash_after_commit(self, item_id, rev):
-        """Kill a real process after its revision file is durable, before the index commit."""
+        """Kill a real process after queue publication, before the index commit."""
         script = f"""
 import os, sys
 from pathlib import Path
@@ -251,8 +250,8 @@ config = load(Path({str(self.file)!r}))
 project = Project(config, {self.project.name!r})
 original = ledger.Ledger._repair
 def crash(self, db, names, *, recover):
-    if db.execute("SELECT 1 FROM intents").fetchone() and os.path.exists(
-            {str(self.project.root / 'work-items' / item_id / f'{rev}.json')!r}):
+    if db.execute("SELECT 1 FROM intents").fetchone() and project.work_items._history_record(
+            {item_id!r}, {rev}):
         os._exit(17)
     return original(self, db, names, recover=recover)
 ledger.Ledger._repair = crash
@@ -261,7 +260,7 @@ project.work_items.transition({item_id!r}, expected_rev={rev - 1}, status="doing
         result = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True)
         self.assertEqual(result.returncode, 17, result.stderr)
 
-    def test_crash_between_file_and_index_commit_is_repaired(self):
+    def test_crash_between_queue_and_index_commit_is_repaired(self):
         item = self.item()
         before = self.store.page_open_readonly()
         self.crash_after_commit(item["id"], 2)
@@ -285,9 +284,9 @@ project.work_items.transition({item_id!r}, expected_rev={rev - 1}, status="doing
         self.assertEqual(incremental[1], [])
         self.assertEqual(incremental, rebuilt)
 
-    def test_failed_write_leaves_index_equal_to_files(self):
+    def test_failed_write_leaves_index_equal_to_queue(self):
         item = self.item()
-        with patch("mizu.work_items.write_json", side_effect=OSError("disk full")):
+        with patch("mizu.kernel.QueueStore._prepare_publish", side_effect=OSError("disk full")):
             with self.assertRaises(OSError):
                 self.store.transition(item["id"], expected_rev=1, status="doing", actor="worker")
         self.assertEqual(index_rows(self.project.root)[1], [])
@@ -315,16 +314,17 @@ for _ in range(12):
 """
         writers = [subprocess.Popen([sys.executable, "-c", script, items[n % 3]["id"], actor])
                    for n, actor in enumerate(("worker", "reviewer", "worker", "searcher"))]
-        observed, errors, done = [], [], threading.Event()
+        observed, errors, done = set(), set(), threading.Event()
 
         def read():
-            store = WorkItems(self.project.root, self.project.snapshots, self.project.ledger)
+            root = self.project.root
+            store = WorkItems(root, self.project.snapshots, ledger_module.Ledger(root), queues=self.store.queues)
             while not done.is_set():
                 try:
                     for row in store.current_items():
-                        observed.append(row)
+                        observed.add(json.dumps(row, sort_keys=True))
                 except Exception as exc:  # pragma: no cover - reported below
-                    errors.append(exc)
+                    errors.add(repr(exc))
 
         readers = [threading.Thread(target=read) for _ in range(2)]
         for reader in readers:
@@ -334,14 +334,16 @@ for _ in range(12):
         done.set()
         for reader in readers:
             reader.join()
-        self.assertEqual(errors, [])
         self.assertTrue(observed)
-        for row in observed:
-            path = self.project.root / "work-items" / row["id"] / f"{row['rev']}.json"
-            committed = json.loads(path.read_text()) if row["rev"] > 1 else self.store.history(row["id"]).__next__()
+        for raw in observed:
+            row = json.loads(raw)
+            committed = history_record(self.project, row["id"], row["rev"])
+            if row["rev"] == 1:
+                committed = committed["work_item"]
             self.assertEqual(row, committed)
         incremental, rebuilt = self.rebuilt()
         self.assertEqual(incremental, rebuilt)
+        self.assertFalse(errors)
 
     def test_reads_never_open_history_or_manifests(self):
         item = self.item()
@@ -359,10 +361,10 @@ for _ in range(12):
             "closed_items": lambda: self.store.closed_items(limit=10),
         }
         refuse = AssertionError("current-state read touched history")
-        with patch.object(self.store, "_read", side_effect=refuse), \
+        with patch.object(self.store, "_history_record", side_effect=refuse), \
                 patch.object(self.store, "_history_revisions", side_effect=refuse), \
                 patch.object(self.project.snapshots, "binding", side_effect=refuse), \
-                patch("mizu.work_items.os.scandir", side_effect=refuse):
+                patch("mizu.work_items.history_inventory", side_effect=refuse):
             for name, reader in readers.items():
                 with self.subTest(reader=name):
                     reader()

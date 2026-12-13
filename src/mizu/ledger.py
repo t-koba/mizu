@@ -1,6 +1,6 @@
 """Transactional current-state index of one project's records.
 
-The record files (for example under ``work-items/``) stay the durable,
+Queue messages and record files stay the durable,
 append-only history; this SQLite database (``ledger.sqlite3`` in the project
 root, WAL journal) is derived from them and is the only source of
 current-state reads. It is split into *domains* (work items, check jobs),
@@ -58,6 +58,9 @@ class Domain:
     def __init__(self, name: str, schema: int, tables: str):
         self.name, self.schema, self.tables = name, schema, tables
         self.table_names = re.findall(r"CREATE TABLE (\w+)", tables)
+
+    def check_source(self, source) -> None:
+        """Check source compatibility even on clean index hits."""
 
     def done(self, db) -> set:
         return set()
@@ -226,6 +229,8 @@ class Ledger:
 
     def rebuild(self, name: str) -> None:
         """Discard and rebuild one domain; caller holds the record lock."""
+        domain, source = self.domains[name]
+        domain.check_source(source)
         with self._connect(create=True) as db:
             db.execute("BEGIN IMMEDIATE")
             if db.execute("SELECT 1 FROM sqlite_master WHERE name='meta'").fetchone():
@@ -259,6 +264,8 @@ class Ledger:
         cursors must refer to persistent positions, never a private repair.
         """
         domains = [self.domains[name][0] for name in names]
+        for domain in domains:
+            domain.check_source(self.domains[domain.name][1])
         with self._connect(create=locked) as db:
             if locked:
                 self._prepare(db, names)
@@ -311,6 +318,8 @@ class Ledger:
         if not keys:
             yield
             return
+        domain, source = self.domains[name]
+        domain.check_source(source)
         with self._connect(create=True) as db:
             self._prepare(db, [name])
             db.execute("BEGIN IMMEDIATE")

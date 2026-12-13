@@ -1025,7 +1025,7 @@ triggers.
   daemon roles get a service with restart policy instead of a timer. Every
   watched role additionally gets a `-event.service` (oneshot,
   `mizu run --event`) plus a `.path` unit with `PathChanged` watches on
-  `decision-history`, `waits`, and the `work-items` parent (terminal heads publish to opt-in notice queues); unscheduled `on_change` roles additionally watch the
+  `queues/work_history`, `waits`, and the queue parent (terminal heads publish to opt-in notice queues); unscheduled `on_change` roles additionally watch the
   published pointer `current.json` (the persisted level state). Every
   unscheduled watched role also gets an `-event.timer` with
   `OnBootSec=<event_poll_seconds>s`,

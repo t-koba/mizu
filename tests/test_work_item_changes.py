@@ -40,7 +40,7 @@ class WorkItemChangesTests(Fixture):
         self.assertTrue(page["has_more"])
         self.assertEqual(page["items"][0]["item"], first)
         self.assertEqual(page, self.page(limit=1))  # Deterministic with no intervening write.
-        restarted = WorkItems(self.project.root, self.project.snapshots, self.project.ledger)
+        restarted = WorkItems(self.project.root, self.project.snapshots, self.project.ledger, queues=self.project.config.queues)
         page = restarted.page_changes_readonly(cursor=page["next_cursor"], limit=1)
         self.assertFalse(page["has_more"])
         self.assertEqual(page["items"][0]["item"], second)
@@ -160,6 +160,10 @@ from mizu.work_item_index import ITEMS
 project = Project(load(Path({str(self.file)!r})), {self.project.name!r})
 original_repair, original_replay = ledger.Ledger._repair, ledger.Ledger._replay
 phase = {phase!r}
+if phase == 'queue':
+    from mizu.kernel import QueueStore
+    # Die after the message is durable but before its predecessor link and pointer.
+    QueueStore._add_ref = lambda *args: os._exit(17)
 def repair(self, db, names, *, recover):
     pending = db.execute("SELECT 1 FROM intents WHERE domain='items'").fetchone()
     if pending and phase == 'source':
@@ -192,7 +196,7 @@ else:
         self.assertEqual(result.returncode, 17, result.stderr)
 
     def test_crash_restart_at_each_commit_boundary(self):
-        for phase in ("intent", "source", "index", "committed"):
+        for phase in ("intent", "queue", "source", "index", "committed"):
             with self.subTest(phase=phase):
                 item = self.item()
                 cursor = self.page()["next_cursor"]
@@ -209,20 +213,23 @@ else:
                     # persistent replay could assign to a different update.
                     with self.assertRaisesRegex(Denied, "awaiting repair"):
                         self.page(cursor=cursor)
+                pending = self.project.root / "queues/intent.json"
+                self.assertEqual(pending.exists(), phase == "queue")
                 recovered = self.store.get(item["id"])
+                self.assertFalse(pending.exists())
                 page = self.page(cursor=cursor)
                 self.assertEqual(recovered["rev"], 1 if phase == "intent" else 2)
                 self.assertEqual([p["item"] for p in page["items"]],
                                  [] if phase == "intent" else [recovered])
                 self.assertEqual(self.page(cursor=page["next_cursor"])["items"], [])
 
-    def test_unexpected_index_removal_invalidates_prior_cursor(self):
+    def test_index_rejects_lost_seed_without_advancing_cursor(self):
         item = self.item()
         cursor = self.page()["next_cursor"]
-        with self.db() as db:
+        with self.db() as db, self.assertRaisesRegex(Denied, "lost an indexed seed"):
             ITEMS.replace(db, item["id"], [])
-        with self.assertRaisesRegex(Denied, "full resync"):
-            self.page(cursor=cursor)
+        self.assertEqual(self.store.get(item["id"]), item)
+        self.assertEqual(self.page(cursor=cursor)["next_cursor"], cursor)
 
     def test_crashed_rebuild_never_issues_temporary_cursors(self):
         first, second = self.item(), self.item()

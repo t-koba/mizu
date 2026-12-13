@@ -2,14 +2,11 @@
 import concurrent.futures
 import copy
 import dataclasses
-import json
-import os
 from unittest.mock import patch
 
-from support import Fixture, bind_delivery, forget_ledger
-from mizu.errors import ConfigError, Denied, LimitExceeded
-from mizu.fs import PREVIEW_BYTES
-from support import history_write_json as write_json
+from support import Fixture, bind_delivery, corrupt_history_record, forget_ledger, history_message_path
+from mizu.errors import ConfigError, Denied
+from mizu.work_items import MAX_EVENT_BYTES
 from mizu.project import Project
 from mizu.protocol import DEFINITIONS, validate
 from mizu.work_item_seed import MAX_ORIGIN_CHARS
@@ -100,56 +97,42 @@ class DirectWorkItemTests(Fixture):
         self.assertGreaterEqual(report["references"]["work_item_snapshots"], 1)
 
     def test_uncertain_post_commit_response_returns_same_seed(self):
-        from mizu import work_items
-        real_write = work_items.write_json
-        def commit_then_fail(path, value, **kwargs):
-            real_write(path, value, **kwargs)
+        publish = self.store._append_history
+        def commit_then_fail(*args):
+            publish(*args)
             raise OSError("Simulated lost response")
-        with patch.object(work_items, "write_json", side_effect=commit_then_fail):
+        with patch.object(self.store, "_append_history", side_effect=commit_then_fail):
             with self.assertRaises(OSError):
                 self.create()
         replay = self.create()
         self.assertFalse(replay["created"])
         self.assertEqual(self.store.page_open()["total"], 1)
 
-    def test_orphan_temporary_is_recovered_and_committed_alias_recovers(self):
-        item_id = self.store._create_id("worker", "stable-key")
-        directory = self.project.root / "work-items" / item_id
-        directory.mkdir(parents=True)
-        temp = directory / ".new-abcdefgh"
-        temp.write_text("Uncommitted")
-        # A crash before commit leaves a recognized orphan; recovery removes it
-        # without promotion so a fresh direct create commits.
-        record = self.create()["record"]
-        self.assertTrue(record)
-        self.assertFalse(temp.exists())
-        self.assertTrue((directory / "create.json").exists())
-        if os.name != "nt":
-            os.link(directory / "create.json", temp)
-            self.assertFalse(self.create()["created"])
-            self.assertFalse(temp.exists())
-        self.assertEqual(self.store.get(item_id), record["work_item"])
+    def test_interrupted_seed_publication_recovers_once(self):
+        intent = self.project.root / "queues/intent.json"
+        with patch("mizu.kernel.QueueStore._publish", side_effect=OSError("interrupted")):
+            with self.assertRaises(OSError):
+                self.create()
+        self.assertTrue(intent.exists())
+        replay = self.create()
+        self.assertFalse(replay["created"])
+        self.assertFalse(intent.exists())
+        seed = replay["record"]["work_item"]
+        self.assertEqual(self.store.get(seed["id"]), seed)
+        self.assertEqual(self.store.page_open()["total"], 1)
 
-    def test_orphan_precommit_directory_validates_temporaries_without_inventing_work(self):
-        item_id = self.store._create_id("worker", "stable-key")
-        directory = self.project.root / "work-items" / item_id
-        directory.mkdir(parents=True)
-        temp = directory / ".new-abcdefgh"
-        temp.write_text("Uncommitted")
+    def test_preintent_failure_does_not_invent_work(self):
+        with patch("mizu.kernel.QueueStore._prepare_publish", side_effect=OSError("interrupted")):
+            with self.assertRaises(OSError):
+                self.create()
         forget_ledger(self.project.root)
         self.assertEqual(self.store.page_open_readonly()["total"], 0)
-        self.assertTrue(temp.exists())
         self.assertEqual(self.store.page_open()["total"], 0)
-        self.assertFalse(temp.exists())
-        (directory / "unknown.json").write_text("{}")
-        forget_ledger(self.project.root)
-        with self.assertRaises(Denied):
-            self.store.page_open_readonly()
+        self.assertTrue(self.create()["created"])
 
     def test_malformed_creation_and_history_records_fail_closed(self):
         record = self.create()["record"]
         item_id = record["work_item"]["id"]
-        path = self.project.root / "work-items" / item_id / "create.json"
         mutations = []
         for key, value in (("actor", "other"), ("idempotency_key", "conflict"), ("kind", "unknown")):
             changed = copy.deepcopy(record)
@@ -162,24 +145,24 @@ class DirectWorkItemTests(Fixture):
         changed["extra"] = 1
         mutations.append(changed)
         for changed in mutations:
-            write_json(path, changed)
+            corrupt_history_record(self.project, item_id, 1, record=changed)
             for read in (lambda: self.store.get(item_id), self.store.page_open,
                          self.store.page_closed_readonly, lambda: self.create()):
                 with self.subTest(changed=changed), self.assertRaises(Denied):
                     read()
-        path.write_bytes(b"x" * (PREVIEW_BYTES + 1))
-        with self.assertRaises(LimitExceeded):
+        corrupt_history_record(self.project, item_id, 1, record={**record, "x": "x" * MAX_EVENT_BYTES})
+        with self.assertRaises(Denied):
             self.store.get(item_id)
-        write_json(path, record)
+        corrupt_history_record(self.project, item_id, 1, record=record)
         doing = self.store.transition(item_id, expected_rev=1, status="doing", actor="worker")
         doing["origin"] = {"work_item_id": "wi_" + "f" * 32, "rev": 1}
-        write_json(path.parent / "2.json", doing)
+        corrupt_history_record(self.project, item_id, 2, record=doing)
         with self.assertRaises(Denied):
             self.store.get(item_id)
 
     def test_unsafe_direct_seed_paths_and_records_fail_closed(self):
         item_id = self.create()["record"]["work_item"]["id"]
-        path = self.project.root / "work-items" / item_id / "create.json"
+        path = history_message_path(self.project, item_id, 1)
         target = self.project.root / "copy.json"
         path.rename(target)
         try:

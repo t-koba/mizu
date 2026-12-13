@@ -9,6 +9,7 @@ from support import Fixture
 from mizu import acceptance, smoke_retention
 from mizu.errors import Denied
 from mizu.fs import canonical, digest, lock
+from support import corrupt_history_record, history_message_path, history_ordinals, remove_history_message
 from support import history_write_json as write_json
 
 
@@ -140,7 +141,7 @@ class RetainedDeliveryTests(Fixture):
         snapshot = self.snapshot()
         self.bind(snapshot)
         dropped = self.step("dropped", reason="Mistaken disposition")
-        path = self.project.root / "work-items" / self.item["id"] / f'{dropped["rev"]}.json'
+        path = history_message_path(self.project, self.item["id"], dropped["rev"])
         original = path.read_bytes()
         for status in ("doing", "open", "blocked", "dropped"):
             with self.subTest(status=status), self.assertRaises(Denied):
@@ -169,19 +170,18 @@ class RetainedDeliveryTests(Fixture):
         snapshot = self.snapshot()
         binding = self.bind(snapshot)
         completed = self.step("done", snapshot_id=snapshot["id"])
-        base = self.project.root / "work-items" / self.item["id"]
         for key in ("delivery", "delivery_schema"):
             changed = copy.deepcopy(completed)
             changed.pop(key)
-            write_json(base / f'{completed["rev"]}.json', changed)
+            corrupt_history_record(self.project, self.item["id"], completed["rev"], record=changed)
             with self.subTest(key=key), self.assertRaises(Denied):
                 self.store.get(self.item["id"])
-        write_json(base / f'{completed["rev"]}.json', completed)
+        corrupt_history_record(self.project, self.item["id"], completed["rev"], record=completed)
         changed = copy.deepcopy(binding)
         changed.pop("delivery")
         changed.pop("delivery_schema")
         changed.pop("verification_scope")
-        write_json(base / f'{binding["rev"]}.json', changed)
+        corrupt_history_record(self.project, self.item["id"], binding["rev"], record=changed)
         with self.assertRaises(Denied):
             self.store.get(self.item["id"])
 
@@ -267,20 +267,19 @@ class RetainedDeliveryTests(Fixture):
         reference, bound = self.receipt(snapshot)
         with patch("mizu.acceptance._current_scope", return_value=bound):
             completed = self.step("done", snapshot_id=snapshot["id"])
-        path = self.project.root / "work-items" / self.item["id"] / f'{completed["rev"]}.json'
         for field, value in (("code_digest", "a" * 64), ("receipt_id", "b" * 64),
                              ("passed", False), ("source", "other")):
             changed = copy.deepcopy(completed)
             changed["verification"][field] = value
-            write_json(path, changed)
+            corrupt_history_record(self.project, self.item["id"], completed["rev"], record=changed)
             with self.subTest(field=field), self.assertRaises((Denied, OSError)):
                 self.store.get(self.item["id"])
         changed = copy.deepcopy(completed)
         changed["verification_scope"] = digest(canonical({**bound, "commands": ["other"]}))
-        write_json(path, changed)
+        corrupt_history_record(self.project, self.item["id"], completed["rev"], record=changed)
         with self.assertRaises(Denied):
             self.store.get(self.item["id"])
-        write_json(path, completed)
+        corrupt_history_record(self.project, self.item["id"], completed["rev"], record=completed)
         receipt_path = self.project.root / "evidence/acceptance/local" / (reference["receipt_id"] + ".json")
         receipt_path.write_bytes(b"{not json")
         with self.assertRaises(Denied):
@@ -299,16 +298,20 @@ class RetainedDeliveryTests(Fixture):
         self.assertEqual(self.store.get(seed["id"]), self.item)
         # Pre-schema closures could first state a scope at completion. Preserve
         # that exact historical interpretation, without allowing new writes.
+        # Legacy chains never wrote binding revisions; emulate one with a fresh
+        # two-slot chain instead of deleting tail queue messages.
+        legacy_seed = self.store.create(actor="worker", idempotency_key="unscoped-legacy",
+                                        title="No scope")["record"]["work_item"]
+        self.store.transition(legacy_seed["id"], expected_rev=1, status="doing", actor="worker")
         legacy = copy.deepcopy(self.item)
+        legacy["id"] = legacy_seed["id"]
         for field in ("delivery_schema", "delivery", "verification_scope"):
-            legacy.pop(field)
+            legacy.pop(field, None)
         legacy.update(rev=2, scope="Historical initial scope", reason="Original scope",
                       transition={"from": "open", "to": "done"})
-        base = self.project.root / "work-items" / seed["id"]
-        (base / "3.json").unlink()
-        (base / "4.json").unlink()
-        write_json(base / "2.json", legacy)
-        self.assertEqual(self.store.get(seed["id"]), legacy)
+        corrupt_history_record(self.project, legacy_seed["id"], 2, record=legacy)
+        self.assertEqual(history_ordinals(self.project, legacy_seed["id"]), [1, 2])
+        self.assertEqual(self.store.get(legacy_seed["id"]), legacy)
 
     def test_binding_and_completion_revalidate_exact_manifest(self):
         snapshot = self.snapshot()

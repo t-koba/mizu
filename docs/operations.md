@@ -171,15 +171,11 @@ mizu cleanup demo
 - `current.json`, `histories/`: 最新の確定状態を指すアトミックなポインタと不変の公開履歴 ★
 - `snapshots/`, `objects/`: 不変なスナップショットマニフェストとコンテンツオブジェクト ★
 - `queues/`: 宣言済みキューのメッセージ、読み取りカーソル、受領記録 ★
-- `work-items/`, `work-item-receipts/`, `shared-records/`,
+- `queues/work_history`: durable immutable work-item history; the live authority ★ (exact `[queues.work_history]` declaration, host-only, `retain_days = 0`)
+- `work-items.archive`: renamed legacy `work-items/` source after stopped migration (not backed up; keep separately until upgrade verification)
+- `work-item-receipts/`, `shared-records/`,
   `shared-record-receipts/`, `delivery-settlements/`, `selection/`: 作業項目とその受領・
   共有記録、実行時の配送決済、選択状態 ★
-- `work-item-events-index.json`, `work-item-events-heads/`: 終端イベントの未配信行と
-  役割ごとの受領カウンタ・最新10件サンプル、および項目ごとの現行終端ヘッドの索引 ★。端末遷移と
-  受領書き込み時に records.lock の下で更新され、読み取りはこの索引だけを参照します。
-  旧形式の `work-item-events-heads.json` を含むバックアップも復元できます。
-  旧データに索引が無い場合は、最初の端末書き込みまたは受領が validate 済みの履歴から
-  一度だけ再構築します。再構築までの読み取りは fail closed です。
 - `runs/`, `sessions/`: タスク実行記録とセッションログ ★
 - `role-state/`: 各役割の現行研究状態の JSON レコード ★（role lock と `.new-*` 一時ファイルは除外。安全に読める不正 JSON は raw のまま保存し、復元後も `unavailable` として扱います）
 - `evidence/`: 不変な公開ID・dispatch marker、receipt-pinned CI wait の結果・ack、および `acceptance/` の正規化済み acceptance receipt（stdout/stderr と command log 本文は含まない） ★
@@ -471,39 +467,61 @@ mizu storage demo --apply                   # 未参照マニフェストと孤�
 
 ### Upgrading data from older deployments
 
-The current product has no migration commands: there is no `migrate-records`
-or `migrate-work-items` subcommand, and no `--legacy` inventory or
-`reconcile-legacy` option.
+The product ships no `migrate-records` or `migrate-work-items` subcommand. Stopped work-history migration is the userland example `examples/development/migrate_history.py` below; there is no `--legacy` inventory or `reconcile-legacy` option.
 
 Role-to-role information lives in declared
-[queues](kernel.md#queues), and work items are immutable records under
-`work-items/`. Nothing converts old flat shared-record files or legacy
+[queues](kernel.md#queues), and work items are immutable records in
+`queues/work_history`. Nothing converts old flat shared-record files or legacy
 resolution sidecars, and no runtime diagnostic tells an operator to run a
-migration command.
+migration command besides the stopped work-history migration below.
+
+### Work-history queue upgrade
+
+Live work-item history is the durable `queues/work_history` queue. A leftover
+`work-items/` directory is refused at runtime (`Legacy work-items/ directory
+requires stopped migration with migrate_history.py`). Migrate stopped, in order,
+with storage-backup safety; Stage 3 (`work` queue cutover) is not complete, so
+`work_history` stays authoritative after this step.
+
+1. Pause with the previous release, back up project data and configuration with
+   that release (`mizu backup` covers `queues/` including `queues/work_history`
+   plus the legacy `work-items/` source), then stop all writers. Keep writers
+   stopped until verification finishes.
+2. Install the exact `[queues.work_history]` declaration from
+   `config/config.example.toml` and remove any `limits.history_temporaries`
+   setting. Any deviation is refused as `Queue work_history requires immutable
+   host-only history and the exact history schema`.
+3. For legacy deadline waits, [migrate reminders](../examples/development/README.md)
+   now, before the queue becomes authoritative. Do not run the reminder tool
+   once history conversion has started.
+4. For projects with `work-items/`, preview, then apply (retry unchanged after interruption, including after the
+   rename to `work-items.archive`):
+
+```sh
+python3 examples/development/migrate_history.py --config config.toml --project-root DATA/projects/NAME
+python3 examples/development/migrate_history.py --config config.toml --project-root DATA/projects/NAME --apply
+```
+
+`--max-records` bounds the scan (default 100000). The tool needs the existing
+`locks/records.lock` and refuses unknown or temporary files. Staged validation
+replays the scope migration (`migrate_scope.Preview`), checks the destination
+is a resumable exact prefix of legacy history, verifies the full queue before
+renaming `work-items/` to `work-items.archive`, and rebuilds the derived
+`ledger.sqlite3` index from the queue (the ledger is backup-excluded and
+rebuilt automatically).
 
 ### Native delivery upgrade
 
-Before opening a project with the new release, pause it with the previous
-release, stop all writers and back up project data and configuration. Keep
-writers stopped until verification finishes. First [move the retired
-`work_items_doing` settings](#active-work-holds-and-review-age) into policy.
-Run these commands from the new release for each project, substituting its
-configuration file and data directory:
+The history conversion above also removes `delivery.scope_digest`, updates
+object-resolution proofs and retirement hashes and preserves scope text,
+snapshots and acceptance receipts. Require `verified: true` before proceeding.
+On failure keep the project stopped and resolve the inconsistency or restore
+with the previous release. Keep the archive separately until the upgrade and
+a new backup are verified; it is not a live source or part of the new backup.
 
-```sh
-python3 examples/development/migrate_scope.py --config config.toml --project-root DATA/projects/NAME
-python3 examples/development/migrate_scope.py --config config.toml --project-root DATA/projects/NAME --apply
-```
-
-Review the first command's plan before applying it. The migration validates
-history, removes `delivery.scope_digest`, updates affected object-resolution
-proofs and retirement hashes and checks the rebuilt index. It preserves
-scope text, snapshots and acceptance receipts. It does not rewrite queue
-messages. If interrupted, rerun unchanged. On validation failure keep the
-project stopped and resolve the reported inconsistency or restore the backup.
-Require `verified: true` before [migrating reminders](../examples/development/README.md)
-then [backfilling terminal notices](configuration.md#terminal-notice-upgrade)
-for subscribers. Complete the following check before restarting.
+Move retired `work_items_doing` settings into [policy](#active-work-holds-and-review-age),
+[backfill terminal notices](configuration.md#terminal-notice-upgrade) and
+complete the following check before restarting.
 
 ### Wait-resolution delivery upgrade
 
@@ -566,8 +584,8 @@ python3 examples/development/convert_work.py \
 
 `DIR` is the managed project root (`data/projects/<name>` under the selected
 config); its directory name is the project name used for the public queue CLI.
-The procedure reads `DIR/work-items/<id>/create.json`, the numbered revision
-files in ascending order and `retirement.json` if present. It emits one
+The procedure reads the chain from `work_history`, not the legacy archive.
+It emits one
 declared message per event: the creation becomes `kind=item`, every numbered
 revision `kind=transition`, every record carrying a wait also `kind=wait` (the
 full wait object is the declared `body` string), every done or dropped revision
@@ -673,13 +691,16 @@ actions on a paused project; no model role can perform them.
 ### Re-seed work items that were seeded from decisions
 
 The stage-2 deletion removed decisions, but thousands of deployed work items
-were originally seeded from them and have no `work-items/<id>/create.json`.
-An operator can give such an item its immutable seed once, while the project
-is paused, by writing that file directly in the `imported` shape. Product
+were originally seeded from them. Live seeds are ordinal-1 records in
+`queues/work_history`, never hand-written `work-items/` files: a `direct` seed
+is created through `work_items_create` (`title`, `idempotency_key`, optional
+opaque `origin` of at most 512 characters, `description`/`scope`/`smoke_refs`),
+and an `imported` seed (`kind: "imported"`) is host-written queue history
+produced only by stopped `migrate_history.py`. Product
 readers then validate and replay the seed exactly like any other; the origin
 is opaque and is never interpreted.
 
-`work-items/<id>/create.json` for an imported seed contains exactly two keys:
+An imported ordinal-1 queue body contains exactly two keys:
 `kind` (the literal string `imported`) and `work_item` (the revision-1 seed).
 The seed carries `id`, `title`, `origin`, `status`, `rev`, `holder`,
 `created_at`, and `updated_at`, and may additionally carry `description`,
@@ -691,7 +712,7 @@ of at most 512 characters or the small JSON object already stored on the
 legacy item. A seed with a `wait` has `status: "blocked"`; without one it has
 `status: "open"`.
 
-Full example — `work-items/wi_0123456789abcdef0123456789abcdef/create.json`
+Full example — ordinal-1 `record` body for `item: wi_0123456789abcdef0123456789abcdef, ordinal: 1`
 for a converted decision-seeded item whose wait kind was retired:
 
 ```json
@@ -711,8 +732,7 @@ for a converted decision-seeded item whose wait kind was retired:
 }
 ```
 
-Write the file exclusively (it must not already exist), then rebuild the
-derived index with `mizu work-items PROJECT --audit --repair`. A conflicting
+Do not write `work-items/` files or queue messages by hand; `migrate_history.py` appends the staged body and the derived ledger index is rebuilt from the queue. A conflicting
 `id`, an unexpected field, a non-null holder, a `rev` other than 1, a wrong
 status for the presence of a wait, or a malformed timestamp is refused. The
 opaque origin keeps the old reference for provenance only; it creates no
@@ -1435,8 +1455,8 @@ ordinary chains cannot be retired again. Unfinished scope still needs an explici
 The existing transition capability and runtime-bound actor authorize this
 operation; there is no caller-supplied actor or new grant. Under the same
 transition locks, the store fully validates the seed, every ordinary revision
-and retained delivery/verification evidence before exclusively atomically
-writing the single `work-items/<id>/retirement.json`. Its schema is exactly:
+and retained delivery/verification evidence before appending ordinal 257 to
+`queues/work_history` (the retirement record). Its schema is exactly:
 `schema: 1`, `request`, `request_sha256`, `chain_sha256`, `created_at`.
 `request` contains exactly `id`, `expected_rev`, `status`, `actor`, `reason`;
 reason is trimmed before binding. Request identity is SHA-256 of canonical JSON.
@@ -1453,8 +1473,7 @@ uncertain response return the original terminal state without rewriting it.
 Different reasons/actors, stale revisions, malformed/gapped/unsafe histories,
 wrong-chain or unsafe sidecars fail closed. No direct JSON repair is supported.
 Read-only scans and storage audits validate without recovery/writes; only locked
-reads recover recognized atomic-write temporaries, including aliases of the
-committed retirement target. The fixed sidecar consumes no ordinary revision.
+reads recover an interrupted queue append through the queue intent. The fixed sidecar consumes no ordinary revision.
 
 The current projection has `status: dropped`, no holder/wait/doing age, and the
 same ordinary `rev: 256`; scope, origin, description, delivery and historical

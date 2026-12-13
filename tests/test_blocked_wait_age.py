@@ -6,8 +6,7 @@ from unittest.mock import patch
 
 from support import external_wait, Fixture
 from mizu.errors import Denied
-from mizu.fs import read_json
-from support import history_write_json as write_json
+from support import corrupt_history_record, history_record
 from mizu.runtime import prompt_for, prompt_delta_for
 from mizu.work_items import WorkItems
 
@@ -144,21 +143,18 @@ class BlockedWaitAgeTests(Fixture):
         with clock(1):
             item = self.change(item, "doing")
         # Emulate an entirely pre-field history, leaving the old sidecar stale.
-        directory = self.project.root / "work-items" / item["id"]
         for rev in (2, 3):
-            path = directory / f"{rev}.json"
-            record = read_json(path)
+            record = history_record(self.project, item["id"], rev)
             record.pop("blocked_since")
-            write_json(path, record)
-        fresh = WorkItems(self.project.root, self.project.snapshots, self.project.ledger)
+            corrupt_history_record(self.project, item["id"], rev, record=record)
+        fresh = WorkItems(self.project.root, self.project.snapshots, self.project.ledger, queues=self.project.config.queues)
         self.store = fresh
         self.assertNotIn("blocked_since", fresh.get(item["id"]))
         self.assertEqual(fresh.projection(item["id"])["blocked_since"], start)
         with clock(2):
             item = self.change(item, "blocked", wait=CODE)
             self.assertEqual(item["blocked_since"], start)
-        path = directory / f"{item['rev']}.json"
-        write_json(path, {**item, "blocked_since": item["updated_at"]})
+        corrupt_history_record(self.project, item["id"], item["rev"], record={**item, "blocked_since": item["updated_at"]})
         with self.assertRaises(Denied):
             fresh.get(item["id"])
         self.assertFalse(fresh.blocked_liveness_readonly()["coverage_complete"])

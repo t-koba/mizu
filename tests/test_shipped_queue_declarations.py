@@ -9,7 +9,7 @@ import support  # noqa: F401  (puts src on the path)
 from mizu.kernel import parse_queues
 
 ROOT = Path(__file__).resolve().parents[1]
-NAMES = {"proposals", "questions", "notices", "work", "worker_resolutions", "resolution_acks"}
+NAMES = {"proposals", "questions", "notices", "work", "work_history", "worker_resolutions", "resolution_acks"}
 
 
 def declarations(path):
@@ -30,6 +30,28 @@ class ShippedQueueDeclarations(unittest.TestCase):
         # Questions are threads: the operator may answer, with no wake list.
         self.assertEqual(shipped["questions"], example["questions"])
         self.assertEqual(shipped["worker_resolutions"], example["worker_resolutions"])
+        self.assertEqual(shipped["work_history"], example["work_history"])
+        history = shipped["work_history"]
+        self.assertEqual(history.write, ("host",))
+        self.assertEqual(history.read, ("host",))
+        self.assertEqual(history.wake, ())
+        self.assertEqual(history.retain_days, 0)
+        self.assertIsNone(history.retain_last)
+        self.assertEqual(history.replace, ())
+        self.assertEqual(history.remove, ())
+        self.assertFalse(history.until_ack)
+        self.assertIsNone(history.ack_queue)
+        self.assertEqual(set(history.fields), {"item", "ordinal", "record"})
+        self.assertEqual(history.fields["item"].type, "string")
+        self.assertTrue(history.fields["item"].required)
+        self.assertEqual(history.fields["item"].max, 35)
+        self.assertEqual(history.fields["ordinal"].type, "integer")
+        self.assertTrue(history.fields["ordinal"].required)
+        self.assertEqual(history.fields["ordinal"].min, 1)
+        self.assertEqual(history.fields["ordinal"].max, 257)
+        self.assertEqual(history.fields["record"].type, "string")
+        self.assertTrue(history.fields["record"].required)
+        self.assertEqual(history.fields["record"].max, 131593)
         self.assertEqual(shipped["resolution_acks"], example["resolution_acks"])
         # The development example adds continued only to userland work policy.
         self.assertEqual(shipped["work"].fields["status"].values,

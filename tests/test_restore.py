@@ -482,7 +482,13 @@ class RestoreTests(Fixture):
             tar.addfile(info, None if kind else io.BytesIO(b'bad'))
         return archive
 
-    def test_terminal_archive_roundtrips_and_legacy_member_is_allowed(self):
+    def test_backup_refuses_unconverted_history(self):
+        self.project.set_control(paused=True)
+        (self.project.root / "work-items").mkdir()
+        with self.assertRaisesRegex(Denied, "migrate_history"):
+            backup(self.project, self.root / "incomplete.tar.gz")
+
+    def test_terminal_archive_roundtrips_and_rejects_legacy_history(self):
         store = self.project.work_items
         item = store.create(idempotency_key="restore-head", title="Terminal head",
                             actor="worker")["record"]["work_item"]
@@ -490,7 +496,7 @@ class RestoreTests(Fixture):
                          reason="Terminal head roundtrip")
         # Historical stopped-migration receipts stay retained members even
         # though no consumer reads them; live terminal state round-trips via
-        # the work-items directory itself.
+        # the durable work_history queue itself. No runtime old history.
         self.project.set_control(paused=True)
         member = "work-item-receipts.backup/worker/old.json"
         evidence = self.project.root / member
@@ -500,20 +506,24 @@ class RestoreTests(Fixture):
         backup(self.project, archive, verify=True)
         with tarfile.open(archive, "r:gz") as saved:
             names = set(saved.getnames())
-        self.assertIn("work-items", names)
+        self.assertIn("queues/work_history", names)
+        self.assertNotIn("work-items", names)
         restore(self.config, "restored", archive)
         restored = Project(self.config, "restored")
         self.assertEqual((restored.root / member).read_bytes(), b"archived")
         self.assertEqual(restored.work_items.get(item["id"])["status"], "dropped")
-
-        legacy = self.root / "legacy-heads.tar.gz"
-        old_heads = canonical({"schema": 1, "heads": {item["id"]: {"id": item["id"]}}})
-        with tarfile.open(legacy, "w:gz") as saved:
-            info = tarfile.TarInfo("work-item-events-heads.json")
-            info.size = len(old_heads)
-            saved.addfile(info, io.BytesIO(old_heads))
-        self.assertEqual(storage.validate_backup_archive(legacy),
-                         {"members": 1, "bytes": len(old_heads)})
+        # Queue authority: legacy file-history members are no longer backed up
+        # or restored; archives containing them fail closed.
+        for legacy_name in ("work-items", "work-item-events-heads.json",
+                            "work-item-events-heads", "work-item-events-index.json"):
+            legacy = self.root / "legacy-heads.tar.gz"
+            old_heads = canonical({"schema": 1, "heads": {item["id"]: {"id": item["id"]}}})
+            with tarfile.open(legacy, "w:gz") as saved:
+                info = tarfile.TarInfo(legacy_name)
+                info.size = len(old_heads)
+                saved.addfile(info, io.BytesIO(old_heads))
+            with self.assertRaises(Denied):
+                storage.validate_backup_archive(legacy)
 
     def test_refuses_traversal(self):
         with self.assertRaises(Denied):

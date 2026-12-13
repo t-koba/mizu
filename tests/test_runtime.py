@@ -9,6 +9,7 @@ from mizu.budget import Budget
 from mizu.config import load
 from mizu.errors import Busy, Cancelled, ConfigError, Denied, LimitExceeded, ProtocolError
 from mizu.fs import canonical, digest, lock, mkdir, read_json
+from support import corrupt_history_record, history_ordinals, history_record
 from support import history_write_json as write_json
 from mizu.project import Project, initialize
 from mizu.scoped_pause import is_paused, read_pauses
@@ -266,8 +267,7 @@ class ContextTests(Fixture):
         with self.assertRaisesRegex(Denied, "re-read"):
             ctx.handle("work_items_transition", {"id": item["id"], "expected_rev": 1,
                                                   "status": "blocked"})
-        directory = self.project.root / "work-items" / item["id"]
-        self.assertEqual(sorted(path.name for path in directory.iterdir()), ["2.json", "create.json"])
+        self.assertEqual(history_ordinals(self.project, item["id"]), [1, 2])
         self.assertEqual(self.project.work_items.get(item["id"])["rev"], 2)
 
     def test_work_items_transition_denial_and_consult_delegate_exclusion(self):
@@ -282,7 +282,7 @@ class ContextTests(Fixture):
         with self.assertRaisesRegex(Denied, "no capability: work_items_transition"):
             ctx.handle("work_items_transition", {"id": item["id"], "expected_rev": 1,
                                                   "status": "doing"})
-        self.assertFalse((self.project.root / "work-items" / item["id"] / "2.json").exists())
+        self.assertNotIn(2, history_ordinals(self.project, item["id"]))
         self.assertIn("work_items_transition", CONSULT_FORBIDDEN)
         self.assertIn("work_items_transition", DELEGATE_FORBIDDEN)
         consult = self.config.roles["consult"]
@@ -507,7 +507,8 @@ class EngineTests(Fixture):
         driver = ScriptDriver(attempt)
         self.assertEqual(Engine(self.config, driver=driver).run(self.project, "worker")["status"], "completed")
         self.assertEqual(len(driver.calls), 1)
-        self.assertFalse((self.project.root / "work-items").exists())
+        from mizu.work_items import history_inventory as _history_inventory
+        self.assertEqual(_history_inventory(self.project.root, self.project.work_items.queues), {})
 
     def test_complete_work_unit_publishes(self):
         old = self.project.snapshots.get()["id"]

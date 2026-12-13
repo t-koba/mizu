@@ -11,16 +11,15 @@ import unittest
 from unittest.mock import patch
 
 import support  # noqa: F401
-from support import Fixture, ROOT, ScriptDriver, history_write_json
+from support import (Fixture, ROOT, ScriptDriver, corrupt_history_record,
+                     history_message_path, history_ordinals, history_record)
 from mizu import cli, dispatch_evidence, queue_facts, unit_finish
 from mizu.errors import Denied, ProtocolError
-from mizu.fs import write_json
 from mizu.kernel import parse_queues
 from mizu.project import Project
 from mizu.role_admission import should_run
 from mizu.runtime import Engine
 from mizu.work_item_seed import make_seed
-from mizu.work_items import WorkItems
 
 QUEUES = {
     "notes": {
@@ -1032,15 +1031,17 @@ class ImportedWorkTests(Fixture):
         self.assertTrue(store.audit()["consistent"])
 
     def test_imported_seed_with_legacy_origin_and_inert_wait_opens_by_operator(self):
-        item_id = "wi_" + "c" * 32
+        store = self.project.work_items
+        created = store.create(idempotency_key="converted-work", title="Converted work",
+                               actor="worker")["record"]["work_item"]
+        item_id = created["id"]
         seed = make_seed(item_id, "Converted work", {"insight_id": "abc", "rev": 2},
                          "2026-01-01T00:00:00+00:00")
         seed.update(status="blocked", wait={"kind": "retired_kind", "target": "abc"})
-        directory = self.project.root / "work-items" / item_id
-        directory.mkdir(parents=True)
-        write_json(directory / "create.json", {"kind": "imported", "work_item": seed}, exclusive=True)
-        store = WorkItems(self.project.root, self.project.snapshots, self.project.ledger)
-        store._ledger.rebuild("items")
+        corrupt_history_record(self.project, item_id, 1,
+                               record={"kind": "imported", "work_item": seed})
+        self.assertEqual(history_ordinals(self.project, item_id), [1])
+        self.assertTrue(history_message_path(self.project, item_id, 1).exists())
         item = store.current(item_id)
         self.assertEqual((item["status"], item["origin"]), ("blocked", {"insight_id": "abc", "rev": 2}))
         from mizu.work_item_waits import liveness
@@ -1052,9 +1053,13 @@ class ImportedWorkTests(Fixture):
         self.assertEqual(store.audit()["consistent"], True)
 
     def test_documented_imported_create_json_is_accepted_and_reopened(self):
-        # This is the exact create.json documented in docs/operations.md for a
+        # This is the exact imported record documented in docs/operations.md for a
         # converted decision-seeded item whose wait kind was removed.
-        item_id = "wi_0123456789abcdef0123456789abcdef"
+        store = self.project.work_items
+        documented = store.create(idempotency_key="documented-import",
+                                  title="Finish the retained work",
+                                  actor="worker")["record"]["work_item"]
+        item_id = documented["id"]
         document = {
             "kind": "imported",
             "work_item": {
@@ -1069,11 +1074,9 @@ class ImportedWorkTests(Fixture):
                 "updated_at": "2026-01-01T00:00:00+00:00",
             },
         }
-        directory = self.project.root / "work-items" / item_id
-        directory.mkdir(parents=True)
-        write_json(directory / "create.json", document, exclusive=True)
-        store = WorkItems(self.project.root, self.project.snapshots, self.project.ledger)
-        store._ledger.rebuild("items")
+        corrupt_history_record(self.project, item_id, 1, record=document)
+        self.assertEqual(history_ordinals(self.project, item_id), [1])
+        self.assertTrue(history_message_path(self.project, item_id, 1).exists())
         item = store.current(item_id)
         self.assertEqual(item["status"], "blocked")
         self.assertEqual(item["origin"], {"insight_id": "7f3a91c2d4e6", "rev": 2})
@@ -1094,16 +1097,18 @@ class ImportedWorkTests(Fixture):
         # record. Those subjects were retired, so the stored wait must stay
         # bounded inert history that audits and reopens by operator CAS, while
         # live work-item object waits remain strictly validated.
-        from mizu.fs import read_json
         for subject_type in ("insight", "record"):
-            item_id = "wi_" + ("a" if subject_type == "insight" else "b") * 32
+            created = store.create(idempotency_key=f"retired-{subject_type}",
+                                   title="Retired object wait",
+                                   actor="worker")["record"]["work_item"]
+            item_id = created["id"]
             seed = make_seed(item_id, "Retired object wait", {"insight_id": "7f3a91c2d4e6", "rev": 2},
                              "2026-01-01T00:00:00+00:00")
             seed.update(status="blocked",
                         wait={"kind": "object_resolved", "subject": {"type": subject_type, "id": "legacy"}})
-            directory = self.project.root / "work-items" / item_id
-            directory.mkdir(parents=True)
-            write_json(directory / "create.json", {"kind": "imported", "work_item": seed}, exclusive=True)
+            corrupt_history_record(self.project, item_id, 1,
+                                   record={"kind": "imported", "work_item": seed})
+            self.assertEqual(history_ordinals(self.project, item_id), [1])
             store._ledger.rebuild("items")
             current = store.current(item_id)
             self.assertEqual(liveness(store, current["wait"], None)["reason"], "unsupported_wait")
@@ -1118,15 +1123,16 @@ class ImportedWorkTests(Fixture):
 
         # A later blocked revision carrying a retired object wait stays replayable
         # and reopenable, not reported as a corrupt chain.
-        item_id = "wi_" + "c" * 32
         target = store.create(idempotency_key="target", title="Target", actor="worker")["record"]["work_item"]
         waiter = store.create(idempotency_key="waiter", title="Waiter", actor="worker")["record"]["work_item"]
         store.transition(waiter["id"], expected_rev=1, status="blocked", actor="worker",
                          wait={"kind": "object_resolved", "subject": {"type": "work_item", "id": target["id"]}})
-        revision_path = self.project.root / "work-items" / waiter["id"] / "2.json"
-        revision = read_json(revision_path)
-        revision["wait"] = {"kind": "object_resolved", "subject": {"type": "record", "id": target["id"]}}
-        history_write_json(revision_path, revision)
+        record = history_record(self.project, waiter["id"], 2)
+        corrupt_history_record(
+            self.project, waiter["id"], 2,
+            record={**record, "wait": {"kind": "object_resolved",
+                                       "subject": {"type": "record", "id": target["id"]}}})
+        self.assertEqual(history_ordinals(self.project, waiter["id"]), [1, 2])
         store._ledger.rebuild("items")
         current = store.current(waiter["id"])
         self.assertEqual((current["rev"], current["status"]), (2, "blocked"))

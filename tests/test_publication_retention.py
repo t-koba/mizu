@@ -501,6 +501,31 @@ class CollectionTests(RetentionFixture):
             page = store.matching([pinned["publication_id"]], not_before=dt.date(2026, 3, 1))
         self.assertEqual(page, {"items": [identity], "incomplete": False})
 
+    def test_queue_message_damage_pins_history_candidates_without_old_history(self):
+        # Queue authority: real retained message damage pins history-named
+        # receipts instead of retiring them; no legacy file history exists.
+        self.policy = PublicationEvidence(record_limit=10)
+        exact = self.record(1)
+        item = self.block("queue-damage", {
+            "kind": "ci", "publication_id": exact["publication_id"], "checks": ["unit"]})
+        from mizu.work_items import history_id
+        from mizu.kernel import QueueStore
+        from mizu.work_items import HISTORY_QUEUE, _HISTORY_DECL
+        qstore = QueueStore(self.root, {HISTORY_QUEUE: _HISTORY_DECL})
+        seq = qstore._id_pointer(history_id(item["id"], 1))["seq"]
+        message_path = (self.root / "queues" / "work_history" / "messages"
+                        / f"{seq:020d}.json")
+        raw = message_path.read_bytes()
+        message_path.write_bytes(b"{corrupt")
+        try:
+            unrelated = self.record(2)
+            # Damaged history cannot prove non-reference, so the unrelated
+            # receipt stays pinned alongside the incoming and newest.
+            self.assertIn(unrelated["publication_id"], self.ids())
+            self.assertIn(exact["publication_id"], self.ids())
+        finally:
+            message_path.write_bytes(raw)
+
     def test_ended_ci_wait_keeps_its_receipt_while_unrelated_receipts_retire(self):
         self.policy = PublicationEvidence(record_limit=10)
         exact = self.record(1)

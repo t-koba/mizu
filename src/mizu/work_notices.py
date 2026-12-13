@@ -292,6 +292,7 @@ def recover(store):
 def recover_locked(store):
     if not _pending(store):
         return
+    store._recover_history()
     raw = safe_read(store.root, INTENT_NAME, INTENT_MAX_BYTES)
     try:
         intent = json.loads(raw)
@@ -302,10 +303,9 @@ def recover_locked(store):
     except (ValueError, TypeError, RecursionError) as exc:
         raise Denied("Malformed work-notice intent") from exc
     item_id = intent["id"]
-    revisions = store._recover_temporary_writes(item_id)
     retirement = {}
     previous = current = None
-    for record in store._iter_chain(item_id, history_revisions=revisions, retirement=retirement):
+    for record in store._iter_chain(item_id, retirement=retirement):
         previous, current = current, record
     if retirement["record"] is not None:  # Sidecar supersedes rev 256, not 255.
         previous, current = current, work_item_retirement.project(current, retirement["record"])

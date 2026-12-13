@@ -5,7 +5,7 @@ import json
 import unittest
 from unittest.mock import patch
 
-from support import Fixture, ScriptDriver, bind_delivery, index_items, forget_ledger
+from support import Fixture, ScriptDriver, bind_delivery, corrupt_history_record, history_message_path, history_record, index_items, forget_ledger
 from mizu import queue_facts, work_item_resolution as resolution, work_order
 from mizu.distribution import public_source_identity
 from mizu.errors import (Busy, ConfigError, Denied, LimitExceeded,
@@ -15,7 +15,8 @@ from support import history_write_json as write_json
 from mizu.project import Project, check_project_settings
 from mizu.publication import Publication
 from mizu.unit_prompts import prompt_for
-from mizu.work_items import MAX_EVENT_BYTES, IS_WINDOWS
+from mizu.work_items import MAX_EVENT_BYTES
+from mizu.platform import IS_WINDOWS
 
 
 class WaitResolutionTests(Fixture):
@@ -278,7 +279,7 @@ class WaitResolutionTests(Fixture):
             'kind': 'due', 'resolved_at': opened['updated_at'],
             'evidence': {'snapshot_id': snapshot['id'], 'code_digest': snapshot['code_digest']}})
         self.assertIsNone(opened['wait'])
-        self.assertEqual(canonical(read_json(self.project.root / 'work-items' / item['id'] / '2.json')), original)
+        self.assertEqual(canonical(history_record(self.project, item['id'], 2)), original)
         self.assertEqual(self.store.explain(item['id'])['history'][-1], opened)
         self.reconcile()
         self.assertEqual(self.store.get(item['id']), opened)
@@ -294,14 +295,16 @@ class WaitResolutionTests(Fixture):
     def test_read_projections_and_tool_reads_do_not_resolve(self):
         item = self.block()
         self.snapshot()
-        before = {p.name: p.read_bytes() for p in (self.project.root / 'work-items' / item['id']).iterdir()}
+        before = {rev: history_message_path(self.project, item['id'], rev).read_bytes()
+                  for rev in range(1, item['rev'] + 1)}
         self.store.page_ready(role_name='worker')
         self.store.page_open()
         self.store.page_open_readonly()
         prompt_for(self.context())
         self.store.explain(item['id'])
         self.context().handle('work_items_read', {'id': item['id']})
-        after = {p.name: p.read_bytes() for p in (self.project.root / 'work-items' / item['id']).iterdir()}
+        after = {rev: history_message_path(self.project, item['id'], rev).read_bytes()
+                 for rev in range(1, item['rev'] + 1)}
         self.assertEqual(before, after)
         self.assertEqual(self.store.get(item['id']), item)
 
@@ -700,17 +703,16 @@ class WaitResolutionTests(Fixture):
         self.snapshot()
         self.reconcile()
         opened = self.store.get(item['id'])
-        path = self.project.root / 'work-items' / item['id'] / f"{opened['rev']}.json"
         for key, bad in [('wait_rev', True), ('wait_digest', 'e' * 64), ('kind', 'terminal'),
                          ('resolved_at', 'not-a-timestamp'),
                          ('resolved_at', '2026-01-01T00:00:00+00:0'),
                          ('resolved_at', '2026-01-01T00:00:00+00:000'), ('evidence', {})]:
             broken = copy.deepcopy(opened)
             broken['wait_resolution'][key] = bad
-            write_json(path, broken)
+            corrupt_history_record(self.project, item['id'], opened['rev'], record=broken)
             with self.subTest(key=key), self.assertRaises(Denied):
                 Project(self.config, 'sample').work_items.explain(item['id'])
-        write_json(path, opened)
+        corrupt_history_record(self.project, item['id'], opened['rev'], record=opened)
         next_event = {**opened, 'rev': opened['rev'] + 1, 'status': 'doing',
                       'transition': {'from': 'open', 'to': 'doing'}}
         with self.assertRaises(Denied):
@@ -870,7 +872,8 @@ class WaitResolutionTests(Fixture):
         for rev in range(item['rev'] + 1, 256):
             item = {**item, 'rev': rev, 'scope': f'Scope {rev}', 'reason': 'Revise scope',
                     'transition': {'from': 'blocked', 'to': 'blocked'}}
-            write_json(self.project.root / 'work-items' / item['id'] / f'{rev}.json', item)
+            self.store._append_history(item['id'], rev, item)
+        forget_ledger(self.project.root)
         self.snapshot()
         self.reconcile()
         opened = self.store.get(item['id'])

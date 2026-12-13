@@ -40,6 +40,11 @@ targets and the requested page. See
 [kernel.md](kernel.md) for queue mechanics and the commented
 `config/config.example.toml` for the shipped declarations.
 
+Work-item writes require the exact host-only `[queues.work_history]`
+declaration from `config/config.example.toml`. It retains the immutable log
+without expiry, removal or replacement. Before upgrading an existing project,
+follow the [stopped conversion](operations.md#work-history-queue-upgrade).
+
 ## Smoke ownership commands
 
 No commands are granted by default. `[smoke_ownership.<provider>]` grants a
@@ -50,7 +55,7 @@ Only a managed root with `smoke-ownership.json` exactly
 any Mizu identifier). An absent marker keeps native ownership; invalid,
 unsafe or unconfigured markers refuse the scan. Any marker entry (even a
 broken link) disables native work creation, transitions, wait registration
-and resolution, reopening, retirement and temporary-file recovery. Clean
+and resolution, reopening and retirement. Clean
 history remains readable. Marker changes require quiescent writers and
 coordination with `records.lock`; finish native writes and verify ownership
 parity before handoff. The runtime neither creates markers nor migrates
@@ -357,7 +362,7 @@ Exact retries return the original creation record with `created: false`, even
 after valid transitions or origin revision changes; they validate stored history
 without rechecking the live origin. Changed requests with the same key are denied,
 and retries do not count as tool progress. First commits preflight the seed and refuse nonempty or unsafe item slots,
-including orphan temporaries; no existing record is overwritten.
+including existing queue history; no existing `work_history` record is overwritten, and a leftover `work-items/` directory is refused.
 An origin is opaque provenance and never acquires an inferred submitter for
 terminal routing.
 See [the runtime and persistence contract](architecture.md) for validation,
@@ -615,7 +620,6 @@ See [check jobs](check-jobs.md) for the exact lifecycle, safety and backup limit
 | `parallel_checks` | Shared compute slots for asynchronous sandbox checks, independent of the model admission slots (1-64; default 2). The check runner takes one slot per running job, and a job that cannot take one waits without holding a slot. See [check jobs](check-jobs.md) |
 | `check_pending` | Unfinished check jobs retained per project (1-1024; default 32). A submission beyond the bound is refused rather than queued without limit. See [check jobs](check-jobs.md) |
 | `prior_role_report_preview_bytes` | UTF-8 bytes per prior-role check-continuation summary/state preview (0-128000; default 4000); 0 leaves both text fields empty. Operator context/token-budget policy. The independent `MAX_PRIOR_ROLE_REPORT_PREVIEW_BYTES` ceiling is 32,000 Unicode characters × 4 UTF-8 bytes, derived from `mizu_finish.state` (summary has a smaller protocol maximum). Incomplete trailing UTF-8 sequences are discarded. The unchanged overall check-job prompt envelope may still omit the continuation; see [check jobs](check-jobs.md) |
-| `history_temporaries` | Per-project decision-history crash-leftover recovery work budget (1-4096; default 64). The reader validates only recognized temporary/alias names and refuses before cleanup when this budget is exceeded. `MAX_HISTORY_TEMPORARIES = 4096` is a separate absolute metadata safety ceiling; it is not the default or a history-retention limit. |
 | `busy_retry_seconds` | Timed provider-selection recovery window for retrying one-shot callers (0–86,400s; default 300; 0 disables that recovery wait). Independent of execution admission. |
 | `admission_queue_capacity` | Pending FIFO ticket capacity, independent of `parallel_runs` (integer 1–1073741824; default 16). New tickets require a free pending place below this capacity. Version-1 queues from the prior `parallel_runs`-based bound remain readable up to `max(admission_queue_capacity, parallel_runs)` owners/tickets so existing live tickets can drain; this does not raise the new-enqueue limit. |
 | `admission_wait_seconds` | Operator-selected execution admission wait for retrying one-shot `mizu run` callers (0–86,400s; default 0). `0` retains the queued request until dispatch or cancellation; a positive value bounds the wait for capacity, counted from the moment the wait starts. A caller admitted without waiting is never refused as an expired wait, and an admitted run is never refused by the bound. This key does not select fail-fast mode or change pending capacity: waiting callers fail immediately on queue overflow or invalid state; otherwise they retry until dispatch, cancellation or the configured deadline. Non-waiting callers remain fail-fast. A shared local FIFO queue skips resource-blocked tickets without changing their place. Pending capacity is `admission_queue_capacity`; overflow defers with `Busy` only when immediate dispatch is unavailable. All callers, including daemon dispatch and recovery probes, skip resource-blocked tickets but never bypass an older ready ticket. Retries poll at `idle_seconds` cadence, holding no role, workspace or execution-slot locks while waiting. Authority, budget and disk guards are rechecked before attempts and at dispatch; drain, pause, unarmed state, obsolete input and stop end the wait. Invalid queue state fails with `Busy` rather than waiting indefinitely. Cancellation, expiry and errors retire the ticket; process death is reaped through kernel-lock liveness. New queue tickets also carry `enqueued_at`, an aware ISO-8601 timestamp recorded once at enqueue and preserved across retries; it is display metadata, never a lease or ordering input. Historical tickets without it have unknown entry time. The daemon retains its defer-and-repoll loop. |

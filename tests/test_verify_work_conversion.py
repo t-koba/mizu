@@ -21,7 +21,8 @@ from pathlib import Path
 from unittest.mock import call, patch
 
 import support  # noqa: F401  (puts src on the path)
-from support import DevelopmentWorkFixture, bind_delivery, configure, write_fixture_json
+from support import (DevelopmentWorkFixture, bind_delivery, configure, extend_history,
+                     history_fingerprint, history_message_path, history_record, write_fixture_json)
 from mizu import smoke_retention, storage
 from mizu.config import load
 from mizu.errors import Busy, ConfigError, Denied, LimitExceeded
@@ -99,7 +100,6 @@ class CutoverGate(DevelopmentWorkFixture):
         self.project = Project(self.config, "sample")
         self.store = self.project.work_items
 
-
     def env(self):
         variables = dict(os.environ)
         variables["MIZU_CONFIG"] = str(self.file)
@@ -172,11 +172,6 @@ class CutoverGate(DevelopmentWorkFixture):
         self.project.snapshots.publish(snapshot)
         return snapshot
 
-    def fingerprint(self):
-        root = self.project.root / "work-items"
-        return {path.relative_to(root).as_posix(): hashlib.sha256(path.read_bytes()).hexdigest()
-                for path in sorted(root.rglob("*")) if path.is_file()}
-
     def mark(self):
         write_fixture_json(self.project.root / "smoke-ownership.json",
                            {"version": 1, "provider": "catalog"})
@@ -227,10 +222,11 @@ class CutoverGate(DevelopmentWorkFixture):
         with patch.object(smoke_retention, "configured_providers", return_value={
                 "catalog": lambda *_: [(item, [], [pin])]}):
             refuse("command ownership mismatch")
-        temporary = root / "work-items" / item / ".new-12345678"
+        temporary = history_message_path(self.project, item, 1).with_name(".new-12345678")
         temporary.touch()
-        refuse("Unrecovered work-item temporary")
+        refuse("Incomplete retained queue history")
         self.assertTrue(temporary.exists())
+        temporary.unlink()
         self.store.explain(item)
         for attempt in range(2):
             passed = self.run_script(dev / GATE_SCRIPT.name, *args)
@@ -494,7 +490,7 @@ class CutoverGate(DevelopmentWorkFixture):
                               reason="Finished", snapshot_id=snapshot["id"])
         marker = self.project.root / "smoke-ownership.json"
         self.staged_providers()
-        before = self.fingerprint()
+        before = history_fingerprint(self.project)
         self.store.explain(done)
         with self.assertRaisesRegex(Denied, "Smoke ownership marker"):
             self.store.reopen(done, expected_rev=4, actor="worker", reason="Challenge")
@@ -505,12 +501,12 @@ class CutoverGate(DevelopmentWorkFixture):
         marker.symlink_to("missing")
         with self.assertRaisesRegex(Denied, "Smoke ownership marker"):
             self.store.transition(item, expected_rev=1, status="doing", actor="worker")
-        self.assertEqual(self.fingerprint(), before)
-        temporary = self.project.root / "work-items" / item / ".new-12345678"
-        temporary.touch()
+        self.assertEqual(history_fingerprint(self.project), before)
+        intent = self.project.root / "queues" / "intent.json"
+        intent.write_bytes(b"{}")
         with self.assertRaisesRegex(Denied, "Smoke ownership marker"):
-            self.store.explain(item)
-        self.assertTrue(temporary.exists())
+            self.store.transition(item, expected_rev=1, status="doing", actor="worker")
+        self.assertEqual(intent.read_bytes(), b"{}")
 
     def test_staged_catalog_retention(self):
         pins = ["a" * 32, "b" * 32, "e" * 32]
@@ -620,12 +616,6 @@ class CutoverGate(DevelopmentWorkFixture):
                                 scope="Open scope", origin="open-origin")
         doing = self.make_item("gate-doing", "Doing", "Doing description")
         self.store.transition(doing, expected_rev=1, status="doing", actor="searcher")
-        doing_path = self.project.root / "work-items" / doing / "2.json"
-        doing_record = json.loads(doing_path.read_text())
-        # The converter recognizes this retained legacy field; the gate must
-        # still establish complete index membership and validate the chain.
-        doing_record["checks"] = ["gate-check"]
-        doing_path.write_bytes(canonical(doing_record))
         wait = {"kind": "code_change"}
         blocked = self.make_item("gate-blocked", "Blocked", "Blocked description")
         self.store.transition(blocked, expected_rev=1, status="blocked", actor="worker",
@@ -643,7 +633,7 @@ class CutoverGate(DevelopmentWorkFixture):
         self.store.transition(dropped, expected_rev=1, status="dropped", actor="worker",
                               reason="No longer needed")
         items = (opened, doing, blocked, done, dropped)
-        before_files = self.fingerprint()
+        before_files = history_fingerprint(self.project)
         before_records = self.store.current_items()
 
         for item in items:
@@ -663,7 +653,7 @@ class CutoverGate(DevelopmentWorkFixture):
                          {"project": "sample", "checked": len(items), "matched": True,
                           "catalog_coverage": True})
         self.assertEqual(self.queue_rows(), before_queue)
-        self.assertEqual(self.fingerprint(), before_files)
+        self.assertEqual(history_fingerprint(self.project), before_files)
         self.assertEqual(self.store.current_items(), before_records)
         self.assertEqual({queue: self.queue_message_fingerprint(queue)
                           for queue in ("work", *CATALOG_QUEUES)}, before_messages)
@@ -675,7 +665,7 @@ class CutoverGate(DevelopmentWorkFixture):
         item = self.make_item("gate-catalog-missing", "Uncovered", "Active source item")
         converted = self.convert_chain(item)
         self.assertEqual(converted.returncode, 0, converted.stderr)
-        before_files = self.fingerprint()
+        before_files = history_fingerprint(self.project)
         before_records = self.store.current_items()
         before_messages = {queue: self.queue_message_fingerprint(queue)
                            for queue in ("work", *CATALOG_QUEUES)}
@@ -687,7 +677,7 @@ class CutoverGate(DevelopmentWorkFixture):
             self.assertEqual(gate.returncode, 1, gate.stdout)
             self.assertEqual(gate.stdout, "")
             self.assertIn(f"missing live catalog candidate for {item}", gate.stderr)
-        self.assertEqual(self.fingerprint(), before_files)
+        self.assertEqual(history_fingerprint(self.project), before_files)
         self.assertEqual(self.store.current_items(), before_records)
         self.assertEqual({queue: self.queue_message_fingerprint(queue)
                           for queue in ("work", *CATALOG_QUEUES)}, before_messages)
@@ -706,7 +696,7 @@ class CutoverGate(DevelopmentWorkFixture):
                               reason="Finished", snapshot_id=snapshot["id"])
         converted = self.convert_chain(item)
         self.assertEqual(converted.returncode, 0, converted.stderr)
-        before_files = self.fingerprint()
+        before_files = history_fingerprint(self.project)
         before_records = self.store.current_items()
         before_messages = {queue: self.queue_message_fingerprint(queue)
                            for queue in ("work", *CATALOG_QUEUES)}
@@ -718,7 +708,7 @@ class CutoverGate(DevelopmentWorkFixture):
         self.assertEqual(gate.returncode, 1, gate.stdout)
         self.assertEqual(gate.stdout, "")
         self.assertIn(f"stale catalog candidate for {item}", gate.stderr)
-        self.assertEqual(self.fingerprint(), before_files)
+        self.assertEqual(history_fingerprint(self.project), before_files)
         self.assertEqual(self.store.current_items(), before_records)
         self.assertEqual({queue: self.queue_message_fingerprint(queue)
                           for queue in ("work", *CATALOG_QUEUES)}, before_messages)
@@ -750,7 +740,7 @@ class CutoverGate(DevelopmentWorkFixture):
 
     def test_catalog_status_uses_retained_inventory_without_consuming(self):
         def state():
-            return self.fingerprint(), [(self.queue_message_fingerprint(q), self.queue_delivery_fingerprint(q))
+            return history_fingerprint(self.project), [(self.queue_message_fingerprint(q), self.queue_delivery_fingerprint(q))
                                         for q in ("work", *CATALOG_QUEUES)]
 
         def inventory():
@@ -898,21 +888,14 @@ outside_fact_digest = {type="digest"}
                               reason="Claimed")
         snapshot = self.make_snapshot("gate-retirement-run")
         bind_delivery(self.project, item, snapshot["id"], expected_rev=2)
-        directory = self.project.root / "work-items" / item
-        template = json.loads((directory / "3.json").read_text(encoding="utf-8"))
-        previous = template
-        for rev in range(4, MAX_REVISIONS):
-            status = "open" if rev % 2 == 0 else "doing"
-            record = {**template, "rev": rev, "status": status,
-                      "holder": "worker" if status == "doing" else None,
-                      "transition": {"from": previous["status"], "to": status}}
-            write_fixture_json(directory / f"{rev}.json", record)
-            previous = record
+        template = history_record(self.project, item, 3)
+        extend_history(self.store, item, template)
         self.store.transition(item, expected_rev=MAX_REVISIONS - 1, status="doing",
                               actor="worker", snapshot_id=snapshot["id"])
         self.store.transition(item, expected_rev=MAX_REVISIONS, status="dropped",
                               actor="worker", reason=reason)
-        retirement = json.loads((directory / "retirement.json").read_text(encoding="utf-8"))
+        from mizu.work_items import HISTORY_RETIREMENT_ORDINAL
+        retirement = history_record(self.project, item, HISTORY_RETIREMENT_ORDINAL)
         self.assertEqual(retirement["request"]["expected_rev"], MAX_REVISIONS)
         self.assertEqual(retirement["request"]["status"], "dropped")
         expected = self.store.current_items()
@@ -920,7 +903,7 @@ outside_fact_digest = {type="digest"}
         self.assertEqual(expected[0]["status"], "dropped")
         self.assertEqual(expected[0]["rev"], MAX_REVISIONS)
         self.assertEqual(expected[0]["reason"], reason)
-        before_files = self.fingerprint()
+        before_files = history_fingerprint(self.project)
 
         planned = self.run_script(CONVERT_SCRIPT, "--project-root", str(self.project.root),
                                   "--item", item, "--dry-run")
@@ -944,13 +927,13 @@ outside_fact_digest = {type="digest"}
         self.assertEqual(json.loads(gate.stdout),
                          {"project": "sample", "checked": 1, "matched": True})
         self.assertEqual(self.store.current_items(), expected)
-        self.assertEqual(self.fingerprint(), before_files)
+        self.assertEqual(history_fingerprint(self.project), before_files)
 
     def test_gate_refuses_a_same_named_project_from_another_config(self):
         dropped = self.make_item("gate-wrong-root", "Unconverted", "Source A")
         self.store.transition(dropped, expected_rev=1, status="dropped", actor="worker",
                               reason="Not converted")
-        before = self.fingerprint()
+        before = history_fingerprint(self.project)
 
         other_config_file = self.root / "other-config" / "config.toml"
         configure(other_config_file, None)
@@ -987,7 +970,7 @@ outside_fact_digest = {type="digest"}
         self.assertEqual(converted.stdout, "")
         self.assertIn("does not match configured project root", converted.stderr)
         self.assertEqual(other_project.kernel_queues._head("work"), 0)
-        self.assertEqual(self.fingerprint(), before)
+        self.assertEqual(history_fingerprint(self.project), before)
         self.assertEqual(self.store.current_items()[0]["id"], dropped)
 
     def test_empty_store_without_an_index_is_a_complete_empty_inventory(self):
@@ -1004,7 +987,7 @@ outside_fact_digest = {type="digest"}
                                   reason="Closed")
         converted = self.convert_chain(included)
         self.assertEqual(converted.returncode, 0, converted.stderr)
-        before_files = self.fingerprint()
+        before_files = history_fingerprint(self.project)
 
         # Simulate exactly the derived-index omission: the valid closed source
         # chain remains, but the indexed inventory no longer returns its id.
@@ -1023,7 +1006,13 @@ outside_fact_digest = {type="digest"}
         self.assertEqual(gate.returncode, 1, gate.stdout)
         self.assertEqual(gate.stdout, "")
         self.assertIn("source/index audit is incomplete or divergent", gate.stderr)
-        self.assertEqual(self.fingerprint(), before_files)
+        self.assertEqual(history_fingerprint(self.project), before_files)
+
+    def chain_plans(self, items):
+        root = self.project.root
+        with CONVERTER.history_reader(root, self.config.queues) as history:
+            return {item: CONVERTER.chain_plan(root, item, SCHEMA, history=history)[1]
+                    for item in items}
 
     def test_paged_inventory_conversion_and_gate_cover_101_closed_items(self):
         root = self.project.root
@@ -1044,7 +1033,7 @@ outside_fact_digest = {type="digest"}
                 # The item event carries the creation role; a completion does not.
                 state["creator"] = "worker"
             expected[item] = state
-        before = self.fingerprint()
+        before = history_fingerprint(self.project)
 
         dry_run = self.run_script(CONVERT_SCRIPT, "sample", "--limit", "1", "--closed", "100",
                                   "--dry-run")
@@ -1055,10 +1044,10 @@ outside_fact_digest = {type="digest"}
                          {item: row["status"] for item, row in expected.items()})
         self.assertEqual(self.queue_rows(), [])
 
+        plans = self.chain_plans(expected)
+
         def convert(item):
-            # Use the real planner and queue append without spawning a CLI for every event.
-            _, messages = CONVERTER.chain_plan(root, item, SCHEMA)
-            for message in messages:
+            for message in plans[item]:
                 self.project.kernel_queues.append("work", message["body"], "host",
                                                   id=message["id"], refs=message.get("refs"))
 
@@ -1090,15 +1079,14 @@ outside_fact_digest = {type="digest"}
                           "coverage": "replayed_work_items_only",
                           "source_coverage_proved": False,
                           "replay_page_budget": 64})
-        self.assertEqual(self.fingerprint(), before)
+        self.assertEqual(history_fingerprint(self.project), before)
 
     def test_gate_covers_510_rows_with_long_seed_bodies(self):
         payload = "d" * 4000
         scope = "s" * 4000
-        for number in range(255):
-            item = self.make_item(f"byte-page-{number}", f"Large item {number}",
-                                  payload, scope=scope)
-            _, messages = CONVERTER.chain_plan(self.project.root, item, SCHEMA)
+        items = [self.make_item(f"byte-page-{number}", f"Large item {number}", payload, scope=scope)
+                 for number in range(255)]
+        for messages in self.chain_plans(items).values():
             self.assertEqual(len(messages), 2)
             self.assertGreaterEqual(len(canonical(messages[0]["body"])), 8000)
             for message in messages:
@@ -1277,7 +1265,7 @@ class GateRules(unittest.TestCase):
         root = Path("sample")
         with patch.object(GATE, "chain_plan", return_value=("sample", messages)) as planned:
             rows = GATE.chain_rows(root, [ITEM_A], SCHEMA)
-        planned.assert_called_once_with(root, ITEM_A, SCHEMA)
+        planned.assert_called_once_with(root, ITEM_A, SCHEMA, history=None)
         self.assertEqual([r["seq"] for r in rows], [1, 2])
         self.assertEqual([r["id"] for r in rows], ["a" * 32, "b" * 32])
         self.assertEqual([r["body"] for r in rows], [m["body"] for m in messages])

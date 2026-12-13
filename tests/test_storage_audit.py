@@ -146,17 +146,40 @@ class StorageAuditTests(Fixture):
                          {f"snapshots/{sid}.json" for sid in (parent, child)})
 
     def test_unseeded_work_items_block_reclaim_without_recovery(self):
-        paths = ["work-items/wi_" + digit * 32 for digit in "01"]
-        empty, unsafe = (self.project.root / path for path in paths)
-        empty.mkdir(parents=True)
-        unsafe.mkdir()
-        seed = unsafe / "create.json"
-        seed.symlink_to("missing")
-        self.assertEqual(audit(self.project)["work_item_events_skipped_sample"], paths)
+        # No runtime old history: a legacy directory fails closed and a damaged
+        # queue message fails closed via the real retained message.
+        import uuid
+        legacy = self.project.root / "work-items" / ("wi_" + "0" * 32)
+        legacy.mkdir(parents=True)
+        self.assertEqual(audit(self.project)["work_item_events_skipped_sample"],
+                         ["queues/work_history"])
         with self.assertRaises(Denied):
             reclaim(self.project, apply=True)
-        self.assertEqual(list(empty.iterdir()), [])
-        self.assertTrue(seed.is_symlink())
+        self.assertEqual(list(legacy.iterdir()), [])
+        # Remove the legacy directory to exercise real queue-message damage.
+        import shutil
+        shutil.rmtree(self.project.root / "work-items")
+        item = self.project.work_items.create(
+            idempotency_key=uuid.uuid4().hex, title="Queue damage",
+            actor="worker")["record"]["work_item"]
+        self.assertEqual(audit(self.project)["work_item_events_skipped"], 0)
+        from mizu.kernel import QueueStore
+        store = QueueStore(self.project.root, self.project.config.queues)
+        from mizu.work_items import history_id
+        hid = history_id(item["id"], 1)
+        seq = store._id_pointer(hid)["seq"]
+        message_path = (self.project.root / "queues" / "work_history" / "messages"
+                        / f"{seq:020d}.json")
+        raw = message_path.read_bytes()
+        # Real message damage: corrupt the retained body so the link breaks.
+        message_path.write_bytes(b"{corrupt")
+        try:
+            self.assertEqual(audit(self.project)["work_item_events_skipped_sample"],
+                             ["queues/work_history"])
+            with self.assertRaises(Denied):
+                reclaim(self.project, apply=True)
+        finally:
+            message_path.write_bytes(raw)
 
     def completed_work_item(self):
         decision = {"work_item": self.project.work_items.create(

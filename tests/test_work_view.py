@@ -22,7 +22,8 @@ from types import SimpleNamespace
 from unittest.mock import call, patch
 
 import support  # noqa: F401  (puts src on the path)
-from support import DevelopmentWorkFixture, bind_delivery, capture_main, retired_store
+from support import (DevelopmentWorkFixture, bind_delivery, capture_main, corrupt_history_record,
+                     history_fingerprint, history_message_path, history_record, retired_store)
 from test_kernel_queues import seed_messages
 from mizu.cli import main as cli_main
 from mizu.config import load
@@ -298,9 +299,7 @@ class WorkView(DevelopmentWorkFixture):
         return snapshot
 
     def seed_fingerprint(self):
-        root = self.project.root / "work-items"
-        return {path.relative_to(root).as_posix(): hashlib.sha256(path.read_bytes()).hexdigest()
-                for path in sorted(root.rglob("*")) if path.is_file()}
+        return history_fingerprint(self.project)
 
     def assert_store_fields(self, view_row, record):
         self.assertEqual(view_row["rev"], record["rev"])
@@ -342,10 +341,16 @@ class WorkView(DevelopmentWorkFixture):
                               reason="Finished", snapshot_id=snapshot["id"])
         checked = self.make_item("view-checked", "Checked view", "Checked description")
         self.store.transition(checked, expected_rev=1, status="doing", actor="worker")
-        checked_path = self.project.root / "work-items" / checked / "2.json"
-        checked_record = json.loads(checked_path.read_text())
+        # Inject view-only checks without dropping the derived index, mirroring
+        # the pre-queue direct file write the converter must still observe.
+        from mizu.fs import canonical as _canonical
+        _path = history_message_path(self.project, checked, 2)
+        _message = json.loads(_path.read_bytes())
+        _body = _message["body"]
+        checked_record = json.loads(_body["record"])
         checked_record["checks"] = ["check-a", "check-b"]
-        checked_path.write_bytes(canonical(checked_record))
+        _message["body"] = {**_body, "record": _canonical(checked_record).decode()}
+        _path.write_bytes(_canonical(_message))
         items = (opened, dropped, blocked, done, checked)
         store_records = {item: self.store.current(item)
                          for item in (opened, dropped, blocked, done)}

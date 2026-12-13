@@ -1,7 +1,8 @@
-"""Exercise the offline CLI against real queue, history and ledger files."""
+"""Exercise the legacy reminder migration against real files and queues."""
 import contextlib
 import io
 import json
+import shutil
 import subprocess
 import sys
 import unittest
@@ -12,6 +13,7 @@ DEVELOPMENT = Path(__file__).resolve().parents[1]
 with patch.object(sys, "path", [str(DEVELOPMENT.parents[1] / "tests"), str(DEVELOPMENT), *sys.path]):
     import support
     import migrate_reminders as mig
+    import migrate_history as hist
 
 AT = "2026-01-02T00:00:00+09:00"
 
@@ -27,6 +29,22 @@ class MigrateReminders(support.Fixture):
         self.project.set_control(paused=True, armed=False)
         self.args = ["--project-root", str(self.project.root), "--config", str(self.file)]
 
+    def export_legacy(self):
+        """Dump queue history to work-items/ files, then drop queues and index."""
+        from mizu.fs import canonical
+        from mizu.work_items import history_inventory
+        store, root = self.project.work_items, self.project.root
+        staged = {item: {ordinal: canonical(store._history_record(item, ordinal))
+                         for ordinal in slots}
+                  for item, slots in history_inventory(root, store.queues).items()}
+        for item, files in staged.items():
+            directory = root / "work-items" / item
+            directory.mkdir(parents=True)
+            for ordinal, raw in files.items():
+                (directory / hist.NAMES[ordinal]).write_bytes(raw)
+        shutil.rmtree(root / "queues")
+        support.forget_ledger(root)
+
     def deadline(self, status, **extra):
         store = self.project.work_items
         created = store.create(idempotency_key=status, title=status, actor="worker")
@@ -34,11 +52,11 @@ class MigrateReminders(support.Fixture):
         rec = store.transition(key, expected_rev=1, status="doing", actor="worker")
         if status == "blocked":
             rec = store.transition(key, expected_rev=2, status=status, actor="worker")
-        tail = self.project.root / "work-items" / key / f"{rec['rev']}.json"
+        self.export_legacy()
+        tail = self.project.root / "work-items" / key / hist.NAMES[rec["rev"]]
         item = json.loads(tail.read_bytes())
         item["wait"] = {"kind": "deadline", "at": AT, **extra}
-        support.history_write_json(tail, item)
-        store.audit(repair=True)
+        tail.write_bytes(json.dumps(item, sort_keys=True).encode() + b"\n")
         return tail, item
 
     def cli(self, *args, fails=False):
@@ -49,16 +67,23 @@ class MigrateReminders(support.Fixture):
         if not fails:
             return json.loads(out.getvalue())
 
+    def history_cli(self, *args, fails=False):
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = hist.main([*self.args, *args])
+        self.assertEqual(code, int(fails), err.getvalue())
+        if not fails:
+            return json.loads(out.getvalue())
+
     def test_crash_on_both_sides_of_tail_write(self):
         tail, item = self.deadline("blocked")
-        previous = tail.with_name("2.json").read_bytes()
-        snapshot = self.project.snapshots.get()
+        previous = (tail.parent / hist.NAMES[2]).read_bytes()
         plan, = self.cli()["planned"]
         lookup = self.project.kernel_queues._message_by_id
         self.assertIsNone(lookup(plan["id"]))
         self.assertEqual(json.loads(tail.read_bytes()), item)
-        # Exit without unwinding the ledger context: even an exception would
-        # otherwise repair the intent in finally and hide the crash window.
+        # Exit without unwinding the queue context: even an exception would
+        # otherwise hide the crash window. Rerun retries the same idempotent id.
         for written in (False, True):
             script = f"""
 import os, migrate_reminders as mig
@@ -74,9 +99,6 @@ mig.main()
                                     cwd=DEVELOPMENT, timeout=30)
             self.assertEqual(result.returncode, 42)
             self.assertEqual(json.loads(tail.read_bytes()), dict(item, wait=None) if written else item)
-            audit = self.project.work_items.audit()
-            self.assertEqual(audit["index"], "interrupted")
-            self.assertEqual(audit["divergent_count"], int(written))
             self.assertEqual(self.cli()["planned"], [] if written else [plan])
             message = lookup(plan["id"])
             self.assertEqual((message["queue"], message["author"], message["deliver_at"], message["seq"]),
@@ -87,11 +109,14 @@ mig.main()
                                 capture_output=True, timeout=30)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(json.loads(result.stdout)["migrated"], 0)
-        self.assertTrue(self.project.work_items.audit()["consistent"])
-        self.assertEqual(self.project.work_items.current(item["id"]), dict(item, wait=None))
+        self.assertEqual(json.loads(tail.read_bytes()), dict(item, wait=None))
         self.assertEqual(lookup(plan["id"]), message)
-        self.assertEqual(tail.with_name("2.json").read_bytes(), previous)
-        self.assertEqual(self.project.snapshots.get(), snapshot)
+        self.assertEqual((tail.parent / hist.NAMES[2]).read_bytes(), previous)
+        # Reminder conversion runs before history migration on the legacy tree.
+        self.assertEqual(self.history_cli()["records"], 3)
+        self.assertTrue(self.history_cli("--apply")["verified"])
+        record = self.project.work_items._history_record(item["id"], 3)
+        self.assertIsNone(record["wait"])
 
     def test_grants_and_pause_before_apply(self):
         tail, item = self.deadline("doing")
@@ -121,9 +146,8 @@ mig.main()
         # Item already pins R2/R3: merge must dedup, keep item order then new wait refs.
         current = json.loads(tail.read_bytes())
         current["smoke_refs"] = [R2, R3]
-        support.history_write_json(tail, current)
-        self.project.work_items.audit(repair=True)
-        item = self.project.work_items.current(current["id"])
+        tail.write_bytes(json.dumps(current, sort_keys=True).encode() + b"\n")
+        item = json.loads(tail.read_bytes())
         plan, = self.cli()["planned"]
         self.assertEqual(plan["at"], AT)
         self.assertIn("+09:00", plan["at"])
@@ -132,7 +156,6 @@ mig.main()
         migrated = json.loads(tail.read_bytes())
         self.assertIsNone(migrated["wait"])
         self.assertEqual(migrated["smoke_refs"], [R2, R3, R1])
-        self.assertEqual(self.project.work_items.current(item["id"]), migrated)
         message = self.project.kernel_queues._message_by_id(plan["id"])
         self.assertEqual(message["deliver_at"], AT)
         self.assertEqual(message["body"], {"text": plan["text"]})
@@ -169,7 +192,7 @@ mig.main()
                     mig.reminder(self.project, dict(base, wait=wait))
         # Malformed stored history also fails closed end to end without clearing.
         bad = dict(base, wait={"kind": "deadline", "at": AT, "smoke_refs": ["xyz"]})
-        support.history_write_json(tail, bad)
+        tail.write_bytes(json.dumps(bad, sort_keys=True).encode() + b"\n")
         self.cli(fails=True)
         self.cli("--apply", fails=True)
         self.assertEqual(json.loads(tail.read_bytes()), bad)
@@ -181,9 +204,8 @@ mig.main()
         tail, item = self.deadline("doing", smoke_refs=[extra])
         current = json.loads(tail.read_bytes())
         current["smoke_refs"] = full
-        support.history_write_json(tail, current)
-        self.project.work_items.audit(repair=True)
-        item = self.project.work_items.current(current["id"])
+        tail.write_bytes(json.dumps(current, sort_keys=True).encode() + b"\n")
+        item = json.loads(tail.read_bytes())
         # Preview validates the merged union before any side effect.
         self.cli(fails=True)
         self.cli("--apply", fails=True)
@@ -191,7 +213,7 @@ mig.main()
         self.assertEqual(self.project.kernel_queues._message_by_id("0" * 32), None)
         # Recovery: drop the retired pin from the wait, then the rerun succeeds.
         item["wait"] = {"kind": "deadline", "at": AT}
-        support.history_write_json(tail, item)
+        tail.write_bytes(json.dumps(item, sort_keys=True).encode() + b"\n")
         self.assertEqual(self.cli("--apply")["migrated"], 1)
         self.assertEqual(json.loads(tail.read_bytes())["smoke_refs"], full)
 

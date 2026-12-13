@@ -1,11 +1,11 @@
-"""One terminal sidecar for an exhausted, fully validated WorkItems chain.
+"""One terminal history message for an exhausted, fully validated WorkItems chain.
 
 Authority is the existing transition grant/runtime actor, not a new caller
 field. The chain hash covers each canonical seed/revision plus one additional LF.
 No state supplied by this record can alter scope, origin or delivery evidence.
 """
 from .errors import Denied, LimitExceeded
-from .fs import PREVIEW_BYTES, canonical, digest, identifier, now, write_json
+from .fs import PREVIEW_BYTES, canonical, digest, identifier, now
 
 
 def request(item_id, expected_rev, status, actor, reason):
@@ -25,13 +25,10 @@ def request(item_id, expected_rev, status, actor, reason):
 
 def read(store, current, chain_sha256):
     """Validate without recovery/writes, after replaying every ordinary record."""
-    from .work_items import MAX_REVISIONS, _timestamp
-    name = f"work-items/{current['id']}/retirement.json"
-    try:
-        (store.root / name).lstat()
-    except FileNotFoundError:
+    from .work_items import MAX_REVISIONS, HISTORY_RETIREMENT_ORDINAL, _timestamp
+    record = store._history_record(current["id"], HISTORY_RETIREMENT_ORDINAL)
+    if record is None:
         return None
-    record = store._read(name)
     fields = {"schema", "request", "request_sha256", "chain_sha256", "created_at"}
     req = record.get("request")
     if (set(record) != fields or type(record.get("schema")) is not int
@@ -65,7 +62,7 @@ def project(current, record):
     return projected
 
 
-def retire(store, item_id, *, commit, expected_rev, status, actor, reason, history_revisions,
+def retire(store, item_id, *, commit, expected_rev, status, actor, reason,
            wait, snapshot_id, scope, smoke_refs):
     """Caller holds the transition locks; exact replay only retries CI cleanup."""
     req = request(item_id, expected_rev, status, actor, reason)
@@ -74,7 +71,7 @@ def retire(store, item_id, *, commit, expected_rev, status, actor, reason, histo
     state = {}
     superseded_ci = []
     current = None
-    for current in store._iter_chain(item_id, history_revisions=history_revisions,
+    for current in store._iter_chain(item_id,
                                      retirement=state, superseded_ci=superseded_ci):
         pass
     from .work_items import MAX_REVISIONS
@@ -98,8 +95,8 @@ def retire(store, item_id, *, commit, expected_rev, status, actor, reason, histo
     if not replay:
         from . import work_notices
         with work_notices.committing(store, current, projected), commit:
-            write_json(store.root / "work-items" / item_id / "retirement.json", record, exclusive=True)
-        store._publish_wake()
+            from .work_items import HISTORY_RETIREMENT_ORDINAL
+            store._append_history(item_id, HISTORY_RETIREMENT_ORDINAL, record)
     from .ci_waits import retire_waiter
     retire_waiter(store, current, replay=replay)
     for waiter in superseded_ci:

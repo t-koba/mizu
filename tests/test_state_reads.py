@@ -4,7 +4,7 @@ import dataclasses
 import json
 from unittest.mock import patch
 
-from support import Fixture, forget_ledger
+from support import Fixture, corrupt_history_record, forget_ledger
 from mizu import report, work_item_resolution
 from mizu.errors import Denied
 from mizu.fs import canonical
@@ -28,7 +28,7 @@ class StateReadTests(Fixture):
     def state_files(self):
         # Ignore runtime tool accounting and lock files, not product state.
         return {str(p.relative_to(self.project.root)): p.read_bytes()
-                for directory in ("insights", "work-items", "work-order", "artifacts", "snapshots")
+                for directory in ("insights", "queues", "work-order", "artifacts", "snapshots")
                 for p in (self.project.root / directory).rglob("*") if p.is_file()}
 
     def test_modifier_grants_are_not_callable_tools(self):
@@ -208,9 +208,7 @@ class StateReadTests(Fixture):
 
     def test_corrupt_ready_store_fails_closed_without_repair(self):
         item = self.create("corrupt")
-        path = self.project.work_items.root / "work-items" / item / "create.json"
-        path.write_text("{bad")
-        forget_ledger(self.project.root)  # Validate immutable source during index rebuild.
+        corrupt_history_record(self.project, item, 1, raw="{bad")  # Validate immutable source during index rebuild.
         ctx = self.reader()
         before = self.state_files()
         with self.assertRaises(Denied):

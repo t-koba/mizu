@@ -4,7 +4,7 @@ import datetime as dt
 import json
 from unittest.mock import patch
 
-from support import external_wait, Fixture, ScriptDriver, forget_ledger
+from support import external_wait, Fixture, ScriptDriver, corrupt_history_record
 from test_ci_waits import CiWaitFixture, SHA
 from mizu.ci_requests import CiRequests, request_id
 from mizu.config import wait_writer_roles
@@ -52,7 +52,7 @@ class WriterWaitTests(Fixture):
         self.assertEqual(store.page_ready(role_name='reviewer')['total'], 0)
         # Bare stores retain their old behavior unless authority is supplied.
         from mizu.work_items import WorkItems
-        bare = WorkItems(store.root, self.project.snapshots, self.project.ledger)
+        bare = WorkItems(store.root, self.project.snapshots, self.project.ledger, queues=store.queues)
         self.assertEqual(bare.page_ready(role_name='worker')['total'], 0)
         self.assertEqual(bare.page_ready(role_name='worker', writer_roles={'worker'})['total'], 1)
 
@@ -140,8 +140,7 @@ class WriterWaitTests(Fixture):
                     self.project.work_items, 'open_state_readonly',
                     return_value={**status, 'blocked_work': blocked}):
                 self.assertIsNone(_writer_wait_liveness(self.project, self.role()))
-        (self.project.root / 'work-items' / item['id'] / 'broken.json').write_text('{')
-        forget_ledger(self.project.root)
+        corrupt_history_record(self.project, item['id'], 1, raw='{')
         self.assertIsNone(_writer_wait_liveness(self.project, self.role()))
 
     def test_owned_check_liveness_and_terminal_check_finish(self):

@@ -14,7 +14,7 @@ from mizu.errors import Denied
 from mizu.kernel.queues import QueueStore, parse_queues
 from mizu.ledger import Ledger
 from mizu.message_acks import Source
-from mizu.work_items import WorkItems
+from mizu.work_items import WorkItems, HISTORY_QUEUE, _HISTORY_DECL
 from mizu import work_notices as notices
 
 
@@ -45,7 +45,7 @@ def queues_for(extra=None, bad=None):
     raw = {"nq": spec,
            "nack": {"write": ["host"], "read": ["host", "role:worker"],
                     "retain_days": 0, "remove": ["host"], "schema": ACK_SCHEMA}}
-    return parse_queues(raw)
+    return {HISTORY_QUEUE: _HISTORY_DECL, **parse_queues(raw)}
 
 
 class NoticeTests(unittest.TestCase):
@@ -120,7 +120,7 @@ class NoticeTests(unittest.TestCase):
         self.assertTrue((store.root / notices.INTENT_NAME).exists())
         mid = notices.message_id("nq", seed["id"], 2)
         self.assertIsNone(QueueStore(store.root, store.queues)._message_by_id(mid))
-        routes, store.queues = store.queues, {}
+        routes, store.queues = store.queues, {HISTORY_QUEUE: _HISTORY_DECL}
         with self.assertRaises(Denied):
             notices.recover(store)
         self.assertTrue((store.root / notices.INTENT_NAME).exists())
@@ -134,7 +134,7 @@ class NoticeTests(unittest.TestCase):
         with patch.object(notices, "record_lock", side_effect=AssertionError):
             notices.recover(store)
         seed = store.create(idempotency_key="k", title="T", actor="worker")["record"]["work_item"]
-        with patch("mizu.work_items.write_json", side_effect=OSError), self.assertRaises(OSError):
+        with patch("mizu.work_items.WorkItems._append_history", side_effect=OSError), self.assertRaises(OSError):
             store.transition(seed["id"], expected_rev=1, status="dropped", actor="worker", reason="bye")
         with patch.object(QueueStore, "append", side_effect=AssertionError), \
                 patch.object(notices, "sync_dir", side_effect=OSError), self.assertRaises(OSError):
@@ -167,7 +167,7 @@ class NoticeTests(unittest.TestCase):
     def test_supersession_never_removes_a_caller_id_collision(self):
         other = parse_queues({"other": {"write": ["role:worker"], "read": ["host"], "remove": ["host"]}})
         for queue, author in (("other", "role:worker"), ("nq", "host")):
-            store = self.make_store({}, CompletionEvidence(default="holder_attestation_v1"))
+            store = self.make_store({HISTORY_QUEUE: _HISTORY_DECL}, CompletionEvidence(default="holder_attestation_v1"))
             seed = store.create(idempotency_key="k", title="T", actor="worker")["record"]["work_item"]
             dropped = store.transition(seed["id"], expected_rev=1, status="dropped", actor="worker", reason="bye")
             store.queues = {**queues_for(), **other}
@@ -180,12 +180,17 @@ class NoticeTests(unittest.TestCase):
             self.assertEqual(qs._message_by_id(mid)["body"]["detail"], "unrelated")
             self.assertEqual(store.current(seed["id"])["rev"], 2)
 
-    def test_retirement_recovery_uses_sidecar_not_previous_revision(self):
+    def test_retirement_recovery_uses_retirement_message_not_previous_revision(self):
         store = self.make_store(queues_for())
         seed = store.create(idempotency_key="k", title="T", actor="worker")["record"]["work_item"]
         store.transition(seed["id"], expected_rev=1, status="doing", actor="worker")
         with patch("mizu.work_items.MAX_REVISIONS", 2):
-            with patch.object(QueueStore, "append", side_effect=Denied("stop")), self.assertRaisesRegex(Denied, "stop"):
+            append = QueueStore.append
+            def interrupt(qs, queue, *args, **kwargs):
+                if queue == "nq":
+                    raise Denied("stop")
+                return append(qs, queue, *args, **kwargs)
+            with patch.object(QueueStore, "append", interrupt), self.assertRaisesRegex(Denied, "stop"):
                 store.transition(seed["id"], expected_rev=2, status="dropped", actor="worker", reason="bye")
             with patch.object(QueueStore, "remove", side_effect=AssertionError):
                 notices.recover(store)
@@ -193,7 +198,7 @@ class NoticeTests(unittest.TestCase):
             self.assertEqual(QueueStore(store.root, store.queues)._message_by_id(mid)["body"]["rev"], 2)
 
     def test_unconfigured_store_is_noop(self):
-        store = self.make_store({})
+        store = self.make_store({HISTORY_QUEUE: _HISTORY_DECL})
         seed = store.create(idempotency_key="k1", title="T", actor="worker")["record"]["work_item"]
         item = store.transition(seed["id"], expected_rev=1, status="dropped", actor="worker", reason="bye")
         self.assertEqual(item["status"], "dropped")
@@ -290,7 +295,7 @@ class ResolutionNoticeTests(unittest.TestCase):
         raw = {qname: spec,
                aname: {"write": ["host"], "read": ["host", f"role:{holder}"],
                         "retain_days": 0, "remove": ["host"], "schema": ACK_SCHEMA}}
-        return parse_queues(raw)
+        return {HISTORY_QUEUE: _HISTORY_DECL, **parse_queues(raw)}
 
     def block_object_wait(self, store, key, subject_id, actor="worker"):
         waiter = store.create(idempotency_key=key, title="W", actor=actor)["record"]["work_item"]
@@ -326,7 +331,7 @@ class ResolutionNoticeTests(unittest.TestCase):
 
     def test_fail_closed_without_matching_route(self):
         # No routes at all: automatic resolution must fail, record stays blocked.
-        store = self.make_store({})
+        store = self.make_store({HISTORY_QUEUE: _HISTORY_DECL})
         subj = self.drop_subject(store)
         blocked = self.block_object_wait(store, "w1", subj["id"])
         with self.assertRaises(Denied):

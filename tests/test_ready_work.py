@@ -15,6 +15,7 @@ from mizu.config import load, role_no_progress_backoff_seconds
 from mizu.distribution import public_source_identity
 from mizu.fs import now, read_json
 from mizu.publication import Publication
+from support import corrupt_history_record, history_record
 from support import history_write_json as write_json
 from mizu.runtime import (Engine, MAX_READY_WORK_AGE_SECONDS, _ready_work_age,
                           daemon, prompt_delta_for, prompt_for, should_run)
@@ -417,7 +418,7 @@ class ReadyProjectionTests(Fixture):
     def test_next_call_sees_other_store_appends_new_items_and_corruption(self):
         store = self.project.work_items
         item = self.item("existing")
-        other = work_items_module.WorkItems(store.root, store.snapshots, store._ledger)
+        other = work_items_module.WorkItems(store.root, store.snapshots, store._ledger, queues=store.queues)
         before = store.page_ready()
         other.transition(item["id"], expected_rev=1, actor="worker", status="blocked",
                          wait=external_wait(self.project))
@@ -434,9 +435,8 @@ class ReadyProjectionTests(Fixture):
         self.assertEqual(terminal["total"], 1)
         self.assertEqual([row["id"] for row in terminal["items"]], [added["id"]])
         self.assertNotEqual(terminal["signature"], page["signature"])
-        path = store.root / "work-items" / item["id"] / "2.json"
-        record = read_json(path)
-        write_json(path, {**record, "rev": 9})
+        record = history_record(self.project, item["id"], 2)
+        corrupt_history_record(self.project, item["id"], 2, record={**record, "rev": 9})
         with self.assertRaises(Denied):
             store.page_ready(limit=1)
 

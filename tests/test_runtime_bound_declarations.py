@@ -168,8 +168,7 @@ behavior-based inventory reaches other owners.
 The configured slice checks Usage, SchedulerEvidence, CiRequestEvidence,
 PublicationPolicy, PublicationEvidence and WorkspaceCache field defaults, VCS
 polling fallback defaults, the retained-check Limits field and ceiling, and
-explicitly listed raw web and VCS settings; the decision-history recovery ceiling
-is checked alone, not as a full work_items.py inventory. Validation is covered
+explicitly listed raw web and VCS settings. Validation is covered
 by focused config tests. Classification records current ownership, not approval
 to leave policy in code. `format` is reserved for intrinsic wire or schema
 ranges; `safety` is a defensive ceiling on untrusted or oversized input,
@@ -221,8 +220,7 @@ minimum and 31-day maximum repetition interval. Lower-threshold slices are
 explicit: `admission.py` uses magnitude 2 for its two-lock ceiling;
 `pi_durable.py` uses magnitude 1 for attempt identity; selected work-item
 slices use magnitude 1 for positive revisions, schema versions, nonempty
-fields and positive page sizes; `work_items.py` uses magnitude 1 for positive
-constructor inputs, persisted shapes and filesystem-safety comparisons;
+fields and positive page sizes, including history ordinals in `work_items.py`;
 `model_catalog.py` includes its observation-store schema version at magnitude 1.
 The operator-owned example `ci_costs_driver.py` keeps its five join-conflict
 comparisons under the focused magnitude-1 slice, and `ci_head_state_driver.py`
@@ -248,6 +246,7 @@ CANDIDATE = re.compile(
 )
 # Module-level names outside CANDIDATE that still bound public resource behavior.
 EXTRA_CANDIDATES = {
+    'work_items.py': frozenset({'HISTORY_RETIREMENT_ORDINAL'}),
     'platform.py': frozenset({'LOCK_RETRY_INTERVAL_MS', 'PIPE_POLL_INTERVAL_MS'}),
     'snapshot_manifest.py': frozenset({'_WINDOWS_EXTENDED_PATH_UNITS',
                                        '_MAX_FILES_WHITESPACE_RUN'}),
@@ -805,6 +804,8 @@ DECLARATIONS = {
             'work notices / bounded pending-intent read before terminal fan-out'),
     },
     'work_items.py': {
+        'HISTORY_RETIREMENT_ORDINAL': (
+            '257', 'format', 'work history / reserved retirement slot after the last revision'),
         'MAX_EVENT_BYTES': (
             'PREVIEW_BYTES + MAX_RESOLUTION_BYTES', 'mechanism',
             'work items / existing event ceiling plus the exact maximum wait-resolution member'),
@@ -1536,18 +1537,6 @@ RUN_RETENTION_SCAN = {
 }
 
 
-# The active recovery budget is policy; its separate absolute ceiling is
-# name-scoped, not a WorkItems numeric inventory.
-HISTORY_TEMPORARIES = {
-    'history_temporaries': ('DEFAULT_HISTORY_TEMPORARIES', 'configured policy',
-                            'Limits / per-project decision-history recovery work budget'),
-    'DEFAULT_HISTORY_TEMPORARIES': ('64', 'configured policy',
-                                    'config / unchanged decision-history recovery default'),
-    'MAX_HISTORY_TEMPORARIES': ('4096', 'safety',
-                                'config / absolute untrusted temporary-metadata ceiling'),
-}
-
-
 # The shared scan traverses the machine-wide data dir. A bounded synthetic
 # measurement found ~0.6 ms per project root and per metadata record and
 # ~4.8 KiB retained per insight, so these dimensions are host/history policy.
@@ -2104,10 +2093,8 @@ RANGE_ARGUMENTS = {
     ('web.py', 'Web.fetch', 0, 0): (
         '4', 'safety',
         'web fetch / fixed redirect-hop ceiling; every hop revalidates the destination'),
-    ('work_items.py', 'WorkItems._iter_chain', 0, 0): (
-        '2', 'format', 'work items / revision files begin after immutable seed revision 1'),
-    ('work_items.py', 'WorkItems._iter_chain', 0, 1): (
-        '2', 'format', 'work items / replay revision files begin after immutable seed revision 1'),
+    ('work_items.py', 'WorkItems._history_revisions_locked', 0, 0): (
+        '2', 'format', 'work history / begin successor probes after seed revision 1'),
     ('input_history.py', 'append', 0, 0): (
         '3', 'mechanism',
         'input history / retry opaque-ID allocation a fixed number of times on collisions'),
@@ -2258,12 +2245,10 @@ SYMBOLIC_RANGE_ARGUMENTS = {
     ('vcs.py', 'require_go_approval', 1, 0): (
         'max(0, head - MAX_APPROVAL_SCAN)', 'safety',
         'VCS approvals / stop at the fixed newest-message bound without underflow'),
-    ('work_items.py', 'WorkItems._iter_chain', 1, 0): (
-        'len(revisions) + 2', 'format',
-        'work items / validate contiguous revision numbers after immutable seed revision 1'),
-    ('work_items.py', 'WorkItems._iter_chain', 1, 1): (
-        'len(revisions) + 2', 'format',
-        'work items / replay every validated revision within MAX_REVISIONS'),
+    ('work_items.py', '_queue_inventory', 0, 0): (
+        'name_limit', 'mechanism', 'work history / caller-selected name scan budget'),
+    ('work_items.py', 'WorkItems._history_revisions_locked', 1, 0): (
+        'MAX_REVISIONS + 2', 'format', 'work history / include one retirement probe after revisions'),
     ('input_history.py', 'append', 1, 0): (
         'size', 'mechanism',
         'input history / walk the full body in fixed-size integrity blocks'),
@@ -2791,47 +2776,15 @@ COMPARISON_BOUND_ARGUMENTS = {
     ('work_items.py', '_open_cursor_key', 1, 0): (
         '4', 'format',
         'work items / cursor token has version, status, timestamp and item-identity fields'),
-    ('work_items.py', '_resolution_name', 1, 0): (
-        '1', 'mechanism',
-        'work items / more than one canonical resolution filename is ambiguous and fails closed'),
+    ('work_items.py', 'history_id', 0, 0): (
+        '1', 'format', 'work history / queue ordinals start at the seed'),
+    ('work_items.py', '_predecessors', 1, 0): (
+        '1', 'format', 'work history / only the seed has no predecessor'),
     ('work_items.py', 'WorkItems._create_id', 2, 0): (
         '128', 'safety',
         'work items / cap caller-supplied idempotency key before canonical hashing'),
-    ('work_items.py', 'WorkItems._legacy_seed', 2, 0): (
-        '200', 'format', 'work items / legacy title matches the public title field limit'),
-    ('work_items.py', 'WorkItems._legacy_resolution', 1, 0): (
-        '4000', 'format', 'work items / stored reconciliation reason matches the public reason field limit'),
-
-    ('work_items.py', 'WorkItems._submitter_item_status', 1, 0): (
-        '4096', 'safety', 'work items / cap canonical submitter-status projection bytes'),
-
-    ('work_items.py', 'WorkItems.__init__', 0, 0): (
-        '1', 'configured policy', 'history-temporary cleanup / [limits].history_temporaries is a positive cap'),
     ('work_items.py', 'WorkItems._create_id', 0, 0): (
         '1', 'format', 'work-item create key / the caller-supplied idempotency key is nonempty'),
-    ('work_items.py', 'WorkItems._legacy_source', 1, 0): (
-        '1', 'format', 'legacy decision origin / referenced revision is positive'),
-    ('work_items.py', 'WorkItems._validate_decision_key', 1, 0): (
-        '1', 'format', 'keyed decision / bound insight revision is positive'),
-    ('work_items.py', 'WorkItems._legacy_seed', 0, 0): (
-        '1', 'format', 'legacy work-item title / the public title field is nonempty'),
-
-    ('work_items.py', 'WorkItems.page_legacy', 0, 0): (
-        '1', 'mechanism', 'legacy audit page / a bounded page must request at least one event'),
-    ('work_items.py', 'WorkItems._seed', 1, 0): (
-        '1', 'format', 'work-item seed event / the source decision revision is positive'),
-    ('work_items.py', 'WorkItems._optional_record', 1, 0): (
-        '2', 'format', 'optional work-item record / its relative path has exactly directory and file components'),
-    ('work_items.py', 'WorkItems._optional_record', 1, 1): (
-        '1', 'safety', 'optional work-item record / accept only an unaliased regular file'),
-    ('work_items.py', 'WorkItems._validate_current_decision_shape', 1, 0): (
-        '1', 'format', 'current decision shape / a decision revision is positive'),
-    ('work_items.py', 'WorkItems._history_revisions', 1, 0): (
-        '1', 'safety', 'work-item recovery / one link identifies an uncommitted temporary'),
-    ('work_items.py', 'WorkItems._history_revisions', 1, 1): (
-        '2', 'safety', 'work-item recovery / two links identify one post-link temporary alias'),
-    ('work_items.py', 'WorkItems._history_revisions', 1, 2): (
-        '1', 'safety', 'work-item recovery / a temporary must match exactly one committed revision'),
     ('work_items.py', 'WorkItems._validate_delivery', 1, 0): (
         '1', 'format', 'work-item delivery / require the exact persisted delivery schema'),
     ('work_items.py', 'WorkItems._retained_verification', 1, 0): (
@@ -2846,21 +2799,7 @@ COMPARISON_BOUND_ARGUMENTS = {
         '4000', 'format', 'work-item reopen request reason / follows the 4000-character transition-reason field'),
     ('work_items.py', 'WorkItems.explain', 0, 0): (
         '1', 'mechanism', 'work-item history page / a bounded page must request at least one revision'),
-    ('work_items.py', 'WorkItems._prepare_decision_history', 1, 0): (
-        '2', 'safety', 'decision-history recovery / a post-link temporary has exactly two hard links'),
-    ('work_items.py', 'WorkItems._prepare_decision_history', 1, 1): (
-        '2', 'safety', 'decision-history alias / the committed target retains the temporary hard link'),
-    ('work_items.py', 'WorkItems._prepare_decision_history', 1, 2): (
-        '2', 'safety', 'decision-history alias / require the exact two-link target identity'),
-    ('work_items.py', 'WorkItems._prepare_decision_history', 1, 3): (
-        '1', 'safety', 'decision-history recovery / more than one matching event is ambiguous'),
-    ('work_items.py', 'WorkItems._prepare_decision_history', 1, 4): (
-        '1', 'safety', 'decision-history recovery / each temporary alias has exactly one path'),
-    ('work_items.py', 'WorkItems._prepare_decision_history', 1, 5): (
-        '1', 'safety', 'decision-history recovery / each alias resolves to exactly one event record'),
     ('work_items.py', 'WorkItems._page_open_impl', 0, 0): (
-        '1', 'format', 'open-page cursor / the encoded work-item revision is positive'),
-    ('work_items.py', 'WorkItems._page_open_impl', 0, 1): (
         '1', 'mechanism', 'open-item page / a bounded page must request at least one item'),
     ('work_items.py', 'WorkItems.page_closed', 0, 0): (
         '1', 'mechanism', 'closed-item page / a bounded page must request at least one item'),
@@ -4145,7 +4084,7 @@ def no_defaults(limit, /, count, *, size):
         tree = ast.parse((ROOT / 'config.py').read_text(encoding='utf-8'))
         found = inventory(tree, symbolic_bounds=SYMBOLIC_BOUNDS.get('config.py'))
         declared = set(CONFIG_MODULE_BOUNDS)
-        for special in (PRIOR_ROLE_REPORT_PREVIEW, HISTORY_TEMPORARIES,
+        for special in (PRIOR_ROLE_REPORT_PREVIEW,
                         DIAGNOSTIC_SAMPLES, SMOKE_RETENTION_SCAN):
             declared.update(name for name in special if name in found)
         self.assertEqual(set(found), declared)
@@ -4452,28 +4391,6 @@ def no_defaults(limit, /, count, *, size):
         self.assertEqual(ast.unparse(field.value), PROJECT_GOAL_LIMIT['project_goal_bytes'][0])
         self.assertEqual(PROJECT_GOAL_LIMIT['project_goal_bytes'][1], 'configured policy')
         self.assertTrue(PROJECT_GOAL_LIMIT['project_goal_bytes'][2].strip())
-
-    def test_history_temporary_policy_and_safety_declarations(self):
-        tree = ast.parse((ROOT / 'config.py').read_text(encoding='utf-8'))
-        limits = next(node for node in tree.body
-                      if isinstance(node, ast.ClassDef) and node.name == 'Limits')
-        field = next(node for node in limits.body
-                     if isinstance(node, ast.AnnAssign)
-                     and node.target.id == 'history_temporaries')
-        self.assertEqual(ast.unparse(field.value), HISTORY_TEMPORARIES['history_temporaries'][0])
-        self.assertEqual(inventory(tree)['MAX_HISTORY_TEMPORARIES'],
-                         HISTORY_TEMPORARIES['MAX_HISTORY_TEMPORARIES'][0])
-        default = next(node for node in tree.body if isinstance(node, ast.Assign)
-                       and any(isinstance(target, ast.Name)
-                               and target.id == 'DEFAULT_HISTORY_TEMPORARIES'
-                               for target in node.targets))
-        self.assertEqual(ast.unparse(default.value),
-                         HISTORY_TEMPORARIES['DEFAULT_HISTORY_TEMPORARIES'][0])
-        self.assertEqual([HISTORY_TEMPORARIES[key][1]
-                          for key in ('history_temporaries', 'DEFAULT_HISTORY_TEMPORARIES',
-                                      'MAX_HISTORY_TEMPORARIES')],
-                         ['configured policy', 'configured policy', 'safety'])
-        self.assertTrue(all(entry[2].strip() for entry in HISTORY_TEMPORARIES.values()))
 
     def test_run_retention_scan_budget_declaration(self):
         tree = ast.parse((ROOT / 'config.py').read_text(encoding='utf-8'))

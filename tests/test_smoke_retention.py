@@ -42,9 +42,11 @@ class SmokeRetentionTests(unittest.TestCase):
         return root
 
     def owner(self, name='one'):
+        from mizu.work_items import HISTORY_QUEUE, _HISTORY_DECL
         root = self.data / 'projects' / name
         root.mkdir(parents=True)
-        items = WorkItems(root, None, Ledger(root))
+        items = WorkItems(root, None, Ledger(root),
+                          queues={HISTORY_QUEUE: _HISTORY_DECL})
         return items, items
 
     def insight(self, store, refs=None):
@@ -413,6 +415,40 @@ class SmokeRetentionTests(unittest.TestCase):
         with self.assertRaises(Denied):
             self.run_retention(apply=True)
         self.assertEqual(payload.read_text(), 'not a retention commit')
+
+    def test_queue_message_damage_fails_closed_without_runtime_old_history(self):
+        # Queue authority: real retained message damage fails closed; legacy
+        # directories never authorize history.
+        self.pair()
+        _, store = self.owner()
+        created = store.create(idempotency_key='damage', title='Pinned', actor='worker',
+                               smoke_refs=[self.a])
+        item_id = created['record']['work_item']['id']
+        from mizu.work_items import history_id
+        from mizu.kernel import QueueStore
+        from mizu.work_items import HISTORY_QUEUE, _HISTORY_DECL
+        queues = {HISTORY_QUEUE: _HISTORY_DECL}
+        qstore = QueueStore(store.root, queues)
+        seq = qstore._id_pointer(history_id(item_id, 1))["seq"]
+        message_path = (store.root / "queues" / "work_history" / "messages"
+                        / f"{seq:020d}.json")
+        raw = message_path.read_bytes()
+        message_path.write_bytes(b"{corrupt")
+        try:
+            with self.assertRaises(Denied):
+                list(retention.native_owners(retention.Metadata(self.data),
+                                            store.root))
+        finally:
+            message_path.write_bytes(raw)
+        # Intact history replays; a legacy directory fails closed instead.
+        self.assertEqual(self.run_retention()['pinned'], [self.a])
+        (store.root / "work-items").mkdir()
+        try:
+            with self.assertRaises(Denied):
+                list(retention.native_owners(retention.Metadata(self.data),
+                                            store.root))
+        finally:
+            (store.root / "work-items").rmdir()
 
     def test_work_item_transition_inherits_or_explicitly_releases_refs(self):
         self.pair()

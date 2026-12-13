@@ -1,7 +1,7 @@
 """Audited completion challenges: opt-in authority, immutable replay and projections."""
 import dataclasses
 
-from support import Fixture, forget_ledger, history_write_json
+from support import Fixture, corrupt_history_record, forget_ledger, history_message_path, history_record
 from mizu import object_waits, storage
 from mizu.completion_evidence import HOLDER_ATTESTATION, VERIFIED_SNAPSHOT
 from mizu.config import CompletionEvidence, completion_evidence_policy, CAPABILITIES
@@ -107,12 +107,12 @@ class CompletionReopenTests(Fixture):
         for policy in (VERIFIED_SNAPSHOT, HOLDER_ATTESTATION):
             self.configure(policy)
             done = self.close(self.seed(), policy)
-            path = self.store.root / 'work-items' / done['id'] / f"{done['rev']}.json"
             if policy == VERIFIED_SNAPSHOT:
                 # Earlier strict done records had no versioned policy fields.
                 done = {key: value for key, value in done.items()
                         if key not in ('completion_policy', 'completion_evidence')}
-                history_write_json(path, done)
+                corrupt_history_record(self.project, done['id'], done['rev'], record=done)
+            path = history_message_path(self.project, done['id'], done['rev'])
             original = path.read_bytes()
             opened = self.reopen(done, reason='  Challenge 日本語  ')
             for field in ('id', 'title', 'origin', 'description', 'created_at', 'scope', 'delivery_schema'):
@@ -147,14 +147,18 @@ class CompletionReopenTests(Fixture):
     def test_invalid_requests_do_not_append_or_change_index(self):
         self.configure(HOLDER_ATTESTATION)
         done = self.close(self.seed(), HOLDER_ATTESTATION)
-        directory = self.store.root / 'work-items' / done['id']
-        files = {p.name: p.read_bytes() for p in directory.iterdir()}
+        before = [history_record(self.project, done['id'], rev) for rev in range(1, done['rev'] + 1)]
+        raw = {rev: history_message_path(self.project, done['id'], rev).read_bytes()
+               for rev in range(1, done['rev'] + 1)}
         for kwargs in ({'expected_rev': 1}, {'expected_rev': True}, {'reason': ''}, {'reason': '  '},
                        {'reason': None}, {'reason': 'x' * 4001}):
             with self.subTest(kwargs=kwargs), self.assertRaises(Denied):
                 self.reopen(done, **kwargs)
             self.assertEqual(self.store.current(done['id']), done)
-            self.assertEqual({p.name: p.read_bytes() for p in directory.iterdir()}, files)
+            self.assertEqual([history_record(self.project, done['id'], rev)
+                              for rev in range(1, done['rev'] + 1)], before)
+            self.assertEqual({rev: history_message_path(self.project, done['id'], rev).read_bytes()
+                              for rev in range(1, done['rev'] + 1)}, raw)
         for status in ('open', 'doing', 'blocked', 'dropped'):
             item = self.seed()
             if status != 'open':
@@ -170,23 +174,22 @@ class CompletionReopenTests(Fixture):
             snapshot = self.snapshot(f'Boundary {source_rev}')
             template = self.change(self.change(seed, 'doing'), 'doing', snapshot_id=snapshot['id'])
             previous = template
-            directory = self.store.root / 'work-items' / seed['id']
-            # Bulk-write valid ordinary fixture history; the boundary closures,
+            # Bulk-write valid ordinary history; the boundary closures,
             # reopening, binding and refusal still exercise real CAS/index writes.
             for rev in range(4, source_rev):
                 status = 'open' if rev % 2 == 0 else 'doing'
                 previous = {**template, 'rev': rev, 'status': status,
                             'holder': 'worker' if status == 'doing' else None,
                             'transition': {'from': previous['status'], 'to': status}}
-                with (directory / f'{rev}.json').open('xb') as stream:
-                    stream.write(canonical(previous))
-            forget_ledger(self.store.root)
+                self.store._append_history(seed['id'], rev, previous)
             done = self.change(previous, 'done', snapshot_id=snapshot['id'])
             if source_rev > 252:
-                files = {p.name: p.read_bytes() for p in directory.iterdir()}
+                before = [history_record(self.project, seed['id'], rev)
+                          for rev in range(1, done['rev'] + 1)]
                 with self.assertRaisesRegex(Denied, 'headroom'):
                     self.reopen(done)
-                self.assertEqual({p.name: p.read_bytes() for p in directory.iterdir()}, files)
+                self.assertEqual([history_record(self.project, seed['id'], rev)
+                                  for rev in range(1, done['rev'] + 1)], before)
                 self.assertEqual(self.store.current(seed['id']), done)
                 continue
             opened = self.reopen(done)
@@ -200,7 +203,6 @@ class CompletionReopenTests(Fixture):
             with self.subTest(status=status), self.assertRaises(Denied):
                 self.change(done, status, reason='Cannot bypass reopening')
         opened = self.reopen(done)
-        path = self.store.root / 'work-items' / done['id'] / f"{opened['rev']}.json"
         variants = []
         for key, value in (('challenged_rev', done['rev'] - 1), ('challenged_rev', True),
                            ('challenger', 'reviewer'), ('reason_digest', '0' * 64), ('extra', 'x')):
@@ -211,10 +213,10 @@ class CompletionReopenTests(Fixture):
                          {**opened, 'completion_policy': HOLDER_ATTESTATION, 'completion_evidence': {'statement': 'old'}}))
         for bad in variants:
             with self.subTest(bad=bad):
-                history_write_json(path, bad)
+                corrupt_history_record(self.project, done['id'], opened['rev'], record=bad)
                 with self.assertRaises(Denied):
                     list(self.store.history(done['id']))
-        history_write_json(path, opened)
+        corrupt_history_record(self.project, done['id'], opened['rev'], record=opened)
         doing = self.change(opened, 'doing')
         with self.assertRaisesRegex(Denied, 'reopen marker'):
             self.store._validate_transition(opened, {**doing, 'reopen': opened['reopen']})

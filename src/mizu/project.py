@@ -197,8 +197,7 @@ class Project(ProjectSettings):
                                     ci_request_roles=lambda: wait_ci_request_roles(self.config, self.roles),
                                     record_kinds=config.record_kinds,
                                     publication_evidence=config.publication_evidence,
-                                    effective_verification_projection=self.effective_verification_projection,
-                                    history_temporaries=config.limits.history_temporaries)
+                                    effective_verification_projection=self.effective_verification_projection)
         self.ledger.attach(CHECK_JOBS, CheckJobSource(self))
         if not read_only:
             from . import work_notices

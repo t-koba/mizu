@@ -91,7 +91,7 @@ def capture_main(main, argv, *, stdin=None):
 
 
 def forget_ledger(root: Path) -> None:
-    """Drop the derived work-item index after a fixture edits history files directly.
+    """Drop the derived work-item index after a fixture edits history directly.
 
     Product writes keep the index current; history written or changed outside
     them is only seen after a rebuild, which validates every chain again.
@@ -99,6 +99,78 @@ def forget_ledger(root: Path) -> None:
     from mizu.ledger import NAME
     for suffix in ("", "-wal", "-shm"):
         (Path(root) / (NAME + suffix)).unlink(missing_ok=True)
+
+
+def history_fingerprint(project):
+    """Include queue metadata and raw envelopes, not just decoded record values."""
+    from mizu.fs import digest
+    from mizu.work_items import HISTORY_QUEUE
+    root = project.root / "queues" / HISTORY_QUEUE
+    return {path.relative_to(root): digest(path.read_bytes())
+            for path in root.rglob("*") if path.is_file()}
+
+
+def extend_history(store, item, template):
+    """Alternate open/doing until one revision below exhaustion, then reindex."""
+    from mizu.work_items import MAX_REVISIONS
+    previous = template["status"]
+    for rev in range(template["rev"] + 1, MAX_REVISIONS):
+        status = "open" if previous == "doing" else "doing"
+        store._append_history(item, rev, {**template, "rev": rev, "status": status,
+                              "holder": "worker" if status == "doing" else None,
+                              "transition": {"from": previous, "to": status}})
+        previous = status
+    forget_ledger(store.root)
+
+
+def history_record(project, item_id, ordinal):
+    """Read an immutable slot without replay or recovery (seed 1, retirement 257)."""
+    return project.work_items._history_record(item_id, ordinal)
+
+
+def history_message_path(project, item_id, ordinal):
+    """Resolve a real message through its queue pointer, even after body damage."""
+    from mizu.kernel import QueueStore
+    from mizu.work_items import HISTORY_QUEUE, history_id
+    store = QueueStore(project.root, project.work_items.queues)
+    pointer = store._id_pointer(history_id(item_id, ordinal))
+    if not pointer or pointer["queue"] != HISTORY_QUEUE:
+        raise AssertionError(f"no history message for {item_id} ordinal {ordinal}")
+    return project.root / "queues" / HISTORY_QUEUE / "messages" / f'{pointer["seq"]:020d}.json'
+
+
+def history_message(project, item_id, ordinal):
+    return json.loads(history_message_path(project, item_id, ordinal).read_bytes())
+
+
+def history_ordinals(project, item_id):
+    from mizu.work_items import history_inventory
+    return sorted(history_inventory(project.root, project.work_items.queues).get(item_id, {}))
+
+
+def corrupt_history_body(project, item_id, ordinal, mutate):
+    """Edit a retained message outside the writers and force an index rebuild."""
+    path = history_message_path(project, item_id, ordinal)
+    message = json.loads(path.read_bytes())
+    message["body"] = mutate(message["body"])
+    path.write_bytes(canonical(message))
+    forget_ledger(project.root)
+    return path
+
+
+def corrupt_history_record(project, item_id, ordinal, mutate=None, *, raw=None, record=None):
+    """Replace a slot with a transformed record, canonical value or raw JSON string."""
+    def replace(body):
+        value = mutate(json.loads(body["record"])) if mutate else record
+        return {**body, "record": raw if raw is not None else canonical(value).decode()}
+    return corrupt_history_body(project, item_id, ordinal, replace)
+
+
+def remove_history_message(project, item_id, ordinal):
+    path = history_message_path(project, item_id, ordinal)
+    path.unlink()
+    forget_ledger(project.root)
+    return path
 
 
 def history_write_json(path, value, **kwargs):
@@ -212,11 +284,21 @@ def seed_terminal_delegation_fixture(store, job_id, token, result):
 
 @contextlib.contextmanager
 def retired_store(project):
-    """Move the dedicated work-item store aside and restore it afterwards."""
-    directory = project.root / "work-items"
-    retired = project.root / "work-items-retired"
+    """Hide the durable work-item history aside and restore it afterwards.
+
+    Only the ``work_history`` queue directory moves; unrelated queues keep
+    serving converted projections and seals. The derived index is dropped on
+    entry and exit so no stale row survives the simulated retirement.
+    """
+    from mizu.work_items import HISTORY_QUEUE
+    directory = project.root / "queues" / HISTORY_QUEUE
+    retired = project.root / "work-history-retired"
     if retired.exists():
         raise AssertionError("a previous retired work-item store was not restored")
+    if not directory.exists():
+        yield
+        return
+    forget_ledger(project.root)
     directory.rename(retired)
     try:
         yield
@@ -224,6 +306,7 @@ def retired_store(project):
         if directory.exists():
             shutil.rmtree(directory)
         retired.rename(directory)
+        forget_ledger(project.root)
 
 
 def bind_delivery(project, item_id, snapshot_id, *, expected_rev=1):
@@ -395,4 +478,3 @@ def finish_with_event_acks(context, prompt, profile=None):
     context.handle("finish", {"outcome": "wait", "summary": "Handled delivered events",
                               "state": "Next step is explicit.",
                               "ack_events": delivered_ack_tokens(prompt)})
-
