@@ -2505,35 +2505,44 @@ print((root / 'response').read_text())
         self.assert_import_refused(dict(action="read", item=item))
 
     def test_installed_sealed_object_resolution(self):
-        self.sealed_object_resolution("dropped", 2)
+        self.sealed_object_resolution("dropped")
 
     def test_installed_sealed_done_resolution(self):
-        self.sealed_object_resolution("done", 4)
+        self.sealed_object_resolution("done")
 
-    def sealed_object_resolution(self, status, rev):
+    def test_installed_sealed_open_target_resolution(self):
+        self.sealed_object_resolution("open")
+
+    def sealed_object_resolution(self, status):
         command = [sys.executable, "-I", "-S", str(DEV / "smoke_ownership.py")]
         self.file.write_text(self.file.read_text() +
                              f"\n[smoke_ownership.catalog]\ncommand = {json.dumps(command)}\n")
         self.install(slots=1)
         store = self.project.kernel_queues
-        if status == "done":
+        if status != "dropped":
             _, verified, _ = self.publish_verified()
         target, _, chain = self.import_chain(status, key=status, bind=status == "done")
-        active, _, _ = self.import_chain(key="active")
+        wait = dict(kind="object_resolved", subject=dict(type="work_item", id=target))
+        item, _, plan = self.import_chain("blocked", wait=wait, key="wait-" + target)
+        request = dict(action="resolve", item=item, expected_rev=2, expected_event=plan[-2]["id"])
 
-        def waiter(subject):
-            wait = dict(kind="object_resolved", subject=dict(type="work_item", id=subject))
-            item, _, plan = self.import_chain("blocked", wait=wait, key="wait-" + subject)
+        def adopt(subject):
             candidate = work_catalog.existing_candidate_write(
-                work_action.catalog_query(store), convert_work.declaration(), item,
+                work_action.catalog_query(store), convert_work.declaration(), subject,
                 snapshot_lookup=self.project.snapshots.binding, message_lookup=work_action.catalog_lookup(store))
             store.append(**candidate, actor=work_catalog.WORKER)
-            return dict(action="resolve", item=item, expected_rev=2, expected_event=plan[-2]["id"])
 
-        request, refused = waiter(target), waiter(active)
+        adopt(item)
         self.lock_work_queue()
         write_json(self.project.root / "smoke-ownership.json", {"version": 1, "provider": "catalog"})
-        self.assert_import_refused(refused)
+        if status == "open":
+            self.assert_import_refused(request)
+            adopt(target)
+            self.call(action="doing", item=target, expected_rev=1, expected_event=chain[-2]["id"])
+            self.assert_import_refused(request)
+            self.call(action="bind", item=target, expected_rev=2, snapshot_id=verified["id"])
+            self.call(action="done", item=target, expected_rev=3, snapshot_id=verified["id"])
+            status = "done"
         if status == "done":
             self.publish_verified()  # Keep a valid current snapshot throughout.
             manifest = self.project.root / "snapshots" / f"{verified['id']}.json"
@@ -2547,7 +2556,7 @@ print((root / 'response').read_text())
         row = self.messages()[-1]
         self.assertEqual(row["refs"], [request["expected_event"]])
         self.assertEqual(json.loads(row["body"]["proof_bundle"])["evidence"], dict(
-            event=target, rev=rev, state=status,
+            event=target, rev=4 if status == "done" else 2, state=status,
             digest=work_view.terminal_digest_of(self.open_thread(target)["item"])))
         self.assertEqual(self.call(**request), opened)
         doing = self.call(action="doing", item=request["item"], expected_rev=3, expected_event=opened["event"])

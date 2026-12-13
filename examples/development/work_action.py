@@ -96,7 +96,7 @@ def check_fact_source(store, actor, wait):
 
 
 def live_reader(store, schema, actor, *, config, request, selected, vcs_wait, lookup, receipt):
-    """Allow a marked import and its directly sealed terminal object target."""
+    """Allow a marked import and its exact adopted object target."""
     action = request["action"]
     # Exact indexed pages arrive newest first, one complete thread at a time.
     newer = None
@@ -184,36 +184,38 @@ def live_reader(store, schema, actor, *, config, request, selected, vcs_wait, lo
                     if (item == request.get("target_item") or config is None or smoke_retention._marker_name(
                             smoke_retention.Metadata(config.data), store.root) not in config.smoke_ownership):
                         raise ValueError
-                    if item != selected:
-                        if item != sealed_target or newer is not None or status not in ("done", "dropped"):
+                    dependency = item != selected
+                    if dependency and item != sealed_target:
+                        raise ValueError
+                    if status in work_view.TERMINAL:
+                        # A terminal seal proves only the direct target, never a suffix.
+                        if not dependency or newer:
                             raise ValueError
                         if status == "done":
                             if sealed_tail != convert_work.chain_message_id_v5(item, rev, "completion"):
                                 raise ValueError
                             sealed_done = body
-                        continue
-                    if status not in ("blocked", "open", "doing"):
+                    elif status not in ("blocked", "open", "doing"):
                         raise ValueError
-                    if status == "blocked":
-                        if newer is None:
-                            if action not in ("read", "open_request", "resolve"):
-                                raise ValueError
-                        elif newer["rev"] != rev + 1 or not (newer_open or (
-                                newer["kind"] == "transition" and newer["status"] == "open"
+                    elif newer is None:
+                        allowed = (("read", "open_request", "resolve") if status == "blocked"
+                                   else ("read", "doing", "done", "bind"))
+                        if dependency or action not in allowed:
+                            raise ValueError
+                    # The oldest live transition must extend the converted tail.
+                    elif newer["kind"] != "transition" or newer["rev"] != rev + 1:
+                        raise ValueError
+                    elif status == "blocked":
+                        if not (newer_open or (newer["status"] == "open"
                                 and newer.get("reason") == convert_work.WAIT_RESOLUTION_REASON)):
                             raise ValueError
-                    else:
-                        # The writer checks holder and wait on the replayed prefix.
-                        if newer is None and action not in ("read", "doing", "done", "bind"):
-                            raise ValueError
-                        if newer is not None:
-                            if newer_open or newer["kind"] != "transition" or newer["rev"] != rev + 1:
-                                raise ValueError
-                            if newer["status"] == "doing" and newer.get("holder") == catalog.WORKER:
-                                if action in ("doing", "bind") and request["expected_rev"] == rev:
-                                    claim_seal.update(id=row["id"], refs=row["message"]["refs"], body=body)
-                            elif newer["status"] != "done" or status != "doing":
-                                raise ValueError
+                    elif newer_open:
+                        raise ValueError
+                    elif newer["status"] == "doing" and newer.get("holder") == catalog.WORKER:
+                        if not dependency and action in ("doing", "bind") and request["expected_rev"] == rev:
+                            claim_seal.update(id=row["id"], refs=row["message"]["refs"], body=body)
+                    elif newer["status"] != "done" or status != "doing":
+                        raise ValueError
                 continue
             if sealed_tail:
                 raise ValueError
